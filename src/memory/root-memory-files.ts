@@ -33,9 +33,16 @@ export async function exactWorkspaceEntryExists(dir: string, name: string): Prom
   return (await readWorkspaceEntryNames(dir)).includes(name);
 }
 
-export async function resolveCanonicalRootMemoryFile(workspaceDir: string): Promise<string | null> {
+export async function resolveCanonicalRootMemoryFile(
+  workspaceDir: string,
+  readDirectory?: (
+    directory: string,
+  ) => Promise<Array<{ name: string; isFile(): boolean; isSymbolicLink(): boolean }>>,
+): Promise<string | null> {
   try {
-    const entries = await fs.readdir(workspaceDir, { withFileTypes: true });
+    const entries = readDirectory
+      ? await readDirectory(workspaceDir)
+      : await fs.readdir(workspaceDir, { withFileTypes: true });
     for (const entry of entries) {
       if (
         entry.name === CANONICAL_ROOT_MEMORY_FILENAME &&

@@ -53,6 +53,10 @@ import { createPluginRegistry } from "../../src/plugins/registry.js";
 import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import type { OpenClawPluginApi, ProviderPlugin } from "../../src/plugins/types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const extensions = path.resolve(import.meta.dirname, "../../extensions");
@@ -420,18 +424,11 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
         inherited: false,
       });
       const selected = resolveThinkingSelectionForModel({ ...params, preparedModelProfile });
-      expect(selected).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selected).toStrictEqual(expectedProfileThinking(level, level, true));
       await expectMoonshotRequest(provider, entry, preparedModelProfile, selected.level);
-      expect(resolveThinkingSelectionForModel(params)).toStrictEqual({
-        requestedLevel: level,
-        level,
-        supported: true,
-      });
+      expect(resolveThinkingSelectionForModel(params)).toStrictEqual(
+        expectedThinking(level, level, true),
+      );
       expect(
         resolveThinkingSelectionForModel({ ...params, preparedModelProfile, level: "off" }),
       ).toStrictEqual({ requestedLevel: "off", level, supported: false });
@@ -443,12 +440,7 @@ it.each(moonshotProfiles)("sends registered %s in both regions", async (modelId,
         ...params,
         preparedModelProfile: changed,
       });
-      expect(alternate).toStrictEqual({
-        requestedLevel: alternateLevel,
-        level,
-        supported: false,
-        requestedProfileDefault: true,
-      });
+      expect(alternate).toStrictEqual(expectedProfileThinking(alternateLevel, level, false));
       await expectMoonshotRequest(provider, entry, changed, alternate.level);
       expect(entry.compat?.defaultThinkingLevel).toBe(level);
       expect(captureProfileDefaultSources([entry.compat])[0]).toBe(source);

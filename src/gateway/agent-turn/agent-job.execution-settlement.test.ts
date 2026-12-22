@@ -5,6 +5,7 @@ import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import { createAgentLifecycleTerminalBackstop } from "../../auto-reply/reply/agent-lifecycle-terminal.js";
 import { emitAgentEvent, getAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
+import { clearAndRestoreTimers } from "../../test-utils/mock-cleanup.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { getAgentJobSession, setGatewayDedupeEntry, waitForAgentJob } from "./agent-job.js";
 import type { AgentJobSession } from "./types.js";
@@ -113,10 +114,7 @@ describe("waitForAgentJob settled execution", () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
-  afterEach(() => {
-    vi.clearAllTimers();
-    vi.useRealTimers();
-  });
+  afterEach(clearAndRestoreTimers);
 
   it.each([
     ["agent", true, "ok", { disposition: "visible", text: "Recorded reply" }],

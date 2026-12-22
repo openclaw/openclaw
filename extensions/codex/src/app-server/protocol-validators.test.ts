@@ -278,6 +278,13 @@ describe("generated response resources", () => {
       arguments: {},
     };
     expect(readCodexDynamicToolCallParams(params)).toMatchObject(params);
+    for (const supportedResultFormat of ["structuredContent", null]) {
+      const withFormat = { ...params, supportedResultFormat };
+      expect(readCodexDynamicToolCallParams(withFormat)).toMatchObject(withFormat);
+    }
+    expect(
+      readCodexDynamicToolCallParams({ ...params, supportedResultFormat: "unknown" }),
+    ).toBeUndefined();
     expect(readCodexDynamicToolCallParams({ ...params, threadId: 12 })).toBeUndefined();
   });
 

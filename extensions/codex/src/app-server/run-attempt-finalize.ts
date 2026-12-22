@@ -366,6 +366,7 @@ export async function finalizeCodexAttempt(
         cwd: effectiveCwd,
         threadId: resourceState.thread.threadId,
         turnId: activeTurnId,
+        omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
       });
     };
     if (projectionDrained && isSettlementActive() && !state.settlementWarning) {

@@ -135,6 +135,7 @@ const cases = [
   "excluded-prefix",
   "stale",
   "prefix-model",
+  "legacy-artifact-model",
   ...importedCases,
   "fence",
   "fence-forward",
@@ -394,6 +395,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 data: { afterEntryId: parentId, resultEntryIds: ["pending-result"] },
               });
             }
+            if (kind === "legacy-artifact-model") {
+              message("legacy-result", {
+                role: "assistant",
+                provider: "openclaw",
+                model: "automation-result",
+                content: [{ type: "text", text: "A completed local task" }],
+                timestamp: 99,
+              });
+            }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
             if (forward) {
               append({
@@ -462,12 +472,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const requests: CompactedContextWorkerInput["requests"] = omits.map((omit) => ({
       limits: {
         maxBytes: omit ? 24_000 : 100_000,
-        maxEvents: 100,
+        maxEvents: kind === "legacy-artifact-model" ? 2 : 100,
         toolResultOverflow: omit ? "omit" : undefined,
       },
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "pending" || kind === "excluded-prefix") {
+      requests.push({ mode: "messages" }, { limits: { ...requests[0]!.limits!, maxEvents: 200 } });
+    }
     if (kind === "placed" || kind === "prefix-model" || imported) {
       requests.push({ mode: "messages" });
     }
@@ -602,6 +615,19 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
+    if (kind === "legacy-artifact-model") {
+      for (const result of actual) {
+        const decoded = JSON.parse(result.json) as { events: Array<{ type: string }> };
+        expect(decoded.events).toContainEqual(
+          expect.objectContaining({
+            type: "model_change",
+            provider: "openai",
+            modelId: "synthetic",
+          }),
+        );
+      }
+      expect(actual[1]!.navigationRows).toBe(0);
+    }
     if (kind === "placed") {
       expect(actual[2]!.navigationRows).toBeLessThan(20);
     }
@@ -638,6 +664,14 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
       expect(actual[0]!.dependencyChecks).toBe(1);
+      expect(actual[2]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.json).toContain("Accepted background result");
+    }
+    if (kind === "excluded-prefix") {
+      expect(actual[0]!.dependencyChecks).toBeGreaterThan(0);
+      expect(actual[2]!.dependencyChecks).toBe(0);
+      expect(actual[3]!.dependencyChecks).toBe(0);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
@@ -1075,6 +1109,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
     const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
     let expectedUpdated: string | undefined;
+    const limits = { maxBytes: 64 * 1024, maxEvents: 32 };
     const [
       unbounded,
       cold,
@@ -1087,6 +1122,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       compacted,
       warm,
       unchanged,
+      bounded,
+      wider,
     ] = await readWorker(
       {
         scope,
@@ -1102,6 +1139,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages" },
           { mode: "messages" },
           { mode: "messages", scope: other },
+          { scope: other, limits },
+          { scope: other, limits: { ...limits, maxEvents: 128 } },
         ],
       },
       async (index) => {
@@ -1145,6 +1184,13 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(warm!.json).toBe(compacted!.json);
     expect(warm!.rows).toBeLessThan(30);
     expect(unchanged!.json).toBe(otherCold!.json);
+    const expectedModel = JSON.stringify(
+      readSessionTranscriptModelContext(other, undefined, limits),
+    );
+    expect(bounded!.json).toBe(expectedModel);
+    expect(wider!.json).toBe(expectedModel);
+    expect(bounded!.rows).toBeLessThan(30);
+    expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);
     expect(otherCold!.rows).toBeGreaterThan(80);
     expect(otherWarm!.rows).toBeLessThan(30);
@@ -1156,4 +1202,38 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
+  }));
+
+it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>
+  withOpenClawTestState({ label: "mirror-model-source" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "page-model",
+      sessionKey: "agent:main:page-model",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const appendReply = (provider: string, model: string, time: number) =>
+      appendTranscriptMessage(scope, {
+        message: { role: "assistant", provider, model, timestamp: time, content: "Reply" },
+      });
+    await appendReply("openai", "model-a", 1);
+    const request = { limits: { maxEvents: 2, maxBytes: 4096 } };
+    const [, appended] = await readWorker(
+      { scope, requests: [request, request] },
+      async (index) => {
+        if (index === 0) {
+          await appendReply("openclaw", "delivery-mirror", 2);
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Next", timestamp: 3 },
+          });
+        }
+      },
+    );
+    const [cold, repeated] = await readWorker({ scope, requests: [request, request] });
+    expect(cold!.json).toContain('"modelId":"model-a"');
+    expect(repeated!.navigationRows).toBe(0);
+    expect(appended!.navigationRows).toBeLessThanOrEqual(2);
+    expect.soft(appended!.json).toBe(cold!.json);
+    expect(repeated!.json).toBe(cold!.json);
   }));

@@ -18,7 +18,7 @@ registerSessionPlacementEnglish();
 export async function requestPlaceCatalog(
   client: Pick<GatewayBrowserClient, "request">,
   runtimeId?: string,
-  projection: Pick<EnvironmentsListParams, "includeProfiles" | "projection"> = {},
+  projection: Pick<EnvironmentsListParams, "includeProfiles" | "projection" | "agentId"> = {},
 ): Promise<{
   profiles: DraftCloudProfile[];
   environments: DraftEnvironment[];

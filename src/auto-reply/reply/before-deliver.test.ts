@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { createChannelPartialDeliveryError } from "../../channels/turn/delivery-result.js";
 import { createDirectPendingFinalCustody } from "../../channels/turn/direct-delivery-custody.js";
 import { loadSessionEntry, replaceSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -639,12 +639,8 @@ describe("beforeDeliver in reply dispatcher", () => {
     "records custody before waiting for the %s",
     async (stage) => {
       const fixture = await makePendingFinalFixture();
-      const entered = createDeferred();
-      const release = createDeferred();
-      const pause = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const pause = enteredGate.wait;
       const suppressed = stage === "cancellation observer";
       try {
         const dispatcher = createReplyDispatcher({
@@ -655,19 +651,19 @@ describe("beforeDeliver in reply dispatcher", () => {
 
         dispatcher.sendFinalReply(fixture.payload);
         dispatcher.markComplete();
-        await entered.promise;
+        await enteredGate.entered;
 
         expect(
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: suppressed ? "suppressed" : "queued" }]);
 
-        release.resolve();
+        enteredGate.release();
         await dispatcher.waitForIdle();
         expect(
           (loadSessionEntry(fixture) as InternalSessionEntry)?.pendingFinalDelivery?.deliveries,
         ).toEqual([{ id: "delivery-1", state: suppressed ? "suppressed" : "delivered" }]);
       } finally {
-        release.resolve();
+        enteredGate.release();
         await cleanupPendingFinal(fixture.tmpDir);
       }
     },

@@ -74,7 +74,9 @@ export function buildSessionsSendAgentParams(params: {
     idempotencyKey: params.idempotencyKey,
     deliver: destination !== undefined,
     sourceReplyDeliveryMode:
-      params.nativeChild || destination ? ("automatic" as const) : ("message_tool_only" as const),
+      params.nativeChild || destination || params.inputProvenance.kind === "external_user"
+        ? ("automatic" as const)
+        : ("message_tool_only" as const),
     channel: destination?.channel ?? INTERNAL_MESSAGE_CHANNEL,
     ...(destination
       ? {
@@ -175,6 +177,7 @@ type SessionsSendDeliveryParams = {
   sessionKey: string;
   sessionStoreTarget: Pick<GatewaySessionStoreTarget, "agentId" | "canonicalKey" | "storePath">;
   requestedSessionKey?: string;
+  workerMessageOwner?: string;
   allowActiveRunQueueDelivery?: boolean;
   expectedSessionId?: string;
   preparedTargetSessionId?: string;
@@ -298,6 +301,14 @@ export async function trySessionsSendActiveRunDelivery(
               input: {
                 text: messageText,
                 provenance: inputProvenance,
+                ...(params.workerMessageOwner
+                  ? {
+                      sender: {
+                        id: params.workerMessageOwner,
+                        identity: { type: "profile", id: params.workerMessageOwner },
+                      },
+                    }
+                  : {}),
                 ...(requesterOrigin ? { requesterOrigin } : {}),
                 ...(inputProvenance.sourceRole === "subagent" ? { display: false as const } : {}),
                 idempotencyKey: buildRunUserTurnIdempotencyKey(params.runId),
@@ -466,13 +477,14 @@ export async function startSessionsSendAgentRun(
       admissionPending?: boolean;
     }>({
       method: "agent",
-      ...(caller && selection.requesterOrigin
+      ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
             agentToolCaller: {
               agentId: caller.agentId,
               sessionKey: caller.sessionKey,
               runtimePolicySessionKey: caller.runtimePolicySessionKey,
               requesterOrigin: selection.requesterOrigin,
+              workerMessageOwner: params.workerMessageOwner,
               ...(params.senderPermissionMode
                 ? { senderPermissionMode: params.senderPermissionMode }
                 : {}),

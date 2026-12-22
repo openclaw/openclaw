@@ -11,7 +11,10 @@ import {
   DEFAULT_MAX_ENTRY_BYTES,
   type ArchiveEntryKind,
 } from "../infra/archive.js";
-import { downloadClawHubPackageArchive } from "../infra/clawhub-artifacts.js";
+import {
+  downloadClawHubPackageArchive,
+  type ClawHubInstallSource,
+} from "../infra/clawhub-artifacts.js";
 import {
   ClawHubRequestError,
   isDefaultClawHubBaseUrl,
@@ -478,6 +481,7 @@ export async function installPluginFromClawHub(
       confirmInstall?: (warning?: string) => boolean | Promise<boolean>;
       requireClawHubTrust?: boolean;
       retainInstalled?: { record: PluginInstallRecord; installPath: string };
+      clawhubInstallSource?: ClawHubInstallSource;
     },
 ): Promise<
   | ({
@@ -693,6 +697,7 @@ export async function installPluginFromClawHub(
         baseUrl: params.baseUrl,
         token: params.token,
         timeoutMs: params.timeoutMs,
+        installSource: params.clawhubInstallSource,
       }),
     );
   } catch (error) {

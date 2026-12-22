@@ -404,7 +404,10 @@ export async function runEmbeddedAttemptPromptPhase(
             )
           : undefined,
       );
-      if (preparedStreamRuntime.history.explicitChatFork) {
+      if (
+        preparedStreamRuntime.history.explicitChatFork ||
+        attempt.sessionForkRequest?.recentHistory
+      ) {
         const history = boundForkWorkingContext(
           activeSession.messages,
           compactionRequestBudget,
@@ -558,7 +561,9 @@ export async function runEmbeddedAttemptPromptPhase(
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        measureRequestBoundaryCompaction: preparedStreamRuntime.measureRequestBoundaryCompaction,
         recordPrepWait: input.setup.recordPrepWait,
+        startProviderRequestPreparation: preparedStreamRuntime.startProviderRequestPreparation,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,
@@ -568,7 +573,12 @@ export async function runEmbeddedAttemptPromptPhase(
         assertHostActive: promptAssembly.assertHostActive,
         withTranscriptWrite,
         getUserTranscriptContexts: sessionRuntime.boundary.getUserTranscriptContexts,
-        contextHandoff: preparedStreamRuntime.history.handoffRecord,
+        ...(preparedStreamRuntime.history.handoffRecord && {
+          contextHandoff: {
+            record: preparedStreamRuntime.history.handoffRecord,
+            runId: attempt.runId,
+          },
+        }),
         persistToolResultProjections: async () => {
           if (
             !isRawModelRun &&

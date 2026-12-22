@@ -64,6 +64,10 @@ if (args[0] === "actions" && args[1] === "register") {
   if (process.env.FIXTURE_MODE === "register-no-receipt") process.exit(23);
   fs.writeFileSync(value("--receipt"), JSON.stringify({version: 1, leaseID: value("--id"), scope: "orgs/example", runnerID: 43, name: value("--name")}));
   if (process.env.FIXTURE_MODE === "register-failed") {
+    if (process.env.FIXTURE_RUNNER_STAGE) {
+      console.error("actions runner setup stage=bootstrap");
+      console.error("actions runner setup stage=" + process.env.FIXTURE_RUNNER_STAGE);
+    }
     console.error("fixture-secret fixture-private-key");
     process.exit(23);
   }
@@ -603,12 +607,21 @@ linuxRunnerTest.each(["short-ttl", "warmup-failed"])(
   },
 );
 
-linuxRunnerTest("reports safe registration errors and retains cleanup receipts", () => {
+linuxRunnerTest.each([
+  ["", ""],
+  ["configure", " during configure"],
+  ["fixture-secret", " during bootstrap"],
+])("reports safe registration errors and retains cleanup receipts (%s)", (stage, detail) => {
   const f = fixture("register-failed");
   expect(f.run("provision").status).toBe(0);
-  const result = f.run("register", { BOAT_VM_RECEIPT: f.value("vm") });
+  const result = f.run("register", {
+    BOAT_VM_RECEIPT: f.value("vm"),
+    FIXTURE_RUNNER_STAGE: stage,
+  });
   expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain("Boat runner registration failed (23)");
+  expect(result.stderr).toContain(
+    `Boat runner registration failed (23)${detail}; cleanup is required.`,
+  );
   expect(`${result.stdout}${result.stderr}`).not.toMatch(/fixture-secret|fixture-private-key/);
   expect(JSON.parse(f.value("runner")).runnerID).toBe(43);
 });

@@ -63,7 +63,7 @@ export function PaletteSessionSettingsView(properties: {
     }
     machine.select();
     const place = properties.options.draft.place;
-    if (!machine.hosted) {
+    if (!machine.singleChoice) {
       if (projectId) {
         place.selectProjectId(projectId);
       } else if (machine.remote) {
@@ -225,7 +225,7 @@ export function PaletteSessionSettingsView(properties: {
   }) {
     const selected = () =>
       props.machine.selected &&
-      (props.machine.hosted ||
+      (props.machine.singleChoice !== undefined ||
         (props.choice.id
           ? properties.options.draft.browser.projectId === props.choice.id
           : !properties.options.draft.browser.projectId &&

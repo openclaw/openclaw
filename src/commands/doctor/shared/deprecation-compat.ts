@@ -219,7 +219,7 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     source: "canvasHost",
     migration: "extensions/canvas/setup-api.ts",
     replacement: "plugins.entries.canvas.config.host",
-    docsPath: "/plugins",
+    docsPath: "/plugins/reference/canvas",
   }),
   julyDeprecatedCompatRecord("doctor-phase1-channel-noops-aliases", {
     owner: "channel",

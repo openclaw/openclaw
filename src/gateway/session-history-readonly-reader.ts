@@ -200,9 +200,11 @@ export function createReadonlySessionHistoryReader(
       ),
     readArtifactSummaries: async (query: Extract<SessionArtifactReadQuery, { kind: "list" }>) => {
       const { readArtifactSummariesFromProjection } = await import("./session-artifact-read.js");
-      const projectAttachment = query.includeAttachments
-        ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
-        : undefined;
+      const projectAttachment =
+        query.includeAttachments ||
+        (query.messageRole === "assistant" && !query.downloadArtifactIds && !query.runId)
+          ? (await import("./session-file-attachment-message.js")).sessionFileAttachmentMessage
+          : undefined;
       return readSnapshot((projection) =>
         readArtifactSummariesFromProjection(projection, query, projectAttachment),
       );

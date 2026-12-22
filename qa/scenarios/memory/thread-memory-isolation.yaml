@@ -16,7 +16,7 @@ scenario:
     - No root-channel outbound message leaks during the threaded memory reply.
   docsRefs:
     - docs/concepts/memory-search.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
     - docs/channels/group-messages.md
   codeRefs:
     - extensions/memory-core/src/tools.ts

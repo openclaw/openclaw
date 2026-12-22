@@ -3,6 +3,7 @@ import { expect, it, vi } from "vitest";
 import { addSession, appendOutput, deleteSession } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { sendChatAndWait } from "./gateway-chat-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
 import { QuestionManager } from "./question-manager.js";
 import * as authorization from "./session-sharing-authorization-async.js";
@@ -12,12 +13,23 @@ it("rechecks invited question, process and companion access at their final respo
 }) => {
   await withInvitedGuestGateway(
     signal,
-    async ({ gateway, sender, invited, bob, carol, model, events, providerReplies }) => {
+    async ({
+      gateway,
+      sender,
+      invited,
+      bob,
+      carol,
+      model,
+      events,
+      providerRequests,
+      providerReplies,
+    }) => {
       const { key } = await sender.request<{ key: string }>(
         "sessions.create",
         {
           agentId: "main",
           visibility: "shared",
+          displayName: "Guest collaboration",
         },
         { signal },
       );
@@ -150,6 +162,8 @@ it("rechecks invited question, process and companion access at their final respo
         await Promise.allSettled([pendingProcesses]);
       }
 
+      await sendChatAndWait(sender, key, "Save context for the shared session.", signal);
+
       const companionState = () =>
         invited.request<{ exchanges: { question: string; answer: string }[] }>(
           "sessions.companion.state",
@@ -180,6 +194,7 @@ it("rechecks invited question, process and companion access at their final respo
           "companion did not reach the real provider",
           signal,
         );
+        expect(providerRequests.at(-1)).toContain("Revoked question");
         await membership("remove");
         providerGate.release();
         await expect(pendingAnswer).rejects.toThrow();

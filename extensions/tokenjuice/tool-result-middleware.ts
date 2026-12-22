@@ -12,6 +12,15 @@ const shellToolNames = new Set(["exec", "bash", "gateway_exec", "node_exec"]);
 const retainedRuleScopes = new Set<string>();
 const maxReducerInputLength = 256 * 1024;
 const maxWhitespaceWork = 3_000_000;
+const maxWhitespaceRunLength = 512;
+const minPotentiallyOverBudgetRunLength = Math.min(
+  maxWhitespaceRunLength,
+  Math.floor(maxWhitespaceWork / maxReducerInputLength) + 1,
+);
+const potentiallyOverBudgetWhitespaceRun = new RegExp(
+  String.raw`\s`.repeat(minPotentiallyOverBudgetRunLength),
+  "u",
+);
 const ansiEscape = new RegExp(
   String.raw`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\[[0-?]*[ -/]*(?:[@-~]|$)|[@-Z\\^_]|(?![\x1b[\]]))`,
   "y",
@@ -39,6 +48,10 @@ function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggre
     return true;
   }
 
+  if (!text.includes("\x1b") && !potentiallyOverBudgetWhitespaceRun.test(text)) {
+    return false;
+  }
+
   let ansiEnd = 0;
   let ansiWhitespaceRun = 0;
   let whitespaceRun = 0;
@@ -57,7 +70,9 @@ function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggre
     const whitespace =
       code === 32 ||
       (code >= 9 && code <= 13 && code !== 10) ||
-      (code >= 160 && /\s/u.test(text.charAt(index)));
+      code === 0xa0 ||
+      code === 0xfeff ||
+      (code >= 0x1680 && code <= 0x3000 && /\s/u.test(text.charAt(index)));
     if (!whitespace) {
       if (insideAnsi) {
         ansiWhitespaceRun = 0;
@@ -68,7 +83,7 @@ function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggre
     }
     const run = insideAnsi ? ++ansiWhitespaceRun : ++whitespaceRun;
     whitespaceWork += 2 * run - 1;
-    if (run >= 512 || whitespaceWork > maxWhitespaceWork) {
+    if (run >= maxWhitespaceRunLength || whitespaceWork > maxWhitespaceWork) {
       return true;
     }
   }

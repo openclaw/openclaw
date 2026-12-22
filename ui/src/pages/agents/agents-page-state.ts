@@ -1,4 +1,4 @@
-import { createSignal, onSettled } from "solid-js";
+import { createMemo, createSignal, onSettled } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { pathForAgentPanel, routeSearch } from "../../app-route-paths.ts";
 import { togglePinnedAgent } from "../../app/bootstrap-navigation-preferences.ts";
@@ -50,7 +50,13 @@ export function createAgentsPageState(
   let active = true;
   const presentation = createAgentsPageLifetime();
   const [skillsFilter, setSkillsFilter] = createSignal("");
-  const identities = projectOwner(context.agentIdentity, (identity) => identity.entries());
+  const identities = projectOwner(context.agentIdentity, (identity) => identity);
+  // Draft edits also publish page state. Only identity changes should rebuild
+  // this index of loaded identities, which excludes offline suggestions.
+  const agentIdentityById = createMemo(() => {
+    const entries = identities.read().entries();
+    return Object.fromEntries(entries.map((entry) => [entry.agentId, entry]));
+  });
   const channelCapability = context.acquireChannels(createChannelCapability);
   const channels = projectOwner(channelCapability, (source) => source.state);
   const navigation = projectOwner(context.navigation, (source) => source.snapshot);
@@ -530,9 +536,7 @@ export function createAgentsPageState(
         onRunNow: cron.onRunNow,
       },
       agentFiles: files.forAgent(selectedAgentId),
-      agentIdentityById: Object.fromEntries(
-        identities.read().map((entry) => [entry.agentId, entry]),
-      ),
+      agentIdentityById: agentIdentityById(),
       overview: {
         modelCatalog: catalog.models,
         decisionModels: catalog.decisionModels ?? [],
