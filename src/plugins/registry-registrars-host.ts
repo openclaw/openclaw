@@ -284,6 +284,17 @@ export function createHostRegistrars(state: PluginRegistryState) {
       reportRegistrationError(record, `runtime lifecycle cleanup must be a function: ${id}`);
       return;
     }
+    if (lifecycle.retireBuild !== undefined && typeof lifecycle.retireBuild !== "function") {
+      reportRegistrationError(record, `runtime lifecycle retireBuild must be a function: ${id}`);
+      return;
+    }
+    if (lifecycle.retireBuild && record.generationOverlap) {
+      reportRegistrationError(
+        record,
+        `runtime lifecycle retireBuild requires serialized replacement: ${id}`,
+      );
+      return;
+    }
     const inspection = getPluginRegistryInspectionResources(registry);
     const dispose = inspection ? lifecycle.dispose : undefined;
     if (dispose !== undefined && typeof dispose !== "function") {

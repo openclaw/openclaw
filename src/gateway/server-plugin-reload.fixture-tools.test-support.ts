@@ -19,6 +19,21 @@ export function pluginInstance(registry: PluginRegistry, id = "first") {
   return instance;
 }
 
+export function observeRetainedWork(instance: NonNullable<ReturnType<typeof getPluginInstance>>) {
+  const entered = createDeferredCore();
+  const wait = instance.waitForRetainedWork.bind(instance);
+  const observation = vi.spyOn(instance, "waitForRetainedWork").mockImplementation((...args) => {
+    const pending = wait(...args);
+    entered.resolve();
+    return pending;
+  });
+  return {
+    entered: entered.promise,
+    reject: entered.reject,
+    restore: () => observation.mockRestore(),
+  };
+}
+
 export function heldWork() {
   const entered = createDeferredCore();
   const release = createDeferredCore();

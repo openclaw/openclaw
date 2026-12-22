@@ -575,6 +575,8 @@ instance may omit them; feature-detect them before relying on instance cleanup.
 The existing `api.lifecycle.registerRuntimeLifecycle(...)` contract remains
 available for plugin-owned host state.
 
+For version-shared resources, register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle` without `generationOverlap`. After replacement, the successor closes the previous version's resources. On disable, the outgoing plugin closes its own. Same-version reloads skip retirement. After a timeout, retry once cleanup finishes. Restart the Gateway if cleanup fails or the host or successor lacks support.
+
 Diagnostic subscriptions made while a managed plugin is loading, registering,
 or running belong to that instance. OpenClaw automatically unsubscribes them
 when the instance is disposed, including after a failed load or replacement.

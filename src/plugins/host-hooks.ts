@@ -180,6 +180,7 @@ export type PluginSessionActionRegistration = {
 export type PluginRuntimeLifecycleRegistration = {
   id: string;
   description?: string;
+  retireBuild?: (ctx: { packageVersion: string }) => void | Promise<void>;
   /**
    * Releases this registration's resources after an owned inspection or ephemeral prepared runtime.
    * Raw loaders do not invoke this callback. Host cleanup notifications stay separate.

@@ -44,6 +44,7 @@ import {
   verifyAdmittedWorkBudgetIgnoresWallClockStep,
   verifyLateActiveCallDrainObservation,
 } from "./server-plugin-reload.active-call.test-support.js";
+import { registerBuildRetirementTests } from "./server-plugin-reload.build-retirement.test-support.js";
 import { verifyCancelledDrainRollbackLease } from "./server-plugin-reload.cancel-lease.test-support.js";
 import {
   verifyDecisionSelectionIsolation,
@@ -72,6 +73,7 @@ import {
 } from "./server-plugin-reload.memory.test-support.js";
 import {
   createRecoveryChannelManager,
+  expectSiblingUnchanged,
   createPluginReloadRecoveryFixture,
   verifyChannelReplacementContracts,
   verifyColdAccountReplacement,
@@ -189,11 +191,6 @@ function publicationFailure(outcome: string, failure: Error) {
   };
 }
 
-function expectSiblingRetained(fixture: RecoveryFixture) {
-  expect(fixture.siblingStart).toHaveBeenCalledOnce();
-  expect(fixture.siblingStop).not.toHaveBeenCalled();
-}
-
 async function startDiscovery(fixture: RecoveryFixture, minimal = false) {
   const discovery = await startGatewayDiscovery({
     ...(minimal ? { discovery: { mdns: { mode: "minimal" as const } } } : {}),
@@ -268,6 +265,8 @@ it.each(["gateway_stop", "runtime-lifecycle"] as const)(
   "reopens a shared resource closed by %s after a setting changes without restarting its sibling",
   (cleanup) => verifySharedResourceReplacement(createRecoveryFixture, cleanup),
 );
+
+registerBuildRetirementTests(createRecoveryFixture, cleanups);
 
 it("flushes failed candidate services before closing their shared resources", () =>
   verifyCandidateResourceCleanup(createRecoveryFixture));
@@ -525,7 +524,7 @@ it("does not reopen a sibling fenced before this replacement rolls back", async 
   expect(() => first.run(() => "stale")).toThrow("reloaded or disabled");
   const restored = pluginInstance(fixture.registryOwner.registry);
   expect(restored.run(() => "restored")).toBe("restored");
-  expectSiblingRetained(fixture);
+  expectSiblingUnchanged(fixture);
 });
 
 it.each(["OPENCLAW_SKIP_CHANNELS", "OPENCLAW_SKIP_PROVIDERS"])(
@@ -725,7 +724,7 @@ it.each(["rollback", "after-commit error", "late startup", "stop refused"] as co
             outcome === "stop refused" ? 1 : 2,
           );
           expect(registrations.sibling).toHaveLength(1);
-          expectSiblingRetained(fixture);
+          expectSiblingUnchanged(fixture);
         } finally {
           releaseStartup.resolve();
           await discovery.stop();
@@ -969,7 +968,7 @@ it("starts the first configured transcript capture after plugin reload", async (
       await vi.waitFor(() => expect(provider.watches).toHaveLength(1));
       await provider.waitForCapture(1, signal);
       expect(provider.watches[0]?.cfg).toEqual(config);
-      expectSiblingRetained(fixture);
+      expectSiblingUnchanged(fixture);
     } finally {
       await sidecars.stop();
     }
@@ -1040,7 +1039,7 @@ it.for(["replace", "remove", "disable", "rollback"] as const)(
         ]);
         expect(sibling.stop).toHaveBeenCalledTimes(change === "disable" ? 2 : 1);
         expect(first.stop).toHaveBeenCalledTimes(change === "disable" ? 1 : 0);
-        expectSiblingRetained(fixture);
+        expectSiblingUnchanged(fixture);
         expect(fixture.firstStart).toHaveBeenCalledOnce();
         expect(fixture.firstStop).not.toHaveBeenCalled();
         expect(providers.sibling).toHaveLength(1);

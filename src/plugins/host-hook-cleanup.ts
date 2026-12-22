@@ -141,6 +141,65 @@ function collectAgentHarnessIds(
   return harnessIds;
 }
 
+export async function retirePluginBuilds(params: {
+  previous: PluginRegistry;
+  next?: PluginRegistry;
+  pluginIds: ReadonlySet<string>;
+}): Promise<PluginHostCleanupResult> {
+  const failures: PluginHostCleanupFailure[] = [];
+  let cleanupCount = 0;
+  for (const { pluginId, lifecycle } of (params.next ?? params.previous).runtimeLifecycles) {
+    if (!params.pluginIds.has(pluginId) || !lifecycle.retireBuild) {
+      continue;
+    }
+    const previous = params.previous.plugins.find(
+      (record) => record.id === pluginId && record.status === "loaded",
+    );
+    const packageVersion = previous?.packageVersion;
+    if (!packageVersion) {
+      continue;
+    }
+    if (params.next) {
+      const next = params.next.plugins.find(
+        (record) => record.id === pluginId && record.status === "loaded",
+      );
+      if (
+        !next?.packageVersion ||
+        !previous.packageName?.trim() ||
+        next.packageName !== previous.packageName ||
+        next.packageVersion === packageVersion
+      ) {
+        continue;
+      }
+    }
+    const retire = lifecycle.retireBuild;
+    const hookId = `build:${lifecycle.id}`;
+    const retirement: NonNullable<PluginHostCleanupFailure["retirement"]> = {
+      version: packageVersion,
+      state: "pending",
+    };
+    try {
+      await withPluginHostCleanupTimeout(hookId, async () => {
+        try {
+          await runPluginCleanup(retire, () => retire({ packageVersion }));
+          retirement.state = "retired";
+        } catch (error) {
+          retirement.state = "failed";
+          throw error;
+        }
+      });
+      cleanupCount++;
+    } catch (cause) {
+      const message =
+        retirement.state === "pending"
+          ? `Plugin ${pluginId} ${packageVersion} is still retiring. Retry the reload after cleanup finishes.`
+          : `Could not retire plugin ${pluginId} ${packageVersion}. Restart the Gateway before using this plugin. ${formatErrorMessage(cause)}`;
+      failures.push({ pluginId, hookId, error: new Error(message, { cause }), retirement });
+    }
+  }
+  return { cleanupCount, failures };
+}
+
 /** Release callbacks before module disposal, independently of persistent-state retirement. */
 export async function runPluginHostLifecycleCleanup(params: {
   registry: PluginRegistry;
@@ -182,6 +241,14 @@ export async function runPluginHostLifecycleCleanup(params: {
     } catch (error) {
       failures.push({ pluginId, hookId, error });
     }
+  }
+  if (params.reason === "disable" && params.pluginId && params.shouldCleanup?.() !== false) {
+    const builds = await retirePluginBuilds({
+      previous: params.registry,
+      pluginIds: new Set([params.pluginId]),
+    });
+    cleanupCount += builds.cleanupCount;
+    failures.push(...builds.failures);
   }
   return { cleanupCount, failures };
 }

@@ -98,11 +98,6 @@ function requireCodexCompactionCapabilities<T extends AgentHarnessCompactParams>
   capabilities.assertActive();
   return { ...params, hostCapabilities: capabilities };
 }
-// Same versioned slot shared-client.ts writes; a bare name would let this harness call
-// another build's disposer after an in-process plugin update.
-const SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER = codexBuildSymbol(
-  "openclaw.codexAppServerClientDisposer",
-);
 const CODEX_APP_SERVER_CONTEXT_ENGINE_HOST_CAPABILITIES = [
   "bootstrap",
   "assemble-before-prompt",
@@ -125,13 +120,35 @@ type CodexAppServerAgentHarnessOptions = {
   sessionCatalogControlFactory?: CodexSessionCatalogControlFactory;
 };
 
-async function disposeSharedCodexAppServerClients(): Promise<void> {
-  const dispose = (
-    globalThis as typeof globalThis & {
-      [SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER]?: () => Promise<void>;
-    }
-  )[SHARED_CODEX_APP_SERVER_CLIENT_DISPOSER];
-  await dispose?.();
+async function disposeSharedCodexAppServerClients(version?: string): Promise<void> {
+  const dispose: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientDisposer", version),
+  );
+  if (typeof dispose === "function") {
+    await dispose();
+  }
+}
+
+export async function retireCodexAppServerBuild({
+  packageVersion,
+}: {
+  packageVersion: string;
+}): Promise<void> {
+  await disposeSharedCodexAppServerClients(packageVersion);
+  const state: unknown = Reflect.get(
+    globalThis,
+    codexBuildSymbol("openclaw.codexAppServerClientState", packageVersion),
+  );
+  if (
+    state &&
+    typeof state === "object" &&
+    "liveClients" in state &&
+    state.liveClients instanceof Set &&
+    state.liveClients.size > 0
+  ) {
+    throw new Error("The previous Codex app-server transport is still live.");
+  }
 }
 
 export function createCodexAppServerAgentHarness(

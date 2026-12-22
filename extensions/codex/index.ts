@@ -13,6 +13,7 @@ import { registerCodexCliMetadata } from "./cli-metadata.js";
 import {
   createCodexAppServerAgentHarness,
   createCodexAppServerNativeCompaction,
+  retireCodexAppServerBuild,
 } from "./harness.js";
 import { buildCodexMediaUnderstandingProvider } from "./media-understanding-provider.js";
 import codexProviderDiscovery from "./provider-discovery.js";
@@ -288,6 +289,10 @@ export default definePluginEntry({
       resolvePluginConfig: resolveCurrentPluginConfig,
       runtime: api.runtime,
     };
+    api.lifecycle.registerRuntimeLifecycle({
+      id: "codex-app-server",
+      retireBuild: retireCodexAppServerBuild,
+    });
     api.registerAgentHarness(createCodexAppServerAgentHarness(agentHarnessOptions), {
       nativeCompaction: createCodexAppServerNativeCompaction(agentHarnessOptions),
     });

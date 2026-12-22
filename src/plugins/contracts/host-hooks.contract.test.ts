@@ -71,6 +71,7 @@ import {
 import type { OpenClawPluginApi } from "../types.js";
 import { registerHostHookFixture } from "./host-hook-fixture.js";
 import { hostHookUiProjection } from "./test-helpers/host-hook-ui-projection.js";
+import { registerInvalidHostHooks } from "./test-helpers/invalid-host-hooks.js";
 
 function createHostHookFixtureRegistry() {
   return createPluginRegistryFixture({
@@ -972,26 +973,7 @@ describe("host-hook fixture plugin contract", () => {
 
   it("rejects duplicate runtime lifecycle and agent event subscription ids", () => {
     const { registry } = registerFixture("duplicate-host-hook-fixture", (api) => {
-      api.registerRuntimeLifecycle({ id: "cleanup", cleanup: () => undefined });
-      api.registerRuntimeLifecycle({ id: "cleanup", cleanup: () => undefined });
-      api.registerRuntimeLifecycle({
-        id: "bad-cleanup",
-        cleanup: "not-a-function" as never,
-      });
-      for (const subscription of [
-        { id: "events", streams: ["tool"] },
-        { id: "events", streams: ["error"] },
-        { id: "missing-handler", streams: ["tool"], handle: "not-a-function" as never },
-        { id: "bad-streams", streams: { length: 1, 0: "tool" } as never },
-      ]) {
-        api.registerAgentEventSubscription({ handle: () => undefined, ...subscription });
-      }
-      api.registerSessionSchedulerJob({
-        id: "bad-scheduler-cleanup",
-        sessionKey: "agent:main:main",
-        kind: "monitor",
-        cleanup: "not-a-function" as never,
-      });
+      registerInvalidHostHooks(api);
     });
 
     expect(registry.registry.runtimeLifecycles).toHaveLength(1);
@@ -1001,6 +983,7 @@ describe("host-hook fixture plugin contract", () => {
       "duplicate-host-hook-fixture",
       "runtime lifecycle already registered: cleanup",
       "runtime lifecycle cleanup must be a function: bad-cleanup",
+      "runtime lifecycle retireBuild must be a function: bad-retirement",
       "agent event subscription already registered: events",
       "agent event subscription registration requires id and handle",
       "agent event subscription streams must be an array of strings: bad-streams",

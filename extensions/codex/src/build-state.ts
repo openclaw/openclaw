@@ -5,8 +5,8 @@ import codexPluginPackage from "../package.json" with { type: "json" };
  * In-process restarts retain old records and callbacks for their old owners.
  * Local rebuilds without a version bump deliberately share the same state.
  */
-export function codexBuildSymbol(name: string): symbol {
-  return Symbol.for(`${name}@${codexPluginPackage.version}`);
+export function codexBuildSymbol(name: string, version = codexPluginPackage.version): symbol {
+  return Symbol.for(`${name}@${version}`);
 }
 
 export function defineCodexBuildState<T extends object>(name: string, create: () => T): () => T {
