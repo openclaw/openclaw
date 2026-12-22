@@ -244,10 +244,7 @@ export function registerDoctorRestorationRollbackTests(
           }),
         );
       } else {
-        expect(failure?.result.steps.flatMap((step) => step.failureFacts ?? [])).toEqual([
-          ...facts,
-          { check: "update", code: "update-failed" },
-        ]);
+        expect(failure?.result.steps.flatMap((step) => step.failureFacts ?? [])).toEqual(facts);
       }
       const recorded = getUpdateRun(run.runId, { env });
       expect(recorded?.status).toBe("rolled-back");
