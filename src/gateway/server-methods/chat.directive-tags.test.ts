@@ -3315,13 +3315,8 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
     };
   }
 
-  it("leaves text a stopped queued follow-up already saved out of its display", async () => {
-    const context = createChatContext();
-    const runs = context.chatRunState;
-    runs.retireBuffer("queued-source", ["saved"]);
-    runs.updateBuffer("queued-source", { itemId: "saved", text: "Saved." });
-    runs.updateBuffer("queued-source", { itemId: "tail", text: "Tail." });
-    const finalize = createChatSendLateReplyFinalizer({
+  function createQueuedSourceFinalizer(context: ChatContext) {
+    return createChatSendLateReplyFinalizer({
       context,
       accountId: undefined,
       terminalEntry: undefined,
@@ -3334,6 +3329,35 @@ describe("chat directive tag stripping for non-streaming final payloads", () => 
         sessionLoadOptions: { agentId: "main" },
       },
     });
+  }
+
+  it.each([
+    { notice: "Automatic work stopped.", expected: "Automatic work stopped." },
+    {
+      notice: "Failed at https://user:secret@example.test",
+      expected: "Failed at https://user:***@example.test",
+    },
+    { notice: undefined, expected: "Request failed." },
+  ])("broadcasts the queued follow-up failure as $expected", async ({ notice, expected }) => {
+    const context = createChatContext();
+    const finalize = createQueuedSourceFinalizer(context);
+    await finalize({
+      runId: "queued-followup-run",
+      clientRunId: "queued-source",
+      payloads: [],
+      completion: { kind: "failed", error: "Request failed.", notice },
+      isCurrent: () => true,
+    });
+    expect(lastBroadcastPayload(context)).toMatchObject({ state: "error", errorMessage: expected });
+  });
+
+  it("leaves text a stopped queued follow-up already saved out of its display", async () => {
+    const context = createChatContext();
+    const runs = context.chatRunState;
+    runs.retireBuffer("queued-source", ["saved"]);
+    runs.updateBuffer("queued-source", { itemId: "saved", text: "Saved." });
+    runs.updateBuffer("queued-source", { itemId: "tail", text: "Tail." });
+    const finalize = createQueuedSourceFinalizer(context);
     await finalize({
       runId: "queued-followup-run",
       clientRunId: "queued-source",
