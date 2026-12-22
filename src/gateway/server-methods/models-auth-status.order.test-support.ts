@@ -82,6 +82,10 @@ export function registerModelAuthOrderTests({
 
     it.each([
       {
+        params: { provider: "openai", agentId: "main 中文" },
+        message: 'unknown agent id "main 中文"',
+      },
+      {
         params: { provider: "openai", profileIds: ["openai:two", "openai:one"] },
         config: { auth: { order: { openai: ["openai:one", "openai:two"] } } },
         message: "auth configuration",

@@ -409,8 +409,23 @@ describe("sessions.search gateway method", () => {
     expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
   });
 
+  it("rejects rewritten agent selectors before transcript lookup", async () => {
+    const respond = await callSearch({
+      agentId: "work 中文",
+      query: "needle",
+      sessionKeys: ["main"],
+    });
+
+    expect(respond).toHaveBeenCalledWith(
+      false,
+      undefined,
+      expect.objectContaining({ code: "INVALID_REQUEST" }),
+    );
+    expect(searchSessionTranscriptsMock).not.toHaveBeenCalled();
+  });
+
   it("uses agentId to disambiguate an unscoped store key", async () => {
-    await callSearch({ agentId: "work", query: "needle", sessionKeys: ["main", "global"] });
+    await callSearch({ agentId: " WORK ", query: "needle", sessionKeys: ["main", "global"] });
 
     expect(searchSessionTranscriptsMock).toHaveBeenCalledWith({
       agentId: "work",
