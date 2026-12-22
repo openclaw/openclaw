@@ -291,30 +291,6 @@ it("restores visible unread, activity and glyph facts without retaining attentio
   ).toBeNull();
 });
 
-it("does not persist live activity from rows outside the saved page", () => {
-  const captured = snapshotSections(
-    [
-      {
-        id: "ungrouped",
-        rows: [displayRow("agent:main:visible", "Visible")],
-        renderHeader: false,
-        totalRowCount: 3,
-        visibleRowCount: 1,
-        visibleLimit: 1,
-        collapsedVisibleRowCount: 1,
-        hiddenRunning: true,
-        hiddenAttention: true,
-      },
-    ],
-    new Set(),
-  );
-  const serialized = JSON.stringify(captured);
-  expect(serialized).not.toContain("hiddenRunning");
-  expect(serialized).not.toContain("hiddenAttention");
-  const saved = parse(captured)?.sections[0];
-  expect(saved?.rows.map((row) => row.key)).toEqual(["agent:main:visible"]);
-});
-
 it("omits incognito-only section metadata and counts while preserving existing empty groups", () => {
   const visible = displayRow("agent:main:public", "Public");
   const hidden = { ...visible, key: "agent:main:private", incognito: true };

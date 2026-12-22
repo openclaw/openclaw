@@ -26,8 +26,6 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import {
-  rowDemandsVisibility,
-  RowVisibilityReason,
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
@@ -41,7 +39,6 @@ import {
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 import { areSessionCatalogsSettled, type SessionDataInputs } from "./session-data-catalog.ts";
 import type { SessionDataOwner } from "./session-data.ts";
-import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
@@ -104,8 +101,6 @@ export type SidebarVisibleSections = {
     renderHeader: boolean;
     continuesOnScroll?: boolean;
     hiddenIncognitoCount?: number;
-    hiddenRunning?: boolean;
-    hiddenAttention?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
@@ -687,9 +682,6 @@ export class SidebarSessionProjection {
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
-      let hiddenRunning =
-        collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity);
-      let hiddenAttention = false;
       let hiddenIncognitoCount = 0;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
@@ -707,10 +699,6 @@ export class SidebarSessionProjection {
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
           if (!shown && row.incognito) {
             hiddenIncognitoCount++;
-          }
-          if (!shown && section.id === "ungrouped") {
-            hiddenRunning ||= showsSessionActivity(row);
-            hiddenAttention ||= rowDemandsVisibility(row, RowVisibilityReason.Attention);
           }
           routeShapedWindow ||= shown !== ordinary;
           return shown;
@@ -741,8 +729,6 @@ export class SidebarSessionProjection {
         renderHeader,
         continuesOnScroll: flatOther,
         hiddenIncognitoCount,
-        hiddenRunning,
-        hiddenAttention,
       });
     });
     return {
