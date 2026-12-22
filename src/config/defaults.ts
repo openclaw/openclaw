@@ -284,7 +284,7 @@ export function applyModelDefaults(
 
         const api = raw.api ?? providerApi;
         const exact = resolveCatalogModel(providerId, id);
-        const vendor = !exact && api === "openai-completions" ? resolveVendorAlias(id) : undefined;
+        const vendor = exact ? undefined : resolveVendorAlias(id, { api });
         const defaults =
           vendor &&
           projectOpenAICompatibleDefaults(resolveCatalogModel(vendor.provider, vendor.id));
