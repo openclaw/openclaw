@@ -4,6 +4,7 @@ read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
   - You saw a degraded compaction warning
+  - You upgraded from a release that re-injected AGENTS.md sections after compaction
 title: "Compaction"
 ---
 
@@ -80,6 +81,19 @@ Built-in compaction keeps messages appended to its active branch while the check
 ## Recovering older detail
 
 When the agent has the `sessions_search` and `sessions_history` tools, the checkpoint ends with a note telling it how to recover exact details from the saved conversation: search the current session with `sessions_search`, then read around the hit with `sessions_history`, including tool output. The agent is told not to guess.
+
+## Workspace rules across compaction
+
+Built-in OpenClaw compaction replaces conversation history only. Workspace bootstrap files such as `AGENTS.md` are injected into the system prompt, not into the conversation, so compaction does not remove them. Rules, preferences, and limits stated **in the conversation** are preserved best effort in the checkpoint's **Constraints** section instead.
+
+Earlier releases could re-inject selected `AGENTS.md` sections after each compaction through `compaction.postCompactionSections`, capped by `contextLimits.postCompactionMaxChars`. Those settings are retired: compaction no longer re-injects `AGENTS.md` excerpts, and `openclaw doctor --fix` removes the retired keys. Whether a workspace file is supplied on a given request depends on the harness, run mode, and configuration. OpenClaw's built-in compaction never rewrites or re-supplies these instructions — nothing like the old selected-section refresh happens anymore. One compaction side effect does exist: on the embedded harness, a compaction record can change whether normal bootstrap is skipped, as described below.
+
+- Embedded runs inject workspace files subject to `contextInjection`, `bootstrapMaxChars`, and `bootstrapTotalMaxChars`. With `contextInjection: "continuation-skip"`, a continuation after a completed bootstrap turn skips workspace injection. A compaction record written after that completion ends the shortcut: the completed turn no longer counts, so the next requests fall back to normal bootstrap resolution — workspace files are supplied again — until a new full bootstrap turn completes. `contextInjection: "never"` keeps injection off on every turn, before and after compaction. See [Workspace and bootstrap](/gateway/config-agents/workspace-and-bootstrap).
+- On the native Codex harness, compaction and instruction loading both belong to Codex, and two separate instruction sources exist. First, when the run has a native filesystem environment, Codex loads the execution folder's `AGENTS.md` natively as project guidance, rendered as a user-role context fragment, following Codex's trust and precedence rules, and Codex can rebuild that project context during native compaction. Second, OpenClaw adds a bounded `AGENTS.md` snapshot to the thread-level developer instructions when execution uses another folder, or when the turn is restricted by tool policy (tools not disabled, not a message-only reply, not a lightweight bootstrap turn). On a same-folder restricted turn there is no native filesystem environment, so native discovery cannot read the workspace and that snapshot is what carries the workspace rules instead. Neither source is guaranteed on every run.
+
+To check whether workspace files were injected and how much of each survived truncation, use [`/context list` or `/context detail`](/concepts/context). A recorded result is measured: each file reports `OK`, `TRUNCATED`, `MISSING`, or `NATIVE/UNVERIFIED` with raw and injected character counts. Treat the other outputs as estimates, not proof — without a cached run report the commands show an on-demand estimate, and a `NATIVE/UNVERIFIED` row (native Codex project-doc delivery) reports only a local file size with `injected unknown`.
+
+Instructions guide the model; they do not enforce anything. For restrictions that must hold — deployments, credentials, spending — use sandbox, tool policy, and scoped credentials instead of prompt rules. See [Sandbox vs tool policy vs elevated](/gateway/sandbox-vs-tool-policy-vs-elevated).
 
 ## When the checkpoint fails
 
@@ -164,6 +178,7 @@ Before compaction, OpenClaw can run a silent turn that saves durable context to 
 - [Agent loop](/concepts/agent-loop): the turn lifecycle that triggers auto-compaction.
 - [Session](/concepts/session): session management and lifecycle.
 - [Session pruning](/concepts/session-pruning): trimming tool results.
+- [System prompt](/concepts/system-prompt): where workspace bootstrap files are injected.
 - [Context](/concepts/context): how context is built for agent turns.
 - [Context engines](/concepts/context-engine): pluggable context assembly.
 - [Hooks](/automation/hooks/event-types): internal compaction events (`session:compact:before`, `session:compact:after`).
