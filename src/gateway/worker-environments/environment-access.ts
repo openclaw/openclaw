@@ -707,7 +707,6 @@ export function createWorkerEnvironmentProcessObservation(options: {
   ) => {
     assertCurrent();
     const initial = options.store.get(input.environmentId);
-    // A device process keeps the build it launched with; only installed bundles track the Gateway's.
     const expected =
       initial && !usesGatewayWorkerBundle(initial)
         ? initial.bootstrapReceipt

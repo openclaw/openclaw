@@ -217,7 +217,6 @@ describe("worker environment runtime upgrades", () => {
   );
 
   it("leaves a paired device on its recorded build after a Gateway update", async () => {
-    // The recorded receipt is an older Gateway's bundle install.
     const h = await setupUpgrade("node", "attached", undefined, undefined, "device");
     await h.service.reconcileOnce();
     expect(testState.prepareInstallation).not.toHaveBeenCalled();

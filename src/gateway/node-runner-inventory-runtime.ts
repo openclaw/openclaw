@@ -209,7 +209,6 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
-      // Only cloud nodes report an installed bundle; a paired device runs its own installation.
       const installed = state.bundleStatusByConn.get(node.connId);
       requesterProcessStopByNodeId.set(
         node.nodeId,

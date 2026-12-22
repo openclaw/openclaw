@@ -20,7 +20,6 @@ export function listRetainedWorkerBundleHashes(params: {
   >[];
   placements: WorkerSessionPlacementRecord[];
 }): string[] {
-  // A device running its own installation records the Gateway build but never needs its archive.
   const localDevices = new Set(
     params.environments
       .filter(
