@@ -371,7 +371,7 @@ export const slackQaReactionGlyphNativeScenario: SlackQaScenarioImplementation =
       expectReply: true,
       input: [
         `<@${sutUserId}> use the message tool exactly once to react to this message.`,
-        'Set action to "react", channel to "slack", and emoji to exactly "✅".',
+        'Set action to "react", channel to "slack", final to false, and emoji to exactly "✅".',
         "Do not substitute a shortcode.",
         `After the reaction succeeds, reply with only this exact marker: ${token}`,
       ].join(" "),
