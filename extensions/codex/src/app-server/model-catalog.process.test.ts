@@ -42,6 +42,7 @@ describe.skipIf(process.platform === "win32")("Codex model discovery process lif
     vi.stubEnv("CODEX_ACCESS_TOKEN", "");
     vi.stubEnv("CODEX_API_KEY", "");
     vi.stubEnv("OPENAI_API_KEY", "synthetic-environment-key");
+    vi.stubEnv("OPENAI_BASE_URL", undefined);
     await fs.mkdir(nativeHome, { recursive: true });
     await fs.writeFile(
       path.join(nativeHome, "auth.json"),
@@ -90,6 +91,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
         notifyAccountUpdated();
       }
       result = { data: [{ id: "synthetic-model", model: "synthetic-model", displayName: "Synthetic model", description: "Fixture", hidden: false, isDefault: true, defaultReasoningEffort: "medium", inputModalities: ["text"], supportedReasoningEfforts: [] }], nextCursor: null };
+    } else if (message.method === "config/read") {
+      result = { config: { model_provider: "openai" }, origins: {} };
     } else if (message.method === "account/read") {
       // Native account-auth serialization drains login notifications before this response.
       if (pendingStartupNotification) {
@@ -114,6 +117,7 @@ process.stdin.on("end", () => process.exit(0));
       ["environment", "apiKey", 1],
       ["api-key-profile", "apiKey", 1],
       ["subscription-profile", "chatgpt", 1],
+      ["subscription-token", "chatgpt", 1],
       ["account-change", undefined, 1, "--change-during-list"],
       ["account-change-after-startup", "chatgpt", 1, "--change-after-startup"],
       ["absent-key", undefined, 0],
@@ -123,18 +127,24 @@ process.stdin.on("end", () => process.exit(0));
     ] as const) {
       const agentDir = path.join(root, mode);
       vi.stubEnv("OPENAI_API_KEY", mode === "absent-key" ? "" : "synthetic-environment-key");
-      if (mode === "api-key-profile" || mode === "subscription-profile") {
+      const subscription = {
+        ...createCodexTestOAuthProfile("synthetic-catalog-account"),
+        expires: Date.now() + 60 * 60_000,
+      };
+      const credentials = {
+        "api-key-profile": { type: "api_key", provider: "openai", key: "synthetic-profile-key" },
+        "subscription-profile": subscription,
+        "subscription-token": { type: "token", provider: "openai", token: subscription.access },
+      } as const;
+      if (
+        mode === "api-key-profile" ||
+        mode === "subscription-profile" ||
+        mode === "subscription-token"
+      ) {
         upsertAuthProfile({
           agentDir,
           profileId: "openai:catalog",
-          credential:
-            mode === "api-key-profile"
-              ? { type: "api_key", provider: "openai", key: "synthetic-profile-key" }
-              : {
-                  type: "token",
-                  provider: "openai",
-                  token: createCodexTestOAuthProfile("synthetic-catalog-account").access,
-                },
+          credential: credentials[mode],
         });
       }
       const config = { auth: { order: { openai: ["openai:catalog"] } } };
@@ -162,7 +172,12 @@ process.stdin.on("end", () => process.exit(0));
       try {
         const result = await catalog.load(params, pluginConfig);
         const readiness = catalog.read(
-          { ...params, provider: "openai", modelId: "synthetic-model" },
+          {
+            ...params,
+            provider: "openai",
+            modelId: "synthetic-model",
+            authProfileId: "openai:catalog",
+          },
           pluginConfig,
         );
         if (mode === "account-change") {
@@ -171,6 +186,14 @@ process.stdin.on("end", () => process.exit(0));
           continue;
         }
         check(readiness?.accountType).toBe(accountType);
+        check(readiness?.observedRoute).toEqual(
+          mode === "subscription-profile"
+            ? {
+                api: "openai-chatgpt-responses",
+                baseUrl: "https://chatgpt.com/backend-api/codex",
+              }
+            : undefined,
+        );
         check(result.outcomes).toEqual([
           {
             provider: "openai",

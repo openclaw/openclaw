@@ -71,6 +71,7 @@ async function prepare(
   runParams: Partial<Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["runParams"]> = {},
   resolveModel: (cfg?: OpenClawConfig) => Model = () => initialModel,
   native?: AgentHarness,
+  observedRoutes?: Parameters<typeof prepareEmbeddedRunAuthPlan>[0]["observedRoutes"],
 ) {
   let model = initialModel;
   let harness: AgentHarnessImplementation = native ?? openClawHarness;
@@ -101,6 +102,7 @@ async function prepare(
         agentDir,
         workspaceDir: state.workspaceDir,
         nativeModelOwned: native !== undefined,
+        observedRoutes,
         ...stores,
         getAgentHarness: () => harness,
         setAgentHarness: (next) => {
@@ -174,6 +176,58 @@ it.each([
     expect(result.lockedProfileId).toBe(source === "user" ? profileId : undefined);
   },
 );
+
+it("prepares an observed Codex subscription route for the ordered profile", async () => {
+  readCodexCliCredentialsCachedMock.mockReturnValue(null);
+  const profileId = "openai:selected";
+  await state.writeAuthProfiles({
+    version: 1,
+    profiles: {
+      [profileId]: {
+        type: "oauth",
+        provider: "openai",
+        access: "fixture-access",
+        refresh: "fixture-refresh",
+        expires: Date.now() + 60_000,
+      },
+      "openai:platform": { type: "api_key", provider: "openai", key: "fixture-key" },
+    },
+  });
+  const config = { auth: { order: { openai: [profileId, "openai:platform"] } } };
+  const model = { ...platformModel, id: "gpt-future-native", baseUrl: "" };
+  const readModelCatalogReadiness = vi.fn(({ authProfileId }: { authProfileId?: string }) =>
+    authProfileId === profileId
+      ? {
+          accountType: "chatgpt",
+          observedRoute: { api: subscriptionModel.api, baseUrl: subscriptionModel.baseUrl },
+        }
+      : undefined,
+  );
+  const harness: AgentHarness = {
+    ...openClawHarness,
+    id: "codex",
+    authBootstrap: "harness",
+    readModelCatalogReadiness,
+  };
+  const { prepared } = await prepare(model, config, {}, undefined, harness, [
+    { api: platformModel.api, baseUrl: platformModel.baseUrl },
+  ]);
+
+  expect(readModelCatalogReadiness).toHaveBeenCalledWith({
+    config,
+    agentId: "main",
+    agentDir,
+    workspaceDir: state.workspaceDir,
+    provider: "openai",
+    modelId: model.id,
+    authProfileId: profileId,
+  });
+  expect(prepared.activePreparedAuthPlan).toMatchObject({
+    forwardedAuthProfileId: profileId,
+    selectedAuthMode: "oauth",
+    modelRoute: { authRequirement: "subscription" },
+  });
+});
 
 it("prepares a LiteLLM turn while Anthropic credentials await migration", async () => {
   await state.writeJson("agents/main/agent/auth-profiles.json", {

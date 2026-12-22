@@ -4,6 +4,7 @@ import {
   providerOwnsDynamicModelPreparation,
   resolveProviderAuthProfileId,
 } from "../../../plugins/provider-runtime.js";
+import { resolveDefaultAgentId } from "../../agent-scope.js";
 import type { AuthProfileStore } from "../../auth-profiles.js";
 import { resolveExternalCliAuthOverlayScopeFromSelection } from "../../auth-profiles/external-cli-auth-selection.js";
 import { resolveSharedNativeLoginRoute } from "../../harness/support.js";
@@ -220,11 +221,35 @@ export async function prepareEmbeddedRunAuthPlan(params: {
       });
       return { plan, attempts: [{ kind: "implicit", plan }] };
     }
+    const profileId =
+      lockedProfileId ?? runParams.config?.auth?.order?.[params.provider]?.[0]?.trim();
+    const runtime = params.preparedModelRuntime;
+    const observationConfig = runtime?.observationConfig ?? runParams.config;
+    const catalogRoute =
+      params.nativeModelOwned &&
+      profileId &&
+      observationConfig &&
+      (!runtime || runtime.isCurrent()) &&
+      attemptAuthProfileStore.profiles[profileId]?.type === "oauth"
+        ? harness.readModelCatalogReadiness?.({
+            config: observationConfig,
+            agentId:
+              runtime?.agentId ?? runParams.agentId ?? resolveDefaultAgentId(observationConfig),
+            agentDir: params.agentDir,
+            workspaceDir: params.workspaceDir,
+            provider: params.provider,
+            modelId: params.modelId,
+            authProfileId: profileId,
+          })?.observedRoute
+        : undefined;
+    const observedRoutes = catalogRoute
+      ? [...(params.observedRoutes ?? []), catalogRoute]
+      : params.observedRoutes;
     const prepared = prepareAgentRuntimeAuth({
       provider: params.provider,
       modelId: params.modelId,
-      ...(params.observedRoutes
-        ? { observedRoutes: params.observedRoutes }
+      ...(observedRoutes
+        ? { observedRoutes }
         : { modelApi: params.model.api, modelBaseUrl: params.model.baseUrl }),
       requestTransportOverrides: params.requestStreamTransportOverrides,
       config: runParams.config,

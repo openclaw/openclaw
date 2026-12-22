@@ -5,7 +5,10 @@ import { createCodexAppServerModelCatalog } from "./model-catalog.js";
 import { listAllCodexAppServerModels } from "./models.js";
 import { probeCodexNativeAuth } from "./native-auth.js";
 import { withCodexAppServerJsonClient } from "./request.js";
-import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
+import {
+  CodexAppServerLocalRequestCancellationError,
+  CodexAppServerRpcError,
+} from "./rpc-error.js";
 
 vi.mock("./models.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./models.js")>()),
@@ -117,6 +120,68 @@ describe("Codex app-server model catalog", () => {
       expect(read()).toBeUndefined();
     },
   );
+
+  it.each([
+    { label: "built-in subscription", config: {}, expected: true },
+    { label: "unavailable effective config", config: undefined, expected: false },
+    {
+      label: "custom ChatGPT host",
+      config: { chatgpt_base_url: "https://example.test/backend-api/" },
+      expected: false,
+    },
+    {
+      label: "custom OpenAI host",
+      config: { openai_base_url: "https://example.test/v1" },
+      expected: false,
+    },
+    {
+      label: "custom catalog",
+      config: { model_catalog_json: "/fixture/models.json" },
+      expected: false,
+    },
+    { label: "custom provider", config: { model_provider: "local" }, expected: false },
+  ])("qualifies route evidence for $label", async ({ config, expected }) => {
+    const profileId = "openai:subscription";
+    profiles.store = {
+      version: 1,
+      profiles: {
+        [profileId]: {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 60_000,
+        },
+      },
+    };
+    rpc.request.mockImplementation(async ({ method }) => {
+      if (method !== "config/read") {
+        return { account: { type: "chatgpt" }, requiresOpenaiAuth: true };
+      }
+      if (!config) {
+        throw new CodexAppServerRpcError({ code: -32_601, message: "Unknown method" }, method);
+      }
+      return { config, origins: {} };
+    });
+    listModelsMock.mockResolvedValue(opaqueCatalog());
+    const pluginConfig = { appServer: { homeScope: "agent" } };
+
+    expect((await owner.load(catalogParams, pluginConfig)).entries).toHaveLength(1);
+    const { observedRoute } = read({ authProfileId: profileId }, pluginConfig) ?? {};
+    expect(observedRoute).toEqual(
+      expected
+        ? {
+            api: "openai-chatgpt-responses",
+            baseUrl: "https://chatgpt.com/backend-api/codex",
+          }
+        : undefined,
+    );
+    expect(read({ authProfileId: "openai:other" }, pluginConfig)).toEqual({
+      accountType: "chatgpt",
+    });
+    rpc.epoch += 1;
+    expect(read({ authProfileId: profileId }, pluginConfig)).toBeUndefined();
+  });
 
   it.each([
     {

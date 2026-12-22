@@ -5,6 +5,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type {
   ProviderModelRouteAuthRequirement,
   ProviderModelRouteRuntimePolicy,
+  ProviderModelRouteSource,
   ProviderRouteOverridePresence,
 } from "../../plugin-sdk/provider-model-types.js";
 import type { McpToolCatalog } from "../agent-bundle-mcp-catalog.types.js";
@@ -654,8 +655,19 @@ type AgentHarnessContract<
     serviceTiers: readonly string[];
   }): readonly string[];
   readModelCatalogReadiness?(
-    params: AgentHarnessModelCatalogParams & { provider: string; modelId: string },
-  ): { accountType: string; authMode?: string } | undefined;
+    params: AgentHarnessModelCatalogParams & {
+      provider: string;
+      modelId: string;
+      authProfileId?: string;
+    },
+  ):
+    | {
+        accountType: string;
+        authMode?: string;
+        /** A current route observed for the requested host credential, when supplied. */
+        observedRoute?: ProviderModelRouteSource;
+      }
+    | undefined;
 };
 
 /**
