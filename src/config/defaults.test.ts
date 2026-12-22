@@ -367,6 +367,22 @@ describe("applyModelDefaults catalog seeding", () => {
     expect(model.compat).toBeUndefined();
   });
 
+  it.each([
+    ["gpt-5.6-sol", {}, 4096],
+    ["openai/gpt-5.6-sol", {}, 4096],
+    ["gpt-5.6-sol", { maxTokens: 8192 }, 8192],
+    ["gpt-5.6-sol", { contextWindow: 2048 }, 2048],
+  ] as const)("applies the provider output default to %s with %j", (id, overrides, expected) => {
+    const openai = {
+      baseUrl: "https://gateway.example/v1",
+      maxTokens: 4096,
+      models: [{ id, name: id, ...overrides }],
+    };
+    // Config accepts partial model rows before materialization.
+    const config = { models: { providers: { openai: openai as ModelProviderConfig } } };
+    expect(materializedModel(config, catalogRegistry).maxTokens).toBe(expected);
+  });
+
   it("keeps authored metadata authoritative over the catalog row", () => {
     const model = materializedModel(
       withModels([
