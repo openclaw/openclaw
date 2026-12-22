@@ -20,7 +20,10 @@ import { promptAnswerMediaKind, promptInputMedia } from "../media/prompt-image-i
 import { recordRunInjectedInputDevice } from "../plugins/hook-requester-device.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { markReplyOperationUserReplyAccepted } from "./reply-operation-accepted-reply.js";
-import { noteReplyOperationSteeredUserInput } from "./reply-operation-steered-input.js";
+import {
+  noteReplyOperationSteeredUserInput,
+  recordAcceptedSteeredInput,
+} from "./reply-operation-steered-input.js";
 import type { ReplyToolAuthorityRoute } from "./session-controller.backend-contracts.js";
 import {
   replyMessageInjectionTargetOwner,
@@ -36,6 +39,7 @@ import {
 } from "./session-controller.contracts.js";
 import { resolveReplyBackendMessageInjectionRejection } from "./session-controller.message-injection-backend.js";
 import { resolveReplyMessageInjectionFailure } from "./session-controller.message-injection-failure.js";
+import { noteSteerSource } from "./session-controller.original-reply.js";
 import {
   getSessionControllerOperation,
   getAttachedBackendAttachment,
@@ -173,10 +177,12 @@ export function captureReplyMessageInjectionTarget(
         getAttachedBackendAttachment(operation) === backendAttachment
           ? resolveReplyMessageInjectionRejection({ ...params, operation, childReport })
           : { reason: "no_active_run" },
+      recordSteerSource: (profileId) => noteSteerSource(operation, profileId),
       recordAccepted: (options) => {
         operation.watchdog.progress("source_arrival");
         operation.markSteeredInputAccepted({ inboundAudio: options?.inboundAudio === true });
       },
+      recordUserInput: (recorder) => recordAcceptedSteeredInput(operation, recorder),
       acceptUserReply: (expectation) => {
         markReplyOperationUserReplyAccepted(operation, expectation);
         noteReplyOperationSteeredUserInput(operation);
@@ -394,6 +400,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     assertCurrent,
     allowPendingUserInputAnswer: requestedPendingUserInputAnswer,
     inboundAudio,
+    orchestratorProfileId,
     ...backendOptions
   } = options ?? {};
   const incomingRequester = incomingOverlay
@@ -630,6 +637,12 @@ async function beginPreparedReplyMessageInjectionTarget(
       return;
     }
     acceptanceSettled = true;
+    if (accepted) {
+      owner.recordSteerSource?.(orchestratorProfileId);
+    }
+    if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
+      owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
+    }
     if (
       accepted &&
       resolved.backend.supportsUserReplyPromotion === true &&

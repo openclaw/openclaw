@@ -115,6 +115,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
   membership.onMembershipChange(() => {
     revisions.invalidate();
     revisions.invalidateDisclosure();
+    revisions.invalidateTaskPublication();
   });
   let materializedCount = 0;
   let scope: ReturnType<typeof rowScope.prepareSessionRowScopes>;

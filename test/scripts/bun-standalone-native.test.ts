@@ -745,6 +745,61 @@ console.log("full-ws loaded without node_modules");
     ]);
   });
 
+  it("ships the declared Chrome MCP program for disk execution", () => {
+    const { root, pkg, writeManifest } = fixture();
+    const program = "build/src/bin/chrome-devtools-mcp.js";
+    pkg(
+      "chrome-devtools-mcp",
+      { type: "module", main: "build/src/index.js" },
+      {
+        LICENSE: "license",
+        [program]: 'import { version } from "../version.js"; console.log(version);',
+        "build/src/index.js": "export {};",
+        "build/src/version.js": 'export const version = "from disk";',
+        "build/src/version.d.ts": "unused types",
+        "build/src/version.js.map": "unused map",
+        "build/src/devtools/guide.md": "runtime guide",
+        "skills/usage.md": "unused skill",
+      },
+    );
+    writeManifest({ name: "openclaw" });
+    const plugin = path.join(root, "dist/extensions/browser");
+    writeManifest(
+      { name: "@openclaw/browser", dependencies: { "chrome-devtools-mcp": "1" } },
+      plugin,
+    );
+    const { context, finalized } = evaluate(nativeAdapter(root), {}, root);
+    Object.assign(context, { embedded: () => undefined, commonJsEntries: new Set() });
+    runStandaloneBootstrap(
+      createStandaloneRequireAdapter({ runtimeRoot: root, embeddedPaths: {} }).bootstrap,
+      context,
+    );
+    pruneStandaloneRuntime(planStandaloneRuntime(root, finalized.files));
+    const load = context["__openclawStandaloneCreateRequire"](
+      createRequire,
+      path.join(plugin, "index.js"),
+    );
+
+    const resolved = load.resolve(`chrome-devtools-mcp/${program}`);
+    const child = spawnSync(process.execPath, [resolved], { encoding: "utf8" });
+    expect(child.stdout, child.stderr).toBe("from disk\n");
+    const directory = "native/chrome-devtools-mcp@1.0.0/chrome-devtools-mcp";
+    expect(
+      finalized.files.map((file: { destination: string }) => file.destination).toSorted(),
+    ).toEqual(
+      [
+        "LICENSE",
+        program,
+        "build/src/devtools/guide.md",
+        "build/src/index.js",
+        "build/src/version.js",
+        "package.json",
+      ]
+        .map((name) => `${directory}/${name}`)
+        .toSorted(),
+    );
+  });
+
   it("loads exported package subpaths from the image after removing node_modules", () => {
     const { root, pkg, writeManifest } = fixture();
     const dependency = pkg(
@@ -823,7 +878,7 @@ console.log("full-ws loaded without node_modules");
       entry,
       `import { r as load } from "./runtime.mjs";
       export const library = load("runtime-library");
-      export const esmLibrary = load("esm-library");
+      export const esmLibrary = load(\`esm-library\`);
       export const childCli = load.resolve("child-cli");
       export const native = load.resolve("native-helper");
       export const metadata = load("metadata-only/package.json");
@@ -833,6 +888,9 @@ console.log("full-ws loaded without node_modules");
     adapter.discover([path.relative(root, entry)]);
     expect(adapter.additionalModuleEntries).toContain(
       path.relative(root, path.join(library, "index.js")),
+    );
+    expect(adapter.additionalModuleEntries).toContain(
+      path.relative(root, path.join(esmLibrary, "index.mjs")),
     );
     expect(adapter.commonJsEntries).toContain(path.relative(root, path.join(library, "index.js")));
     expect(adapter.additionalModuleEntries).not.toContain(

@@ -230,6 +230,12 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             captured.mutation = undefined;
             captured.epoch++;
           } else {
+            // A later delta cannot establish which rows survived an uncertain commit.
+            captured.rows.clear();
+            captured.devices = Object.create(null);
+            captured.nodes = undefined;
+            captured.revision = undefined;
+            captured.complete = false;
             captured.blocked = true;
             void nativeStopped?.then(() => {
               if (captured.mutation === mutation) {
@@ -286,8 +292,12 @@ function nodePrincipal(device: PairedDevice | null, binding: DevicePairingBindin
   );
 }
 
+function confirmedHeldLifetime(publication: Publication | undefined, deviceId: string) {
+  return publication?.rows.has(deviceId) ? publication.nodeLifetimes.get(deviceId) : undefined;
+}
+
 export function peekPublishedNodePairingLifetime(deviceId: string) {
-  return publications.get(resolveOpenClawStateSqlitePath())?.nodeLifetimes.get(deviceId);
+  return confirmedHeldLifetime(publications.get(resolveOpenClawStateSqlitePath()), deviceId);
 }
 
 export function findPublishedNodePairingLifetime(
@@ -301,7 +311,7 @@ export function findPublishedNodePairingLifetime(
   if (!publication || publication.blocked || publication.mutation) {
     return undefined;
   }
-  const held = publication.nodeLifetimes.get(deviceId);
+  const held = confirmedHeldLifetime(publication, deviceId);
   if (held) {
     return held;
   }

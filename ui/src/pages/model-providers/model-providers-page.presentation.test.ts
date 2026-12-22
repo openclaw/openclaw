@@ -1,9 +1,10 @@
 /* @vitest-environment jsdom */
 
 import { createRouter } from "@openclaw/uirouter";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import * as providerData from "./data.ts";
 import * as loginData from "./login-providers.ts";
@@ -24,10 +25,7 @@ import {
 } from "./model-providers-page.test-support.tsx";
 import { page as modelsRoute, type ModelProvidersRouteData } from "./route.ts";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it.each(["edit", "add"] as const)(
   "keeps %s credential typing independent of a 1,000-model presentation",
