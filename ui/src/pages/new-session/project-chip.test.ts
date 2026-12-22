@@ -26,8 +26,10 @@ describe("What chip state", () => {
       recents: [],
       projectQuery: query,
     });
-    expect(state.recents).toHaveLength(expectedRecents);
-    expect(state.showWorkspace).toBe(showWorkspace);
+    expect(state.recentItems()).toHaveLength(expectedRecents);
+    expect(
+      state.recentItems().some((row) => row.kind === "folder" && row.folder === "/workspace"),
+    ).toBe(showWorkspace);
   });
 
   it.each([
@@ -42,7 +44,7 @@ describe("What chip state", () => {
       recents: [],
       projectQuery,
     });
-    expect(state.showWorkspace).toBe(true);
+    expect(state.recentItems()).toMatchObject([{ kind: "folder", folder: workspace }]);
   });
 
   it("omits project recents already shown in the project list", () => {
@@ -69,7 +71,11 @@ describe("What chip state", () => {
       projectQuery: "",
     });
 
-    expect(state.recents).toEqual([folderRecent, repositoryRecent]);
+    expect(state.recentItems()).toEqual([
+      { kind: "folder", folder: "/workspace", displayName: "workspace" },
+      folderRecent,
+      repositoryRecent,
+    ]);
     expect(state.label).toBe("acme-labs/console");
   });
 
@@ -94,10 +100,13 @@ describe("What chip state", () => {
     }));
     const params = { folder: "", workspace, selectedRemoteProject: null, recents };
     const state = resolveProjectChip({ ...params, projectQuery: "" });
-    expect(state.recents).toEqual(expected.map((index) => recents[index]));
-    expect(state.showWorkspace).toBe(expected.length === 4);
+    const expectedRows = expected.map((index) => recents[index]);
+    if (workspace === "/workspace") {
+      expectedRows.unshift({ kind: "folder", folder: workspace, displayName: "workspace" });
+    }
+    expect(state.recentItems()).toEqual(expectedRows);
     const filtered = resolveProjectChip({ ...params, projectQuery: "FOLDER-7" });
-    expect(filtered.recents).toEqual([recents[7]]);
+    expect(filtered.recentItems()).toEqual([recents[7]]);
   });
 
   it.each([

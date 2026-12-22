@@ -322,6 +322,34 @@ suite.define(() => {
     expect(pendingLabel).toBe("Atlas");
   });
 
+  it("orders all recent folders before limiting the preview, keeping the workspace", async () => {
+    const page = await openPage();
+    const recents = ["Delta", "Echo", "Golf", "Foxtrot", "Zulu", "Alpha"].map((displayName) => ({
+      kind: "folder" as const,
+      displayName,
+      folder: `/work/${displayName}`,
+    }));
+    await installMockGateway(page, {
+      workspace: "/work/Console",
+      featureMethods: startupFeatures("projects.list"),
+      methodResponses: { "projects.list": { projects: [], recents } },
+    });
+    await page.goto(suite.server.baseUrl + "new");
+    await page.locator("#new-session-project-trigger").click();
+    const picker = page.locator(".new-session-page__project-popover");
+    const rows = picker.locator('[data-value="workspace"], [data-value^="recent:"]');
+    const names = () => rows.evaluateAll((nodes) => nodes.map((row) => row.textContent?.trim()));
+    const order = picker.getByRole("combobox", { name: "Sort projects and folders" });
+    const recent = ["Console", "Delta", "Echo", "Golf", "Foxtrot"];
+    await expect.poll(names).toEqual(recent);
+    await order.selectOption("name");
+    await expect.poll(names).toEqual(["Alpha", "Console", "Delta", "Echo", "Foxtrot"]);
+    await order.selectOption("reverse");
+    await expect.poll(names).toEqual(["Zulu", "Golf", "Foxtrot", "Echo", "Console"]);
+    await order.selectOption("recent");
+    await expect.poll(names).toEqual(recent);
+  });
+
   it("keeps and disambiguates recent locations with the same basename", async () => {
     const page = await openPage();
     const gateway = await installMockGateway(page, {

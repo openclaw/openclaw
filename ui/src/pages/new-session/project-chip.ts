@@ -29,6 +29,8 @@ export type DraftRemoteProject = Readonly<{
   projectId?: string;
 }>;
 
+type RecentPlace = Exclude<ProjectRecent, { kind: "project" }>;
+
 export function resolveProjectChip(params: {
   folder: string;
   workspace: string;
@@ -39,28 +41,13 @@ export function resolveProjectChip(params: {
   freshWorkspace?: boolean;
 }): Readonly<{
   label: string;
-  recents: readonly Exclude<ProjectRecent, { kind: "project" }>[];
-  showWorkspace: boolean;
+  recentItems: (compare?: (a: RecentPlace, b: RecentPlace) => number) => RecentPlace[];
   search: ReturnType<typeof projectSearch>;
 }> {
   const folder = params.folder.trim();
   const selectedProject = params.selectedProject;
   const query = params.projectQuery.trim();
   const search = projectSearch(query);
-  const recents = params.recents.filter((recent) => recent.kind !== "project");
-  const workspaceRecent = recents.find(
-    (recent) => recent.kind === "folder" && recent.folder === params.workspace,
-  );
-  const showWorkspace =
-    Boolean(params.workspace) && !workspaceRecent && search.matches(params.workspace);
-  const visibleRecents = query
-    ? recents.filter((recent) =>
-        search.matches(recent.displayName, recent.kind === "folder" ? recent.folder : recent.url),
-      )
-    : recents.slice(0, showWorkspace ? 4 : 5);
-  if (!query && workspaceRecent && !visibleRecents.includes(workspaceRecent)) {
-    visibleRecents[visibleRecents.length - 1] = workspaceRecent;
-  }
   return {
     label: params.freshWorkspace
       ? t("newSession.newWorkspace")
@@ -72,7 +59,32 @@ export function resolveProjectChip(params: {
             ? pathDisplayName(folder)
             : pathDisplayName(params.workspace) || t("newSession.folderPlaceholder"),
     search,
-    recents: visibleRecents,
-    showWorkspace,
+    recentItems(compare) {
+      const places = params.recents.filter((row) => row.kind !== "project");
+      let workspace = places.find(
+        (row) => row.kind === "folder" && row.folder === params.workspace,
+      );
+      if (params.workspace && !workspace) {
+        workspace = {
+          kind: "folder",
+          folder: params.workspace,
+          displayName: pathDisplayName(params.workspace),
+        };
+        places.unshift(workspace);
+      }
+      if (compare) {
+        places.sort(compare);
+      }
+      if (query) {
+        return places.filter((row) =>
+          search.matches(row.displayName, row.kind === "folder" ? row.folder : row.url),
+        );
+      }
+      const preview = places.slice(0, 5);
+      if (workspace && !preview.includes(workspace)) {
+        preview[4] = workspace;
+      }
+      return preview;
+    },
   };
 }

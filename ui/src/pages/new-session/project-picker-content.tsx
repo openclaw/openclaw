@@ -21,7 +21,6 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { isComposingKeyboardEvent, recordCompositionEnd } from "../../lib/ime.ts";
 import { handleNavigationClick } from "../../lib/navigation-click.ts";
-import { pathDisplayName } from "../../lib/path-display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { createIntersectionObserver } from "../../lib/reactive/observers.ts";
 import { SessionMenuItem } from "./cloud-target-view.tsx";
@@ -136,17 +135,9 @@ export function ProjectPickerContent(props: ProjectChipProps) {
     const cloneInput = projectCloneInput(props.params.place.browser.projectQuery);
     const query = props.params.place.browser.projectQuery.trim();
     const browseNeedsAdmin = !props.params.place.browseAvailable() && !props.params.place.isAdmin();
-    const recentItems = cloneInput ? [] : [...props.state.recents];
-    if (workspace && props.state.showWorkspace) {
-      recentItems.unshift({
-        kind: "folder",
-        folder: workspace,
-        displayName: pathDisplayName(workspace),
-      });
-    }
-    if (sort() !== "recent") {
-      recentItems.sort(byName);
-    }
+    const recentItems = cloneInput
+      ? []
+      : props.state.recentItems(sort() === "recent" ? undefined : byName);
     const recentSuffixes = disambiguate(recentItems, (recent) => recent.displayName, [
       (recent) => (recent.kind === "folder" ? parentFolderDisplayName(recent.folder) : undefined),
       (recent) => (recent.kind === "folder" ? recent.folder : undefined),
