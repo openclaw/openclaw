@@ -100,6 +100,10 @@ export async function agentExecCommand(
     toolCalls: toolBudget.toolCalls,
   });
   let commandResult: AgentExecCommandResult;
+  let cleanupError: unknown;
+  const recordCleanupError = (error: unknown) => {
+    cleanupError = error;
+  };
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
   let restoreEnvironment: (() => void) | undefined;
@@ -318,6 +322,7 @@ export async function agentExecCommand(
             onlineAlternative: "Omit --state-dir to use isolated temporary state.",
             signal: abortSignal,
             runLocal: run,
+            onCleanupError: recordCleanupError,
           }),
     );
     signal.throwIfAborted();
@@ -346,15 +351,11 @@ export async function agentExecCommand(
     });
   }
 
-  let cleanupError: unknown =
-    runtimeCleanup.outcome === "uncertain"
-      ? new Error(
-          "Agent runtime cleanup did not settle; state ownership retained until this process exits",
-        )
-      : undefined;
-  const recordCleanupError = (error: unknown) => {
-    cleanupError = error;
-  };
+  if (runtimeCleanup.outcome === "uncertain") {
+    cleanupError ??= new Error(
+      "Agent runtime cleanup did not settle; state ownership retained until this process exits",
+    );
+  }
   if (!cleanupError && temporaryDatabaseScope) {
     const { waitForLocalBackgroundWork } = await import("../cli/local-state-owner.js");
     await waitForLocalBackgroundWork(abortSignal);

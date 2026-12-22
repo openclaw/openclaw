@@ -95,6 +95,7 @@ export async function runWithLocalStateOwner<T>(params: {
   timeoutMs?: number | null;
   expectFinal?: boolean;
   requireLocalBackendSharedAuth?: boolean;
+  onCleanupError?: (error: unknown) => void;
   onGatewayResponse?: (request: GatewayRequestFunction, signal: AbortSignal) => Promise<void>;
   onGatewaySignalAbort?: (request: GatewayRequestFunction) => Promise<void>;
   onForeignOwner?:
@@ -455,14 +456,7 @@ export async function runWithLocalStateOwner<T>(params: {
       const { createAgentCleanupScope } = await import("../agents/run-cleanup-timeout.js");
       const cleanup = createAgentCleanupScope();
       let uncertainCleanup = false;
-      try {
-        return await (resources ?? lock).run(() =>
-          cleanup.run(() => runLocal(lock.assertCurrent, true)),
-        );
-      } catch (error) {
-        uncertainCleanup = hasCommandProcessCleanupError(error);
-        throw error;
-      } finally {
+      const closeOwnedState = async () => {
         uncertainCleanup ||= cleanup.outcome === "uncertain";
         if (resources) {
           await waitForLocalBackgroundWork(
@@ -473,6 +467,16 @@ export async function runWithLocalStateOwner<T>(params: {
         const retained = uncertainCleanup ? tryBorrowGatewayStateOwner(databasePath) : undefined;
         await lock.release();
         retained?.assertCurrent();
+      };
+      try {
+        return await (resources ?? lock).run(() =>
+          cleanup.run(() => runLocal(lock.assertCurrent, true)),
+        );
+      } catch (error) {
+        uncertainCleanup = hasCommandProcessCleanupError(error);
+        throw error;
+      } finally {
+        await closeOwnedState().catch(params.onCleanupError);
       }
     };
     return selection ? await withDatabaseEngineSelection(selection, runOwned) : await runOwned();
