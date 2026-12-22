@@ -561,16 +561,17 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       sessionKey,
       storePath: params.storePath,
     };
-    const transcriptSource = (
-      await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands })
-    ).firstUserMessage;
+    const replyOnly = deferred && !params.userMessage.trim();
+    const transcriptSource = replyOnly
+      ? null
+      : (await readSessionTitleFieldsFromTranscriptAsync(transcriptScope, { skillCommands }))
+          .firstUserMessage;
     assertMemoryCurrent();
     const transcriptText = transcriptSource ?? "";
     const currentText = resolveSessionTitleSource(params.currentUserMessage ?? "", skillCommands);
-    const worktreeSource = resolveSessionTitleSource(
-      entry.pendingWorktree?.titleSource ?? "",
-      skillCommands,
-    );
+    const worktreeSource = replyOnly
+      ? null
+      : resolveSessionTitleSource(entry.pendingWorktree?.titleSource ?? "", skillCommands);
     const sourceText =
       (deferred &&
       transcriptText &&

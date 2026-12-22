@@ -409,6 +409,7 @@ it("does not save a deferred title across a reset that preserves the session id"
 it("names a confirmed audio-only opening from the visible reply", async () => {
   await withTitle({}, async ({ cfg, context, scope, append, reply, finish }) => {
     const anchor = await append("");
+    await append("Unrelated later question");
     const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
     scheduleChatDashboardSessionTitle(
       {
