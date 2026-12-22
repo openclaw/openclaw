@@ -295,7 +295,7 @@ it("continues the selected import after a failed read and model reply, then retr
   const notes = [
     "The lab closes on Mondays. Visitors must be escorted.",
     "The label is Rowan.",
-    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026 at 17:00 UTC.\nThe studio opened in Sept 2025.\nThe printer arrived yesterday.\nThe pass expires on 2026-03-03T17:00:00+00:00.\nThe permit starts at 2026-03-03T17:00:00Z.\nThe badge expires on March 3, 2026 at 12:00 -05:00.",
+    "2026-03-03: Alice joined the platform team.\nBob moved to Zurich.\nMay shipped parcel #204812 today.\nIris left on March 3, 2026 at 17:00 UTC.\nThe studio opened in Sept 2025.\nThe printer arrived yesterday.\nThe pass expires on 2026-03-03T17:00:00+00:00.\nThe permit starts at 2026-03-03T17:00:00Z.\nThe badge starts on March 3, 2026 at 09:00 -05:00 and expires at 12:00 -05:00.",
   ];
   for (const [index, text] of notes.entries()) {
     await writeFile(path.join(workspace, "memory", `2026-03-0${index + 1}.md`), text);
@@ -368,7 +368,8 @@ it("continues the selected import after a failed read and model reply, then retr
               },
               {
                 kind: "fact",
-                excerpt: "The badge expires on March 3, 2026 at 12:00 -05:00.",
+                excerpt:
+                  "The badge starts on March 3, 2026 at 09:00 -05:00 and expires at 12:00 -05:00.",
                 expires_at: "2026-03-03T17:00:00Z",
               },
             ];
@@ -434,7 +435,7 @@ it("continues the selected import after a failed read and model reply, then retr
   for (const [query, field] of [
     ["pass expires", "expires_at"],
     ["permit starts", "valid_from"],
-    ["badge expires", "expires_at"],
+    ["badge", "expires_at"],
   ] as const) {
     const { hits } = await f.ui("grep", { query, kind: "claim", lifecycle: "all" });
     expect(hits).toHaveLength(1);

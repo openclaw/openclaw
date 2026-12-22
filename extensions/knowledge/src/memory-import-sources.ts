@@ -146,27 +146,31 @@ function dailyNoteDay(sourcePath: string) {
 
 function matchesSourceInstant(text: string, value: string) {
   const instants = text.match(/\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:\d{2})/gu);
-  if (!instants) {
-    const clock = /\b(\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)\s*(UTC|Z|[+-]\d{2}:\d{2})\b/iu.exec(
-      text,
-    );
-    if (!clock) {
-      return undefined;
-    }
-    const zone = clock[2]!.length === 6 ? clock[2]! : "Z";
-    const midnight = Date.parse(`1970-01-01T00:00:00${zone}`);
-    if (!Number.isFinite(midnight) || !validSourceDate(value)) {
-      return false;
-    }
-    const day = new Date(Date.parse(value) - midnight).toISOString().slice(0, 10);
-    return (
-      statesCalendarDate(text, day) && Date.parse(`${day}T${clock[1]}${zone}`) === Date.parse(value)
-    );
+  const parsed = Date.parse(value);
+  if (
+    instants?.some((stamp) => {
+      const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
+      return validSourceDate(instant) && Date.parse(instant) === parsed;
+    })
+  ) {
+    return true;
   }
-  return instants.some((stamp) => {
-    const instant = stamp.replace(/T(\d{2}:\d{2})(?=Z|[+-])/u, "T$1:00");
-    return validSourceDate(instant) && Date.parse(instant) === Date.parse(value);
-  });
+  let found = Boolean(instants);
+  for (const [, clock, offset] of text.matchAll(
+    /\b(\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?)\s*(UTC|Z|[+-]\d{2}:\d{2})\b/giu,
+  )) {
+    found = true;
+    const zone = offset?.length === 6 ? offset : "Z";
+    const midnight = Date.parse(`1970-01-01T00:00:00${zone}`);
+    if (!Number.isFinite(midnight) || !Number.isFinite(parsed)) {
+      continue;
+    }
+    const day = new Date(parsed - midnight).toISOString().slice(0, 10);
+    if (statesCalendarDate(text, day) && Date.parse(`${day}T${clock}${zone}`) === parsed) {
+      return true;
+    }
+  }
+  return found ? false : undefined;
 }
 
 export function dailyNoteClaims(sourcePath: string, learning: MemoryImportLearning) {
