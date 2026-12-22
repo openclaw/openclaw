@@ -24,6 +24,7 @@ import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveConfiguredRoute } from "./inference-route.js";
@@ -633,7 +634,7 @@ describe("setup activation credentials and configuration", () => {
         throw new Error(
           codex
             ? "fixture provider unavailable"
-            : "401 invalid_api_key: fixture provider rejected the request",
+            : renderClassifiedAssistantRequestFailureCopy({ code: "api_key_rejected" }),
         );
       });
       expect(await setup.activate(codex ? "codex-cli" : "provider-auth")).toMatchObject({
@@ -652,7 +653,8 @@ describe("setup activation credentials and configuration", () => {
         const saved = (await setup.detect()).candidates.find((candidate) =>
           candidate.kind.startsWith("saved-auth:"),
         );
-        expect(saved).toMatchObject({ modelRef, credentials: true });
+        expect(saved).toMatchObject({ modelRef, credentials: false, recommended: false });
+        expect(saved?.detail).not.toContain("No new sign-in is needed");
         assert.ok(saved, "Setup did not offer the saved sign-in for retry");
         kind = saved.kind;
       }
@@ -665,10 +667,38 @@ describe("setup activation credentials and configuration", () => {
         expect(setup.run.mock.calls[1]?.[0].agentHarnessRuntimeOverride).toBe("codex");
         expect((await readSnapshot()).sourceConfig.plugins?.entries?.codex?.enabled).toBe(true);
       } else {
-        expect(setup.readProfile()?.[1]).toMatchObject(credential);
+        const profile = setup.readProfile();
+        assert.ok(profile);
+        expect(profile[1]).toMatchObject(credential);
+        expect(readAuthStore(setup.agentDir).usageStats?.[profile[0]]?.signInRejected).toBeFalsy();
       }
     },
   );
+
+  it.each([
+    {
+      reason: "model permission failure",
+      error: "403 Forbidden: insufficient permissions",
+      auth: undefined,
+    },
+    {
+      reason: "rejected request override",
+      error: "401 invalid_api_key",
+      auth: { mode: "authorization-bearer" as const, token: "override" },
+    },
+  ])("does not reject the saved key for a $reason", async ({ auth, error }) => {
+    const setup = await fixture({ authMethod: "api_key" });
+    if (auth) {
+      assert(setup.config.models?.providers?.openai);
+      setup.config.models.providers.openai.request = { auth };
+      await writeConfig(setup, setup.config);
+    }
+    setup.run.mockRejectedValueOnce(new Error(error));
+    expect(await setup.activate()).toMatchObject({ ok: false, status: "auth" });
+    const saved = setup.readProfile();
+    assert.ok(saved);
+    expect(readAuthStore(setup.agentDir).usageStats?.[saved[0]]?.signInRejected).toBeFalsy();
+  });
 
   it("retries a sign-in saved with catalog-only inputs and request settings", async () => {
     const setup = await fixture();
@@ -761,7 +791,9 @@ describe("setup activation credentials and configuration", () => {
     await saveProfile(setup, originalProfileId, configured, originalCredential);
     const before = `${JSON.stringify(configured)}\n`;
     await writeConfig(setup, before);
-    setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: replacement rejected"));
+    setup.run.mockRejectedValueOnce(
+      new Error('401 {"error":{"message":"The API key you provided is invalid."}}'),
+    );
 
     const result = await setup.activate();
 
@@ -772,11 +804,14 @@ describe("setup activation credentials and configuration", () => {
       originalProfileId,
     ]);
     expect(store.profiles[originalProfileId]).toEqual(originalCredential);
-    expect(setup.readProfile()?.[1]).toMatchObject({ ...credential, setup: { replacement: true } });
     const saved = setup.readProfile();
     assert.ok(saved, "The rejected replacement was not saved");
     const [savedId, savedCredential] = saved;
     expect(savedId).not.toBe(originalProfileId);
+    expect(savedCredential).toMatchObject({ ...credential, setup: { replacement: true } });
+    const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
+    const retry = (await setup.detect()).candidates.find((entry) => entry.kind === retryKind);
+    expect(retry).toMatchObject({ credentials: false, recommended: false });
     expect(
       buildAuthHealthSummary({ store, cfg: configured }).profiles.find(
         (profile) => profile.profileId === savedId,
@@ -812,7 +847,6 @@ describe("setup activation credentials and configuration", () => {
     expect(auth.apiKey).toBe("working-original-key");
     expect(setup.run).toHaveBeenCalledOnce();
 
-    const retryKind = `saved-auth:${encodeURIComponent(savedId)}` as const;
     const declined = await setup.activate(retryKind);
     expect(declined).toMatchObject({ ok: false });
     expect(setup.prompter.confirm).toHaveBeenCalledExactlyOnceWith(
