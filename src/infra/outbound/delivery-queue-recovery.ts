@@ -1202,7 +1202,7 @@ export async function recoverLiveFinalDelivery(
     },
     stateContext,
   );
-  if (outcome.value.status === "recovered") {
+  if (outcome.value.status !== "failed") {
     return outcome.value;
   }
   const pending = await loadUnfinishedDelivery(entry.id, params.stateDir, stateContext);
@@ -1211,7 +1211,7 @@ export async function recoverLiveFinalDelivery(
       { ...params, entry: pending, error: pending.lastError ?? "delivery retry budget exhausted" },
       stateContext,
     );
-    if (settled === "moved-to-failed" && outcome.value.status === "failed") {
+    if (settled === "moved-to-failed") {
       outcome.value.error.queueCustody = "released";
     }
   }
