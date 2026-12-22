@@ -378,6 +378,9 @@ if (process.argv[2] === "run") {
     candidate: inspect("candidate"), negative: inspect("negative"), future: inspect("future"), original: inspect("original") }));
 }
 `,
+      ...(process.platform === "linux"
+        ? { shasum: "#!/bin/sh\necho unexpected-shasum >&2\nexit 1\n" }
+        : {}),
       npm: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";
@@ -441,6 +444,10 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
         : [`dist/${artifact.source.expectedMissingChunk}`],
     });
     const roles = ["candidate", "negative", "future", "original"];
+    const inputs = fs.readFileSync(path.join(fixtureDirectory, "inputs.txt"), "utf8");
+    for (const role of roles) {
+      expect(inputs).toContain(`${artifact[role].sha256}  `);
+    }
     expect(roles.map((role) => artifact[role].sha256)).toEqual([
       firstFixture.targetSha256,
       negativeFixture.targetSha256,
