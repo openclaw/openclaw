@@ -289,7 +289,7 @@ Official iOS builds send push through an external relay, so the Gateway never re
 1. Install the official iOS app and pair it to the Gateway.
 2. The app publishes `push.apns.register` once it has an APNs token, the operator session is connected, and relay registration succeeds.
 3. `push.test`, reconnect wakes, and wake nudges then use the stored relay registration. Connecting to a different Gateway registers again.
-4. After APNs `410 Unregistered`, reopen the app with notifications enabled. The Gateway offers one renewal per pairing until it restarts. If the handle changes, confirm delivery on the phone with `push.test`; registration alone does not prove delivery.
+4. After APNs `410 Unregistered`, reopen the app with notifications enabled. Until restart, the Gateway offers one renewal per pairing and skips sends to the original and four most recently rejected replacement handles. Evicted handles can retry without another renewal. Confirm delivery on the phone with `push.test`.
 
 Custom relays need a separate iOS build whose relay URL matches the Gateway's `gateway.push.apns.relay.baseUrl` (env override: `OPENCLAW_APNS_RELAY_BASE_URL`). See [relay-backed push setup](/gateway/configuration/common-tasks). The `OPENCLAW_PUSH_RELAY_BASE_URL` build-time env var affects only local and sandbox iOS builds.
 

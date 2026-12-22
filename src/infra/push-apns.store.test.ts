@@ -2,6 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDirectChatContext } from "../gateway/server-chat.agent-events.test-helpers.js";
+import {
+  maybeWakeNodeWithApns,
+  maybeSendNodeWakeNudge,
+} from "../gateway/server-methods/nodes.wake.js";
 import { pushHandlers } from "../gateway/server-methods/push.js";
 import { registerNodeApnsEvent } from "../gateway/server-node-events-apns.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -142,9 +146,16 @@ describe("push APNs registration store", () => {
     const generation = pairDevice(nodeId, "a");
     const gatewayDeviceId = mockApnsRelayIdentity().deviceId;
     const relayOrigin = "https://relay.example.test";
+    let configuredUrl = relayOrigin;
+    const getRuntimeConfig = () => ({
+      gateway: { push: { apns: { relay: { baseUrl: configuredUrl } } } },
+    });
+    const configureRelay = (url: string) => {
+      configuredUrl = url;
+    };
     const publish = (fields: Record<string, unknown> = {}, key = generation) =>
       registerNodeApnsEvent(
-        { logGateway: { warn: vi.fn() } },
+        { logGateway: { warn: vi.fn() }, getRuntimeConfig },
         nodeId,
         { ...relayParams, gatewayDeviceId, relayOrigin, ...fields },
         {
@@ -165,11 +176,7 @@ describe("push APNs registration store", () => {
         client: null,
         req: { type: "req", id: "test", method: "push.test" },
         isWebchatConnect: () => false,
-        context: createDirectChatContext({
-          getRuntimeConfig: () => ({
-            gateway: { push: { apns: { relay: { baseUrl: relayOrigin } } } },
-          }),
-        }),
+        context: createDirectChatContext({ getRuntimeConfig }),
       });
       expect(respond).toHaveBeenCalledWith(
         true,
@@ -184,7 +191,7 @@ describe("push APNs registration store", () => {
       await expect(push()).resolves.toMatchObject(rejection);
       expect(send).toHaveBeenCalledOnce();
     };
-    return { nodeId, publish, push, reject };
+    return { nodeId, publish, push, reject, configureRelay };
   }
 
   it("does not acknowledge the same relay enrollment after APNs reports Unregistered", async () => {
@@ -211,7 +218,9 @@ describe("push APNs registration store", () => {
       "relay_renew_once",
       "relay_registration_stale",
     ]);
-    await reject();
+    const repeat = mockApnsRelayFetch({ ok: true, status: 200 });
+    await expect(push()).resolves.toMatchObject({ ok: false, status: 410, reason: "Unregistered" });
+    expect(repeat).not.toHaveBeenCalled();
     await expect(publish({ sendGrant: "rotated-grant" })).resolves.toBe("relay_registration_stale");
     await expect(load(nodeId)).resolves.toEqual(row);
     const replacement = { relayHandle: "replacement", sendGrant: "replacement-grant" };
@@ -287,6 +296,99 @@ describe("push APNs registration store", () => {
     await expect(publish()).resolves.toBe("pairing-changed");
     await expect(publish({}, next)).resolves.toBe("registered");
   });
+
+  it("refuses all four rejected destinations, including the intermediate third handle", async () => {
+    const { publish, reject } = await pairedRelay();
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    for (const relayHandle of ["first-replacement", "middle", "latest"]) {
+      await expect(publish({ relayHandle })).resolves.toBe("registered");
+      await reject();
+      await expect(publish({ relayHandle })).resolves.toBe("relay_registration_stale");
+    }
+    await expect(publish({ relayHandle: "middle" })).resolves.toBe("relay_registration_stale");
+    for (const relayHandle of [relayParams.relayHandle, "first-replacement", "latest"]) {
+      await expect(publish({ relayHandle })).resolves.toBe("relay_registration_stale");
+    }
+    await expect(publish({ relayHandle: "fresh" })).resolves.toBe("registered");
+  });
+
+  it("evicts the oldest of four subsequent destinations without unpinning the original or rearming renewal", async () => {
+    const { publish, reject } = await pairedRelay();
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    for (const relayHandle of ["b", "c", "d", "e", "f"]) {
+      await expect(publish({ relayHandle })).resolves.toBe("registered");
+      await reject();
+      await expect(publish({ relayHandle })).resolves.toBe("relay_registration_stale");
+    }
+    for (const relayHandle of [relayParams.relayHandle, "c", "d", "e", "f"]) {
+      await expect(publish({ relayHandle })).resolves.toBe("relay_registration_stale");
+    }
+    await expect(publish({ relayHandle: "genuinely-new" })).resolves.toBe("registered");
+    await expect(publish({ relayHandle: "b" })).resolves.toBe("registered");
+    await reject();
+    await expect(publish({ relayHandle: "b" })).resolves.toBe("relay_registration_stale");
+    await expect(publish()).resolves.toBe("relay_registration_stale");
+  });
+
+  it("returns the first real 410 and avoids repeated relay calls for stale wakes and alerts", async () => {
+    const { nodeId, publish, push } = await pairedRelay(false, "wake-history-phone");
+    const cfg = {
+      gateway: { push: { apns: { relay: { baseUrl: "https://relay.example.test" } } } },
+    };
+    const rejection = { ok: false, status: 410, reason: "Unregistered" };
+    const first = mockApnsRelayFetch({ ...rejection, apnsId: "first-response" });
+    await expect(push()).resolves.toMatchObject({ ...rejection, apnsId: "first-response" });
+    expect(first).toHaveBeenCalledOnce();
+
+    const network = mockApnsRelayFetch({ ok: true, status: 200, apnsId: "new-response" });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await expect(maybeWakeNodeWithApns(nodeId, { cfg, force: true })).resolves.toMatchObject({
+        path: "send-error",
+        apnsStatus: 410,
+        apnsReason: "Unregistered",
+      });
+      await expect(push()).resolves.toMatchObject({ ...rejection, apnsId: undefined });
+    }
+    await expect(maybeSendNodeWakeNudge(nodeId, { cfg })).resolves.toMatchObject({
+      sent: false,
+      reason: "apns-not-ok",
+      apnsStatus: 410,
+      apnsReason: "Unregistered",
+    });
+    expect(network).not.toHaveBeenCalled();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    await expect(publish({ relayHandle: "healthy-rotation" })).resolves.toBe("registered");
+    await expect(push()).resolves.toMatchObject({ ok: true, status: 200, apnsId: "new-response" });
+    expect(network).toHaveBeenCalledOnce();
+  });
+
+  it.each(["environment", "config"])(
+    "does not replay a cached 410 on another configured relay (%s) for a legacy row without an origin",
+    async (source) => {
+      const { publish, reject, push, configureRelay } = await pairedRelay();
+      const selectRelay = (url: string) =>
+        source === "config" ? configureRelay(url) : vi.stubEnv("OPENCLAW_APNS_RELAY_BASE_URL", url);
+      selectRelay("https://one.example.test");
+      await expect(publish({ relayOrigin: undefined })).resolves.toBe("registered");
+      await reject();
+      await expect(publish({ relayOrigin: undefined })).resolves.toBe("relay_renew_once");
+      const network = mockApnsRelayFetch({ ok: true, status: 200 });
+      await expect(push()).resolves.toMatchObject({
+        ok: false,
+        status: 410,
+        reason: "Unregistered",
+      });
+      expect(network).not.toHaveBeenCalled();
+      selectRelay("https://two.example.test");
+      await expect(push()).resolves.toMatchObject({ ok: true, status: 200 });
+      expect(network).toHaveBeenCalledOnce();
+      await expect(publish({ relayOrigin: undefined })).resolves.toBe("registered");
+      selectRelay("https://one.example.test");
+      await expect(publish({ relayOrigin: undefined })).resolves.toBe("relay_registration_stale");
+    },
+  );
 
   it("round-trips direct and sandbox relay fields including relay origin", async () => {
     const relay = await registerRelay({

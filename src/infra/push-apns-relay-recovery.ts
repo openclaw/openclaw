@@ -16,14 +16,38 @@ export class StaleRelayRegistrationError extends Error {
   }
 }
 
-type Rejection = { first: string; replacement?: string; latest: string; offerRenewal: boolean };
+const RECENT_REPLACEMENT_LIMIT = 4;
+type Rejection = { original: string; recent: Set<string>; offerRenewal: boolean };
 const rejected = new WeakMap<object, Rejection>();
 
-function destination(registration: RelayApnsRegistration, gatewayId: string) {
+function remembers(state: Rejection | undefined, fingerprint: string) {
+  return state !== undefined && (state.original === fingerprint || state.recent.has(fingerprint));
+}
+
+function remember(pairing: object, fingerprint: string) {
+  const state = rejected.get(pairing);
+  if (!state) {
+    rejected.set(pairing, { original: fingerprint, recent: new Set(), offerRenewal: true });
+  } else if (!remembers(state, fingerprint)) {
+    state.recent.add(fingerprint);
+    if (state.recent.size > RECENT_REPLACEMENT_LIMIT) {
+      const oldest = state.recent.values().next();
+      if (!oldest.done) {
+        state.recent.delete(oldest.value);
+      }
+    }
+  }
+}
+
+function destination(
+  registration: RelayApnsRegistration,
+  gatewayId: string,
+  legacyOrigin: string | undefined,
+) {
   return sha256Hex(
     JSON.stringify([
       gatewayId,
-      registration.relayOrigin,
+      registration.relayOrigin ?? legacyOrigin,
       registration.installationId,
       registration.topic,
       registration.environment,
@@ -39,7 +63,7 @@ export function captureRelayPublication(nodeId: string, gatewayId: string, gener
     return undefined;
   }
   return {
-    admit(registration: ApnsRegistration) {
+    admit(registration: ApnsRegistration, legacyOrigin: string | undefined) {
       if (registration.transport !== "relay") {
         return;
       }
@@ -49,8 +73,8 @@ export function captureRelayPublication(nodeId: string, gatewayId: string, gener
       ) {
         throw new ApnsRegistrationPairingChangedError();
       }
-      const handle = destination(registration, gatewayId);
-      if (state.first === handle || state.replacement === handle || state.latest === handle) {
+      const handle = destination(registration, gatewayId, legacyOrigin);
+      if (remembers(state, handle)) {
         const offer = state.offerRenewal;
         state.offerRenewal = false;
         throw new StaleRelayRegistrationError(
@@ -67,6 +91,7 @@ export function captureRelayPublication(nodeId: string, gatewayId: string, gener
 export async function captureRelayRejection(
   registration: RelayApnsRegistration,
   gatewayId: string,
+  relayBaseUrl: string,
 ) {
   const source = apnsRelayReadSource(registration);
   if (!source || !source.isCurrent()) {
@@ -81,32 +106,28 @@ export async function captureRelayRejection(
   if (!pairing) {
     return undefined;
   }
-  return async (requireCurrent: () => Promise<void>) =>
-    apnsRegistrationQueue.enqueue(registration.nodeId, async () => {
-      if (!source.isCurrent()) {
-        return;
-      }
-      const current = await loadApnsRegistration(registration.nodeId, source.stateDir);
-      await requireCurrent();
-      if (
-        current?.transport !== "relay" ||
-        current.updatedAtMs !== registration.updatedAtMs ||
-        current.sendGrant !== registration.sendGrant ||
-        destination(current, gatewayId) !== destination(registration, gatewayId) ||
-        !source.isCurrent() ||
-        lifetime() !== pairing
-      ) {
-        return;
-      }
-      const handle = destination(current, gatewayId);
-      const state = rejected.get(pairing);
-      if (state) {
-        if (state.first !== handle) {
-          state.replacement ??= handle;
+  const fingerprint = destination(registration, gatewayId, relayBaseUrl);
+  const currentPairing = () => source.isCurrent() && lifetime() === pairing;
+  const knownStale = () => currentPairing() && remembers(rejected.get(pairing), fingerprint);
+  return {
+    knownStale,
+    record: (requireCurrent: () => Promise<void>) =>
+      apnsRegistrationQueue.enqueue(registration.nodeId, async () => {
+        if (!currentPairing() || remembers(rejected.get(pairing), fingerprint)) {
+          await requireCurrent();
+          return;
         }
-        state.latest = handle;
-      } else {
-        rejected.set(pairing, { first: handle, latest: handle, offerRenewal: true });
-      }
-    });
+        const current = await loadApnsRegistration(registration.nodeId, source.stateDir);
+        await requireCurrent();
+        if (
+          current?.transport === "relay" &&
+          current.updatedAtMs === registration.updatedAtMs &&
+          current.sendGrant === registration.sendGrant &&
+          destination(current, gatewayId, relayBaseUrl) === fingerprint &&
+          currentPairing()
+        ) {
+          remember(pairing, fingerprint);
+        }
+      }),
+  };
 }

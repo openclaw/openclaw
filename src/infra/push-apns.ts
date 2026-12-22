@@ -523,7 +523,18 @@ async function sendApnsPush(
     const registration = relayParams.registration;
     const gatewayIdentity = await loadOrCreateProcessDeviceIdentityAsync();
     await requireCurrentApnsSend(lifecycleControls);
-    const recordRejection = await captureRelayRejection(registration, gatewayIdentity.deviceId);
+    const rejection = await captureRelayRejection(
+      registration,
+      gatewayIdentity.deviceId,
+      relayParams.relayConfig.baseUrl,
+    );
+    await requireCurrentApnsSend(lifecycleControls);
+    if (rejection?.knownStale()) {
+      return toPushResult({
+        registration,
+        response: { ok: false, status: 410, reason: "Unregistered" },
+      });
+    }
     const signedAtMs = Date.now();
     const bodyJson = JSON.stringify({
       relayHandle: registration.relayHandle,
@@ -540,7 +551,6 @@ async function sendApnsPush(
         bodyJson,
       ].join("\n"),
     );
-    await requireCurrentApnsSend(lifecycleControls);
     const timeoutSignal = AbortSignal.timeout(relayParams.relayConfig.timeoutMs);
     const signal = lifecycleControls.signal
       ? AbortSignal.any([lifecycleControls.signal, timeoutSignal])
@@ -615,7 +625,7 @@ async function sendApnsPush(
       body.reason === "Unregistered" &&
       (body.environment === undefined || body.environment === registration.environment)
     ) {
-      await recordRejection?.(() => requireCurrentApnsSend(lifecycleControls));
+      await rejection?.record(() => requireCurrentApnsSend(lifecycleControls));
     }
     return result;
   }

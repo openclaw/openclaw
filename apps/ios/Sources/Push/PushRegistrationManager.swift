@@ -156,7 +156,7 @@ actor PushRegistrationManager {
         gatewayIdentity: PushRelayGatewayIdentity?,
         agentFinished: Bool,
         replacing rejectedPayload: String? = nil,
-        isCurrent: @MainActor @Sendable () -> Bool = { true })
+        isCurrent: @MainActor @Sendable () async -> Bool = { true })
     async throws -> String {
         switch self.buildConfig.transport {
         case .direct:
@@ -186,7 +186,7 @@ actor PushRegistrationManager {
         gatewayIdentity: PushRelayGatewayIdentity,
         agentFinished: Bool,
         rejectedPayload: String?,
-        isCurrent: @MainActor @Sendable () -> Bool)
+        isCurrent: @MainActor @Sendable () async -> Bool)
     async throws -> String {
         guard let relayClient = self.relayClient else {
             throw PushRelayError.relayBaseURLMissing

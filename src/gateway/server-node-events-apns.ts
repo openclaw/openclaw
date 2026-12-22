@@ -11,6 +11,7 @@ import {
   ApnsRegistrationPairingChangedError,
   registerApnsRegistration,
 } from "../infra/push-apns.js";
+import { resolveApnsRelayConfigFromEnv } from "../infra/push-apns.relay.js";
 import type { NodeEventContext } from "./server-node-events-types.js";
 import { formatForLog } from "./ws-log.js";
 
@@ -20,7 +21,7 @@ export type NodeApnsRegistrationAuthority = {
 };
 
 export function registerNodeApnsEvent(
-  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions" | "getRuntimeConfig">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
@@ -31,7 +32,7 @@ export function registerNodeApnsEvent(
 }
 
 async function applyNodeApnsEvent(
-  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions">,
+  ctx: Pick<NodeEventContext, "logGateway" | "agentFinishedPushVersions" | "getRuntimeConfig">,
   nodeId: string,
   obj: Record<string, unknown>,
   authority: NodeApnsRegistrationAuthority | undefined,
@@ -76,6 +77,10 @@ async function applyNodeApnsEvent(
       ctx.agentFinishedPushVersions?.delete(nodeId);
     }
     const recovery = captureRelayPublication(nodeId, gatewayDeviceId, expectedPairingGeneration);
+    const legacyRelay =
+      recovery && transport === "relay" && !normalizeOptionalString(obj.relayOrigin)
+        ? resolveApnsRelayConfigFromEnv(process.env, ctx.getRuntimeConfig?.().gateway)
+        : undefined;
     const registration = await registerApnsRegistration({
       nodeId,
       ...(transport === "relay"
@@ -92,7 +97,12 @@ async function applyNodeApnsEvent(
       topic,
       environment,
       expectedPairingGeneration,
-      ...(transport === "relay" && recovery ? { admitCandidate: recovery.admit } : {}),
+      ...(transport === "relay" && recovery
+        ? {
+            admitCandidate: (candidate) =>
+              recovery.admit(candidate, legacyRelay?.ok ? legacyRelay.value.baseUrl : undefined),
+          }
+        : {}),
       ...(authority?.assertApnsRegistrationCurrent
         ? { assertCurrent: authority.assertApnsRegistrationCurrent }
         : {}),
