@@ -254,7 +254,7 @@ Automations created in Codex can keep the app access of the thread that created 
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. If you send a web chat message during a scheduled turn, it waits for the job to finish and gets its own answer. Custom sessions use the session's saved workspace and worktree; a missing worktree stops the run. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) retain context and wait for active work. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. Jobs reuse the saved workspace and worktree; a missing worktree stops the run. New sessions start in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 
