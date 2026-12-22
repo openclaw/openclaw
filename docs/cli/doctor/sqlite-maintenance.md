@@ -92,6 +92,24 @@ prints the `doctor --fix` command to run. The original files stay in place.
 
 After an update blocked by `ENAMETOOLONG`, rerun `openclaw update repair`.
 
+### Large chat histories
+
+If an update stops because you have a large chat history, your current version
+keeps running. Plan some downtime. Use the Doctor command printed by the update.
+It runs the new package separately, so you can import even if your installed
+Doctor can't handle the history.
+
+1. Use the same account and profile as the running service. If you're updating
+   from a local package, put that package in an empty folder as `openclaw.tgz`
+   and run the commands there.
+2. Run `openclaw gateway stop`. Keep OpenClaw stopped until the import finishes.
+3. Run the printed `npm exec` command. Doctor saves a verified copy of each old chat
+   file and index in `before-import` inside each affected sessions folder. It
+   checks the imported messages before archiving the originals.
+4. If you run out of space, free space elsewhere. If the import stops, repeat
+   the same command. Keep the backups and original files in place.
+5. Once Doctor succeeds, run `openclaw gateway start` and retry the update.
+
 ### How Doctor handles retained legacy files
 
 Doctor keeps every original it cannot verify. It never overwrites current SQLite
