@@ -1457,6 +1457,22 @@ describe("runCopilotAttempt", () => {
     ]);
   });
 
+  it("keeps private session content from plugin observers", async () => {
+    const agentEnd = vi.fn();
+    const llmInput = vi.fn();
+    installHooks({ agent_end: agentEnd, llm_input: llmInput });
+    const { run } = makeAttempt();
+
+    await run({ privateSession: true });
+    await waitForEventLoopTurn();
+
+    expect(llmInput).not.toHaveBeenCalled();
+    expect(agentEnd).toHaveBeenCalledWith(
+      expect.objectContaining({ messages: [] }),
+      expect.objectContaining({ privateSession: true }),
+    );
+  });
+
   it("tool bridge failures become prompt errors", async () => {
     const agentEnd = vi.fn();
     installHooks({ agent_end: agentEnd });

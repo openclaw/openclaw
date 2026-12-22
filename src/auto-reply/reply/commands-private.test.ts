@@ -593,7 +593,7 @@ it("/private on starts a fresh private session bound to the DM, and off returns 
 
     const on = await handlePrivateCommand(params("/private on", cfg), true);
     expect(on?.reply?.text).toBe(
-      "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions",
+      "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions",
     );
     expect(records).toHaveLength(1);
     const privateKey = records[0]!.targetSessionKey;

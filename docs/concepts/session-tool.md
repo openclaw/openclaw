@@ -567,9 +567,8 @@ session under `session.scope: "global"`, and group and channel chats. In a share
 group, or channel session, the tools tell the person to ask again in a Draft
 session. Those sessions can hold text other people wrote or tools fetched, and
 that text can reach the sandboxed run. Incognito sessions are hidden from every
-cross-session tool. [Private DM sessions](/concepts/session#private-dm-sessions) are
-hidden from every session outside their own lineage, including other private
-sessions; a private session and its own sub-agents can still see each other.
+cross-session tool; [private sessions](/concepts/private-sessions) from sessions outside
+their lineage.
 
 <a id="further-reading" />
 

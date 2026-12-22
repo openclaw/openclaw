@@ -1,4 +1,5 @@
 import { beforeEach, expect, it } from "vitest";
+import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { agentSessionAutomaticCompaction } from "../sessions/agent-session-compaction.js";
 import { useDirectCompactionSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
@@ -83,3 +84,32 @@ it.each(["heartbeat", "retention"] as const)(
     expect(sessionCompactImpl).not.toHaveBeenCalled();
   },
 );
+
+it("tells direct compaction hooks when the session is private", async () => {
+  const { compact, storePath, prepared } = fixture;
+  const sessionTarget = { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath };
+  await replaceSessionEntry(sessionTarget, {
+    sessionId: prepared.sessionId,
+    updatedAt: 1,
+    privateSession: true,
+  });
+
+  await compact({
+    agentId: "main",
+    sessionId: prepared.sessionId,
+    sessionKey,
+    sessionFile: sessionKey,
+    provider: "openai",
+    model: "gpt-6-astra",
+    sessionTarget,
+    workspaceDir: prepared.workspaceDir,
+    trigger: "overflow",
+  });
+
+  for (const hook of [hookRunner.runBeforeCompaction, hookRunner.runAfterCompaction]) {
+    expect(hook).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(),
+      expect.objectContaining({ privateSession: true }),
+    );
+  }
+});

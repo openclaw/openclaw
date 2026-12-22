@@ -18,9 +18,13 @@ export async function isMemoryFilePath(
     ? await Promise.all([resolvePath(root), resolvePath(absolutePath)])
     : await resolveFilesystemPathPair([root, absolutePath]);
   const relativePath = path.relative(realRoot, realPath);
+  const caseFoldedPath = relativePath
+    .replaceAll(path.sep, "/")
+    .toLowerCase()
+    .replace(/(^|\/)user\.md$/, "$1USER.md");
   return (
     !path.isAbsolute(relativePath) &&
-    normalizeMemoryArtifactRelativePath(relativePath.replaceAll(path.sep, "/")) !== undefined
+    normalizeMemoryArtifactRelativePath(caseFoldedPath) !== undefined
   );
 }
 

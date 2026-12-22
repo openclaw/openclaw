@@ -53,6 +53,7 @@ type SessionHookContext = {
   sessionId: string;
   sessionKey: string;
   agentId: string;
+  privateSession?: boolean;
 };
 
 function buildSessionHookContext(params: SessionHookContext): SessionHookContext {
@@ -60,6 +61,7 @@ function buildSessionHookContext(params: SessionHookContext): SessionHookContext
     sessionId: params.sessionId,
     sessionKey: params.sessionKey,
     agentId: params.agentId,
+    ...(params.privateSession ? { privateSession: true } : {}),
   };
 }
 
@@ -128,6 +130,7 @@ export function emitReplySessionEndHook(params: {
   sessionId: string;
   sessionKey: string;
   agentId: string;
+  privateSession?: boolean;
   storePath: string;
   reason?: PluginHookSessionEndReason;
   nextSessionId?: string;

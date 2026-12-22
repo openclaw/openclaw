@@ -17,7 +17,7 @@ import type {
 import { resolveConversationBindingContextFromMessage } from "./conversation-binding-input.js";
 
 const PRIVATE_ON_REPLY =
-  "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/session#private-dm-sessions";
+  "Started a private session. I can still use what I remember, but OpenClaw won't save anything said here to memory or let other sessions search it. Shell commands can still write files, and a few other paths aren't covered: https://docs.openclaw.ai/concepts/private-sessions";
 const PRIVATE_OFF_REPLY = "Private session closed and sealed.";
 const PRIVATE_OFF_FRESH_REPLY = `${PRIVATE_OFF_REPLY} Started a fresh normal session.`;
 const PRIVATE_OFF_RETURN_REPLY = `${PRIVATE_OFF_REPLY} This conversation is back on the session it used before /private on.`;

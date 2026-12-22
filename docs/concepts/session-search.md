@@ -37,7 +37,7 @@ Per-peer DM routing separates conversation context but does not restrict session
 
 Results outside the caller's effective visibility scope are removed before result limits are
 applied. Sandboxed agents remain limited to sessions they spawned when spawned-session visibility
-is enabled. Incognito sessions remain excluded, and [private DM sessions](/concepts/session#private-dm-sessions)
+is enabled. Incognito sessions remain excluded, and [private DM sessions](/concepts/private-sessions)
 are excluded from every session outside their own spawn lineage; narrowing visibility from `all` blocks ordinary
 cross-agent access.
 

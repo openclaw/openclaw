@@ -585,6 +585,7 @@ async function deleteGatewaySessionInScope(
                 sessionId: result.deletedSessionId,
                 storePath,
                 agentId: target.agentId,
+                privateSession: postCleanupEntry?.privateSession,
                 reason: "deleted",
                 archivedTranscripts: result.archivedTranscripts,
               });

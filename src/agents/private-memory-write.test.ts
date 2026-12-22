@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
 import { createOpenClawCodingTools } from "./agent-tools.js";
+import { isMemoryFilePath } from "./private-memory-write.js";
 import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 import { createBaseOnlyToolConstructionPlan } from "./test-helpers/tool-construction-plan.js";
@@ -109,3 +110,14 @@ it("refuses a write that reaches a memory file through a linked directory", asyn
     expect(await fs.readdir(path.join(root, "memory"))).toEqual([]);
   });
 });
+
+it.each(["Memory/2026-01-01.md", "memory/2026-01-01.MD", "User.md", "Users/juno/user.md"])(
+  "treats %s as a memory file whatever its letter case",
+  async (relativePath) => {
+    await withStateDirEnv("openclaw-private-memory-case-", async ({ tempRoot }) => {
+      await expect(
+        isMemoryFilePath({ root: tempRoot }, path.join(tempRoot, relativePath)),
+      ).resolves.toBe(true);
+    });
+  },
+);

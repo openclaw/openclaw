@@ -205,23 +205,7 @@ When persisting client-supplied bytes, also pass the optional, synchronous `asse
 
 ### Private sessions
 
-`toolContext.privateSession` is `true` when the turn runs in a private session
-started with `/private on`, or in one of its sub-agents or forks. The
-`owner-private` memory audience carries the same fact as `privateSession: true`,
-and agent hook contexts expose it as `privateSession`. The host never clears it
-for a session.
-
-The field is a fact, not enforcement. OpenClaw's bundled memory plugins
-(`memory-core`, `memory-lancedb`, `memory-wiki`, and `knowledge`) refuse
-durable writes when it is set and keep reading memory as usual. A plugin that
-saves cross-session state should do the same: refuse the write and return a
-visible message rather than dropping it silently. A memory provider's `store()`
-needs no check of its own: for a private audience, OpenClaw returns
-`{ status: "rejected", reason }` without calling it. A plugin that ignores the field
-keeps its current behavior, which `/private` does not cover. For plugin callers,
-`resolveSessionTranscriptMemoryHitKeyToSessionKeys` from
-`openclaw/plugin-sdk/session-transcript-hit` returns no session keys for a private session's transcript,
-so its hits cannot be traced back to the conversation.
+`toolContext.privateSession` is `true` in a session started with `/private on`. Do not save cross-session state from it. See [Private sessions for plugin authors](/concepts/private-sessions#plugin-authors).
 
 ### Owner-authorized continuations
 

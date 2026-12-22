@@ -1285,6 +1285,18 @@ describe("runAcpHarnessAttempt agent_end dispatch", () => {
     },
   );
 
+  it("keeps private session messages from agent_end observers", async () => {
+    const agentEnd = installAgentEndHook();
+    streamMock.consume.mockResolvedValue({ sawOutput: true, terminalStatus: "completed" });
+
+    await runAttempt(makeInput({ privateSession: true }));
+
+    expect(agentEnd).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: [] }),
+      expect.objectContaining({ privateSession: true }),
+    );
+  });
+
   it("fires agent_end exactly once with the error on failure", async () => {
     const agentEnd = installAgentEndHook();
     streamMock.consume.mockRejectedValue(new Error("acp runtime exploded"));

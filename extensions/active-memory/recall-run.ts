@@ -138,6 +138,9 @@ export async function runRecallSubagent(params: {
   const subagentSessionId = `active-memory-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 8)}`;
   const parentSessionKey = params.parentSessionKey;
   const incognito = isIncognitoSessionKey(parentSessionKey);
+  const privateSession =
+    params.memoryAudience?.privateSession === true ||
+    params.parentSessionEntry?.privateSession === true;
   const subagentScope = parentSessionKey ?? params.sessionId ?? crypto.randomUUID();
   const subagentId = crypto
     .createHash("sha1")
@@ -150,7 +153,7 @@ export async function runRecallSubagent(params: {
       ? `${parentSessionKey}:active-memory:${subagentId}`
       : `agent:${params.agentId}:active-memory:${subagentId}`;
   const persistedDir =
-    params.config.persistTranscripts && !incognito
+    params.config.persistTranscripts && !incognito && !privateSession
       ? resolveSafeTranscriptDir(
           resolvePersistentTranscriptBaseDir(params.api, params.agentId),
           params.config.transcriptDir,
@@ -224,6 +227,7 @@ export async function runRecallSubagent(params: {
       sessionId: subagentSessionId,
       updatedAt: Date.now(),
       ...(incognito ? { incognito: true } : {}),
+      ...(privateSession ? { privateSession: true } : {}),
     };
     const createdEntry = await prepareSessionEntryPatch({
       agentId: params.agentId,

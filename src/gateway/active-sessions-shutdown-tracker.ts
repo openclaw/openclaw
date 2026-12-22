@@ -6,6 +6,7 @@ type ActiveSessionForShutdown = {
   storePath: string;
   sessionFile?: string;
   agentId: string;
+  privateSession?: boolean;
 };
 
 const trackedSessions = resolveGlobalMap<string, ActiveSessionForShutdown>(

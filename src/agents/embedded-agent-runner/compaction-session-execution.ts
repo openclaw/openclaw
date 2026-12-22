@@ -289,6 +289,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           sessionAgentId,
           workspaceDir: effectiveWorkspace,
           messageProvider: resolvedMessageProvider,
+          privateSession: params.sessionEntry?.privateSession,
           assertActive,
           onHookMessages: params.onCompactionHookMessages,
         });

@@ -915,6 +915,7 @@ async function initSessionStateAttemptLocked(
           ...sessionTarget,
           hookRunner,
           sessionId: previousSessionEntry.sessionId,
+          privateSession: previousSessionEntry.privateSession,
           reason: previousSessionEndReason,
           nextSessionId: sessionId,
           resetBoundaryId: resetBoundary?.boundaryId,
@@ -927,6 +928,7 @@ async function initSessionStateAttemptLocked(
         ...sessionTarget,
         sessionId,
         sessionFile: sessionKey,
+        privateSession: sessionEntry.privateSession,
       });
     }
     if (hookRunner.hasHooks("session_start")) {
@@ -934,6 +936,7 @@ async function initSessionStateAttemptLocked(
         sessionId,
         sessionKey,
         agentId,
+        privateSession: sessionEntry.privateSession,
         resumedFrom: previousSessionEntry?.sessionId,
       });
     }

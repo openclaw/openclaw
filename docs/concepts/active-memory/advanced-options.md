@@ -58,7 +58,8 @@ conversations quoting recall prompts remain eligible for memory search.
 
 Recall helpers for incognito conversations stay in the same private session
 store and are removed after the run. They never export transcript artifacts,
-even when `persistTranscripts` is enabled.
+even when `persistTranscripts` is enabled. Neither do recall helpers for
+[private sessions](/concepts/private-sessions).
 
 If cleanup crosses the recall deadline, a completed summary grounded in memory
 results can still be recovered as `timeout_partial` after cleanup settles.

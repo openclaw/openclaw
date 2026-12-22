@@ -241,7 +241,6 @@ export async function buildDynamicTools(
       sessionId: params.sessionId,
       runId: params.runId,
       memoryAudience: params.memoryAudience,
-      privateSession: params.privateSession === true,
       agentDir,
       preparedModelRuntime: params.preparedModelRuntime,
       cwd: input.effectiveCwd ?? input.effectiveWorkspace,
