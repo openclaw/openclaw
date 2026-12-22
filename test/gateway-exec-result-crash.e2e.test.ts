@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
-import path from "node:path";
+import { writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
@@ -26,35 +26,20 @@ import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 const START = "START_BACKGROUND_SERVICE";
 const NOTICE = /Exec (?:completed|failed) \(/g;
 
-// Stands in for the systemd user manager, which must outlive the killed Gateway.
-const managerSource = `#!${process.execPath}
-const fs = require("node:fs");
-const file = process.env.OPENCLAW_DURABLE_MANAGER_FIXTURE;
-const args = process.argv.slice(2);
-fs.appendFileSync(file + ".calls", args.join(" ").slice(0, 200) + "\\n");
-const unit = args.find((arg) => arg.startsWith("--unit="));
-if (args.includes("--version")) console.log("systemd 250");
-else if (args.includes("--property=Version")) console.log("Version=250");
-else if (args.includes("show-environment")) console.log("");
-else if (unit) {
-  const output = args.find((arg) => arg.startsWith("--property=StandardOutput=append:"));
-  fs.writeFileSync(file, "running");
-  if (output) fs.appendFileSync(output.slice(output.indexOf("append:") + 7), "answer 42\\n");
-} else if (args.includes("stop") || args.includes("reset-failed")) fs.writeFileSync(file, "gone");
-else if (args.includes("show")) {
-  const state = fs.readFileSync(file, "utf8");
-  if (state === "gone") {
-    console.log("LoadState=not-found");
-    process.exitCode = 4;
-  } else {
-    const running = state === "running";
-    console.log("LoadState=loaded\\nActiveState=active\\nSubState=" + (running ? "running" : "exited") +
-      "\\nMainPID=" + (running ? "4321" : "0") + "\\nExecMainCode=1\\nExecMainStatus=0\\nResult=success");
-  }
-} else process.exitCode = 1;
-`;
+const managerEnv = {
+  XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR,
+  DBUS_SESSION_BUS_ADDRESS: process.env.DBUS_SESSION_BUS_ADDRESS,
+};
+const systemctl = (...args: string[]) =>
+  spawnSync("systemctl", ["--user", "--no-ask-password", ...args], {
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+const hasUserManager =
+  process.platform === "linux" &&
+  Number(/^Version=(\d+)/m.exec(systemctl("show", "--property=Version").stdout)?.[1]) >= 250;
 
-it.skipIf(process.platform !== "linux")(
+it.skipIf(!hasUserManager)(
   "delivers a service result once when the Gateway is killed between saving and settling it",
   { timeout: 180_000 },
   async ({ signal, onTestFailed }) => {
@@ -62,6 +47,8 @@ it.skipIf(process.platform !== "linux")(
     void failed.promise.catch(() => {});
     const launched = createDeferred();
     let calls = 0;
+    let release = "";
+    let unit = "";
     let lastInput = "";
     // The history a model request carries, so a repeated result shows up as a second notice.
     const noticeCounts: number[] = [];
@@ -84,7 +71,11 @@ it.skipIf(process.platform !== "linux")(
             response,
             "service",
             "exec",
-            { command: "echo service", background: true, timeoutSeconds: 600 },
+            {
+              command: `while [ ! -e '${release}' ]; do sleep 0.1; done; echo answer 42`,
+              background: true,
+              timeoutSeconds: 600,
+            },
             0,
           );
           return;
@@ -106,7 +97,7 @@ it.skipIf(process.platform !== "linux")(
       OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
       OPENCLAW_EXEC_SHELL_SNAPSHOT: "0",
       OPENCLAW_CHILD_OOM_SCORE_ADJ: "0",
-      DBUS_SESSION_BUS_ADDRESS: "unix:path=synthetic-user-manager",
+      ...managerEnv,
     };
     const instance = await createOpenClawTestInstance({
       name: "gateway-exec-result-crash",
@@ -117,17 +108,7 @@ it.skipIf(process.platform !== "linux")(
     onTestFailed(() => {
       process.stderr.write(instance.logs());
     });
-    const bin = instance.state.path("systemd-bin");
-    const manager = instance.state.path("systemd-manager");
-    await mkdir(bin);
-    await writeFile(manager, "gone");
-    await writeFile(path.join(bin, "systemctl"), managerSource, { mode: 0o700 });
-    await symlink("systemctl", path.join(bin, "systemd-run"));
-    Object.assign(instance.env, {
-      PATH: `${bin}${path.delimiter}${process.env.PATH ?? "/usr/bin:/bin"}`,
-      OPENCLAW_DURABLE_MANAGER_FIXTURE: manager,
-      XDG_RUNTIME_DIR: instance.state.path("runtime"),
-    });
+    release = instance.state.path("release");
     const sessionKey = "agent:main:service-result";
     const statePath = resolveOpenClawStateSqlitePath(instance.env);
     const read = <T>(file: string, sql: string): T | undefined => {
@@ -178,14 +159,15 @@ it.skipIf(process.platform !== "linux")(
         await client!.request("sessions.create", { key: sessionKey, agentId: "main" });
         await send(START);
         await withinTest(Promise.race([launched.promise, failed.promise]), signal);
-        await delay(1_000);
-        assert.equal(
-          await readFile(manager, "utf8"),
-          "running",
-          `the command must be a service: ${lastInput}\nmanager calls:\n${await readFile(`${manager}.calls`, "utf8").catch(() => "none")}`,
+        const launchedRecord = processRecord();
+        assert(launchedRecord, `the command must be a service: ${lastInput}`);
+        unit = JSON.parse(launchedRecord.record_json).unitName;
+        expect(unit).toMatch(/^openclaw-proc-[a-f0-9]{64}\.service$/);
+        expect(systemctl("show", "--property=ActiveState,SubState", "--", unit).stdout).toBe(
+          "ActiveState=active\nSubState=running\n",
         );
 
-        await writeFile(manager, "exited");
+        await writeFile(release, "");
         const deadline = performance.now() + 30_000;
         while (savedResults() === 0) {
           assert.ok(performance.now() < deadline, "the result was never saved");
@@ -229,6 +211,13 @@ it.skipIf(process.platform !== "linux")(
       },
       disconnect,
       () => instance.cleanup(),
+      () => {
+        // Only the unit this test started.
+        if (unit) {
+          systemctl("stop", "--", unit);
+          systemctl("reset-failed", "--", unit);
+        }
+      },
       () => closeHttpServer(provider),
     );
   },
