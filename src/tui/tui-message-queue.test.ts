@@ -167,4 +167,6 @@ it("renders no rows when empty and at most three sanitized previews", () => {
 
   view.setEntries([entry("held")], true);
   expect(rows()[0]).toContain("Queued (1) · Paused");
+  expect(view.render(20).every((row) => stripVTControlCharacters(row).length <= 20)).toBe(true);
+  expect(view.render(20)).toBe(view.render(20));
 });

@@ -15,9 +15,11 @@ function formatPreview({ text, attachments }: TuiQueuedEntry): string {
 
 export class QueuedMessages implements Component {
   private rows: readonly string[] = [];
+  private rendered: { width: number; rows: string[] } | undefined;
 
   setEntries(entries: readonly TuiQueuedEntry[], paused = false): boolean {
     const hadRows = this.rows.length > 0;
+    this.rendered = undefined;
     if (entries.length === 0) {
       this.rows = [];
       return hadRows;
@@ -31,13 +33,21 @@ export class QueuedMessages implements Component {
     return true;
   }
 
-  invalidate(): void {}
+  invalidate(): void {
+    this.rendered = undefined;
+  }
 
   render(width: number): string[] {
     if (width <= 0) {
       return [];
     }
-    const rowWidth = Math.max(1, width - 2);
-    return this.rows.map((row) => ` ${theme.dim(truncateToWidth(row, rowWidth))}`);
+    if (this.rendered?.width !== width) {
+      const rowWidth = Math.max(1, width - 2);
+      this.rendered = {
+        width,
+        rows: this.rows.map((row) => ` ${theme.dim(truncateToWidth(row, rowWidth))}`),
+      };
+    }
+    return this.rendered.rows;
   }
 }
