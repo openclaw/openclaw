@@ -7133,9 +7133,8 @@ jobs:
         if: needs.preflight.outputs.frozen_target == 'true'
         uses: *ci_checkout
         with:
-          ref: ${{ github.workflow_sha }}
+          ref: *workflow_sha
           path: .release-harness
-          fetch-depth: 1
           persist-credentials: false
 
       - name: Setup trusted QA harness
@@ -7146,11 +7145,11 @@ jobs:
 
       - name: Run Docker seed tier
         env:
-          CANDIDATE_SHA: *checkout_sha
           CONCURRENCY: ${{ needs.preflight.outputs.placement_runner_backend != 'github' && github.event_name == 'pull_request' && github.run_attempt == 1 && github.event.pull_request.head.repo.full_name == github.repository && 3 || 1 }}
-          DOCKER_SEED_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
+          OPENCLAW_DOCKER_ALL_LANES: ${{ needs.preflight.outputs.docker_seed_lanes }}
           FROZEN_TARGET: *frozen_target
           OPENCLAW_DOCKER_E2E_CHANNEL_SWITCH_SOURCE_SHA: *checkout_sha
+          OPENCLAW_DOCKER_E2E_SELECTED_SHA: *checkout_sha
           OPENCLAW_DOCKER_E2E_REPO_ROOT: ${{ github.workspace }}
           OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: auto-auth
           npm_config_logs_dir: ${{ runner.temp }}/docker-seed-npm-logs
@@ -7166,9 +7165,7 @@ jobs:
             trap 'cp -R "$output" "$GITHUB_WORKSPACE/$output"' EXIT
             cd .release-harness
           fi
-          OPENCLAW_DOCKER_ALL_BUILD=1 OPENCLAW_DOCKER_ALL_LANES="$DOCKER_SEED_LANES" \
-            OPENCLAW_DOCKER_E2E_SELECTED_SHA="$CANDIDATE_SHA" \
-            node scripts/test-docker-all.mjs --candidate-manifest="$manifest"
+          OPENCLAW_DOCKER_ALL_BUILD=1 node scripts/test-docker-all.mjs --candidate-manifest="$manifest"
           OPENCLAW_QA_DOCKER_CANDIDATE_MANIFEST="$manifest" node --import tsx scripts/qa-lab.mts suite \
             --concurrency "$CONCURRENCY" --output-dir "$output"
 

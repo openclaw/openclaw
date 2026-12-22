@@ -2331,7 +2331,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const run = requiredWorkflowStep(job.steps, "Run Docker seed tier");
     const parallelism = run.env?.CONCURRENCY as string | undefined;
     expect(run.env).toMatchObject({
-      DOCKER_SEED_LANES: "${{ needs.preflight.outputs.docker_seed_lanes }}",
+      OPENCLAW_DOCKER_ALL_LANES: "${{ needs.preflight.outputs.docker_seed_lanes }}",
       OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
     });
     for (const name of ["Checkout trusted QA harness", "Setup trusted QA harness"]) {
@@ -2657,9 +2657,8 @@ fs.writeFileSync(".artifacts/qa-e2e/docker/qa-evidence.json", JSON.stringify([pr
             GITHUB_ENV: path.join(root, "github-env"),
             GITHUB_WORKSPACE: root,
             RUNNER_TEMP: root,
-            CANDIDATE_SHA: "a".repeat(40),
             CONCURRENCY: "3",
-            DOCKER_SEED_LANES: "published-upgrade-survivor",
+            OPENCLAW_DOCKER_ALL_LANES: "published-upgrade-survivor",
             OPENCLAW_CURRENT_PACKAGE_TGZ: path.join(root, "candidate.tgz"),
             OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC:
               typeof inheritedBaseline === "string" ? inheritedBaseline : "",
