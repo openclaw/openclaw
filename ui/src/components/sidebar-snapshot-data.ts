@@ -11,8 +11,8 @@ import { resolveChatSnapshotSessionKey } from "../pages/chat/session-snapshot-ke
 import {
   loadStoredSidebarSessionSortMode,
   sidebarSessionPagination,
-} from "./app-sidebar-session-types.ts";
-import { createSidebarSessionRowsComparator } from "./sidebar-session-sort.ts";
+  createSidebarSessionRowsComparator,
+} from "./sidebar-session-sort.ts";
 
 const text = json.text;
 const optionalText = json.optional(text);

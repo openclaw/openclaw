@@ -727,7 +727,10 @@ suite.define(() => {
         }
         if (profile === "offline") {
           await gateway.setOnline(false);
-          await page.evaluate(snapshotStorage, "coding");
+          await page.evaluate<
+            Awaited<ReturnType<typeof snapshotStorage>>,
+            Parameters<typeof snapshotStorage>[0]
+          >(snapshotStorage, "coding");
           await page.reload();
           await transcript.getByText(transcriptText, { exact: true }).waitFor();
           await sidebar
