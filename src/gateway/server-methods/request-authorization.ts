@@ -49,7 +49,7 @@ import { SessionMutationAuthorizationChangedError } from "../session-sharing.js"
 import type { SessionSubscribePhase } from "../slow-request-diagnostics.js";
 import { gatewayRouterUploadPolicyError } from "./core-handlers.js";
 import { authorizeAuthenticatedProfileForMethod } from "./gateway-client-identity.js";
-import { authorizeGatewayMethod } from "./method-authorization.js";
+import { authorizeGatewayMethod, gatewayStartupUnavailableError } from "./method-authorization.js";
 import {
   prepareStartupReadAgents,
   prepareStartupStoreAgents,
@@ -151,12 +151,7 @@ export async function authorizeGatewayRequestPreDispatch(params: {
       ),
     };
   }
-  const unavailableDuringStartup = () =>
-    errorShape(ErrorCodes.UNAVAILABLE, `${params.method} unavailable during gateway startup`, {
-      retryable: true,
-      retryAfterMs: GATEWAY_STARTUP_RETRY_AFTER_MS,
-      details: { ...gatewayStartupUnavailableDetails(), method: params.method },
-    });
+  const unavailableDuringStartup = () => gatewayStartupUnavailableError(params.method);
   const startupError = (pending = params.context.unavailableGatewayMethods?.has(params.method)) => {
     if (!pending) {
       return null;

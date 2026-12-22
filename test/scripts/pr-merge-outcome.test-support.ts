@@ -327,6 +327,7 @@ export function createMergeOutcomeFixtureHarness() {
       refusalCapture: "error: string rewrite protection blocked unsafe input\n",
       ciExit: 0,
       duringChecks: null as null | {
+        rerun?: boolean;
         operator?: string;
         head?: string;
         preparedHead?: string;
@@ -826,7 +827,9 @@ else if(args[0]==="pr"&&args[1]==="checks") {
     fs.appendFileSync(path,"\\n# changed during checks\\n");
   }
   if(s.duringChecks?.receiptField) { const receipt=process.env.FIXTURE_REPO+"/.worktrees/pr-123/.local/prep.env"; fs.writeFileSync(receipt,fs.readFileSync(receipt,"utf8").replace(new RegExp("^"+s.duringChecks.receiptField+"=.*$","m"),s.duringChecks.receiptField+"="+main())); }
-  out([{name:s.requiredCheckName,bucket:s.gates,state:s.gates==="pass"?"SUCCESS":s.gates==="pending"?"PENDING":"FAILURE"},...(s.priorCi.otherCheck?[{name:s.priorCi.otherCheck,bucket:"fail",state:"FAILURE"}]:[])]);}
+  out([{name:s.requiredCheckName,bucket:s.gates,state:s.gates==="pass"?"SUCCESS":s.gates==="pending"?"PENDING":"FAILURE"},...(s.priorCi.otherCheck?[{name:s.priorCi.otherCheck,bucket:"fail",state:"FAILURE"}]:[])]);
+  if(s.duringChecks?.rerun) s.gates="pending";
+}
 else if(args[0]==="pr"&&args[1]==="view") {
   const fields=args[args.indexOf("--json")+1].split(",");
   if(fields.includes("headRefName")&&!fields.includes("headRefOid")) fail("missing live cleanup metadata");
@@ -883,6 +886,7 @@ else if(args[0]==="pr"&&args[1]==="view") {
       input.pullRequestId!==s.pr.id||input.expectedHeadOid!==s.pr.headRefOid||input.mergeMethod!=="SQUASH"||typeof input.commitBody!=="string") fail("invalid pinned direct squash request");
     if(s.pr.isMergeQueueEnabled||s.pr.isInMergeQueue||s.pr.autoMergeRequest||s.admin) fail("special route reached direct merge");
     s.graphqlMergePayloads.push(input);
+    if(s.mode==="graphql-refusal") {process.stdout.write(s.refusalCapture);process.exit(1);}
     s.mergeBody=input.commitBody;
   }
   if(args.includes("--body-file")) s.mergeBody=fs.readFileSync(args[args.indexOf("--body-file")+1],"utf8");
@@ -1123,6 +1127,7 @@ if [ "$FIXTURE_WORKFLOW_BINDING" = true ]; then
     PR_WORKFLOW_RECOVERY_OUTCOME="$2"
     PR_WORKFLOW_RECOVERY_HEAD="$3"
     PR_WORKFLOW_RECOVERY_ACTION=merge
+    [ "$FIXTURE_RETAIN_RESOURCES" != true ] || PR_WORKFLOW_RECOVERY_ACTION=retained-graphql
     [ "$7" != true ] || PR_WORKFLOW_RECOVERY_ACTION=cancel-auto
     PR_WORKFLOW_ADMISSION=0
     selection_mode=workflow-recovery-select

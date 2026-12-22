@@ -3,15 +3,15 @@ import {
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
-import { listen } from "../../lib/reactive/listener.ts";
-import type { DictationSubmission } from "./chat-dictation.ts";
+import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+
+type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
 
 export class ChatOutboxAdmissions {
-  private readonly recordings = new Map<string, DictationSubmission>();
   private readonly requests = new Set<{
     host: Composer;
     client: Composer["client"];
-    scopeKey: string;
+    scope: RequestScope;
     runId: string;
     controller: AbortController;
   }>();
@@ -25,11 +25,12 @@ export class ChatOutboxAdmissions {
     return this.requests.size > 0;
   }
 
-  beginRequest(host: Composer, scope: StoredChatOutboxScope, runId: string) {
+  beginRequest(host: Composer, scope: RequestScope, runId: string) {
     const request = {
       host,
       client: host.client,
-      scopeKey: storedChatOutboxScopeKey(scope),
+      // Durable buckets fold opaque IDs; cancellation must retain the live destination.
+      scope: resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId),
       runId,
       controller: new AbortController(),
     };
@@ -42,41 +43,20 @@ export class ChatOutboxAdmissions {
       },
     };
   }
-  cancelRequests(host: Composer, scope?: StoredChatOutboxScope, runId?: string): void {
-    const scopeKey = scope ? storedChatOutboxScopeKey(scope) : undefined;
+  cancelRequests(host: Composer, scope?: RequestScope, runId?: string): void {
+    const target = scope
+      ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
+      : undefined;
     for (const request of this.requests) {
-      const matches = scope
-        ? request.client === host.client && request.scopeKey === scopeKey
+      const matches = target
+        ? request.client === host.client &&
+          request.scope.sessionKey === target.sessionKey &&
+          request.scope.agentId === target.agentId
         : request.host === host;
       if (matches && (!runId || request.runId === runId)) {
         request.controller.abort();
       }
     }
-  }
-
-  holdRecording(
-    host: Composer,
-    scope: StoredChatOutboxScope,
-    id: string,
-    runId: string,
-    recording: DictationSubmission,
-  ) {
-    this.hold(scope, [id]);
-    this.recordings.set(id, recording);
-    const request = this.beginRequest(host, scope, runId);
-    const stop = listen(request.signal, "abort", recording.interrupt, { once: true });
-    return {
-      signal: request.signal,
-      release: () => {
-        stop();
-        request.release();
-        this.release(id);
-      },
-    };
-  }
-
-  recording(id: string) {
-    return this.recordings.get(id);
   }
 
   hold(scope: StoredChatOutboxScope, ids: readonly string[], onSettled?: () => void): void {
@@ -95,14 +75,11 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  has(scope: StoredChatOutboxScope, exceptId?: string): boolean {
-    const pending = this.pending.get(storedChatOutboxScopeKey(scope));
-    return pending !== undefined && (pending.size > 1 || !exceptId || !pending.has(exceptId));
+  has(scope: StoredChatOutboxScope): boolean {
+    return Boolean(this.pending.get(storedChatOutboxScopeKey(scope))?.size);
   }
 
   release(id: string): void {
-    this.recordings.get(id)?.dispose();
-    this.recordings.delete(id);
     for (const [key, pending] of this.pending) {
       pending.delete(id);
       if (!pending.size) {

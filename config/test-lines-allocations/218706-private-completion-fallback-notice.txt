@@ -1,2 +1,0 @@
-49
-# Folds focused regressions into existing suites: the durable model-fallback transition test covers ordinary and private completion persistence, asserts the ordinary notice stays visible, and the existing speed-notice it.each gains a private-completion case that must stay visible (the Ultrafast dedup owner persists the model/speed pair first); the outer CLI fallback fixture gains one command-to-entry forwarding case plus a spy. No new test files.

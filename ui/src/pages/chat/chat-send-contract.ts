@@ -7,7 +7,6 @@ import type { ChatAttachment, ChatGoalDraftMode, HumanMention } from "../../lib/
 import type { ControlUiFollowUpMode } from "../../lib/chat/follow-up-mode.ts";
 import type { SessionRefreshTarget } from "../../lib/sessions/index.ts";
 import type { ChatCommandHost } from "./chat-commands.ts";
-import type { DictationAudio } from "./chat-dictation.ts";
 import type { ChatOutboxReloadBinding } from "./chat-outbox-reload-recovery.ts";
 import type { QueuedMessageEdit } from "./queued-message-edit.ts";
 import type { ToolStreamHost } from "./tool-stream-contract.ts";
@@ -19,7 +18,6 @@ export type ChatComposerRecoveryOwner = {
 
 export type ChatSendSubmitOptions = {
   recoveryRunId?: string;
-  dictationAudio?: DictationAudio;
   asyncQuestionItemId?: string;
   intent?: ChatSendIntent;
   attachmentsOverride?: readonly ChatAttachment[];
@@ -34,8 +32,10 @@ export type ChatSendSubmitOptions = {
 export type ChatHost = ToolStreamHost &
   ChatCommandHost & {
     chatSubmissions: ApplicationChatSubmissions;
+    onChatSendDispatched?: (client: NonNullable<ChatHost["client"]>, runId: string) => void;
     outboxRecovery?: ChatOutboxReloadBinding;
     canRestoreComposer?: () => boolean;
+    autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     captureComposerRecoveryOwner?: () => ChatComposerRecoveryOwner | undefined;
     getWorkContext?: () => ChatWorkContext | undefined;
@@ -48,6 +48,6 @@ export type ChatHost = ToolStreamHost &
     settings: Pick<UiSettings, "lastActiveSessionKey"> & Partial<UiSettings>;
     applySettings: (patch: Partial<UiSettings>) => void;
     chatFollowUpMode?: ControlUiFollowUpMode;
-    openSessionCompanion?: (question: string) => Promise<void> | void;
+    openSessionCompanion?: (question: string) => Promise<boolean> | boolean;
     dispatchClientPresentation?: (action: CommandClientPresentationAction) => Promise<boolean>;
   };

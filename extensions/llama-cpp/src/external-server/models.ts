@@ -9,7 +9,11 @@ import {
 } from "openclaw/plugin-sdk/provider-setup";
 import { asPositiveSafeInteger } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { LLAMA_CPP_SERVER, type LlamaServerIdentity } from "./defaults.js";
-import { normalizeLlamaServerProviderConfig, resolveLlamaServerEndpoint } from "./endpoint.js";
+import {
+  matchesLlamaServerModelEndpoint,
+  normalizeLlamaServerProviderConfig,
+  resolveLlamaServerEndpoint,
+} from "./endpoint.js";
 
 type LlamaServerModelStatus = "unloaded" | "loading" | "loaded" | "sleeping" | "unknown";
 
@@ -108,6 +112,36 @@ function buildCompat(
   };
 }
 
+// A template can read enable_thinking but then overwrite an explicit
+// choice. Only recognize assignments that keep both true and false.
+function preservesThinkingChoice(statement: string): boolean {
+  const tail = /^set\s+enable_thinking\s*=\s*enable_thinking\b(.*)$/su.exec(statement)?.[1]?.trim();
+  if (tail === undefined) {
+    return false;
+  }
+  if (
+    !tail ||
+    /^if\s+enable_thinking\s+is\s+defined\s+else\s+.+$/su.test(tail) ||
+    /^(?:is\s+true|and\s+[Tt]rue|or\s+[Ff]alse)$/u.test(tail)
+  ) {
+    return true;
+  }
+  const args = /^\|\s*(?:default|d)\s*\((.*)\)$/su.exec(tail)?.[1];
+  if (args === undefined) {
+    return false;
+  }
+  const [fallback, mode, extra] = args.split(",", 3).map((arg) => arg.trim());
+  const value = /^(?:default_value\s*=\s*)?([Tt]rue|[Ff]alse)$/u.exec(fallback ?? "")?.[1];
+  if (!value || extra !== undefined) {
+    return false;
+  }
+  // With boolean=true, default() replaces even an explicit false.
+  if (mode === undefined || /^(?:boolean\s*=\s*)?[Ff]alse$/u.test(mode)) {
+    return true;
+  }
+  return value.toLowerCase() === "false" && /^(?:boolean\s*=\s*)?[Tt]rue$/u.test(mode);
+}
+
 function hasThinkingSwitch(template: unknown): boolean {
   if (typeof template !== "string" || !template.includes("enable_thinking")) {
     return false;
@@ -131,8 +165,7 @@ function hasThinkingSwitch(template: unknown): boolean {
       raw = statement === "raw";
     } else if (!raw) {
       if (
-        (/^set\s+enable_thinking\b/u.test(statement) &&
-          !/^set\s+enable_thinking\s*=\s*enable_thinking\b/u.test(statement)) ||
+        (/^set\s+enable_thinking\b/u.test(statement) && !preservesThinkingChoice(statement)) ||
         (/^(?:macro|for|with)\s/u.test(statement) && /\benable_thinking\b/u.test(statement))
       ) {
         return false;
@@ -278,8 +311,7 @@ export function buildLlamaServerProviderConfig(params: {
     discoveredById.delete(configured.id);
     const matchesRoute =
       (!configured.api || configured.api === "openai-completions") &&
-      resolveLlamaServerEndpoint(configured.baseUrl?.trim() || baseUrl).inferenceBaseUrl ===
-        baseUrl;
+      matchesLlamaServerModelEndpoint(configured.baseUrl, baseUrl);
     return discovered && matchesRoute
       ? Object.assign({}, discovered, configured, {
           contextWindow: configured.contextWindow ?? discovered.contextWindow,

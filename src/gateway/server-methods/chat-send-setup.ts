@@ -77,17 +77,6 @@ export async function prepareAndAdmitChatSend(
       return undefined;
     }
   }
-  if (
-    normalizedRequest.value.hasDictationAudio &&
-    (!options?.isDirectExternalUser || sessionMutationAuthorization?.participationCeiling)
-  ) {
-    respond(
-      false,
-      undefined,
-      errorShape(ErrorCodes.FORBIDDEN, "Dictation audio is unavailable. Send again as text."),
-    );
-    return undefined;
-  }
   if (sessionMutationAuthorization?.participationCeiling) {
     const attached = applyChatSendParticipation(normalizedRequest.value);
     if (!attached.ok) {
@@ -174,20 +163,6 @@ export async function prepareAndAdmitChatSend(
     respond(false, undefined, nativeRestriction);
     return undefined;
   }
-  if (request.hasDictationAudio) {
-    const { supportsChatDictation } = await import("./chat-dictation.js");
-    if (!(await supportsChatDictation(handler, session, request.p.thinking))) {
-      respond(
-        false,
-        undefined,
-        errorShape(
-          ErrorCodes.INVALID_REQUEST,
-          "Dictation audio is no longer supported. Send again as text.",
-        ),
-      );
-      return undefined;
-    }
-  }
   phase?.mark("runAdmission");
   const admitted = await admitChatSend(
     {
@@ -211,6 +186,5 @@ export async function prepareAndAdmitChatSend(
     request,
     session,
     admission: admitted.value,
-    ...(normalizedRequest.wavBase64 ? { wavBase64: normalizedRequest.wavBase64 } : {}),
   };
 }

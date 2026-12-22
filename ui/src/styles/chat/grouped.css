@@ -954,7 +954,7 @@ img.chat-avatar {
   object-position: center;
 }
 
-:is(.chat-thread, .chat-session-rail__thread) .chat-bubble {
+.chat-thread .chat-bubble {
   letter-spacing: 0;
 }
 
@@ -1386,6 +1386,19 @@ button.chat-reply-attribution__target:disabled {
 }
 
 .chat-group.user .chat-bubble {
+  transition:
+    border-color var(--duration-fast) ease-out,
+    opacity 160ms ease-out;
+
+  &[aria-busy="true"] {
+    opacity: var(--chat-pending-opacity, 0.69);
+    transition-duration: 0s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0s;
+  }
+
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
 
@@ -1398,6 +1411,7 @@ button.chat-reply-attribution__target:disabled {
 }
 
 :where(:root[data-theme-mode="light"]) .chat-group.user .chat-bubble {
+  --chat-pending-opacity: 0.76;
   color: var(--text-strong);
   box-shadow: none;
 }
@@ -1591,27 +1605,6 @@ button.chat-reply-attribution__target:disabled {
   .agent-chat__typing-bubble > span {
     animation: none;
   }
-}
-
-.chat-dictation-receipt {
-  position: absolute;
-  inset-inline-end: 100%;
-  inset-block-start: 50%;
-  transform: translateY(-50%);
-  display: grid;
-  place-items: center;
-  width: 1.75rem;
-  height: 1.75rem;
-  background: transparent;
-  border: 0;
-  padding: 0;
-  color: var(--muted);
-  cursor: help;
-}
-
-.chat-dictation-receipt svg {
-  width: 1rem;
-  height: 1rem;
 }
 
 .chat-message-avatar-anchor {

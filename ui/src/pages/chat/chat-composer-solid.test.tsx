@@ -2,8 +2,6 @@
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { createSessionGoalFixture } from "../../../../src/gateway/session-goal.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import type { GatewayEventListener } from "../../api/gateway.ts";
-import { setDictationAudioEnabled } from "../../app/settings.ts";
 import { captureI18nStateForTesting } from "../../i18n/lib/translate.test-support.ts";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
@@ -12,7 +10,7 @@ import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { mountSolid as mountComponent } from "../../test-helpers/solid-render.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
-import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
 import {
   createComposerContainer,
   createComposerProps,
@@ -22,7 +20,6 @@ import {
   renderComposerInto,
   resetComposerFixture,
 } from "./chat-composer.test-support.ts";
-import { rewindChatHistory, switchChatHistoryBranch } from "./chat-history-actions.ts";
 import { createTestChatPane, getPaneTestRuntime } from "./chat-pane.test-support.ts";
 import { keepVolatileQueuedMessage } from "./chat-queue.ts";
 import { clearSubmittedComposerState, cancelChatDelivery } from "./chat-send-composer.ts";
@@ -35,7 +32,6 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
-import { audioFixture, MockDictationAudioContext, stubMedia } from "./talk/input.test-support.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -68,9 +64,7 @@ function retireIme(target: HTMLTextAreaElement) {
 }
 
 function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
-  const { pane, state } = createTestChatPane({
-    client: overrides.gatewayClient ?? createTestGatewayClient(async () => ({})),
-  });
+  const { pane, state } = createTestChatPane({ client: createTestGatewayClient(async () => ({})) });
   const owner = getPaneTestRuntime(pane).chatState;
   state.sessionKey = "agent:main:draft-source";
   state.chatMessage = overrides.draft ?? "";
@@ -96,141 +90,8 @@ function mountOwnedComposer(overrides: Partial<ChatComposerProps> = {}) {
       .dispatchEvent(
         new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
       );
-  return { pane, owner, state, view, input, enter };
+  return { owner, state, view, input, enter };
 }
-
-function mountDictationComposer(words: string) {
-  vi.stubGlobal("sessionStorage", createStorageMock());
-  const listeners = new Set<GatewayEventListener>();
-  const client = createGatewayBrowserClientFixture({
-    connected: true,
-    auth: { role: "operator", scopes: ["operator.admin"] },
-    addEventListener: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    request: (method) => {
-      if (method === "talk.catalog") {
-        return { transcription: { ready: true }, realtime: {}, speech: {} };
-      }
-      if (method === "talk.session.create") {
-        return {
-          sessionId: "mic",
-          audio: { inputEncoding: "g711_ulaw", inputSampleRateHz: 8000 },
-        };
-      }
-      if (method === "talk.session.close") {
-        for (const listener of listeners) {
-          const emit = (event: Record<string, unknown>) =>
-            listener({
-              type: "event",
-              event: "talk.event",
-              payload: { transcriptionSessionId: "mic", ...event },
-            });
-          emit({ type: "transcript", text: words, final: true });
-          emit({ type: "close" });
-        }
-      }
-      return { messages: [], branches: [], models: [] };
-    },
-  });
-  stubMedia(audioFixture().stream);
-  vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue(undefined);
-  vi.spyOn(HTMLMediaElement.prototype, "pause").mockImplementation(() => {});
-  vi.stubGlobal("AudioContext", MockDictationAudioContext);
-  const processor = vi.spyOn(MockDictationAudioContext.prototype, "createScriptProcessor");
-  const sent: boolean[] = [];
-  const fixture = mountOwnedComposer({
-    paneId: "single",
-    gatewayClient: client,
-    onSend: (_mode, _event, audio) => {
-      sent.push(Boolean(audio?.available));
-    },
-  });
-  expect(setDictationAudioEnabled(true).dictationAudioEnabled).toBe(true);
-  onTestFinished(() => {
-    setDictationAudioEnabled(false);
-  });
-  const dictate = async () => {
-    findComposerButton(fixture.view.container, "Dictation").click();
-    await waitForSolid(() => expect(processor).toHaveBeenCalled());
-    processor.mock.results[0]?.value.onaudioprocess?.({
-      inputBuffer: { getChannelData: () => new Float32Array(256) },
-    });
-    flush();
-    findComposerButton(fixture.view.container, "Stop and keep text").click();
-    await waitForSolid(() => expect(fixture.state.chatMessage).toBe(words));
-  };
-  return { ...fixture, dictate, sent };
-}
-
-it.each([
-  ["rewind", false],
-  ["failed rewind", true],
-  ["newer dictation", true],
-  ["stored draft", false],
-  ["preserved draft", true],
-  ["route prefill", false],
-  ["history recall", false],
-  ["branch switch", false],
-  ["fork", false],
-  ["refused fork", true],
-] as const)(
-  "keeps a recording only with the original dictated draft after %s",
-  async (action, keepRecording) => {
-    const words = "Inspect the list.";
-    const { pane, state, owner, view, enter, dictate, sent } = mountDictationComposer(words);
-    const response = createDeferred<{ editorText: string }>();
-    vi.spyOn(state.sessions, "rewind").mockImplementation(() => response.promise);
-    const rewind = () => rewindChatHistory(state, "prior", owner.attachmentReads);
-    const earlier = action === "newer dictation" ? rewind() : undefined;
-    await dictate();
-    if (action === "stored draft" || action === "preserved draft") {
-      expect(persistChatComposerState(state, state.sessionKey, { draft: words })).toBe(true);
-      expect(
-        owner.composerPersistence.restore({ preserveCurrent: action === "preserved draft" }),
-      ).toBe(true);
-    } else if (action === "route prefill") {
-      pane.draft = words;
-      pane.synchronizeInputs({ draft: true });
-    } else if (action === "history recall") {
-      state.chatMessages = [{ role: "user", content: words }];
-      expect(
-        await state.handleChatInputHistoryKey({
-          key: "ArrowUp",
-          selectionStart: 0,
-          selectionEnd: 0,
-        }),
-      ).toBe(true);
-    } else if (action === "fork" || action === "refused fork") {
-      const target = "agent:main:forked";
-      pane.sessionKey = state.sessionKey;
-      vi.spyOn(state.sessions, "forkAtMessage").mockResolvedValue({
-        sessionKey: target,
-        editorText: words,
-      });
-      const navigate = vi.fn(() => action === "fork");
-      pane.onPaneSessionChange = navigate;
-      await pane.forkFromMessage("prior");
-      expect(navigate).toHaveBeenCalledWith(pane.paneId, target);
-    } else if (action === "branch switch") {
-      vi.spyOn(state.sessions, "switchBranch").mockResolvedValue({});
-      expect(await switchChatHistoryBranch(state, "earlier")).toBe(true);
-    } else {
-      const pending = earlier ?? rewind();
-      if (action === "failed rewind") {
-        response.reject(new Error("Rewind failed"));
-      } else {
-        response.resolve({ editorText: earlier ? "Prior message" : words });
-      }
-      expect(Boolean(await pending)).toBe(action === "rewind");
-    }
-    flush();
-    expect(view.textarea().value).toBe(words);
-    enter();
-    expect(sent).toEqual([keepRecording]);
-  },
-);
 
 it("rebinds the native composer when its pane presentation changes", () => {
   const { view, input, owner } = mountOwnedComposer({ paneId: "single" });
@@ -381,7 +242,7 @@ it("publishes a restored persisted draft and queue after adopting their revision
   expect(view.textarea()).toBe(textarea);
 });
 
-it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
+it.each(["mention", "recall", "reopen", "reload", "reload during recall", "attachments"])(
   "restores the draft after a goal edit: %s",
   async (scenario) => {
     vi.stubGlobal("sessionStorage", createStorageMock());
@@ -396,6 +257,18 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     const draft = "Ask @Alex tomorrow";
     const mentions = [{ profileId: "alex", start: 4, end: 9 }];
     state.handleChatDraftChange(draft, mentions);
+    const pasted = "x".repeat(1001);
+    if (scenario === "attachments") {
+      const attachments = owner.attachmentInputProps(state);
+      view.update(attachments);
+      appendChatAttachmentFiles(
+        [new File(["Original attachment"], "original.txt", { type: "text/plain" })],
+        attachments,
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
+      view.textarea().dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+    }
     const press = (key: "ArrowUp" | "ArrowDown") =>
       state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
     if (scenario === "recall" || scenario === "reload during recall") {
@@ -408,11 +281,25 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     await waitForSolid(() => expect(view.goal()?.textContent).toContain("Edit goal"));
     const field = view.textarea();
     expect(field.value).toBe(goal.objective);
-    const pasted = "x".repeat(1001);
-    field.focus();
-    field.setSelectionRange(field.value.length, field.value.length);
-    field.dispatchEvent(createPasteEvent(pasted));
-    await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    if (scenario === "attachments") {
+      view.container.querySelector<HTMLButtonElement>(".chat-attachment-text-action")!.click();
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + "\n\n" + pasted));
+      findComposerButton(view.container, "Remove original.txt").click();
+      appendChatAttachmentFiles(
+        [
+          new File(["Keep this addition"], "keep.txt", { type: "text/plain" }),
+          new File(["Discard this addition"], "discard.txt", { type: "text/plain" }),
+        ],
+        owner.attachmentInputProps(state),
+      );
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(2));
+      findComposerButton(view.container, "Remove discard.txt").click();
+    } else {
+      field.focus();
+      field.setSelectionRange(field.value.length, field.value.length);
+      field.dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatMessage).toBe(goal.objective + pasted));
+    }
     if (scenario === "reopen") {
       edit().click();
       expect(state.chatMessage).toBe(goal.objective + pasted);
@@ -434,6 +321,14 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
     }
     expect(field.value).toBe(draft);
     expect(state.chatMentions).toEqual(mentions);
+    if (scenario === "attachments") {
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+        ["Original attachment", pasted, "Keep this addition"].map(
+          (text) => "data:text/plain;base64," + btoa(text),
+        ),
+      );
+      expect(view.container.querySelector(".chat-attachment-text-action")).toBeTruthy();
+    }
   },
 );
 

@@ -103,7 +103,6 @@ struct ChatActionsMenu: View {
             Image(systemName: "ellipsis")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.primary)
-                .openClawToolbarGlyphScale()
                 .frame(width: OpenClawProMetric.compactControlSize, height: OpenClawProMetric.compactControlSize)
                 .openClawToolbarHitTarget()
                 .contentShape(Rectangle())

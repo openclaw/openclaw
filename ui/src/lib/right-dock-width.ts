@@ -67,6 +67,28 @@ export function setShellSidebarWidth(width: number, browserWidth = 0) {
   }
 }
 
+export function rightDockResizeKeepsPeers(dock: RightDock, preferred: number) {
+  if (!openDocks.has(dock)) {
+    return true;
+  }
+  if (pendingBrowserWidth) {
+    return false;
+  }
+  let available = window.innerWidth - sidebarWidth - MIN_PAGE_WIDTH;
+  for (const open of openDocks) {
+    available -= open.minimum;
+  }
+  for (const open of openDocks) {
+    const limit = open.minimum + Math.max(0, available);
+    const width = Math.min(open === dock ? preferred : open.preferred, limit);
+    if (open !== dock && width !== Math.min(open.preferred, open.limit)) {
+      return false;
+    }
+    available -= width - open.minimum;
+  }
+  return true;
+}
+
 export function reserveRightDock(dock: RightDock, visible: boolean) {
   if (visible) {
     if (dock.prefix === "browser") {

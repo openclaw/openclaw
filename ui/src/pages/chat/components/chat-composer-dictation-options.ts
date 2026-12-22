@@ -1,5 +1,6 @@
 import { t } from "../../../i18n/index.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
+import type { ComposerDictationFailure } from "../composer-dictation.ts";
 import type { ComposerMicrophoneOwner } from "../composer-microphone-picker.ts";
 import { adjustTextareaHeight } from "./chat-composer-dom.ts";
 import { commitComposerDraft, composerDraftKey } from "./chat-composer-state.ts";
@@ -10,22 +11,16 @@ export function createComposerDictationOptions(
   state: ChatComposerState,
   devicePicker: ComposerMicrophoneOwner,
   setError: (error: string | null) => void,
-  runIdle = false,
 ) {
   return {
     client: props.gatewayClient ?? null,
     sessionKey: props.sessionKey,
-    sessionId: props.currentSessionId || props.selectedSession?.sessionId,
     draftKey: composerDraftKey(props),
     connected: props.connected,
     enabled: true,
-    get idleForAudio() {
-      return runIdle && !props.queue.some((item) => item.sessionKey === props.sessionKey);
-    },
     readDictationReady: devicePicker.readDictationReady,
     realtimeTalkActive: props.realtimeTalkActive === true,
     recovery: props.dictationRecovery,
-    readDraft: () => state.dictationSelection?.value || props.getDraft?.() || props.draft,
     canRestore: () => !state.composerComposing,
     onRecovered: () => {
       const interrupted = t("chat.composer.dictationDisconnected");
@@ -84,7 +79,7 @@ export function createComposerDictationOptions(
       if (recording) {
         state.editRevision += 1;
       } else {
-        commitComposerDraft(props, value, undefined, "dictation");
+        commitComposerDraft(props, value);
       }
       state.dictationSelection = captured;
       queueMicrotask(() => {
@@ -97,11 +92,8 @@ export function createComposerDictationOptions(
       });
       return true;
     },
-    onError: (
-      message: string,
-      failure: { kind: "interrupted" | "recovering" | "start" | "busy"; preservesText: boolean },
-    ) => {
-      if (failure.kind === "busy" || failure.kind === "recovering") {
+    onError: (message: string, failure: ComposerDictationFailure) => {
+      if (failure.kind !== "start" && failure.kind !== "interrupted") {
         setError(message);
         return;
       }

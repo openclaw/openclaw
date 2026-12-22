@@ -4,9 +4,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { adoptRuntimeContextEngineRegistrations } from "../context-engine/registry.js";
 import { adoptRuntimeDecisionProviders } from "../decisions/registry-adoption.js";
 import {
-  listLoadedRuntimePluginIds,
   listRuntimePluginIdsFromRegistry,
   registryContainsRuntimePluginIds,
+  resolveActiveRuntimePluginBaseIds,
 } from "../plugins/active-runtime-registry.js";
 import {
   adoptRuntimeChannelRegistrations,
@@ -95,7 +95,7 @@ function resolveAgentRuntimePluginRegistryLoad(
     });
   const workspaceDir = metadataSnapshot.workspaceDir ?? loadOptions.workspaceDir;
   const requestPluginRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const activePluginIds = listLoadedRuntimePluginIds();
+  const activePluginIds = resolveActiveRuntimePluginBaseIds();
   const startupPluginIds =
     params.purpose === "isolated-completion"
       ? []
@@ -104,8 +104,7 @@ function resolveAgentRuntimePluginRegistryLoad(
         : (params.basePluginIds ??
           (requestPluginRegistry
             ? listRuntimePluginIdsFromRegistry(requestPluginRegistry)
-            : (metadataSnapshot.pluginIds ??
-              (activePluginIds.length > 0 ? activePluginIds : undefined))));
+            : (metadataSnapshot.pluginIds ?? activePluginIds)));
   const plan = resolveAgentRuntimePluginLoadPlan({
     config: params.config,
     activationSourceConfig: loadOptions.activationSourceConfig,
@@ -324,15 +323,42 @@ export async function loadAgentRuntimePluginRegistryHandleAsync(
     onPrimaryRegistry?.(reusable);
     return bindAdmittingGateway(reusable);
   }
+  const borrowedGatewayRegistry =
+    !loadOptions.borrowRegistry &&
+    params.allowGatewaySubagentBinding === true &&
+    (params.env === undefined || params.env === process.env) &&
+    loadOptions.manifestRegistry !== undefined &&
+    !loadOptions.manifestRegistry.plugins.some((plugin) => plugin.origin === "workspace")
+      ? (() => {
+          const candidate =
+            getPluginRuntimeGatewayRequestScope()?.pluginRegistry ?? getActivePluginRegistry();
+          return candidate && getPluginRegistryGatewayOwner(candidate)?.current();
+        })()
+      : undefined;
+  const effectiveLoadOptions = borrowedGatewayRegistry
+    ? { ...loadOptions, borrowRegistry: borrowedGatewayRegistry }
+    : loadOptions;
   const load = () =>
-    loadOpenClawPluginsAsync({ ...loadOptions, activate: false }, retainCachedRegistry);
+    loadOpenClawPluginsAsync({ ...effectiveLoadOptions, activate: false }, retainCachedRegistry);
   const channelSource = captureRuntimeChannelSource(getActivePluginRegistry());
-  const pluginRegistry = await (params.metadataSnapshot
-    ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
-    : load());
+  const releaseLender = borrowedGatewayRegistry
+    ? retainRuntimePluginWork([borrowedGatewayRegistry], "registry-construction")
+    : undefined;
+  let pluginRegistry: PluginRegistry;
+  try {
+    pluginRegistry = await (params.metadataSnapshot
+      ? withPluginMetadataSnapshotScope(params.metadataSnapshot, load)
+      : load());
+  } finally {
+    releaseLender?.();
+  }
   onPrimaryRegistry?.(pluginRegistry);
-  return adoptAgentRuntimeRegistrations(pluginRegistry, params, loadOptions.config, channelSource)
-    .registry;
+  return adoptAgentRuntimeRegistrations(
+    pluginRegistry,
+    params,
+    effectiveLoadOptions.config,
+    channelSource,
+  ).registry;
 }
 
 export async function withAgentPluginRegistry<T>(params: {

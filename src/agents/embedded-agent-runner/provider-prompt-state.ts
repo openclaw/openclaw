@@ -25,7 +25,6 @@ import type {
 } from "../../sessions/session-fork-context.types.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
-import { dictationBodyObserver } from "../dictation-audio.js";
 import {
   OPENCLAW_RUNTIME_CONTEXT_CUSTOM_TYPE,
   SYSTEM_UPDATE_MESSAGE_CUSTOM_TYPE,
@@ -86,12 +85,14 @@ export function getProviderPromptState(runId: string): ProviderPromptState {
 const preparedRequests = new WeakMap<ProviderPromptState, PreparedProviderRequest>();
 
 export function readSessionForkContext(attempt: {
+  modelId: string;
   model: Model;
   promptCacheKey?: string;
   runId: string;
 }): SessionForkContextSnapshot {
   const state = providerPromptStates.get(attempt.runId);
   return {
+    modelId: attempt.modelId,
     model: attempt.model,
     promptCacheKey: attempt.promptCacheKey,
     preparedRequest: state && preparedRequests.get(state),
@@ -467,11 +468,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
       () => !params.transformPayload,
     );
     const bodyState = modelRequestBodyState(observedOptions);
-    const dictation = dictationBodyObserver();
-    if (dictation) {
-      bodyState.requireHttp = true;
-    }
-    bodyState.hasFinalPolicy = Boolean(params.transformPayload || dictation);
+    bodyState.hasFinalPolicy = Boolean(params.transformPayload);
     bodyState.onReplayOverride = (fields) => {
       if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
         preparedRequest = { ...preparedRequest, body: { ...preparedRequest.body, ...fields } };
@@ -503,7 +500,6 @@ export function wrapStreamFnWithProviderPromptState(params: {
         wire.egress = promptObservation?.egress;
         wire.payloadVariant = promptObservation?.payloadVariant;
       }
-      dictation?.onEncoded(encoded!.body, bodyState);
       return encoded!;
     };
     responsesPromptObserver.set(observedOptions, (observation) => {
@@ -527,11 +523,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         takeCompactedInput: replay?.takeCompactedInput,
       });
     }
-    const stream = params.streamFn(model, replay?.context ?? context, observedOptions);
-    if (dictation) {
-      void (await stream).result().then(dictation.onResult, () => undefined);
-    }
-    return stream;
+    return params.streamFn(model, replay?.context ?? context, observedOptions);
   };
 }
 

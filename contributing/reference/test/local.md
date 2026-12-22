@@ -103,7 +103,7 @@ The exact release, revision, and checksums are pinned in
 `scripts/lib/openclaw-bun.json`. Use this fork for the Bun development path:
 its runtime and built-in formatter and linter are the versions validated against
 this repository. These defaults do not change an installed Gateway's runtime;
-see [Bun compatibility](https://docs.openclaw.ai/install/bun-compatibility).
+see [Bun](https://docs.openclaw.ai/install/bun).
 
 `scripts/lib/pinned-bun.mts` owns resolution for tests, `pnpm dev`, formatting,
 and linting. On first use it downloads the pinned release through
@@ -212,7 +212,7 @@ contracts and direct-entrypoint lanes retain their declared runtime. A standalon
 wrapper with `CI` set to a nonempty value other than `false` defaults tests to Node
 unless runtime policy selects Bun. CI Bun tests use the workflow-provisioned
 `bun` on `PATH` and verify its revision, unless `OPENCLAW_BUN_PATH` supplies it.
-See [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection).
+See [CI runtime selection](../../ci/pipeline.md#test-runtime-selection).
 
 CI formatting always gates on oxfmt and checks that pinned Bun identifies the same
 files needing formatting, even when a format override is set. CI lint continues
@@ -226,7 +226,7 @@ automatic fork staging supports macOS and Linux.
 Metadata queries and commands that write fixes or output files do not run parity.
 
 On macOS, Bun test runs select SQLite like a standalone Bun install and refuse
-Apple's system library; see [SQLite library selection](https://docs.openclaw.ai/install/bun-compatibility#sqlite-library-selection).
+Apple's system library; see [SQLite library selection](https://docs.openclaw.ai/install/bun#sqlite-library-selection).
 For an x64 Bun under Rosetta, build the pinned library with
 `scripts/build-mac-sqlite.sh universal <dir>` and set
 `OPENCLAW_SQLITE_LIBRARY=<dir>/lib/libsqlite3.dylib`.
@@ -318,7 +318,7 @@ still need separate cache roots.
 Control UI builds report size budgets without enforcing them. Run
 `pnpm ui:check-performance` after a build to enforce absolute budgets, or
 `pnpm ui:check-performance:base <base-commit-sha>` to build and compare both
-revisions with the same toolchain. See [Control UI size budgets](https://docs.openclaw.ai/ci/pipeline#control-ui-size-budgets).
+revisions with the same toolchain. See [Control UI size budgets](../../ci/pipeline.md#control-ui-size-budgets).
 
 ### Source tests and subprocess builds
 

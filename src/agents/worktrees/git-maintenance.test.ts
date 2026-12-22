@@ -11,7 +11,10 @@ import {
 import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as containerEnvironment from "../../infra/container-environment.js";
+import * as gitExec from "../../infra/git-exec.js";
 import { cleanScratch, closeScratchCleanupCursor } from "../../infra/scratch-cleanup.js";
+import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import * as projectCheckout from "../../projects/project-checkout.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -69,6 +72,110 @@ it.skipIf(process.platform !== "linux")("inherits Linux resource limits for Git"
   expect(
     result.stdout.split("\n").filter((line) => /^Max (data size|address space)\s/.test(line)),
   ).toEqual(inheritedLimits);
+});
+
+it.each(["held", "acquired during the pass", "held with graph updates disabled"])(
+  "keeps loose-object maintenance running with the commit-graph lock %s",
+  async (scenario) => {
+    const raced = scenario === "acquired during the pass";
+    const prefix = raced && process.platform !== "win32" ? "worktree-graph-\n" : "worktree-graph-";
+    const repo = await initRepo(tempDirs.make(prefix));
+    await insertRegistryWorktree(env, makeWorktreeRecord(repo, "graph-lock"));
+    const disabled = scenario === "held with graph updates disabled";
+    await git(repo, "config", "maintenance.commit-graph.auto", disabled ? "0" : "1");
+    await git(repo, "config", "maintenance.loose-objects.auto", "1");
+    const directory = path.join(repo, ".git/objects/info/commit-graphs");
+    await fs.mkdir(directory, { recursive: true });
+    const lock = path.join(directory, "commit-graph-chain.lock");
+    const holdLock = () => fs.writeFile(lock, "writer", { flag: "wx" });
+    const maintain = createWorktreeGitMaintenance(env);
+    const progress = new WorktreeGcProgress();
+    {
+      const execute = gitExec.executeGitCommand;
+      using commands = vi.spyOn(gitExec, "executeGitCommand");
+      if (raced) {
+        commands.mockImplementation(async (cwd, args, options) => {
+          if (args[0] === "maintenance") {
+            await holdLock();
+            return await execute(cwd, args, {
+              ...options,
+              env: { ...options?.env, GIT_TRACE: "1" },
+            });
+          }
+          return await execute(cwd, args, options);
+        });
+      } else {
+        await holdLock();
+      }
+      const now = Date.now;
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => now() - 61 * 60_000);
+      await maintain({ automatic: true, progress });
+    }
+    expect(progress.result).toMatchObject({ deferredCount: raced ? 1 : 0, failedCount: 0 });
+    expect(await fs.readFile(lock, "utf8")).toBe("writer");
+    const packs = await fs.readdir(path.join(repo, ".git/objects/pack"));
+    expect(packs.some((name) => name.endsWith(".pack"))).toBe(true);
+
+    await fs.unlink(lock);
+    const next = new WorktreeGcProgress();
+    await maintain({ automatic: true, progress: next });
+    expect(next.result.issues).toEqual([]);
+    expect(next.result.gitMaintenance?.stage).toBe("completed");
+    const graphs = await fs.readdir(directory);
+    expect(graphs.includes("commit-graph-chain")).toBe(!disabled);
+  },
+);
+
+it("keeps a directory blocking the commit-graph lock visible as a failure", async () => {
+  const repo = await initRepo(tempDirs.make("worktree-invalid-graph-lock-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "invalid-graph-lock"));
+  await git(repo, "config", "maintenance.commit-graph.auto", "1");
+  const lock = path.join(repo, ".git/objects/info/commit-graphs/commit-graph-chain.lock");
+  await fs.mkdir(lock, { recursive: true });
+  const progress = new WorktreeGcProgress();
+  await createWorktreeGitMaintenance(env)({ progress });
+  expect(progress.result).toMatchObject({ failedCount: 1, deferredCount: 0 });
+  expect((await fs.stat(lock)).isDirectory()).toBe(true);
+});
+
+it.each([
+  { failure: "busy", deferred: true },
+  { failure: "ambiguous", deferred: false },
+  { failure: "combined", deferred: false },
+  { failure: "untyped", deferred: false },
+])("handles $failure storage failure during pack preparation", async ({ failure, deferred }) => {
+  const repo = await initRepo(tempDirs.make("worktree-pack-busy-"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "pack-busy"));
+  await requireGit(repo, ["pack-objects", "--revs", path.join(repo, ".git/objects/pack/pack")], {
+    input: "HEAD\n",
+  });
+  const error =
+    failure === "ambiguous"
+      ? new SqliteWorkerError("database is locked", "outcome-unknown")
+      : failure === "combined"
+        ? new AggregateError([new Error("cleanup failed")], "database is locked")
+        : new Error("database is locked");
+  if (failure !== "untyped") {
+    Object.assign(error, { errcode: 5 });
+  }
+  const maintain = createWorktreeGitMaintenance(env);
+  const first = new WorktreeGcProgress();
+  using lifecycle = vi
+    .spyOn(projectCheckout, "withProjectCheckoutLifecycle")
+    .mockRejectedValueOnce(error);
+  await maintain({ automatic: true, progress: first });
+  expect(lifecycle).toHaveBeenCalledTimes(1);
+  expect(lifecycle.mock.calls[0]?.[1].operation).toBe("worktree.maintenance.index");
+  expect(first.result).toMatchObject(
+    deferred
+      ? { failedCount: 0, deferredCount: 1, gitMaintenance: { stage: "throttled" } }
+      : { failedCount: 1, deferredCount: 0, gitMaintenance: { stage: "suspended" } },
+  );
+  const next = new WorktreeGcProgress();
+  await maintain({ automatic: true, progress: next });
+  expect(lifecycle).toHaveBeenCalledTimes(deferred ? 2 : 1);
+  expect(next.result.gitMaintenance?.stage).toBe(deferred ? "completed" : "suspended");
 });
 
 it("folds the small promisor tail before large history packs", async () => {
@@ -202,7 +309,7 @@ it.each([
   },
 );
 
-it("skips automatic maintenance only for sources a sandbox can write", async () => {
+it("keeps packs intact until a source is eligible for maintenance", async () => {
   const writableRoot = tempDirs.make("worktree-sandbox-rw-");
   const readOnlyRoot = tempDirs.make("worktree-sandbox-ro-");
   const bindRoot = tempDirs.make("worktree-sandbox-bind-");
@@ -277,7 +384,6 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
             mode: "off" as const,
             workspaceAccess: "rw" as const,
             workspaceRoot: retainedRoot,
-            docker: { binds: [`${retainedRoot}:/source:rw`] },
             ssh: { workspaceRoot: "relative/inactive" },
           },
         },
@@ -370,16 +476,19 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(() => resolveSandboxConfigForAgent(config, "remote")).toThrow(
     "Sandbox SSH workspaceRoot must be an absolute POSIX path",
   );
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
   const automatic = new WorktreeGcProgress();
-  await createWorktreeGitMaintenance(env, () => config)({ automatic: true, progress: automatic });
+  let current: OpenClawConfig = config;
+  const maintain = createWorktreeGitMaintenance(env, () => current);
+  await maintain({ automatic: true, progress: automatic });
 
   expect(automatic.result.issues.toSorted((a, b) => a.id!.localeCompare(b.id!))).toEqual(
     [bound, writable, isolated, sharedIsolatedOwned, sharedUnknown].toSorted().map((id) => ({
       id,
       stage: "git-maintenance",
       outcome: "deferred",
-      reason:
-        "Automatic Git maintenance skipped: a sandbox can write this repository; run openclaw worktrees gc to maintain it on request",
+      reason: expect.stringContaining("a sandbox can write"),
     })),
   );
   expect(await packs(writable)).toBe(before.writable);
@@ -400,11 +509,46 @@ it("skips automatic maintenance only for sources a sandbox can write", async () 
   expect(await packs(sharedIsolatedOwned)).toBe(before.sharedIsolatedOwned);
   expect(await packs(sharedUnknown)).toBe(before.sharedUnknown);
 
-  const requested = new WorktreeGcProgress();
-  await createWorktreeGitMaintenance(env, () => config)({ progress: requested });
-  expect(requested.result.issues).toEqual([]);
+  for (const params of [{}, { retryDeferred: true }]) {
+    const progress = new WorktreeGcProgress();
+    await maintain({ ...params, progress });
+    expect(progress.result.issues.map(({ id }) => id)).toEqual(
+      automatic.result.issues.map(({ id }) => id),
+    );
+    expect(await packs(writable)).toBe(before.writable);
+    expect(await packs(bound)).toBe(before.bound);
+  }
+  current = {};
+  const retry = new WorktreeGcProgress();
+  await maintain({ retryDeferred: true, progress: retry });
+  expect(retry.result.issues).toEqual([]);
   expect(await packs(writable)).toBeLessThan(before.writable);
   expect(await packs(bound)).toBeLessThan(before.bound);
+});
+
+it("respects nested read-only mounts on custom binds for required sandboxes even with mode off", async () => {
+  const root = tempDirs.make("worktree-required-bind-");
+  const writable = await initRepo(path.join(root, "writable"));
+  const readOnly = await initRepo(path.join(root, "read-only"));
+  const workspace = await initRepo(tempDirs.make("worktree-required-workspace-"));
+  const config: OpenClawConfig = {
+    agents: {
+      entries: {
+        main: {
+          workspace,
+          sandbox: {
+            mode: "off",
+            workspaceAccess: "rw",
+            docker: { binds: [`${root}:/projects:rw`, `${readOnly}:/projects/read-only/repo:ro`] },
+          },
+        },
+      },
+    },
+  };
+  const classify = (repoRoot: string) => isSandboxWritableWorktreeSource({ repoRoot }, config, env);
+  expect(await classify(writable)).toBe("writable");
+  expect(await classify(readOnly)).toBe(false);
+  expect(await classify(workspace)).toBe(false);
 });
 
 it("uses configured nested read-only mounts but not inherited Gateway binds for background eligibility", async () => {
@@ -457,7 +601,7 @@ it("uses configured nested read-only mounts but not inherited Gateway binds for 
   ]);
 });
 
-it("defers background work for unmapped writable Docker binds only in a containerized Gateway", async () => {
+it("defers maintenance for unmapped writable Docker binds in a containerized Gateway", async () => {
   const workspace = await fs.realpath(tempDirs.make("worktree-container-binds-"));
   const sibling = await initRepo(path.join(workspace, "sibling"));
   const configured = await initRepo(path.join(workspace, "configured"));
@@ -479,10 +623,9 @@ it("defers background work for unmapped writable Docker binds only in a containe
       tmpfs: ["/data"],
     },
   });
-  const inactive: OpenClawConfig = {
+  const remoteOnly: OpenClawConfig = {
     agents: {
       entries: {
-        off: { workspace, sandbox: { mode: "off", docker: { binds: ["/srv/team/app:/app:rw"] } } },
         remote: {
           workspace,
           sandbox: { mode: "all", backend: "ssh", docker: { binds: ["/srv/team/app:/app:rw"] } },
@@ -507,7 +650,7 @@ it("defers background work for unmapped writable Docker binds only in a containe
   expect(await classify(sibling, readOnlyOrMasked)).toBe("writable");
   expect(await classify(configured, readOnlyOrMasked)).toBe(false);
   expect(await classify(unrelated, readOnlyOrMasked)).toBe(false);
-  expect(await classify(unrelated, inactive)).toBe(false);
+  expect(await classify(unrelated, remoteOnly)).toBe(false);
   const drafts = path.join(workspace, "drafts");
   expect(
     await classify(
@@ -523,31 +666,54 @@ it("defers background work for unmapped writable Docker binds only in a containe
   ).toBe("writable");
 
   await insertRegistryWorktree(env, makeWorktreeRecord(unrelated, "container-bind"));
-  const automatic = new WorktreeGcProgress();
-  await createWorktreeGitMaintenance(
-    env,
-    () => hostBind,
-  )({
-    automatic: true,
-    progress: automatic,
+  const maintain = createWorktreeGitMaintenance(env, () => hostBind);
+  using commands = vi.spyOn(gitExec, "executeGitCommand");
+  for (const params of [{ automatic: true }, {}, { retryDeferred: true }]) {
+    const progress = new WorktreeGcProgress();
+    await maintain({ ...params, progress });
+    expect(progress.result.issues).toEqual([
+      {
+        id: unrelated,
+        stage: "git-maintenance",
+        outcome: "deferred",
+        reason: expect.stringContaining("writable Docker bind"),
+      },
+    ]);
+  }
+  expect(commands).not.toHaveBeenCalled();
+});
+
+it("defers maintenance when the mount policy is unavailable or Git metadata cannot be resolved", async () => {
+  const repo = await initRepo(tempDirs.make("worktree-policy-"));
+  const unknown = tempDirs.make("worktree-unknown-metadata-");
+  await insertRegistryWorktree(env, makeWorktreeRecord(unknown, "unknown"));
+  await insertRegistryWorktree(env, makeWorktreeRecord(repo, "eligible"));
+  let available = false;
+  const maintain = createWorktreeGitMaintenance(env, () => {
+    if (!available) {
+      throw new Error("config unavailable");
+    }
+    return {};
   });
-  expect(automatic.result.issues).toEqual([
+  using commands = vi.spyOn(gitExec, "executeGitCommand");
+  const progress = new WorktreeGcProgress();
+  await maintain({ automatic: true, progress });
+  expect(progress.result).toMatchObject({ deferredCount: 2, failedCount: 0 });
+  expect(commands).not.toHaveBeenCalled();
+
+  available = true;
+  const retry = new WorktreeGcProgress();
+  await maintain({ retryDeferred: true, progress: retry });
+  expect(retry.result.gitMaintenance).toMatchObject({ repoRoot: repo, stage: "completed" });
+  expect(retry.result.issues).toEqual([
     {
-      id: unrelated,
+      id: unknown,
       stage: "git-maintenance",
       outcome: "deferred",
-      reason:
-        "Automatic Git maintenance skipped: this Gateway runs in a container and a sandbox has a writable Docker bind whose host path cannot be mapped to Gateway paths; run openclaw worktrees gc to maintain it on request",
+      reason: expect.stringMatching(/missing objects.*isolated.*trusted source/i),
     },
   ]);
-  const requested = new WorktreeGcProgress();
-  await createWorktreeGitMaintenance(
-    env,
-    () => hostBind,
-  )({
-    progress: requested,
-  });
-  expect(requested.result.issues).toEqual([]);
+  expect(commands.mock.calls.map(([cwd]) => cwd)).not.toContain(unknown);
 });
 
 it("includes effective browser mounts and separate Git metadata in background eligibility", async () => {

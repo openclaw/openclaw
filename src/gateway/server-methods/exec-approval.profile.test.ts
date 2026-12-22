@@ -4,6 +4,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { addSessionMemberInWorker } from "../../config/sessions/session-sharing-store.async.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createTestApprovalManager } from "../exec-approval-manager.test-support.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { createApprovalSessionFixture } from "./approval.test-support.js";
 import { createExecApprovalHandlers } from "./exec-approval.js";
 import {
@@ -15,14 +16,11 @@ import {
 it("lists and resolves only exec approvals raised by an invited caller's profile", async (testContext) => {
   const { sessionKey } = await createApprovalSessionFixture(testContext);
   const cfg: OpenClawConfig = {
-    gateway: {
-      roles: {
-        default: "invited",
-        definitions: {
-          invited: { agents: "*", scopes: ["operator.approvals"], sessions: { others: "invited" } },
-        },
-      },
-    },
+    gateway: gatewayWithRole("invited", {
+      agents: "*",
+      scopes: ["operator.approvals"],
+      sessions: { others: "invited" },
+    }),
   };
   setRuntimeConfigSnapshot(cfg);
   for (const identityId of ["owner", "other"]) {

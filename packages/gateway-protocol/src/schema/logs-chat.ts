@@ -8,7 +8,6 @@ import type { Static } from "typebox";
 import { Type } from "typebox";
 import { CHAT_APP_CONTEXT_LIMITS } from "../chat-app-context.js";
 import { CHAT_WORK_CONTEXT_DETAIL_LIMITS, CHAT_WORK_CONTEXT_LIMITS } from "../chat-work-context.js";
-import { MAX_PAYLOAD_BYTES } from "../payload-limits.js";
 import {
   CHAT_HISTORY_MAX_ENTRIES,
   CHAT_INPUT_RECEIPT_MAX_RUN_IDS,
@@ -358,6 +357,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
@@ -417,25 +417,13 @@ const ChatWorkContextSchema = closedObject({
   ),
 });
 
-export const ChatDictationSupportParamsSchema = closedObject({
-  sessionKey: ChatSendSessionKeyString,
-  agentId: Type.Optional(NonEmptyString),
-  thinking: Type.Optional(Type.String()),
-});
-
 export const ChatSendParamsSchema = closedObject({
-  dictationAudio: Type.Optional(
-    closedObject({
-      wavBase64: Type.String({
-        minLength: 64,
-        maxLength: MAX_PAYLOAD_BYTES,
-      }),
-    }),
-  ),
   sessionKey: ChatSendSessionKeyString,
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
+  requireIdle: Type.Optional(Type.Literal(true)),
+  retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
   appContext: Type.Optional(

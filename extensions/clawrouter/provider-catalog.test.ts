@@ -238,6 +238,29 @@ describe("ClawRouter provider catalog", () => {
       contextTokens: 272_000,
       maxOutputTokens: 128_000,
     };
+    const googleRow = (id: string, input: string[]) =>
+      catalogProvider(
+        "google-gemini",
+        "Google",
+        id,
+        ["llm.stream"],
+        [
+          [
+            "/v1beta/models/${model}:streamGenerateContent",
+            "google.generate_content",
+            "stream_generate_content",
+          ],
+        ],
+        {
+          nativeCapabilities: {
+            version: "clawrouter.native-capabilities.v1",
+            endpoints: {
+              stream_generate_content: { input, contextWindow: 8192 },
+              generate_content: facts,
+            },
+          },
+        },
+      );
     const rows = [
       catalogProvider("openai", "OpenAI", "gpt-6.1-terra", ["llm.responses", "llm.chat"], [], {
         input: ["text"],
@@ -256,28 +279,8 @@ describe("ClawRouter provider catalog", () => {
           endpoints: { chat_completions: { ...facts, maxOutputTokens: 4096 } },
         },
       }),
-      catalogProvider(
-        "google-gemini",
-        "Google",
-        "gemini-test",
-        ["llm.stream"],
-        [
-          [
-            "/v1beta/models/${model}:streamGenerateContent",
-            "google.generate_content",
-            "stream_generate_content",
-          ],
-        ],
-        {
-          nativeCapabilities: {
-            version: "clawrouter.native-capabilities.v1",
-            endpoints: {
-              stream_generate_content: { input: ["text"], contextWindow: 8192 },
-              generate_content: facts,
-            },
-          },
-        },
-      ),
+      googleRow("gemini-test", ["text"]),
+      googleRow("gemini-audio", ["text", "audio"]),
     ];
     vi.spyOn(ssrfRuntime, "fetchWithSsrFGuard").mockResolvedValue({
       response: Response.json({ providers: rows }),
@@ -302,6 +305,9 @@ describe("ClawRouter provider catalog", () => {
     const google = provider.models.find((model) => model.id === "google-gemini/gemini-test");
     expect(google).toMatchObject({ input: ["text"], contextWindow: 8192 });
     expect(google).not.toHaveProperty("contextTokens");
+    expect(
+      provider.models.find((model) => model.id === "google-gemini/gemini-audio"),
+    ).toMatchObject({ api: "google-generative-ai", input: ["text", "audio"] });
   });
 
   it("rejects malformed endpoint input and ignores unknown capability versions", async () => {

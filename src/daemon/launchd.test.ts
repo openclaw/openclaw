@@ -770,7 +770,9 @@ describe("launchd uninstall", () => {
           port: 18789,
         }),
       });
+      const replacement = "export CUSTOM='keep'\n";
       if (kind === "program override") {
+        state.files.set(ENV_FILE, replacement);
         const args = ["ignored-argv-zero", ENV_FILE, "/usr/bin/node", entry, "gateway"];
         const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
           "<key>ProgramArguments</key>",
@@ -795,6 +797,9 @@ describe("launchd uninstall", () => {
         await uninstallLaunchAgent(control());
         expect(state.serviceLoaded).toBe(false);
         expect(state.files.has(PLIST)).toBe(false);
+        expect(state.files.has(WRAPPER)).toBe(false);
+        const expectedEnv = kind === "program override" ? replacement : undefined;
+        expect(state.files.get(ENV_FILE)).toBe(expectedEnv);
         expect(fsSync.existsSync(custom)).toBe(true);
       }
     },

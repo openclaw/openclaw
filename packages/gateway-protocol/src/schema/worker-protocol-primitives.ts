@@ -235,6 +235,9 @@ export function workerContentSchemas(text: TString, signature: TString, imageDat
       name: WorkerIdentifierSchema,
       arguments: Type.Record(Type.String({ minLength: 1, maxLength: 256 }), Type.Unknown()),
       thoughtSignature: Type.Optional(signature),
+      thoughtSignatureFormat: Type.Optional(
+        Type.Enum(["google", "provider_specific_fields", "tool_call", "function"]),
+      ),
       executionMode: Type.Optional(Type.Enum(["sequential", "parallel"])),
     }),
   };

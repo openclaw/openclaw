@@ -9,6 +9,7 @@ import type { SecretInput } from "../config/types.secrets.js";
 import type { GitHubToolIdentityConfig } from "../config/types.tools.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import { resolveCommandEnv } from "../process/exec-spawn.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { commandResult } from "./github-identity.test-support.js";
 import { clearGitHubCredentialVerificationCache } from "./github-oauth-client.js";
 
@@ -49,10 +50,7 @@ async function writeProfile(profileDir: string, token: string) {
   });
 }
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 describe("GitHub tool identity", () => {
   let root: string;

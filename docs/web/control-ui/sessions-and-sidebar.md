@@ -13,23 +13,8 @@ sidebarTitle: "Sessions and sidebar"
 The sidebar separates navigation into **Pages**, **Sessions**, and **Users**.
 The New session page starts new conversations.
 
-Session-list errors appear in the sidebar while that list is active. A failed
-session action, such as a rename, shows its error with that action.
-
-In a mobile browser, swipe right from the left half of the screen or tap
-**Expand sidebar** to open the sidebar. Links, code blocks, tables, media, and
-horizontally scrollable content keep their own gestures. Opening **Automations**,
-**Customize**, **Systems**, or **Workboard** keeps the drawer open; tap outside it
-to close it.
-
-To work directly in a folder on a paired device, select that device, then choose
-**Existing folder on** _device_ in the workspace picker. Browse to the folder, or
-enter its absolute path, then select **Use this folder**. Only admins can browse
-device folders. The option appears only when the session host supports it;
-**Auto** cannot select an existing device folder. Files stay on the device. See
-[session hosting](/nodes/session-hosting#work-in-an-existing-device-folder). If
-the Gateway refuses the first message, the message shows **Not sent · Retry ·
-Discard**; **Discard** deletes only the unsent local copy.
+In a mobile browser, swipe right from the left half of the screen or tap **Expand
+sidebar** to open the sidebar. Tap outside it to close it.
 
 ## Navigation rail
 
@@ -43,105 +28,63 @@ Discard**; **Discard** deletes only the unsent local copy.
 | Personal shortcuts  | Pages, dashboards, sessions, or people that you drag onto the rail.                             |
 | Home, Notifications | Fixed at the bottom with your account controls.                                                 |
 
-Hover or focus an icon for its name. Press **⌘B** on Mac or **Ctrl+B** on
-Windows/Linux, or use the collapse button, to hide or show the list. Reduced-motion
-preferences make clicks immediate. On desktop, opening Home or a rail shortcut
-collapses the list.
+Hover an icon for its name. Press **⌘B** on Mac or **Ctrl+B** on Windows/Linux to
+hide or show the list.
 
-In **Users**, right-click a person, or focus the row and press Shift+F10, to open
-**Pin to sidebar**, **Unpin from sidebar**, **View activity**, or copy/open their
-activity link. A person's activity card shows device, platform, and connection type:
-**Web**, **App**, **Terminal** (TUI), or **Command line**. Architecture labels such
-as **ARM** appear only when reported. Guests have a **Guest** badge on the card.
+**Users.** Right-click a person to pin them, view their activity, or copy their
+activity link. Their card shows their device and how they connect: **Web**, **App**,
+**Terminal**, or **Command line**.
 
-**Search.** Search failures show **Couldn’t search sessions. Try again.** Choose a
-message excerpt in **Search chats** or the command palette to open the original
-message, even outside the current chat window. If earlier history fails to load,
-choose **Retry earlier messages**. Shortened messages and messages sent before you
-cleared the chat open in **Review**. Middle-click, Cmd+click (Mac), or Ctrl+click
-(Windows/Linux) opens a result in a new tab.
+**Search.** Choose a message excerpt to open the original message. Messages from
+before you cleared the chat open in **Review**. If search fails, try again.
 
-**Account menu.** When gateway switching is available, open the current-gateway row
-to switch gateways, open **Gateway settings**, or **Set as primary**. In the Mac
-app, Command-click or Control-click a gateway to open a new window. **Get the apps**
-is omitted in the Mac app. **Updates** opens **Settings → Updates** without starting
-an update. The `stable` and `beta` channels show an **Available** badge when a
-release is ready; the `dev` channel never shows update notifications.
+**Account menu.** Switch gateways, open **Gateway settings**, choose **Set as
+primary**, or open **Updates**. In the Mac app, Command-click a gateway to open it in
+a new window. **Updates** shows an **Available** badge on the `stable` and `beta`
+channels only.
 
-**Home** toggles the Home panel. It shows an activity ring while Home or a tracked
-child session runs, otherwise an unread dot. For roles with
-`sessions.others: "none"`, an unavailable Home offers **New session**.
+**Home** shows an activity ring while Home or a child session runs, and a dot when
+there is something unread.
 
-**Rail shortcuts.** The default shortcuts are **Automations**, **Customize**, and
-**Usage**. Your saved list replaces them, even if you unpin every shortcut. Older
-sidebar order and pins are not carried over. Drag a page, dashboard, session, or person into the rail to add it,
-and drag shortcuts to reorder them. To move or unpin without dragging, right-click,
-touch and hold for half a second, or focus the shortcut and press Shift+F10 or the
-Context Menu key, then choose **Move up**, **Move down**, or **Unpin**. Unpinning
-removes only the shortcut. Use each destination's pin button in **Pages** to add or
-remove it. A pin does not grant access. Unavailable shortcuts keep their saved
-position and stay hidden. A shortcut whose title has not loaded is labeled **Open
-session**; a missing one shows **Session not found**.
+**Rail shortcuts.** The defaults are **Automations**, **Customize**, and **Usage**.
+Drag a page, dashboard, session, or person into the rail to add it, or use the pin
+button in **Pages**. To move or unpin a shortcut, drag it or use its right-click menu
+(touch and hold, or Shift+F10). A shortcut does not grant access.
 
-**Pin session** keeps a row in the **Pinned** section at the top of Sessions. Drag
-rows to change pin order. Sidebar pins and rail shortcuts are independent.
-Archived pins leave Pinned until restored. Select the **Pinned** heading on the
-**Sessions** page to collapse it.
+**Pinned sessions.** **Pin session** keeps a row in the **Pinned** section at the top of
+Sessions. Drag rows to reorder them. These pins are separate from rail shortcuts.
 
 ### Session owner filter
 
 In Sessions, the header title is the owner-filter chip: **My sessions**,
 **Involving me**, **All owners**, or a person's name. **Involving me** includes
 sessions you own, prompted, or were mentioned in. **Hide from Involving me**
-removes a row from your list; **Advanced → Show in Involving me** in **All owners**
-reverses it, and a new mention brings it back. This menu entry appears only when
-the Gateway has more than one identity. See
-[Multi-user mode](/concepts/multi-user#finding-sessions-by-owner).
+removes a row until you are mentioned again; **Advanced → Show in Involving me**
+reverses it. See [Multi-user mode](/concepts/multi-user#finding-sessions-by-owner).
 
-- The owner filter stays within the agent selected in the agent picker. Choose
-  **Show all** to browse across agents.
-- Owner filters also apply to **Pinned**; non-matching pins are hidden, not
-  removed. Rail shortcuts ignore the filter.
-- The owner picker lists only owners of sessions you can read. Selecting an owner
-  never grants access.
-- The choice is saved per Gateway and profile in this browser. Without a saved
-  choice, profiles start with **All owners**; guests (roles that can only view other
-  people's sessions, as [Visitor Access](/start/multiplayer#invite-guests) requires)
-  start with **Involving me**. A confirmed profileless connection shows **All
-  owners**.
-- On a single-user installation the header is a plain **Sessions** title.
+- The filter covers the selected agent. Choose **Show all** to browse across agents.
+- It also hides pinned sessions that do not match.
+- You see only owners of sessions you can read.
+- The default is **All owners**. Guests ([Visitor Access](/start/multiplayer#invite-guests))
+  start with **Involving me**.
+- A Gateway with one user has no filter.
 
-A ring around a session's icon means its turn or hidden subagents are running;
-when only subagents run, it is labeled **Subagents working**. Background processes
-after a turn ends appear under **Details → Processes** and in the **Processes**
-panel, not as sidebar activity.
-
-On mobile chat, open navigation and choose **Sessions** to reach **New session**.
-Other mobile pages show **New session** (**+**) in the topbar. In team mode, **New
-session** first opens an agent picker.
+Background processes that outlive a turn appear under **Details → Processes** and in
+the **Processes** panel, not as sidebar activity.
 
 ### Personal navigation storage
 
-For authenticated profiles with write access, pins and their order are stored in
-the Gateway user-preference store and follow the profile across devices. Both pins
-and rail shortcuts use the `ui.railShortcuts` preference; older `ui.sidebarEntries`
-values are ignored. Historical shared pins are not copied into profiles, so pin
-the chats you want after upgrading.
-
-Clients that do not advertise `personal-session-pins` keep the shared pin list.
-macOS clients show legacy pins read-only when the Gateway does not advertise
-`personal-session-pins`; update the Gateway to edit personal pins. Session tools
-use the requester's pins.
-
-On read-only connections or without a durable profile, the browser keeps its own
-layout. Sidebar width and scroll position always stay on the device.
+With a signed-in profile and write access, your pins and shortcuts follow you across
+devices. Otherwise they stay in the browser. Shared pins from older versions are not
+copied to your profile, so pin those chats again after you upgrade. If the macOS app
+shows pins as read-only, update the Gateway.
 
 ## Move an existing session
 
 Right-click a session or open its chat-header actions. **Move to cloud…** appears
 for a local session when you can use a configured cloud profile. **Move session…**
 does the same for an active cloud or device session, including moving back to the
-**Gateway**. The session keeps its identity.
+**Gateway**.
 
 - Moving requires a session-owned worktree or repository workspace.
 - A local session with an active turn must finish that turn first.
@@ -154,85 +97,59 @@ does the same for an active cloud or device session, including moving back to th
   is selectable only without operating-system or machine-class overrides.
 
 If a move fails, use **Retry move** from the **Move failed** chip or the banner
-above the composer. It resumes the saved destination. The composer stays blocked
-until the move recovers.
+above the composer. You cannot send messages until the move succeeds.
 
 ## New session names
 
-In **New session**, after you pause typing for one second, the selected agent's
-utility model prepares a session name. It starts after 12 characters, sends at most
-the first 1,000 characters to that provider, and sends no attachments. It is
-disabled in incognito and for slash commands. A missing or failed utility model does
-not fall back to the primary model or block the session. A utility model on the
-same provider uses the selected personal account unless it has its own auth
-profile.
+While you type, the [utility model](/gateway/config-agents/models) can suggest a title
+in your language from up to 1,000 characters, without attachments. Incognito and
+slash commands skip draft naming.
 
-**Start session** uses a ready prepared name; otherwise naming runs after
-submission. While the name is pending, the header and sidebar show a loading bar.
-If naming fails, they show a shortened first message, the worktree checkout, or
-"New session", and the next message tries again. Once a title or custom name is
-saved, it is not regenerated. Automatic titles follow the language of the first
-message and are capped at 60 characters.
+For [brief openings](/concepts/session#how-messages-are-routed), the sidebar shows
+your message until the first reply helps name the chat. If naming fails, the next
+message retries. Saved titles change only with **Rename**.
 
-New worktree branches use the session title, or a two-word crustacean-themed name
-if naming has not finished. They never use the first message. Explicit worktree
-names are preserved.
+New worktree branches use the session title, or a two-word random name. Names you enter
+yourself are kept.
 
 ## New-session preferences and recents
 
-For connections with a durable profile, the Gateway stores each agent's latest
-folder, worktree, model, thinking, and fast-mode choices. The picker shows up to
-five recent places from sessions that profile created, excluding helper sessions
-that agents spawn. Guests with session access can save these choices without
-broader write permission. Connections without a durable identity use
-browser-local preferences.
+New session remembers each agent's latest folder, worktree, model, thinking, and
+fast-mode choices, in your profile if you have one. The picker also shows up to five
+recent places.
 
-In **Project → Browse**, Enter opens the typed path, Up/Down highlight a folder,
-Tab completes a name, and Escape returns to **Browse**.
+In **Project → Browse**, Enter opens the typed path, Up/Down highlight a folder, Tab
+completes a name, and Escape returns to **Browse**.
 
-If **Current checkout** is unavailable for the selected agent and a managed
-checkout is allowed, New session selects **New worktree** and shows why. When Git
-discovery fails with a permission denial, the message names the required access
-and directs you to the person who manages OpenClaw.
+If a remote project fails to clone, correct the problem and send a new message to retry.
+If you see a **Diagnostic ID**, give it to the Gateway operator to find the
+`projects/clone` log entry.
 
-A custom worktree **Name** applies only to the submitted session and is cleared
-after the start is accepted. If clearing it cannot be confirmed, a warning asks you
-to check **Name** before starting another worktree.
-
-If a remote project session fails while cloning, the chat shows the failure
-summary; correct the problem and send a new message to retry. An unrecognized Git
-failure shows a **Diagnostic ID**. Give it to the Gateway operator to find the
-matching `projects/clone` file-log entry.
-
-Accepted messages, including those waiting for workspace preparation, stay visible
-until their turn starts and are never resent automatically after a cancel or
-restart. Copy a stopped message into the composer to try again. Use **Show earlier
-unsent messages** and **Show latest unsent messages** to page through them. You can
-keep typing and queue follow-ups while a new chat starts; keep the tab open until
-the Gateway confirms the session. See
+You can keep typing and queue follow-ups while a new chat starts. Keep the tab open
+until the session appears. Messages are not resent after a cancel or restart; copy a
+stopped message into the composer to try again. See
 [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+
+### Work in a folder on a paired device
+
+Select the device, then choose **Existing folder on** _device_ in the workspace picker.
+Browse to the folder or enter its absolute path, then select **Use this folder**. Only
+admins can browse device folders, and **Auto** does not offer this option. Files stay on
+the device. See
+[session hosting](/nodes/session-hosting#work-in-an-existing-device-folder).
 
 ## Systems workspace
 
 Open **Pages → Systems**, or `/systems`, to inspect this computer, cloud devices,
-and paired devices. While Systems is open, **Sessions** in the rail shows the
-device list.
+and paired devices. **Filter & sort devices** sorts and filters by online state.
 
-**Filter & sort devices** sorts online first (default), offline first, or
-alphabetically, and filters by **All**, **Online**, or **Offline**. Cloud workers
-whose teardown is complete are excluded.
-
-The **Command center** shows totals across online machines, fleet load, one card
-per machine, sessions by machine, and offline machines. Choose **15m**, **1h**, or
-**6h** to change the chart range. A machine page shows hardware facts and charts
-for load, memory, free disk per volume, and network throughput. The Gateway keeps
-six hours of readings in memory. Unavailable measurements show "—"; if earlier
-readings fail to load, choose **Retry**. A connected machine that stops reporting
-keeps its last readings with a stale notice.
+The **Command center** shows totals across online machines. Choose **15m**, **1h**, or
+**6h** to change the chart range. A machine page shows hardware facts and charts for
+load, memory, free disk, and network. History covers six hours and is lost when the
+Gateway restarts. Unavailable measurements show "—".
 
 Choose **View screen** on a desktop-capable machine to open the Desktop viewer, and
-**Hide screen** to close it. Pairing and access permissions still apply. Backup
-health is in **Settings → Agent Defaults → Session**; see
+**Hide screen** to close it. Backup health is in **Settings → Agent Defaults → Session**; see
 [backups](/install/backups). See [Cloud Worker Desktop](/gateway/cloud-workers/desktop)
 for worker desktop setup.
 
@@ -252,41 +169,29 @@ the owner choice.
 | **Hide empty groups**    | When filtering, Always, Never         | When filtering |
 | **Show message preview** | On, off                               | Off            |
 
-- **Last updated** orders by conversation activity. Renaming, pinning, archiving,
-  snoozing, recoloring, and read state do not move a row.
-- **Owners** appears when the roster has multiple owners; it groups by owner name
-  and keeps Created order in each group.
-- **Hide empty groups**: **When filtering** hides empty native sections while a
-  status or owner filter is active; **Always** also hides them unfiltered; **Never**
-  keeps them visible. The choice is stored in this browser per user and Gateway.
+- **Last updated** follows conversation activity. Renaming, pinning, or archiving does
+  not move a row.
+- **Owners** appears when there are several owners.
 - **System sessions** shows internal GitHub publication records.
-- **Session sources** opens its Settings destination.
+- The filter button shows a dot when **Status** is not Active.
 
-The filter button names the current **Status** and shows a dot when it is not
-Active. On phone-width layouts the panel opens as a bottom sheet. Keyboard: Right
-opens a submenu, Left closes it (reversed in RTL), Up/Down move, Enter selects, and
-Escape closes the picker and then the popover.
+**Zones.** With **Custom groups**, unassigned chats, including coding chats,
+appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
+stay separate. **Project** groups by checkout, **Person** by owner, and **None**
+shows a flat list. **Home** opens the main session.
 
-**Zones.** With **Custom groups**, the list has **Pinned**, custom groups (the
-session `category`), **Other** (ungrouped chats), **Groups** (group and room
-conversations), and **Coding** (worktree or exec-node sessions, which show a
-`repo · branch` line and the node host, ACP harness sessions, and external CLI
-catalogs). Coding starts collapsed. **Project** buckets by repository or workspace
-checkout, **Person** by owner, and **None** shows one flat list. The main session is represented by Home.
+In **Other**, even without its heading, **Show more** flags hidden activity and
+attention while connected. Saved **Coding** chats remain accessible offline
+after upgrading. Reconnect for more.
 
-Custom group names, order, and New Session defaults are stored in the Gateway
-(`sessions.groups.*`). Each group header has a **+** that starts a session in that
-group. The group menu offers **New session defaults** (working directory and Local
-or Worktree), **Rename group**, **New group**, and **Delete group**. Deleting a
-group moves its sessions to Other. Creating a Worktree requires an initial commit.
+**Custom groups.** The **+** in a group header starts a session in that group. The group
+menu offers **New session defaults** (working directory and Local or Worktree),
+**Rename group**, **New group**, and **Delete group**. Deleting a group moves its
+sessions to Other. A Worktree needs a repository with at least one commit.
 
-**Nested sessions.** Drag an ungrouped chat onto another active chat in the same
-agent to nest it. The breadcrumb follows placement. Dropping onto a pin nests a
-child, pins a top-level chat, or reorders existing pins. To promote a child,
-drag it onto **Move to top level** or choose that menu action. Moves preserve
-the URL, transcript, workspace, origin, and execution.
-
-Subagent runs aren't rows. Open **Subagents** on the parent or use
+**Nested sessions.** Drag a chat onto another chat of the same agent to nest it. To undo
+this, drag it onto **Move to top level** or choose that menu action. The chat itself
+does not change. Subagent runs are not rows: open **Subagents** on the parent, or use
 [the subagent commands](/tools/subagents/slash-command).
 
 **Row indicators.**
@@ -300,56 +205,42 @@ Subagent runs aren't rows. Open **Subagents** on the parent or use
 | Globe badge   | Cloud-worker lifecycle state.                                              |
 | Archive glyph | Archived row (dimmed).                                                     |
 
-A run that ends with `NO_REPLY` or another non-visible result does not mark a
-session unread. Hover the attention icon to see the pending question or approval.
-Hover a session to see its project, branch, pull requests with CI status (**Status
-unavailable** when GitHub data is missing), and attached automations. Owner avatars
-appear only when more than one human is identified.
+Hover the attention icon to see the pending question or approval. Hover a session to see
+its project, branch, pull requests with CI status, and automations.
 
 **Multi-select.** Alt/Option-click toggles rows, and Shift-click extends the
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
 **Archive N**, and **Delete N**. Press Escape to clear.
 
-**Paging.** The sidebar loads at most 300 sessions across agents. Working
-indicators and reply previews also cover older visible, non-archived chats. **Show more**
-reveals loaded rows in a group; **Load more sessions** fetches older sessions.
+**More sessions.** The sidebar loads at most 300 sessions. **Show more** reveals loaded
+rows in a group; **Load more sessions** fetches older ones.
 
-**Show all.** Choose **Show all** in the agent switcher to group sessions by agent,
-with shared sessions under **Multi-agent**. In this team mode, the rail shows a
-workspace identity, and the menu starts with **Create new agent**. Choose **Pin**
-in an agent's menu to add it as an avatar tile above the roster; agent pins are
-saved in this browser. The agent menu offers **Pin/Unpin**, **Sessions**,
-**Settings**, and **Delete** when permitted. Agent identity chips include the agent
-ID, such as `Molty (agent:main)`.
+**Show all.** Choose **Show all** in the agent switcher to group sessions by agent.
+Sessions shared by several agents are under **Multi-agent**. The menu then starts with
+**Create new agent**. Choose **Pin** in an agent's menu to keep it at the top in this
+browser.
 
 ### Archive, snooze, and read state
 
-**Archive** hides the row and offers **Undo** while the notification is open. The
-archive is sent when the notification closes. A session with live nested sessions
-asks **Also archive nested sessions?** with **Archive all (N)** or **Archive only
-this session**. **Archive session and children…** collects all accessible nested
-conversations and confirms the count.
+**Archive** hides the row and offers **Undo** while the notification is open. If the
+session has nested sessions, choose **Archive all (N)** or **Archive only this
+session**.
 
 **Snooze** hides a session from **Active** until its wake time, a new message, or a
 completed run. It does not stop runs or automations. Presets are **In 1 hour**, **In
 3 hours**, **This evening** (18:00 local), **Tomorrow** (09:00 local), and **Next
-week** (Monday 09:00 local). Choose **Wake session** to wake it early. Archived,
-main, and sentinel sessions cannot be snoozed; archiving clears a snooze.
+week** (Monday 09:00 local). Choose **Wake session** to wake it early. You cannot snooze
+the main session.
 
 **Mark as unread** keeps a session unread until you reopen it or choose **Mark as
-read**. Opening a session as a viewer does not mark it read. Reading a parent also
-acknowledges its unread subagent runs, except failed runs.
+read**.
 
-**Delete** removes the selection immediately and finishes on the Gateway in the
-background, stopping any attached cloud worker first. If it fails, the session
+**Delete** removes the session and stops its cloud worker. If it fails, the session
 reappears with an error.
 
-**Rename** in the sidebar, chat header, or Sessions page edits the custom name.
-Clearing a custom name restores the generated title. A custom name always takes
-precedence over an automatic title.
+**Rename** sets a custom name. Clear it to restore the generated title.
 
-On the **Sessions** page, rows show the creator with the agent in a badge. Expand a
-row to open **Session details** and its subagents.
+On the **Sessions** page, expand a row to open **Session details** and its subagents.
 
 ### Session menu
 
@@ -365,14 +256,11 @@ dashboard sessions can be pinned.
 
 - **Assign to…** appears when more than one eligible person or agent exists. See
   [session ownership](/concepts/multi-user#assigning-an-owner).
-- **Move to group** includes **New group**, **Remove from group**, and **Search
-  groups**.
 - **Fork session** creates a separate session from the last completed message and
-  keeps local workspaces. **Fork from here** works the same way.
+  keeps local workspaces.
 - **Copy details** offers the preview link, conversation Markdown, and session ID.
-  Links still require Gateway authentication and session access.
-- `/export` and `/export-session` download the full conversation as Markdown. They
-  take no file path, and fail instead of downloading a partial file.
+  Recipients need access to the session.
+- `/export` and `/export-session` download the full conversation as Markdown.
 - **Session sharing** in the chat header manages teammate visibility and public
   access.
 
@@ -389,23 +277,20 @@ dashboard sessions can be pinned.
    recalled.
 
 Only the creator or a Gateway admin can enable public access, and only for saved,
-non-incognito sessions. The public page shows conversation text, eligible images,
-saved inline widgets, and tool-step summaries. Text is not secret-masked: review it
-for credentials first. See
+non-incognito sessions. Text is not masked for secrets: review it for credentials first.
+See
 [Public session transcripts](/web/urls#public-session-transcripts).
 
 ### Session placement
 
-A session on a worker shows **Runs on Cloud** in the chat header. Hover a cloud
-session to see its provider, profile, operating system, machine class, vCPU, and
-memory.
+A session on a worker shows **Runs on Cloud** in the chat header. Hover a cloud session
+to see its machine details.
 
 - **Move session…** (requires `operator.write`) moves the session to the Gateway,
   a paired device, or (with `operator.admin`) a cloud profile. Choosing a different
-  machine class on the same profile resizes the session. The chip shows **Moving
-  to…** during the move.
-- **Stop cloud device…**, **Stop device worker…**, or **Stop worker…** reclaims the
-  worker through `sessions.reclaim`.
+  machine class on the same profile resizes the session.
+- **Stop cloud device…**, **Stop device worker…**, or **Stop worker…** releases the
+  worker.
 - Messages sent while a worker is provisioning show **Received · setting up
   device** and start when it is ready.
 
@@ -415,15 +300,13 @@ Choose **Advanced → Icon & color** to set an emoji, a named icon (`braces`, `b
 `monitor`, `bot`, `kanban`, `coins`), or **Custom icon…**. Custom SVGs must be
 self-contained, at most 16 KiB decoded, and include
 `xmlns="http://www.w3.org/2000/svg"` and a `viewBox`. Scripts, embedded documents,
-and external references are rejected. The `sessions` agent tool can set the same
-`icon` field; an empty value removes it.
+and external references are rejected. Agents can set the icon too.
 
 ## Session colors
 
 In **Advanced → Icon & color**, pick one of eight colors to tint the row. Choose
 **Default** to clear the color, or **Reset to default** to clear both icon and
-color. The colors match Claude Code's `/color` names, so imported Claude Code
-sessions keep their color.
+color.
 
 ## Direct session shortcuts
 
@@ -437,15 +320,12 @@ sessions keep their color.
 | **⌘/** / **Ctrl+/**                                                     | Open or close keyboard-shortcuts help.            |
 
 These shortcuts work from the composer. Mac **Ctrl+B** and **Ctrl+K** stay
-available for text editing. If your browser handles a chord itself, use the
-on-screen control. In the macOS app, **File → New Gateway Window…** has no
-shortcut.
+available for text editing.
 
 ## Command palette
 
 The command palette searches sessions, settings, plugins, and commands, and can
-start a task without leaving the current page. A multiline prompt, or one of 60 or
-more characters, switches it to compose mode.
+start a task without leaving the current page.
 
 - **Enter** opens or runs the selected result.
 - **Shift+Enter** adds a line.
@@ -457,55 +337,45 @@ more characters, switches it to compose mode.
 
 Choose the workspace, machine, or **New worktree** beside **New session settings**.
 Turn on **Remember settings** to keep palette choices separate from your defaults.
-A failed submission keeps the prompt, mentions, images, and choices.
 
 ## New session page
 
 The **+** in the **Sessions** toolbar opens a draft at `/new`; nothing is created
-until you send the first message. **+** controls are links, so Command-click,
-Ctrl-click, or middle-click opens a new tab. Each agent's **+** opens
-`/new?agent=<id>`.
+until you send the first message.
 
-**Destination.** Connections with `operator.write` can choose **Local** (the Gateway
-host), **Auto** (least-busy device), or a paired device from `environments.list`.
-Administrators also see configured cloud profiles and **Connect a device**. A cloud
-profile is selectable when it supports the selected runtime. OpenClaw `worker-turn`
-needs a session host with a free worker slot; Codex `remote-exec` needs an
-authorized exec-server command and uses no slot. Unavailable destinations stay
-visible with a reason and next step. For a cloud profile, hover to pick its
-operating system and machine class.
+**Destination.** With `operator.write`, choose **Local** (the Gateway host), **Auto**
+(least-busy device), or a paired device. Administrators also see cloud profiles and
+**Connect a device**. Unavailable destinations show a reason and a next step. For a
+cloud profile, hover to pick its operating system and machine class.
+
+- OpenClaw needs a session host that supports sandbox exec. Windows hosts do not.
+- Codex needs an authorized exec-server command.
 
 **Hosted workspaces** lists provider-managed environments, including **OpenAI
 (Agents API)** when configured. They do not mount local folders; use chat
 attachments for files. Agents API requires an OpenAI API key, not a ChatGPT
 subscription. See [Agents API setup](/plugins/agentsapi).
 
-**Folder and worktree.** The folder defaults to the agent workspace. Write-scoped
-connections can use any folder inside a configured agent workspace; other absolute
-Gateway paths require `operator.admin`. The optional **Worktree** control uses
-`worktrees.branches` for the base branch and an optional name (branch
-`openclaw/<name>`). Leave **From** empty to fetch `origin` and use its default
-branch; if that fails, the Gateway uses the source checkout's `HEAD`. A device or
-cloud destination with a Gateway folder uses a managed worktree. A GitHub repository
-with **Remote checkout** sends its URL and ref to the runner.
+**Folder and worktree.** The folder defaults to the agent workspace. With
+`operator.write`, you can use any folder inside a configured agent workspace. Other
+Gateway folders require `operator.admin`. Turn on **Worktree** to work on a separate
+branch, `openclaw/<name>`. Leave **From** empty to start from the default branch of
+`origin`. If the fetch fails, OpenClaw uses the last fetched copy and warns you. Without
+an `origin`, it starts from the checkout's current commit. Device and cloud sessions that use a Gateway folder always use a worktree.
 
 **Model, Effort, and Speed** are separate composer controls. Choose **Speed** in the
 Effort menu. Search the model picker by name, ID, provider, or runtime.
 
-**Draft and Incognito.** **Draft** keeps a new session private until you publish it.
-**Incognito** creates a web-only thread that stays in memory for 24 hours or until
-the Gateway restarts and skips the automatic memory flush. The model provider still
-processes messages, and tools can still write files. On multi-user gateways, only
-admin-scope connections can create or view incognito threads. Incognito does not
-protect against the Gateway operator. If an app update needs a page reload while an
-unsent Incognito draft exists, sending pauses; choose **Refresh**, then **Review
-private draft** to copy the text or download staged files before you discard it.
+**Draft** keeps a new session private until you publish it.
 
-**Execution permission.** An explicit choice is saved with the browser draft.
-**Default** uses the agent's configured default. **Full access** requires admin.
+**Incognito** creates a web-only thread that lasts 24 hours or until the Gateway
+restarts. The model provider still processes messages, tools can still write files, and
+the Gateway operator can still see it. On multi-user gateways, only admins can use
+Incognito. If the page needs a reload while you have an unsent Incognito draft, choose
+**Refresh**, then **Review private draft** to copy it first.
 
-**Browse folders** lists Gateway folders through `fs.listDir`. Write-scope browsing
-stays inside the agent workspace; admins can browse any Gateway path.
+**Execution permission.** **Default** uses the agent's configured default. **Full
+access** requires admin.
 
 ### Start a native coding CLI
 
@@ -520,62 +390,43 @@ Native starts require:
 - an enabled catalog plugin and its installed CLI
 - terminals enabled (`gateway.terminal.enabled: false` blocks native starts)
 
-The **Where** picker lists the Gateway and connected nodes that can run a fresh
-start. After installing a CLI, reconnect to the Gateway; after approving a node
-capability, reconnect that node. Gateway-local Codex uses the catalog's primary
-profile, normally `CODEX_HOME` or `~/.codex`. On a node, enter an existing absolute
-directory. Native starts do not support cloud or **Auto** placement, attachments,
-model controls, or Incognito. Errors never fall back to another host or a Chat.
+After you install a CLI, reconnect to the Gateway. After you approve a node capability,
+reconnect that node. On the Gateway, Codex normally uses `CODEX_HOME` or `~/.codex`. On a
+node, enter an existing absolute folder. Native starts do not support cloud or **Auto**
+placement, attachments, model controls, or Incognito.
 
 ### OpenClaw Chat workspace startup
 
-After you send, the message shows **Starting** while the Gateway creates the
-session, then the chat opens. If creation is rejected, your prompt and attachments
-stay available. If navigation fails, choose **Open session**.
+After you send, the message shows **Starting**, then the chat opens. If the session
+cannot be created, your prompt and attachments stay available.
 
-Press **⌘Enter** on Mac or **Ctrl+Enter** on Windows/Linux to start in the
-background. With the **Cmd/Ctrl+Enter** send shortcut selected, add **Shift**.
-**Draft** sessions and native CLI starts always open the new session.
+Press **⌘Enter** on Mac or **Ctrl+Enter** on Windows/Linux to start in the background.
+With the **Cmd/Ctrl+Enter** send shortcut selected, add **Shift**.
 
-If the model catalog is still loading after 20 seconds, the session is not created;
-retry shortly.
+Worktree, device, and cloud sessions show their setup progress. If setup fails or a
+message shows **Not sent**, fix the problem and choose **Retry**. **Discard** deletes
+only the unsent local copy. If unsaved starts block a reload, choose **Discard unsaved
+starts and reload**.
 
-For worktree, device, and cloud sessions, the chat shows provisioning, workspace
-preparation, and first-message delivery. Setup failures stay in the session; fix
-the problem and send again, or choose **Retry**. Remote starts dispatch by
-`deviceId`, `autoDevice: true`, or `profileId` and then send the first message
-without duplicates. Explicit and automatic device dispatch require
-`operator.write`; cloud profile dispatch requires `operator.admin`.
-
-If the first send is rejected, the message shows **Not sent** with **Retry**.
-Reconnects show **Reconnecting** and resend automatically. If a reload is blocked by
-unsaved starts, choose **Discard unsaved starts and reload**.
-
-Unsent text and attachments are recoverable only in the same browser profile and
-Gateway credential scope. The browser keeps the 20 most recently edited drafts per
-credential scope for up to seven days, with at most 25 MiB of attachments per draft.
-Incognito drafts are never saved; reloading or closing the tab discards them. An
-expired Incognito link offers **New Incognito session**.
+Unsent drafts stay in the same browser profile. The browser keeps the 20 most recent
+drafts for up to seven days, with at most 25 MiB of attachments per draft. Incognito
+drafts are never saved.
 
 <a id="register-an-existing-repository" />
 
-**Projects.** The picker lists agent workspaces and repositories registered with
-`projects.register`. Checkout paths and origin URLs require `operator.write`.
-Connections without `operator.write` see public GitHub projects and projects their
-role grants; a project reached only through a
-[role grant](/gateway/operator-scopes#project-grants) always opens in a new
-Worktree. If a checkout moved, re-register it.
+**Projects.** The picker lists agent workspaces and registered repositories. Without
+`operator.write`, you see public GitHub projects and projects that your role grants,
+and checkout paths and origin URLs are hidden.
+Projects from a [role grant](/gateway/operator-scopes#project-grants) always open in a
+new Worktree.
 
 <a id="projects-tab" />
 
-**Projects tab.** The Sessions page **Projects** tab lists visible projects with
-their type, checkout location, and shared roles. Admins use **Register project** to
-**Browse folders on this computer** or **Clone from GitHub**, and can rename or
-remove projects. The Gateway refuses to delete a clone while a session or worktree
-uses it. **Shared with roles** toggles the project ID in each role's
-[`projects` grant](/gateway/operator-scopes#project-grants) in
-`gateway.roles.definitions`. Admin roles, roles with `operator.write`, and roles
-with `projects: "*"` always have access.
+**Projects tab.** The Sessions page **Projects** tab lists the projects you can see.
+Admins use **Register project** to **Browse folders on this computer** or **Clone from
+GitHub**, and can rename or remove projects. You cannot delete a clone while a session
+or worktree uses it. **Shared with roles** sets each role's
+[`projects` grant](/gateway/operator-scopes#project-grants).
 
 Register a checkout from the [Gateway CLI](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 Registration requires `operator.admin`; listing requires `operator.read`.
@@ -588,7 +439,7 @@ openclaw gateway call projects.list --json
 
 Use an absolute path on the Gateway host. The Gateway service account must be able
 to read the checkout, and `HEAD` must resolve to a commit. `name` defaults to the
-directory name. Registering the same repository again returns the existing project.
+directory name. If a checkout moved, register it again.
 Rename with `projects.rename`, which keeps the project ID:
 
 ```bash
@@ -600,9 +451,7 @@ With `operator.write`, `projects.list` accepts `{"includeObserved":true}` to inc
 checkouts discovered from visible sessions and managed worktrees.
 
 **Projects from GitHub.** Search the picker or paste a GitHub HTTPS or
-`git@github.com` URL. Remote destinations fetch the repository on the runner;
-Gateway execution clones it into the Gateway-managed projects area. Search requires
-`operator.read`, cloning requires `operator.write`, and deleting a clone requires
+`git@github.com` URL. Search requires `operator.read`, cloning requires `operator.write`, and deleting a clone requires
 `operator.admin`.
 
 | Setting                                  | Purpose                                                                                      |
@@ -619,8 +468,8 @@ Gateway execution clones it into the Gateway-managed projects area. Search requi
 Public search and cloning work anonymously. Private remote checkout uses the shared
 `tools.github` identity. Without a SecretRef, `GH_TOKEN` then `GITHUB_TOKEN` apply
 to `github.com` only. `GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` requires
-`GH_HOST` to match the Enterprise host. Search results are cached for 60 seconds.
-SecretRef ownership is not an OS-user security boundary.
+`GH_HOST` to match the Enterprise host. A SecretRef does not isolate the token from other
+processes that run as the same OS user.
 
 ```json5
 {
@@ -645,8 +494,9 @@ SecretRef ownership is not an OS-user security boundary.
 For agent GitHub CLI identity and Git author setup, see
 [`tools.github`](/gateway/config-tools#tools-github).
 
-### GitHub read freshness
+## Related
 
-GitHub hover previews, repository search, and account facts reuse the last result
-while a background request refreshes it. RPC responses mark that result with
-`stale: true`. Cold reads and explicit preview refreshes wait for GitHub.
+- [Chat](/web/control-ui/chat)
+- [Panels and docks](/web/control-ui/panels)
+- [Multi-user mode](/concepts/multi-user)
+- [Control UI URLs](/web/urls)

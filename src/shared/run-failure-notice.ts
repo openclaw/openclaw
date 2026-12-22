@@ -12,17 +12,14 @@ const RUN_FAILURE_CAUSE_CODES = [
   "api_key_expired",
   "free_tier_client_restricted",
   "item_conflict",
+  "persistent_chain_lost",
 ] as const;
 
 export type RunFailureCause = {
   provider: string;
   model?: string;
   failoverReason?: string;
-  providerRuntimeFailureKind?:
-    | "connection"
-    | "dns"
-    | "dictation_too_large"
-    | "dictation_context_too_large";
+  providerRuntimeFailureKind?: "connection" | "dns";
   httpStatus?: number;
   /** Absolute provider retry deadline in Unix milliseconds. */
   rateLimitResetAt?: number;
@@ -137,11 +134,10 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
     source.httpStatus <= 599
       ? source.httpStatus
       : undefined;
-  const kind = source?.providerRuntimeFailureKind;
-  const connectionFailure = kind === "connection" || kind === "dns";
   const providerRuntimeFailureKind =
-    connectionFailure || kind === "dictation_too_large" || kind === "dictation_context_too_large"
-      ? kind
+    source?.providerRuntimeFailureKind === "connection" ||
+    source?.providerRuntimeFailureKind === "dns"
+      ? source.providerRuntimeFailureKind
       : undefined;
   const code = RUN_FAILURE_CAUSE_CODES.find(
     (candidate) => candidate === source?.code || candidate === source?.providerErrorCode,
@@ -152,7 +148,7 @@ export function readRunFailureCause(value: unknown): RunFailureCause | undefined
         ...(model && { model }),
         ...(failoverReason && { failoverReason }),
         ...(providerRuntimeFailureKind && { providerRuntimeFailureKind }),
-        ...(connectionFailure && httpStatus !== undefined && { httpStatus }),
+        ...(providerRuntimeFailureKind && httpStatus !== undefined && { httpStatus }),
         ...(failoverReason === "rate_limit" &&
         rateLimitResetAt !== undefined &&
         rateLimitResetAt > 0

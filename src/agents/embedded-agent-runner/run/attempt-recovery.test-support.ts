@@ -9,6 +9,7 @@ import {
   createMockUsage,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createEmbeddedRunReplayState, type EmbeddedRunReplayState } from "../replay-state.js";
 import { createUsageAccumulator } from "../usage-accumulator.js";
 import { handleEmbeddedAssistantFailure } from "./assistant-failure.js";
 import { recoverEmbeddedRunAttempt } from "./attempt-recovery.js";
@@ -53,12 +54,6 @@ export const outputLimitScenarios = [
 ];
 
 export type TransportDropScenario = {
-  run?: { runId: string; sessionKey: string };
-  contextRecoveryState?: ReturnType<typeof createEmbeddedRunContextRecoveryState>;
-  boundaryMaintenance?: {
-    error: Error;
-    messages: EmbeddedRunAttemptWithReceiptEvidence["messagesSnapshot"];
-  };
   continueFromCurrentTranscript?: Awaited<
     ReturnType<typeof createEmbeddedRunSessionPromptState>
   >["continueFromCurrentTranscript"];
@@ -97,9 +92,14 @@ export type TransportDropScenario = {
   retryTransientErrors?: boolean;
   retryConnectionErrors?: boolean;
   replaySafe?: boolean;
+  nextProfileAvailable?: boolean;
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
+  providerRetryMaxRetries?: number;
+  providerRequestTimeoutExplicit?: boolean;
+  runTimeoutMs?: number;
+  replayState?: EmbeddedRunReplayState;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
@@ -220,10 +220,7 @@ export const disabledCompactionRuntime = {
 
 export async function recoverAfterTransportDrop(scenario: TransportDropScenario = {}) {
   const toolName = scenario.replaySafe ? "read" : "exec";
-  const toolCalls =
-    scenario.boundaryMaintenance?.messages.flatMap((message) =>
-      message.role === "toolResult" ? [message.toolCallId] : [],
-    ) ?? (scenario.noTools ? [] : ["call_1", "call_2"]);
+  const toolCalls = scenario.noTools ? [] : ["call_1", "call_2"];
   const toolAssistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: toolCalls.map((id) => ({
@@ -286,7 +283,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     assistantTexts: scenario.assistantTexts ?? (scenario.preToolText ? [scenario.preToolText] : []),
     toolMediaUrls: scenario.toolMediaUrls,
     sourceReplyDelivered: scenario.sourceReplyDelivered,
-    messagesSnapshot: scenario.boundaryMaintenance?.messages ?? messagesSnapshot,
+    messagesSnapshot,
     toolMetas: toolCalls.map((toolCallId) => ({
       toolCallId,
       toolName,
@@ -306,17 +303,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       activeCount: scenario.activeCount ?? 0,
     },
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
-    ...(scenario.boundaryMaintenance && {
-      requestBoundaryCompacted: true,
-      terminal: {
-        kind: "failed",
-        source: "precheck",
-        error: scenario.boundaryMaintenance.error,
-      } as const,
-    }),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
+    providerRetryMaxRetries:
+      scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
+    providerRequestTimeoutExplicit: scenario.providerRequestTimeoutExplicit,
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
@@ -327,14 +318,15 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
   });
   const markOwnedTranscriptRetry = vi.fn();
   const continueFromCurrentTranscript = vi.fn(scenario.continueFromCurrentTranscript);
-  const contextRecoveryState =
-    scenario.contextRecoveryState ?? createEmbeddedRunContextRecoveryState();
+  const contextRecoveryState = createEmbeddedRunContextRecoveryState();
   const failoverRetryController = createEmbeddedRunFailoverRetryController({
     runInput: {
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        timeoutMs: scenario.runTimeoutMs,
         retryConnectionErrors: scenario.retryConnectionErrors,
+        isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
       agentDir: "/tmp/provider-recovery-test",
@@ -351,13 +343,11 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         agentHarness: { id: "embedded" },
       }),
       getApiKeyInfo: () => null,
-      advanceAttemptAuthProfile: vi.fn(async () => false),
+      advanceAttemptAuthProfile: vi.fn(async () => scenario.nextProfileAvailable ?? false),
     },
     getSessionId: () => "session:transport-drop",
   });
-  if (scenario.retryAvailable === false) {
-    failoverRetryController.observeAttempt({ providerRetryMaxRetries: 0 });
-  }
+  failoverRetryController.observeAttempt(attempt);
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");
   const onAgentEvent = vi.fn();
@@ -375,8 +365,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
           resolveReplyDelivery: scenario.resolveReplyDelivery,
           sessionId: "session:transport-drop",
           sessionPersistence: "detached",
-          runId: scenario.run?.runId ?? "run:transport-drop",
-          sessionKey: scenario.run?.sessionKey,
+          runId: "run:transport-drop",
           onAgentEvent,
         },
         resolvedSessionKey: "agent:main:transport-drop",
@@ -397,6 +386,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         }).continueAfterRepetition,
         genericCompactionRecoveryAllowed: scenario.compactionEnabled ?? false,
         attemptedThinking: new Set(["off"]),
+        setThinkLevel: vi.fn(),
         maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
         refreshTransportForConnectionError: vi.fn(async () => {}),
         snapshot: () => ({
@@ -412,6 +402,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
         }),
       },
       normalizedAttempt: {
+        replayState: scenario.replayState ?? createEmbeddedRunReplayState(),
         attempt,
         sessionIdUsed: attempt.sessionIdUsed,
         attemptAssistant: erroredAssistant,

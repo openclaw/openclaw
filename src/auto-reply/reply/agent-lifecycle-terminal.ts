@@ -3,7 +3,6 @@ import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { projectChatErrorDetail } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { resolveCompactionRecoveryLifecycleError } from "../../agents/compaction-recovery-lifecycle-error.js";
-import { dictationSizeFailure } from "../../agents/dictation-audio.js";
 import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
 import {
@@ -32,6 +31,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import { readProviderAuthFailure } from "../../plugins/provider-auth-failure.js";
 import {
   extractErrorHttpStatus,
+  isPublicProviderFailureCode,
   resolveSettledProviderRefusalNotice,
 } from "../../shared/assistant-error-format.js";
 import { buildProviderLoginRecovery } from "../provider-login-recovery.js";
@@ -46,6 +46,9 @@ export type AgentLifecycleTerminalBackstop = {
     extraData?: Record<string, unknown>,
   ) => void;
   getDeferredError: () => string | undefined;
+  getDeferredErrorObservation: (
+    metadata?: Record<string, unknown>,
+  ) => ReturnType<typeof projectChatErrorDetail>;
   note: (evt: { stream: string; data: Record<string, unknown> }) => void;
 };
 
@@ -251,7 +254,7 @@ export function createAgentLifecycleTerminalBackstop(params: {
             // Classify the underlying provider evidence, not the finished error text.
             providerErrorCode:
               sameRoute?.providerErrorCode ??
-              (code === "item_conflict" || code === "cyber_policy"
+              (isPublicProviderFailureCode(code)
                 ? code
                 : classifySpecificProviderAccessFailure({
                     message: rawError,
@@ -277,13 +280,6 @@ export function createAgentLifecycleTerminalBackstop(params: {
     }
     if (!workspaceFailure) {
       Object.assign(data, extraData);
-      const recordingFailure = data.phase === "error" && dictationSizeFailure(params);
-      if (recordingFailure) {
-        data.errorObservation = {
-          ...projectChatErrorDetail(data.errorObservation),
-          ...recordingFailure,
-        };
-      }
       if (
         terminalPhase === "error" &&
         isFailoverError(terminalValue) &&
@@ -354,6 +350,16 @@ export function createAgentLifecycleTerminalBackstop(params: {
     capture,
     emit,
     getDeferredError: () => (state.kind === "pending" ? state.deferredError : undefined),
+    getDeferredErrorObservation: (metadata) =>
+      projectChatErrorDetail(
+        metadata && Object.hasOwn(metadata, "errorObservation")
+          ? metadata.errorObservation
+          : state.kind === "pending"
+            ? state.metadata.errorObservation
+            : state.kind === "captured"
+              ? state.event.data.errorObservation
+              : undefined,
+      ),
     note,
   };
 }

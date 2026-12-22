@@ -50,7 +50,7 @@ export function captureChatRunRecoveryStart(params: {
   ) {
     return undefined;
   }
-  const admittedSource = captureQueuedOperatorRecoverySource(params.authority);
+  const admittedSource = captureOrdinaryOperatorRecoverySource(params.authority);
   return admittedSource?.kind === "gateway"
     ? {
         resumeAfterRestart: createRestartResumeMarker({
@@ -60,6 +60,23 @@ export function captureChatRunRecoveryStart(params: {
         }),
       }
     : undefined;
+}
+
+/** Saved v2 automation authority is usable only at scheduled admission; a saved copy loses its origin. */
+export function isScheduledOnlyOperatorAuthority(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): boolean {
+  const grant = authority?.openclawIdPrincipal?.authority;
+  return authority?.originStartGrant === "operator.cron" && grant !== undefined && "v" in grant;
+}
+
+/** Captures a source that will be saved and later restored outside scheduled admission. */
+export function captureOrdinaryOperatorRecoverySource(
+  authority: AdmittedRunOperatorAuthority | undefined,
+): QueuedOperatorRecoverySource | undefined {
+  return isScheduledOnlyOperatorAuthority(authority)
+    ? { kind: "unavailable", reason: "no-source" }
+    : captureQueuedOperatorRecoverySource(authority);
 }
 
 export function captureQueuedOperatorRecoverySource(
@@ -106,7 +123,6 @@ export function captureQueuedOperatorRecoverySource(
       snapshot: {
         reference: source.reference,
         profileId: authority.profileId,
-        requesterBound: authority.requesterBound,
         scopes: [...authority.scopes],
         modelPolicy,
       },
@@ -128,7 +144,7 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   client: GatewayClient;
   authority: Pick<
     AdmittedRunOperatorAuthority,
-    "profileId" | "requesterBound" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
+    "profileId" | "scopes" | "gatewayAccessGrant" | "openclawIdPrincipal"
   >;
   modelPolicy: PreparedOperatorModelPolicy | undefined;
   identity: Awaited<ReturnType<typeof prepareUserProfileIdentity>>;
@@ -203,7 +219,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
     const profile = identity.readCurrentProfile();
     const snapshot = normalizeGatewayOperatorRecoverySnapshot({
       profileId: authority.profileId,
-      requesterBound: authority.requesterBound,
       openclawIdPrincipal: authority.openclawIdPrincipal,
       scopes: [...authority.scopes],
       assignedRole: profile.assignedRole,
@@ -242,7 +257,6 @@ export async function captureGatewayOperatorRecoverySnapshot(params: {
   const profile = identity.readCurrentProfile();
   const source = {
     profileId: authority.profileId,
-    requesterBound: authority.requesterBound,
     openclawIdPrincipal: authority.openclawIdPrincipal,
     scopes: [...authority.scopes],
     assignedRole: profile.assignedRole,

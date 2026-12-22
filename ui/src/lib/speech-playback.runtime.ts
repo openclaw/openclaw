@@ -1,7 +1,7 @@
 import type { TtsSpeakResult } from "@openclaw/gateway-protocol";
 import { alawByteToLinear, mulawToLinear } from "../../../src/shared/g711.js";
 import { base64ToBytes } from "./bytes-base64.ts";
-import { pcm16WavHeader } from "./pcm-wav.ts";
+import { pcm16Wav } from "./pcm-wav.ts";
 
 export function speechPlaybackBlob(result: TtsSpeakResult): Blob {
   const bytes = base64ToBytes(result.audioBase64);
@@ -20,7 +20,5 @@ export function speechPlaybackBlob(result: TtsSpeakResult): Blob {
     const samples = new DataView(pcm.buffer);
     bytes.forEach((value, index) => samples.setInt16(index * 2, decode(value), true));
   }
-  const sampleRate = Number(rate);
-  const header = pcm16WavHeader(sampleRate, pcm.length);
-  return new Blob([header, pcm], { type: "audio/wav" });
+  return pcm16Wav(new Blob([pcm]), Number(rate));
 }

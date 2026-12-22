@@ -15,7 +15,6 @@ import type { createGatewayChatUserTurnController } from "./chat-user-turn-recor
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
 export type StartChatDispatchParams = {
-  wavBase64?: string;
   diagnostics: ChatSendDiagnostics;
   admissionStartedAt: number;
   admission: AdmittedChatSend;
@@ -42,5 +41,6 @@ export type StartChatDispatchParams = {
     chatSendTiming: ChatRunTiming | undefined;
   };
   turn: Awaited<ReturnType<typeof prepareChatSendUserTurn>>;
+  trackTitle?: (work: Promise<unknown>) => void;
   userTurn: ReturnType<typeof createGatewayChatUserTurnController>;
 };

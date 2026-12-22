@@ -440,8 +440,8 @@ export function createPluginNativeAdmission(
       assertReference(target, fact, namespaceById(fact.namespace)!, hostRoot);
     }
   };
-  const linkHost = (selectedHost: string): void => {
-    hostRoot = fs.realpathSync(selectedHost);
+  const linkHost = (selectedHost: string, verifyOnly = false): void => {
+    hostRoot = selectedHost;
     for (const namespace of namespaces()) {
       if (namespace.referenceRoot) {
         assertPluginNativeNamespaceHost(namespace, hostRoot, rootDir);
@@ -458,6 +458,9 @@ export function createPluginNativeAdmission(
             throw error;
           }
         }
+      }
+      if (verifyOnly && linkedHost !== hostRoot) {
+        throw new Error(`Plugin native host link does not resolve to its prepared host: ${link}`);
       }
       if (present && linkedHost !== hostRoot) {
         const replacement = createNamespace(
@@ -702,9 +705,9 @@ export function createPluginNativeAdmission(
       publish();
       pendingTargets.clear();
     },
-    linkHost(selectedHost: string) {
+    linkHost(selectedHost: string, verifyOnly?: boolean) {
       assertReference = createPluginNativeReferenceValidator(directory, owner?.pluginId ?? rootDir);
-      linkHost(selectedHost);
+      linkHost(selectedHost, verifyOnly);
       assertReferenceNamespaces(fileReferenceTargets);
       publish();
       pendingTargets.clear();

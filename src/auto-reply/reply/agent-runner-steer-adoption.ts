@@ -417,6 +417,7 @@ export async function runActiveReplySteer(
         }),
       ),
       steeringMode: "all",
+      steeringTiming: followupRun.controllerInput?.steer?.timing,
       isInboundUserMessage,
       allowPendingUserInputAnswer: steeringAuthority.allowPendingUserInputAnswer,
       terminalReplyExpectation: followupRun.run.terminalReplyExpectation,

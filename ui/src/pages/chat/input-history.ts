@@ -47,16 +47,9 @@ export function recallPrefixEnd(state: ChatInputHistoryState, round: ChatInputRe
 
 type HistoryItem = ChatInputRecall["items"][number];
 
-export type ChatDraftChange = (
-  next: string,
-  mentions?: readonly HumanMention[],
-  source?: "dictation",
-) => void;
-
 export type ChatDraftWithRecall = ChatInputDraft & {
   sessionKey: string;
   chatInputRecall?: ChatInputRecall;
-  discardDraftRecording?: () => void;
 };
 
 export type ChatInputHistoryState = ChatDraftWithRecall & {
@@ -105,27 +98,21 @@ export function resetChatInputHistoryNavigation(state: ChatDraftWithRecall) {
   state.chatInputRecall = undefined;
 }
 
-export function setChatInputDraft(
-  state: ChatDraftWithRecall,
-  ...[next, mentions, source]: Parameters<ChatDraftChange>
-) {
-  if (source !== "dictation") {
-    state.discardDraftRecording?.();
-  }
-  state.chatMessage = next;
-  state.chatMentions = mentions;
+export function clearSubmittedChatInput(state: ChatDraftWithRecall) {
+  const recall = activeChatInputRecall(state);
+  const previousRecall = recall && recall.index >= 0 ? recall : undefined;
+  Object.assign(state, previousRecall?.draft ?? { chatMessage: "", chatMentions: [] });
+  resetChatInputHistoryNavigation(state);
+  return previousRecall;
 }
 
 export function handleChatDraftChange(
   state: ChatInputHistoryState,
-  ...[next, mentions, source]: Parameters<ChatDraftChange>
+  next: string,
+  mentions?: readonly HumanMention[],
 ) {
-  setChatInputDraft(
-    state,
-    next,
-    mentions ?? updateHumanMentions(state.chatMessage, next, state.chatMentions),
-    source,
-  );
+  state.chatMentions = mentions ?? updateHumanMentions(state.chatMessage, next, state.chatMentions);
+  state.chatMessage = next;
   resetChatInputHistoryNavigation(state);
 }
 
@@ -187,7 +174,8 @@ export function selectChatInput(
   round.items[index] = text;
   round.index = index;
   state.chatInputRecall = round;
-  setChatInputDraft(state, text, []);
+  state.chatMessage = text;
+  state.chatMentions = [];
   return true;
 }
 
@@ -236,7 +224,7 @@ export function handleChatInputHistoryKey(
     }
   }
   if (index < 0) {
-    setChatInputDraft(state, round.draft.chatMessage, round.draft.chatMentions);
+    Object.assign(state, round.draft);
     resetChatInputHistoryNavigation(state);
     return true;
   }

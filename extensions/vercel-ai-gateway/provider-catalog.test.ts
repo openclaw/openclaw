@@ -41,6 +41,11 @@ it("falls back to the static provider on HTTP 503", async () => {
 });
 
 it("preserves thinking and vision for live-only upstream models", () => {
+  expect(resolveModel("mistral/nemochonk-flash-422b-a24b-preview")).toMatchObject({
+    api: "anthropic-messages",
+    reasoning: true,
+    input: ["text", "image"],
+  });
   expect(resolveModel("openai/gpt-5.5")).toMatchObject({
     reasoning: true,
     input: ["text", "image"],

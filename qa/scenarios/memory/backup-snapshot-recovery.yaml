@@ -1,0 +1,27 @@
+title: Recover a verified SQLite and workspace snapshot
+
+scenario:
+  id: backup-snapshot-recovery
+  surface: session-memory
+  category: session-memory.diagnostics-maintenance-and-recovery
+  coverage:
+    primary:
+      - session-memory.full-state-archive-backup-and-verification
+      - session-memory.portable-sqlite-and-git-state-restore
+  objective: Recover a full local archive after both the live state database and workspace have changed.
+  successCriteria:
+    - The CLI creates a verified full backup with a live SQLite database and workspace.
+    - Standalone verification and fresh-target restore confirm the same archive root and verified SQLite inventory.
+    - The restored database and workspace contain pre-backup values while the live copies retain later changes.
+  docsRefs:
+    - docs/cli/backup.md
+  codeRefs:
+    - src/commands/backup.ts
+    - src/commands/backup-verify.ts
+    - src/commands/backup-restore.ts
+    - test/e2e/qa-lab/cli/backup-recovery.e2e.test.ts
+  execution:
+    kind: vitest
+    path: test/e2e/qa-lab/cli/backup-recovery.e2e.test.ts
+    testNamePattern: recovers the verified SQLite and workspace snapshot without rolling back live state
+    summary: Run create, verify and restore in separate CLI processes and compare live and recovered data.

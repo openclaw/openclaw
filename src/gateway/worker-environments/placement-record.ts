@@ -1,5 +1,4 @@
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { DEVICE_FOLDER_MANIFEST_REF } from "../../worker/device-folder.js";
 import type { WorkerSessionPlacementState } from "./placement-state.js";
 import type { WorkerWorkspaceResultConflict } from "./workspace-conflicts.js";
 
@@ -331,12 +330,6 @@ type ValidatedPlacementRecordShape = {
 export function assertRecordShape(
   record: PlacementRecordShape,
 ): asserts record is ValidatedPlacementRecordShape {
-  if (
-    record.workspaceBaseManifestRef === DEVICE_FOLDER_MANIFEST_REF &&
-    record.executionMode !== "worker-turn"
-  ) {
-    throw new Error("Device-folder placements require OpenClaw worker execution");
-  }
   const terminal = record.state === "reclaimed" || record.state === "failed";
   if (terminal) {
     normalizeNonNegativeInteger(record.terminalAtMs, "terminal timestamp");

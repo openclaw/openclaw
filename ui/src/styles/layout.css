@@ -74,6 +74,10 @@
   overflow: hidden;
 }
 
+.shell--nav-resizing {
+  transition: none;
+}
+
 .control-ui-environment-stripe {
   position: fixed;
   z-index: 260;
@@ -406,6 +410,10 @@ html.openclaw-native-macos.openclaw-native-web-chrome
           var(--rail-header-height)
       )
     );
+  }
+
+  .content.content--systems {
+    padding-top: var(--rail-header-height);
   }
 }
 
@@ -1146,7 +1154,7 @@ div.shell.shell--onboarding {
   height: 22px;
 }
 
-.sidebar-session-tree__children > .sidebar-session-error.callout.danger {
+.sidebar-session-tree .sidebar-session-error.callout.danger {
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -1160,7 +1168,16 @@ div.shell.shell--onboarding {
   line-height: 18px;
 }
 
-.sidebar-session-tree__children > .sidebar-session-error .sidebar-session-tree__show-more {
+.sidebar-session-tree .sidebar-session-error .callout__body {
+  flex-wrap: nowrap;
+  align-items: baseline;
+}
+
+.sidebar-session-tree .sidebar-session-error .callout__content {
+  flex: 0 1 auto;
+}
+
+.sidebar-session-tree .sidebar-session-error .sidebar-session-tree__show-more {
   min-height: 0;
   padding: 0;
   color: var(--text);
@@ -3191,7 +3208,6 @@ openclaw-sidebar-attention {
 .sidebar-identity-menu__name,
 .sidebar-identity-menu__email,
 .palette-session-settings__label,
-.palette-session-settings__secondary,
 .sidebar-issues-panel__entity,
 .sidebar-issues-panel__state {
   overflow: hidden;
@@ -3850,12 +3866,10 @@ html.openclaw-native-web-chrome
   align-items: center;
 }
 
-@media (max-width: 900px), (max-width: 932px) and (max-height: 500px) and (orientation: landscape) {
-  .shell--mobile-nav .topbar {
-    position: static;
-    padding: 6px 12px;
-    gap: 10px;
-  }
+.shell--mobile-nav .topbar {
+  position: static;
+  padding: 6px 12px;
+  gap: 10px;
 }
 
 .terminal-view-unavailable,
@@ -4031,10 +4045,6 @@ html.openclaw-native-web-chrome
 
 .sidebar-session-attention__icon--error {
   color: var(--danger);
-}
-
-.sidebar-session-tree__children .sidebar-session-error.callout.danger {
-  border-radius: 0;
 }
 
 .sidebar-recent-session--naming {

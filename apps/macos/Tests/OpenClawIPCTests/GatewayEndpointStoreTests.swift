@@ -394,6 +394,33 @@ struct GatewayEndpointStoreTests {
             authToken: authToken)
     }
 
+    @MainActor
+    @Test(arguments: ["password", "token"])
+    func unreadableRemoteReferenceBlocksOnlyOperatorSignIn(credential: String) async throws {
+        let path = TestIsolation.tempConfigPath()
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        try await TestIsolation.withIsolatedState(env: [
+            "OPENCLAW_CONFIG_PATH": path,
+            "OPENCLAW_GATEWAY_TOKEN": nil,
+            "OPENCLAW_GATEWAY_PASSWORD": nil,
+        ]) {
+            let remote: [String: Any] = [
+                "transport": "direct", "url": "wss://gateway.example.test",
+                credential: ["source": "exec", "provider": "unavailable", "id": "gateway"],
+            ]
+            try #require(OpenClawConfigFile.saveDict(["gateway": ["mode": "remote", "remote": remote]]))
+            let state = AppState(preview: true)
+            let source = try await GatewayEndpointStore._testLiveSourceSnapshot(state: state, beforeConfigRead: {})
+            let store = self.makeStore(sourceSnapshot: { source })
+            await #expect(throws: ControlChannelError.self) { try await store.requireEndpoint() }
+            let node = try await store.requireEndpoint(for: .node)
+            let published = await store.currentState()
+            #expect(node.config.token == nil && node.config.password == nil)
+            #expect(MacNodeModeCoordinator.nodeDeviceAuthBinding(for: node).allowStoredDeviceAuth)
+            #expect(MacNodeModeCoordinator.endpointState(published, matches: node))
+        }
+    }
+
     @Test(arguments: ["token", "password"], [false, true])
     func `local credentials prefer config while remote credentials retain env overrides`(
         credential: String,

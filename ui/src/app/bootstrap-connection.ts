@@ -3,6 +3,7 @@ import { parseControlUiFocusLocation } from "@openclaw/session-url-contract";
 import type { RouteLocation } from "@openclaw/uirouter";
 import { sameRouteLocation } from "../app-route-paths.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
+import { openControlUiDatabase } from "../lib/chat/control-ui-database.runtime.ts";
 import {
   buildAgentMainSessionKey,
   isDashboardSessionKey,
@@ -21,7 +22,7 @@ import {
   loadSettings,
   resolvePageGatewaySettings,
   saveSettings,
-} from "./settings-storage.ts";
+} from "./settings.ts";
 import {
   normalizeLegacyTerminalViewLocation,
   resolveApplicationStartupSettings,
@@ -54,6 +55,9 @@ function prewarmBootChat(
   const parsedSession = parseAgentSessionKey(sessionKey);
   if (!parsedSession || (target?.kind === "short" && parsedSession.agentId !== target.agentId)) {
     return finishBootFrame();
+  }
+  if (record.recoveryScope && document.documentElement.hasAttribute("data-openclaw-boot-chat")) {
+    void openControlUiDatabase().catch(() => undefined);
   }
   void prewarmChatSnapshot(
     resolveChatSnapshotKey(
@@ -140,6 +144,7 @@ export function prepareApplicationStartup() {
     startup,
     settings,
     applicationLocation,
+    startupLocationChanged: !sameRouteLocation(startupLocation, applicationLocation),
     focusLocation,
     startsApplicationRouter,
     ownsWarmBoot,
