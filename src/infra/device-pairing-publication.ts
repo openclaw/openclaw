@@ -212,6 +212,12 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
             captured.mutation = undefined;
             captured.epoch++;
           } else {
+            // A later delta cannot establish which rows survived an uncertain commit.
+            captured.rows.clear();
+            captured.devices = Object.create(null);
+            captured.nodes = undefined;
+            captured.revision = undefined;
+            captured.complete = false;
             captured.blocked = true;
             void nativeStopped?.then(() => {
               if (captured.mutation === mutation) {

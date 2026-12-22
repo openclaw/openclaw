@@ -18,11 +18,12 @@ export function PluginsPage(props: PluginsPageProps) {
     routeData: () => props.routeData,
     surface: () => props.surface ?? "settings",
   });
+  // Keep local view state while the next route loader is pending.
   return (
     <Show
       when={
         props.surface !== "discovery" ||
-        (props.routeData && !isPluginPromptLink(props.routeData.location, context.basePath))
+        (page.routeData && !isPluginPromptLink(page.routeData.location, context.basePath))
       }
       fallback={
         <div
