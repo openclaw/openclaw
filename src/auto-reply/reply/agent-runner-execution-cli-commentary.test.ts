@@ -246,6 +246,16 @@ it.each<{
     expectedVoice: true,
   },
   {
+    name: "keeps a voice tag for audio declared only in the answer",
+    messages: [
+      { blocks: ["[[audio_as_voice]] Recording.", { tool: "tool-1" }] },
+      { blocks: ["Listen.\nMEDIA:/tmp/note.ogg"], result: "Listen.\nMEDIA:/tmp/note.ogg" },
+    ],
+    expected: ["Listen."],
+    expectedMedia: ["/tmp/note.ogg"],
+    expectedVoice: true,
+  },
+  {
     name: "keeps streamed text when the run ends without a result",
     messages: [{ blocks: ["Checking.", { tool: "tool-1" }] }, { blocks: ["Partial answer."] }],
     expected: ["Checking.\n\nPartial answer."],

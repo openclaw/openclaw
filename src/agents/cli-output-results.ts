@@ -104,7 +104,7 @@ export function omitCliPreToolText(streamedText: string, answer: string): string
   const notes = splitMediaFromOutput(streamedText.slice(0, streamedText.length - answer.length));
   const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
   const mediaUrls = [...new Set(notes.mediaUrls)].filter((url) => !answerMedia.has(url));
-  return notes.mediaUrls?.length
+  return mediaUrls.length || (notes.audioAsVoice && answerMedia.size)
     ? [
         ...(notes.audioAsVoice ? ["[[audio_as_voice]]"] : []),
         ...mediaUrls.map((url) => `MEDIA:${url}`),
