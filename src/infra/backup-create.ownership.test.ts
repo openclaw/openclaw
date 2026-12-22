@@ -46,6 +46,29 @@ function expectSnapshotOwners(callback: unknown, globalPath: string, agentPath: 
 type HardlinkOwner = { role: string; journal: string };
 
 describe("backup SQLite ownership", () => {
+  it(
+    "backs up a registered database under its owner, not its former directory name",
+    backupCase({ prefix: "backup-former-owner-" })(async (state) => {
+      await isolateBackupScratch(state);
+      const sourcePath = path.join(state.agentDir("former"), "openclaw-agent.sqlite");
+      openOpenClawAgentDatabase({ agentId: "scribe", path: sourcePath, env: state.env });
+      closeOpenClawAgentDatabasesForTest();
+      closeOpenClawStateDatabase();
+
+      const snapshots = vi.fn();
+      const archive = await createVerifiedBackup(
+        state,
+        { onSqliteSnapshots: snapshots },
+        createTestRuntime(),
+      );
+      expect(archive.verified).toBe(true);
+      expect(snapshots).toHaveBeenCalledExactlyOnceWith([
+        expect.objectContaining({ role: "global" }),
+        expect.objectContaining({ role: "agent", agentId: "scribe", sourcePath }),
+      ]);
+    }),
+  );
+
   it.each(["dot", "symlink", ...(process.platform === "win32" ? ["namespace"] : [])])(
     "backs up registered %s aliases inside their workspace",
     backupCase({ layout: "home", prefix: "backup-workspace-alias-" })(async (state, alias) => {

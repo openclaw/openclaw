@@ -4,8 +4,9 @@ import {
   visitModelSelectorRefs,
 } from "@openclaw/model-catalog-core/configured-model-refs";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { listAgentIds } from "../../../agents/agent-scope.js";
+import { listAgentIds, listGatewayOwnedAgentIds } from "../../../agents/agent-roster.js";
 import { scanDoctorSessionEntriesTolerant } from "../../../config/sessions/session-accessor.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target-paths.js";
 import { prepareSqliteTargetFromSessionStorePath } from "../../../config/sessions/session-sqlite-target.js";
 import {
   resolveAllAgentSessionStoreTargetsSync,
@@ -13,7 +14,10 @@ import {
 } from "../../../config/sessions/targets.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { prepareArtifactPreservingSqliteRead } from "../../../infra/sqlite-snapshot-source.js";
-import { createRetainedAgentDatabaseMatcher } from "../../../state/agent-deletion-discovery.js";
+import { LEGACY_IMPLICIT_AGENT_ID } from "../../../routing/session-key.js";
+import { createAgentDatabaseOwnerLookup } from "../../../state/agent-database-path-discovery.js";
+import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../../../state/agent-deletion-discovery.js";
+import { readAgentDatabaseDeletionSnapshot } from "../../../state/agent-deletion-journal.read.js";
 import { isArtifactPreservingStateRead } from "../../../state/artifact-preserving-state-reads.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../../../state/openclaw-state-db-readonly.js";
 import { readCronStoreSelectionForDoctor } from "../cron/default-store-selection.js";
@@ -74,33 +78,54 @@ export async function inspectDoctorModelReferences(params: {
     );
   }
   try {
-    const retained = createRetainedAgentDatabaseMatcher(env, () =>
-      resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
+    const snapshot = readAgentDatabaseDeletionSnapshot(env);
+    const retained = createRetainedAgentDatabaseMatcherFromSnapshot(
+      env,
+      () => resolveConfiguredAgentDatabaseTargets(params.cfg, { env }),
+      snapshot,
     );
+    const ownerForPath = createAgentDatabaseOwnerLookup(snapshot?.registeredAgentDatabases ?? []);
+    const configured = new Set([LEGACY_IMPLICIT_AGENT_ID, ...listGatewayOwnedAgentIds(params.cfg)]);
     for (const target of resolveAllAgentSessionStoreTargetsSync(params.cfg, { env })) {
       if (retained(target.storePath, target.agentId)) {
         continue;
       }
+      const native = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
+      const owner =
+        native.agentId === target.agentId && !configured.has(target.agentId)
+          ? ownerForPath(native.path)
+          : undefined;
+      const agentId = owner ?? target.agentId;
+      if (agentId !== target.agentId && retained(native.path, agentId)) {
+        continue;
+      }
+      const preparedStoreTarget =
+        agentId !== target.agentId ? { path: native.path, agentId } : undefined;
       if (isArtifactPreservingStateRead("agent")) {
-        const sqlite = await prepareSqliteTargetFromSessionStorePath(target.storePath, {
-          agentId: target.agentId,
-          env,
-        });
+        const sqlite =
+          preparedStoreTarget ??
+          (await prepareSqliteTargetFromSessionStorePath(target.storePath, {
+            agentId,
+            env,
+          }));
         if (existsSync(sqlite.path)) {
           await prepareArtifactPreservingSqliteRead(sqlite.path);
         }
       }
-      scanDoctorSessionEntriesTolerant({ ...target, env }, ({ entry, sessionKey }) => {
-        if (entry.modelOverride) {
-          inspect(
-            entry.providerOverride
-              ? entry.providerOverride + "/" + entry.modelOverride
-              : entry.modelOverride,
-            "sessions." + target.agentId + "." + sessionKey + ".modelOverride",
-            target.agentId,
-          );
-        }
-      });
+      scanDoctorSessionEntriesTolerant(
+        { ...target, agentId, env, preparedStoreTarget },
+        ({ entry, sessionKey }) => {
+          if (entry.modelOverride) {
+            inspect(
+              entry.providerOverride
+                ? entry.providerOverride + "/" + entry.modelOverride
+                : entry.modelOverride,
+              "sessions." + agentId + "." + sessionKey + ".modelOverride",
+              agentId,
+            );
+          }
+        },
+      );
     }
   } catch {
     warnings.push(
