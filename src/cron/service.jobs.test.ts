@@ -565,7 +565,9 @@ it("keeps an older explicit account pin until a model or agent edit, or a remind
 
 it("authorizes the final stored definition before clearing a saved account pin", () => {
   const job: CronStoredJob = {
-    ...cronTestJob({ id: "sealed-pin", payload: agentPayload({ model: "openai/original" }) }),
+    ...createTestJob(
+      agentInput({ agentId: "main", payload: agentPayload({ model: "openai/original" }) }),
+    ),
     inferenceBinding: { provider: "openai", profileId: "openai:work", source: "user" },
   };
   const source = {
