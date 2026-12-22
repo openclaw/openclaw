@@ -186,6 +186,7 @@ loop, or visible subagent turn in the same authorized session, even when collabo
 steering is disabled. The incoming message keeps the owner's provenance and live
 authorization; the running turn keeps its existing permissions and tool bindings.
 This guidance does not answer pending questions under the automation's authority.
+In web chat, messages sent during a scheduled job wait for their own turn, even when the job normally announces results.
 If a scheduled job runs silently in your chat, your channel message waits for its own reply.
 The owner-guidance exception does not apply to system-authored direct commands in
 a parent conversation, including subagent completion reports. Those commands keep

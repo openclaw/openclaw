@@ -260,7 +260,7 @@ Codex-created automations can keep the app IDs and permission ceiling of the aut
 
     **Isolated** jobs run a fresh agent turn each time.
 
-    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. They use the session's saved workspace and worktree; a missing or mismatched worktree stops the run. Requester-scoped jobs can use a saved workspace only for their own conversation; trusted operator jobs can target another. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
+    **Custom sessions** (`session:xxx`) keep context across runs and wait for active work in that session. [Web chat messages wait](/concepts/queue-steering) during scheduled turns. They use the session's saved workspace and worktree; a missing or mismatched worktree stops the run. Requester-scoped jobs can use a saved workspace only for their own conversation; trusted operator jobs can target another. A new `session:custom-id` starts in the agent workspace. Use `delivery: { mode: "none" }` for quiet work.
 
     To return to the current conversation later (for example, to recheck CI), add a one-shot `at` job with `payload: { kind: "agentTurn", message: "Instructions for your next turn" }` and `sessionTarget: "session:<your session key from Runtime>"`.
 
