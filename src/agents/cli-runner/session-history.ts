@@ -25,7 +25,11 @@ import {
 } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { classifyTranscriptForModel } from "../../shared/transcript-model-context.js";
-import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
+import {
+  isExcludedFromModelReplay,
+  isOpenClawDeliveryMirrorAssistantMessage,
+  PLUGIN_NOTICE_KIND,
+} from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
@@ -473,6 +477,19 @@ function renderCliPreservedTurns(
     ) {
       return [];
     }
+    // A checkpoint fork must not replay work from another model. This filter only
+    // narrows candidates; the normal history projection still decides notice eligibility.
+    if (params.checkpointNoticeOnly) {
+      const marker = asOptionalRecord(asOptionalRecord(entry.message)?.openclawDeliveryMirror);
+      if (
+        !isOpenClawDeliveryMirrorAssistantMessage(entry.message) ||
+        marker?.kind !== PLUGIN_NOTICE_KIND ||
+        marker.pluginId !== "cron" ||
+        marker.type !== "system-notice"
+      ) {
+        return [];
+      }
+    }
     const { message } = entry;
     const metadata = readTranscriptRunMetadata(message);
     if (
@@ -526,6 +543,7 @@ export async function loadCliSessionPromptContext(
     sessionId?: string;
     /** The native handle already accepted by the CLI reuse owner, never a fresh handle. */
     nativeSessionId?: string;
+    checkpointNoticeOnly?: boolean;
     provider?: string;
     runId?: string;
     cliSessionBinding?: CliSessionBinding;

@@ -29,13 +29,13 @@ import { findCliTimeoutError, recordModelFallbackStop } from "../failover-error.
 import { resolveFastModeForElapsed } from "../fast-mode.js";
 import { applyPluginTextReplacements } from "../plugin-text-transforms.js";
 import { prepareCliBundleMcpCaptureAttempt } from "./bundle-mcp.js";
+import { resolveCheckpointResume } from "./checkpoint-resume.js";
 import { runCliCleanup } from "./cleanup.js";
 import {
   acceptsCliLiveSession,
   buildCliLiveOwnerKey,
   restartCliLiveSession,
 } from "./cli-live-session-registry.js";
-import { resolveCliSessionId } from "./cli-run-recovery.js";
 import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
@@ -124,13 +124,7 @@ export async function executePreparedCliRun(
   const attemptPrompt = cliSessionIdToUse
     ? params.prompt
     : (context.openClawHistoryPrompt ?? params.prompt);
-  // Recovery reuses preparation. Only the same native resume receives this handoff.
-  const resumeContext =
-    useResume &&
-    cliSessionIdToUse === resolveCliSessionId(context.reusableCliSession) &&
-    !params.forkCliSessionOnResume
-      ? context.resumeContext
-      : undefined;
+  const resumeContext = await resolveCheckpointResume(context, useResume, cliSessionIdToUse);
   const turnContext = [context.contextEngineSystemPromptAddition, resumeContext]
     .filter(Boolean)
     .join("\n\n");
