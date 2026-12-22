@@ -21,8 +21,7 @@ import {
   settlePendingPackageActivation,
 } from "./package-update-activation.js";
 
-async function main() {
-  const helper = fileURLToPath(import.meta.url);
+async function main(helper: string) {
   await assertPackageActivationRecoveryRuntime(helper);
   const anchor = process.argv[3];
   const operationId = process.argv[5];
@@ -124,7 +123,10 @@ async function main() {
   console.log(JSON.stringify(result));
 }
 
-await main().catch((error: unknown) => {
-  console.error(`Package publication recovery refused: ${formatErrorMessage(error)}`);
-  process.exitCode = 1;
-});
+export async function runPackageActivationCli(url: string) {
+  selectPackageActivationNativeRoots([]);
+  await main(fileURLToPath(url)).catch((error: unknown) => {
+    console.error(`Package publication recovery refused: ${formatErrorMessage(error)}`);
+    process.exitCode = 1;
+  });
+}

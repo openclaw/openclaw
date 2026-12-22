@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadFreeBsdProcessIdentityNative as loadPackageActivationIdentity } from "./package-update-activation-native-loader.js";
 import { resolveDiagnosticProcessEnv } from "./process-env.ts";
 import {
   readWindowsProcessStartTimeSync,
@@ -12,6 +13,10 @@ import {
 let identity: typeof import("@openclaw/proc-safe/identity") | undefined;
 
 export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/proc-safe/identity") {
+  const activation = loadPackageActivationIdentity();
+  if (activation) {
+    return activation;
+  }
   // SAFETY: This adds only an optional unknown field; every defined value is rejected.
   if ((process as NodeJS.Process & { resourcesPath?: unknown }).resourcesPath !== undefined) {
     throw new Error("Managed handoff cannot use an external FreeBSD native resource path");

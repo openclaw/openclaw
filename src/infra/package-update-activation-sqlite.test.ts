@@ -44,7 +44,7 @@ it
       }));
     fs.writeFileSync(
       path.join(root, "sealed.mjs"),
-      "console.log(JSON.stringify({library:process.env.OPENCLAW_SQLITE_LIBRARY,args:process.argv.slice(2)}));\n",
+      "import.meta.runPackageActivationCli = () => { console.log(JSON.stringify({library:process.env.OPENCLAW_SQLITE_LIBRARY,args:process.argv.slice(2)})); }\n",
     );
     const runtime = { ...capturePackageActivationRuntime("bun", process.execPath), env };
     const prepared = await fixture.prepare(undefined, undefined, runtime);

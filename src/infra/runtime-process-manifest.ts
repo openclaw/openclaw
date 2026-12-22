@@ -72,7 +72,7 @@ export function createRuntimeProcessEntrypoints(currentModuleUrl: string) {
       "gateway/worker-environments/workspace-quiescence-release.generated.worker",
     ),
     packageActivationRecovery: runtimeProcessEntrypoint(
-      "infra/package-update-activation-sealed",
+      "infra/package-update-activation-cli",
       "package-update-activation-recovery",
       ".mjs",
     ),

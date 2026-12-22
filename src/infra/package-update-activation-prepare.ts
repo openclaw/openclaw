@@ -32,7 +32,6 @@ import {
   encodePackageActivationLauncher,
 } from "./package-update-activation-journal.js";
 import { packageActivationRuntimeIdentity } from "./package-update-activation-paths.js";
-import { packageActivationRuntimeEntrypoint } from "./package-update-activation-runtime-assets.js";
 import {
   inspectPackageActivationLease,
   isUnpublishedPreparation,
@@ -51,6 +50,7 @@ import type { PackageActivationOptions } from "./package-update-swap-contract.js
 import { isSupportedNodeVersion } from "./runtime-guard.js";
 import { resolveRuntimeWorkerUrl } from "./runtime-worker-url.js";
 import { resolveUpdateInstallRoot } from "./update-install-root.js";
+import { managedHandoffRuntimeEntrypoint } from "./update-managed-service-handoff-runtime-assets.js";
 
 export type PackageActivationPreparation = {
   options: PackageActivationOptions;
@@ -107,11 +107,22 @@ export function resolvePackageActivationRecoveryCommand(record: PackageActivatio
   );
 }
 
+function readPackageActivationHelperBuild(): Buffer {
+  const source = resolveRuntimeWorkerUrl(managedHandoffRuntimeEntrypoint);
+  if (!source.pathname.endsWith(".mjs")) {
+    throw new Error("Package publication recovery requires its built sealed helper.");
+  }
+  return Buffer.concat([
+    fs.readFileSync(source),
+    Buffer.from("\nawait import.meta.runPackageActivationCli(import.meta.url);\n"),
+  ]);
+}
+
 function isPackageActivationHelperBuild(record: PackageActivationRecord): boolean {
   const { bytes } = readRecordedPackageActivationHelper(record);
   let own: Buffer;
   try {
-    own = fs.readFileSync(resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint));
+    own = readPackageActivationHelperBuild();
   } catch (error) {
     return ignoreMissingPath(error) ?? false;
   }
@@ -343,11 +354,10 @@ export async function preparePackageActivationJournal(
     identity: entry.identity,
     sourceParentIdentity: packageActivationIdentity(path.dirname(entry.source), "parent"),
   }));
-  const source = resolveRuntimeWorkerUrl(packageActivationRuntimeEntrypoint);
-  if (!source.pathname.endsWith(".mjs")) {
-    throw new Error("Package publication recovery requires its built sealed helper.");
-  }
-  const helperBytes = sealPackageActivationSqliteLibrary(fs.readFileSync(source), sqliteLibrary);
+  const helperBytes = sealPackageActivationSqliteLibrary(
+    readPackageActivationHelperBuild(),
+    sqliteLibrary,
+  );
   assertCurrent();
   assertRuntime();
   const stagedAnchor = await fsp.mkdtemp(path.join(path.dirname(stageRoot), ".activation-anchor-"));

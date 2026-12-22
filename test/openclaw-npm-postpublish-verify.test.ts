@@ -411,7 +411,8 @@ it.each([
     installedVersion: version,
     packageRoot,
   });
-  const sizeError = `installed package root dist file '${entry}' is invalid or exceeds 83886080 bytes.`;
+  const limit = entry === "package-update-activation-recovery.mjs" ? 6291456 : 83886080;
+  const sizeError = `installed package root dist file '${entry}' is invalid or exceeds ${limit} bytes.`;
 
   expect(errors.filter((error) => error === sizeError)).toEqual([sizeError]);
   expect(errors).not.toContain(
@@ -431,7 +432,9 @@ it.each(["managed-handoff-runtime.mjs", "package-update-activation-recovery.mjs"
       "// sealed bundle\n".padEnd(6 * 1024 * 1024 + 1, " "),
     );
     const errors =
-      entry === "ordinary.js" ? [expect.stringContaining("exceeds 6291456 bytes")] : [];
+      entry === "managed-handoff-runtime.mjs"
+        ? []
+        : [expect.stringContaining("exceeds 6291456 bytes")];
     expect(
       collectInstalledPackageErrors({
         expectedVersion: version,

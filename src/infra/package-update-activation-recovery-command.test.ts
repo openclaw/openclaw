@@ -175,7 +175,7 @@ it.skipIf(process.platform === "win32")(
       const { root, childGuardEnv } = fixture.setup();
       fs.writeFileSync(
         path.join(root, "sealed.mjs"),
-        "console.log(JSON.stringify({node:process.execPath,args:process.argv.slice(2)}));\n",
+        "import.meta.runPackageActivationCli = () => { console.log(JSON.stringify({node:process.execPath,args:process.argv.slice(2)})); }\n",
       );
       const prepared = await fixture.prepare();
       const command = readPackageActivationReceipt(prepared.packageRoot)?.recoveryCommand;

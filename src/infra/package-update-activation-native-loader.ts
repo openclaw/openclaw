@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import path from "node:path";
 
 type IdentityModule = typeof import("@openclaw/proc-safe/identity");
-let packageRoots: readonly string[] = [];
+let packageRoots: readonly string[] | undefined;
 let identity: IdentityModule | undefined;
 
 export function selectPackageActivationNativeRoots(roots: readonly string[]): void {
@@ -20,7 +20,10 @@ function isInside(root: string, file: string): boolean {
   );
 }
 
-export function loadFreeBsdProcessIdentityNative(): typeof import("@openclaw/proc-safe/identity") {
+export function loadFreeBsdProcessIdentityNative(): IdentityModule | undefined {
+  if (!packageRoots) {
+    return undefined;
+  }
   if (identity) {
     return identity;
   }
