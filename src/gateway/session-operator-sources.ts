@@ -5,6 +5,7 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { intersectOperatorScopes } from "../shared/operator-scope-compat.js";
 import type { OperatorRunRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
+import { isScheduledOnlyOperatorAuthority } from "./operator-run-recovery-source.js";
 import { restoreGatewayQueuedOperatorRecovery } from "./operator-run-recovery.js";
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 
@@ -21,7 +22,8 @@ function readRecordableSource(
     !authority ||
     !snapshot ||
     snapshot.profileId !== authority.profileId ||
-    authority.profileId === GATEWAY_OWNER_PROFILE_ID
+    authority.profileId === GATEWAY_OWNER_PROFILE_ID ||
+    isScheduledOnlyOperatorAuthority(authority)
   ) {
     return undefined;
   }

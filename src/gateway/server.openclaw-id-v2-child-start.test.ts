@@ -3,6 +3,7 @@ import https from "node:https";
 import { expect, it } from "vitest";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { getSubagentRunByRunId } from "../agents/subagents/registry/subagent-registry.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import { withInvitedGuestGateway } from "./guest-session-access.test-support.js";
@@ -17,7 +18,7 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
       signal,
       async ({ gateway, state, providerReplies, origin, tlsFingerprint }) => {
         browser.publishGrants();
-        const run = async (scenario: "connected" | "disconnected" | "revoked") => {
+        const run = async (scenario: "connected" | "disconnected" | "scheduled" | "revoked") => {
           await browser.open();
           const client = await connectGatewayClient({
             signal,
@@ -55,21 +56,39 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
             });
           };
           try {
-            const session = await client.request<{ key: string }>(
-              "sessions.create",
-              { agentId: "main", label: scenario },
-              { signal },
-            );
-            await client.request(
-              "chat.send",
-              {
-                agentId: "main",
-                sessionKey: session.key,
-                message: prompt,
-                idempotencyKey: `v2-child-${scenario}`,
-              },
-              { signal },
-            );
+            if (scenario === "scheduled") {
+              const job = await client.request<{ id: string }>(
+                "cron.add",
+                {
+                  name: "Scheduled child",
+                  agentId: "main",
+                  enabled: true,
+                  schedule: { kind: "at", at: new Date(Date.now() + 86_400_000).toISOString() },
+                  sessionTarget: "isolated",
+                  wakeMode: "now",
+                  payload: { kind: "agentTurn", message: prompt },
+                  delivery: { mode: "none" },
+                },
+                { signal },
+              );
+              await client.request("cron.run", { id: job.id, mode: "force" }, { signal });
+            } else {
+              const session = await client.request<{ key: string }>(
+                "sessions.create",
+                { agentId: "main", label: scenario },
+                { signal },
+              );
+              await client.request(
+                "chat.send",
+                {
+                  agentId: "main",
+                  sessionKey: session.key,
+                  message: prompt,
+                  idempotencyKey: `v2-child-${scenario}`,
+                },
+                { signal },
+              );
+            }
             const heldTurn = await withinTest(turnHeld.promise, signal);
             if (scenario === "disconnected") {
               await browser.close();
@@ -90,8 +109,13 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
               expect(JSON.stringify(result)).toContain("sign-in it was started with");
               return;
             }
-            expect(findSubagentSpawnReceipt(result), JSON.stringify(result.at(-1))).toBeDefined();
+            const receipt = findSubagentSpawnReceipt(result);
+            expect(receipt, JSON.stringify(result.at(-1))).toBeDefined();
             await withinTest(childStarted.promise, signal);
+            // A later restore of this saved source runs outside scheduled admission.
+            expect(getSubagentRunByRunId(receipt!.runId)?.requesterOperatorSource?.kind).toBe(
+              scenario === "scheduled" ? "unavailable" : "gateway",
+            );
           } finally {
             await disconnectGatewayClient(client);
             await browser.close();
@@ -99,9 +123,10 @@ it("starts a child session from a v2 browser turn until its grant ends", async (
         };
         await run("connected");
         await run("disconnected");
+        await run("scheduled");
         await run("revoked");
       },
-      { tools: { profile: "minimal", alsoAllow: ["sessions_spawn"] } },
+      { cronEnabled: true, tools: { profile: "minimal", alsoAllow: ["sessions_spawn"] } },
     );
   } finally {
     browser.restore();
