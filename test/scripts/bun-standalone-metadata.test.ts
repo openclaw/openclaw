@@ -17,6 +17,7 @@ import { createStandaloneMetadataAdapter } from "../../scripts/lib/bun-standalon
 import { createStandaloneNativeAdapter } from "../../scripts/lib/bun-standalone-native.mjs";
 import { createStandaloneSourceParser } from "../../scripts/lib/bun-standalone-source-parser.mjs";
 import { resolveHookManifestMetadata } from "../../src/hooks/frontmatter.js";
+import { shouldRejectHardlinkedHookFiles } from "../../src/hooks/policy.js";
 import {
   describeRootFileOpenFailure,
   openRootFileSync,
@@ -283,6 +284,7 @@ function fixture({
     readFileDescriptorBoundedSync,
     parseFrontmatterBlockResult,
     resolveHookManifestMetadata,
+    shouldRejectHardlinkedHookFiles,
     HOOK_METADATA_MAX_BYTES: 1024 * 1024,
     isPathInside: (root: string, target: string) => {
       const relative = path.relative(root, target);
