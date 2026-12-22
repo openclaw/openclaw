@@ -2,6 +2,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { parseModelCatalogRef } from "./model-catalog-refs.js";
 import {
   normalizeGooglePreviewModelId,
+  normalizeHostedGoogleModelId,
   normalizeTogetherModelId,
 } from "./provider-model-id-normalize.js";
 
@@ -207,13 +208,13 @@ export function normalizeConfiguredProviderCatalogModelId(
 
 export function normalizeConfiguredProviderCatalogModelRef(providerModel: string): string {
   if (providerModel.startsWith("google/")) {
-    return normalizeGooglePreviewModelId(providerModel);
+    return normalizeHostedGoogleModelId(providerModel);
   }
   const parsed = parseModelCatalogRef(providerModel);
   if (!parsed?.modelId.startsWith("google/")) {
     return providerModel;
   }
-  const normalizedModelId = normalizeGooglePreviewModelId(parsed.modelId);
+  const normalizedModelId = normalizeHostedGoogleModelId(parsed.modelId);
   return normalizedModelId === parsed.modelId
     ? providerModel
     : `${parsed.provider}/${normalizedModelId}`;

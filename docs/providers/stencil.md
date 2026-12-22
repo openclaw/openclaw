@@ -89,13 +89,6 @@ model and moves to your next fallback. It does not ask you to sign in again,
 and your key keeps working for the other models. Use another listed model until
 Stencil lifts the limit.
 
-## Known issue: Gemini 4 Helium
-
-OpenClaw currently rewrites `google/gemini-4-helium` to Google's newer
-`google/gemini-helium` id for every provider, and Stencil serves only the
-former, so `stencil/google/gemini-4-helium` returns "model not found". Use
-another Gemini model on the pass until this is fixed.
-
 ## Usage
 
 `openclaw status --usage` and the Control UI usage panel show the pass plan and
