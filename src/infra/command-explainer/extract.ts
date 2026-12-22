@@ -824,7 +824,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
     index: number;
     scope: Scope;
     conditional: boolean;
-    loopCalls?: Set<string | undefined>;
+    loop?: { scope: Scope; calls: Set<string | undefined> };
   };
   const newScope = (parent?: Scope): Scope => ({
     definitions: new Map(parent?.definitions),
@@ -841,14 +841,17 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       pending.pop();
       continue;
     }
-    const { scope, loopCalls } = frame;
+    const { scope, loop } = frame;
     const { definitions, inspected } = scope;
     const conditional = frame.conditional || Boolean(action.conditional);
     if ("step" in action) {
       if (action.step?.functionInvoked === false) {
         action.step.functionInvoked = true;
       }
-      loopCalls?.add(action.step?.executable);
+      loop?.calls.add(action.step?.executable);
+      if (!action.step || action.step.executable === "return") {
+        frame.conditional = true;
+      }
       const targets = action.step
         ? [definitions.get(action.step.executable)]
         : definitions.values();
@@ -864,7 +867,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
               body: def.body,
               index: 0,
               scope,
-              loopCalls,
+              loop,
               conditional: conditional || Boolean(target?.prior),
             });
           }
@@ -874,10 +877,10 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       const prior = conditional ? definitions.get(action.name) : undefined;
       definitions.set(action.name, { body: action.body, prior });
       inspected.clear();
-      if (loopCalls && (loopCalls.has(action.name) || loopCalls.has(undefined))) {
+      if (loop?.scope === scope && (loop.calls.has(action.name) || loop.calls.has(undefined))) {
         output.remainingNodes -= action.body.length;
         inspected.add(action.body);
-        pending.push({ body: action.body, index: 0, scope, conditional: true, loopCalls });
+        pending.push({ body: action.body, index: 0, scope, conditional: true, loop });
       }
     } else if (action.loop) {
       output.remainingNodes -= action.body.length;
@@ -887,7 +890,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
         index: 0,
         scope,
         conditional: true,
-        loopCalls: loopCalls ?? new Set(),
+        loop: loop ?? { scope, calls: new Set() },
       });
     } else {
       output.remainingNodes -= action.body.length + (action.fresh ? 0 : definitions.size);
@@ -895,6 +898,7 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
         body: action.body,
         index: 0,
         scope: newScope(action.fresh ? undefined : scope),
+        loop: action.fresh ? undefined : loop,
         conditional: false,
       });
     }

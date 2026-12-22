@@ -443,10 +443,11 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-For script approvals, OpenClaw must identify one local file to check for changes. This works for `python3 script.py`
-and for `pnpm exec`, `pnpm node`, `npm exec`, and `npx` when they resolve to one script. OpenClaw denies requests
-it can’t tie to one file, such as package scripts, inline code, or multiple files. Use a sandbox, a separate host,
-or an explicit allowlist or full policy instead.
+Script approvals require one local file to check for changes. This includes `python3 script.py`, `pnpm exec`,
+`pnpm node`, `npm exec`, and `npx` when they resolve to one script.
+
+On the Gateway, you can approve supported inline programs by command text. When OpenClaw prepares a command
+for a paired device, it can refuse the request if it can’t verify the script.
 
 If OpenClaw can’t verify which program runs, remove the `PATH` change or use absolute paths for every executable.
 

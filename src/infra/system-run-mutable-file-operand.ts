@@ -51,11 +51,14 @@ import {
 
 const PACKAGE_MANAGER_EXECUTABLES = new Set(["corepack", "npm", "npx", "pnpm", "yarn"]);
 
+const PYTHON_EXECUTABLE = /^python(?:\d+(?:\.\d+)*)?$/;
+const PYTHON_VALUE_OPTIONS = new Set(["-W", "-X", "--check-hash-based-pycs"]);
+
 const MUTABLE_ARGV1_INTERPRETER_PATTERNS = [
   /^(?:node|nodejs)$/,
   /^perl$/,
   /^php$/,
-  /^python(?:\d+(?:\.\d+)*)?$/,
+  PYTHON_EXECUTABLE,
   /^ruby$/,
 ] as const;
 
@@ -176,6 +179,7 @@ function resolveOptionFilteredPositionalIndex(params: {
 async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
+  optionsWithValue?: ReadonlySet<string>;
   optionsWithFileValue?: ReadonlySet<string>;
 }): Promise<number | null> {
   let afterDoubleDash = false;
@@ -188,7 +192,7 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
         detectInlineEvalArgv(params.argv.slice(0, i)) &&
         !(await resolvesToExistingFile(token, params.cwd))
       ) {
-        return null;
+        continue;
       }
       return i;
     }
@@ -200,8 +204,9 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
-      if (i === 1 && detectInlineEvalArgv(params.argv.slice(0, 2))?.flag === token) {
-        return null;
+      if (params.optionsWithValue?.has(token)) {
+        i += 1;
+        continue;
       }
       const option = parseInlineOptionToken(token);
       const flag = option.name;
@@ -413,6 +418,7 @@ async function resolveMutableFileOperandIndex(
   const genericIndex = await resolveGenericInterpreterScriptOperandIndex({
     argv: unwrapped.argv,
     cwd,
+    optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
     optionsWithFileValue:
       executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
   });

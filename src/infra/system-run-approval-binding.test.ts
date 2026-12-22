@@ -380,6 +380,23 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each([
+    ["sed", "-e '1p' -f rules.sed", "rules.sed"],
+    ["python3", "-W ' ignore ' task.py", "task.py"],
+  ])("revalidates the script after %s options", async (program, args, filename) => {
+    await withTempDir("approval-options-", async (cwd) => {
+      await fsp.writeFile(path.join(cwd, program), "fixture", { mode: 0o755 });
+      const file = path.join(cwd, filename);
+      await fsp.writeFile(file, "original");
+      const text = program + " " + args;
+      const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
+      expect(scriptPaths(binding)).toEqual([file]);
+      await expectRevalidation(binding, cwd);
+      await fsp.writeFile(file, "changed");
+      await expectRevalidation(binding, cwd, false);
+    });
+  });
+
   it.runIf(process.platform !== "win32")(
     "distinguishes padded interpreter filenames from data in an assignment wrapper",
     async () => {
@@ -774,6 +791,9 @@ describe("mutable file operand binding", () => {
         const cwd = fs.realpathSync(rawCwd);
         const script = path.join(cwd, "report.sh");
         fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+        fs.mkdirSync(path.join(cwd, "sub"));
+        const command = { kind: "shell" as const, text: "/bin/bash -lc 'sh sub/../report.sh'" };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
         const local = await bind(
           { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },

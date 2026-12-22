@@ -1672,12 +1672,30 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")(
+    "keeps an inert seed eligible for a shell skill",
+    async () => {
+      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+      vi.stubEnv("PATH", "/bin:/usr/bin");
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "off",
+        command: ["/bin/sh", "-c", "bash -c 'RANDOM=2; /bin/true'"],
+        skillBinsCurrent: async () => [
+          { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
+        ],
+      });
+      expect(invoke.runCommand).toHaveBeenCalledOnce();
+    },
+  );
+
   it.runIf(process.platform !== "win32").each([
     { args: ["-ac"], name: "BASH_ENV" },
     { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
     { args: ["-ac"], name: "ZDOTDIR" },
     { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },
     { args: ["-ac"], name: "GIT_SSH_COMMAND" },
+    { args: ["-ac"], name: "GOFLAGS" },
     { args: ["-ac"], name: "EDITOR" },
     { args: ["-ac"], name: "VISUAL" },
     { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },

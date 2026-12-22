@@ -321,6 +321,9 @@ async function prepareMutableFileBindingsForArgv(params: {
             shellCommand: null,
           })
         : null;
+      if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
+        return payload;
+      }
       if (payloadArgv && payload?.ok && payload.snapshot) {
         operands.push({
           kind: "mutable",
