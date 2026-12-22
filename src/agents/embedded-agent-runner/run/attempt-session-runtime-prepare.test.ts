@@ -32,8 +32,8 @@ import {
   refreshNativeGitHubConfiguration,
 } from "../../github-read-identity.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import { buildModelToolsUnavailablePrompt, supportsModelTools } from "../../model-tool-support.js";
 import { createSandboxTestContext } from "../../sandbox/test-fixtures.js";
-import type { SessionEntry } from "../../sessions/session-manager-types.js";
 import {
   sessionManagerReadToolResultProjectionEntries,
   sessionManagerReadTranscriptBranch,
@@ -43,6 +43,7 @@ import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixt
 import { createToolSearchTools, applyToolSearchCatalog } from "../../tool-search.js";
 import { createGitHubPublishTool } from "../../tools/github-publish-tool.js";
 import { prepareEmbeddedAttemptClientTools } from "./attempt-client-tools.js";
+import { attachHistory } from "./attempt-session-history.test-support.js";
 import { createAttemptSetupFixture } from "./attempt-setup.test-support.js";
 import { prepareEmbeddedAttemptToolCatalog } from "./attempt-tool-catalog.js";
 
@@ -122,53 +123,10 @@ const trajectoryRoots = createTempDirTracker();
 let trajectoryAdmission: ReturnType<typeof prepareSystemAgentRunAdmission>;
 let admittedRunContext: PrepareInput["attempt"]["admittedRunContext"];
 
-function createCheckpointWriter(entries: SessionEntry[], prefix: string) {
-  return async (customType: string, data: unknown) => {
-    entries.push({
-      type: "custom",
-      customType,
-      data,
-      id: `${prefix}-${entries.length}`,
-      parentId: null,
-      timestamp: "2026-10-01T00:00:00Z",
-    });
-  };
-}
-
 function createHistoryFixture(messages?: ReturnType<typeof buildSystemUpdateMessage>[]) {
   const fixture = createFixture();
   fixture.transcriptPolicy.inHistorySystemUpdates = true;
-  const entries: SessionEntry[] = [];
-  const appendCustomEntryAsync = createCheckpointWriter(entries, "marker");
-  Object.assign(fixture.sessionManager, {
-    [sessionManagerReadTranscriptBranch]: () => entries,
-    getSessionTarget: () => undefined,
-    getSessionId: () => "history-session",
-    appendCustomEntryAsync,
-  });
-  const agentState = { messages: messages ?? [] };
-  Object.assign(fixture.activeSession, { agent: { state: agentState } });
-  if (messages) {
-    Object.assign(fixture.sessionManager, {
-      [sessionManagerReadToolResultProjectionEntries]: () => entries,
-    });
-    Object.defineProperty(fixture.activeSession, "messages", { get: () => agentState.messages });
-  }
-  const persist = (runtime: Awaited<ReturnType<typeof prepareEmbeddedAttemptSessionRuntime>>) =>
-    persistSessionSystemPrompt(runtime.sessionPromptState, appendCustomEntryAsync);
-  const recordUpdate = (update: ReturnType<typeof buildSystemUpdateMessage>) => {
-    entries.push({
-      type: "custom_message",
-      customType: update.customType,
-      content: update.content,
-      details: update.details,
-      display: false,
-      id: `update-${entries.length}`,
-      parentId: null,
-      timestamp: "2026-10-01T00:00:00Z",
-    });
-  };
-  return { ...fixture, entries, appendCustomEntryAsync, agentState, persist, recordUpdate };
+  return { ...fixture, ...attachHistory(fixture.sessionManager, fixture.activeSession, messages) };
 }
 
 function createFixture() {
@@ -280,7 +238,7 @@ function createFixture() {
       sessionAgentId: "main",
       effectiveWorkspace: "/tmp/workspace",
     },
-    toolBase: { codeModeControlsEnabledForRun: false },
+    toolBase: { toolsEnabled: true, codeModeControlsEnabledForRun: false },
     toolCatalog: {
       installToolListingPin: vi.fn(async () => false),
       effectiveTools: [],
@@ -659,6 +617,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     }
   });
 
+  it("retires a direct listing when the same model withdraws tool support", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const read = createStubTool("read");
+    const turn = async (enabled: boolean) => {
+      input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
+      input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
+      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      input.toolCatalog.effectiveTools = tools;
+      input.bundleTools.uncompactedEffectiveTools = tools;
+      const current =
+        buildModelToolsUnavailablePrompt(input.toolBase.toolsEnabled) ?? "Read is available.";
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = pinTools(tools) as typeof tools;
+      await fixture.persist(runtime);
+      expect(prompt.systemPrompt).toBe(current);
+      expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
+      if (enabled) {
+        expect(listed[0]?.execute).toBe(read.execute);
+      }
+      return runtime.state.systemPromptSeries;
+    };
+    await turn(true);
+    expect(await turn(true)).toBe("pinned");
+    expect(await turn(false)).toBe("restarted:route:surface");
+    expect(await turn(false)).toBe("pinned");
+    expect(await turn(true)).toBe("restarted:route:surface");
+    expect(await turn(true)).toBe("pinned");
+  });
+
   it("re-pins personal bootstrap when the session's selected profile changes between attempts", async () => {
     const fixture = createHistoryFixture();
     mocks.retainSessionPromptState.mockImplementation(() => ({
@@ -860,7 +851,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       fixture.sessionManager[sessionManagerReadTranscriptBranch](),
     );
     expect(fixture.order.join(" ")).toBe(
-      "manager own-sessionManager own-ownsSessionManager prompt-state own-promptStateLease own-getUserTranscriptContexts " +
+      "manager own-sessionManager own-ownsSessionManager prompt-state own-promptStateLease " +
         "agent-session own-session owned-boundary boundary settle-tracker arm-session-abort " +
         "own-buildAbortSettlePromise own-yield context-guards own-removeToolResultContextGuard cache-trace " +
         "payload-logger trajectory own-trajectoryRecorder transport",
@@ -884,7 +875,7 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       fixture.abortActiveSession,
     );
     expect(fixture.resources.buildAbortSettlePromise).toBe(fixture.buildAbortSettlePromise);
-    expect(fixture.resources.getUserTranscriptContexts).toBe(fixture.getUserTranscriptContexts);
+    expect(fixture.resources).not.toHaveProperty("getUserTranscriptContexts");
     expect(fixture.onSessionYieldReady).toHaveBeenCalledWith({
       abortActiveSession: fixture.abortActiveSession,
       activeSession: fixture.activeSession,

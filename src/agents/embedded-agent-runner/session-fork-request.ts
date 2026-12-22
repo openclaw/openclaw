@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Model } from "../../llm/types.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -185,6 +186,7 @@ type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 
 export type SessionForkPin = {
   target?: ForkModelTarget;
+  modelToolsEnabled?: boolean;
   prefix: string;
   tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
 };
@@ -194,11 +196,30 @@ export type SessionForkRequest = {
   livePromptCacheKey?: string;
   /** The source session's last prepared provider request, while its run is live on this route. */
   preparedRequest?: Record<string, unknown>;
+  preparedModelToolsEnabled?: boolean;
   /** The source's pin: the fork's own requests send this prompt and tool list unchanged. */
   pin?: SessionForkPin;
   /** The caller set its own output limit; keep it over the parent's. */
   ownOutputLimit: boolean;
 };
+
+/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+export function selectSessionForkToolSupport(
+  fork: SessionForkRequest,
+  model: { compat?: unknown },
+): SessionForkRequest {
+  const enabled = supportsModelTools(model);
+  const incompatible =
+    (fork.pin?.modelToolsEnabled !== undefined && fork.pin.modelToolsEnabled !== enabled) ||
+    (fork.preparedModelToolsEnabled !== undefined && fork.preparedModelToolsEnabled !== enabled) ||
+    (!enabled &&
+      (fork.pin?.tools.length ||
+        (fork.preparedRequest && requestTools(fork.preparedRequest).length)));
+  if (!incompatible) {
+    return fork;
+  }
+  return { ownOutputLimit: fork.ownOutputLimit };
+}
 
 /**
  * The source's pinned tool definitions in their sent order, then any tool only the fork
@@ -286,7 +307,12 @@ export function applySessionForkRequest(
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): Pick<SessionForkRequest, "liveTarget" | "livePromptCacheKey" | "preparedRequest"> | undefined {
+}):
+  | Pick<
+      SessionForkRequest,
+      "liveTarget" | "livePromptCacheKey" | "preparedRequest" | "preparedModelToolsEnabled"
+    >
+  | undefined {
   // SQLite-backed runs register under the canonical key, not the legacy transcript path. A
   // request from a later generation of the key cannot match the fork's history, so the
   // replay falls back to the fork's rebuilt request.
@@ -311,13 +337,19 @@ export function readLiveSessionForkRequest(params: {
     prepared.model.id === live.model.id &&
     prepared.model.api === live.model.api &&
     prepared.model.baseUrl === live.model.baseUrl
-      ? { preparedRequest: prepared.body }
+      ? {
+          preparedRequest: prepared.body,
+          preparedModelToolsEnabled: supportsModelTools(prepared.model),
+        }
       : {}),
   };
 }
 
 /** A changed wire target must rebuild its own prefix, tool list and request. */
-export function selectCompatibleSessionFork(fork: SessionForkRequest, model: ForkModelTarget) {
+export function selectCompatibleSessionFork(
+  fork: SessionForkRequest,
+  model: ForkModelTarget & { compat?: unknown },
+) {
   const changed = (target?: ForkModelTarget) =>
     target !== undefined &&
     (target.id !== model.id ||
@@ -325,5 +357,5 @@ export function selectCompatibleSessionFork(fork: SessionForkRequest, model: For
       (target.baseUrl !== undefined && target.baseUrl !== (model.baseUrl ?? null)));
   return changed(fork.pin?.target) || changed(fork.liveTarget)
     ? { ownOutputLimit: fork.ownOutputLimit }
-    : fork;
+    : selectSessionForkToolSupport(fork, model);
 }

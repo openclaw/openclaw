@@ -45,6 +45,7 @@ import {
 import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-prompt-state.js";
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE } from "./model-tool-support.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
 import { withForkAdmission } from "./session-fork-admission.js";
 import {
@@ -270,6 +271,7 @@ async function readSessionForkPin(
         ? { baseUrl: route.baseUrl }
         : {}),
     },
+    modelToolsEnabled: route.surface !== MODEL_WITHOUT_TOOLS_SURFACE,
   };
 }
 

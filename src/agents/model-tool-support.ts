@@ -1,3 +1,5 @@
+export const MODEL_WITHOUT_TOOLS_SURFACE = "no-tools";
+
 /**
  * Model capability helper for tool-use support.
  *

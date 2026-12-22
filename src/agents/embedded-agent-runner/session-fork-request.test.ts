@@ -1,5 +1,11 @@
 import { expect, it } from "vitest";
-import { applySessionForkRequest, selectCompatibleSessionFork } from "./session-fork-request.js";
+import { createStubTool } from "../test-helpers/agent-tool-stubs.js";
+import {
+  applySessionForkRequest,
+  selectCompatibleSessionFork,
+  selectSessionForkToolSupport,
+} from "./session-fork-request.js";
+import { describeSessionToolDefinition } from "./session-tool-definition.js";
 
 const responses = { api: "openai-responses" as const, allowedTools: [] };
 const user = (text: string) => ({ role: "user", content: [{ type: "input_text", text }] });
@@ -111,9 +117,56 @@ it("drops stale fork tools, cache key and request together on wire route changes
     ownOutputLimit: true,
   };
   expect(selectCompatibleSessionFork(fork, target)).toBe(fork);
+  for (const enabled of [true, false]) {
+    const model = { ...target, compat: { supportsTools: enabled } };
+    for (const saved of [
+      { pin: { ...fork.pin, modelToolsEnabled: !enabled } },
+      { preparedModelToolsEnabled: !enabled },
+    ]) {
+      expect(selectCompatibleSessionFork({ ...fork, ...saved }, model)).toEqual({
+        ownOutputLimit: true,
+      });
+    }
+  }
   for (const change of [{ id: "new" }, { api: "other" }, { baseUrl: "https://two.example" }]) {
     expect(selectCompatibleSessionFork(fork, { ...target, ...change })).toEqual({
       ownOutputLimit: true,
     });
   }
+});
+
+it("keeps a compatible fork intact and drops both saved inputs when model tools disappear", () => {
+  const preparedRequest = {
+    instructions: "Parent",
+    input: [user("Question")],
+    tools: [{ type: "function", name: "read" }],
+  };
+  const pin = { prefix: "Parent", tools: [describeSessionToolDefinition(createStubTool("read"))] };
+  const fork = { ownOutputLimit: true, pin, preparedRequest };
+  const unavailable = { compat: { supportsTools: false } };
+  expect(selectSessionForkToolSupport(fork, {})).toBe(fork);
+  const fresh = selectSessionForkToolSupport(fork, unavailable);
+  expect(fresh).toEqual({ ownOutputLimit: true });
+  const payload = { instructions: "Current", input: [user("Question"), user("Follow-up")] };
+  applySessionForkRequest(payload, fresh, responses);
+  expect(payload).toEqual({
+    instructions: "Current",
+    input: [user("Question"), user("Follow-up")],
+  });
+  expect(fork.preparedRequest).toBe(preparedRequest);
+  expect(fork.pin).toBe(pin);
+});
+
+it("checks the live body even before a fork has a persisted pin", () => {
+  const preparedRequest = { config: { tools: [{ functionDeclarations: [{ name: "read" }] }] } };
+  const fork = { ownOutputLimit: false, preparedRequest };
+  expect(selectSessionForkToolSupport(fork, { compat: { supportsTools: false } })).toEqual({
+    ownOutputLimit: false,
+  });
+  expect(
+    selectSessionForkToolSupport(
+      { ...fork, preparedModelToolsEnabled: false, preparedRequest: {} },
+      {},
+    ),
+  ).toEqual({ ownOutputLimit: false });
 });
