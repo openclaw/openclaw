@@ -682,7 +682,7 @@ default image-understanding model:
     | `LLMMAN_PEERS`              | Peer daemons for aggregation                                                                         |
     | `LLMMAN_DEBUG`              | `1` prints the GPU check result                                                                      |
 
-    When `LLMMAN_CONTEXT_LENGTH` is unset for GGUF, llmman uses `262144` or the trained context if smaller, and on out-of-memory halves it down to 16,384. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` shows loaded models; `llmman stop <model>` unloads one.
+    When `LLMMAN_CONTEXT_LENGTH` is unset for GGUF, llmman uses `262144` or the trained context if smaller, and on out-of-memory halves it down to 16,384. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` shows loaded models; `llmman stop <model>` unloads one. Threads default to the CPU quota; stop a model after changing `num_thread`.
 
     In OpenClaw, `contextWindow` declares the model window and `contextTokens` caps active input; keep both at or below the server context.
 
@@ -737,15 +737,6 @@ default image-understanding model:
     ```
 
     Do not combine a fixed `enable_thinking` param with per-run control; the fixed param wins. Use Qwen controls on a hybrid ref only if both backends accept them.
-
-  </Accordion>
-
-  <Accordion title="CPU threads in containers">
-    llmman sets each `llama-server`'s `--threads` to the CPUs its cgroup quota or affinity mask allows (half of them above 8) and logs it (`--threads 2` under a 2-CPU quota).
-
-    `LLAMA_ARG_THREADS` in the daemon's environment replaces that, and a request's thread count wins over both; keep either within the quota. On the native Ollama route, `params.num_thread` is applied as given, and llmman 0.1.777 and later warns when it exceeds the quota.
-
-    Threads apply only when a model loads, so after changing `num_thread` run `llmman stop <model>` and retry.
 
   </Accordion>
 
