@@ -19,6 +19,10 @@ export type TuiAutocompleteOptions = {
   emojiShortcodesEnabled?: boolean;
 };
 
+export function isTuiEmojiCompletion(item: AutocompleteItem): boolean {
+  return emojiCompletionValue in item;
+}
+
 function sanitizeSuggestions(
   suggestions: AutocompleteSuggestions,
   markEmoji = false,

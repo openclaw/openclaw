@@ -47,6 +47,7 @@ import {
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
 import { ChatLog } from "./components/chat-log.js";
+import { ComposerLayout } from "./components/composer-layout.js";
 import { CustomEditor } from "./components/custom-editor.js";
 import { editorTheme, tuiTheme as theme } from "./theme/theme.js";
 import {
@@ -804,7 +805,11 @@ async function runTuiUnlocked(
       agentId,
       key === "global" ? key : toAgentStoreSessionKey({ agentId, requestKey: key }),
     ]);
-  const root = new Container();
+  const root = new ComposerLayout({
+    composerStart: attachmentsBar,
+    suggestionRowsAbove: () => editor.renderedEmojiSuggestionRows(),
+    terminalRows: () => tui.terminal.rows,
+  });
   for (const component of [
     header,
     chatLog,
