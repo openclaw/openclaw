@@ -18,7 +18,57 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
+const NFS_RETRYABLE_ERRNOS = new Set(["EBUSY", "ENOTEMPTY", "EEXIST"]);
+const NFS_SILLY_RENAME_RE = /^\.nfs[0-9a-f]{16,}$/;
+const NFS_REMOVE_MAX_ATTEMPTS = 5;
+const NFS_REMOVE_BASE_DELAY_MS = 50;
 export const SKILLS_SYNC_BATCH_CONCURRENCY = 8;
+
+function isNfsSillyRenameName(name: string): boolean {
+  return NFS_SILLY_RENAME_RE.test(name);
+}
+
+function readRetryableNfsRemoveErrno(error: unknown): string | undefined {
+  if (!error || typeof error !== "object") {
+    return undefined;
+  }
+  const candidate = error as { code?: unknown; cause?: { code?: unknown } };
+  if (typeof candidate.code === "string" && NFS_RETRYABLE_ERRNOS.has(candidate.code)) {
+    return candidate.code;
+  }
+  if (
+    (candidate.code === "not-removable" || candidate.code === "not-empty") &&
+    typeof candidate.cause?.code === "string" &&
+    NFS_RETRYABLE_ERRNOS.has(candidate.cause.code)
+  ) {
+    return candidate.cause.code;
+  }
+  return undefined;
+}
+
+async function runWithNfsRetry(
+  operation: () => Promise<void>,
+  assertCurrent?: () => void,
+  maxAttempts = NFS_REMOVE_MAX_ATTEMPTS,
+): Promise<void> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    assertCurrent?.();
+    try {
+      await operation();
+      return;
+    } catch (error) {
+      if (readRetryableNfsRemoveErrno(error) && attempt < maxAttempts) {
+        assertCurrent?.();
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, NFS_REMOVE_BASE_DELAY_MS * attempt);
+          timer.unref?.();
+        });
+        continue;
+      }
+      throw error;
+    }
+  }
+}
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
 type SkillsSyncCopyBatchEntry = {
@@ -176,13 +226,17 @@ async function ensureSyncedSkillsDirectory(
     if (stat.isDirectory()) {
       return;
     }
-    await removePathWithinRoot({
-      rootDir: path.dirname(targetSkillsDir),
-      relativePath: path.basename(targetSkillsDir),
-      recursive: true,
-      symlinks: "unlink",
-      assertBeforeMutation: assertCurrent,
-    });
+    await runWithNfsRetry(
+      () =>
+        removePathWithinRoot({
+          rootDir: path.dirname(targetSkillsDir),
+          relativePath: path.basename(targetSkillsDir),
+          recursive: true,
+          symlinks: "unlink",
+          assertBeforeMutation: assertCurrent,
+        }),
+      assertCurrent,
+    );
   } catch (error) {
     assertCurrent?.();
     if (!hasErrnoCode(error, "ENOENT")) {
@@ -198,18 +252,41 @@ async function removeSyncedSkillPath(
   relativePath: string,
   assertCurrent?: () => void,
 ) {
-  const stat = await fsp.lstat(path.join(target.rootDir, relativePath));
+  let stat: fs.Stats;
+  try {
+    stat = await fsp.lstat(path.join(target.rootDir, relativePath));
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT")) {
+      return;
+    }
+    throw error;
+  }
   assertCurrent?.();
   if (stat.isDirectory()) {
     await ensureWritableSkillDirectories(target, relativePath, assertCurrent);
   }
-  await removePathWithinRoot({
-    rootDir: target.rootDir,
-    relativePath,
-    recursive: true,
-    symlinks: "unlink",
-    assertBeforeMutation: assertCurrent,
-  });
+  try {
+    await runWithNfsRetry(
+      () =>
+        removePathWithinRoot({
+          rootDir: target.rootDir,
+          relativePath,
+          recursive: true,
+          symlinks: "unlink",
+          assertBeforeMutation: assertCurrent,
+        }),
+      assertCurrent,
+    );
+  } catch (error) {
+    if (
+      !stat.isDirectory() &&
+      isNfsSillyRenameName(path.basename(relativePath)) &&
+      readRetryableNfsRemoveErrno(error)
+    ) {
+      return;
+    }
+    throw error;
+  }
   assertCurrent?.();
 }
 
