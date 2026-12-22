@@ -37,6 +37,7 @@ import {
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
 import { POSIX_PARSEABLE_SHELL_WRAPPERS } from "./shell-wrapper-resolution.js";
+import { resolvePosixShellScriptOperandIndex } from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
 
@@ -117,6 +118,16 @@ function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | 
   }
 }
 
+export function isExactShellPath(token: string | undefined, source?: string): token is string {
+  return (
+    token !== undefined &&
+    token.length > 0 &&
+    token === token.trim() &&
+    !(source && token.startsWith("~") && hasUnquotedShellExpansionSource(source)) &&
+    !/\/\.\.(?:\/|$)/u.test(token)
+  );
+}
+
 export async function commandSegmentFromStep(
   step: CommandStep,
   context: PlanningContext,
@@ -127,9 +138,27 @@ export async function commandSegmentFromStep(
     segment.shellBinding = "unverified";
   }
   const assignment = step.assignmentContext;
+  const {
+    argv,
+    dispatchChain: chain,
+    shellWrapperExecutable,
+  } = resolveExecWrapperTrustPlan(step.argv);
+  const ambiguous = ([token]: string[]) => !isExactShellPath(token) || token.startsWith("~");
+  if (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv)) {
+    segment.shellBinding = "unverified";
+    if (segment.resolution) {
+      segment.resolution.policyBlocked = true;
+    }
+    return segment;
+  }
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  if (!assignment && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && step.text.includes("~")) {
+    const selected = resolvePosixShellScriptOperandIndex(argv, shell);
+    if (selected !== null && !isExactShellPath(argv[selected], step.text)) {
+      segment.shellBinding = "unverified";
+    }
+  }
   if (assignment) {
-    const { argv, dispatchChain: chain } = resolveExecWrapperTrustPlan(step.argv);
-    const shell = normalizeExecutableToken(argv[0] ?? "");
     if (assignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
@@ -140,7 +169,7 @@ export async function commandSegmentFromStep(
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
           : hasPosixLoginStartupBeforeScript(argv))) ||
       (!chain && !(assignment.kind === "inert" && isLoginShell(step.argv))) ||
-      step.argv.some((arg) => arg !== arg.trim()) ||
+      (step.pipeInput && shellWrapperExecutable) ||
       hasUnquotedShellExpansionSource(step.text, assignment.zshEquals)
     ) {
       segment.shellBinding = "unverified";
@@ -221,7 +250,7 @@ function isShellExecutable(argv: readonly string[]): boolean {
 
 function canUseWrapperShellInvocation(segment: ExecCommandSegment): boolean {
   const argv = segment.argv;
-  if (isPathScopedExecutableToken(argv[0]?.trim() ?? "")) {
+  if (segment.resolution?.policyBlocked || isPathScopedExecutableToken(argv[0]?.trim() ?? "")) {
     return false;
   }
   return (
@@ -396,7 +425,7 @@ function groupsFromSteps(params: {
     }
     const previousCommandId = previous.step.id;
     const operator = previousCommandId ? operatorByFromCommandId.get(previousCommandId) : undefined;
-    if (operator === "pipe" || operatorByFromCommandId.size === 0) {
+    if (entry.step.pipeInput || operator === "pipe" || operatorByFromCommandId.size === 0) {
       current.push(entry);
       continue;
     }
@@ -420,21 +449,6 @@ function shellWrapperRiskForStep(
       entry.kind === "shell-wrapper" && riskInsideStep(entry, step),
   );
   return risk ?? null;
-}
-
-function canBindPipelineGroups(groups: readonly ExecAuthorizationGroup[]): boolean {
-  const pipelines = groups.filter((group) => group.candidates.length > 1);
-  return (
-    pipelines.length > 0 &&
-    pipelines.every(({ candidates }) =>
-      candidates
-        .slice(1)
-        .every(
-          ({ sourceSegment }) =>
-            !resolveExecWrapperTrustPlan(sourceSegment.argv).shellWrapperExecutable,
-        ),
-    )
-  );
 }
 
 async function wrapperPayloadPlan(params: {
@@ -471,10 +485,14 @@ async function wrapperPayloadPlan(params: {
     carriedSteps !== null ||
     (params.topLevelSteps.length === 1 &&
       canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
-  const child = nestedStepsForWrapper[0];
-  const inspectAssignment = !carriedSteps && child?.step.assignmentContext;
+  const inspectAssignment =
+    !carriedSteps &&
+    (wrapper.step.assignmentContext ||
+      nestedStepsForWrapper.some(({ step }) => step.assignmentContext));
   const verified =
     inspectAssignment &&
+    !wrapper.step.pipeInput &&
+    wrapper.segment.shellBinding !== "changed-path" &&
     params.topLevelSteps.length === 1 &&
     params.nestedSteps.length === nestedStepsForWrapper.length &&
     wrapper.segment.inspection?.length === nestedStepsForWrapper.length &&
@@ -510,13 +528,13 @@ async function wrapperPayloadPlan(params: {
     transport,
     risks: params.risks,
   });
-  if (child && inspectAssignment) {
-    const bindable = verified && (!params.hasPipeline || canBindPipelineGroups(groups));
-    child.segment.inspection = [
+  const first = nestedStepsForWrapper[0];
+  if (first && inspectAssignment) {
+    first.segment.inspection = [
       {
         ...wrapper.segment,
         inspection: undefined,
-        shellBinding: bindable ? "parsed" : "unverified",
+        shellBinding: verified ? "parsed" : "unverified",
       },
     ];
   }

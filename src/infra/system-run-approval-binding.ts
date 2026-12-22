@@ -7,7 +7,7 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
-import { planShellAuthorization } from "./exec-authorization-plan.js";
+import { isExactShellPath, planShellAuthorization } from "./exec-authorization-plan.js";
 import {
   type ExecutableResolution,
   realpathForExec,
@@ -221,8 +221,8 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (target.argvIndex === null) {
     return { ok: true, snapshot: null };
   }
-  const operand = params.argv[target.argvIndex]?.trim();
-  if (!operand) {
+  const operand = params.argv[target.argvIndex];
+  if (!isExactShellPath(operand)) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",

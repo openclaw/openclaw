@@ -40,6 +40,7 @@ export type CommandStep = {
   argvSpans?: SourceSpan[];
   assignment?: AssignmentKind;
   functionInvoked?: boolean;
+  pipeInput?: boolean;
   assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean; zshEquals: boolean };
 };
 

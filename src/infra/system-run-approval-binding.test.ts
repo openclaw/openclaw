@@ -289,6 +289,7 @@ describe("mutable file operand binding", () => {
         for (const text of [
           "bash -ac 'NODE_OPTIONS=--require=./extra.cjs; " + process.execPath + " main.cjs'",
           "bash -c 'HOME=profile; /bin/sh ~/task.sh'",
+          "/bin/sh ~/task.sh",
           "bash -xc \"PS4='\\$(true) '; /bin/sh task.sh\"",
           "bash -c 'RANDOM=2; /bin/cat task.sh | /bin/sh'",
           "bash -c '/bin/cat task.sh | /bin/sh; RANDOM=2'",
@@ -320,7 +321,15 @@ describe("mutable file operand binding", () => {
         const selected = decoy + " ";
         await fsp.writeFile(decoy, "true\n");
         await fsp.writeFile(selected, "true\n");
+        await fsp.mkdir(path.join(cwd, "child", "nested"), { recursive: true });
+        await fsp.symlink("child/nested", path.join(cwd, "link"));
+        await fsp.writeFile(path.join(cwd, "child", "task.sh"), "true\n");
         for (const text of [
+          "bash -c 'RANDOM=2+1; /bin/sh link/../task.sh'",
+          'sh "task.sh "',
+          'x=local; sh " " task.sh',
+          'x=local; sh " -e" task.sh',
+          '"sh " task.sh',
           "bash -c 'RANDOM=2; /bin/sh \"task.sh \"'",
           "bash -c 'x=local; sh \"task.sh \"'",
           "bash -c '/bin/sh \"task.sh \"; RANDOM=2; true'",
@@ -335,7 +344,7 @@ describe("mutable file operand binding", () => {
           expect(result.ok, text).toBe(false);
         }
         const control = await bind(
-          { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh\"'" },
+          { kind: "shell", text: 'bash -c \'RANDOM=2; /bin/sh "task.sh" " data "\'' },
           cwd,
         );
         await fsp.writeFile(selected, "false\n");
@@ -353,7 +362,11 @@ describe("mutable file operand binding", () => {
         const file = path.join(cwd, "task.sh");
         await fsp.writeFile(file, "true\n");
         const prepare = async (text: string) => {
-          const plan = await planShellAuthorization({ command: text, cwd });
+          const plan = await planShellAuthorization({
+            command: text,
+            cwd,
+            shellArgv: ["bash", "-c", text],
+          });
           expect(plan.ok).toBe(true);
           const segments = plan.groups.flatMap(({ candidates }) =>
             candidates.map((candidate) => candidate.sourceSegment),
@@ -365,6 +378,10 @@ describe("mutable file operand binding", () => {
         };
         for (const payload of ["cat task.sh | sh", "cat task.sh |& env sh"]) {
           expect((await prepare("bash -c 'RANDOM=2; " + payload + "'")).ok).toBe(false);
+          expect((await prepare("RANDOM=2\n" + payload)).ok).toBe(false);
+          expect(
+            (await prepare('bash -c \'x="true | cat task.sh; sh"; true; ' + payload + "'")).ok,
+          ).toBe(false);
         }
         const text = "bash -c 'RANDOM=2; sh task.sh | cat'";
         expect(
@@ -393,6 +410,7 @@ describe("mutable file operand binding", () => {
         for (const text of [
           "bash -c 'x=local; sh task.sh'",
           "x=local\nbash -c 'sh task.sh'",
+          "bash -c 'sh task.sh'; x=local",
           "bash -c 'sh task.sh; x=local'",
         ]) {
           await fsp.writeFile(bash, "true\n");

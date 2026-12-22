@@ -11,6 +11,7 @@ import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import {
   isDangerousHostInheritedEnvVarName,
   isHostExecutionEnvVarName,
+  isNoPagerOverride,
 } from "../host-env-security.js";
 import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
 import {
@@ -48,6 +49,7 @@ type MutableExplanation = {
   risks: CommandRisk[];
   hasParseError: boolean;
   remainingNodes: number;
+  assignmentScopes: Map<string | undefined, boolean>;
 };
 
 type CommandArgument = {
@@ -72,6 +74,7 @@ type WalkState = {
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
   functionBody?: RecordedCommandStep[];
+  functions?: Map<string, RecordedCommandStep[]>;
   assignmentContext?: RecordedCommandStep["assignmentContext"];
   unknownInheritedEnv?: boolean;
   parentCommandId?: string;
@@ -372,19 +375,23 @@ function recordStandaloneAssignment(
     output.shapes.add("top-level-special-assignment");
   }
   const word = value && shellWordValue(value);
-  const literal =
-    !dynamic &&
-    word?.kind === "literal" &&
-    node.text.startsWith(target + "=") &&
-    node.parent?.type === "program" &&
-    state.wrapperPayloadDepth <= 1;
+  const direct = !dynamic && node.text.startsWith(target + "=");
+  const literal = direct && word?.kind === "literal";
+  const selfRead =
+    direct &&
+    (target === "HOME" || target === "PATH") &&
+    state.env?.[target] &&
+    (value?.text === "$" + target || value?.text === '"$' + target + '"');
   const label = literal && effect === "trace" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value);
   const inert =
-    literal &&
-    ((shell === "bash" && effect === "integer" && /^[0-9]+$/u.test(word.value)) ||
-      ((shell === "bash" || shell === "dash") && label));
+    selfRead ||
+    (literal && shell === "bash" && effect === "integer" && /^[+-]?[0-9]+$/u.test(word.value)) ||
+    ((shell === "bash" || shell === "dash") && label) ||
+    (direct && (!value || literal) && isNoPagerOverride(target, word?.value ?? ""));
   const bindable =
     literal &&
+    parentType === "program" &&
+    state.wrapperPayloadDepth <= 1 &&
     node.parent?.namedChildCount === 2 &&
     node.nextNamedSibling?.type === "command" &&
     (effect === "path" ||
@@ -395,8 +402,10 @@ function recordStandaloneAssignment(
   const kind = inert ? (prior?.kind ?? "inert") : bindable ? "effect" : "opaque";
   state.assignmentContext = {
     kind,
-    path: effect === "path" || Boolean(prior?.path),
-    home: prior?.home || (effect === "home" && (!state.env || assignmentIsExported(target, state))),
+    path: (!inert && effect === "path") || Boolean(prior?.path),
+    home:
+      prior?.home ||
+      (!inert && effect === "home" && (!state.env || assignmentIsExported(target, state))),
     zshEquals,
   };
   if (state.outerWrapper) {
@@ -697,6 +706,9 @@ function visitNode(
             ? spanFromNode(nameNode, state.spanBase)
             : (parsed.arguments[0]?.span ?? span),
       };
+      if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
+        step.pipeInput = true;
+      }
       if (nameNode) {
         step.argvSpans = [
           step.executableSpan,
@@ -739,6 +751,7 @@ function visitNode(
             }
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
+              functions: undefined,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
@@ -792,8 +805,6 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  const firstCommand = output.commands.length;
-  let functions: Map<string, RecordedCommandStep[]> | undefined;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context } = frame;
@@ -802,17 +813,49 @@ function walk(
       node.type === "process_substitution" ||
       node.type === "subshell" ||
       node.type === "function_definition"
-        ? { ...frame.state }
+        ? {
+            ...frame.state,
+            functions:
+              node.type !== "function_definition" && frame.state.functions
+                ? new Map(frame.state.functions)
+                : undefined,
+          }
         : frame.state;
     if (node.type === "function_definition") {
       const name = node.childForFieldName("name")?.text;
       if (name) {
-        functions ??= new Map();
-        state.functionBody = functions.get(name) ?? [];
-        functions.set(name, state.functionBody);
+        state.functionBody = [];
+        (frame.state.functions ??= new Map()).set(name, state.functionBody);
       }
     }
+    const commandIndex = output.commands.length;
     const childContext = visitNode(source, node, output, context, state);
+    const call = output.commands[commandIndex];
+    if (call && state.functions && state.functionBody === rootState.functionBody) {
+      const seen = new Set<string>();
+      const calls = [call];
+      for (const { executable } of calls) {
+        const body = state.functions.get(executable);
+        if (!body || seen.has(executable)) {
+          continue;
+        }
+        seen.add(executable);
+        output.remainingNodes -= body.length;
+        if (output.remainingNodes < 0) {
+          throw new CommandExplanationWorkLimitError("Too many shell function calls to inspect");
+        }
+        for (const step of body) {
+          if (state.functionBody) {
+            state.functionBody.push(step);
+          } else {
+            step.functionInvoked = true;
+          }
+          if (step.parentCommandId === state.parentCommandId) {
+            calls.push(step);
+          }
+        }
+      }
+    }
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
@@ -821,33 +864,7 @@ function walk(
     }
   }
   if (rootState.assignmentContext) {
-    const { zshEquals } = rootState.assignmentContext;
-    for (let i = firstCommand; i < output.commands.length; i++) {
-      const step = output.commands[i];
-      if (step?.context === rootContext && step.parentCommandId === rootState.parentCommandId) {
-        step.assignmentContext ??= { kind: "inert", zshEquals };
-      }
-    }
-  }
-  if (functions) {
-    const calls = output.commands
-      .slice(firstCommand)
-      .filter(
-        (step) =>
-          step.parentCommandId === rootState.parentCommandId && step.functionInvoked === undefined,
-      );
-    for (const call of calls) {
-      const body = functions.get(call.executable);
-      if (body) {
-        functions.delete(call.executable);
-        for (const step of body) {
-          step.functionInvoked = true;
-          if (step.parentCommandId === rootState.parentCommandId) {
-            calls.push(step);
-          }
-        }
-      }
-    }
+    output.assignmentScopes.set(rootState.parentCommandId, rootState.assignmentContext.zshEquals);
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
@@ -884,6 +901,7 @@ export async function explainShellCommand(
       risks: [],
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
+      assignmentScopes: new Map(),
     };
     walk(source, tree.rootNode, output, "top-level", {
       allowLiteralControlArguments,
@@ -894,13 +912,27 @@ export async function explainShellCommand(
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });
-    const topLevelCommands = output.commands.filter((command) => command.context === "top-level");
+    const topLevelCommands: RecordedCommandStep[] = [];
+    const nestedCommands: RecordedCommandStep[] = [];
+    for (const step of output.commands) {
+      const zshEquals = output.assignmentScopes.get(step.parentCommandId);
+      if (
+        zshEquals !== undefined &&
+        (step.context === "top-level" || step.context === "wrapper-payload")
+      ) {
+        step.assignmentContext ??= { kind: "inert", zshEquals };
+        if (!output.assignmentScopes.has(step.id)) {
+          output.assignmentScopes.set(step.id, normalizeExecutableToken(step.executable) === "zsh");
+        }
+      }
+      (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
+    }
     const operators = resolveCommandOperators(source, output.commands, output.operatorSources);
     return {
       ok: !output.hasParseError,
       shapes: [...output.shapes],
       topLevelCommands,
-      nestedCommands: output.commands.filter((command) => command.context !== "top-level"),
+      nestedCommands,
       operators,
       risks: output.risks,
     };

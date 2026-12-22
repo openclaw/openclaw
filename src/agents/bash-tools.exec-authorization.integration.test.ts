@@ -360,6 +360,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     'x=local; sh -c "node -e 0"',
     "x=local; f() { node -e 0; }; f",
     "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
+    'x=local; f() { sh -c "g() { node -e 0; }; g"; }; f',
+    "x=local; f() { g; }; g() { node -e 0; }; f",
   ])(
     "requires strict inline approval inside a wrapper with an assignment (%s)",
     async (payload) => {
@@ -379,6 +381,25 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
       expect(boundary.spawn).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    "true; true() { node -e 0; }",
+    "(true() { node -e 0; }); true",
+    'f() { sh -c "g() { node -e 0; }; g"; }; true',
+  ])("keeps inactive functions out of strict inline inspection (%s)", async (payload) => {
+    saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
+    const exec = createExecTool({
+      host: "gateway",
+      mode: "full",
+      strictInlineEval: true,
+      cwd: root,
+    });
+    const result = await exec.execute("inactive", {
+      command: "bash -c 'x=local; " + payload + "'",
+    });
+    expect(result.details.status).toBe("completed");
+    expect(boundary.spawn).toHaveBeenCalledOnce();
+  });
 
   it("executes static assignments and blocks recursive assignments before process creation", async () => {
     const echoPath = fs.realpathSync("/bin/echo");

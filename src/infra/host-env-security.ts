@@ -90,7 +90,7 @@ function isScopedBlockedHostExecEnvVarName(key: string): boolean {
   return scopedBlockedInheritedEnvKeys.getStore()?.has(key.toUpperCase()) ?? false;
 }
 
-function isNoPagerOverride(key: string, value: string): boolean {
+export function isNoPagerOverride(key: string, value: string): boolean {
   return (
     (key.toUpperCase() === "GIT_PAGER" || key.toUpperCase() === "PAGER") &&
     (value === "" || value === "cat")
@@ -159,6 +159,8 @@ export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
 }
 
 const EXECUTION_OVERRIDES = new Set([
+  "GIT_PAGER",
+  "PAGER",
   "GIT_SSH",
   "GIT_SSH_COMMAND",
   "GIT_PROXY_COMMAND",

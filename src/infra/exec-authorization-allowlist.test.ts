@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
@@ -109,6 +111,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["bash -ac 'GIT_CONFIG_GLOBAL=fixture; true'", {}],
     ["bash -ac 'GIT_CONFIG_VALUE_0=fixture; true'", {}],
     ["GIT_SSH_COMMAND=fixture; true", { GIT_SSH_COMMAND: "" }],
+    ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
+    ["bash -ac 'PAGER=fixture; true'", {}],
     ["bash -ac 'PHPRC=fixture; true'", {}],
     ["bash -ac 'PYTHONUSERBASE=profile; true'", {}],
     ["bash -c 'XDG_CONFIG_HOME=profile; true'", { XDG_CONFIG_HOME: "" }],
@@ -132,6 +136,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       'x=local\nsh "task.sh "',
       'sh "task.sh "; x=local',
       'sh " " task.sh',
+      '"sh " task.sh',
       'sh "' + script + ' "',
     ]) {
       const { allowlistSatisfied, segments } = await evaluate(command, options);
@@ -143,6 +148,38 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       ).not.toContain(script);
     }
     expect((await evaluate("x=local\nsh task.sh", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate('x=local; sh task.sh " data "', options)).allowlistSatisfied).toBe(true);
+  });
+
+  it("distinguishes literal and expanded home paths for grants and persistence", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = { ...makePathEnv(cwd), HOME: cwd };
+    makeExecutable(cwd, "sh");
+    const directory = path.join(cwd, "~");
+    fs.mkdirSync(directory);
+    const literal = makeExecutable(directory, "task.sh");
+    const allowlist = [{ pattern: literal }];
+    const selected = await evaluate('x=local; sh "~/task.sh"', { cwd, env, allowlist });
+    expect(selected.allowlistSatisfied).toBe(true);
+    expect(
+      await resolveAllowAlwaysPatternEntries({ segments: selected.segments, cwd, env }),
+    ).toMatchObject([{ pattern: literal }]);
+    const expanded = await evaluate("x=local; sh ~/task.sh", { cwd, env, allowlist });
+    expect(expanded.allowlistSatisfied).toBe(false);
+    expect(
+      await resolveAllowAlwaysPatternEntries({ segments: expanded.segments, cwd, env }),
+    ).toEqual([]);
+  });
+
+  it("preserves populated lookup variables on exact self reads", async () => {
+    for (const command of ["bash -c 'PATH=$PATH && true'", "bash -c 'HOME=\"$HOME\"; true'"]) {
+      expect(
+        (await evaluate(command, { env: { PATH: "/bin", HOME: "/tmp" } })).allowlistSatisfied,
+      ).toBe(true);
+      expect((await evaluate(command, { env: { PATH: "", HOME: "" } })).allowlistSatisfied).toBe(
+        false,
+      );
+    }
   });
 
   it("keeps ordinary locals eligible for the allowlist", async () => {
@@ -157,6 +194,13 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -oo errexit allexport +o allexport -c 'ZDOTDIR=local; true'",
     "bash -c 'ZDOTDIR=local; true'",
     "bash -c 'RANDOM=2; true'",
+    "bash -c 'RANDOM=2 && true'",
+    "bash -c 'RANDOM=-2 || true'",
+    "bash -c 'OPTIND=+2 && true'",
+    "dash -xc 'PS4=label && true'",
+    "bash -a +a -c 'GIT_PAGER=fixture; true'",
+    "bash -ac 'GIT_PAGER=cat; true'",
+    "bash -ac 'PAGER=; true'",
     "bash -c 'OPTIND=2; true'",
     "bash -c 'HISTCMD=2; true'",
     "bash -c 'SRANDOM=2; true'",
@@ -186,6 +230,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       "RANDOM=2; unlisted; true",
       "RANDOM=2; true; unlisted",
       "bash -c 'RANDOM=2; true; unlisted'",
+      "bash -c 'RANDOM=2 && unlisted'",
       "HOME=profile; RANDOM=2; true",
     ]) {
       const result = await evaluate(command, { shellArgv: ["bash", "-c", command] });

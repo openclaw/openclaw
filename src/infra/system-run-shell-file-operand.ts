@@ -48,9 +48,9 @@ export function resolvePosixShellScriptOperandIndex(
   let afterDoubleDash = false;
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = normalizeOption(argv[i]?.trim() ?? "", i);
-    if (!token) {
-      continue;
+    const token = normalizeOption(argv[i] ?? "", i);
+    if (!token || token !== token.trim()) {
+      return i;
     }
     if (token === "-" || (!afterDoubleDash && isPosixShellStdinOption(token))) {
       return null;
