@@ -1,9 +1,10 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
+import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { formatErrorMessage } from "../../../infra/errors.js";
-import type { AssistantMessage } from "../../../llm/types.js";
+import type { AssistantMessage, Model } from "../../../llm/types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import { MAX_OVERFLOW_COMPACTION_ATTEMPTS } from "../../agent-compaction-constants.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
@@ -12,6 +13,7 @@ import {
   extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import { resolveFailoverClassificationFromError } from "../../failover-error.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
@@ -25,8 +27,12 @@ import {
   getProviderPromptState,
   markLastProviderPromptContextRejected,
 } from "../provider-prompt-state.js";
-import { retainEmbeddedSessionPromptState } from "../session-prompt-state.js";
 import {
+  persistToolResultProjections,
+  retainEmbeddedSessionPromptState,
+} from "../session-prompt-state.js";
+import {
+  projectToolResultMessages,
   resolveLiveToolResultMaxChars,
   restoreCacheTtlToolResultProjections,
   sessionLikelyHasOversizedToolResults,
@@ -70,6 +76,7 @@ type EmbeddedRunOverflowRecoveryOutcome =
     };
 
 type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
+  requestModel?: Pick<Model, "id" | "provider" | "api" | "baseUrl" | "input">;
   aborted: boolean;
   signalOwnedInterruption: boolean;
   promptError: unknown;
@@ -129,12 +136,34 @@ async function recoverContextPressure(
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
   const assistant = input.assistantOverflowCandidate?.message;
   const classification = input.assistantOverflowCandidate?.classification;
+  const bodyError = input.promptError
+    ? formatErrorMessage(input.promptError)
+    : (assistant?.errorMessage ?? input.assistantErrorText);
+  const bodyTooLarge =
+    !maintenance &&
+    !input.aborted &&
+    !input.signalOwnedInterruption &&
+    bodyError &&
+    matchesContextOverflowMessage(bodyError, "request-body-too-large") &&
+    !isLikelyContextOverflowError(bodyError) &&
+    !(
+      assistant &&
+      !input.promptError &&
+      input.contextTokenBudget !== undefined &&
+      isContextOverflow(assistant, input.contextTokenBudget)
+    ) &&
+    (input.promptError
+      ? !resolveFailoverClassificationFromError(input.promptError, input.modelSelection.provider)
+      : !classification && !isProviderRefusalAssistantError(assistant));
+  if (bodyTooLarge && input.state.requestTooLargeRecoveryAttempted) {
+    return { action: "none" };
+  }
   const contextOverflowError =
     !input.aborted && !input.signalOwnedInterruption
       ? (() => {
           if (input.promptError) {
             const errorText = formatErrorMessage(input.promptError);
-            if (maintenance || isLikelyContextOverflowError(errorText)) {
+            if (maintenance || bodyTooLarge || isLikelyContextOverflowError(errorText)) {
               return { text: errorText, source: "promptError" as const };
             }
             // A non-overflow prompt failure must not inherit a stale assistant
@@ -159,6 +188,9 @@ async function recoverContextPressure(
               text: assistant.errorMessage?.trim() || "Context window exceeded",
               source: "assistantError" as const,
             };
+          }
+          if (bodyTooLarge && bodyError) {
+            return { text: bodyError, source: "assistantError" as const };
           }
           if (assistant?.stopReason === "length") {
             return null;
@@ -198,6 +230,20 @@ async function recoverContextPressure(
   const preflightRecovery = input.attempt.preflightRecovery;
   const requiresTranscriptContinuation =
     preflightRecovery?.source === "mid-turn" || !isCurrentAttemptReplaySafe(input.attempt);
+  if (
+    bodyTooLarge &&
+    input.requestModel?.input.includes("image") &&
+    (await omitRejectedImages(input))
+  ) {
+    input.markOwnedTranscriptRetry();
+    if (requiresTranscriptContinuation) {
+      input.prepareCurrentTranscriptRetry();
+    } else {
+      await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
+      input.assertRecoveryActive();
+    }
+    return { action: "retry" };
+  }
   if ((input.state.compactionRequestBudget?.fixedTokens ?? 0) >= contextTokenBudget) {
     return {
       action: "surface",
@@ -539,4 +585,64 @@ async function recoverContextPressure(
     );
   }
   return { action: "surface", kind, errorText: failureText, userText };
+}
+
+async function omitRejectedImages(input: EmbeddedRunOverflowRecoveryInput): Promise<boolean> {
+  const { sessionManager, assertActive } = await input.prepareRecoverySession();
+  if (!sessionManager) {
+    return false;
+  }
+  return await withSessionManagerWrite(sessionManager, async () => {
+    assertActive();
+    const messages = sessionManager
+      .getBranch()
+      .flatMap((entry) => (entry.type === "message" ? [entry.message] : []));
+    const turnStart = messages.findLastIndex(
+      (message) =>
+        message.role === "user" || (message.role === "assistant" && message.stopReason !== "error"),
+    );
+    using lease = retainEmbeddedSessionPromptState(input.getActiveSession().id);
+    const projection = lease.state.toolResults;
+    restoreCacheTtlToolResultProjections(
+      projection,
+      sessionManager[sessionManagerReadToolResultProjectionEntries](),
+    );
+    const effective = projectToolResultMessages({ messages, projectionState: projection });
+    const batch = effective.messages.flatMap((message, index) => {
+      const key = effective.keys[index];
+      if (index <= turnStart || !key || message.role !== "toolResult") {
+        return [];
+      }
+      const images = message.content.filter((block) => block.type === "image").length;
+      return images > 0 ? [{ key, message, images }] : [];
+    });
+    const images = batch.reduce((sum, item) => sum + item.images, 0);
+    if (turnStart < 0 || images === 0) {
+      return false;
+    }
+    input.state.requestTooLargeRecoveryAttempted = true;
+    for (const { key, message, images: count } of batch) {
+      const note =
+        `[${count} image${count === 1 ? "" : "s"} not sent: the provider rejected the request as too large ` +
+        `(HTTP 413). View fewer images per call or smaller crops.]`;
+      projection.replacements.set(key, {
+        cacheTtl: "hard",
+        content: [
+          ...message.content.filter((block) => block.type === "text"),
+          { type: "text", text: note },
+        ],
+      });
+      projection.frozen.add(key);
+    }
+    await persistToolResultProjections(projection, (customType, data) =>
+      sessionManager.appendCustomEntryAsync(customType, data),
+    );
+    input.assertRecoveryActive();
+    const { provider, model } = input.modelSelection;
+    log.warn(
+      `[request-too-large] ${provider}/${model} rejected the request body (HTTP 413); omitted ${images} tool-result image(s)`,
+    );
+    assertActive();
+    return true;
+  });
 }

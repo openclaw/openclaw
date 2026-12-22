@@ -351,6 +351,14 @@ export function classifyFailoverSignalCore(
     statusClassification ??
     (codeReason ? toReasonClassification(codeReason) : effectiveMessageClassification);
   if (
+    classification?.kind === "reason" &&
+    classification.reason === "format" &&
+    signal.message !== undefined &&
+    matchesContextOverflowMessage(signal.message, "request-body-too-large")
+  ) {
+    return null;
+  }
+  if (
     !providerPluginReason &&
     inferredStatus !== undefined &&
     inferredStatus >= 400 &&
