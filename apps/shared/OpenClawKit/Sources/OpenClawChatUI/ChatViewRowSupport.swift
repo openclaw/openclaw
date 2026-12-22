@@ -45,7 +45,11 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs) -> some View
     {
         if let part = cell.part {
-            if case let .row(.message(message)) = part, message.isInterruptedReply, message.presentationOwnsFooter {
+            if let page = cell.page, !page.last, case let .row(.message(message)) = part {
+                self.replyPage(page, message: message)
+            } else if case let .row(.message(message)) = part, message.isInterruptedReply,
+                      message.presentationOwnsFooter
+            {
                 VStack(alignment: .leading, spacing: 6) {
                     if !message.content.isEmpty {
                         self.runPart(part, metadata: transcript.metadata, inputs: inputs)

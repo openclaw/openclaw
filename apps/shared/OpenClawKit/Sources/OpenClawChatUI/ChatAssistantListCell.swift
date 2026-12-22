@@ -5,13 +5,15 @@ import Foundation
 struct ChatAssistantListCell: Identifiable {
     enum ID: Hashable {
         case row(UUID)
+        case continuation(UUID, Int, Int)
         case tool(String?, String)
         case live
     }
 
-    let id: ID
+    private(set) var id: ID
+    private(set) var page: ChatReplyPage?
     let group: ChatAssistantRunGroup
-    let position: Int
+    private(set) var position: Int
     private let partIndex: Int
     private(set) var hasLaterAnswer = false
 
@@ -75,6 +77,9 @@ struct ChatAssistantListCell: Identifiable {
             let liveRunID: String?
             let hasLive: Bool
             let search: Bool
+            let virtualized: Bool
+            let streamedRun: String?
+            let hasLiveText: Bool
             let cells: [ChatAssistantListCell]
         }
 
@@ -91,15 +96,18 @@ struct ChatAssistantListCell: Identifiable {
             model: OpenClawChatViewModel,
             liveRunID: String?,
             hasLive: Bool,
-            search: Bool) -> [ChatAssistantListCell]
+            search: Bool,
+            markdown: ChatCompletedMarkdownCache? = nil,
+            hasLiveText: Bool = false) -> [ChatAssistantListCell]
         {
             let owner = ObjectIdentifier(model), target = model.currentSessionTarget, sessionID = model.sessionId
             let previous = self.last.flatMap {
                 $0.owner == owner && $0.target == target && $0.generation == model.sessionGeneration &&
-                    $0.search == search ? $0 : nil
+                    $0.search == search && $0.virtualized == (markdown != nil) ? $0 : nil
             }
             if let previous, previous.sessionID == sessionID || previous.sessionID == nil,
-               previous.hasLive == hasLive, previous.liveRunID == liveRunID, previous.rows == rows
+               previous.hasLive == hasLive, previous.hasLiveText == hasLiveText,
+               previous.liveRunID == liveRunID, previous.rows == rows
             {
                 if previous.sessionID != sessionID { self.last?.sessionID = sessionID }
                 return previous.cells
@@ -117,6 +125,14 @@ struct ChatAssistantListCell: Identifiable {
                     searchActive: search)
                 next = ChatAssistantListCell.cells(groups[...])
             }
+            let streamedRun = (hasLiveText ? liveRunID : nil) ?? previous?.streamedRun
+            #if os(iOS)
+            let displayed = markdown.map {
+                ChatAssistantListCell.paginate(next, cache: $0, keeping: streamedRun)
+            } ?? next
+            #else
+            let displayed = next
+            #endif
             self.last = Snapshot(
                 owner: owner,
                 target: target,
@@ -126,9 +142,12 @@ struct ChatAssistantListCell: Identifiable {
                 liveRunID: liveRunID,
                 hasLive: hasLive,
                 search: search,
-                cells: next)
+                virtualized: markdown != nil,
+                streamedRun: streamedRun,
+                hasLiveText: hasLiveText,
+                cells: displayed)
             self.revision &+= 1
-            return next
+            return displayed
         }
 
         private func settled(_ previous: Snapshot, rows: [ChatTranscriptRow]) -> [ChatAssistantListCell]? {
@@ -185,6 +204,51 @@ struct ChatAssistantListCell: Identifiable {
         return cells
     }
 
+    #if os(iOS)
+    @MainActor
+    static func paginate(
+        _ cells: [Self],
+        cache: ChatCompletedMarkdownCache,
+        keeping streamedRun: String? = nil) -> [Self]
+    {
+        var expanded: [Self] = []
+        var remaining = 3
+        var start = cells.endIndex
+        while start > 0, remaining > 0, expanded.count < 8, cells[start - 1].page == nil {
+            start -= 1
+            let cell = cells[start]
+            guard case let .row(.message(message)) = cell.part, message.role == "assistant" else {
+                expanded.append(cell)
+                continue
+            }
+            remaining -= 1
+            guard case let .row(id) = cell.id, !cell.group.includesLive, message.isCompletedReply,
+                  streamedRun == nil || message.workRunID != streamedRun,
+                  ChatHistoricalTextRowInputs.accepts(message),
+                  !message.isForwardedTurnBoundary, !message.isCatalogTruncated,
+                  message.inlinePreviewID == nil, message.createdAutomations == nil,
+                  let pages = ChatReplyPage.pages(message, cache: cache)
+            else {
+                expanded.append(cell)
+                continue
+            }
+            for page in pages.reversed() {
+                var item = cell
+                item.page = page
+                item.id = page.first ? cell.id : .continuation(id, page.range.lowerBound, page.items?.lowerBound ?? 0)
+                expanded.append(item)
+            }
+        }
+        guard expanded.count > cells.count - start else { return cells }
+        var result = Array(cells[..<start])
+        for var cell in expanded.reversed() {
+            cell.position = result.count
+            result.append(cell)
+        }
+        return result
+    }
+    #endif
+
     private static func append(_ group: ChatAssistantRunGroup, to cells: inout [Self]) {
         for (index, part) in group.parts.enumerated() {
             let id: ID = switch part {
@@ -196,6 +260,98 @@ struct ChatAssistantListCell: Identifiable {
         if group.includesLive {
             cells.append(Self(id: .live, group: group, position: cells.count, partIndex: group.parts.count))
         }
+    }
+}
+
+struct ChatReplyPage {
+    let snapshot: ChatMarkdownRenderSnapshot
+    let range: Range<Int>
+    let items: Range<Int>?
+    let first: Bool
+    let last: Bool
+
+    @MainActor
+    static func pages(_ message: OpenClawChatMessage, cache: ChatCompletedMarkdownCache) -> [Self]? {
+        let text = ChatMessageVisibleText.displayText(in: message, includeThinking: true)
+        guard text.contains("\n") else { return nil }
+        let segments = AssistantTextParser.segments(from: text)
+        guard segments.count == 1, let segment = segments.first, segment.kind == .response else { return nil }
+        let snapshot = ChatMarkdownPreparation().snapshot(
+            text: segment.text,
+            isComplete: true,
+            defaultDisclosureSummary: ChatMarkdownRenderSnapshot.disclosureSummary,
+            completed: cache)
+        guard snapshot.isComplete, snapshot.images.isEmpty, !snapshot.placedImages else { return nil }
+        if snapshot.blocks.count == 1, case let .prose(prose) = snapshot.blocks[0], prose.inlineContent == nil {
+            return self.paragraphs(prose.attributed, filePaths: snapshot.filePaths)
+        }
+        let ranges = ChatReplySlice.split(snapshot.blocks.map { block in
+            if case let .list(list) = block { return list.items.count }
+            return 0
+        })
+        guard ranges.count > 1 else { return nil }
+        return ranges.enumerated().map { index, part in
+            Self(
+                snapshot: snapshot,
+                range: part.blocks,
+                items: part.items,
+                first: index == 0,
+                last: index == ranges.count - 1)
+        }
+    }
+
+    @MainActor
+    private static func paragraphs(_ text: AttributedString, filePaths: [String]) -> [Self]? {
+        let breaks = text.characters.ranges(of: "\n\n")
+        let budget = ChatReplySlice.budget
+        guard breaks.count >= budget else { return nil }
+        var end = text.endIndex
+        var blocks = [ChatMarkdownRenderedBlock]()
+        for index in stride(from: breaks.count - budget, through: 0, by: -budget) {
+            let gap = breaks[index]
+            blocks.append(.prose(ChatMarkdownProse(paragraphs: text[gap.upperBound..<end])))
+            end = gap.lowerBound
+        }
+        blocks.append(.prose(ChatMarkdownProse(paragraphs: text[..<end])))
+        let snapshot = ChatMarkdownRenderSnapshot(blocks: blocks.reversed(), filePaths: filePaths)
+        return snapshot.blocks.indices.map { index in
+            Self(
+                snapshot: snapshot,
+                range: index..<(index + 1),
+                items: nil,
+                first: index == 0,
+                last: index == snapshot.blocks.count - 1)
+        }
+    }
+}
+
+struct ChatReplySlice: Equatable {
+    static let budget = 12
+    let blocks: Range<Int>
+    let items: Range<Int>?
+
+    static func split(_ counts: [Int]) -> [Self] {
+        var result = [Self]()
+        var end = counts.count
+        var cost = 0
+        for index in counts.indices.reversed() {
+            let weight = max(counts[index], 1)
+            if cost > 0, cost + weight > self.budget {
+                result.append(Self(blocks: (index + 1)..<end, items: nil))
+                end = index + 1
+                cost = 0
+            }
+            if weight > self.budget {
+                for hi in stride(from: weight, to: 0, by: -self.budget) {
+                    result.append(Self(blocks: index..<(index + 1), items: max(0, hi - self.budget)..<hi))
+                }
+                end = index
+            } else {
+                cost += weight
+            }
+        }
+        if end > 0 { result.append(Self(blocks: 0..<end, items: nil)) }
+        return result.reversed()
     }
 }
 

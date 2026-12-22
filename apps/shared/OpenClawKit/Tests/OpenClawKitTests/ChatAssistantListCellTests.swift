@@ -33,4 +33,89 @@ struct ChatAssistantListCellTests {
         #expect(!cells[0].joinsAbove && cells[0].joinsBelow)
         #expect(cells[1].joinsAbove && !cells[1].joinsBelow)
     }
+
+    @Test func `each numbered list item stays in order across cells`() {
+        let pages = ChatReplySlice.split([0, 0, 35, 0, 0])
+        let list = pages.filter { $0.blocks.contains(2) }
+        #expect(list.count > 1)
+        #expect(list.flatMap { Array($0.items ?? 0..<0) } == Array(0..<35))
+        #expect(pages.filter { $0.items == nil }.flatMap { Array($0.blocks) } == [0, 1, 3, 4])
+        #expect(ChatReplySlice.split([]).isEmpty)
+        #expect(ChatReplySlice.split([0, 2, 0]).count == 1)
+    }
+
+    #if os(iOS)
+    @MainActor
+    @Test func `paragraph pages keep the formatted text and references defined later`() throws {
+        let paragraphs = (1...24).map { "**Part \($0)**: résumé" }
+        let text = (["[Read this][docs]"] + paragraphs + ["[docs]: https://example.com"]).joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let pages = try #require(ChatReplyPage.pages(answer, cache: ChatCompletedMarkdownCache()))
+        #expect(pages.count == 3)
+        let parts = try pages.map { page -> AttributedString in
+            let block = try #require(page.snapshot.blocks[page.range].first)
+            guard case let .prose(prose) = block else {
+                Issue.record("Expected paragraphs")
+                return AttributedString()
+            }
+            return prose.attributed
+        }
+        let link = try #require(parts[0].range(of: "Read this"))
+        #expect(parts[0][link].link == URL(string: "https://example.com"))
+        let bold = try #require(parts[1].range(of: "Part 1"))
+        #expect(parts[1][bold].inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+        let expected = ["Read this"] + (1...24).map { "Part \($0): résumé" }
+        #expect(parts.map { String($0.characters) }.joined(separator: "\n\n") == expected.joined(separator: "\n\n"))
+    }
+
+    @MainActor
+    @Test func `settling an answer leaves previously split rows in place`() {
+        let text = (1...14).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "one", phase: "final_answer")
+        let group = ChatAssistantRunGroup(
+            id: .run("one", UUID(), 0), runID: "one", parts: [.row(.message(answer))])
+        let old = ChatAssistantListCell.cells([group][...])
+        let cache = ChatCompletedMarkdownCache()
+        let previous = ChatAssistantListCell.paginate(old, cache: cache)
+        #expect(previous.count == 2)
+        let settled = ChatAssistantListCell.paginate(previous, cache: cache)
+        #expect(settled.map(\.id) == previous.map(\.id))
+        #expect(settled.map(\.position) == previous.map(\.position))
+    }
+
+    @MainActor
+    @Test func `only the streamed reply stays intact while the conversation is open`() {
+        let text = (1...24).map { "Paragraph \($0)" }.joined(separator: "\n\n")
+        let groups = ["older", "reading"].map { run in
+            let answer = testChatText(role: "assistant", text: text, at: 1, runID: run, phase: "final_answer")
+            return ChatAssistantRunGroup(id: .run(run, UUID(), 0), runID: run, parts: [.row(.message(answer))])
+        }
+        let rows = ChatAssistantListCell.cells(groups[...])
+        let cache = ChatCompletedMarkdownCache()
+        let visible = ChatAssistantListCell.paginate(rows, cache: cache, keeping: "reading")
+        #expect(visible.filter { $0.group.runID == "reading" }.map(\.id) == [rows[1].id])
+        #expect(visible.last?.page == nil)
+        #expect(visible.filter { $0.group.runID == "older" }.count == 2)
+        let reopened = ChatAssistantListCell.paginate(rows, cache: cache)
+        #expect(reopened.filter { $0.group.runID == "reading" }.count == 2)
+    }
+
+    @MainActor
+    @Test func `one message keeps its id and one footer when split into cells`() throws {
+        let text = (1...40).map { "## Heading \($0)\n\nParagraph \($0)" }.joined(separator: "\n\n")
+        let answer = testChatText(role: "assistant", text: text, at: 1, runID: "run", phase: "final_answer")
+        let group = ChatAssistantRunGroup(
+            id: .run("run", UUID(), 0), runID: "run", parts: [.row(.message(answer))])
+        let cells = ChatAssistantListCell.cells([group][...])
+        let pages = ChatAssistantListCell.paginate(cells, cache: ChatCompletedMarkdownCache())
+        #expect(pages.count > 1)
+        #expect(pages.first?.id == cells.first?.id)
+        #expect(Set(pages.map(\.id)).count == pages.count)
+        #expect(pages.map(\.position) == Array(pages.indices))
+        #expect(pages.filter { $0.page?.first == true }.count == 1)
+        #expect(pages.filter { $0.page?.last == true }.count == 1)
+        let snapshot = try #require(pages.first?.page?.snapshot)
+        #expect(pages.compactMap(\.page).flatMap { Array($0.range) } == Array(snapshot.blocks.indices))
+    }
+    #endif
 }

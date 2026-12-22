@@ -405,10 +405,11 @@ struct ChatMarkdownListView: View {
     let textColor: Color
     var isStreaming = false
     var depth = 0
+    var itemRange: Range<Int>?
 
     var body: some View {
         Grid(alignment: .topLeading, horizontalSpacing: 8, verticalSpacing: 7 * self.typography.bodyScale) {
-            ForEach(self.list.items.indices, id: \.self) { index in
+            ForEach(self.itemRange ?? self.list.items.indices, id: \.self) { index in
                 GridRow(alignment: .top) {
                     self.marker(for: self.list.items[index], at: index)
                         .frame(minWidth: 18, alignment: .trailing)

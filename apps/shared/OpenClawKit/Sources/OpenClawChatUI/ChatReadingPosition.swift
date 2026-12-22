@@ -27,7 +27,7 @@ enum ChatReadingRowKey: Hashable {
     }
 
     init(_ cell: ChatAssistantListCell) {
-        if let runID = cell.group.runID, !cell.hasLaterAnswer {
+        if let runID = cell.group.runID, !cell.hasLaterAnswer, cell.page?.first != false {
             if cell.part == nil {
                 self = .answer(runID)
                 return

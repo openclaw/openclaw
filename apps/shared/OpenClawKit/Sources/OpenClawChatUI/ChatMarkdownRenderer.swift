@@ -114,6 +114,8 @@ struct ChatMarkdownRenderer: View {
     let textColor: Color
 
     var reveal: ChatMarkdownProseReveal?
+    private var blockRange: Range<Int>?
+    private var itemRange: Range<Int>?
 
     @Environment(\.self) private var environment
     @ScaledMetric private var inlineMathFontSize: CGFloat
@@ -161,6 +163,17 @@ struct ChatMarkdownRenderer: View {
             typography: typography,
             textColor: textColor,
             reveal: reveal)
+    }
+
+    init(page: ChatReplyPage, variant: ChatMarkdownVariant, textColor: Color) {
+        self.init(
+            snapshot: page.snapshot,
+            context: .assistant,
+            variant: variant,
+            typography: .response,
+            textColor: textColor)
+        self.blockRange = page.range
+        self.itemRange = page.items
     }
 
     private init(
@@ -221,17 +234,19 @@ struct ChatMarkdownRenderer: View {
         let snapshot = self.snapshot
         let fileLabels = self.fileLabels(for: snapshot)
         return VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(snapshot.blocks.enumerated()), id: \.offset) { entry in
+            ForEach(self.blockRange ?? snapshot.blocks.indices, id: \.self) { index in
+                let block = snapshot.blocks[index]
                 self.blockView(
-                    entry.element,
-                    index: entry.offset,
-                    isLast: entry.offset == snapshot.blocks.count - 1,
+                    block,
+                    index: index,
+                    isLast: index == snapshot.blocks.count - 1,
                     fileLabels: fileLabels)
                     #if os(iOS)
                         .background {
                             if let owner = self.readingPosition,
                                let run = self.readingAnswerRun,
-                               let key = Self.readerBlockKey(entry.element, index: entry.offset)
+                               self.itemRange?.lowerBound ?? 0 == 0,
+                               let key = Self.readerBlockKey(block, index: index)
                             {
                                 ChatReadingRowMarker(key: .answerBlock(run: run, block: key), owner: owner)
                             }
@@ -239,8 +254,8 @@ struct ChatMarkdownRenderer: View {
                     #endif
                     // Outside the reading marker, which tracks the block's own frame.
                         .padding(.top, self.gap(
-                        above: entry.element,
-                        below: entry.offset > 0 ? snapshot.blocks[entry.offset - 1] : nil))
+                        above: block,
+                        below: index > 0 ? snapshot.blocks[index - 1] : nil))
             }
 
             if !snapshot.images.isEmpty {
@@ -301,7 +316,7 @@ struct ChatMarkdownRenderer: View {
             self.preparation.snapshot(
                 text: text,
                 isComplete: isComplete,
-                defaultDisclosureSummary: String(localized: "Details"),
+                defaultDisclosureSummary: ChatMarkdownRenderSnapshot.disclosureSummary,
                 completed: self.environment.openClawCompletedMarkdownCache)
         case let .snapshot(snapshot):
             snapshot
@@ -418,7 +433,8 @@ struct ChatMarkdownRenderer: View {
             variant: self.variant,
             typography: self.typography,
             textColor: self.textColor,
-            isStreaming: !self.snapshot.isComplete)
+            isStreaming: !self.snapshot.isComplete,
+            itemRange: self.itemRange)
     }
 
     @ViewBuilder
@@ -537,6 +553,7 @@ struct ChatMarkdownRenderer: View {
 
     /// Space above a block.
     private func gap(above block: ChatMarkdownRenderedBlock, below previous: ChatMarkdownRenderedBlock?) -> CGFloat {
+        if let itemRange, itemRange.lowerBound > 0 { return 7 * self.typography.bodyScale }
         guard let previous else { return 0 }
         #if os(iOS)
         guard self.variant == .standard else { return self.uniformGap }
@@ -613,6 +630,10 @@ struct ChatMarkdownProseReveal {
 
 @MainActor
 struct ChatMarkdownRenderSnapshot {
+    static var disclosureSummary: String {
+        String(localized: "Details")
+    }
+
     let blocks: [ChatMarkdownRenderedBlock]
     let images: [ChatMarkdownPreprocessor.InlineImage]
     let isComplete: Bool
@@ -704,12 +725,16 @@ struct ChatMarkdownRenderSnapshot {
         self.filePaths = Self.filePaths(in: self.blocks)
     }
 
-    init(blocks nestedBlocks: [ChatMarkdownRenderedBlock], images: [ChatMarkdownPreprocessor.InlineImage] = []) {
+    init(
+        blocks nestedBlocks: [ChatMarkdownRenderedBlock],
+        images: [ChatMarkdownPreprocessor.InlineImage] = [],
+        filePaths: [String] = [])
+    {
         self.blocks = nestedBlocks
         self.images = images
         self.isComplete = true
         self.placedImages = false
-        self.filePaths = []
+        self.filePaths = filePaths
     }
 
     private static func renderedBlock(
@@ -928,6 +953,14 @@ struct ChatMarkdownProse {
     enum InlineContent {
         case text(AttributedString)
         case math(ChatInlineMathSpan)
+    }
+
+    init(paragraphs: AttributedSubstring) {
+        self.attributed = AttributedString(paragraphs)
+        self.revealInput = ChatStreamingRevealInput("")
+        self.prefix = AttributedString()
+        self.tail = []
+        self.inlineContent = nil
     }
 
     init(markdown: String, isComplete: Bool, preparesReveal: Bool, isHeading: Bool = false) {

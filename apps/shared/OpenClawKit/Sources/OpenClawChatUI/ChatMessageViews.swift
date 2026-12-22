@@ -2,6 +2,10 @@ import Foundation
 import OpenClawKit
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var openClawReplyPage: ChatReplyPage?
+}
+
 struct ChatSystemNoticeRow: View {
     let notice: ChatTranscriptRow.SystemNotice
     // periphery:ignore - Read and written through $isExpanded; Xcode 27 omits the projected-binding reference.
@@ -582,6 +586,7 @@ struct ChatBubbleShape: InsettableShape {
 
 @MainActor
 struct ChatMessageBubble: View, @MainActor Equatable {
+    @Environment(\.openClawReplyPage) private var replyPage
     @Environment(\.openClawChatColumn) private var column
     @Environment(\.openClawAssistantRunContent) private var isRunContent
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
@@ -875,7 +880,8 @@ extension ChatMessageBubble {
                 } else {
                     // Assistant replies are plain text on the column, like the web chat.
                     self.messageContent(text: text, textColor: textColor)
-                        .padding(.vertical, 5)
+                        .padding(.top, self.replyPage == nil ? 5 : 0)
+                        .padding(.bottom, 5)
                 }
             }
 
@@ -953,7 +959,12 @@ extension ChatMessageBubble {
                 }
             } else {
                 #if os(iOS)
-                if self.message.content.contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil }) {
+                if let page = self.replyPage {
+                    ChatMarkdownRenderer(page: page, variant: self.markdownVariant, textColor: textColor)
+                        .chatMarkdownFileLinks()
+                } else if self.message.content
+                    .contains(where: { $0.isInlineAttachment || $0.pluginRecommendation != nil })
+                {
                     self.assistantMediaContent(text: text, color: textColor)
                 } else {
                     self.assistantText(text, color: textColor)
