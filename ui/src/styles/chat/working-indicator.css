@@ -29,7 +29,7 @@
 }
 
 .chat-reading-indicator--brand {
-  animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
+  animation: chatWorkingDotPulse 1.2s steps(5, end) infinite;
 
   & openclaw-theme-brand-icon {
     width: 18px;
@@ -45,15 +45,15 @@
     height: 4px;
     border-radius: 50%;
     background: var(--accent);
-    animation: chatWorkingDotPulse 1.2s ease-in-out infinite;
+    animation: chatWorkingDotPulse 1.2s steps(5, end) infinite;
   }
 
   & > span:nth-child(2) {
-    animation-delay: 150ms;
+    animation-delay: 120ms;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 300ms;
+    animation-delay: 240ms;
   }
 }
 
@@ -130,14 +130,14 @@ button.chat-working-indicator__subagents {
   height: 18px;
   fill: currentColor;
   stroke: none;
-  animation: chatWorkingClawFlex var(--claw-cycle) ease-out infinite;
+  animation: chatWorkingClawFlex var(--claw-cycle) steps(4, end) infinite;
   will-change: transform;
 
   & .claw-icon__jaw {
     transform-box: view-box;
     transform-origin: 8.6px 11px;
     transform: rotate(-10deg);
-    animation: chatWorkingClawSnip var(--claw-cycle) ease-out infinite;
+    animation: chatWorkingClawSnip var(--claw-cycle) steps(4, end) infinite;
     will-change: transform;
   }
 }
@@ -265,7 +265,7 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--omnom svg,
 .chat-reading-indicator--fakeout svg {
   animation:
-    chatWorkingClawFlex var(--claw-cycle) ease-out infinite,
+    chatWorkingClawFlex var(--claw-cycle) steps(4, end) infinite,
     var(--claw-surprise-body) var(--claw-surprise-duration, 1.2s)
       var(--claw-surprise-body-easing, ease-out) var(--claw-surprise-delay)
       var(--claw-surprise-count, 1);
@@ -281,7 +281,7 @@ button.chat-working-indicator__subagents {
 .chat-reading-indicator--omnom svg .claw-icon__jaw,
 .chat-reading-indicator--fakeout svg .claw-icon__jaw {
   animation:
-    chatWorkingClawSnip var(--claw-cycle) ease-out infinite,
+    chatWorkingClawSnip var(--claw-cycle) steps(4, end) infinite,
     var(--claw-surprise-jaw) var(--claw-surprise-duration, 1.2s) ease-out var(--claw-surprise-delay)
       var(--claw-surprise-count, 1);
 }

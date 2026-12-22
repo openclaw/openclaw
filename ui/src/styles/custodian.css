@@ -450,7 +450,7 @@ openclaw-custodian-page {
   height: 5px;
   border-radius: 50%;
   background: var(--muted);
-  animation: custodian-thinking 900ms ease-in-out infinite alternate;
+  animation: custodian-thinking 900ms steps(6, end) infinite alternate;
 }
 
 .custodian__thinking > span:nth-child(2) {
