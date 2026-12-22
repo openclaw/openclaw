@@ -151,6 +151,60 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     expect(host.chatContextHandoff).toBeNull();
   });
 
+  it.each(["step", "preferred", "late", "succeeded"])(
+    "joins a %s fallback reason to its live handoff",
+    (order) => {
+      const host = createTimedHost({ chatRunId: "run-1" });
+      const sent = {
+        phase: "model",
+        provider: "fixture",
+        model: "b",
+        contextHandoff: { previousModel: "fixture/a", omitted: 3 },
+      };
+      const call = {
+        ...fallback,
+        activeProvider: "fixture",
+        activeModel: "b",
+        reason: "rate_limit",
+      };
+      const step = {
+        phase: "fallback_step",
+        fallbackStepFinalOutcome: "next_fallback",
+        fallbackStepToModel: "fixture/b",
+        fallbackStepFromFailureReason: "rate_limit",
+      };
+      const emit = (seq: number, data: Record<string, unknown>) =>
+        emitEvent(host, "run-1", seq, "lifecycle", data);
+      if (order === "step" || order === "preferred") {
+        emit(1, order === "step" ? step : call);
+        emit(2, { phase: "start" });
+        expect(host.chatContextHandoff).toBeFalsy();
+      }
+      emit(3, sent);
+      const sentAt = host.chatContextHandoff?.sentAt;
+      if (order === "late" || order === "succeeded") {
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emitEvent(host, "run-2", 4, "lifecycle", call);
+        emit(5, { ...call, activeModel: "c" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(6, { ...call, reason: "unknown" });
+        expect(host.chatContextHandoff?.reason).toBeUndefined();
+        emit(7, order === "late" ? call : { ...step, fallbackStepFinalOutcome: "succeeded" });
+      }
+      expect(host.chatContextHandoff).toMatchObject({
+        runId: "run-1",
+        route: "fixture/b",
+        sentAt,
+        reason: "rate_limit",
+      });
+      host.chatRunId = "run-2";
+      emitEvent(host, "run-2", 1, "lifecycle", { phase: "start" });
+      emitEvent(host, "run-2", 2, "lifecycle", sent);
+      expect(host.chatContextHandoff).toMatchObject({ runId: "run-2", route: "fixture/b" });
+      expect(host.chatContextHandoff?.reason).toBeUndefined();
+    },
+  );
+
   it("keeps the running backup model until the call advances, even without a fallback step", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "lifecycle", fallback);

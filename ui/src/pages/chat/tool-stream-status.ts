@@ -1,4 +1,3 @@
-import { asNullableObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeNullableString as toTrimmedString,
   normalizeLowercaseStringOrEmpty,
@@ -9,7 +8,7 @@ import {
   isCompletedModelFallback,
   readRequestedFastMode,
 } from "../../../../src/shared/model-fallback-notice.js";
-import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
+import { formatUiError } from "../../lib/format-error.ts";
 import { uiSessionEventMatches } from "../../lib/sessions/session-key.ts";
 import { reconcileChatRunStartup } from "./chat-run-startup.ts";
 import type {
@@ -33,49 +32,7 @@ function resolveModelLabel(provider: unknown, model: unknown): string | null {
       : modelValue;
     return `${providerValue}/${trimmedModel || modelValue}`;
   }
-  const slashIndex = modelValue.indexOf("/");
-  if (slashIndex > 0) {
-    const p = modelValue.slice(0, slashIndex).trim();
-    const m = modelValue.slice(slashIndex + 1).trim();
-    if (p && m) {
-      return `${p}/${m}`;
-    }
-  }
   return modelValue;
-}
-
-function parseFallbackAttemptSummaries(summaries: unknown, attempts: unknown): string[] {
-  if (Array.isArray(summaries)) {
-    const formatted = summaries
-      .map((entry) => toTrimmedString(entry))
-      .filter((entry): entry is string => Boolean(entry))
-      .map((entry) => formatUiError(entry));
-    if (formatted.length > 0) {
-      return formatted;
-    }
-  }
-  if (!Array.isArray(attempts)) {
-    return [];
-  }
-  const out: string[] = [];
-  for (const entry of attempts) {
-    const item = readRecord(entry);
-    const provider = toTrimmedString(item?.provider);
-    const model = toTrimmedString(item?.model);
-    if (!provider || !model) {
-      continue;
-    }
-    const reason = formatUiError(
-      toTrimmedString(item?.reason)?.replace(/_/g, " ") ??
-        toTrimmedString(item?.code) ??
-        (typeof item?.status === "number" ? `HTTP ${item.status}` : null) ??
-        toTrimmedString(item?.error) ??
-        "error",
-    );
-    const modelRef = resolveModelLabel(provider, model) ?? `${provider}/${model}`;
-    out.push(`${modelRef}: ${formatUiExternalText(reason)}`);
-  }
-  return out;
 }
 
 const COMPACTION_ACTIVE_STALE_TIMEOUT_MS = 5 * 60_000;
@@ -221,6 +178,18 @@ export function acceptsToolStreamSession(
   return host.chatRunId ? payload.runId === host.chatRunId : Boolean(sessionKey);
 }
 
+function applyHandoffCause(host: ToolStreamHost, runId: string, route: string, value: unknown) {
+  const reason = toTrimmedString(value);
+  if (!reason || reason === "unknown") {
+    return undefined;
+  }
+  const live = host.chatContextHandoff;
+  if (live?.runId === runId && live.route === route && !live.reason) {
+    host.chatContextHandoff = { ...live, reason };
+  }
+  return { route, reason };
+}
+
 function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventPayload) {
   const data = payload.data ?? {};
   const phase = payload.stream === "fallback" ? "fallback" : toTrimmedString(data.phase);
@@ -258,6 +227,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
       state: "status",
       phase: "fallback",
       fallbackModel: active,
+      fallbackCause: applyHandoffCause(host, payload.runId, active, data.reason),
       runId: payload.runId,
       seq: payload.seq,
     });
@@ -277,8 +247,6 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   const rawReason = toTrimmedString(data.reasonSummary) ?? toTrimmedString(data.reason);
   const reason = rawReason ? formatUiError(rawReason) : null;
-  const attempts = parseFallbackAttemptSummaries(data.attemptSummaries, data.attempts);
-
   host.fallbackStatus = {
     requestedFastMode: readRequestedFastMode(data.requestedFastMode),
     phase: "cleared",
@@ -286,7 +254,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     active: selected,
     previous: previous ?? (active !== selected ? active : undefined),
     reason: reason ?? undefined,
-    attempts,
+    attempts: [],
     occurredAt: Date.now(),
   };
   host.fallbackClearTimer = window.setTimeout(() => {
@@ -314,7 +282,17 @@ function handleLifecycleContextHandoff(host: ToolStreamHost, payload: AgentEvent
       ? readContextHandoff(contextHandoff, `${provider}/${model}`)
       : undefined;
   if (fact && !fact.idle) {
-    host.chatContextHandoff = { ...fact, runId: payload.runId, sentAt: Date.now() };
+    const startup = host.chatRunStartup;
+    const cause =
+      startup?.state === "status" && startup.runId === payload.runId
+        ? startup.fallbackCause
+        : undefined;
+    host.chatContextHandoff = {
+      ...fact,
+      runId: payload.runId,
+      sentAt: Date.now(),
+      ...(cause?.route === fact.route && { reason: cause.reason }),
+    };
   }
 }
 
@@ -380,11 +358,21 @@ export function handleStreamStatus(host: ToolStreamHost, payload: AgentEventPayl
   }
   if (payload.stream === "lifecycle" && payload.data.phase === "fallback_step") {
     const model = toTrimmedString(payload.data.fallbackStepToModel);
-    if (payload.data.fallbackStepFinalOutcome === "next_fallback" && model) {
+    if (!model || !acceptsToolStreamSession(host, payload)) {
+      return true;
+    }
+    const cause = applyHandoffCause(
+      host,
+      payload.runId,
+      model,
+      payload.data.fallbackStepFromFailureReason,
+    );
+    if (payload.data.fallbackStepFinalOutcome === "next_fallback") {
       reconcileChatRunStartup(host, {
         state: "status",
         runId: payload.runId,
         phase: "fallback",
+        fallbackCause: cause,
         seq: payload.seq,
       });
     }
