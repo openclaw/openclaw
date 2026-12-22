@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { projectSessionGroupId } from "../lib/sessions/grouping.ts";
 import { runningRow as makeRunningRow } from "../test-helpers/app-sidebar-session-narration.ts";
 import { sidebarVisibleRowsInOrder } from "./app-sidebar-personal-navigation.ts";
+import { markSidebarRoute, NO_SIDEBAR_ROUTE_SELECTION } from "./app-sidebar-route-selection.ts";
 import { SidebarSessionProjection } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
 
@@ -99,7 +100,7 @@ function projectionInput(
 ): ProjectionInput {
   return {
     rows,
-    selectedSessionKey: null,
+    route: NO_SIDEBAR_ROUTE_SELECTION,
     grouping: "category",
     knownGroups: [],
     collapsedSections: new Set(),
@@ -322,8 +323,8 @@ it("keeps explicit disclosure through the live handoff without restoring ambiguo
   const rows = [
     sessionRow("expanded"),
     sessionRow("fully-shown"),
-    sessionRow("collapsed", { containsActiveDescendant: true }),
-    sessionRow("old-open", { containsActiveDescendant: true }),
+    sessionRow("collapsed"),
+    sessionRow("old-open"),
   ];
   project([]);
   projection.children.toggle("expanded");
@@ -405,22 +406,13 @@ it("never leaks a held backing-work subtitle into a catalog display that omits o
 
 it("reveals late active ancestry once per navigation without changing other disclosure choices", () => {
   const treeProjection = new SidebarSessionProjection();
-  const leaf = sessionRow("leaf", { active: true, visuallyActive: true });
-  const middle = sessionRow("middle", {
-    children: [leaf],
-    childSessionKeys: [leaf.key],
-    containsActiveDescendant: true,
-  });
-  const root = sessionRow("root", {
-    children: [middle],
-    childSessionKeys: [middle.key],
-    containsActiveDescendant: true,
-  });
+  const leaf = sessionRow("leaf");
+  const middle = sessionRow("middle", { children: [leaf], childSessionKeys: [leaf.key] });
+  const root = sessionRow("root", { children: [middle], childSessionKeys: [middle.key] });
   const runningChild = sessionRow("unrelated-running", { hasActiveRun: true });
   const unrelated = sessionRow("unrelated", {
     children: [runningChild],
     childSessionKeys: [runningChild.key],
-    containsActiveDescendant: true,
   });
   treeProjection.children.restore(
     [root, middle, unrelated].map(({ key }) => ({
@@ -431,7 +423,14 @@ it("reveals late active ancestry once per navigation without changing other disc
   const projectTree = (
     rows: SidebarRecentSession[],
     selectedSessionKey: string | null = leaf.key,
-  ) => treeProjection.project(projectionInput(rows, { selectedSessionKey }));
+  ) =>
+    treeProjection.project(
+      projectionInput(rows, {
+        route: selectedSessionKey
+          ? markSidebarRoute(selectedSessionKey, selectedSessionKey)
+          : NO_SIDEBAR_ROUTE_SELECTION,
+      }),
+    );
   projectTree([sessionRow(root.key), unrelated]);
   expect(treeProjection.children.isExpanded(root.key)).toBe(false);
   projectTree([root, unrelated]);
@@ -446,10 +445,7 @@ it("reveals late active ancestry once per navigation without changing other disc
   projectTree([
     {
       ...root,
-      containsActiveDescendant: false,
-      children: [
-        { ...middle, children: [], loadingChildren: true, containsActiveDescendant: false },
-      ],
+      children: [{ ...middle, children: [], loadingChildren: true }],
     },
     unrelated,
   ]);
@@ -463,15 +459,17 @@ it("reveals late active ancestry once per navigation without changing other disc
 
 it("keeps the selected descendant's root visible beyond the first sidebar page", () => {
   const treeProjection = new SidebarSessionProjection();
-  const selected = sessionRow("selected", { active: true, visuallyActive: true });
+  const selected = sessionRow("selected");
   const ancestor = sessionRow("older-ancestor", {
     childSessionKeys: [selected.key],
     children: [selected],
-    containsActiveDescendant: true,
   });
   const quietRoots = Array.from({ length: 30 }, (_, index) => sessionRow("quiet-" + index));
   const projected = treeProjection.project(
-    projectionInput([...quietRoots, ancestor], { grouping: "none" }),
+    projectionInput([...quietRoots, ancestor], {
+      grouping: "none",
+      route: markSidebarRoute(selected.key, selected.key),
+    }),
   );
   expect(treeProjection.children.isExpanded(ancestor.key)).toBe(true);
   expect(projected.sections.flatMap(({ rows }) => rows.map(({ key }) => key))).toContain(
