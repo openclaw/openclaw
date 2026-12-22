@@ -5,6 +5,7 @@ import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { row } from "./chat-outbox-recovery.test-support.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import { handleChatInputHistoryKey, recordNonTranscriptInputHistory } from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -57,6 +58,27 @@ it.each([
   }
   expect(host.chatMessage).toBe(action === "toolbar" || action === "read-only" ? message : "");
   expect(host.chatRunId).toBe("run-main");
+});
+
+it("restores the draft, mention and paste card after sending a recalled /stop", async () => {
+  const draft = {
+    chatMessage: "@Alex please review",
+    chatMentions: [{ profileId: "alex", start: 0, end: 5 }],
+    chatAttachments: [
+      { id: "notes", origin: "paste" as const, mimeType: "text/plain", dataUrl: "data:,notes" },
+    ],
+  };
+  const host = makeChatHost({
+    ...draft,
+    chatRunId: "run-main",
+    requestHandlers: { "sessions.abort": { status: "aborted" } },
+  });
+  recordNonTranscriptInputHistory(host, "/stop");
+  await handleChatInputHistoryKey(host, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 });
+  await handleSendChat(host);
+
+  expect(host.request).toHaveBeenCalledExactlyOnceWith("sessions.abort", sessionAbort);
+  expect(host).toMatchObject(draft);
 });
 
 it("stops from the inline slash menu without discarding the surrounding draft", async () => {

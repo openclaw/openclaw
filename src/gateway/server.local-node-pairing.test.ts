@@ -4,7 +4,7 @@ import {
   GATEWAY_CLIENT_MODES,
 } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ConnectParams } from "../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createTestCheckpoint, createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { writeConfigFile } from "../config/config.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
@@ -128,9 +128,8 @@ describe("same-machine native node device pairing", () => {
 
   test("keeps the initial surface pending when local approval is disabled while queued", async () => {
     const loaded = loadDeviceIdentity("local-native-queued-opt-out");
-    const locked = createDeferred();
-    const release = createDeferred();
-    const queued = createDeferred();
+    const lockedGate = createEnteredGate();
+    const queued = createTestCheckpoint();
     const approve = nodePairing.approveNodePairing;
     let lockWork: Promise<void> | undefined;
     let approvalWork: ReturnType<typeof approve> | undefined;
@@ -138,21 +137,16 @@ describe("same-machine native node device pairing", () => {
       .spyOn(nodePairing, "approveNodePairing")
       .mockImplementation(async (...args) => {
         lockWork = withDevicePairingLock(async () => {
-          locked.resolve();
-          await release.promise;
+          await lockedGate.hold();
         });
-        await locked.promise;
+        await lockedGate.entered;
         approvalWork = approve(...args);
         queued.resolve();
         return await approvalWork;
       });
     const connecting = connect(loaded.identityPath, "node", undefined, MAC_CLIENT, MAC_SURFACE);
     try {
-      await awaitGateBeforeSettlement(
-        queued.promise,
-        connecting,
-        "expected queued surface approval",
-      );
+      await queued.waitBefore(connecting, "expected queued surface approval");
       const current = getRuntimeConfigSnapshot();
       if (!current) {
         throw new Error("expected active Gateway config");
@@ -164,14 +158,14 @@ describe("same-machine native node device pairing", () => {
           nodes: { ...current.gateway?.nodes, pairing: { autoApproveLocal: false } },
         },
       });
-      release.resolve();
+      lockedGate.release();
       expect(await connecting).toMatchObject({ ok: true });
       expect(approval).toHaveBeenCalledOnce();
       const paired = await getPairedDevice(loaded.identity.deviceId);
       expect(paired?.nodeSurface).toBeUndefined();
       expect(paired?.pendingNodeSurface?.commands).toContain("computer.act");
     } finally {
-      release.resolve();
+      lockedGate.release();
       await Promise.allSettled([connecting, lockWork, approvalWork]);
       approval.mockRestore();
     }

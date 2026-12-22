@@ -3,13 +3,14 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
 import { resolveTranscriptsConfig } from "./config.js";
 import { createTranscriptSpeakerLabels } from "./speaker-labels.js";
 import type { TranscriptsStore } from "./store.js";
 import { summarizeTranscriptsWithModel as enhanceTranscriptSummary } from "./summary-model.js";
 import "./summary-model.runtime.js";
-import { summarizeTranscripts } from "./summary.js";
+import { summarizeTranscripts } from "./summary.test-helpers.js";
 import type { TranscriptSessionDescriptor, TranscriptUtterance } from "./types.js";
 
 const { runIsolatedCompletion, resolveSimpleCompletionSelectionForAgent } = vi.hoisted(() => ({
@@ -80,10 +81,7 @@ beforeEach(() => {
     agentDir: "/tmp/meeting-agent",
   }));
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("model-backed transcript summaries", () => {
   it("does not repeat the primary after the utility chain already attempted it", async () => {

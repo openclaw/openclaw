@@ -6,6 +6,7 @@ import {
 } from "../../../infra/agent-events.js";
 import { getAgentRunLifecycleGeneration } from "../../../infra/agent-run-registry.js";
 import { materializeErrorStack } from "../../../infra/error-graph-internal.js";
+import { logInfo } from "../../../logger.js";
 import { createDeferredCore, type Deferred } from "../../../shared/deferred.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
@@ -267,9 +268,12 @@ export class SessionFollowupCompletion<
         !this.cohort &&
         "requesterSessionKey" in this.request &&
         this.request.requesterSessionKey === this.request.targetSessionKey &&
-        waitForExecYieldWake(runId, this.request.targetSessionKey);
+        waitForExecYieldWake(runId, this.request.targetSessionKey, this.signal);
       if (command) {
         void Promise.all([this.execution.settled.promise, command]).then(([, completed]) => {
+          logInfo(
+            `followup: yielded run ${runId} resolved (${completed ? "command result adopted" : this.signal.aborted ? "aborted" : "commands ended without resuming"}).`,
+          );
           if (this.ownsExecution(runId)) {
             this.result.resolve(
               completed

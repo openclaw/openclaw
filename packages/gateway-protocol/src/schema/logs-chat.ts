@@ -357,6 +357,7 @@ export type ChatMessageGetResult = Static<typeof ChatMessageGetResultSchema>;
 
 export const ChatAttachmentSchema = Type.Object(
   {
+    recordingRevision: Type.Optional(Type.String({ minLength: 1, maxLength: 128 })),
     type: Type.Optional(Type.String()),
     mimeType: Type.Optional(Type.String()),
     fileName: Type.Optional(Type.String()),
@@ -421,6 +422,8 @@ export const ChatSendParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
   sessionId: Type.Optional(NonEmptyString),
   expectedSessionId: Type.Optional(NonEmptyString),
+  requireIdle: Type.Optional(Type.Literal(true)),
+  retryAbortedAttempt: Type.Optional(NonEmptyString),
   message: Type.String(),
   mentions: Type.Optional(HumanMentionsSchema),
   appContext: Type.Optional(

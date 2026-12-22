@@ -13,11 +13,7 @@ import { loadPluginManifestRegistryCore } from "./manifest-registry.js";
 import type { PackageManifest } from "./manifest.js";
 import { resolvePackageSetupSource } from "./package-entry-resolution.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import {
-  cleanupTrackedTempDirs,
-  makeTrackedTempDir,
-  mkdirSafeDir,
-} from "./test-helpers/fs-fixtures.js";
+import { mkdirSafeDir, usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 import { mockLinuxMountInfo } from "./test-helpers/linux-mountinfo.js";
 
 vi.mock("./bundled-dir.js", async (importOriginal) => {
@@ -45,7 +41,10 @@ vi.mock("./hardlink-policy.js", async (importOriginal) => {
   };
 });
 
-const tempDirs: string[] = [];
+const makePluginDir = usePluginTempDir(afterEach, "openclaw-plugins", () => {
+  vi.restoreAllMocks();
+  clearPluginMetadataLifecycleCaches();
+});
 let testRoot: string;
 
 const mkdirSafe = mkdirSafeDir;
@@ -227,12 +226,7 @@ function expectCandidateOrder(
 }
 
 beforeEach(() => {
-  testRoot = makeTrackedTempDir("openclaw-plugins", tempDirs);
-});
-afterEach(() => {
-  vi.restoreAllMocks();
-  clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
+  testRoot = makePluginDir();
 });
 
 describe("discoverOpenClawPlugins", () => {

@@ -6,6 +6,7 @@ import {
 } from "agentprofiles";
 import { prepareOpenClawModelProfiles } from "../model-profile.js";
 import type {
+  EmbeddedModelProfile,
   ModelProfileContext,
   NonChatOrMixedContext,
   PreparedModelProfile,
@@ -16,22 +17,10 @@ import {
   GPT5_PROMPT_CLASS,
   resolveModelProfileClasses,
 } from "../model-selection-profile-classes.js";
-import { ANTHROPIC_HAIKU_55_MODEL_PROFILE } from "./anthropic-haiku-5-5.generated.js";
-import { ANTHROPIC_OPUS_55_MODEL_PROFILE } from "./anthropic-opus-5-5.generated.js";
-import { ANTHROPIC_SONNET_55_MODEL_PROFILE } from "./anthropic-sonnet-5-5.generated.js";
 import { BASE_MODEL_PROFILE_YAML } from "./base.generated.js";
-import { DEEPSEEK_V4_FLASH_MODEL_PROFILE } from "./deepseek-v4-flash.generated.js";
-import { GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE } from "./google-gemini-3-5-flash.generated.js";
 import { GPT5_MODEL_PROFILE } from "./gpt-5.generated.js";
-import { META_MUSE_SPARK_1_3_MODEL_PROFILE } from "./meta-muse-spark-1-3.generated.js";
-import { MINIMAX_M31_FLASH_MODEL_PROFILE } from "./minimax-m31-flash.generated.js";
-import { OPENAI_GPT5_MODEL_PROFILE } from "./openai-gpt-5.generated.js";
-import { OPENAI_MODEL_PROFILE } from "./openai.generated.js";
-import { QWEN_38_FLASH_MODEL_PROFILE } from "./qwen-3-8-flash.generated.js";
-import { QWEN_38_MAX_MODEL_PROFILE } from "./qwen-3-8-max.generated.js";
-import { QWEN_4_MAX_MODEL_PROFILE } from "./qwen-4-max.generated.js";
-import { ZAI_GLM_52_MODEL_PROFILE } from "./zai-glm-5-2.generated.js";
-import { ZAI_GLM_53_MODEL_PROFILE } from "./zai-glm-5-3.generated.js";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./plugin-bindings.generated.js";
+import { SMALL_MODEL_PROFILE } from "./small.generated.js";
 
 type HostBinding = readonly [
   profile: AgentProfileV2Resource,
@@ -40,20 +29,9 @@ type HostBinding = readonly [
 
 const hostBindings: readonly HostBinding[] = [
   [GPT5_MODEL_PROFILE, { classId: GPT5_PROMPT_CLASS }],
-  [OPENAI_GPT5_MODEL_PROFILE, { classId: "openclaw:openai-gpt-5" }],
-  [OPENAI_MODEL_PROFILE, { classId: "openclaw:openai" }],
-  [GOOGLE_GEMINI_3_5_FLASH_MODEL_PROFILE, { canonicalModelId: "gemini-3.5-flash" }],
-  [ANTHROPIC_OPUS_55_MODEL_PROFILE, { classId: "openclaw:anthropic-opus-5-5" }],
-  [ANTHROPIC_SONNET_55_MODEL_PROFILE, { classId: "openclaw:anthropic-sonnet-5-5" }],
-  [ANTHROPIC_HAIKU_55_MODEL_PROFILE, { classId: "openclaw:anthropic-haiku-5-5" }],
-  [MINIMAX_M31_FLASH_MODEL_PROFILE, { canonicalModelId: "MiniMax-M3.1-Flash" }],
-  [ZAI_GLM_52_MODEL_PROFILE, { canonicalModelId: "glm-5.2" }],
-  [ZAI_GLM_53_MODEL_PROFILE, { canonicalModelId: "glm-5.3" }],
-  [QWEN_38_FLASH_MODEL_PROFILE, { canonicalModelId: "qwen3.8-flash" }],
-  [QWEN_38_MAX_MODEL_PROFILE, { canonicalModelId: "qwen3.8-max" }],
-  [QWEN_4_MAX_MODEL_PROFILE, { canonicalModelId: "qwen4-max" }],
-  [META_MUSE_SPARK_1_3_MODEL_PROFILE, { canonicalModelId: "muse-spark-1.3" }],
-  [DEEPSEEK_V4_FLASH_MODEL_PROFILE, { canonicalModelId: "deepseek-v4-flash" }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "tiny" }],
+  [SMALL_MODEL_PROFILE, { modelSizeClass: "small" }],
+  ...PLUGIN_MODEL_PROFILE_BINDINGS,
 ];
 
 function profileId({ metadata }: AgentProfileV2Resource) {
@@ -63,15 +41,16 @@ function profileId({ metadata }: AgentProfileV2Resource) {
 const baseProfile = parseAgentProfileV2Yaml(BASE_MODEL_PROFILE_YAML);
 const baseProfileId = profileId(baseProfile);
 const packIdentity = `${baseProfile.metadata.namespace}/built-in`;
-const profiles = [baseProfile, ...hostBindings.map(([profile]) => profile)];
+const profiles = [...new Set([baseProfile, ...hostBindings.map(([profile]) => profile)])];
 const profilesWithReasoningDefault = profiles.filter(
   (profile) => profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level !== undefined,
 );
 
-export function hasBuiltInReasoningDefault(provider: string): boolean {
+export function hasBuiltInReasoningDefault(provider: string, runtime: string): boolean {
   return profilesWithReasoningDefault.some(
     (profile) =>
-      !profile.appliesTo?.providers?.length || profile.appliesTo.providers.includes(provider),
+      (profile.appliesTo?.providers?.includes(provider) ?? true) &&
+      (profile.appliesTo?.runtimes?.includes(runtime) ?? true),
   );
 }
 
@@ -106,7 +85,7 @@ export function resolveBuiltInModelProfile(
   context: BuiltInContext & { runtime: "embedded" },
   selection?: BuiltInSelection,
   policy?: ProviderModelProfilePolicy,
-): PreparedModelProfile & Required<Pick<PreparedModelProfile, "toolSearch">>;
+): EmbeddedModelProfile;
 export function resolveBuiltInModelProfile(
   context: BuiltInContext,
   selection?: BuiltInSelection,
@@ -141,4 +120,5 @@ export function resolveBuiltInModelProfile(
 
 const builtInBase = resolveBuiltInModelProfile({ runtime: "embedded", task: "chat" });
 
+export const BASE_CODE_MODE_PROFILE = builtInBase.codeMode;
 export const BASE_TOOL_SEARCH_PROFILE = builtInBase.toolSearch;

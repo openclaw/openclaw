@@ -1,11 +1,11 @@
 import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
 import {
   patchSessionEntryCore,
   upsertSessionEntryCore,
 } from "../../../config/sessions/session-accessor.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   captureNativeSessionGenerationAuthority,
   reclaimNativeSessionGeneration,
@@ -53,11 +53,9 @@ describe("native session binding generation", () => {
     ),
   )("fences released $entry callbacks after an awaited $mutation", async ({ entry, mutation }) => {
     let bindingSessionId = "session-previous";
-    const entered = createDeferred();
-    const released = createDeferred();
+    const gate = createEnteredGate();
     const mutate = async (assertCurrent: () => void) => {
-      entered.resolve();
-      await released.promise;
+      await gate.hold();
       assertCurrent();
       bindingSessionId = target.sessionId;
     };
@@ -90,9 +88,9 @@ describe("native session binding generation", () => {
           })
         : reclaimNativeSessionGeneration(params)
     ).catch((error: unknown) => error);
-    await entered.promise;
+    await gate.entered;
     await patchSessionEntryCore(scope(), () => ({ sessionId: "session-successor" }));
-    released.resolve();
+    gate.release();
 
     expect(await outcome).toMatchObject({
       message: `Session generation is no longer current: ${target.sessionId}`,

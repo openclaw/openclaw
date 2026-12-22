@@ -16,6 +16,8 @@ import type {
   WebhookVerificationResult,
 } from "../types.js";
 
+export class CallNeedsHangupError extends Error {}
+
 export interface VoiceCallProvider {
   readonly name: ProviderName;
 

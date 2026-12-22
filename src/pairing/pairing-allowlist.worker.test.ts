@@ -10,6 +10,7 @@ import {
   closeOpenClawStateDatabaseAsync,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { writeChannelPairingStateSnapshot } from "./pairing-store-sqlite.test-helpers.js";
 import {
   readChannelAllowFromStore as readAllowlist,
@@ -44,10 +45,7 @@ beforeAll(() => {
 });
 beforeEach(() => vi.stubEnv("OPENCLAW_STATE_DIR", root));
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("reads pairing allowlists through ingress and plugin runtime without caller-thread SQL", async () => {
   const sql = vi.spyOn(kysely, "executeSqliteQuerySync");

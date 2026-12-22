@@ -46,7 +46,7 @@ function loadModel(state: ToolResultPromptProjectionState, model: Model, materia
     state.sourceHashByKey.set(key, value.sourceHash);
     if (value.texts) {
       state.replacements.set(key, {
-        content: value.texts.map((text) => ({ type: "text", text })),
+        texts: value.texts,
       });
     }
   }

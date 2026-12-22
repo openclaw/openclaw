@@ -9,6 +9,7 @@ import {
   nativeHistoryMessage,
   nativeHistorySeq,
 } from "./chat-pane-history.test-support.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import {
   handleChatDraftChange,
   handleChatInputHistoryKey,
@@ -23,23 +24,28 @@ function keyInput(key: ChatInputHistoryKeyInput["key"], caret = 0): ChatInputHis
   };
 }
 
-it.each(["recall", "edit", "cancel", "unavailable", "replace transcript"])(
+it.each(["recall", "edit", "cancel", "retry", "unavailable", "replace transcript"])(
   "recovers capped prompts without replacing a newer draft: %s",
   async (action) => {
     const full = "Field notes.".repeat(1_000) + " Keep the final instruction.";
     const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
     const request = vi.fn(() => response.promise);
+    if (action === "retry") {
+      request.mockRejectedValueOnce(new Error("Connection interrupted"));
+    }
     const { state } = createNativeShowEarlierPane(request);
     state.connected = true;
     state.currentSessionId = "saved-session";
     state.chatMessage = "Unsent draft";
     state.chatMessages = [
-      {
-        role: "user",
-        content: [{ type: "text", text: full.slice(0, 8_000) }],
-        __openclaw: { id: "long-prompt", truncated: true },
-      },
+      untimedMessage("user", [{ type: "text", text: full.slice(0, 8_000) }], {
+        id: "long-prompt",
+        truncated: true,
+      }),
     ];
+    if (action === "unavailable") {
+      state.chatMessages.unshift({ role: "user", content: "Earlier note" });
+    }
     const pending = state.handleChatInputHistoryKey(keyInput("ArrowUp"));
     expect(state.chatMessage).toBe("Unsent draft");
     if (action === "replace transcript") {
@@ -54,16 +60,22 @@ it.each(["recall", "edit", "cancel", "unavailable", "replace transcript"])(
       ok: action !== "unavailable",
       message: { role: "user", content: [{ type: "text", text: full }] },
     });
-    expect(await pending).toBe(action === "recall");
+    const recovered = action === "recall" || action === "retry";
+    expect(await pending).toBe(recovered);
+    if (action === "retry" || action === "unavailable") {
+      expect(request).toHaveBeenCalledTimes(2);
+    }
     expect(state.chatMessage).toBe(
-      action === "recall" ? full : action === "edit" ? "New draft" : "Unsent draft",
+      recovered ? full : action === "edit" ? "New draft" : "Unsent draft",
     );
-    if (action === "recall") {
+    if (recovered) {
       await state.handleChatInputHistoryKey(keyInput("ArrowDown", full.length));
       expect(state.chatMessage).toBe("Unsent draft");
     }
     if (action === "unavailable") {
-      expect(state.chatError).toMatch(/full prompt.*draft.*ArrowUp/u);
+      expect(state.chatError).toBeFalsy();
+      await state.handleChatInputHistoryKey(keyInput("ArrowUp"));
+      expect(state.chatMessage).toBe("Earlier note");
     }
   },
 );
@@ -677,11 +689,7 @@ it.each(["down", "down in text", "modified down", "edit", "replace edge"] as con
 
 it("recovers the complete selected prompt from loaded and unloaded history", async () => {
   const response = Promise.withResolvers<{ ok: boolean; message: unknown }>();
-  const excerpt = {
-    role: "user",
-    content: "Excerpt",
-    __openclaw: { id: "older-id", truncated: true },
-  };
+  const excerpt = untimedMessage("user", "Excerpt", { id: "older-id", truncated: true });
   const prompt = { ...excerpt, __openclaw: { id: "loaded-id", truncated: true } };
   const full = "Complete prompt with final instruction.";
   const request = vi.fn(async (method: string, params: { messageId?: string }) => {

@@ -5,12 +5,24 @@ public struct OpenClawIDDiscoverySession: Sendable, Equatable {
     public let accountID: String
     public let email: String?
     public let expiresAt: Int64
+    /// The issuer refresh token that renews this session. Kept beside it; never sent to Discovery.
+    public let refreshToken: String?
 
-    public init(token: String, accountID: String, email: String?, expiresAt: Int64) {
+    public init(token: String, accountID: String, email: String?, expiresAt: Int64, refreshToken: String? = nil) {
         self.token = token
         self.accountID = accountID
         self.email = email
         self.expiresAt = expiresAt
+        self.refreshToken = refreshToken
+    }
+
+    public func with(refreshToken: String?) -> Self {
+        .init(
+            token: self.token,
+            accountID: self.accountID,
+            email: self.email,
+            expiresAt: self.expiresAt,
+            refreshToken: refreshToken)
     }
 }
 
@@ -56,7 +68,10 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         self.now = now
     }
 
-    public func createSession(idToken: String) async throws -> OpenClawIDDiscoverySession {
+    /// Exchanges an ID token for a Discovery account session that carries `refreshToken`.
+    public func createSession(idToken: String, refreshToken: String? = nil) async throws
+        -> OpenClawIDDiscoverySession
+    {
         struct Response: Decodable { let session: String
             let account_id: String
             let email: String?
@@ -69,7 +84,8 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
             token: response.session,
             accountID: response.account_id,
             email: response.email,
-            expiresAt: response.expires_at)
+            expiresAt: response.expires_at,
+            refreshToken: refreshToken)
     }
 
     public func listClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDDiscoveryClaw] {
@@ -180,12 +196,13 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         return (parsed, root["cursor"] as? String)
     }
 
-    private func call(
+    func call(
         _ method: String,
         _ path: String,
         body: Data? = nil,
-        bearer: String,
-        device: OpenClawIDNodeIdentity? = nil) async throws -> Data
+        bearer: String?,
+        device: OpenClawIDNodeIdentity? = nil,
+        expectedStatus: Int? = nil) async throws -> Data
     {
         guard let url = URL(string: path, relativeTo: self.origin)?.absoluteURL else {
             throw OpenClawIDNodeEnrollmentError.invalidLink
@@ -194,7 +211,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization")
+        if let bearer { request.setValue("Bearer \(bearer)", forHTTPHeaderField: "authorization") }
         if let device {
             try request.setValue(
                 OpenClawIDNodeEnrollmentClient.discoverySignature(
@@ -204,7 +221,7 @@ public struct OpenClawIDDiscoveryAccount: Sendable {
         try Task.checkCancellation()
         let response = try await self.http.send(request)
         try Task.checkCancellation()
-        guard (200...299).contains(response.status) else {
+        guard (200...299).contains(response.status), expectedStatus == nil || expectedStatus == response.status else {
             throw OpenClawIDNodeEnrollmentError.discoveryRejected(response.status)
         }
         return response.body

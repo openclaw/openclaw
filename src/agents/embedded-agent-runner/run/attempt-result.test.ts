@@ -10,11 +10,14 @@ import {
   createAgentPluginRuntimeRefresh,
 } from "../../plugin-runtime-refresh.js";
 import { PreparedModelRuntimePublicationSupersededError } from "../../prepared-model-runtime.errors.js";
+import { buildSystemPromptReport } from "../../system-prompt-report.js";
 import { makeAssistantMessageFixture } from "../../test-helpers/assistant-message-fixtures.js";
 import { makeProviderModelFixture } from "../../test-helpers/provider-model-fixture.js";
 import { textToolResult } from "../../test-helpers/sparse-transcript.test-support.js";
 import { getCoreTtsAttemptResultMediaUrls } from "../../tools/tts-tool-result-provenance.js";
 import { recordEmbeddedToolReceipt } from "../tool-send-receipts.js";
+import { normalizeEmbeddedRunAttempt } from "./attempt-normalization.js";
+import { makeAttempt, makeNormalizationInput } from "./attempt-normalization.test-support.js";
 import { completeEmbeddedAttemptResult } from "./attempt-result.js";
 import { createSubscriptionMock } from "./attempt-spawn-workspace.subscription-mock.test-support.js";
 import { createSettledStreamResult } from "./attempt-stream.test-helpers.js";
@@ -674,6 +677,57 @@ describe("attempt result projection", () => {
     } else {
       expect(result.settledTurnFinalizationContext).toBeUndefined();
     }
+  });
+
+  it("adopts only public harness profile facts for the terminal response", async () => {
+    const report = buildSystemPromptReport({
+      source: "run",
+      generatedAt: 1,
+      systemPrompt: "system",
+      bootstrapMaxChars: 100,
+      injectedWorkspaceFiles: [],
+      skillsPrompt: "",
+      tools: [],
+    });
+    const modelProfile = {
+      status: "resolved" as const,
+      profileId: "openclaw/base",
+      selectionSource: "baseline",
+      ancestry: [{ profileId: "openclaw/base", packIdentity: "private" }],
+      origins: [],
+      diagnostics: [{ profileId: "private/profile", reason: "private reason" }],
+      truncated: false,
+    };
+    const text = "done";
+    const raw = makeAttempt({
+      lastAssistant: textAssistant(text),
+      assistantTexts: [text],
+      systemPromptReport: { ...report, modelProfile },
+    });
+    const normalized = await normalizeEmbeddedRunAttempt(makeNormalizationInput(raw));
+    if (normalized.action !== "proceed") {
+      throw new Error("expected a terminal attempt");
+    }
+    const terminal = await resolveEmbeddedRunTerminal(
+      makeTerminalInput({ attempt: normalized.attempt, payloadsWithToolMedia: [{ text }] }),
+    );
+    expectComplete(terminal);
+    expect(terminal.result.meta.systemPromptReport).toEqual({
+      ...report,
+      modelProfile: {
+        ...modelProfile,
+        ancestry: [{ profileId: "openclaw/base" }],
+        diagnostics: [{ profileId: "[redacted]", reason: "[redacted]" }],
+      },
+    });
+    expect(raw.systemPromptReport?.modelProfile).toBe(modelProfile);
+    expect(modelProfile.ancestry[0]?.packIdentity).toBe("private");
+
+    const adopt = (systemPromptReport: typeof report) =>
+      normalizeEmbeddedRunAttemptResult(makeAttempt({ systemPromptReport })).systemPromptReport;
+    expect(adopt(report)).toStrictEqual(report);
+    const estimate = { ...report, source: "estimate" as const };
+    expect(adopt({ ...estimate, modelProfile })).toStrictEqual(estimate);
   });
 
   it("defaults missing replay metadata to replay-unsafe", () => {

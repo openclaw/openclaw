@@ -744,6 +744,51 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
+  it("emits current query usage on a process error after an interim result", async () => {
+    const runId = "run-claude-partial-error";
+    const diagnostics = captureModelCallDiagnostics(runId);
+    const frames = [
+      {
+        type: "result",
+        result: "accepted",
+        openclaw_interim_result: true,
+        usage: { input_tokens: 10, output_tokens: 2 },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "later",
+          role: "assistant",
+          model: "claude",
+          stop_reason: "end_turn",
+          content: [],
+          usage: { input_tokens: 8, output_tokens: 1 },
+        },
+      },
+    ];
+    supervisorSpawnMock.mockImplementationOnce(async (args) => {
+      args.onStdout?.(frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n");
+      return {
+        ...createManagedRun(createSuccessfulProcessExit()),
+        wait: async () => {
+          throw new Error("fixture process failure");
+        },
+      };
+    });
+    try {
+      await expect(executePreparedCliRun(buildPreparedCliRunContext({ runId }))).rejects.toThrow(
+        "fixture process failure",
+      );
+      await waitForDiagnosticEventsDrained();
+      expectModelCallTypes(diagnostics, ["model.call.started", "model.call.error"]);
+      expect(diagnostics.events[1]?.event).toMatchObject({
+        usage: { input: 18, output: 3, total: 21, usageReport: { state: "unavailable" } },
+      });
+    } finally {
+      diagnostics.stop();
+    }
+  });
+
   it("emits one Claude model-call error for parse failure", async () => {
     const runId = "run-claude-model-call-parse-error";
     mockSuccessfulCliRun(`${JSON.stringify({ type: "system", subtype: "unexpected" })}\n`);

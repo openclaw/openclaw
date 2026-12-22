@@ -137,6 +137,7 @@ function createFixture() {
       config: { session: { store: "/tmp/s11-hierarchy/sessions.json" } },
     },
     prepared: {
+      systemPrompt: { systemPromptText: "System prompt" },
       sessionRuntime: {
         agentSession: {
           activeSession: {
@@ -171,7 +172,8 @@ function createFixture() {
       entry: {
         sessionId: "child-session",
         updatedAt: 1,
-        spawnedBy: entry.sessionId,
+        spawnedBy: input.attempt.sessionKey,
+        spawnedBySessionId: entry.sessionId,
         subagentRole: "orchestrator" as const,
         status: "done" as const,
       },
@@ -192,12 +194,16 @@ beforeEach(() => {
   mocks.realReplay.on = false;
 });
 
-it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
   "budgets only a copied prefix in a %s child without rewriting its transcript",
   async (via) => {
     const fixture = createFixture();
     fixture.input.attempt.sessionKey =
       via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    if (via === "advisor") {
+      fixture.input.attempt.sessionPersistence = "detached";
+      fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
+    }
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
@@ -237,19 +243,20 @@ it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
         sessionKey: "parent",
         ...(via === "rewind" ? { entryId: "cut" } : {}),
       },
-      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+      createdVia: via === "reset" || via === "rewind" || via === "advisor" ? "operator" : via,
     });
     const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const budget = createCompactionRequestBudget({
       contextWindow: 2_048,
       reserveTokens: 0,
-      systemPrompt: "Instructions",
+      systemPrompt: via === "advisor" ? "Accounting rules. ".repeat(200) : "Instructions",
       pendingPrompt: "Continue",
       tools: [{ name: "read", description: "Read", parameters: {} }],
     });
-    const history = prepared.explicitChatFork
-      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
-      : fixture.agent.state.messages;
+    const history =
+      prepared.explicitChatFork || via === "advisor"
+        ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+        : fixture.agent.state.messages;
     if (via === "spawn" || via === "rewind") {
       expect(history).toHaveLength(4);
     } else if (via === "reset") {
@@ -338,6 +345,7 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     fork: Record<string, unknown>,
     tools: { capability?: string[]; built?: string[] } = {},
     entry?: Awaited<ReturnType<typeof mocks.readEntry>>,
+    compactionEnabled?: boolean,
   ) => {
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(entry);
@@ -348,7 +356,11 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       fixture.messages.push({ role: "user", content: `question ${turn}`, timestamp: 2 }, assistant);
     }
     Object.assign(fixture.input.prepared.sessionRuntime, {
-      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+      sessionManager: {
+        getSessionTarget: () => undefined,
+        getBranch: () => [],
+        getHistoryGuardPressure: () => ({ shouldCompact: true, historyDropped: false }),
+      },
     });
     Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
       capabilityToolNames: new Set(tools.capability),
@@ -360,7 +372,12 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
       sessionPersistence: "detached",
       ...fork,
     });
-    await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    fixture.input.prepared.sessionRuntime.agentSession.compactionEnabled =
+      compactionEnabled ?? false;
+    const history = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    if (compactionEnabled !== undefined) {
+      expect(history.projectedHistory).toBe(compactionEnabled ? undefined : true);
+    }
     return fixture.agent.state.messages;
   };
   // A prewarm sends the prefix the source session's switched turns cached, and looks up the
@@ -379,10 +396,10 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
   expect(JSON.stringify(prewarm[0])).toContain("Session agent:main:main.");
   expect(prewarm.length).toBeLessThan(81);
   // The prewarm executes no tool, yet renders the lookup guidance its source's turn sent.
-  const foreground = await run(
-    { sessionKey: "agent:main:main", sessionPersistence: undefined },
-    { capability: ["sessions_history", "tool_search"] },
-  );
+  const source = { sessionKey: "agent:main:main", sessionPersistence: undefined };
+  const tools = { capability: ["sessions_history", "tool_search"] };
+  expect(await run(source, tools, undefined, true)).toHaveLength(81);
+  const foreground = await run(source, tools, undefined, false);
   expect(JSON.stringify(foreground[0])).toContain("sessions_history");
   expect(prewarm[0]).toEqual(foreground[0]);
   expect(prewarm.length).toBe(foreground.length);
@@ -395,8 +412,16 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     createdVia: "operator" as const,
   };
   expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
-  // An idle summary (cached reply) and other detached forks read the whole history.
-  expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
+  // An idle summary (cached reply) reads the view its prewarms warmed; other detached forks read
+  // the whole history.
+  const summary = await run(
+    { sessionForkRequest: { cachedReply: true, sourceTarget, pin } },
+    {
+      built: ["sessions_history", "tool_search"],
+    },
+  );
+  expect(summary[0]).toEqual(prewarm[0]);
+  expect(summary.length).toBe(prewarm.length);
   expect(await run({})).toHaveLength(81);
   heldGet.mockRestore();
 });
@@ -939,12 +964,20 @@ INSTRUCTIONS:
           ...fixture.summaries,
           {
             sessionKey: "agent:main:subagent:worker-2",
-            entry: { sessionId: "worker-2", updatedAt: 1, spawnedBy: fixture.entry.sessionId },
+            entry: {
+              sessionId: "worker-2",
+              updatedAt: 1,
+              spawnedBy: fixture.input.attempt.sessionKey,
+              spawnedBySessionId: fixture.entry.sessionId,
+            },
           },
         ]
       : [],
   );
   await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+  expect(mocks.readSummaries).toHaveBeenCalledWith(
+    expect.objectContaining({ spawnedBy: fixture.input.attempt.sessionKey }),
+  );
   expect(fixture.agent.state.messages.at(-1)).toMatchObject({
     role: "user",
     content: expected,
@@ -1188,4 +1221,51 @@ it("keeps earlier history that fits beside the projected read on a compaction re
     tokenBudget: available,
   });
   expect(projected.messages).toEqual([earlier, task, call, expect.objectContaining(digest)]);
+});
+
+it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async () => {
+  mocks.realReplay.on = true;
+  const runCase = async (contextHandoff?: { maxBytes?: string | number; windowShare?: number }) => {
+    const fixture = createFixture();
+    mocks.readEntry.mockResolvedValue(undefined);
+    const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
+    fixture.messages.splice(0);
+    for (let index = 0; index < 4; index++) {
+      fixture.messages.push(
+        { role: "user", content: `turn ${index} ` + "u".repeat(10_000), timestamp: index * 2 + 1 },
+        {
+          ...createAssistantOutput(previous),
+          content: [{ type: "text", text: `reply ${index} ` + "r".repeat(12_000) }],
+          timestamp: index * 2 + 2,
+        },
+      );
+    }
+    fixture.messages.push({ role: "user", content: "continue", timestamp: 20 });
+    Object.assign(fixture.input.attempt, {
+      replayCurrentTranscript: true,
+      contextTokenBudget: 200_000,
+      config: {
+        ...fixture.input.attempt.config,
+        ...(contextHandoff ? { agents: { defaults: { contextHandoff } } } : {}),
+      },
+    });
+    Object.assign(fixture.input.prepared.sessionRuntime, {
+      sessionManager: { getSessionTarget: () => undefined, getBranch: () => [] },
+    });
+    Object.assign(fixture.input.prepared.toolCatalog.toolSearchRunPlan, {
+      capabilityToolNames: new Set(["sessions_history"]),
+      replayAllowedToolNames: new Set(["sessions_history"]),
+    });
+    const result = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
+    return { sent: fixture.agent.state.messages, handoffRecord: result.handoffRecord };
+  };
+
+  const defaultRun = await runCase();
+  expect(defaultRun.handoffRecord?.omitted).toBeGreaterThan(0);
+  expect(JSON.stringify(defaultRun.sent[0])).toContain("[OpenClaw context handoff]");
+
+  const raisedRun = await runCase({ maxBytes: "256kb" });
+  expect(raisedRun.handoffRecord).toBeUndefined();
+  expect(JSON.stringify(raisedRun.sent)).not.toContain("[OpenClaw context handoff]");
+  expect(raisedRun.sent.length).toBe(9);
 });

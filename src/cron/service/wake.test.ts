@@ -155,17 +155,19 @@ describe("wake (cron timer)", () => {
     },
   );
 
-  it.each<[CronJob["schedule"], string, string]>([
+  it.each<[CronJob["schedule"], string, string, string?]>([
     [oneShot, "09:00", "09:00"],
     [{ kind: "every", everyMs: 120_000 }, "09:00", "09:00"],
     [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00"],
     [{ kind: "cron", expr: "*/5 * * * *", tz: "Etc/UTC" }, "09:01", "09:04"],
+    [{ kind: "cron", expr: "5 0 * * *", tz: "UTC" }, "09:00", "17:00", "Asia/Kolkata"],
+    [{ kind: "every", everyMs: 86_400_000, anchorMs: 60_000 }, "09:00", "17:00", "Asia/Kolkata"],
   ])(
     "skips a receiver with no in-window occurrence and accepts a later receiver (%j)",
-    async (schedule, start, end) => {
+    async (schedule, start, end, timezone = "UTC") => {
       const job = receiverJob({
         schedule,
-        activeHours: { start, end, timezone: "UTC" },
+        activeHours: { start, end, timezone },
         state: { nextRunAtMs: schedule.kind === "cron" ? 300_000 : 60_000 },
       });
       const { state, enqueueSessionEvent, deferSessionEvent } = createState([job]);
@@ -192,6 +194,23 @@ describe("wake (cron timer)", () => {
       expect(enqueueSessionEvent).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { kind: "cron", expr: "15 13 11 * *", tz: "Europe/London" },
+    { kind: "every", everyMs: 86_400_000 },
+  ] as const)("keeps a pickup after the DST change (%j)", async (schedule) => {
+    const nextRunAtMs = Date.parse("2028-01-11T13:15:00Z");
+    const job = receiverJob({
+      schedule,
+      createdAtMs: nextRunAtMs - 86_400_000,
+      activeHours: { start: "09:00", end: "10:00", timezone: "America/New_York" },
+      state: { nextRunAtMs },
+    });
+    const { state, deferSessionEvent } = createState([job]);
+    state.deps.nowMs = () => nextRunAtMs - 60_000;
+    expect(await wake(state, { mode: "next-heartbeat", text: "ping" })).toEqual({ ok: true });
+    expect(deferSessionEvent.mock.calls[0]?.[4]).toBe(nextRunAtMs);
+  });
 
   it("rejects a settled interval phase outside active hours despite its old anchor", async () => {
     const hour = 3_600_000;

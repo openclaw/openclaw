@@ -248,6 +248,12 @@ async function executeRecoveryCompaction(
     runtimeContext,
     runtimeSettings,
   };
+  // An engine can retain its context past compact(). Revoke the prompt even
+  // for copied recorders on failure, timeout or handoff to maintenance.
+  let readOverflowPrompt =
+    recovery.trigger === "budget" || recovery.minimumTail
+      ? undefined
+      : input.state.readOverflowSystemPrompt;
   let result: CompactionResult & Pick<EmbeddedAgentCompactResult, "failure">;
   try {
     result = await compactContextEngineWithSafetyTimeout(
@@ -259,6 +265,9 @@ async function executeRecoveryCompaction(
               attachCompactionAccountingRecorder(backendParams.runtimeContext, {
                 operatorAuthority: readRunOperatorAuthority(runParams),
                 requestBudget: input.state.compactionRequestBudget,
+                readOverflowSystemPrompt: readOverflowPrompt
+                  ? (model, profileId) => readOverflowPrompt?.(model, profileId)
+                  : undefined,
                 requestFromEntryId,
                 pendingRequestState: "unresolved",
                 ...(recovery.minimumTail ? { minimumTail: true } : {}),
@@ -296,6 +305,8 @@ async function executeRecoveryCompaction(
       `contextEngine.compact() threw during ${reason} for ${input.modelSelection.provider}/${input.modelSelection.model}: ${String(error)}`,
     );
     result = { ok: false, compacted: false, reason: String(error) };
+  } finally {
+    readOverflowPrompt = undefined;
   }
   if (observedCompactions > 0 && !result.compacted) {
     result = { ok: result.ok, compacted: true, reason: result.reason };

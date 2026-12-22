@@ -1,4 +1,5 @@
 import {
+  execFileSync,
   spawn,
   spawnSync,
   type ChildProcess,
@@ -35,6 +36,7 @@ import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { remoteSourceBootstrap } from "../../scripts/crabbox-source-receiver.mts";
+import { createMirrorStaging } from "../../scripts/crabbox-staging.mts";
 import {
   isProviderAdvertised,
   parseProvidersFromHelp,
@@ -216,6 +218,10 @@ if (release) {
 const fs = require("node:fs"); const path = require("node:path"); const { spawn, execFileSync } = require("node:child_process");
 const args = process.argv.slice(2); const helpText = ${JSON.stringify(`${helpText}${fakeRunValueOptionHelp}`)};
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+async function startLeaseMaster(pidPath) {
+  spawn(process.execPath, ["-e", "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000);", pidPath], { detached: true, stdio: "ignore" }).unref();
+  while (!fs.existsSync(pidPath) || !fs.readFileSync(pidPath, "utf8")) await wait(10);
+}
 const optionValue = (name) => {
   const index = args.findIndex((arg) => arg === "--" + name || arg === "-" + name); const assigned = args.find((arg) => arg.startsWith("--" + name + "=") || arg.startsWith("-" + name + "="));
   return index >= 0 ? args[index + 1] || "" : assigned?.slice(assigned.indexOf("=") + 1) || "";
@@ -237,6 +243,28 @@ async function main() {
     process.stdout.write(JSON.stringify({ candidate: { files: topFiles.length + Number(process.env.OPENCLAW_FAKE_CRABBOX_SELECTION_COUNT_DELTA || "0") }, topFiles })); return;
   }
   if (args[0] === "--version") { console.log(process.env.OPENCLAW_FAKE_CRABBOX_VERSION || "crabbox ${fakeCrabboxVersion}"); return; }
+  if (args[0] === "providers" && args[1] === "--json") {
+    process.stdout.write(JSON.stringify([{ provider: "aws", features: ["ssh"] }, { provider: "blacksmith-testbox", features: [] }]));
+    return;
+  }
+  if (args[0] === "__ssh-transport-owner") {
+    if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_UNSUPPORTED === "1") { process.stderr.write("unexpected argument __ssh-transport-owner\n"); process.exit(2); }
+    if (args[1] === "--help") { process.stdout.write("Usage: crabbox __ssh-transport-owner [provider and target flags]\n  -provider string\n    \tprovider\n  -static-host string\n    \tstatic host\n"); return; }
+    if (process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH) fs.writeFileSync(process.env.OPENCLAW_FAKE_CRABBOX_TRANSPORT_OWNER_INVOCATION_PATH, JSON.stringify({ args: args.slice(1), cwd: process.cwd() }));
+    const dir = fs.mkdtempSync("/tmp/cbx-transport-");
+    const server = require("node:net").createServer((socket) => {
+      socket.resume();
+      socket.once("end", async () => {
+        await startLeaseMaster(process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH);
+        socket.end("{}\n");
+      });
+    });
+    await new Promise((resolve) => server.listen(path.join(dir, "owner"), resolve));
+    process.stdout.write(path.join(dir, "owner") + "\n");
+    process.stdin.resume();
+    process.stdin.once("end", () => { server.close(); fs.rmSync(dir, { recursive: true, force: true }); process.exit(0); });
+    return;
+  }
   if (args[0] === "run" && args[1] === "--help") { process.stdout.write(helpText); return; }
   if (args[0] === "warmup" && args[1] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeWarmupValueOptionHelp}`)}); return; }
   if (args[0] === "actions" && args[1] === "hydrate" && args[2] === "--help") { process.stdout.write(${JSON.stringify(`${helpText}${fakeHydrateValueOptionHelp}`)}); return; }
@@ -335,6 +363,17 @@ async function main() {
     else setInterval(() => {}, 1000);
     return;
   }
+  if (args[0] === "run" && process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH) {
+    const owner = process.env.CRABBOX_SSH_TRANSPORT_OWNER;
+    if (owner) {
+      const socket = require("node:net").createConnection(owner);
+      socket.end("{}\n");
+      socket.resume();
+      await require("node:events").once(socket, "close");
+    } else {
+      await startLeaseMaster(process.env.OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH);
+    }
+  }
   const bundlePath = ".openclaw-crabbox-changed-gate.bundle";
   if (process.env.OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE) {
     const git = (args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -391,7 +430,7 @@ main().catch((error) => { process.stderr.write(String(error?.stack || error) + "
         '  case "$arg" in --artifact-glob|-artifact-glob|--script|-script|--timing-json|-timing-json|--timing-json=*|-timing-json=*) fast_run=0 ;; esac',
         "done",
         'if { [ "$1" = "run" ] || [ "$1" = "warmup" ]; } && [ "$fast_run" -eq 1 ] &&',
-        '  [ -z "${OPENCLAW_FAKE_CRABBOX_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_EXTRA_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID:-}${OPENCLAW_FAKE_CRABBOX_RUN_STATUS:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_AND_EXIT:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_ONCE:-}${OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH:-}${OPENCLAW_FAKE_CRABBOX_RUN_IDENTITY_PATH:-}${OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO:-}" ]; then',
+        '  [ -z "${OPENCLAW_FAKE_CRABBOX_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_EXTRA_CLAIM_PATH:-}${OPENCLAW_FAKE_CRABBOX_TIMING_LEASE_ID:-}${OPENCLAW_FAKE_CRABBOX_RUN_STATUS:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_AND_EXIT:-}${OPENCLAW_FAKE_CRABBOX_DELETE_CWD_ONCE:-}${OPENCLAW_FAKE_CRABBOX_DESCENDANT_PID_PATH:-}${OPENCLAW_FAKE_CRABBOX_RUN_IDENTITY_PATH:-}${OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO:-}${OPENCLAW_FAKE_CRABBOX_LEASE_MASTER_PID_PATH:-}" ]; then',
         `  printf '${fakeCrabboxProtocol}\\000%s\\000' "$#"`,
         "  printf '%s\\000' \"$@\"",
         "  printf '%s\\000\\000' \"$PWD\"",
@@ -625,6 +664,7 @@ function wrapperEnv(helpText: string, options: WrapperOptions): NodeJS.ProcessEn
     CRABBOX_CONFIG: "",
     OPENCLAW_CRABBOX_ALLOW_DIRECT_AWS: "",
     OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "0",
+    OPENCLAW_CRABBOX_SYNC_TMPDIR: artifactTempDirs.make("openclaw-crabbox-wrapper-sync-"),
     OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
     ...(options.configJson
       ? fakeCrabboxEnv({
@@ -935,6 +975,7 @@ function expectIdleSourceMirror(
   const { key, id } = expectMirrorDirectories(syncRoot, repository, allocation);
   expect(lstatSync(source).isDirectory()).toBe(true);
   const receipt = readJson(path.join(allocation, "staging.json"));
+  expect(receipt.hold, "source mirror retained for unverified work").toBeUndefined();
   expect(receipt).toMatchObject({
     version: 2,
     id,
@@ -945,7 +986,6 @@ function expectIdleSourceMirror(
     state: users === "none" ? "prepared" : "preserved",
     mirror: { key, idle: true },
   });
-  expect(receipt.hold).toBeUndefined();
   expect(receipt.manifest).toBe(
     createHash("sha256")
       .update(readFileSync(path.join(allocation, "manifest.json")))
@@ -1082,7 +1122,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
     const child = spawn(command, args, options);
     if (${checkoutMissing} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       child.on("message", (message) => {
-        if (message !== "ready") setImmediate(() => fs.writeFileSync(${JSON.stringify(nativeExitPath)}, JSON.stringify(message)));
+        if (message !== "ready") setImmediate(() => {
+          const temporary = ${JSON.stringify(nativeExitPath)} + "." + process.pid;
+          fs.writeFileSync(temporary, JSON.stringify(message));
+          fs.renameSync(temporary, ${JSON.stringify(nativeExitPath)});
+        });
       });
     }
     if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
@@ -4061,7 +4105,7 @@ console.error = function (...args) {
       name: "bootstraps Bun for AWS macOS script-stdin bun shebangs",
       input: ["#!/usr/bin/env bun", "console.log(Bun.version);"].join("\n"),
       includes: [
-        "bun_version=1.4.4",
+        "bun_version=1.5.0",
         'npm install --global --prefix "$bun_root" --fetch-timeout=120000 --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@${bun_version}"',
         "bun --version >&2 || return 1",
       ],
@@ -4898,6 +4942,7 @@ process.on("exit", () => {
     ["aws", false, "transport"],
     ["aws", false, "arbitrary"],
     ["aws", false, "native-git-lifetime"],
+    ["aws", false, "unpublished"],
     ["boat", false, "arbitrary"],
     ["boat", false, "native-git-lifetime"],
     ["boat", false, "unpublished"],
@@ -4938,12 +4983,28 @@ process.on("exit", () => {
       const fakeBin = makeFakeCrabbox(defaultProviderHelp);
       const home = path.join(root, "home");
       const nodeExecPath = resolveTestNodeExecPath();
+      const executableDirs = [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""];
+      if (scenario === "native-git-lifetime") {
+        const systemGit = execFileSync("/bin/sh", ["-c", "command -v git"], {
+          encoding: "utf8",
+        }).trim();
+        mkdirSync(home, { recursive: true });
+        writeFileSync(path.join(home, ".gitconfig"), '[filter "unrelated"]\n\tclean = cat\n');
+        const gitBin = path.join(root, "git-bin");
+        mkdirSync(gitBin);
+        executableDirs.unshift(gitBin);
+        // The native preparation probe intentionally clears Git environment overrides.
+        writeShellCommand(
+          path.join(gitBin, "git"),
+          `export GIT_CONFIG_NOSYSTEM=1\nexport GIT_CONFIG_GLOBAL=/dev/null\nexec ${shellQuote(systemGit)} "$@"`,
+        );
+      }
       const env = {
         ...sourceFixtureEnv(home, path.join(root, "sync")),
         TMPDIR: root,
         TMP: root,
         TEMP: root,
-        PATH: [fakeBin, path.dirname(nodeExecPath), process.env.PATH ?? ""].join(path.delimiter),
+        PATH: executableDirs.join(path.delimiter),
         GIT_OPTIONAL_LOCKS: "0",
         OPENCLAW_FAKE_CRABBOX_COPY_CHANGED_GATE_BUNDLE_TO: capturedBundle,
         OPENCLAW_FAKE_CRABBOX_NATIVE_SYNC_CAPTURE:
@@ -5450,6 +5511,27 @@ require('node:module').syncBuiltinESMExports();`,
         return;
       }
       if (scenario === "native-git-lifetime") {
+        const filterCanary = path.join(root, "receiver-filter-called");
+        const configSelector = path.join(root, "receiver-config-selector");
+        writeFileSync(configSelector, "");
+        const template = path.join(root, "receiver-template");
+        mkdirSync(path.join(template, "info"), { recursive: true });
+        writeFileSync(
+          path.join(template, "config"),
+          Buffer.from('[remote "\xe9"]\nurl = https://example.invalid/unrelated\n', "latin1"),
+        );
+        writeFileSync(path.join(template, "info", "attributes"), "owner.txt -diff\n");
+        const filterEnv = {
+          GIT_CONFIG_COUNT: "4",
+          GIT_CONFIG_KEY_2: "filter.receiver-probe.clean",
+          GIT_CONFIG_VALUE_2: `touch ${shellQuote(filterCanary)}; cat`,
+          GIT_CONFIG_KEY_3: "filter.receiver-probe.required",
+          GIT_CONFIG_VALUE_3: "true",
+          GIT_TEMPLATE_DIR: template,
+          GIT_CONFIG: configSelector,
+          RECEIVER_FILTER_CANARY: filterCanary,
+        };
+        const sourceAttributes = readFileSync(path.join(producer, ".gitattributes"), "utf8");
         const receiver = path.join(root, "native-reused");
         git(root, ["clone", "-q", `file://${origin}`, receiver]);
         const nativeGit = path.join(receiver, ".git");
@@ -5461,13 +5543,28 @@ require('node:module').syncBuiltinESMExports();`,
         const payload = [
           'const {execFileSync}=require("node:child_process");',
           'const fs=require("node:fs");',
+          'const assert=require("node:assert/strict");',
+          'if(process.env.RECEIVER_FILTER_CANARY)assert.equal(fs.existsSync(process.env.RECEIVER_FILTER_CANARY),false,"refresh must not run filters");',
+          'if(process.env.RECEIVER_FILTER_CANARY)assert.equal(fs.readFileSync(".git/info/attributes","utf8"),"owner.txt -diff\\n");',
           'const git=(args)=>execFileSync("git",args,{encoding:"utf8"}).trim();',
+          'assert.match(git(["check-attr","filter","--","owner.txt"]),/^owner\\.txt: filter:(?: (?:receiver-probe|with=equals))?$/);',
+          'for(const file of ["owner.txt","unchanged.bin"]){',
+          'const cached=git(["ls-files","--debug","--",file]);',
+          'assert.match(cached,/mtime: [1-9][0-9]*:/,"source index mtime: "+file);',
+          'assert.equal(Number(/size: ([0-9]+)/.exec(cached)?.[1]),fs.lstatSync(file).size,"source index size: "+file);',
+          "}",
           'const status=git(["status","--porcelain","--untracked-files=all"]);',
           'fs.writeFileSync("payload-untracked.txt","probe\\n");',
           'let untracked;try{untracked=git(["status","--porcelain","--untracked-files=all"]);}finally{fs.unlinkSync("payload-untracked.txt");}',
           'console.log(JSON.stringify({head:git(["rev-parse","HEAD"]),parent:git(["rev-parse","HEAD^"]),owner:fs.readFileSync("owner.txt","utf8"),args:process.argv.slice(1),status,untracked}));',
         ].join("");
         for (const mode of ["direct", "shell", "script", "stdin"] as const) {
+          const driver =
+            mode === "direct" ? "" : mode === "shell" ? "with=equals" : "receiver-probe";
+          writeFileSync(
+            path.join(producer, ".gitattributes"),
+            sourceAttributes + `owner.txt filter=${driver}\nunchanged.bin filter=${driver}\n`,
+          );
           writeFileSync(path.join(producer, "owner.txt"), mode + " source\n");
           chmodSync(path.join(producer, "mode.sh"), mode === "direct" ? 0o755 : 0o644);
           if (mode === "shell") {
@@ -5492,7 +5589,15 @@ require('node:module').syncBuiltinESMExports();`,
           if (mode === "script" || mode === "stdin") {
             expect(sent.remoteArgs).toEqual(command);
           }
-          const imported = receive("native-reused", sent, { remoteArgs: sent.remoteArgs });
+          rmSync(filterCanary, { force: true });
+          const imported = receive("native-reused", sent, {
+            remoteArgs: sent.remoteArgs,
+            extraEnv: {
+              ...filterEnv,
+              GIT_CONFIG_KEY_2: `filter.${driver}.clean`,
+              GIT_CONFIG_KEY_3: `filter.${driver}.required`,
+            },
+          });
           expect(imported.result.status, failureDetail(imported.result)).toBe(0);
           expect(imported.result.stdout, mode + "\n" + failureDetail(imported.result)).toMatch(
             /^\{/u,
@@ -5510,6 +5615,18 @@ require('node:module').syncBuiltinESMExports();`,
             mode === "direct" ? 0o100 : 0,
           );
           expect(existsSync(path.join(receiver, "deleted.txt"))).toBe(mode === "direct");
+          if (mode === "stdin") {
+            writeFileSync(
+              path.join(template, "config"),
+              Buffer.from('[filter "\xe9"]\nclean = cat\n', "latin1"),
+            );
+            const rejected = receive("native-reused", sent, {
+              remoteArgs: sent.remoteArgs,
+              extraEnv: { ...filterEnv, LC_ALL: "en_US.UTF-8" },
+            });
+            expect(rejected.result.status, failureDetail(rejected.result)).toBe(2);
+            expect(rejected.result.stderr).toContain("unsupported non-UTF-8 Git filter metadata");
+          }
           expect(
             lstatSync(nativeGit).ino,
             "native transport Git owner must survive source payloads",
@@ -6646,6 +6763,7 @@ require('node:module').syncBuiltinESMExports();`,
           nearRef: "fatal: couldn't find remote reference PRIVATE_SENTINEL\n",
         };
         const fetchFailures = [
+          ["index-refresh", "permission-denied", "EACCES"],
           ["base-fetch", "no-space", "ENOSPC"],
           ["capsule-fetch", "permission-denied", "EACCES"],
           ["base-fetch", "permission-denied", "EPERM"],
@@ -6670,7 +6788,10 @@ const original = cp.spawnSync;
 const fault = ${JSON.stringify({ phase, code, errno, signal, stderr })};
 cp.spawnSync = (command, args, options) => {
   const fetchIndex = args.indexOf("fetch");
-  if (command !== "git" || fetchIndex < 0 || args.slice(fetchIndex + 1).some(arg => arg.endsWith(":refs/remotes/origin/main")) !== (fault.phase === "base-fetch"))
+  const matches = fault.phase === "index-refresh"
+    ? args.includes("update-index") && args.includes("--refresh")
+    : fetchIndex >= 0 && args.slice(fetchIndex + 1).some(arg => arg.endsWith(":refs/remotes/origin/main")) === (fault.phase === "base-fetch");
+  if (command !== "git" || !matches)
     return original(command, args, options);
   return { status: fault.code || fault.signal ? null : 128, signal: fault.signal ?? null,
     stdout: Buffer.alloc(0), stderr: Buffer.from(fault.stderr ?? "PRIVATE_SENTINEL\\n"),
@@ -6704,7 +6825,9 @@ cp.spawnSync = (command, args, options) => {
           expect(existsSync(argvPath)).toBe(false);
           expect(git(rejected.receiver, ["rev-parse", "HEAD"])).toBe(base);
           expect(readFileSync(path.join(rejected.receiver, ".git", "index"))).toEqual(priorIndex);
-          expectFileText(rejected.receiver, "owner.txt", "native stale bytes\n");
+          if (phase !== "index-refresh") {
+            expectFileText(rejected.receiver, "owner.txt", "native stale bytes\n");
+          }
           expect(
             readdirSync(rejected.receiver).filter((file) => file.startsWith(".openclaw-source-")),
           ).toEqual([]);
@@ -7127,6 +7250,37 @@ cp.spawnSync = (command, args, options) => {
       });
       expect(readFileSync(marker, "utf8")).toBe("owned by the outer fixture");
     });
+  });
+
+  it.skipIf(process.platform === "win32").each([
+    { kind: "capsule", args: [] },
+    { kind: "full checkout", args: ["--no-hydrate"] },
+  ])("cleans idle mirrors before the $kind disk guard refuses admission", ({ args }) => {
+    const syncRoot = artifactTempDirs.make("openclaw-crabbox-admission-");
+    const owner = createMirrorStaging(syncRoot, repoRoot);
+    expect(owner).toBeDefined();
+    const source = path.join(owner!.staging.payload, "source");
+    mkdirSync(source);
+    writeFileSync(path.join(source, "source.txt"), "disposable fixture source");
+    writeFileSync(path.join(owner!.staging.root, "mirror.sqlite"), "closed fixture cache");
+    owner!.staging.prepared({ files: [], deleted: [] });
+    owner!.finish();
+    const receiptPath = path.join(owner!.staging.root, "staging.json");
+    const receipt = JSON.parse(readFileSync(receiptPath, "utf8"));
+    receipt.mirror.lastUsed = 0;
+    writeFileSync(receiptPath, JSON.stringify(receipt));
+    const result = runDefaultWrapper(runArgs("aws", ...args, "--", "echo ok"), {
+      ...cleanSparseSyncOptions,
+      env: {
+        OPENCLAW_CRABBOX_SYNC_TMPDIR: syncRoot,
+        OPENCLAW_CRABBOX_SYNC_MIN_FREE_BYTES: "999999999999999",
+      },
+      timeoutMs: 30_000,
+    });
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toContain("insufficient free disk");
+    expect(result.stderr).toContain("source mirror cleanup: removed 1");
+    expect(existsSync(owner!.staging.root)).toBe(false);
   });
 
   it.each([
@@ -7617,6 +7771,93 @@ console.error("pnpm-path unavailable"); process.exitCode = 1;`,
         }
       }
       expect(git("status", "--porcelain")).toBe("");
+    },
+  );
+
+  it.skipIf(process.platform !== "linux").each([
+    { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: true },
+    { provider: "aws", lease: ["--id", "cbx_999999999999"], ownerSupported: false },
+    { provider: "aws", lease: [], ownerSupported: true },
+    { provider: "aws", lease: [], ownerSupported: false },
+    { provider: "blacksmith-testbox", lease: ["--keep"], ownerSupported: false },
+  ])(
+    "keeps persistent lease SSH outside the staging writer ($provider $lease, owner=$ownerSupported)",
+    ({ provider, lease, ownerSupported }) => {
+      const retained = provider === "aws" && lease.length > 0;
+      const masters = provider === "aws" && ownerSupported;
+      const root = realpathSync(artifactTempDirs.make("openclaw-wrapper-transport-"));
+      const producer = path.join(root, "repo");
+      const fixtureWrapper = path.join(producer, ".tmp", "crabbox-wrapper.mjs");
+      mkdirSync(path.dirname(fixtureWrapper), { recursive: true });
+      copyBundledScript(fixtureWrapper);
+      const masterPidPath = path.join(root, "lease-master.pid");
+      const ownerInvocationPath = path.join(root, "owner-invocation.json");
+      const env = {
+        ...sourceFixtureEnv(path.join(root, "home"), path.join(root, "sync")),
+        XDG_STATE_HOME: path.join(root, "home", ".local", "state"),
+        PATH: [makeFakeCrabbox(defaultProviderHelp), process.env.PATH ?? ""].join(path.delimiter),
+        CRABBOX_PROVIDER: "",
+        CRABBOX_TARGET: "",
+        CRABBOX_TARGET_OS: "",
+        CRABBOX_WINDOWS_MODE: "",
+        VITEST: "true",
+        OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS: "1000",
+        ...fakeCrabboxEnv({
+          LEASE_MASTER_PID_PATH: masters ? masterPidPath : "",
+          TRANSPORT_OWNER_UNSUPPORTED: ownerSupported ? "" : "1",
+          TRANSPORT_OWNER_INVOCATION_PATH: ownerInvocationPath,
+        }),
+      };
+      const git = (...args: string[]) => {
+        const result = spawnSync("git", args, { cwd: producer, env, encoding: "utf8" });
+        expect(result.status, result.stderr).toBe(0);
+      };
+      git("init", "-q", "-b", "main");
+      copyDependencyFingerprint(producer);
+      writeFiles(producer, {
+        "package.json": '{"name":"transport-fixture","private":true}\n',
+        "pnpm-lock.yaml": "lockfileVersion: '9.0'\nimporters:\n  .: {}\n",
+        ".gitignore": ".tmp/\n.crabbox\n",
+        "fixture.txt": "source fixture\n",
+      });
+      git(
+        "add",
+        ".gitignore",
+        "fixture.txt",
+        "package.json",
+        "pnpm-lock.yaml",
+        ".github",
+        "scripts",
+      );
+      git("commit", "-qm", "fixture");
+      git("remote", "add", "origin", producer);
+      git("update-ref", "refs/remotes/origin/main", "HEAD");
+      try {
+        const result = spawnSync(
+          process.execPath,
+          [fixtureWrapper, "run", "--provider", provider, ...lease, "--", "true"],
+          { cwd: producer, env, encoding: "utf8", timeout: 10_000 },
+        );
+        if (retained && !ownerSupported) {
+          expect(result.status, result.stderr).toBe(2);
+          expect(result.stderr).toContain("__ssh-transport-owner support");
+          expect(result.stdout).toBe("");
+          return;
+        }
+        expect(result.status, result.stderr).toBe(0);
+        const run = parseFakeCrabboxOutput(result);
+        if (masters) {
+          expect(isProcessAlive(Number(readFileSync(masterPidPath, "utf8")))).toBe(true);
+          expect(readJson(ownerInvocationPath)).toEqual({
+            args: ["--provider", "aws"],
+            cwd: run.cwd,
+          });
+        }
+      } finally {
+        if (existsSync(masterPidPath)) {
+          process.kill(Number(readFileSync(masterPidPath, "utf8")), "SIGKILL");
+        }
+      }
     },
   );
 

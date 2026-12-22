@@ -20,13 +20,11 @@ const ttyStreams = [process.stdin, process.stdout].map((stream) => ({
   descriptor: Object.getOwnPropertyDescriptor(stream, "isTTY"),
 }));
 let killProcess: MockInstance<typeof process.kill>;
-function start(
-  options: {
-    pid?: number;
-    detached?: boolean;
-    onError?: (error: unknown) => void | Promise<void>;
-  } = {},
-) {
+function start(options: {
+  pid?: number;
+  detached?: boolean;
+  onError?: (error: unknown) => void | Promise<void>;
+}) {
   const child = Object.assign(new ChildProcess(), { pid: options.pid });
   const kill = vi.spyOn(child, "kill").mockReturnValue(true);
   vi.spyOn(childProcess, "spawn").mockReturnValue(child);

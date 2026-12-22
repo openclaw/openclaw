@@ -84,6 +84,24 @@ it.each([
   expect(commandMock).not.toHaveBeenCalled();
 });
 
+it("only reuses fetched pages whose bare URLs remain in the edited request", async () => {
+  mockGuardedFetch("first page");
+  mockGuardedFetch("second page");
+  const first = "https://example.com/one";
+  const second = "https://example.com/two";
+  let select: ((text: string) => string) | undefined;
+  await applyLinkUnderstanding({
+    ctx: { Body: `${first} ${second}` },
+    cfg: cfg({ command: "curl", args: ["{{LinkUrl}}"] }, { maxLinks: 2 }),
+    onPreparedLinks: (read) => {
+      select = read;
+    },
+  });
+  expect(select?.(`Summarize ${first} ${second}`)).toBe("first page\nsecond page");
+  expect(select?.(`https://example.com/new [removed](${first}) ${second}`)).toBe("second page");
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
 it.each([
   { channel: "slack", chatType: "channel", keyPrefix: "agent:main:" },
   { keyPrefix: "slack:" },

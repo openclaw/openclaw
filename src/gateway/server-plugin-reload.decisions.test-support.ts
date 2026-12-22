@@ -1,4 +1,5 @@
 import { expect } from "vitest";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { evaluateDecisionInRegistry } from "../decisions/runtime.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -9,8 +10,7 @@ export async function verifyDecisionSelectionIsolation(
     options: Parameters<typeof createPluginReloadRecoveryFixture>[1],
   ) => ReturnType<typeof createPluginReloadRecoveryFixture>,
 ) {
-  const entered = createDeferredCore();
-  const release = createDeferredCore();
+  const gate = createEnteredGate();
   let callbackSignal: AbortSignal | undefined;
   const fixture = await createRecoveryFixture({
     config: {
@@ -30,8 +30,7 @@ export async function verifyDecisionSelectionIsolation(
         contractVersion: 1,
         async evaluate(_batch, { signal, model }) {
           callbackSignal = signal;
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
           signal.throwIfAborted();
           return {
             status: "ok",
@@ -57,7 +56,7 @@ export async function verifyDecisionSelectionIsolation(
     fixture.previousRegistry,
     fixture.getConfig(),
   );
-  await entered.promise;
+  await gate.entered;
   fixture.runtime.runtimeState.gatewayLifetimeSidecars.publish({
     stop: async () => {},
     preparePluginReload: () => {
@@ -77,7 +76,7 @@ export async function verifyDecisionSelectionIsolation(
       previous,
     );
   } finally {
-    release.resolve();
+    gate.release();
   }
   expect(await pending).toMatchObject({ status: "ok", result: { model: "watcher" } });
   expect(getPluginInstance(previous)?.run(() => "current")).toBe("current");

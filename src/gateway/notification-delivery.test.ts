@@ -60,7 +60,11 @@ const run = (runId: string) => ({ notificationRun: captureNotificationRunFacts(r
 
 function recordingDestination() {
   const intents: NotificationIntent[] = [];
-  const destination: NotificationDestination = { deliver: (intent) => intents.push(intent) };
+  const destination: NotificationDestination = {
+    deliver: (intent) => {
+      intents.push(intent);
+    },
+  };
   return { intents, destination };
 }
 
@@ -76,6 +80,13 @@ describe("notification intents", () => {
     const delivery = createNotificationDelivery([first.destination, second.destination]);
 
     delivery.handleEvent("chat", { state: "delta" });
+    delivery.handleEvent("cron", {
+      action: "finished",
+      status: "ok",
+      completionStatus: "failed",
+      deliveryStatus: "not-delivered",
+      jobId: "delivery-only",
+    });
     delivery.handleEvent(
       "cron",
       {
@@ -99,12 +110,12 @@ describe("notification intents", () => {
       requiredScopes: ["operator.read"],
     });
     expect(renderNotificationCopy(first.intents[0]!, "private")).toEqual({
-      title: "Scheduled task failed",
-      body: "A scheduled task needs attention.",
+      title: "Automation failed",
+      body: "Check Automations in OpenClaw.",
     });
     expect(renderNotificationCopy(first.intents[0]!, "detailed", { agentName: "Ops" })).toEqual({
       title: "Ops",
-      body: "Nightly failed and needs attention.",
+      body: "Nightly failed. Check Automations in OpenClaw.",
     });
     delivery.handleEvent("cron", {
       action: "finished",
@@ -114,7 +125,7 @@ describe("notification intents", () => {
     });
     expect(renderNotificationCopy(first.intents[1]!, "identified")).toEqual({
       title: "Nightly",
-      body: "Failed and needs attention.",
+      body: "An automation run failed. Check Automations in OpenClaw.",
     });
   });
 
@@ -517,7 +528,7 @@ describe("detailed notification content", () => {
 
     const long = question(`Which of these should I do first? ${"context ".repeat(40)}`);
     expect(long.summarySource).toMatchObject({ kind: "agent-question" });
-    expect(long.detail?.endsWith("…")).toBe(true);
+    expect(renderNotificationCopy(long, "detailed", labels)).toEqual({ title: "Launch", body });
     expect(renderNotificationCopy(long, "detailed", labels, "Choose the rollout order.").body).toBe(
       "Choose the rollout order.",
     );

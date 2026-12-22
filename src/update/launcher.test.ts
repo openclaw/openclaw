@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
-import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
+import { isManagedReleaseLauncher, writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
 async function switchLink(target: string, prefix: string) {
@@ -490,6 +491,55 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
+    async () => {
+      const { prefix, launcher } = await fixture(
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
+        `
+        import fs from 'node:fs';
+        console.log('OLD');
+        process.stdin.once('data', () => {
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
+        });
+      `,
+      );
+      const run = start(launcher);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
     async () => {
       const { launcher, clock } = await fixture(
@@ -627,24 +677,29 @@ describe("resident update launcher", () => {
     expect((await run.exited)[0]).toBe(0);
   });
 
-  it("leaves a pending trial for another profile untouched", async () => {
-    const { state, prefix, launcher } = await fixture("ready();");
-    const trial = {
-      ...(await pending(prefix)),
-      config: path.join(state, ".openclaw", "openclaw.json"),
-    };
-    await writeTrial(trial, prefix);
-    const run = start(launcher, ["--profile", "other", "gateway", "run"], undefined, {
-      OPENCLAW_HOME: state,
-      OPENCLAW_PROFILE: "default",
-      OPENCLAW_STATE_DIR: "",
-      OPENCLAW_CONFIG_PATH: "",
-    });
-    await output(run.child, "READY", run.stdout);
-    expect(run.stdout()).toContain("READY null");
-    expect(run.stdout()).toContain("OLD");
-    expect(await readTrial(prefix)).toEqual(trial);
-  });
+  it.each(["profile", "home"])(
+    "leaves a pending trial for another %s untouched",
+    async (selector) => {
+      const { state, prefix, launcher } = await fixture("ready();");
+      const trial = {
+        ...(await pending(prefix)),
+        config: path.join(state, ".openclaw", "openclaw.json"),
+      };
+      await writeTrial(trial, prefix);
+      const args =
+        selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
+      const run = start(launcher, args, undefined, {
+        OPENCLAW_HOME: selector === "home" ? path.join(state, "other") : state,
+        OPENCLAW_PROFILE: "default",
+        OPENCLAW_STATE_DIR: "",
+        OPENCLAW_CONFIG_PATH: "",
+      });
+      await output(run.child, "READY", run.stdout);
+      expect(run.stdout()).toContain("READY null");
+      expect(run.stdout()).toContain("OLD");
+      expect(await readTrial(prefix)).toEqual(trial);
+    },
+  );
 
   it("does not count attempts, commit, or roll back when another Gateway uses the trial slot", async () => {
     const { state, prefix, launcher, clock } = await fixture(`
@@ -694,7 +749,8 @@ describe("resident update launcher", () => {
         await fs.writeFile(path.join(state, stateDir, ".env"), dotenv + trial.config + "\n");
       }
       const run = start(launcher, undefined, undefined, {
-        OPENCLAW_HOME: state,
+        HOME: state,
+        OPENCLAW_HOME: "",
         OPENCLAW_PROFILE: "",
         OPENCLAW_STATE_DIR: stateDir && path.join(state, stateDir),
         OPENCLAW_CONFIG_PATH: configPath,
@@ -707,6 +763,58 @@ describe("resident update launcher", () => {
       });
     },
   );
+
+  it("ignores commented selectors in another profile's dotenv", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+    await writeTrial(trial, prefix);
+    const rescue = path.join(state, "rescue");
+    await fs.mkdir(rescue);
+    await fs.writeFile(
+      path.join(rescue, ".env"),
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\nNODE_ENV=production# OPENCLAW_HOME=/primary\n",
+    );
+    const run = start(launcher, undefined, undefined, {
+      HOME: state,
+      OPENCLAW_HOME: "",
+      OPENCLAW_PROFILE: "",
+      OPENCLAW_STATE_DIR: rescue,
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    run.child.kill();
+    await run.exited;
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
+
+  it("only lets the owning profile commit a pending trial with $include", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = {
+      ...(await pending(prefix)),
+      config: path.join(state, "primary", "openclaw.json"),
+    };
+    await writeTrial(trial, prefix);
+    for (const profile of ["rescue", "primary"]) {
+      const dir = path.join(state, profile);
+      const config = path.join(dir, "openclaw.json");
+      await fs.mkdir(dir);
+      await fs.writeFile(config, JSON.stringify({ $include: "settings.json" }));
+      await fs.writeFile(path.join(dir, "settings.json"), '{"gateway":{"mode":"local"}}');
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_STATE_DIR: dir,
+        OPENCLAW_CONFIG_PATH: config,
+      });
+      await output(run.child, "READY", run.stdout);
+      run.child.kill();
+      await run.exited;
+      if (profile === "rescue") {
+        expect(await readTrial(prefix)).toEqual(trial);
+        expect(run.stdout()).toContain("OLD");
+      }
+    }
+    expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
+  });
 
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");
@@ -723,6 +831,24 @@ describe("resident update launcher", () => {
       path.join(prefix, "releases/old/openclaw"),
     );
   });
+});
+
+it("recognizes any release's unedited launcher and keeps an edited one custom", async () => {
+  const { prefix, launcher } = await fixture("ready();");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(prefix) };
+  const digestLine = /^\/\/ OpenClaw launcher digest: .*\n/m;
+  const unsigned = (await fs.readFile(launcher, "utf8")).replace(digestLine, "");
+  const sign = (body: string) =>
+    body.replace(
+      "\n",
+      `\n// OpenClaw launcher digest: ${createHash("sha256").update(body).digest("hex")}\n`,
+    );
+  // Another release's launcher, unknown to this build.
+  await fs.writeFile(launcher, sign(`${unsigned}// another release\n`));
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
+  // A hand edit keeps the header and the digest line but no longer matches it.
+  await fs.writeFile(launcher, `${sign(unsigned)}// local edit\n`);
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(false);
 });
 
 it("refreshes old format-4 content once without downgrading a newer launcher", async () => {

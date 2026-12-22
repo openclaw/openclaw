@@ -130,7 +130,7 @@ async function resizeWindow(page: Page, width: number, height: number) {
 async function captureDesktopSockets(page: Page) {
   await page.addInitScript(() => {
     localStorage.setItem(
-      "openclaw:control-ui:community-invite:v2",
+      "openclaw:control-ui:community-invite:v3",
       JSON.stringify({ dismissedAtMs: 1770000000000 }),
     );
     const sockets: WebSocket[] = [];

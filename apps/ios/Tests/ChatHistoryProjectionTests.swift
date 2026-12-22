@@ -1,5 +1,7 @@
+import Combine
 import Observation
 import OpenClawKit
+import SwiftUI
 import Synchronization
 import XCTest
 @testable import OpenClaw
@@ -7,6 +9,104 @@ import XCTest
 
 @MainActor
 final class ChatHistoryProjectionTests: XCTestCase {
+    func testProjectedPluginViewsStayOutsideHiddenToolActivity() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"assistant","content":[{"type":"toolCall","id":"one","name":"weather"}],"__openclaw":{"runId":"r"}},
+          {"role":"toolResult","toolCallId":"one","toolName":"weather","content":"Trail forecast","details":{
+            "pluginView":{"type":"plugin_view","pluginId":"trail","viewId":"forecast","version":1,
+            "toolCallId":"one","toolName":"weather","summary":"Trail forecast","payload":{"title":"Not a label"}}},
+            "__openclaw":{"runId":"r"}},
+          {"role":"assistant","content":"Hike Saturday.","__openclaw":{"runId":"r"}}
+        ]
+        """#.utf8))
+        model.replaceMessages(messages)
+        func views() -> [ChatTranscriptRow.PluginViews.Item] {
+            self.checked(self.inputs(model, options: [])).rows.flatMap { row -> [ChatTranscriptRow.PluginViews.Item] in
+                guard case let .pluginViews(views) = row else { return [] }
+                return views.items
+            }
+        }
+        XCTAssertEqual(views().map(\.title), ["forecast"])
+        XCTAssertEqual(views().map(\.summary), ["Trail forecast"])
+        var result = messages[1]
+        model.replaceMessages([result, messages[2]])
+        XCTAssertEqual(views().map(\.title), ["forecast"])
+        result.isError = true
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+        result.isError = false
+        result.toolCallId = "different"
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+        result.role = "user"
+        result.toolCallId = "one"
+        model.replaceMessages([result])
+        XCTAssertTrue(views().isEmpty)
+    }
+
+    func testMCPConnectActionsFollowTheReplyWithToolActivityHidden() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"user","content":"Look up tasks.","__openclaw":{"runId":"one"}},
+         {"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"one"},"content":[
+           {"type":"toolCall","name":"connect","id":"task"}]},
+         {"role":"toolResult","toolCallId":"task","__openclaw":{"runId":"one"},"content":"Connect",
+          "details":{"mcpConnect":{"serverName":"Tasks","authorizationUrl":"https://old.example.test"}}},
+         {"role":"assistant","stopReason":"toolUse","__openclaw":{"runId":"one"},"content":[
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"Tasks",
+            "authorizationUrl":"https://login.example.test:8443/auth?state=sample"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"Docs",
+            "authorizationUrl":"https://docs.example.test/auth"}}}]},
+         {"role":"assistant","content":"Another reply.","__openclaw":{"runId":"two"}},
+         {"role":"assistant","content":"Please sign in.","stopReason":"stop","__openclaw":{"runId":"one"}}]
+        """#.utf8))
+        model.messages = Array(messages.dropLast())
+        let before = self.checked(self.inputs(model, options: []))
+        XCTAssertTrue(before.rows.compactMap(\.workMessage).allSatisfy(\.presentationMCPConnectActions.isEmpty))
+        model.messages = messages
+        let reply = self.checked(self.inputs(model, options: []))
+        let actions = try XCTUnwrap(reply.rows.last?.workMessage?.presentationMCPConnectActions)
+        XCTAssertEqual(actions.map(\.serverName), ["Tasks", "Docs"])
+        XCTAssertEqual(actions.map(\.domain), ["login.example.test:8443", "docs.example.test"])
+        XCTAssertEqual(
+            actions.first?.authorizationURL.absoluteString,
+            "https://login.example.test:8443/auth?state=sample")
+        XCTAssertTrue(reply.rows.dropLast().compactMap(\.workMessage)
+            .allSatisfy(\.presentationMCPConnectActions.isEmpty))
+        XCTAssertTrue(model.messages.allSatisfy(\.presentationMCPConnectActions.isEmpty))
+    }
+
+    func testMCPConnectRejectsUnrelatedMessagesAndInvalidDestinations() throws {
+        let messages = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"toolResult","content":"Connect","details":{"mcpConnect":{
+           "serverName":"Old","authorizationUrl":"https://old.example.test"}}},
+         {"role":"user","content":"New turn"},
+         {"role":"assistant","content":[{"type":"text","text":"Hello","details":{"mcpConnect":{
+           "serverName":"Unrelated","authorizationUrl":"https://text.example.test"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"A","authorizationUrl":"openclaw://chat"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":"B","authorizationUrl":"https://user@host.test"}}},
+           {"type":"tool_result","details":{"mcpConnect":{"serverName":" ","authorizationUrl":"https://host.test"}}}]}]
+        """#.utf8))
+        var rows = ChatTranscriptRow.build(from: messages)
+        ChatMCPConnectAction.attach(to: &rows)
+        XCTAssertTrue(rows.compactMap(\.workMessage).allSatisfy(\.presentationMCPConnectActions.isEmpty))
+    }
+
+    func testSessionResetFitsTheSameSingleCaptionAsCompaction() {
+        func height(_ kind: ChatTranscriptRow.HistoryDividerKind) -> CGFloat {
+            let row = ChatHistoryDividerRow(divider: .init(
+                id: UUID(), kind: kind, savedTokens: nil, timestamp: nil))
+            let host = UIHostingController(rootView: row.dynamicTypeSize(.large))
+            return host.sizeThatFits(in: CGSize(width: 320, height: 500)).height
+        }
+
+        XCTAssertEqual(height(.reset), height(.compaction), accuracy: 1)
+    }
+
     func testWorkReplyClassificationPreservesVisibleText() {
         let cases: [([OpenClawChatMessageContent], Bool)] = [
             ([.init(type: "text", text: " Answer ")], true),
@@ -65,6 +165,74 @@ final class ChatHistoryProjectionTests: XCTestCase {
         XCTAssertEqual(link.reference, .key(key))
         model.sessions = [OpenClawChatSessionEntry(key: key, displayName: "Field notes")]
         XCTAssertEqual(model.forwardedSource(for: forwarded), ChatForwardedSource(name: "Field notes", link: link))
+    }
+
+    func testForwardedOriginDistinguishesScheduledRunsAndKeepsTheMessageAuthor() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:main:cron:daily:run:today"
+        func row(_ metadata: String, role: String = "assistant") throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"\(role)","content":"Two reviews are ready.",\(metadata)}
+            """.utf8))
+        }
+        let sender = #""senderSession":{"sessionKey":"\#(key)","label":"Morning digest"}"#
+        let cron = try row("""
+        \(sender),"provenance":{"kind":"internal_system","sourceTool":"cron","jobId":"daily","runId":"today",\
+        "sourceSessionKey":"\(key)"}
+        """)
+        let source = try XCTUnwrap(model.forwardedSource(for: cron))
+        XCTAssertTrue(source.isAutomation)
+        XCTAssertEqual(source.name, "Morning digest")
+        XCTAssertEqual(source.link?.reference, .key(key))
+        let incomplete = try row(#""provenance":{"kind":"internal_system","sourceTool":"cron"}"#)
+        XCTAssertNil(model.forwardedSource(for: incomplete))
+        let person = try row(sender, role: "user")
+        XCTAssertEqual(model.forwardedSource(for: person)?.name, "Morning digest")
+        XCTAssertEqual(person.role, "user")
+        XCTAssertFalse(person.isForwardedTurnBoundary)
+    }
+
+    func testDirectScheduledResultKeepsItsClockWithoutInventingALink() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        func message(_ metadata: String) throws -> OpenClawChatMessage {
+            try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+            {"role":"assistant","content":"Done","openclawAutomation":\(metadata)}
+            """.utf8))
+        }
+        let direct = try message(#"{"kind":"cron","jobId":"daily","runId":"run"}"#)
+        let cached = try JSONDecoder().decode(OpenClawChatMessage.self, from: JSONEncoder().encode(direct))
+        let expected = ChatForwardedSource(name: nil, link: nil, isAutomation: true)
+        XCTAssertEqual(model.forwardedSource(for: direct), expected)
+        XCTAssertEqual(model.forwardedSource(for: cached), expected)
+        XCTAssertNil(try model.forwardedSource(for: message(#"{"kind":"cron","jobId":"daily"}"#)))
+        XCTAssertNil(try model.forwardedSource(for: message(#"{"kind":"cron","jobId":" ","runId":"run"}"#)))
+        let old = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data("""
+        {"role":"assistant","content":"Done","provenance":{"kind":"inter_session","sourceTool":"sessions_send"}}
+        """.utf8))
+        XCTAssertEqual(model.forwardedSource(for: old), ChatForwardedSource(name: nil, link: nil))
+    }
+
+    func testForwardedAccessRefreshesOnlyForMatchingOrUnscopedSharingChanges() throws {
+        let model = self.model()
+        defer { model.detachTransport() }
+        let key = "agent:other:source"
+        let link = try XCTUnwrap(OpenClawChatSessionLink.key(key))
+        let source = ChatForwardedSource(name: nil, link: link)
+        var count = 0
+        let observation = model.forwardedSharingChanges.sink { changedKey in
+            if source.needsAccessRefresh(for: changedKey) { count += 1 }
+        }
+        defer { observation.cancel() }
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: key, reason: "message")))
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: "agent:other:unrelated", reason: "sharing")))
+        XCTAssertEqual(count, 0)
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: key, reason: "sharing")))
+        XCTAssertEqual(count, 1)
+        model.handleTransportEvent(.sessionsChanged(.init(sessionKey: nil, reason: "sharing")))
+        XCTAssertEqual(count, 2)
+        XCTAssertFalse(ChatForwardedSource(name: nil, link: nil).needsAccessRefresh(for: nil))
     }
 
     func testHistoryReplayOnlyPublishesChangedNarration() {
@@ -313,6 +481,38 @@ final class ChatHistoryProjectionTests: XCTestCase {
             "[activity]", "The index is ready. I’ll review the two records.", "[activity]",
             "The records are ready. I’ll write the summary.",
         ])
+
+        let final = try JSONDecoder().decode(AnyCodable.self, from: Data(#"""
+        {"role":"assistant","phase":"final_answer","provider":"openai","model":"gpt-4o",
+         "content":"The sample checks are complete.","timestamp":1700000042001,
+         "__openclaw":{"id":"answer","runId":"sample-run","recordTimestampMs":1700000042001}}
+        """#.utf8))
+        model.handleTransportEvent(.chat(.init(
+            runId: "sample-run", sessionKey: "main", state: "final", message: final, errorMessage: nil)))
+        XCTAssertEqual(
+            self.checked(self.inputs(model)).rows.last?.workMessage?.rawText,
+            "The sample checks are complete.")
+        model.clearStreamingActivity()
+        let settled = self.checked(self.inputs(model))
+        let reopened = self.model()
+        defer { reopened.detachTransport() }
+        await reopened.replaceMessages(OpenClawChatViewModel.decodeMessages(wire + [final]))
+        for projection in [settled, self.checked(self.inputs(reopened))] {
+            XCTAssertEqual(projection.rows.count, 3)
+            XCTAssertEqual(projection.rows.last?.workMessage?.rawText, "The sample checks are complete.")
+            guard case let .completedWork(work)? = projection.rows.dropFirst().first else {
+                return XCTFail("Expected one work summary above the answer")
+            }
+            XCTAssertFalse(work.isActivityRun)
+            XCTAssertEqual(work.durationMilliseconds, 42000)
+            XCTAssertEqual(work.messages.compactMap(\.streamSegmentID), ["note-1", "note-2", "note-3"])
+            let items = projection.toolItems(in: work.messages, live: [])
+            XCTAssertEqual(items.map(\.id), steps.flatMap(\.self).map(\.id))
+            XCTAssertEqual(items.filter(\.isError).map(\.id), ["batch-b"])
+        }
+        let filtered = self.checked(self.inputs(reopened, options: [.toolActivity, .hidesFinishedCommentary]))
+        XCTAssertEqual(filtered.rows.count, 3)
+        XCTAssertEqual(filtered.rows.last?.workMessage?.rawText, "The sample checks are complete.")
     }
 
     func testLiveRunTransitionsReusePreparedHistoryUntilMessagesChange() {

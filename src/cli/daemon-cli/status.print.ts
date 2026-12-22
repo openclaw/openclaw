@@ -146,15 +146,18 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
       terminalText`Service definition inspection incomplete: ${service.configAudit.definitionDriftError}`,
     );
   }
-  if (service.configAudit?.issues.length) {
-    printWarning("Service config looks out of date or non-standard.");
-    for (const issue of service.configAudit.issues) {
+  const auditIssues = service.configAudit?.issues ?? [];
+  const printAuditIssues = (prefix: string, issues: typeof auditIssues) => {
+    for (const issue of issues) {
       const detail = issue.detail ? ` (${issue.detail})` : "";
-      defaultRuntime.error(
-        `${warnText("Service config issue:")} ${terminalText`${issue.message}${detail}`}`,
-      );
+      defaultRuntime.error(`${prefix} ${terminalText`${issue.message}${detail}`}`);
     }
-    const runtimeNeedsAttention = service.configAudit.issues.some((issue) =>
+  };
+  const serviceIssues = auditIssues.filter((issue) => issue.repair !== "host");
+  if (serviceIssues.length) {
+    printWarning("Service config looks out of date or non-standard.");
+    printAuditIssues(warnText("Service config issue:"), serviceIssues);
+    const runtimeNeedsAttention = auditIssues.some((issue) =>
       Object.values(SERVICE_RUNTIME_AUDIT_CODES).some((code) => code === issue.code),
     );
     const recommendation = managerUnavailable
@@ -163,9 +166,14 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
         (runtimeNeedsAttention
           ? `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively to resolve the runtime findings before reinstalling. Reinstalling alone may select the same runtime.`
           : `Recommendation: run "${formatCliCommand("openclaw doctor")}" interactively for guided checks, or reinstall with "${reinstallCommand}".`));
-    if (service.configAudit.issues.some((issue) => issue.repair !== "host")) {
-      printWarning(recommendation);
-    }
+    printWarning(recommendation);
+  }
+  const hostIssues = auditIssues.filter((issue) => issue.repair === "host");
+  if (hostIssues.length) {
+    defaultRuntime.error(
+      "Host recommendations (outside the service config; reinstalling does not change them):",
+    );
+    printAuditIssues("Host recommendation:", hostIssues);
   }
 
   if (status.config) {
@@ -699,6 +707,6 @@ export function printDaemonStatus(status: DaemonStatus, opts: { json: boolean; d
   }
 
   defaultRuntime.log(`${label("Troubles:")} run ${formatCliCommand("openclaw status")}`);
-  defaultRuntime.log(`${label("Troubleshooting:")} https://docs.openclaw.ai/troubleshooting`);
+  defaultRuntime.log(`${label("Troubleshooting:")} https://docs.openclaw.ai/help/troubleshooting`);
   defaultRuntime.log(`${label("Support:")} https://community.openclaw.ai/`);
 }

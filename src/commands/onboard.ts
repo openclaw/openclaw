@@ -17,6 +17,7 @@ import { resolveProviderInstallCatalogEntries } from "../plugins/provider-instal
 import { normalizeAgentId } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { defaultRuntime } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { resolveUserPath } from "../utils.js";
 import { t } from "../wizard/i18n/index.js";
 import { withSetupMigrationTargetLock } from "../wizard/setup.migration-snapshot.js";
@@ -158,7 +159,7 @@ async function validateResetAuthChoice(params: {
 }): Promise<boolean> {
   const reject = (message: string) => rejectOption(params.opts, params.runtime, message);
   const inferredAuthChoice =
-    params.opts.authChoice ||
+    params.opts.authChoice !== undefined ||
     params.opts.mode === "remote" ||
     (!params.opts.nonInteractive && !wantsClassicInteractiveSetup(params.opts))
       ? undefined
@@ -180,7 +181,7 @@ async function validateResetAuthChoice(params: {
     return true;
   }
   const authChoice = params.opts.authChoice ?? inferredAuthChoice?.choice;
-  if (!authChoice) {
+  if (authChoice === undefined) {
     return true;
   }
   const availableChoices = new Set(
@@ -533,7 +534,7 @@ export async function setupWizardCommand(
     reject(
       [
         "Non-interactive setup requires explicit risk acknowledgement.",
-        "Read: https://docs.openclaw.ai/security",
+        "Read: https://docs.openclaw.ai/gateway/security",
         `Re-run with: ${formatCliCommand("openclaw onboard --non-interactive --accept-risk ...")}`,
       ].join("\n"),
     );
@@ -551,7 +552,7 @@ export async function setupWizardCommand(
         "Windows detected - OpenClaw runs great on WSL2!",
         "Native Windows might be trickier.",
         "Quick setup: wsl --install (one command, one reboot)",
-        "Guide: https://docs.openclaw.ai/windows",
+        "Guide: https://docs.openclaw.ai/platforms/windows",
       ].join("\n"),
     );
   }
@@ -573,11 +574,23 @@ export async function setupWizardCommand(
     }
   }
 
+  let foregroundGateway: Promise<void> | undefined;
   const runSetup = normalizedOpts.nonInteractive
     ? (await import("./onboard-non-interactive.js")).runNonInteractiveSetup
     : wantsClassicInteractiveSetup(normalizedOpts)
       ? (await import("./onboard-interactive.js")).runInteractiveSetup
-      : (await import("./onboard-guided.js")).runGuidedOnboarding;
+      : async (setupOpts: OnboardOptions, setupRuntime: RuntimeEnv) => {
+          const { runGuidedOnboarding } = await import("./onboard-guided.js");
+          const ready = createDeferredCore();
+          const guided = runGuidedOnboarding(setupOpts, setupRuntime, {
+            onForegroundGatewayReady: () => {
+              foregroundGateway = guided;
+              ready.resolve();
+              return setupFinished;
+            },
+          });
+          await Promise.race([guided, ready.promise]);
+        };
 
   const runSetupAfterOptionalReset = async () => {
     if (normalizedOpts.reset) {
@@ -667,5 +680,13 @@ export async function setupWizardCommand(
 
     await runSetup(normalizedOpts, runtime);
   };
-  await withSetupMigrationTargetLock(resolveStateDir(), runSetupAfterOptionalReset);
+  const setupFinished: Promise<void> = withSetupMigrationTargetLock(
+    resolveStateDir(),
+    runSetupAfterOptionalReset,
+  );
+  try {
+    await setupFinished;
+  } finally {
+    await foregroundGateway;
+  }
 }

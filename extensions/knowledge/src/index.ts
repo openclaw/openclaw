@@ -5,12 +5,18 @@ import {
   type OpenClawPluginToolFactory,
 } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { getToolPluginMetadata, toolPluginMetadataSymbol } from "openclaw/plugin-sdk/tool-plugin";
+import {
+  getToolPluginMetadata,
+  ToolArgumentValidationError,
+  toolPluginMetadataSymbol,
+} from "openclaw/plugin-sdk/tool-plugin";
 import { jsonResult } from "openclaw/plugin-sdk/tool-results";
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { contract } from "./contract.js";
 import { SavedMemoryImportInput } from "./memory-import-progress-contract.js";
 import { hasMemorySourceSelection } from "./memory-import-sources.js";
+import { id as recordId } from "./model.js";
 import { ClaimInput, requestId } from "./mutation-contract.js";
 import { toolRequestId } from "./publication-request-id.js";
 import { createKnowledgeService } from "./service.js";
@@ -93,6 +99,21 @@ const entry = definePluginEntry({
               return isRecord(result.details)
                 ? jsonResult({ ...result.details, requestId: id })
                 : result;
+            };
+          }
+          if (
+            registered &&
+            !Array.isArray(registered) &&
+            registered.name === contract.operations.correct.tool.name
+          ) {
+            // The agent rejects a malformed ID before execute, where the scoped recovery advice would be too late.
+            registered.prepareArguments = (args) => {
+              if (isRecord(args) && typeof args.id === "string" && !Check(recordId, args.id)) {
+                throw new ToolArgumentValidationError(
+                  "Nothing was corrected. Find one current claim or relationship for this subject and task. Copy its correctionRef alone, or supply id, expectedRevision and expectedHash from the hit plus expectedVaultId and expectedOntologyFingerprint from the same result’s writeFences. If you cannot verify one match, ask which record to change.",
+                );
+              }
+              return args;
             };
           }
           const scribe = context.toolBindings?.knowledge_scribe;

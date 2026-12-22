@@ -1035,6 +1035,7 @@ function readDirectTargetLog(
       last: number;
       stage: "begin" | "running" | "passed" | "invalid";
       matchedFile: boolean;
+      reportedSeconds: number;
     }
   >();
   for (const line of text.split("\n")) {
@@ -1046,7 +1047,13 @@ function readDirectTargetLog(
     const target = row[2]!;
     const body = row[3]!.trim();
     if (body === "begin") {
-      active.set(target, { start: timestamp, last: timestamp, stage: "begin", matchedFile: false });
+      active.set(target, {
+        start: timestamp,
+        last: timestamp,
+        stage: "begin",
+        matchedFile: false,
+        reportedSeconds: 0,
+      });
       continue;
     }
     const span = active.get(target);
@@ -1061,7 +1068,7 @@ function readDirectTargetLog(
     if (body.startsWith("end (exit ")) {
       const elapsed = (timestamp - span.start) / 1000;
       if (body === "end (exit 0)" && span.stage === "passed" && elapsed > 0) {
-        recordSample(samples, target, elapsed);
+        recordSample(samples, target, Math.max(elapsed, span.reportedSeconds));
         if (workerCeilings) {
           const ceilings = workerCeilings.get(target) ?? new Set();
           ceilings.add(typeof workers === "number" ? workers : "ambiguous");
@@ -1078,10 +1085,10 @@ function readDirectTargetLog(
     } else if (passedVitestFile.exec(body)?.[1] === target && span.stage === "running") {
       span.matchedFile = true;
     } else if (body.startsWith("[test] passed ")) {
+      const completed = /^\[test\] passed 1 Vitest shard in (\d+(?:\.\d+)?)s$/u.exec(body);
+      span.reportedSeconds = Number(completed?.[1]);
       span.stage =
-        span.stage === "running" &&
-        span.matchedFile &&
-        /^\[test\] passed 1 Vitest shard in [\d.]+s$/u.test(body)
+        span.stage === "running" && span.matchedFile && Number.isFinite(span.reportedSeconds)
           ? "passed"
           : "invalid";
     }
@@ -1340,8 +1347,7 @@ function refitMap(
   );
 }
 
-export function refitTestTimings(
-  runs: CiTimingRun[],
+export function createTestTimingRefit(
   previous?: CiTestTimings,
   options: { seedTooling?: boolean } = {},
 ) {
@@ -1400,23 +1406,17 @@ export function refitTestTimings(
   );
   const parentSamples: (ParentGenerationSample & { runId: number; profile: CiTimingProfile })[] =
     [];
-  const uniqueRuns = new Map<number, CiTimingRun>();
-  for (const run of runs) {
-    const retained = uniqueRuns.get(run.id);
-    if (retained) {
-      retained.logs.push(...run.logs);
-      retained.completeInventory = retained.completeInventory && run.completeInventory;
-      retained.selectedInventory ||= run.selectedInventory;
-      retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
-      retained.changedUiFiles = [
-        ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
-      ];
-    } else {
-      uniqueRuns.set(run.id, { ...run, logs: [...run.logs] });
-    }
-  }
-  const acceptedRuns = [...uniqueRuns.values()];
-  for (const run of acceptedRuns) {
+  const acceptedRuns: {
+    id: number;
+    createdAt: string;
+    pullRequestMergeRef?: boolean;
+    canPrune: boolean;
+    canPruneBoat: boolean;
+  }[] = [];
+  function addRun(run: CiTimingRun) {
+    const hasPackedRelease = run.logs.some((log) => log.kind === "release-packed");
+    let canPrune = run.completeInventory && !hasPackedRelease;
+    let canPruneBoat = canPrune;
     const current = {
       uiE2e: new Map<string, number[]>(),
       repoE2e: new Map<string, number[]>(),
@@ -1438,7 +1438,16 @@ export function refitTestTimings(
         readPackedReleaseLog(text, log.labels, current.github);
       } else if (log.kind === "compact" || log.kind === "tooling" || log.kind === "direct") {
         const profile = ciTimingRunnerProfile(log.labels);
-        if (!profile || (profile === "boat" && !isQualifiedBoatTimingLog(text))) {
+        const qualified = profile !== "boat" || isQualifiedBoatTimingLog(text);
+        if (log.kind === "compact") {
+          if (!profile) {
+            canPrune = false;
+            canPruneBoat = false;
+          } else if (!qualified) {
+            canPruneBoat = false;
+          }
+        }
+        if (!profile || !qualified) {
           continue;
         }
         const directTargets = log.kind === "direct" ? readDirectTargetInputs(text) : undefined;
@@ -1550,7 +1559,7 @@ export function refitTestTimings(
       const generations = recordCompleteParentSamples(
         current[profile],
         observedParents[profile],
-        !run.selectedInventory && !run.logs.some((log) => log.kind === "release-packed"),
+        !run.selectedInventory && !hasPackedRelease,
       );
       for (const sample of generations) {
         parentSamples.push(Object.assign(sample, { runId: run.id, profile }));
@@ -1580,231 +1589,261 @@ export function refitTestTimings(
         recordSample(samples[profile], key, median(values));
       }
     }
+    acceptedRuns.push({
+      id: run.id,
+      createdAt: run.createdAt,
+      pullRequestMergeRef: run.pullRequestMergeRef,
+      canPrune,
+      canPruneBoat,
+    });
   }
 
-  const rejectedWorkerKeys = {
-    blacksmith: [] as string[],
-    github: [] as string[],
-    boat: [] as string[],
-  };
-  for (const profile of CI_TIMING_PROFILES) {
-    for (const [key, ceilings] of workerCeilings[profile]) {
+  function finish() {
+    const rejectedWorkerKeys = {
+      blacksmith: [] as string[],
+      github: [] as string[],
+      boat: [] as string[],
+    };
+    for (const profile of CI_TIMING_PROFILES) {
+      for (const [key, ceilings] of workerCeilings[profile]) {
+        if (ceilings.size > 1 || ceilings.has("ambiguous")) {
+          samples[profile].delete(key);
+          observedParents[profile].add(key);
+          rejectedWorkerKeys[profile].push(key);
+        }
+      }
+      rejectedWorkerKeys[profile].sort();
+    }
+
+    for (const [key, ceilings] of toolingBoatWorkers) {
       if (ceilings.size > 1 || ceilings.has("ambiguous")) {
-        samples[profile].delete(key);
-        observedParents[profile].add(key);
-        rejectedWorkerKeys[profile].push(key);
+        samples.toolingBoat.delete(key);
       }
     }
-    rejectedWorkerKeys[profile].sort();
-  }
 
-  for (const [key, ceilings] of toolingBoatWorkers) {
-    if (ceilings.size > 1 || ceilings.has("ambiguous")) {
-      samples.toolingBoat.delete(key);
-    }
-  }
-
-  const pruningRunCount = (profile: keyof typeof contributingRuns) => {
-    const counts = new Map<string, number>();
-    for (const run of acceptedRuns) {
-      if (
-        !run.completeInventory ||
-        run.logs.some(
-          (log) =>
-            log.kind === "release-packed" ||
-            (log.kind === "compact" &&
-              (!ciTimingRunnerProfile(log.labels) ||
-                (profile === "boat" &&
-                  ciTimingRunnerProfile(log.labels) === "boat" &&
-                  !isQualifiedBoatTimingLog(normalizeTimingLog(log.text))))),
-        )
-      ) {
-        continue;
+    const pruningRunCount = (profile: keyof typeof contributingRuns) => {
+      const counts = new Map<string, number>();
+      for (const run of acceptedRuns) {
+        if (!run.canPrune || (profile === "boat" && !run.canPruneBoat)) {
+          continue;
+        }
+        const namespaces = pruningNamespaces[profile].get(run.id);
+        for (const namespace of namespaces ?? []) {
+          counts.set(namespace, (counts.get(namespace) ?? 0) + 1);
+        }
       }
-      const namespaces = pruningNamespaces[profile].get(run.id);
-      for (const namespace of namespaces ?? []) {
-        counts.set(namespace, (counts.get(namespace) ?? 0) + 1);
-      }
-    }
-    return counts;
-  };
+      return counts;
+    };
 
-  const measuredOverhead =
-    overhead.length >= 2 ? Math.max(0, Math.min(5, median(overhead))) : undefined;
-  const oldOverhead = previous?.uiE2e.perFileOverheadSeconds;
-  const keepOverhead =
-    measuredOverhead === undefined ||
-    (oldOverhead !== undefined && Math.abs(measuredOverhead - oldOverhead) <= oldOverhead * 0.15);
-  const runIds = acceptedRuns.map((run) => run.id).toSorted((a, b) => a - b);
-  const pullRequestRunIds = acceptedRuns
-    .filter((run) => run.pullRequestMergeRef)
-    .map((run) => run.id);
-  function refitRuntime(profile: CiTimingProfile): RuntimePlacementTiming[] {
-    return Object.entries(
-      refitMap(
-        runtimeSamples[profile],
-        runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
-        pruningRunCount(profile),
+    const measuredOverhead =
+      overhead.length >= 2 ? Math.max(0, Math.min(5, median(overhead))) : undefined;
+    const oldOverhead = previous?.uiE2e.perFileOverheadSeconds;
+    const keepOverhead =
+      measuredOverhead === undefined ||
+      (oldOverhead !== undefined && Math.abs(measuredOverhead - oldOverhead) <= oldOverhead * 0.15);
+    const runIds = acceptedRuns.map((run) => run.id).toSorted((a, b) => a - b);
+    const pullRequestRunIds = acceptedRuns
+      .filter((run) => run.pullRequestMergeRef)
+      .map((run) => run.id);
+    function refitRuntime(profile: CiTimingProfile): RuntimePlacementTiming[] {
+      return Object.entries(
+        refitMap(
+          runtimeSamples[profile],
+          runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
+          pruningRunCount(profile),
+        ),
+      ).map(([identity, measuredSeconds]) =>
+        Object.assign({}, runtimeDescriptors.get(identity)!, { seconds: measuredSeconds }),
+      );
+    }
+    const timings: CiTestTimings = {
+      compactGroupSeconds: {
+        boat: refitMap(
+          samples.boat,
+          previous?.compactGroupSeconds.boat,
+          pruningRunCount("boat"),
+          observedParents.boat,
+        ),
+        blacksmith: refitMap(
+          samples.blacksmith,
+          previous?.compactGroupSeconds.blacksmith,
+          pruningRunCount("blacksmith"),
+          observedParents.blacksmith,
+        ),
+        github: refitMap(
+          samples.github,
+          previous?.compactGroupSeconds.github,
+          pruningRunCount("github"),
+          observedParents.github,
+          2,
+          true,
+        ),
+      },
+      repoE2eFileSeconds: refitMap(
+        samples.repoE2e,
+        previous?.repoE2eFileSeconds,
+        pruningRunCount("repoE2e"),
       ),
-    ).map(([identity, measuredSeconds]) =>
-      Object.assign({}, runtimeDescriptors.get(identity)!, { seconds: measuredSeconds }),
-    );
-  }
-  const timings: CiTestTimings = {
-    compactGroupSeconds: {
-      boat: refitMap(
-        samples.boat,
-        previous?.compactGroupSeconds.boat,
-        pruningRunCount("boat"),
-        observedParents.boat,
+      runtimePlacementTimings: {
+        boat: refitRuntime("boat"),
+        blacksmith: refitRuntime("blacksmith"),
+        github: refitRuntime("github"),
+      },
+      source: options.seedTooling
+        ? `tooling seed from successful pull_request CI merge-ref runs: ${runIds.join(", ")}; retained other timings: ${previous?.source ?? "none"}`
+        : `median of successful timing jobs from ${runIds.length} CI and release-check runs: ${runIds.join(", ")}${pullRequestRunIds.length > 0 ? `; pull_request merge-ref runs: ${[...new Set(pullRequestRunIds)].toSorted((a, b) => a - b).join(", ")}` : ""}`,
+      toolingFileSeconds: {
+        boat: refitMap(
+          samples.toolingBoat,
+          previous?.toolingFileSeconds.boat,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+        blacksmith: refitMap(
+          samples.toolingBlacksmith,
+          previous?.toolingFileSeconds.blacksmith,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+        github: refitMap(
+          samples.toolingGithub,
+          previous?.toolingFileSeconds.github,
+          0,
+          undefined,
+          options.seedTooling ? 1 : 2,
+        ),
+      },
+      uiE2e: {
+        fileSeconds: refitMap(
+          samples.uiE2e,
+          previous?.uiE2e.fileSeconds,
+          pruningRunCount("uiE2e"),
+          changedUiFiles,
+        ),
+        perFileOverheadSeconds: keepOverhead
+          ? (oldOverhead ?? 0)
+          : Math.round(measuredOverhead * 10) / 10,
+      },
+      updatedAt:
+        acceptedRuns
+          .map((run) => run.createdAt.slice(0, 10))
+          .toSorted()
+          .at(-1) ??
+        previous?.updatedAt ??
+        new Date().toISOString().slice(0, 10),
+      version: 1,
+    };
+    const changes: { key: string; old: number | undefined; next: number | undefined }[] = [];
+    const comparedMaps: [string, Record<string, number>, Record<string, number> | undefined][] = [
+      ...CI_TIMING_PROFILES.map(
+        (profile): [string, Record<string, number>, Record<string, number>] => [
+          `runtimePlacementTimings.${profile}`,
+          runtimePlacementSecondsMap(timings.runtimePlacementTimings[profile]),
+          runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
+        ],
       ),
-      blacksmith: refitMap(
-        samples.blacksmith,
+      [
+        "compactGroupSeconds.blacksmith",
+        timings.compactGroupSeconds.blacksmith,
         previous?.compactGroupSeconds.blacksmith,
-        pruningRunCount("blacksmith"),
-        observedParents.blacksmith,
-      ),
-      github: refitMap(
-        samples.github,
-        previous?.compactGroupSeconds.github,
-        pruningRunCount("github"),
-        observedParents.github,
-        2,
-        true,
-      ),
-    },
-    repoE2eFileSeconds: refitMap(
-      samples.repoE2e,
-      previous?.repoE2eFileSeconds,
-      pruningRunCount("repoE2e"),
-    ),
-    runtimePlacementTimings: {
-      boat: refitRuntime("boat"),
-      blacksmith: refitRuntime("blacksmith"),
-      github: refitRuntime("github"),
-    },
-    source: options.seedTooling
-      ? `tooling seed from successful pull_request CI merge-ref runs: ${runIds.join(", ")}; retained other timings: ${previous?.source ?? "none"}`
-      : `median of successful timing jobs from ${runIds.length} CI and release-check runs: ${runIds.join(", ")}${pullRequestRunIds.length > 0 ? `; pull_request merge-ref runs: ${[...new Set(pullRequestRunIds)].toSorted((a, b) => a - b).join(", ")}` : ""}`,
-    toolingFileSeconds: {
-      boat: refitMap(
-        samples.toolingBoat,
-        previous?.toolingFileSeconds.boat,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-      blacksmith: refitMap(
-        samples.toolingBlacksmith,
-        previous?.toolingFileSeconds.blacksmith,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-      github: refitMap(
-        samples.toolingGithub,
-        previous?.toolingFileSeconds.github,
-        0,
-        undefined,
-        options.seedTooling ? 1 : 2,
-      ),
-    },
-    uiE2e: {
-      fileSeconds: refitMap(
-        samples.uiE2e,
-        previous?.uiE2e.fileSeconds,
-        pruningRunCount("uiE2e"),
-        changedUiFiles,
-      ),
-      perFileOverheadSeconds: keepOverhead
-        ? (oldOverhead ?? 0)
-        : Math.round(measuredOverhead * 10) / 10,
-    },
-    updatedAt:
-      acceptedRuns
-        .map((run) => run.createdAt.slice(0, 10))
-        .toSorted()
-        .at(-1) ??
-      previous?.updatedAt ??
-      new Date().toISOString().slice(0, 10),
-    version: 1,
-  };
-  const changes: { key: string; old: number | undefined; next: number | undefined }[] = [];
-  const comparedMaps: [string, Record<string, number>, Record<string, number> | undefined][] = [
-    ...CI_TIMING_PROFILES.map(
-      (profile): [string, Record<string, number>, Record<string, number>] => [
-        `runtimePlacementTimings.${profile}`,
-        runtimePlacementSecondsMap(timings.runtimePlacementTimings[profile]),
-        runtimePlacementSecondsMap(previous?.runtimePlacementTimings[profile]),
       ],
-    ),
-    [
-      "compactGroupSeconds.blacksmith",
-      timings.compactGroupSeconds.blacksmith,
-      previous?.compactGroupSeconds.blacksmith,
-    ],
-    [
-      "compactGroupSeconds.github",
-      timings.compactGroupSeconds.github,
-      previous?.compactGroupSeconds.github,
-    ],
-    [
-      "compactGroupSeconds.boat",
-      timings.compactGroupSeconds.boat,
-      previous?.compactGroupSeconds.boat,
-    ],
-    ["toolingFileSeconds.boat", timings.toolingFileSeconds.boat, previous?.toolingFileSeconds.boat],
-    ["uiE2e.fileSeconds", timings.uiE2e.fileSeconds, previous?.uiE2e.fileSeconds],
-    ["repoE2eFileSeconds", timings.repoE2eFileSeconds, previous?.repoE2eFileSeconds],
-    [
-      "toolingFileSeconds.blacksmith",
-      timings.toolingFileSeconds.blacksmith,
-      previous?.toolingFileSeconds.blacksmith,
-    ],
-    [
-      "toolingFileSeconds.github",
-      timings.toolingFileSeconds.github,
-      previous?.toolingFileSeconds.github,
-    ],
-    [
-      "uiE2e",
-      { perFileOverheadSeconds: timings.uiE2e.perFileOverheadSeconds },
-      oldOverhead === undefined ? undefined : { perFileOverheadSeconds: oldOverhead },
-    ],
-  ];
-  for (const [prefix, next, old] of comparedMaps) {
-    for (const key of new Set([...Object.keys(next), ...Object.keys(old ?? {})])) {
-      const value = next[key];
-      const oldValue = old?.[key];
-      if (value !== oldValue) {
-        changes.push({ key: `${prefix}.${key}`, old: oldValue, next: value });
+      [
+        "compactGroupSeconds.github",
+        timings.compactGroupSeconds.github,
+        previous?.compactGroupSeconds.github,
+      ],
+      [
+        "compactGroupSeconds.boat",
+        timings.compactGroupSeconds.boat,
+        previous?.compactGroupSeconds.boat,
+      ],
+      [
+        "toolingFileSeconds.boat",
+        timings.toolingFileSeconds.boat,
+        previous?.toolingFileSeconds.boat,
+      ],
+      ["uiE2e.fileSeconds", timings.uiE2e.fileSeconds, previous?.uiE2e.fileSeconds],
+      ["repoE2eFileSeconds", timings.repoE2eFileSeconds, previous?.repoE2eFileSeconds],
+      [
+        "toolingFileSeconds.blacksmith",
+        timings.toolingFileSeconds.blacksmith,
+        previous?.toolingFileSeconds.blacksmith,
+      ],
+      [
+        "toolingFileSeconds.github",
+        timings.toolingFileSeconds.github,
+        previous?.toolingFileSeconds.github,
+      ],
+      [
+        "uiE2e",
+        { perFileOverheadSeconds: timings.uiE2e.perFileOverheadSeconds },
+        oldOverhead === undefined ? undefined : { perFileOverheadSeconds: oldOverhead },
+      ],
+    ];
+    for (const [prefix, next, old] of comparedMaps) {
+      for (const key of new Set([...Object.keys(next), ...Object.keys(old ?? {})])) {
+        const value = next[key];
+        const oldValue = old?.[key];
+        if (value !== oldValue) {
+          changes.push({ key: `${prefix}.${key}`, old: oldValue, next: value });
+        }
       }
     }
+    if (previous && changes.length === 0) {
+      timings.source = previous.source;
+      timings.updatedAt = previous.updatedAt;
+    }
+    return {
+      timings,
+      parentSamples: parentSamples.toSorted(
+        (a, b) =>
+          a.runId - b.runId ||
+          a.profile.localeCompare(b.profile) ||
+          a.generationKey.localeCompare(b.generationKey),
+      ),
+      changes: changes.toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+      runIds,
+      rejectedWorkerKeys,
+      contributingRunIds: {
+        blacksmith: [...contributingRuns.blacksmith].toSorted((a, b) => a - b),
+        github: [...contributingRuns.github].toSorted((a, b) => a - b),
+        boat: [...contributingRuns.boat].toSorted((a, b) => a - b),
+        repoE2e: [...contributingRuns.repoE2e].toSorted((a, b) => a - b),
+        uiE2e: [...contributingRuns.uiE2e].toSorted((a, b) => a - b),
+        toolingBlacksmith: [...contributingRuns.toolingBlacksmith].toSorted((a, b) => a - b),
+        toolingGithub: [...contributingRuns.toolingGithub].toSorted((a, b) => a - b),
+        toolingBoat: [...contributingRuns.toolingBoat].toSorted((a, b) => a - b),
+      },
+    };
   }
-  if (previous && changes.length === 0) {
-    timings.source = previous.source;
-    timings.updatedAt = previous.updatedAt;
+  return { addRun, finish };
+}
+
+export function refitTestTimings(
+  runs: CiTimingRun[],
+  previous?: CiTestTimings,
+  options: { seedTooling?: boolean } = {},
+) {
+  const uniqueRuns = new Map<number, CiTimingRun>();
+  for (const run of runs) {
+    const retained = uniqueRuns.get(run.id);
+    if (retained) {
+      retained.logs.push(...run.logs);
+      retained.completeInventory = retained.completeInventory && run.completeInventory;
+      retained.selectedInventory ||= run.selectedInventory;
+      retained.pullRequestMergeRef ||= run.pullRequestMergeRef;
+      retained.changedUiFiles = [
+        ...new Set([...(retained.changedUiFiles ?? []), ...(run.changedUiFiles ?? [])]),
+      ];
+    } else {
+      uniqueRuns.set(run.id, { ...run, logs: [...run.logs] });
+    }
   }
-  return {
-    timings,
-    parentSamples: parentSamples.toSorted(
-      (a, b) =>
-        a.runId - b.runId ||
-        a.profile.localeCompare(b.profile) ||
-        a.generationKey.localeCompare(b.generationKey),
-    ),
-    changes: changes.toSorted((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
-    runIds,
-    rejectedWorkerKeys,
-    contributingRunIds: {
-      blacksmith: [...contributingRuns.blacksmith].toSorted((a, b) => a - b),
-      github: [...contributingRuns.github].toSorted((a, b) => a - b),
-      boat: [...contributingRuns.boat].toSorted((a, b) => a - b),
-      repoE2e: [...contributingRuns.repoE2e].toSorted((a, b) => a - b),
-      uiE2e: [...contributingRuns.uiE2e].toSorted((a, b) => a - b),
-      toolingBlacksmith: [...contributingRuns.toolingBlacksmith].toSorted((a, b) => a - b),
-      toolingGithub: [...contributingRuns.toolingGithub].toSorted((a, b) => a - b),
-      toolingBoat: [...contributingRuns.toolingBoat].toSorted((a, b) => a - b),
-    },
-  };
+  const refit = createTestTimingRefit(previous, options);
+  for (const run of uniqueRuns.values()) {
+    refit.addRun(run);
+  }
+  return refit.finish();
 }

@@ -1,7 +1,6 @@
 import { ErrorCodes, GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionsResolveResult } from "../../../../packages/gateway-protocol/src/index.js";
-import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
@@ -12,7 +11,8 @@ import {
   resolveUiSessionRowAgentId,
 } from "../../lib/sessions/session-key.ts";
 import {
-  parseSessionChangedEvent,
+  readSessionChangedEvent,
+  type SessionChangedEventInfo,
   sessionChangedSnapshots,
 } from "../../lib/sessions/session-row-reconcile.ts";
 import type { SessionConnectionScope, SessionRowTarget } from "../../lib/sessions/session-types.ts";
@@ -140,41 +140,36 @@ export class SubagentsPanelSelection {
     this.checkInspectedMembership();
   }
 
-  handleEvent(event: GatewayEventFrame): void {
-    if (event.event !== "sessions.changed" || !this.target) {
+  handleSessionChange(payload: unknown, info: SessionChangedEventInfo | null): void {
+    const check = this.missingInspection;
+    if (!this.target || !check) {
       return;
     }
-    const info = parseSessionChangedEvent(event.payload)?.[0];
-    const inspected = this.target?.key;
-    const envelope = asOptionalRecord(event.payload);
-    const targets = this.missingInspection?.targets ?? [];
     const coversAgent = (agent: string, changed: unknown) =>
       typeof changed !== "string" || normalizeAgentId(changed) === normalizeAgentId(agent);
-    if (
-      inspected &&
-      !this.placements.has(inspected) &&
-      ((!info &&
-        envelope &&
-        targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
-        sessionChangedSnapshots(event.payload).some((payload) => {
-          const changed = parseSessionChangedEvent(payload)?.[0];
-          return (
-            changed &&
-            !changed.isAncestorReference &&
-            targets.some(
-              (target) =>
-                areUiSessionKeysEquivalent(target.key, changed.key) &&
-                coversAgent(target.agentId, changed.agentId),
-            )
-          );
-        }))
-    ) {
-      if (this.missingInspection && !this.missingInspection.settled) {
-        this.missingInspection.invalidated = true;
-      } else {
-        this.missingInspection = undefined;
-        this.checkInspectedMembership();
-      }
+    const envelope = !info && asOptionalRecord(payload);
+    const affected =
+      (envelope && check.targets.some((target) => coversAgent(target.agentId, envelope.agentId))) ||
+      sessionChangedSnapshots(payload, "skip-refs").some((snapshot) => {
+        const changed = snapshot === payload ? info : readSessionChangedEvent(snapshot);
+        return (
+          changed &&
+          !changed.isAncestorReference &&
+          check.targets.some(
+            (target) =>
+              areUiSessionKeysEquivalent(target.key, changed.key) &&
+              coversAgent(target.agentId, changed.agentId),
+          )
+        );
+      });
+    if (!affected) {
+      return;
+    }
+    if (!check.settled) {
+      check.invalidated = true;
+    } else {
+      this.missingInspection = undefined;
+      this.checkInspectedMembership();
     }
   }
 

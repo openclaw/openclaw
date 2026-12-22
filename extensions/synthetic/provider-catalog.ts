@@ -1,4 +1,7 @@
-import type { OpenAICompatibleModelDiscoveryOptions } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  buildOpenAICompatibleLiveModels,
+  type OpenAICompatibleModelDiscoveryOptions,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
@@ -44,13 +47,10 @@ function projectSyntheticModels(
     if (
       !record ||
       !id ||
-      id.length > 512 ||
       /[\s\p{Cc}]/u.test(id) ||
       !contextWindow ||
       !input.includes("text") ||
-      !filterStringEntries(record.output_modalities).includes("text") ||
-      record.deprecated === true ||
-      record.active === false
+      !filterStringEntries(record.output_modalities).includes("text")
     ) {
       continue;
     }
@@ -58,7 +58,7 @@ function projectSyntheticModels(
     const features = filterStringEntries(record.supported_features);
     const efforts = filterStringEntries(asOptionalRecord(record.reasoning_parameters)?.efforts);
     const pricing = asOptionalRecord(record.pricing);
-    models.set(id, {
+    const model: ModelDefinitionConfig = {
       ...seed,
       id,
       name: normalizeOptionalString(record.name) ?? id,
@@ -80,7 +80,16 @@ function projectSyntheticModels(
       ...(Array.isArray(record.supported_features)
         ? { compat: { ...seed?.compat, supportsTools: features.includes("tools") } }
         : {}),
+    };
+    // Synthetic owns limits and prices. Use the shared task checks on that
+    // exact model so text output alone cannot turn a reranker into chat.
+    const [classified] = buildOpenAICompatibleLiveModels([record], {
+      ...fallback,
+      models: [model],
     });
+    if (classified) {
+      models.set(id, classified);
+    }
   }
   return [...models.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }

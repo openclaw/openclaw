@@ -91,7 +91,7 @@ async function collectOrphanBranches(
     return result;
   }
   const [records, pending, worktrees] = await Promise.all([
-    readRegistryWorktrees(params.env),
+    readRegistryWorktrees(params.env, { unordered: true }),
     readPendingWorktrees(params.env),
     listGitWorktrees(repoRoot, options),
   ]);

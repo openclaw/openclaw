@@ -9,129 +9,70 @@ title: "System"
 
 # `openclaw system`
 
-System-level helpers for the Gateway: enqueue system events, control migrated
-monitor jobs through legacy interfaces, and view presence.
-
-All `system` subcommands use Gateway RPC and accept the shared client flags:
-
-| Flag                    | Default                              | Description                                                                                                                                                                                            |
-| ----------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `--url <url>`           | `gateway.remote.url` when configured | Gateway WebSocket URL.                                                                                                                                                                                 |
-| `--port <port>`         | none                                 | Local Gateway port.                                                                                                                                                                                    |
-| `--token <token>`       | none                                 | Gateway token (if required).                                                                                                                                                                           |
-| `--password <password>` | none                                 | Gateway password (if required).                                                                                                                                                                        |
-| `--timeout <ms>`        | `30000`                              | RPC timeout in milliseconds.                                                                                                                                                                           |
-| `--expect-final`        | off                                  | Accepted as a shared client flag, but has no effect on system commands.                                                                                                                                |
-| `--json`                | off                                  | Output JSON. `heartbeat last/enable/disable` and `system presence` always print the raw RPC JSON payload regardless of this flag; `system event` uses it to switch between JSON and a plain `ok` line. |
-
-## Common commands
+Send system events to an agent, control migrated heartbeat jobs, and view presence.
+All commands need a running Gateway.
 
 ```bash
 openclaw system event --text "Check for urgent follow-ups" --mode now
-openclaw system event --text "Check for urgent follow-ups" --url ws://127.0.0.1:18789 --token "$OPENCLAW_GATEWAY_TOKEN"
+openclaw system event --text "Deploy finished" --session-key agent:ops:main --mode now
 openclaw system heartbeat enable
 openclaw system heartbeat last
 openclaw system presence
 ```
 
+All subcommands accept these flags:
+
+| Flag                    | Default                              | Description                                                           |
+| ----------------------- | ------------------------------------ | --------------------------------------------------------------------- |
+| `--url <url>`           | `gateway.remote.url` when configured | Gateway WebSocket URL.                                                |
+| `--port <port>`         | none                                 | Local Gateway port.                                                   |
+| `--token <token>`       | none                                 | Gateway token (if required).                                          |
+| `--password <password>` | none                                 | Gateway password (if required).                                       |
+| `--timeout <ms>`        | `30000`                              | RPC timeout in milliseconds.                                          |
+| `--expect-final`        | off                                  | Accepted, but has no effect here.                                     |
+| `--json`                | off                                  | JSON output for `system event`. The other commands always print JSON. |
+
 ## `system event`
 
-Use `--mode now` to submit a system event to ordinary session execution. It
-targets the **main** session by default and waits behind existing work. The
-legacy default mode, `next-heartbeat`, waits for a suitable scheduled
-automation for that session. It reports an error if no eligible automation exists.
-A run-once watcher that is already running cannot receive a new deferred event.
-Another eligible reminder receives it instead, or the command reports the same
-no-eligible-automation error.
-Omit `--session-key` to queue a deferred event before the first main chat.
-Accepting it creates the conversation. If an earlier webhook is waiting for its
-reminder to open main after an upgrade, let that reminder run before retrying.
-If the reminder cannot run, adjust its active hours or schedule. Disabling it discards the waiting notice.
-When that automation is due, your event starts a separate turn with your
-permissions. The scheduled automation keeps its own permissions and instructions.
-A one-shot reminder can receive the event even if it must wait for its active
-hours. If another reminder can run before that window opens, it can receive the
-notice instead. When both one-shots must wait, the one whose window opens first
-can receive the notice even if it was due later. A reminder with an empty window
-(equal start and end) cannot. An exact cron reminder using the same time zone as its active hours
-is skipped as a receiver if none of its scheduled hours and minutes fall inside
-that window. For staggered UTC cron reminders, the check includes the actual
-per-reminder delay and scheduled seconds.
-For interval reminders with UTC active hours, the CLI checks both the original
-schedule and the next run. It can still assign the event to a reminder if only
-the original schedule fits. If a delay shifts every later run outside the
-window, the event can wait indefinitely.
-If a cron reminder’s next run is outside its active hours, another reminder can
-receive the notice while the first one is still outside its active hours, even
-if the first reminder skips several scheduled runs. This also works
-when the schedule and active hours use different time zones.
-An interval reminder also lets another reminder carry the notice before its next
-active window opens, without predicting when the interval will next run.
-If the Gateway restarts before that automation runs, the event stays with it
-when the original sign-in can be recovered. If the sign-in was not saved,
-including for events accepted before requester tracking, the Gateway refuses the
-event. The original conversation shows a notice asking you to submit it again.
-The same applies if your permissions or sign-in end before the event starts.
-If you change a reminder’s schedule, its pending notice follows the rescheduled run, even if you switch between a repeating reminder and a one-shot.
-Disabling or removing the job discards its pending notices.
-It does not move to another reminder or to the next user message.
-Use an explicit automation schedule when you need delayed work.
+| Flag                         | Description                                                                                                  |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `--text <text>`              | Event text. Required.                                                                                        |
+| `--mode <mode>`              | `now`, or `next-heartbeat` (default).                                                                        |
+| `--session-key <sessionKey>` | Target session, such as `agent:ops:main`. Default: the agent's main session. Subagent sessions are rejected. |
 
-The command returns when the Gateway accepts the event, not when execution or
-delivery finishes. `--expect-final` does not wait for an agent response.
+The command returns when the Gateway accepts the event. It does not wait for the
+agent to finish. Ordinary system events are not saved across Gateway restarts.
 
-Pass `--session-key` to target a specific session, for example to relay an
-async-task completion back to the channel that started it. Prefer an
-agent-qualified key. For example, if the `ops` agent is configured:
+- **`--mode now`** runs the event after any work already in progress. Use this for
+  most cases.
+- **`--mode next-heartbeat`** holds the event until a scheduled automation of that
+  session is due, then runs it as a separate turn with your permissions. The
+  command fails if no suitable automation exists. With `--session-key`, the event
+  runs immediately instead.
 
-```bash
-openclaw system event --text "Deploy finished" --session-key agent:ops:main --mode now
-```
+A held event can be lost or delayed:
 
-A targeted event stays with the selected session. Events assigned to another
-session or a scheduled job stay with their own execution owner.
+- Disabling or removing the automation discards it.
+- An automation whose runs fall outside its active hours can delay it.
+- After a Gateway restart, or if your sign-in or permissions end, the Gateway can
+  refuse the event. The conversation then shows a notice asking you to send it
+  again.
 
-<Note>
-**Timing exception with `--session-key`:** when `--session-key` is supplied,
-`--mode next-heartbeat` collapses to an immediate targeted wake instead of
-waiting for the next scheduled tick. Prefer `--mode now` to state that intent
-explicitly. Create an automation when you want delayed delivery.
-</Note>
-
-Flags:
-
-- `--text <text>`: required system event text.
-- `--mode <mode>`: `now` or `next-heartbeat` (default).
-- `--session-key <sessionKey>`: optional; target a specific agent session
-  instead of the agent's main session. The Gateway rejects malformed
-  agent-qualified keys, keys for unknown agents, targets that conflict with the
-  caller's agent scope, and subagent sessions. Rejected targets do not fall back
-  to the main session.
+To run work at a set time, create an [automation](/automation/cron-jobs) instead.
 
 ## `system heartbeat last|enable|disable`
 
-- `last`: show the last compatibility heartbeat event.
-- `enable`: enable the migrated/default proactive jobs recorded by setup or Doctor.
-- `disable`: disable those jobs.
+- `last`: show the last heartbeat event.
+- `enable` / `disable`: turn on or off the proactive jobs that setup or Doctor
+  created from heartbeat settings.
 
-These compatibility controls do not affect unrelated automations and do not
-recreate deleted jobs. If no converted/default job remains, use ordinary
-`openclaw automations` commands or run Doctor to finish a pending migration.
+These commands do not affect other automations or recreate deleted jobs. If no
+such job remains, use `openclaw automations`, or run Doctor to finish a pending
+migration.
 
 ## `system presence`
 
-List the current system presence entries the Gateway knows about (nodes,
-instances, and similar status lines).
-
-## Notes
-
-- Requires a running Gateway reachable by your current config (local or
-  remote).
-- Ordinary system events are not saved across restarts.
-- Ctrl-C or SIGTERM cancels a pending `system presence` or `system heartbeat last`
-  query without printing a late response. The CLI exits with status 130 or 143.
-  System events and heartbeat changes already sent to the Gateway keep waiting
-  for their acceptance receipt during cleanup.
+List the presence entries the Gateway knows about, such as nodes and instances.
 
 ## Related
 

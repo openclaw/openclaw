@@ -3,24 +3,16 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import { AsyncContext } from "../shared/async-context.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 
-export type AgentDatabasePreparedIntegrity = {
-  agentId: string;
-  path: string;
-  env: NodeJS.ProcessEnv;
-  identity: string;
-  birthtime: string;
-  integrityVerifiedAt?: number;
-};
-
 export type AgentInputRecoveryAdmission = {
   sessions: ReadonlyMap<string, Promise<void>>;
   completion: Promise<void>;
   prioritize?: (sessionKey: string) => void;
-  deferred?: ReadonlyMap<string, () => Promise<void>>;
+  deferred?: ReadonlyMap<string, () => Promise<void>> & {
+    readonly pending?: ReadonlySet<Promise<void>>;
+  };
 };
 
 export type AgentDatabasePreparation = {
-  observePreparedIntegrity?: (prepared: AgentDatabasePreparedIntegrity) => void;
   readonly hasPendingAgents: boolean;
   registerInputRecovery(agentId: string, recovery: AgentInputRecoveryAdmission): void;
   isAgentInputRecoveryPending(agentId: string): boolean;
@@ -43,6 +35,7 @@ const preparation = new AsyncContext<() => AgentDatabasePreparation | undefined>
 const inputRecovery = new AsyncContext<{
   owner: AgentDatabasePreparation;
   agentId: string;
+  sessionKey?: string;
   active: boolean;
 }>(Symbol("agentInputRecovery"));
 
@@ -62,15 +55,28 @@ export async function withAgentInputRecovery<T>(
   }
 }
 
+export function continueAgentInputRecovery<T>(
+  sessionKey: string,
+  run: () => Promise<T>,
+): Promise<T> {
+  const current = inputRecovery.getStore();
+  if (!current?.active) {
+    return run();
+  }
+  const scope = { ...current, sessionKey };
+  const completion = inputRecovery.run(scope, run);
+  const release = () => {
+    scope.active = false;
+  };
+  void completion.then(release, release);
+  return completion;
+}
+
 export function withAgentDatabasePreparationContext<T>(
   resolveOwner: () => AgentDatabasePreparation | undefined,
   run: () => T,
 ): T {
   return preparation.getStore() === resolveOwner ? run() : preparation.run(resolveOwner, run);
-}
-
-export function captureAgentDatabaseIntegrityObserver() {
-  return preparation.getStore()?.()?.observePreparedIntegrity;
 }
 
 export function waitForAgentDatabasePreparation(
@@ -123,6 +129,7 @@ export function waitForAgentInputAdmission(
     return (
       recovery?.active &&
       recovery.owner === owner &&
+      (recovery.sessionKey === undefined || recovery.sessionKey === options.sessionKey) &&
       recovery.agentId === normalizeAgentId(selected)
     );
   };

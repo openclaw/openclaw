@@ -352,18 +352,47 @@ class SessionPrefetcher {
   }
 }
 
+function snapshotHostFor(source: SessionPrefetchContext): ChatSnapshotKeyHost {
+  return {
+    settings: source.gateway.connection,
+    client: source.gateway.snapshot.client,
+    assistantAgentId: source.gateway.snapshot.assistantAgentId,
+    agentsList: source.agents.state.agentsList,
+    hello: source.gateway.snapshot.hello,
+  };
+}
+
 export function createSessionPrefetch(
   host: HTMLElement,
   cache: ChatMessageCache,
   snapshotStore: SessionSnapshotStore,
   readContext: () => SessionPrefetchContext | undefined,
-): () => void {
+): {
+  sync: () => void;
+  warm: (sessionKey: string, agentId?: string) => Promise<unknown> | undefined;
+} {
   const prefetcher = new SessionPrefetcher(cache, snapshotStore);
   let context: SessionPrefetchContext | undefined;
   let subscriptions: Array<() => void> = [];
   let intentSessionKey: string | null = null;
+  let intentWarmTimer: ReturnType<typeof setTimeout> | undefined;
   let paneRoot: Element;
   let paneListeners: AbortController | undefined;
+
+  // Reads the stored snapshot only; the network refresh stays with the prefetcher's own rules.
+  function warm(sessionKey: string, agentId?: string): Promise<unknown> | undefined {
+    const source = context ?? readContext();
+    if (!source) {
+      return undefined;
+    }
+    const snapshotKey = resolveChatSnapshotKey(snapshotHostFor(source), {
+      sessionKey,
+      agentId:
+        agentId ??
+        source.sessions.state.result?.sessions.find((row) => row.key === sessionKey)?.agentId,
+    });
+    return getSessionCacheValue(cache, snapshotKey) ? undefined : snapshotStore.warm(snapshotKey);
+  }
 
   function clearSubscriptions(): void {
     for (const unsubscribe of subscriptions) {
@@ -410,30 +439,30 @@ export function createSessionPrefetch(
         (pane) => pane.presented !== false && pane.transcriptLoading === true,
       ),
       rows: source.sessions.state.result?.sessions ?? null,
-      snapshotHost: {
-        settings: source.gateway.connection,
-        client: source.gateway.snapshot.client,
-        assistantAgentId: source.gateway.snapshot.assistantAgentId,
-        agentsList: source.agents.state.agentsList,
-        hello: source.gateway.snapshot.hello,
-      },
+      snapshotHost: snapshotHostFor(source),
     });
     prefetcher.connect();
   }
 
   function handleNavigationIntent(event: Event): void {
-    const row = event
-      .composedPath()
-      .find(
-        (target): target is HTMLElement =>
-          target instanceof HTMLElement && target.hasAttribute("data-session-key"),
-      );
+    const path = event.composedPath();
+    const row = path.find(
+      (target): target is HTMLElement =>
+        target instanceof HTMLElement && target.hasAttribute("data-session-key"),
+    );
     if (row && row.closest("openclaw-app-shell") !== paneRoot.closest("openclaw-app-shell")) {
       return;
     }
-    const sessionKey = row?.dataset.sessionKey ?? null;
+    const sidebarAction =
+      row?.classList.contains("sidebar-recent-session") &&
+      !path.some((target) => target instanceof HTMLAnchorElement && target.parentElement === row);
+    const sessionKey = sidebarAction ? null : (row?.dataset.sessionKey ?? null);
     if (sessionKey !== intentSessionKey) {
       intentSessionKey = sessionKey;
+      clearTimeout(intentWarmTimer);
+      intentWarmTimer = sessionKey
+        ? setTimeout(() => void warm(sessionKey), SESSION_PREFETCH_INTENT_DELAY_MS)
+        : undefined;
       syncSnapshot();
     }
   }
@@ -454,11 +483,12 @@ export function createSessionPrefetch(
   }
 
   onCleanup(() => {
+    clearTimeout(intentWarmTimer);
     paneListeners?.abort();
     clearSubscriptions();
     prefetcher.disconnect();
   });
   sync();
   prefetcher.connect();
-  return sync;
+  return { sync, warm };
 }

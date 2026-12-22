@@ -19,6 +19,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayRootWorkReleaseObserver } from "../../process/gateway-work-admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { MEDIA_ONLY_USER_TEXT } from "../../sessions/user-turn-media.js";
 import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
@@ -38,6 +39,7 @@ import {
 } from "./queue.js";
 import { createQueueTestRun } from "./queue.test-helpers.js";
 import { clearFollowupQueue, getExistingFollowupQueue } from "./queue/state.js";
+import { bindQueuedMessageRefresh } from "./queued-message-refresh.js";
 import { createTypingController } from "./typing.js";
 
 vi.mock("./agent-runner-execution.js", () => ({ executeAgentTurn: vi.fn() }));
@@ -307,6 +309,72 @@ describe("followup queue durable input consumption", () => {
     expect((await pending()).items).toEqual([]);
     expectWrites(first, second);
   });
+
+  it.for(["/updated", ""])(
+    "rereads a waiting caption after failed staging: %j",
+    async (latest, { signal }) => {
+      const { createFollowupRunner } = await import("./followup-runner.js");
+      const beforeMessageWrite = vi.fn(
+        ({ message }: { message: PersistedUserTurnMessage }) => message,
+      );
+      beforeMessageWrite.mockImplementationOnce(() => {
+        throw new Error("busy");
+      });
+      const recorder = createUserTurnTranscriptRecorder({
+        input: {
+          text: "",
+          idempotencyKey: "edit:user",
+          media: [{ path: "/tmp/photo.png", contentType: "image/png" }],
+        },
+        target: { ...scope(), sessionEntry: undefined, config },
+        beforeMessageWrite,
+        updateMode: "none",
+      });
+      recorders.push(recorder);
+      const read = vi.fn(async () => latest).mockResolvedValueOnce("temporary caption");
+      const prefix = "[media attached: photo.png]\n";
+      const prompt = prefix + MEDIA_ONLY_USER_TEXT;
+      const run = createQueueTestRun(
+        {
+          prompt,
+          transcriptPrompt: prompt,
+          summaryLine: "",
+          messageId: "edit",
+          userTurnTranscriptRecorder: recorder,
+          turnAdoptionLifecycle: {
+            admission: "exclusive",
+            onAdopted() {},
+            queuedMessage: { original: "", read },
+          },
+        },
+        { agentId: "main", sessionKey, sessionId, config },
+      );
+      bindQueuedMessageRefresh(run, {});
+      vi.mocked(executeAgentTurn).mockImplementation(async ({ followupRun }) => {
+        const message = await followupRun.userTurnTranscriptRecorder?.resolveMessage();
+        assert(message);
+        await appendTranscriptMessage(scope(), { message });
+        return { runId: "edited", outcome: { kind: "rejected", payload: { text: "done" } } };
+      });
+      enqueue(run);
+      scheduleFollowupDrain(
+        sessionKey,
+        createFollowupRunner({
+          storePath: fixture.storePath(),
+          sessionKey,
+          typingMode: "never",
+          defaultModel: "gpt-test",
+        }),
+      );
+      await withinTest(run.controllerInput!.settlement.promise, signal);
+      const expected = latest ? prefix + latest : prompt;
+      expect(executeAgentTurn).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ commandBody: expected, transcriptCommandBody: expected }),
+      );
+      expect(await loadMessages()).toMatchObject([{ message: { content: latest } }]);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("keeps unstaged input out of an already-approved collect group", async () => {
     const staged = await createStagedRun("staged");

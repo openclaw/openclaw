@@ -11,7 +11,8 @@ it("selects CommonJS chunks from the package inventory without consulting unlist
   const root = directories.make("openclaw-runtime-chunks-");
   const sources: Record<string, string> = {
     "dist/entry.mjs": `const load = () => {};
-load("./used"); load("./directory"); load("./main"); load("./unlisted");
+${'load("./used");\n'.repeat(400_000)}
+import("./used.js"); load("./directory"); load("./main"); load("./unlisted");
 String("."); String(".sqlite");`,
     "dist/used.js": "export const used = true;",
     "dist/directory/index.js": "export const directory = true;",

@@ -427,7 +427,13 @@ def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
                     start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
                     stderr.seek(start)
                     tail = stderr.read(16384)
-                    retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                    tail = tail if start else b"\n" + tail
+                    # Exclude a potentially clipped first line from the paired diagnostic.
+                    lines = tail.splitlines()[1:]
+                    retryable = b"\nerror: RPC failed; curl 56 " in tail or (
+                        b"fatal: early EOF" in lines
+                        and b"fatal: fetch-pack: invalid index-pack output" in lines
+                    )
                 if not retryable:
                     raise
             finally:
@@ -507,6 +513,7 @@ def checkout_harness(sha):
         "scripts/lib/actions-artifact-archive.mjs",
         "scripts/lib/plain-gh.mjs",
         "scripts/lib/changed-path-facts.mjs",
+        "scripts/lib/ci-test-observation-paths.mts",
         "scripts/lib/ci-test-observations.mjs",
         "scripts/lib/ci-ios-smoke-plan.mjs",
         "scripts/lib/ci-node-test-capacity.mts",

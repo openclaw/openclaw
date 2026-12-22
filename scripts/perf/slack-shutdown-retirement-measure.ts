@@ -91,7 +91,7 @@ try {
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
   abort.abort();
-  await gracefulStopSlackApp(app, socketClient);
+  await gracefulStopSlackApp(app);
   const stopMs = performance.now() - started;
   const retiring = retirePluginCache(cache);
   void retiring.catch(() => {});

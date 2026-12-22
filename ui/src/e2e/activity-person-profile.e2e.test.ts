@@ -497,7 +497,6 @@ suite.define(() => {
         const activity = page.locator("openclaw-activity-page");
         expect(await activity.locator(".page-title").textContent()).toBe("Activity");
         expect(await activity.locator(".page-subtitle").isVisible()).toBe(false);
-        expect(await activity.locator(".activity-pulse").count()).toBe(0);
         expect(await activity.locator(".activity-feed__people-trigger").textContent()).toBe(
           "All sessions",
         );
@@ -1199,7 +1198,6 @@ suite.define(() => {
         expect(media).toEqual([
           `/api/chat/media/outgoing/${encodeURIComponent(key)}/badge-attachment/thumbnail?mediaTicket=ticket-1&v=5&width=480`,
         ]);
-        expect(media.some((url) => url.includes("/full"))).toBe(false);
       },
     ));
 

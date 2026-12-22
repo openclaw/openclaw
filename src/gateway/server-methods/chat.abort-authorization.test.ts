@@ -52,8 +52,8 @@ function expectResult(
 
 function invokeLifecycle(
   context: Parameters<typeof invokeChatAbortHandler>[0]["context"],
-  request: Parameters<typeof invokeChatAbortHandler>[0]["request"] = { sessionKey: "main" },
-  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]> = {},
+  request: Parameters<typeof invokeChatAbortHandler>[0]["request"],
+  options: Partial<Parameters<typeof invokeChatAbortHandler>[0]>,
 ) {
   return invokeChatAbortHandler({
     handler: handleChatAbortRequestWithLifecycle,
