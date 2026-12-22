@@ -1,5 +1,6 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -161,15 +162,16 @@ it.for([
             }
             const cause = new WorkerTaskError("worker task capacity reached", "overloaded");
             return {
+              id: randomUUID(),
               cancel: () => false,
-              accepted: Promise.resolve({ ok: false, cause }),
+              accepted: Promise.resolve({ ok: false, error: cause.message, cause }),
               settled: Promise.resolve({
                 status: "failed",
                 executionStarted: false,
                 delivered: false,
                 error: cause.message,
               }),
-            } as ReturnType<typeof enqueue>;
+            };
           });
         }
         let reads = roomy || crowded || refused ? undefined : fillSessionReadQueue();
@@ -192,9 +194,7 @@ it.for([
             const now = Date.now.bind(Date);
             let hours = 0;
             {
-              using _clock = vi
-                .spyOn(Date, "now")
-                .mockImplementation(() => now() + hours * 3_600_000);
+              using _ = vi.spyOn(Date, "now").mockImplementation(() => now() + hours * 3_600_000);
               // Later refusals must not start the three hours again.
               for (hours of [0, 1, 2]) {
                 const before = wakes.mock.calls.length;
