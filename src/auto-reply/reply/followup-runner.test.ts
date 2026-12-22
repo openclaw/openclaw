@@ -206,6 +206,25 @@ describe("createFollowupRunner", () => {
     },
   );
 
+  it("reports partial visibility without confirming a queued reply", async () => {
+    const end = vi.fn();
+    const onObservedReplyDelivery = vi.fn();
+    turn.queued.deliveryCorrelations = [{ begin: () => end }];
+    state.execute.mockResolvedValue(createExecution());
+    state.deliver.mockImplementationOnce(async ({ onObservedReplyDelivery: observe }) => {
+      await observe(false);
+      return { kind: "pending", payloads: [] };
+    });
+    await createRunner({ opts: { onObservedReplyDelivery } })(turn.queued);
+    expect(onObservedReplyDelivery).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledExactlyOnceWith({
+      visibleReplySent: false,
+      failed: false,
+      completed: true,
+      transportPending: true,
+    });
+  });
+
   it("reads the current transcript without borrowing the interrupted turn's admission fence", async () => {
     const admission = {
       agentId: "agent",

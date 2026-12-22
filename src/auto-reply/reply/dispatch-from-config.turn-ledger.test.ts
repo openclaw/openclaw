@@ -1,5 +1,6 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-types.js";
 import { createReplyTurnLedger } from "./dispatch-from-config.turn-ledger.js";
 import { isReplyDispatchDeliveryError } from "./reply-dispatch-outcome.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
@@ -83,6 +84,36 @@ it("does not authorize another final after an adapter copies a terminal payload"
   expect(ledger.hasObservedDelivery()).toBe(true);
   expect(ledger.resolveTerminalDelivery()).toBe("pending");
 });
+
+const unsent = new PlatformMessageNotDispatchedError("offline", {
+  cause: new Error("no socket"),
+  retryable: "when_connected",
+});
+it.each([
+  ["partial", { ok: false, delivered: true }, true, "pending", false],
+  ["acknowledged", { ok: true, delivered: true }, true, "delivered", false],
+  ["failed", { ok: false, delivered: false }, false, "pending", false],
+  ["internal only", { ok: true, delivered: false }, false, "missing", true],
+  ["unsent", { ok: false, delivered: false, cause: unsent }, false, "missing", true],
+  [
+    "held unsent",
+    { ok: false, delivered: false, cause: unsent, queueCustody: "held" },
+    false,
+    "pending",
+    false,
+  ],
+  ["ambiguous", { ok: false, delivered: false, ambiguous: true }, false, "pending", false],
+] as const)(
+  "separates routed visibility, completion and replay: %s",
+  (name, result, observed, terminal, fallback) => {
+    const ledger = createReplyTurnLedger(createUntrackedDispatcher());
+    ledger.recordRoutedDelivery("final", { text: "answer" }, result);
+    expect(ledger.hasObservedDelivery()).toBe(observed);
+    expect(ledger.hasObservedPartialDelivery()).toBe(name === "partial");
+    expect(ledger.resolveTerminalDelivery()).toBe(terminal);
+    expect(ledger.canAttemptFallback()).toBe(fallback);
+  },
+);
 
 it("records routed settlements only when delivered and contentful", () => {
   const ledger = createReplyTurnLedger(createUntrackedDispatcher());

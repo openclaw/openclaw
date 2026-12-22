@@ -169,14 +169,16 @@ export function createFollowupRunner(
         ),
       );
     };
+    let observed = false;
     let visibleReplySent = false;
     let deliveryPending = false;
     let sourceRetryPending = false;
-    const onObservedReplyDelivery = async () => {
-      if (visibleReplySent) {
+    const onObservedReplyDelivery = async (complete = true) => {
+      visibleReplySent ||= complete;
+      if (observed) {
         return;
       }
-      visibleReplySent = true;
+      observed = true;
       await defaults.opts?.onObservedReplyDelivery?.();
     };
     const deliverProgress = async (

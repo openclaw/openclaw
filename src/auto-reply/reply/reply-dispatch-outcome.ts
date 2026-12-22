@@ -102,7 +102,7 @@ export function resolveRoutedReplyDeliveryOutcome(result: {
     return "failed-deliver";
   }
   if (result.delivered) {
-    return "delivered";
+    return result.ok ? "delivered" : "failed-deliver";
   }
   if (result.queueCustody === "held") {
     return "recovery-owned";

@@ -409,8 +409,8 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           deliveredBlock.needsFinalDelivery = false;
         }
       };
-      const recordPendingDelivery = (tracksVisibleText: boolean) => {
-        recordVisibleBlock(tracksVisibleText, false);
+      const recordPendingDelivery = (tracksVisibleText: boolean, visible = false) => {
+        recordVisibleBlock(tracksVisibleText, visible);
         // Coverage belongs to this payload. Hidden text and independent final audio
         // remain deliverable, and commentary never stands in for an answer.
         const pendingAnswer =
@@ -505,7 +505,7 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
           deliveredBlock.needsFinalDelivery = false;
         }
         if (pending) {
-          recordPendingDelivery(tracksVisibleText);
+          recordPendingDelivery(tracksVisibleText, result.delivered && !result.ambiguous);
           return true;
         }
         if (shouldRetryReplyDispatch(outcome) && hasFinalTtsMedia && ttsPayload.text?.trim()) {
@@ -543,13 +543,6 @@ export async function createAcpDispatchDeliveryCoordinator(params: AcpDispatchDe
             state.deliveredVisibleText = true;
           }
           return true;
-        }
-        if (!result.ok) {
-          logVerbose(
-            `dispatch-acp: route-reply (acp/${sendKind}) partially failed after delivery: ${
-              result.error ?? "unknown error"
-            }`,
-          );
         }
         if (sendKind === "tool" && meta?.toolCallId && result.messageId) {
           state.toolMessageByCallId.set(meta.toolCallId, {

@@ -1,9 +1,16 @@
 // Loaded with the dispatch suite so released visibility contracts share its mocked module graph.
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
+import { setReplyPayloadMetadata } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
-import { createDispatcher, hookMocks } from "./dispatch-from-config.shared.test-harness.js";
+import {
+  createDispatcher,
+  hookMocks,
+  emptyConfig,
+  mocks,
+  transcriptMocks,
+} from "./dispatch-from-config.shared.test-harness.js";
 import {
   automaticGroupReplyConfig,
   dispatchReplyFromConfig,
@@ -92,6 +99,46 @@ describe("reply dispatch live visibility contracts", () => {
       expect(activeDuringOffRun).toBe(false);
     },
   );
+
+  it("does not confirm or resend a partial routed reply", async () => {
+    setNoAbort();
+    const text = "first part and missing tail";
+    const onFinalDeliverySuccess = vi.fn();
+    const reply = setReplyPayloadMetadata(
+      { text },
+      {
+        onFinalDeliverySuccess,
+        deliverDespiteSourceReplySuppression: true,
+        sourceReplyTranscriptMirror: {
+          sessionKey: "agent:main:main",
+          agentId: "main",
+          text,
+          idempotencyKey: "partial-reply",
+        },
+      },
+    );
+    mocks.routeReply.mockClear();
+    mocks.routeReply.mockResolvedValueOnce({ ok: false, delivered: true, messageId: "first" });
+    transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
+    const result = await dispatchReplyFromConfig({
+      ctx: buildTestCtx({
+        Provider: "exec-event",
+        Surface: "exec-event",
+        OriginatingChannel: "slack",
+        OriginatingTo: "channel:C123",
+        SessionKey: "agent:main:main",
+      }),
+      cfg: emptyConfig,
+      dispatcher: createDispatcher(),
+      replyResolver: async () => reply,
+    });
+
+    expect(mocks.routeReply).toHaveBeenCalledTimes(1);
+    expect(result.counts.final).toBe(0);
+    expect(result.observedReplyDelivery).toBe(true);
+    expect(onFinalDeliverySuccess).not.toHaveBeenCalled();
+    expect(transcriptMocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
+  });
 
   it.each(["sync", "async"] as const)(
     "exposes live %s group tool-summary state to reply_dispatch hooks",

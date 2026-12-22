@@ -614,7 +614,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
       : {}),
-    ...(getObservedReplyDelivery() ? { observedReplyDelivery: true } : {}),
+    ...(getObservedReplyDelivery() || turnLedger.hasObservedPartialDelivery()
+      ? { observedReplyDelivery: true }
+      : {}),
     ...(replyAdmission?.status === "accepted" ? { deferredToActiveRun: replyAdmission.mode } : {}),
     ...(completion.outcome === "missing" &&
     missingReplyNoticeAllowed &&

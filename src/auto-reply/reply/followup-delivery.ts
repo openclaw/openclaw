@@ -405,7 +405,7 @@ export async function deliverFollowupDecision(params: {
   runId: string;
   runFollowup: (run: FollowupRun) => Promise<void>;
   kind?: ReplyDispatchKind;
-  onObservedReplyDelivery?: () => Promise<void> | void;
+  onObservedReplyDelivery?: (complete?: boolean) => Promise<void> | void;
 }) {
   const { decision, turn, defaults, onObservedReplyDelivery } = params;
   if (decision.kind === "suppress") {
@@ -634,7 +634,7 @@ export async function deliverFollowupDecision(params: {
         replyKind: kind,
         runId,
       });
-      if (!result.delivered && (result.queueCustody === "held" || result.ambiguous)) {
+      if (result.ambiguous || (!result.delivered && result.queueCustody === "held")) {
         pending = true;
         logVerbose(
           `followup queue: route-reply remains pending: ${result.error ?? "unconfirmed delivery"}`,
@@ -655,7 +655,8 @@ export async function deliverFollowupDecision(params: {
         for (const correlation of turn.queued.deliveryCorrelations ?? []) {
           correlation.onReplyDelivered?.(payload);
         }
-        await onObservedReplyDelivery?.();
+        pending ||= !result.ok;
+        await onObservedReplyDelivery?.(result.ok);
         if (!result.ok) {
           logVerbose(
             `followup queue: route-reply partially failed after delivery: ${
