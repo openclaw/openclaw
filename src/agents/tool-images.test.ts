@@ -196,53 +196,6 @@ describe("tool image sanitizing", () => {
     });
   }, 20_000);
 
-  it("tells the model when a tool result image was downscaled, if the caller opts in", async () => {
-    const block = solidImage(420, 120);
-    const sanitized = await sanitizeToolResultImages(
-      { content: [block], details: {} },
-      "browser:screenshot",
-      { maxDimensionPx: 120, annotateDownscale: true },
-    );
-    expect(sanitized.content).toHaveLength(2);
-    const image = getImageBlock(sanitized.content);
-    const meta = await getImageMetadata(Buffer.from(image.data, "base64"));
-    expect(sanitized.content[1]).toEqual({
-      type: "text",
-      text: `[Image downscaled from 420x120 to ${meta?.width}x${meta?.height} to fit limits; small text may be unreadable.]`,
-    });
-  }, 20_000);
-
-  it("adds no downscale note when the image fits or the caller does not opt in", async () => {
-    const small = solidImage(40, 20);
-    const fits = await sanitizeToolResultImages(
-      { content: [small], details: {} },
-      "browser:screenshot",
-      { annotateDownscale: true },
-    );
-    expect(fits.content).toEqual([small]);
-
-    const notOptedIn = await sanitizeToolResultImages(
-      { content: [solidImage(420, 120)], details: {} },
-      "read:/tmp/large.png",
-      { maxDimensionPx: 120 },
-    );
-    expect(notOptedIn.content.map((block) => block.type)).toEqual(["image"]);
-
-    const blocks = await sanitizeContentBlocksImages([solidImage(420, 120)], "test", {
-      maxDimensionPx: 120,
-    });
-    expect(blocks.map((block) => block.type)).toEqual(["image"]);
-  }, 20_000);
-
-  it("keeps the downscale note when the resized image comes from the cache", async () => {
-    const block = solidImage(430, 110);
-    const opts = { maxDimensionPx: 110, annotateDownscale: true, verifyDecodability: true };
-    const first = await sanitizeContentBlocksImages([block], "browser:screenshot", opts);
-    const second = await sanitizeContentBlocksImages([block], "browser:screenshot", opts);
-    expect(second).toEqual(first);
-    expect(second.map((b) => b.type)).toEqual(["image", "text"]);
-  }, 20_000);
-
   it("uses default image limits for non-finite options", async () => {
     const jpeg = createTinyJpegBuffer();
     const limits = { maxDimensionPx: Number.NaN, maxBytes: Number.NaN };

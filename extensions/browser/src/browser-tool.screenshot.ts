@@ -142,14 +142,11 @@ export async function executeScreenshotAction({
     extraText,
     details: screenshotDetails,
     imageSanitization,
-    // Viewport screenshots get their own size note below (with click
-    // coordinates). Full-page and element captures have none, so the model
-    // is told here when they were shrunk.
-    annotateDownscale: !result.viewport,
   });
   const image = imageResult.content.find((block) => block.type === "image");
+  const captured = result.viewport ? undefined : result.capturedSize;
   const shown =
-    result.viewport && image?.type === "image"
+    (result.viewport || captured) && image?.type === "image"
       ? await getImageMetadata(Buffer.from(image.data, "base64"))
       : null;
   if (
@@ -162,6 +159,19 @@ export async function executeScreenshotAction({
     imageResult.content.push({
       type: "text",
       text: `[This image shows the ${width}x${height} viewport at ${shown.width}x${shown.height}. clickCoords takes viewport coordinates: multiply image x by ${factor(width, shown.width)} and image y by ${factor(height, shown.height)}.]`,
+    });
+  } else if (
+    captured &&
+    shown &&
+    (shown.width < captured.width || shown.height < captured.height)
+  ) {
+    // Full-page and element captures have no viewport note. Compare what the
+    // model gets with what the browser captured, before both reductions (the
+    // 2000px screenshot cap and the agent's image limit), so a tall page is not
+    // read as if its text were legible.
+    imageResult.content.push({
+      type: "text",
+      text: `[This image was downscaled from the ${captured.width}x${captured.height} capture to ${shown.width}x${shown.height} to fit image limits; small text may be unreadable.]`,
     });
   }
   return imageResult;

@@ -108,6 +108,12 @@ async function saveBrowserScreenshot(capture: ScreenshotCapture, type: "png" | "
     imagePath,
     ...(capture.closedSelectMenuId && { closedSelectMenuId: capture.closedSelectMenuId }),
     ...(capture.viewport && { viewport: capture.viewport }),
+    ...(normalized.sourceDimensions && {
+      capturedSize: {
+        width: normalized.sourceDimensions.width,
+        height: normalized.sourceDimensions.height,
+      },
+    }),
     imageType: normalized.contentType?.includes("jpeg") ? "jpeg" : type,
     ...(typeof capture.labels === "number" ? { labels: true, labelsCount: capture.labels } : {}),
     ...(typeof capture.skipped === "number" ? { labelsSkipped: capture.skipped } : {}),

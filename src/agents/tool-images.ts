@@ -26,30 +26,13 @@ export type ImageOmissionReason =
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
   verifyDecodability?: boolean;
   onOmission?: (reason: ImageOmissionReason) => void;
-} & ToolResultImageOptions;
-
-export type ToolResultImageOptions = {
-  /**
-   * Add a short text block after an image whose dimensions were reduced, so
-   * the model knows it is looking at a smaller copy. Off by default: some
-   * callers map output blocks to input images by index, and a caller that
-   * already describes the image size (browser viewport screenshots) would
-   * otherwise get two notes.
-   */
-  annotateDownscale?: boolean;
 };
-
-type ImageDownscale = {
-  from: { width: number; height: number };
-  to: { width: number; height: number };
-};
-type ImageOutcome = { base64: string; downscale?: ImageDownscale };
 
 export const MAX_IMAGE_INPUT_BYTES = 10 * 1024 * 1024;
 const log = createSubsystemLogger("agents/tool-images");
-const verifiedImageOutcomes = new LruCache<ImageOutcome | null>(4096, {
+const verifiedImageOutcomes = new LruCache<string | null>(4096, {
   maxBytes: 16 * 1024 * 1024,
-  sizeOf: (replacement) => 128 + (replacement?.base64.length ?? 0),
+  sizeOf: (replacement) => 128 + (replacement?.length ?? 0),
 });
 
 type PreparedImage = {
@@ -181,29 +164,6 @@ function inferImageFileName(params: {
   return undefined;
 }
 
-// Uses the sizes the resize already measured: the source from its header
-// (or the processor fallback), the output from the accepted JPEG buffer.
-function measureDownscale(
-  source: { width: number; height: number } | null,
-  output: Buffer,
-): ImageDownscale | undefined {
-  const to = readImageMetadataFromHeader(output);
-  if (!source || !to || source.width <= 0 || source.height <= 0) {
-    return undefined;
-  }
-  if (to.width >= source.width && to.height >= source.height) {
-    return undefined;
-  }
-  return {
-    from: { width: source.width, height: source.height },
-    to: { width: to.width, height: to.height },
-  };
-}
-
-function describeDownscale({ from, to }: ImageDownscale): string {
-  return `[Image downscaled from ${from.width}x${from.height} to ${to.width}x${to.height} to fit limits; small text may be unreadable.]`;
-}
-
 async function verifyImageDecodability(buffer: Buffer): Promise<boolean> {
   try {
     await imageOps.resizeToJpeg({ buffer, maxSide: 1, quality: 1, withoutEnlargement: true });
@@ -252,11 +212,7 @@ export async function sanitizeContentBlocksImages(
       const mimeType = inferredMimeType ?? block.mimeType;
       const fileName = inferImageFileName({ block, label });
       const verifyDecodability = opts.verifyDecodability;
-      const resized = await (async (): Promise<{
-        base64: string;
-        mimeType: string;
-        downscale?: ImageDownscale;
-      }> => {
+      const resized = await (async (): Promise<{ base64: string; mimeType: string }> => {
         const cacheKey = verifyDecodability
           ? `${(prepared.digest ??= createHash("sha256").update(canonicalData).digest("base64url"))}:${maxDimensionPx}:${maxBytes}`
           : undefined;
@@ -264,7 +220,7 @@ export async function sanitizeContentBlocksImages(
         if (cached !== undefined) {
           return cached === null
             ? { base64: canonicalData, mimeType }
-            : { base64: cached.base64, mimeType: "image/jpeg", downscale: cached.downscale };
+            : { base64: cached, mimeType: "image/jpeg" };
         }
         const buf = Buffer.from(canonicalData, "base64");
         const meta = readImageMetadataFromHeader(buf) ?? (await imageOps.getImageMetadata(buf));
@@ -336,11 +292,10 @@ export async function sanitizeContentBlocksImages(
                 },
               );
               const replacementBase64 = candidateBuffer.toString("base64");
-              const downscale = measureDownscale(meta, candidateBuffer);
               if (cacheKey !== undefined) {
-                verifiedImageOutcomes.set(cacheKey, { base64: replacementBase64, downscale });
+                verifiedImageOutcomes.set(cacheKey, replacementBase64);
               }
-              return { base64: replacementBase64, mimeType: "image/jpeg", downscale };
+              return { base64: replacementBase64, mimeType: "image/jpeg" };
             }
           }
         }
@@ -374,9 +329,6 @@ export async function sanitizeContentBlocksImages(
         });
       }
       out.push(sanitized);
-      if (opts.annotateDownscale && resized.downscale) {
-        out.push({ type: "text", text: describeDownscale(resized.downscale) });
-      }
     } catch (err) {
       omit(failureReason, `omitted image payload: ${String(err)}`);
     }
@@ -401,7 +353,7 @@ export async function sanitizeImageBlocks(
 export async function sanitizeToolResultImages(
   result: AgentToolResult<unknown>,
   label: string,
-  opts: ImageSanitizationLimits & ToolResultImageOptions = {},
+  opts: ImageSanitizationLimits = {},
 ): Promise<AgentToolResult<unknown>> {
   const content = result.content;
   if (!content.some((block) => isImageTypeBlock(block) || isTextContentBlock(block))) {
