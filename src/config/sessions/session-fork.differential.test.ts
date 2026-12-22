@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import * as fc from "fast-check";
 import { afterAll, expect, it } from "vitest";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
@@ -7,6 +8,7 @@ import {
   appendTranscriptMessage,
   forkSessionFromParentTranscript,
   loadTranscriptEvents,
+  withTranscriptWriteSequence,
 } from "./session-accessor.js";
 
 const stores = useSessionStoreTempDirs(afterAll, "openclaw-fork-model-");
@@ -15,6 +17,8 @@ const operation: fc.Arbitrary<Operation> = fc.record({
   branch: fc.nat({ max: 31 }),
   kind: fc.constantFrom("append", "turn", "fork", "last-completed"),
 });
+type Revision = { branch: number; kind: "rewrite" | "shorten"; index: number };
+
 type Entry = {
   type: "message";
   id: string;
@@ -23,7 +27,7 @@ type Entry = {
 };
 type Branch = { sessionId: string; sessionKey: string; events: Entry[] };
 
-async function replay(operations: Operation[]) {
+async function replay(operations: (Operation | Revision)[]) {
   const dir = path.join(stores.make(), "sessions");
   await fs.mkdir(dir);
   const storePath = path.join(dir, "sessions.json");
@@ -46,10 +50,29 @@ async function replay(operations: Operation[]) {
   }
   await append(root, "user");
   await append(root, "assistant");
-  for (const { branch, kind } of operations) {
+  for (const op of operations) {
+    const { branch, kind } = op;
     const source = branches[branch % branches.length];
     expect.assert(source);
-    if (kind === "append" || kind === "turn") {
+    if (op.kind === "rewrite" || op.kind === "shorten") {
+      await withTranscriptWriteSequence(scope(source), async (transcript) => {
+        const events = await transcript.readEvents();
+        if (op.kind === "shorten") {
+          const keep = 2 + (op.index % (source.events.length - 1));
+          await transcript.replaceEvents(events.slice(0, keep + 1));
+          source.events = source.events.slice(0, keep);
+          return;
+        }
+        const index = op.index % source.events.length;
+        const row = events[index + 1];
+        const expected = source.events[index];
+        expect.assert(expected && isRecord(row) && isRecord(row.message));
+        const content = `revision-${++nextId}`;
+        events[index + 1] = { ...row, message: { ...row.message, content } };
+        await transcript.replaceEvents(events);
+        source.events[index] = { ...expected, message: { ...expected.message, content } };
+      });
+    } else if (kind === "append" || kind === "turn") {
       await append(source, "user");
       if (kind === "turn") {
         await append(source, "assistant");
@@ -90,4 +113,27 @@ it("keeps every fork equivalent to an independent copy after divergent appends a
     seed: 9122026,
     numRuns: 10,
   });
+});
+
+it("keeps rewritten events and removed suffixes local to the edited history", async () => {
+  const revision: fc.Arbitrary<Revision> = fc.record({
+    branch: fc.nat({ max: 31 }),
+    kind: fc.constantFrom("rewrite", "shorten"),
+    index: fc.nat({ max: 31 }),
+  });
+  await fc.assert(
+    fc.asyncProperty(
+      fc.array(fc.oneof(operation, revision), { minLength: 2, maxLength: 8 }),
+      async (steps) => {
+        await replay([
+          { branch: 0, kind: "turn" },
+          { branch: 0, kind: "fork" },
+          { branch: 1, kind: "rewrite", index: 0 },
+          { branch: 0, kind: "shorten", index: 0 },
+          ...steps,
+        ]);
+      },
+    ),
+    { seed: 22122026, numRuns: 6 },
+  );
 });
