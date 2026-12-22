@@ -14,7 +14,10 @@ import {
   resolveOpenAIRequestReasoning,
 } from "../providers/openai-request-reasoning.js";
 import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-format.js";
-import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
+import {
+  prepareResponsesTools,
+  resolveResponsesStrictToolSetting,
+} from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { hasResponsesWebSearchTool } from "../providers/openai-web-search-tools.js";
 import { clampMaxTokensToModel } from "../providers/simple-options.js";
@@ -46,7 +49,7 @@ import {
 } from "./openai-responses-replay-internal.js";
 import { cloneResponsesInputForPayloadHook } from "./openai-responses-replay-messages-internal.js";
 import { getCompat } from "./openai-transport-params.js";
-import { resolvePromptCacheKey, type OpenAIModeModel } from "./openai-transport-shared.js";
+import { resolvePromptCacheKey } from "./openai-transport-shared.js";
 
 const OPENAI_CODEX_RESPONSES_UNSUPPORTED_PARAMS = [
   "max_output_tokens",
@@ -295,10 +298,7 @@ export function buildOpenAIResponsesParams(
   }
   if (context.tools) {
     const tools = context.tools;
-    const strict = getAiTransportHost().resolveOpenAIStrictToolSetting(model as OpenAIModeModel, {
-      transport: "stream",
-      supportsStrictMode: compat.supportsStrictMode,
-    });
+    const strict = resolveResponsesStrictToolSetting({ model });
     const { projection, tools: converted } = prepareResponsesTools(
       tools,
       strict,

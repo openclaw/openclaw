@@ -1,6 +1,7 @@
+import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import type { FunctionTool } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
-import { resolveOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
+import { detectOpenAICompletionsCompat } from "../transports/openai-completions-compat.js";
 import { resolveOpenAIStrictToolFlagWithDiagnostics } from "../transports/openai-transport-params.js";
 import type { Model, Tool } from "../types.js";
 import { sortPromptCacheToolsByName } from "../utils/prompt-cache-stability.js";
@@ -80,16 +81,25 @@ function convertPreparedResponsesTools(
   });
 }
 
-function resolveResponsesStrictToolSetting(
+export function resolveResponsesStrictToolSetting(
   options: ConvertResponsesToolsOptions | undefined,
 ): boolean | null | undefined {
   if (options?.strict !== undefined) {
     return options.strict;
   }
   if (options?.model) {
-    return getAiTransportHost().resolveOpenAIStrictToolSetting(options.model, {
+    const model = options.model;
+    const { defaults, capabilities } = detectOpenAICompletionsCompat(model);
+    const configured =
+      model.compat && "supportsStrictMode" in model.compat
+        ? model.compat.supportsStrictMode
+        : undefined;
+    const customResponses =
+      resolveOpenAIThinkingApi(model.api) === "openai-responses" &&
+      (capabilities.endpointClass === "custom" || capabilities.endpointClass === "local");
+    return getAiTransportHost().resolveOpenAIStrictToolSetting(model, {
       transport: "stream",
-      supportsStrictMode: resolveOpenAICompletionsCompat(options.model).supportsStrictMode,
+      supportsStrictMode: configured ?? (defaults.supportsStrictMode || customResponses),
     });
   }
   return false;

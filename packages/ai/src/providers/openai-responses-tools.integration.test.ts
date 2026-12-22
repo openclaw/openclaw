@@ -60,7 +60,7 @@ it.each(
     [
       { native: false, supportsStrictMode: true, strict: false },
       { native: false, supportsStrictMode: false, strict: undefined },
-      { native: false, supportsStrictMode: undefined, strict: undefined },
+      { native: false, supportsStrictMode: undefined, strict: false },
       { native: true, supportsStrictMode: undefined, strict: true },
     ].map((settings) => Object.assign({ entrypoint }, settings)),
   ),
