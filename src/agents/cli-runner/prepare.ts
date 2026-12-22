@@ -1050,7 +1050,9 @@ async function prepareCliRunContextWithinReadFence(
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
-          ...(skillsSnapshot?.resolvedSkills?.length ? { skillsSnapshot } : {}),
+          ...(skillsSnapshot?.resolvedSkills?.length || skillsSnapshot?.discoverySkills?.length
+            ? { skillsSnapshot }
+            : {}),
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1541,9 +1543,9 @@ async function prepareCliRunContextWithinReadFence(
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
+    const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
     const allowRawTranscriptReseed =
-      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true ||
-      (!reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry));
+      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =
@@ -1584,7 +1586,8 @@ async function prepareCliRunContextWithinReadFence(
             !cliHistoryAdmission?.forkRequesterUserEntryId &&
             privateContext,
           forkImageInput:
-            (params.forkCliSessionOnResume ||
+            (freshFork ||
+              params.forkCliSessionOnResume ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
             privateContext
               ? { workspaceDir, config: runConfig }

@@ -1,5 +1,9 @@
 import { parseAgentProfileV2Yaml, type AgentProfileV2Resource } from "agentprofiles";
 import { assert, describe, expect, it, vi } from "vitest";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../../test/helpers/expected-thinking-selection.js";
 import { isProviderThinkLevel, type ThinkLevel } from "../auto-reply/thinking.shared.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { Model } from "../llm/types.js";
@@ -618,11 +622,11 @@ it("keeps the Meta owner's Muse Spark default and existing precedence", async ()
           level: testCase.level,
           providerPolicySource: registry,
         };
-        const expected = {
-          requestedLevel: testCase.requested,
-          level: testCase.effective,
-          supported: testCase.level !== "adaptive",
-        };
+        const expected = expectedThinking(
+          testCase.requested,
+          testCase.effective,
+          testCase.level !== "adaptive",
+        );
         expect(resolveThinkingSelection(input), testCase.name).toEqual(expected);
         expect(resolveThinkingSelection({ ...input, preparedModelProfile }), testCase.name).toEqual(
           {
@@ -1151,12 +1155,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         providerPolicySource: registry,
         preparedModelProfile,
       });
-      expect(selection).toEqual({
-        requestedLevel: "low",
-        level: "low",
-        supported: true,
-        requestedProfileDefault: true,
-      });
+      expect(selection).toEqual(expectedProfileThinking("low", "low", true));
       const wrap = registry.providers.find(({ provider }) => provider.id === "qwen")?.provider
         .wrapStreamFn;
       assert(wrap, "Missing registered Qwen stream wrapper");
@@ -1285,12 +1284,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           providerPolicySource: registry,
           preparedModelProfile: qwen4PreparedModelProfile,
         });
-        expect(qwen4Selection).toEqual({
-          requestedLevel: "low",
-          level: "low",
-          supported: true,
-          requestedProfileDefault: true,
-        });
+        expect(qwen4Selection).toEqual(expectedProfileThinking("low", "low", true));
         const wrapQwen4 = registry.providers.find(({ provider }) => provider.id === "qwen")
           ?.provider.wrapStreamFn;
         assert(wrapQwen4, "Missing registered Qwen stream wrapper");

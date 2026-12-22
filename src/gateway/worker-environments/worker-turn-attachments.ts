@@ -4,7 +4,7 @@ import { sanitizeUntrustedFileName } from "@openclaw/fs-safe/advanced";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
-import { readPersistedMediaFacts } from "../../media/media-facts.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../media/media-facts.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
 import { readMediaBuffer } from "../../media/store.js";
 import { NODE_WORKER_WORKSPACE_STDIN_MAX_BYTES } from "../../worker/node-workspace-protocol.js";
@@ -107,7 +107,7 @@ export async function prepareWorkerTurnAttachments(params: {
   check();
   const facts =
     heldFacts ?? (message ? readPersistedMediaFacts(message) : undefined) ?? turn.media ?? [];
-  if (facts.some((fact) => fact.nativeAudio)) {
+  if (facts.some(isRecordedAudioFact)) {
     throw new Error(
       "This worker cannot send recordings to the model. Send the clip in a Gateway chat instead.",
     );

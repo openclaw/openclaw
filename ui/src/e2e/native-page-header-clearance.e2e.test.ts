@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  waitForControlUiRoute,
 } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { installNativeWebChrome } from "./native-nav.test-support.ts";
@@ -99,6 +100,24 @@ suite.define(() => {
         titleBox.x >= toolbar.x + toolbar.width || titleBox.x + titleBox.width <= toolbar.x,
       ).toBe(true);
     }
+  });
+
+  it("keeps the Systems header below the macOS controls without moving the chat frame", async () => {
+    const { page, toolbar } = await openPage("new", installNativeWebChrome, "#control-ui-main");
+    await waitForControlUiRoute(page, { routeId: "new-session" });
+    const main = page.locator("#control-ui-main");
+    const frame = await main.boundingBox();
+    await page.evaluate(() => window.openclawControlUi!.navigate("systems"));
+    await waitForControlUiRoute(page, { routeId: "systems" });
+    const systems = main.locator("openclaw-systems-page");
+    for (const item of [
+      systems.getByRole("heading", { level: 1 }),
+      systems.locator(".systems-actions"),
+    ]) {
+      await item.waitFor();
+      expect((await item.boundingBox())!.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+    }
+    expect(await main.boundingBox()).toEqual(frame);
   });
 
   it.each([

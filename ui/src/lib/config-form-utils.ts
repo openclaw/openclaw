@@ -78,6 +78,10 @@ export function schemaMayAcceptString(schema: JsonSchema): boolean {
   return !schema.oneOf || schema.oneOf.some(schemaMayAcceptString);
 }
 
+export function configChildValue(node: unknown, segment: string | number): unknown {
+  return isRecord(node) || Array.isArray(node) ? Reflect.get(node, segment) : undefined;
+}
+
 export function pathKey(path: Array<string | number>): string {
   return path.filter((segment) => typeof segment === "string").join(".");
 }

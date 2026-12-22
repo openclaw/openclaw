@@ -25,6 +25,10 @@ import { registerSingleProviderPlugin } from "../../src/plugin-sdk/plugin-test-r
 import { attachModelProviderRuntimePluginHandle } from "../../src/plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../src/plugins/provider-model-profiles.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../helpers/expected-thinking-selection.js";
 
 const provider = "openrouter";
 const profileId = "openclaw/openrouter-deepseek-v4";
@@ -222,11 +226,7 @@ it("retains the existing GPT-5 prompt class when a V4 suffix overlaps", () => {
     profileId: "openclaw/gpt-5",
     selection: { source: "class" },
   });
-  expect(resolveThinkingSelectionForModel(params)).toEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-  });
+  expect(resolveThinkingSelectionForModel(params)).toEqual(expectedThinking("high", "high", true));
 });
 
 it.each([
@@ -279,12 +279,7 @@ it.each([
     context: { canonicalModelId: modelId, wireModelId: wire },
   });
   const selected = resolveThinkingSelectionCore({ ...params, catalogResolver: () => normalized });
-  expect(selected).toEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(selected).toEqual(expectedProfileThinking("high", "high", true));
   expect(await request(normalized.id, selected.level, normalized.baseUrl, params)).toMatchObject({
     model: wire,
     reasoning: { effort: "high" },
@@ -324,12 +319,7 @@ it("keeps provider privacy, model routing and response-cache headers on the prep
     },
   });
   const selected = resolveThinkingSelectionCore(params);
-  expect(selected).toEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(selected).toEqual(expectedProfileThinking("high", "high", true));
   const body = await request(pro, selected.level, route.baseUrl, {
     ...params,
     expectedCacheTtl: "300",
@@ -358,12 +348,7 @@ it("keeps configured and explicit effort ahead of an alternate profile", async (
     }),
   };
   const selected = resolveThinkingSelectionForModel(params);
-  expect(selected).toEqual({
-    requestedLevel: "xhigh",
-    level: "xhigh",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(selected).toEqual(expectedProfileThinking("xhigh", "xhigh", true));
   expect(await request(flash, selected.level)).toMatchObject({
     reasoning: { effort: "xhigh" },
   });
@@ -417,11 +402,9 @@ it("defers to listed effort, mandatory reasoning and row-owned defaults", () => 
     [{ ...row, thinkingLevelMap: { high: null } }, "medium"],
     [{ ...row, reasoning: false }, "off"],
   ] as const) {
-    expect(resolveThinkingSelectionForModel({ ...params, catalog: [entry] })).toEqual({
-      requestedLevel: expected,
-      level: expected,
-      supported: true,
-    });
+    expect(resolveThinkingSelectionForModel({ ...params, catalog: [entry] })).toEqual(
+      expectedThinking(expected, expected, true),
+    );
   }
   const required = {
     ...row,
@@ -430,11 +413,7 @@ it("defers to listed effort, mandatory reasoning and row-owned defaults", () => 
   };
   expect(
     resolveThinkingSelectionForModel({ ...params, catalog: [required], level: "off" }),
-  ).toEqual({
-    requestedLevel: "off",
-    level: "low",
-    supported: false,
-  });
+  ).toEqual(expectedThinking("off", "low", false));
 });
 
 it("never attributes the fallback to a stale candidate or a different route", () => {
@@ -458,11 +437,9 @@ it("never attributes the fallback to a stale candidate or a different route", ()
     { ...params, catalog: [{ ...row, api: "openai-responses" }] },
     { ...params, agentRuntime: "native" },
   ]) {
-    expect(resolveThinkingSelectionForModel(selection)).toEqual({
-      requestedLevel: "high",
-      level: "high",
-      supported: true,
-    });
+    expect(resolveThinkingSelectionForModel(selection)).toEqual(
+      expectedThinking("high", "high", true),
+    );
   }
 });
 

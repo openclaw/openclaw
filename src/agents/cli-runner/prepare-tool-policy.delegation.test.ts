@@ -264,7 +264,7 @@ const sandboxSearch = makeInput(
   ordinary,
 );
 
-it.each<[string, Overrides, string[], string?]>([
+it.each<[string, Overrides, string[], string?, string?]>([
   ["optional sandbox", {}, ["WebSearch"]],
   [
     "full permissions",
@@ -294,9 +294,10 @@ it.each<[string, Overrides, string[], string?]>([
   ],
   [
     "required sandbox",
-    { params: { sessionEntry: { ...session, sandbox: "required" } } },
+    { params: { sessionEntry: { ...session, sandbox: "required", execHost: "sandbox" } } },
     [],
     "sandbox-required",
+    "this requirement cannot be removed",
   ],
   [
     "sandbox execution target",
@@ -307,10 +308,11 @@ it.each<[string, Overrides, string[], string?]>([
     },
     [],
     "sandbox-required",
+    "ask an administrator to review the execution host setting",
   ],
 ])(
   "preserves sandboxed CLI search and admission for %s",
-  async (_name, overrides, native, reason) => {
+  async (_name, overrides, native, reason, guidance) => {
     const request = makeInput(overrides, sandboxSearch);
     const result = await resolveCliRuntimeToolPolicy(request);
     expect(result.params.cliToolAvailability?.native).toEqual(native);
@@ -325,6 +327,9 @@ it.each<[string, Overrides, string[], string?]>([
       entry: result.params.sessionEntry ?? session,
     });
     expect(restriction?.reason).toBe(reason);
+    if (guidance) {
+      expect(restriction?.message).toContain(guidance);
+    }
   },
 );
 

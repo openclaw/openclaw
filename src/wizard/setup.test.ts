@@ -20,6 +20,7 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { expectCallCount, expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
 import {
   expectSavedSetupCredential,
@@ -805,6 +806,22 @@ describe("runSetupWizard", () => {
     },
   );
 
+  it("keeps the old workspace if creation fails after confirmation", async () => {
+    const current = await makeCaseDir("fleet-current-");
+    const workspace = path.join(current, "next");
+    readInitialConfig({
+      agents: { defaults: { workspace: current }, entries: { main: {} } },
+    });
+    const confirm = async () => {
+      await fs.writeFile(workspace, "occupied");
+      return true;
+    };
+    await expect(
+      runWizard({ workspace }, createRuntime(), buildWizardPrompter({ confirm })),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(persistedWizardConfigs()).toEqual([]);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,
@@ -923,9 +940,7 @@ describe("runSetupWizard", () => {
       expect.stringContaining("Multiple provider credential flags"),
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(prepareAuthChoice).not.toHaveBeenCalled();
-    expect(ensureOnboardingConfig).not.toHaveBeenCalled();
-    expect(replaceConfigFile).not.toHaveBeenCalled();
+    expectNoCalls(prepareAuthChoice, ensureOnboardingConfig, replaceConfigFile);
   });
 
   it("re-prompts for auth when applyAuthChoice requests retry selection", async () => {
@@ -946,8 +961,7 @@ describe("runSetupWizard", () => {
 
     await runWizard({ authChoice: undefined });
 
-    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
-    expect(applyAuthChoice).toHaveBeenCalledTimes(2);
+    expectCallCount(2, promptAuthChoiceGrouped, applyAuthChoice);
     const retry = applyAuthChoice.mock.calls[1]?.[0];
     expect(retry?.authChoice).toBe("demo-provider-two");
     expect(retry?.config.plugins?.entries).toEqual({ "demo-provider-plugin": { enabled: true } });
@@ -1096,8 +1110,7 @@ describe("runSetupWizard", () => {
     try {
       await runWizard({ authChoice: "demo-provider" }, createRuntime(), prompter);
 
-      expect(applyAuthChoice).toHaveBeenCalledTimes(2);
-      expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+      expectCallCount(2, applyAuthChoice, promptAuthChoiceGrouped);
       expect(verifySetupInferenceConfig).toHaveBeenCalledTimes(3);
       const selected = expectSavedSetupCredential(
         verifiedConfig(2),

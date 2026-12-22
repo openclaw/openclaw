@@ -22,6 +22,10 @@ import {
 import { isProviderThinkLevel, type ThinkLevel } from "../../src/auto-reply/thinking.shared.js";
 import type { ProviderThinkingRegistry } from "../../src/plugins/provider-thinking.types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import {
+  expectedProfileThinking,
+  expectedThinking,
+} from "../helpers/expected-thinking-selection.js";
 
 type Candidate = Omit<Model<"anthropic-messages">, "compat">;
 type AnthropicPolicy = ProviderModelProfilePolicy & {
@@ -273,12 +277,7 @@ async function expectRelease(
     inherited: false,
   });
   const selected = select(candidate, prepared);
-  expect(selected).toEqual({
-    requestedLevel: expected,
-    level: expected,
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(selected).toEqual(expectedProfileThinking(expected, expected, true));
   const legacy = attempt(candidate, undefined);
   expect(legacy).toEqual({ initial: expected, level: expected });
   const ordinary = attempt(candidate, prepared);
@@ -294,12 +293,7 @@ async function expectRelease(
     }),
   };
   expect(changed.modelProfile.resolved.profileId).toBe(leaf.profileId);
-  expect(select(candidate, changed)).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, changed)).toEqual(expectedProfileThinking("low", "low", true));
   const lower = attempt(candidate, changed);
   expect(lower).toEqual({ initial: "low", level: "low" });
   expectAdaptive(await request(candidate, lower.level), "low");
@@ -415,21 +409,13 @@ it("keeps Fable selection separate from configured effort, routing and native de
 it("retains mandatory Fable thinking and respects a restricted effort ladder", async () => {
   const candidate = model("claude-fable-5");
   candidate.reasoning = false;
-  expect(select(candidate, prepare(candidate))).toEqual({
-    requestedLevel: "medium",
-    level: "medium",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepare(candidate))).toEqual(
+    expectedProfileThinking("medium", "medium", true),
+  );
   candidate.reasoning = true;
   candidate.thinkingLevelMap = { medium: null };
   const prepared = prepare(candidate);
-  expect(select(candidate, prepared)).toEqual({
-    requestedLevel: "medium",
-    level: "low",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepared)).toEqual(expectedProfileThinking("medium", "low", false));
   const limited = attempt(candidate, prepared);
   expect(limited).toEqual({ initial: "low", level: "low" });
   expectAdaptive(await request(candidate, limited.level), "low");
@@ -448,12 +434,7 @@ it.each([
   expect(resolved.context.classes).toContain(classId);
   expect(resolved.profileId).toBe(profileId);
   expect(resolved.selection.source).toBe(source);
-  expect(select(candidate, prepared)).toEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepared)).toEqual(expectedProfileThinking("high", "high", true));
 });
 
 it.each([
@@ -488,11 +469,7 @@ it.each(["claude-opus-5", "claude-sonnet-5"])(
     expect(resolved.profileId).toBe(defaults);
     expect(resolved.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("medium");
     for (const intent of [prepared, alternate(candidate)]) {
-      expect(select(candidate, intent)).toEqual({
-        requestedLevel: "high",
-        level: "high",
-        supported: true,
-      });
+      expect(select(candidate, intent)).toEqual(expectedThinking("high", "high", true));
       const native = attempt(candidate, intent);
       expect(native).toEqual({ initial: "high", level: "high" });
       expectAdaptive(await request(candidate, native.level), "high");
@@ -508,12 +485,7 @@ it.each([
   const candidate = model(id);
   const prepared = prepare(candidate, "openclaw", { agent });
   expect(prepared.modelProfile.resolved.profileId).toBe(agent);
-  expect(select(candidate, prepared)).toEqual({
-    requestedLevel: level,
-    level,
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepared)).toEqual(expectedProfileThinking(level, level, true));
   const selected = attempt(candidate, prepared);
   expect(selected).toEqual({ initial: level, level });
   expectAdaptive(await request(candidate, selected.level), level);
@@ -524,11 +496,7 @@ it.each(["off", "low", "max"] as const)(
   async (level) => {
     const candidate = model("claude-sonnet-5");
     const prepared = prepare(candidate);
-    expect(select(candidate, prepared, level)).toEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(select(candidate, prepared, level)).toEqual(expectedThinking(level, level, true));
     const explicit = attempt(candidate, prepared, { requested: level });
     expect(explicit).toEqual({ initial: level, level });
     const payload = await request(candidate, explicit.level);
@@ -550,11 +518,7 @@ it.each(["claude-opus-5", "anthropic/CLAUDE.OPUS.5", "claude-sonnet-5-20261101"]
     expect(prepared.modelProfile.resolved.profileId).toBe("openclaw/base");
     expect(prepared.catalogCanonicalModelId).toBe(canonical);
     for (const intent of [undefined, prepared, alternate(candidate, canonical)]) {
-      expect(select(candidate, intent)).toEqual({
-        requestedLevel: "high",
-        level: "high",
-        supported: true,
-      });
+      expect(select(candidate, intent)).toEqual(expectedThinking("high", "high", true));
       const standalone = attempt(candidate, intent);
       expect(standalone).toEqual({ initial: "medium", level: "medium" });
       expectAdaptive(await request(candidate, standalone.level), "medium");
@@ -575,12 +539,7 @@ it("keeps profile intent while the selected model excludes high on the wire", as
   const candidate = model("claude-opus-5");
   candidate.thinkingLevelMap = { high: null };
   const prepared = prepare(candidate);
-  expect(select(candidate, prepared)).toEqual({
-    requestedLevel: "high",
-    level: "medium",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepared)).toEqual(expectedProfileThinking("high", "medium", false));
   const legacy = attempt(candidate, undefined);
   expect(legacy).toEqual({ initial: "high", level: "medium" });
   const restricted = attempt(candidate, prepared);
@@ -594,19 +553,18 @@ it("keeps profile intent while the selected model excludes high on the wire", as
 });
 
 it.each([
-  ["opus", "openclaw/anthropic-opus-5-5", "medium"],
-  ["sonnet", "openclaw/anthropic-sonnet-5-5", "high"],
+  ["claude-opus-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["claude-sonnet-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["opus", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["sonnet", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["claude-opus-5-5", "openclaw/anthropic-opus-5-5", "medium"],
+  ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
   ["claude-haiku-5-5", "openclaw/anthropic-haiku-5-5", "medium"],
 ] as const)("retains the separate %s leaf and prepared default", (id, expectedProfile, level) => {
   const candidate = model(id);
   const prepared = prepare(candidate);
   expect(prepared.modelProfile.resolved.profileId).toBe(expectedProfile);
-  expect(select(candidate, prepared)).toEqual({
-    requestedLevel: level,
-    level,
-    supported: true,
-    requestedProfileDefault: true,
-  });
+  expect(select(candidate, prepared)).toEqual(expectedProfileThinking(level, level, true));
   expect(attempt(candidate, prepared)).toEqual({ initial: level, level });
 });
 

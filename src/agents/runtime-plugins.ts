@@ -4,9 +4,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { adoptRuntimeContextEngineRegistrations } from "../context-engine/registry.js";
 import { adoptRuntimeDecisionProviders } from "../decisions/registry-adoption.js";
 import {
-  listLoadedRuntimePluginIds,
   listRuntimePluginIdsFromRegistry,
   registryContainsRuntimePluginIds,
+  resolveActiveRuntimePluginBaseIds,
 } from "../plugins/active-runtime-registry.js";
 import {
   adoptRuntimeChannelRegistrations,
@@ -95,7 +95,7 @@ function resolveAgentRuntimePluginRegistryLoad(
     });
   const workspaceDir = metadataSnapshot.workspaceDir ?? loadOptions.workspaceDir;
   const requestPluginRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const activePluginIds = listLoadedRuntimePluginIds();
+  const activePluginIds = resolveActiveRuntimePluginBaseIds();
   const startupPluginIds =
     params.purpose === "isolated-completion"
       ? []
@@ -104,8 +104,7 @@ function resolveAgentRuntimePluginRegistryLoad(
         : (params.basePluginIds ??
           (requestPluginRegistry
             ? listRuntimePluginIdsFromRegistry(requestPluginRegistry)
-            : (metadataSnapshot.pluginIds ??
-              (activePluginIds.length > 0 ? activePluginIds : undefined))));
+            : (metadataSnapshot.pluginIds ?? activePluginIds)));
   const plan = resolveAgentRuntimePluginLoadPlan({
     config: params.config,
     activationSourceConfig: loadOptions.activationSourceConfig,
