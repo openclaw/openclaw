@@ -471,27 +471,41 @@ async function resumeRestartStore(
                 ],
               };
             }
-            const marker: InternalSessionEntry["resumeAfterRestart"] =
-              (completedRun ? { ...saved, resumeTurn: false as const } : saved) ??
-              (parked ||
-              (orphanedRun &&
-                windows?.some(
-                  (window) =>
-                    selected.startedAt !== undefined &&
-                    selected.startedAt >= window.startedAt &&
-                    selected.startedAt < window.endedAt,
-                )) ||
-              (selected.mainRestartRecovery &&
-                selected.abortedLastRun === true &&
-                selected.status === "interrupted" &&
-                selected.updatedAt <= performance.timeOrigin &&
-                selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
-                ? {
-                    queuedInputIds: [],
-                    ...(orphanedRun ? { sourceRunId: selected.lifecycleRunId } : {}),
-                  }
-                : undefined);
-            if (!marker && !selected.mainRestartRecovery && !orphanedRun) {
+            const source = orphanedRun
+              ? selected.lifecycleRunId
+              : selected.resumeAfterRestart?.sourceRunId;
+            const final = selected.pendingFinalDelivery;
+            const completed = Boolean(
+              source &&
+              source === (selected.lifecycleRunId ?? selected.lastRunId) &&
+              final?.sourceRunId === source &&
+              final.deliveries?.length &&
+              final.deliveries.every((d) => d.state !== "prepared" && d.state !== "suppressed"),
+            );
+            const marker: InternalSessionEntry["resumeAfterRestart"] = completed
+              ? saved?.queuedInputIds.length
+                ? { ...saved, resumeTurn: false }
+                : undefined
+              : ((completedRun ? { ...saved, resumeTurn: false as const } : saved) ??
+                (parked ||
+                (orphanedRun &&
+                  windows?.some(
+                    (window) =>
+                      selected.startedAt !== undefined &&
+                      selected.startedAt >= window.startedAt &&
+                      selected.startedAt < window.endedAt,
+                  )) ||
+                (selected.mainRestartRecovery &&
+                  selected.abortedLastRun === true &&
+                  selected.status === "interrupted" &&
+                  selected.updatedAt <= performance.timeOrigin &&
+                  selected.updatedAt >= performance.timeOrigin - LEGACY_RESTART_RESUME_WINDOW_MS)
+                  ? {
+                      queuedInputIds: [],
+                      ...(orphanedRun ? { sourceRunId: selected.lifecycleRunId } : {}),
+                    }
+                  : undefined));
+            if (!completed && !marker && !selected.mainRestartRecovery && !orphanedRun) {
               return { result: undefined };
             }
             const entry = {
@@ -510,12 +524,16 @@ async function resumeRestartStore(
                     event: {
                       runId: selected.lifecycleRunId,
                       ts: Date.now(),
-                      data: { phase: "end", aborted: true, stopReason: "restart" },
+                      data: completed
+                        ? { phase: "end" }
+                        : { phase: "end", aborted: true, stopReason: "restart" },
                     },
                   })
-                : {}),
+                : completed && (selected.abortedLastRun || selected.status === "killed")
+                  ? { status: "done" as const, abortedLastRun: false }
+                  : {}),
             };
-            interrupted = Boolean(orphanedRun && !marker);
+            interrupted = Boolean(orphanedRun && !marker && !completed);
             return {
               result: marker ? { entry, marker, parked, skip } : undefined,
               replacements:

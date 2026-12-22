@@ -595,3 +595,67 @@ it("recovers a current owner certificate independently of the linked profile's r
       setOpenClawIdTunnelPrincipalLookup(undefined);
     }
   }));
+
+it("settles reply-completed runs as done with abortedLastRun=false in the session store", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const activeTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:reply-completed-active",
+      sessionId: "reply-completed-active",
+    };
+    const killedTarget = {
+      agentId: "main",
+      sessionKey: "agent:main:reply-completed-killed",
+      sessionId: "reply-completed-killed",
+    };
+    replaceSessionEntrySync(activeTarget, {
+      sessionId: activeTarget.sessionId,
+      updatedAt: 100,
+      startedAt: 100,
+      lifecycleRunId: "run-active-done",
+      lastRunId: "run-active-done",
+      resumeAfterRestart: { queuedInputIds: [], sourceRunId: "run-active-done" },
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        intentId: "intent-active-done",
+        sourceRunId: "run-active-done",
+        createdAt: 100,
+        deliveries: [{ id: "delivery-0", state: "delivered" }],
+      },
+    });
+    replaceSessionEntrySync(killedTarget, {
+      sessionId: killedTarget.sessionId,
+      updatedAt: 100,
+      status: "killed",
+      abortedLastRun: true,
+      lastRunId: "run-killed-done",
+      pendingFinalDelivery: {
+        kind: "transport-only",
+        intentId: "intent-killed-done",
+        sourceRunId: "run-killed-done",
+        createdAt: 100,
+        deliveries: [{ id: "delivery-0", state: "queued" }],
+      },
+    });
+    replaceSessionEntrySync(killedTarget, {
+      ...loadExactSessionEntry(killedTarget)!.entry,
+      resumeAfterRestart: { queuedInputIds: [], sourceRunId: "run-killed-done" },
+    });
+    using enqueue = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect(enqueue).not.toHaveBeenCalled();
+    const savedActive = loadExactSessionEntry(activeTarget)?.entry;
+    expect(savedActive?.resumeAfterRestart).toBeUndefined();
+    expect(savedActive?.status).toBe("done");
+    expect(savedActive?.abortedLastRun).toBe(false);
+    expect(savedActive?.lifecycleRunId).toBeUndefined();
+    const savedKilled = loadExactSessionEntry(killedTarget)?.entry;
+    expect(savedKilled?.resumeAfterRestart).toBeUndefined();
+    expect(savedKilled).toMatchObject({ status: "done", abortedLastRun: false });
+  }));

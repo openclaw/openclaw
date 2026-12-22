@@ -270,6 +270,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
 
     const payloads = result.payloads ?? [];
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
+      sourceRunId: runId,
       // The runner fact already names the committed writer and accepted successor.
       admittedSource: compactionFact?.target ?? params.admittedDeliverySource,
       assertCurrent: () => {
