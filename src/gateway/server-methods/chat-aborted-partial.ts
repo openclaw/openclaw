@@ -21,7 +21,7 @@ export type ChatAbortOrigin = "rpc" | "stop-command" | "placement-abandon";
 export type ChatAbortSessionSnapshot = Result<
   Pick<
     Awaited<ReturnType<typeof loadGatewaySessionEntryReadOnlyInWorker>>,
-    "cfg" | "storePath" | "entry" | "canonicalKey" | "agentId" | "readSource"
+    "cfg" | "storePath" | "entry" | "canonicalKey" | "agentId" | "readSource" | "capturedReadSource"
   >,
   unknown
 >;

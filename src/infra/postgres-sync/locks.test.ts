@@ -274,6 +274,7 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
         expect(token("first")).not.toBe(afterSecond[0]);
         expect(token("second")).toBe(afterSecond[1]);
         expect(token("untouched")).toBe(before[2]);
+        const afterFirst = scopes.map(token);
         first.release(3);
         await first.wait("done");
         await expect
@@ -283,6 +284,9 @@ describe.skipIf(!connection)("PostgreSQL transaction lock ordering", () => {
               ? { kind: "completed" }
               : { kind: "completed", committed: { facts: { id: "first" } } },
           );
+        await first.exited;
+        await first.stopped;
+        expect(scopes.map(token)).toEqual(afterFirst);
         expect(first.receipts()).toEqual(rollback ? [] : [{ id: "first" }]);
         expect(second.receipts()).toEqual([{ id: "second" }]);
         expect(await rows(`SELECT id FROM "${identity.schema}".events ORDER BY id`)).toEqual(

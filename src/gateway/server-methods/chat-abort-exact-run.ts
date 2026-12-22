@@ -4,6 +4,7 @@ import {
 } from "../../agents/agent-bundle-mcp-manager-cleanup.js";
 import type { ChatAbortDiagnosticReason } from "../../agents/run-termination.js";
 import { abortControlledSubagents } from "../../agents/subagents/cancel-descendants.js";
+import type { CapturedSessionEntryReadSource } from "../../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { throwIfSettledRejected } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
@@ -37,6 +38,7 @@ export async function stopExactClientRun(params: {
   diagnosticReason: ChatAbortDiagnosticReason;
   stopReason?: string;
   lifecycleRevision?: string;
+  selectedReadSource?: CapturedSessionEntryReadSource;
   assertCurrent?: () => void;
   hookContext: Omit<SessionStopHookContext, "sessionKey" | "sessionId">;
   afterParent?: () => void;
@@ -90,6 +92,7 @@ export async function stopExactClientRun(params: {
           runId,
           expectedEntry: active,
           selectedLifecycleRevision: params.lifecycleRevision,
+          selectedReadSource: params.selectedReadSource,
           cancel,
           assertCurrent,
           stopReason: params.stopReason ?? "rpc",

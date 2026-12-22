@@ -84,6 +84,14 @@ function matchesRetainedStopWriter(session: SessionEntry, runId: string): boolea
   );
 }
 
+function resolveSavedStopStart(session: SessionEntry, runId: string): number | undefined {
+  if (session.lastRunId !== runId && session.activeWriterRunId !== runId) {
+    return undefined;
+  }
+  const start = asFiniteNumber(session.startedAt);
+  return start !== undefined && start > 0 ? start : undefined;
+}
+
 function bindSavedStopReader(
   reader: SessionObserverRead,
   event: SessionObserverEvent,
@@ -784,7 +792,8 @@ export function createSessionObserver(deps: SessionObserverDeps): SessionObserve
         }
         const startedAt = Math.min(
           unknownRpcStart ? Infinity : (reportedStart ?? Infinity),
-          asFiniteNumber(retained?.startedAt) ?? (asFiniteNumber(session.startedAt) || Infinity),
+          asFiniteNumber(retained?.startedAt) ?? Infinity,
+          resolveSavedStopStart(session, event.runId) ?? Infinity,
         );
         const longRun =
           (asFiniteNumber(event.data.endedAt) ?? event.ts) - startedAt >= FINAL_DIGEST_MIN_RUN_MS;

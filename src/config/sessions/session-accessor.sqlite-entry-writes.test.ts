@@ -30,6 +30,7 @@ import { recordSessionParticipant } from "./session-accessor.sqlite-participants
 import { prepareSessionEntryReplacementPublication } from "./session-accessor.sqlite-replacement-publication.js";
 import * as sessionStatus from "./session-accessor.sqlite-status.js";
 import { appendTranscriptMessageSync } from "./session-accessor.sqlite-transcript-write.kernel.js";
+import { collectSessionEntryLookupKeys } from "./store-entry.js";
 import type { SessionEntry } from "./types.js";
 
 function entryFixture(state: OpenClawTestState, sessionId: string) {
@@ -82,6 +83,24 @@ function patchEntry(
     options,
   });
 }
+
+it("does not select a folded sibling as the target of a non-exact entry patch", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const scope = { agentId: "main", env: state.env };
+    const key = "agent:main:matrix:channel:!Mixed:example.org";
+    const sibling = key.toLowerCase();
+    expect(collectSessionEntryLookupKeys(key)).toEqual([key, sibling]);
+    runOpenClawAgentWriteTransaction((writer) => {
+      writeSessionEntry(writer, sibling, { sessionId: "folded", updatedAt: 10 });
+      expect(readSessionEntrySelectionSnapshot(writer, key, false, true)).toEqual([]);
+      writeSessionEntry(writer, key, { sessionId: "mixed", updatedAt: 11 });
+      const selected = readSessionEntrySelectionSnapshot(writer, key, false, true);
+      expect(selected).toMatchObject([{ sessionKey: key, entry: { sessionId: "mixed" } }]);
+      patchEntry(writer, selected, { label: "new label" });
+      expect(readExactSessionEntryRow(writer, key)?.entry.label).toBe("new label");
+      expect(readExactSessionEntryRow(writer, sibling)?.entry.label).toBeUndefined();
+    }, scope);
+  }));
 
 it("reads a prepared entry without copying a sharing projection", () => {
   const sessionKey = "agent:main:prepared-entry";

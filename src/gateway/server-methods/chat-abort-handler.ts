@@ -639,6 +639,10 @@ export async function handleChatAbortRequestWithLifecycle(
     respondError(respond, ErrorCodes.INVALID_REQUEST, "session incarnation changed");
     return;
   }
+  const selectedReadSource =
+    selectedSession.ok && selectedEntry?.sessionId === sessionId
+      ? selectedSession.value.capturedReadSource
+      : undefined;
   lifecycle.markPhase?.("stopSettlement");
   const { aborted, descendants, failure } = await exactRun.stopExactClientRun({
     ops,
@@ -646,6 +650,7 @@ export async function handleChatAbortRequestWithLifecycle(
     runId,
     active,
     diagnosticReason: params.userInitiated ? "user-stop" : "rpc",
+    selectedReadSource: selectedReadSource && Object.freeze({ ...selectedReadSource }),
     lifecycleRevision:
       selectedEntry?.sessionId === sessionId ? selectedEntry.lifecycleRevision : undefined,
     assertCurrent,

@@ -21,6 +21,12 @@ export function executeAgentDatabaseCleanupCommand(
       ) {
         throw new Error("Retired agent cleanup cannot adopt a replacement shared database");
       }
+      if (typeof command.input.outcome === "object") {
+        requestSqliteWorkerOperationAdmission({
+          stage: "prepare",
+          facts: { kind: "stopped-peer-lease-retirement", input: command.input },
+        });
+      }
       releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
         current.db,
         command.input,

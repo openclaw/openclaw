@@ -1,5 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../infra/errno.js";
 import { parseGatewayLockPayload } from "../infra/gateway-lock-payload.js";
 import {
@@ -19,6 +21,7 @@ import {
   runSqliteWorkerStoreOperation,
 } from "../infra/sqlite-worker-store.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import type { StoppedPreparingPeer } from "./openclaw-agent-db-lease-rows.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import type {
@@ -33,6 +36,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
   stopped: Promise<void>;
   assertOwned(): void;
   lease: OpenClawAgentDatabaseWorkerLeaseReceipt;
+  stoppedPeer?: StoppedPreparingPeer;
   readOpenRefused?: () => boolean;
   closed?: () => ReturnType<typeof readAgentDatabaseClosedReceipt>;
 }): Promise<void> {
@@ -48,7 +52,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
     throw new Error("Retired agent cleanup cannot adopt a replacement shared database");
   }
   params.assertOwned();
-  if (!refusedBeforeAgentOpen) {
+  if (!refusedBeforeAgentOpen && !params.stoppedPeer) {
     invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
   }
   const context = {
@@ -72,6 +76,12 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
   if (!store) {
     throw new Error("Retired agent cleanup lost its original shared database");
   }
+  const input = {
+    ...params.lease,
+    outcome: refusedBeforeAgentOpen
+      ? ("refused-before-open" as const)
+      : (params.stoppedPeer ?? ("unknown" as const)),
+  };
   const errors: unknown[] = [];
   try {
     await runSqliteWorkerStoreOperation(
@@ -79,10 +89,7 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
       (scope) =>
         scope.execute({
           type: "agentDatabases.releaseExitedLease",
-          input: {
-            ...params.lease,
-            outcome: refusedBeforeAgentOpen ? "refused-before-open" : "unknown",
-          },
+          input,
         }),
       context,
       () => params.assertOwned(),
@@ -90,6 +97,14 @@ export async function cleanupRetiredAgentDatabaseLease(params: {
         nativeLocations: [params.lease.sharedStatePath],
         admission: createSqliteWorkerOperationAdmission((request, grant) => {
           params.assertOwned();
+          if (
+            request.stage === "prepare" &&
+            isRecord(request.facts) &&
+            request.facts.kind === "stopped-peer-lease-retirement" &&
+            (!params.stoppedPeer || !isDeepStrictEqual(request.facts.input, input))
+          ) {
+            throw new Error("Stopped peer cleanup no longer matches its captured lease pair");
+          }
           if (request.stage === "prepare" && request.facts === "agent-integrity-invalidated") {
             invalidateOpenClawAgentDatabaseValidation(params.lease.path, "execution cleanup");
           }

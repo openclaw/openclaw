@@ -574,8 +574,7 @@ async function patchSqliteSessionEntrySnapshot(
       if (!generation) {
         return await ordinary();
       }
-      const check = () => {
-        terminal.assertCurrent();
+      const checkGeneration = () => {
         generation.assertCurrent();
         const file = execution.fileIdentity;
         if (
@@ -586,7 +585,8 @@ async function patchSqliteSessionEntrySnapshot(
           throw new Error("Terminal cancellation changed its physical generation");
         }
       };
-      check();
+      terminal.assertCurrent();
+      checkGeneration();
       const source = await prepareSessionSourceAuthority(sourceAssertion);
       if (
         source.nativeSource ||
@@ -601,7 +601,7 @@ async function patchSqliteSessionEntrySnapshot(
       }
       return await workerPatch(source, undefined, {
         execution,
-        assertCurrent: check,
+        assertCurrent: checkGeneration,
         sessionWrite: {
           kind: "terminal-cancellation",
           sessionId: terminal.sessionId,

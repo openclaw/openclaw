@@ -31,6 +31,7 @@ import {
 } from "./agent-database-admission-error.js";
 import { captureAgentDatabasePreparationJournal } from "./agent-database-admission.js";
 import { captureAgentDeletionCleanupAdmission } from "./agent-deletion-cleanup-admission.js";
+import type { StoppedPreparingPeer } from "./openclaw-agent-db-lease-rows.js";
 import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import {
   captureOpenClawAgentDatabaseRegistration,
@@ -50,6 +51,7 @@ import type {
 } from "./openclaw-agent-execution-admission-contract.js";
 import { AgentDatabaseExecutionLifetime } from "./openclaw-agent-execution-authority.js";
 import {
+  cleanupRetiredAgentDatabaseLease,
   closeAgentDatabaseNativeGeneration,
   readAgentDatabaseClosedReceipt,
 } from "./openclaw-agent-execution-cleanup.js";
@@ -81,6 +83,7 @@ type SessionPeerRequest = {
   stop: boolean;
   store: Store;
   declined?: OptionalSessionPeerCapacityError;
+  preparingPrimary(peerLeaseId: string): StoppedPreparingPeer;
   retireIdle: () => Promise<void> | undefined;
 };
 
@@ -185,10 +188,10 @@ export function createAgentDatabaseNativeGeneration(
   const onNativeLost = (reason: Error) => {
     nativeLossReason ??= reason;
     lifetime.retire();
-    if (lease && !(peerParent && preparationPublished)) {
+    if (lease && !peerParent) {
       invalidateOpenClawAgentDatabaseValidation(validationSource, "execution retirement");
     }
-    if (preparationPublished) {
+    if (peerParent || preparationPublished) {
       onTerminal(reason);
     }
   };
@@ -575,6 +578,31 @@ export function createAgentDatabaseNativeGeneration(
             try {
               await openClawStateDatabaseCache.reconcileFailedWorkerAdmission(context.admission);
             } catch {}
+            if (peerParent && !preparationPublished && nativeLossReason && nativeStopped) {
+              const receipt = lease;
+              try {
+                await nativeStopped;
+                const stoppedPeer = peerParent.preparingPrimary(receipt.leaseId);
+                await cleanupRetiredAgentDatabaseLease({
+                  context,
+                  stopped: nativeStopped,
+                  lease: receipt,
+                  readOpenRefused,
+                  stoppedPeer,
+                  assertOwned: () => {
+                    peerParent.preparingPrimary(receipt.leaseId);
+                  },
+                });
+                lease = undefined;
+              } catch (cleanupError) {
+                invalidateOpenClawAgentDatabaseValidation(validationSource, "execution cleanup");
+                throw new AggregateError(
+                  [error, cleanupError],
+                  "Optional peer preparation and cleanup failed",
+                  { cause: cleanupError },
+                );
+              }
+            }
           }
           throw error;
         })
@@ -694,9 +722,46 @@ export function createAgentDatabaseNativeGeneration(
       (slot.generation || stop || canOpenPostgresSessionPeer(preparedStore, stop))
     ) {
       if (!slot.generation) {
+        const primaryIdentity = nativeIdentity;
+        const primaryLease = lease;
+        const primaryValidation = getOpenClawAgentDatabaseValidationForTransfer(validationSource);
         const request: SessionPeerRequest = {
           store: preparedStore,
           stop: slot === cancellation,
+          preparingPrimary(peerLeaseId) {
+            assertCurrent();
+            context.admission.assertCurrent();
+            processOwner?.assertCurrent();
+            const current = getOpenClawAgentDatabaseValidationForTransfer(validationSource);
+            if (
+              !slot.lost ||
+              slot.request !== request ||
+              !slot.claims ||
+              slot.reclaiming ||
+              closing ||
+              !preparationPublished ||
+              openedStore !== preparedStore ||
+              nativeIdentity !== primaryIdentity ||
+              !primaryLease ||
+              lease !== primaryLease ||
+              primaryLease.leaseId === peerLeaseId ||
+              !primaryValidation ||
+              current?.receiptId !== primaryValidation.receiptId ||
+              !current.schema?.postgres ||
+              Atomics.load(new Int32Array(current.schema.valid), 0) !== 1 ||
+              current.identity !== primaryIdentity.physicalIdentity ||
+              current.birthtime !== primaryIdentity.birthtime
+            ) {
+              throw new Error("Optional peer cleanup lost its admitted primary generation");
+            }
+            return {
+              kind: "stopped-preparing-postgres-peer",
+              peerLeaseId,
+              primary: primaryLease,
+              physicalIdentity: current.identity,
+              birthtime: current.birthtime,
+            };
+          },
           retireIdle: () => {
             const peer = slot.generation;
             if (
@@ -843,6 +908,7 @@ export function createAgentDatabaseNativeGeneration(
         openedStore !== undefined &&
         (cancellation.generation?.isPrepared() === true ||
           canOpenPostgresSessionPeer(openedStore, true));
+      let stopOffered = false;
       let index: 0 | 1 | 2 | undefined;
       let held = true;
       const current = () => {
@@ -854,7 +920,9 @@ export function createAgentDatabaseNativeGeneration(
       const lane: PostgresSessionLane = {
         canUsePeer,
         get canUseStopPeer() {
-          return canUseStopPeer();
+          const available = canUseStopPeer();
+          stopOffered ||= available;
+          return available;
         },
         get index() {
           return index;
@@ -876,7 +944,11 @@ export function createAgentDatabaseNativeGeneration(
           }
           if (selected === 2) {
             if (!canUseStopPeer()) {
-              throw new Error("Stop writer peer was not admitted");
+              if (!stopOffered) {
+                throw new Error("Stop writer peer was not admitted");
+              }
+              holdPrimary(lane);
+              return;
             }
             reserved = cancellation;
             reserved.claims++;

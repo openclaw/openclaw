@@ -53,7 +53,7 @@ import { createStopCpuProfileObserver } from "../../scripts/lib/gateway-bench-st
 import { GatewayBenchWorkerProfiler } from "../../scripts/lib/gateway-bench-worker-profile.ts";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { withTempDir } from "../../src/test-utils/temp-dir.js";
-import { createDeferred } from "../helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 
 const testNodeExecPath = resolveTestNodeExecPath();
 
@@ -2646,10 +2646,20 @@ describe("Stop benchmark evidence validity", () => {
     await database.close();
   });
   it("cancels a PostgreSQL handshake and joins the connection", async () => {
+    const handshake = createDeferred<{ peer: Socket; closed: Promise<void> }>();
     const peers = new Set<Socket>();
-    const server = createRawServer((socket) => {
-      peers.add(socket);
-      socket.once("close", () => peers.delete(socket));
+    const server = createRawServer((peer) => {
+      peers.add(peer);
+      const closed = createDeferred();
+      peer.once("close", () => {
+        peers.delete(peer);
+        closed.resolve();
+      });
+      peer.on("data", (chunk: Buffer) => {
+        if (chunk.length > 0) {
+          handshake.resolve({ peer, closed: closed.promise });
+        }
+      });
     });
     await new Promise<void>((resolve) => {
       server.listen(0, "127.0.0.1", resolve);
@@ -2657,25 +2667,45 @@ describe("Stop benchmark evidence validity", () => {
     const address = server.address();
     assert(address && typeof address !== "string");
     const controller = new AbortController();
+    const deadlineAt = performance.now() + 1000;
+    const deadline = AbortSignal.timeout(Math.max(0, Math.ceil(deadlineAt - performance.now())));
     const database = new StopDatabase(
       `postgresql://postgres@127.0.0.1:${address.port}/session_proof`,
       "test",
       controller.signal,
-      performance.now() + 1000,
+      deadlineAt,
     );
-    const connection = database.connect();
-    const rejected = expect(connection).rejects.toThrow();
-    controller.abort();
     try {
-      await rejected;
-      await database.close();
+      const connection = database.connect();
+      const { peer, closed } = await withinTest(
+        awaitGateBeforeSettlement(
+          handshake.promise,
+          connection,
+          "connected without a server reply",
+        ),
+        deadline,
+      );
+      expect(peer.destroyed).toBe(false);
+      controller.abort();
+      await withinTest(
+        Promise.all([
+          expect(connection).rejects.toThrow(/^Stop database invocation deadline$/),
+          closed,
+        ]),
+        deadline,
+      );
+      expect(performance.now()).toBeLessThan(deadlineAt);
     } finally {
       for (const peer of peers) {
         peer.destroy();
       }
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-      });
+      try {
+        await database.close();
+      } finally {
+        await new Promise<void>((resolve) => {
+          server.close(() => resolve());
+        });
+      }
     }
   });
 });
@@ -3258,6 +3288,12 @@ it.each([false, true])(
           expect(reply.ok).toBe(false);
           if (mainFails) {
             expect(reply.error).toMatch(/not connected/i);
+          } else {
+            const main = JSON.parse(
+              await readFile(path.join(directory, `${process.pid}.main.cpuprofile`), "utf8"),
+            );
+            expect(Array.isArray(main.nodes)).toBe(true);
+            expect(main.nodes.length).toBeGreaterThan(0);
           }
           expect(reply.error).toMatch(/13.*synthetic worker recording failed/);
           expect(reply.error).toMatch(/27.*synthetic artifact write failed/);

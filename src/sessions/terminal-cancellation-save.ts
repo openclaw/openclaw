@@ -27,6 +27,7 @@ import { findSessionControllerEntries } from "./session-controller.state.js";
 
 type RpcCancellationPublication = {
   owner: RpcCancellationOwner;
+  initialReadSource: CapturedSessionEntryReadSource | undefined;
   isReplaySuperseded(): boolean;
   event?: object;
   persistence?: Promise<void>;
@@ -96,6 +97,7 @@ export function captureRpcCancellationPublication(
   ref: RpcSourceRef,
   runId: string,
   revision: string | undefined,
+  initialReadSource?: CapturedSessionEntryReadSource,
 ) {
   if (!revision) {
     return undefined;
@@ -190,7 +192,7 @@ export function captureRpcCancellationPublication(
       current.storePath !== id.storePath
     );
   };
-  const publication: RpcCancellationPublication = { owner, isReplaySuperseded };
+  const publication: RpcCancellationPublication = { owner, initialReadSource, isReplaySuperseded };
   return (publish: () => void) => {
     const saveClaim =
       getAgentRunLifecycleGeneration() === lifecycleGeneration &&
@@ -304,12 +306,17 @@ export function captureTerminalCancellationTarget(
   const owner = publication?.owner,
     source = selection.capturedReadSource,
     entry = selection.entry;
+  const original = publication?.initialReadSource;
   if (
     !owner ||
     !source ||
+    !original?.databaseIdentity ||
+    !original.databaseBirthtime ||
+    original.databaseIdentity !== source.databaseIdentity ||
+    original.databaseBirthtime !== source.databaseBirthtime ||
+    original.path !== source.path ||
+    original.agentId !== source.agentId ||
     !entry ||
-    typeof source.databaseIdentity !== "string" ||
-    !source.databaseBirthtime ||
     source.path !== owner.path ||
     source.agentId !== owner.agentId ||
     selection.agentId !== owner.agentId ||
@@ -362,7 +369,7 @@ export function captureTerminalCancellationTarget(
             },
           }
         : {}),
-      source: Object.freeze({ ...source }),
+      source: original,
       readOriginalActivity,
       allowSessionWrite: allowSessionWrite ? options?.allowSessionWrite : false,
     });

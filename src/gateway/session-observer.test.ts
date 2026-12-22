@@ -1988,6 +1988,49 @@ it("carries the last live revision across a rejected parked Stop", async () => {
   }
 });
 
+it.for(["same-run", "zero-start", "other-writer", "no-owner"] as const)(
+  "uses the confirmed row start for a late retained RPC Stop: %s",
+  async (mode) => {
+    vi.setSystemTime(35_000);
+    const { save, terminal, observedCancellationSave } = exactCancellation();
+    terminal.data.startedAt = 0;
+    terminal.sessionId = "session-id";
+    const row: SessionEntry = {
+      sessionId: terminal.sessionId,
+      lifecycleRevision: "rev-a",
+      lifecycleRunId: terminal.runId,
+      updatedAt: 35_000,
+    };
+    const h = createHarness({ observedCancellationSave, readSession: vi.fn(() => row) });
+    try {
+      await emitEvent(h, "tool", { phase: "start", name: "read" });
+      vi.setSystemTime(40_000);
+      h.readSession.mockClear();
+      await h.observer.handleEventAsync(terminal);
+      expect(h.readSession).not.toHaveBeenCalled();
+      expect(h.completeModel).not.toHaveBeenCalled();
+      row.lifecycleRunId = undefined;
+      row.lastRunId = mode === "no-owner" ? undefined : terminal.runId;
+      row.startedAt = mode === "zero-start" ? 0 : 1_000;
+      row.status = "killed";
+      if (mode === "other-writer") {
+        row.activeWriterRunId = "next-run";
+      }
+      save.resolve();
+      await advance(0);
+      const count = mode === "same-run" ? 1 : 0;
+      expect(h.completeModel).toHaveBeenCalledTimes(count);
+      expect(h.persistDigest).toHaveBeenCalledTimes(count);
+      expect(h.broadcastToConnIds).toHaveBeenCalledTimes(count);
+      if (count) {
+        expectBroadcast(h, { runId: terminal.runId, health: "failed" });
+      }
+    } finally {
+      save.resolve();
+    }
+  },
+);
+
 it.for(["unknown", "short", "long"] as const)(
   "ignores the unknown RPC start when assessing a stopped run: %s",
   async (mode) => {

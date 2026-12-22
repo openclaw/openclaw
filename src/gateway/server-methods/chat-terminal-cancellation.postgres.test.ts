@@ -83,6 +83,13 @@ it
     "initial-read-projection-off",
     "initial-read-selected-error",
     "initial-read-primary-error",
+    "initial-source-current",
+    "initial-source-alternate",
+    "initial-source-missing",
+    "initial-source-identity",
+    "initial-source-birthtime",
+    "initial-source-path",
+    "initial-source-agent",
     "initial-read-projection-off-matching",
     "selection-current",
     "selection-other-target",
@@ -97,6 +104,11 @@ it
     "fallback-current",
     "fallback-read-once",
     "receipt-replay-current",
+    "receipt-replay-settled",
+    "receipt-replay-incomplete",
+    "receipt-replay-foreign-run",
+    "receipt-replay-settled-lease-loss",
+    "receipt-replay-settled-source-change",
     "receipt-replay-new-claim",
     "receipt-replay-guard-error",
     "receipt-restart-drain",
@@ -403,6 +415,16 @@ it
     const selectedLookupError = mode === "initial-read-selected-error";
     const failedLookup = selectedLookupError || mode === "initial-read-primary-error";
     const matchingOptOut = mode === "initial-read-projection-off-matching";
+    const physicalCase = mode.startsWith("initial-source-");
+    const sameStore = mode === "initial-source-current" || mode === "initial-source-alternate";
+    const alternateLookup = selectedLookupError || mode === "initial-source-alternate";
+    type Source = NonNullable<
+      Awaited<
+        ReturnType<typeof sessionReadOwner.loadGatewaySessionEntryReadOnlyInWorker>
+      >["capturedReadSource"]
+    >;
+    let initialSource: Source | undefined;
+    let publicationSource: Source | undefined;
     const snapshotRead = new AsyncLocalStorage<boolean>();
     const lookupError = new Error("fixture: exact Stop snapshot unavailable");
     const publications: Array<{ revision?: string; reserved: boolean }> = [];
@@ -413,6 +435,9 @@ it
       vi
         .spyOn(cancellationPublisher, "captureRpcCancellationPublication")
         .mockImplementation((...args) => {
+          if (physicalCase && args[1] === runId) {
+            publicationSource = args[3];
+          }
           const publish = capturePublication(...args);
           if ((failedLookup || matchingOptOut) && args[1] === runId) {
             publications.push({ revision: args[2], reserved: Boolean(publish) });
@@ -1469,7 +1494,8 @@ it
       mode === "initial-read-legacy-revision" ||
       mode === "initial-read-projection-off" ||
       failedLookup ||
-      matchingOptOut
+      matchingOptOut ||
+      physicalCase
     ) {
       if (mode === "initial-read-projection-off" || matchingOptOut) {
         registerAgentRunContext(
@@ -1496,6 +1522,45 @@ it
                 }
               : { error: String(result.error) }),
           });
+          if (physicalCase) {
+            if (!result.ok || !result.value.capturedReadSource || !result.value.entry) {
+              throw new Error("The fixture did not select a physical row");
+            }
+            const source = result.value.capturedReadSource;
+            if (params.key !== target) {
+              expect(alternateLookup && params.key === other).toBe(true);
+              return {
+                ok: true,
+                value: {
+                  ...result.value,
+                  capturedReadSource: { ...source, databaseIdentity: "other-request-fixture" },
+                },
+              };
+            }
+            expect(result.value.entry).toMatchObject({
+              sessionId: a,
+              activeWriterRunId: runId,
+              lifecycleRunId: runId,
+            });
+            expect(result.value.entry.lifecycleRevision).toBeTruthy();
+            expect(source.databaseIdentity).toBeTruthy();
+            expect(source.databaseBirthtime).toBeTruthy();
+            initialSource =
+              mode === "initial-source-missing"
+                ? undefined
+                : {
+                    ...source,
+                    ...(mode === "initial-source-identity"
+                      ? { databaseIdentity: "different-fixture-identity" }
+                      : {}),
+                    ...(mode === "initial-source-birthtime"
+                      ? { databaseBirthtime: "different-fixture-birthtime" }
+                      : {}),
+                    ...(mode === "initial-source-path" ? { path: source.path + ".other" } : {}),
+                    ...(mode === "initial-source-agent" ? { agentId: "other-fixture-agent" } : {}),
+                  };
+            return { ok: true, value: { ...result.value, capturedReadSource: initialSource } };
+          }
           if (failedLookup || matchingOptOut) {
             return result;
           }
@@ -1531,7 +1596,7 @@ it
       try {
         const [attempt] = await Promise.allSettled([
           rpc("chat.abort", {
-            sessionKey: selectedLookupError ? other : target,
+            sessionKey: alternateLookup ? other : target,
             runId,
             userInitiated: true,
           }),
@@ -1543,6 +1608,7 @@ it
         if (
           failedLookup ||
           matchingOptOut ||
+          physicalCase ||
           (stopped &&
             (mode === "initial-read-legacy-revision" || mode === "initial-read-projection-off"))
         ) {
@@ -1578,7 +1644,7 @@ it
             committed: [...committed],
           }),
         );
-        expect(snapshotProbe).toHaveBeenCalledTimes(selectedLookupError ? 2 : 1);
+        expect(snapshotProbe).toHaveBeenCalledTimes(alternateLookup ? 2 : 1);
         expect(afterOther).toMatchObject({
           id: b,
           status: beforeOther.status,
@@ -1586,6 +1652,39 @@ it
           writer: beforeOther.writer,
           lifecycle: beforeOther.lifecycle,
         });
+        if (physicalCase) {
+          expect(lookups.map(({ key }) => key)).toEqual(
+            alternateLookup ? [other, target] : [target],
+          );
+          expect(notificationCount).toBe(1);
+          expect(providerClosed).toBe(true);
+          expect(publicAborted).toBe(true);
+          if (sameStore) {
+            expect(attempt).toMatchObject({
+              status: "fulfilled",
+              value: { aborted: true, runIds: [runId] },
+            });
+            expect(after).toMatchObject({ id: a, status: "killed", run: runId });
+            expect(committed).toEqual([runId]);
+          } else {
+            expect(attempt).toMatchObject({ status: "rejected", reason: { code: "UNAVAILABLE" } });
+            expect(stopped).toBe(false);
+            expect(after).toMatchObject({
+              id: prior.id,
+              status: prior.status,
+              run: prior.run,
+              writer: prior.writer,
+              lifecycle: prior.lifecycle,
+            });
+            expect(committed).toEqual([]);
+          }
+          expect(publicationSource).toEqual(initialSource);
+          if (initialSource) {
+            expect(publicationSource).not.toBe(initialSource);
+            expect(Object.isFrozen(publicationSource)).toBe(true);
+          }
+          return;
+        }
         if (failedLookup || matchingOptOut) {
           expect(notificationCount).toBe(1);
           expect(providerClosed && publicAborted).toBe(true);
@@ -1904,6 +2003,22 @@ it
           cancellationPublisher.getTerminalCancellationReceiptIdentity({ ...reserved.event }),
         ).toBeUndefined();
       }
+      const postimageReplay =
+        mode === "receipt-replay-settled" ||
+        mode === "receipt-replay-incomplete" ||
+        mode === "receipt-replay-foreign-run" ||
+        mode === "receipt-replay-settled-lease-loss" ||
+        mode === "receipt-replay-settled-source-change";
+      const durableVersion = () =>
+        observe(
+          async (c) =>
+            (
+              await c.query<{ version: string; entry: Record<string, unknown> }>(
+                `SELECT xmin::text AS version, entry_json::jsonb AS entry FROM ${schema}.session_nodes WHERE session_key=$1`,
+                [target],
+              )
+            ).rows[0],
+        );
       const pendingOwner = deletionOwner!;
       if (mode === "receipt-replay-new-claim") {
         registry.clearAgentRunContext(runId, reserved.event.lifecycleGeneration);
@@ -1922,7 +2037,17 @@ it
       }
       deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
       try {
-        if (mode === "receipt-deferred") {
+        if (postimageReplay) {
+          await entryOwner.patchSessionEntryCore(
+            { agentId: "main", sessionKey: target, storePath: file },
+            () => ({
+              status: mode === "receipt-replay-incomplete" ? "done" : "killed",
+              abortedLastRun: true,
+              lifecycleRunId: undefined,
+              lastRunId: mode === "receipt-replay-foreign-run" ? "different-run" : runId,
+            }),
+          );
+        } else if (mode === "receipt-deferred") {
           await entryOwner.patchSessionEntryCore(
             { agentId: "main", sessionKey: target, storePath: file },
             () => ({ lifecycleRevision: "successor-revision", activeWriterRunId: "successor" }),
@@ -1936,13 +2061,63 @@ it
       deletionAdmission.sessionWorkAdmissionClosures.delete(pendingOwner);
       try {
         const denied = new Error("fixture: rollback lease lost");
+        const before = postimageReplay ? await durableVersion() : undefined;
+        const attempts = () =>
+          entryProbe.mock.calls.filter(([, op]) => cancellationOperations.has(op)).length;
+        const beforeAttempts = attempts();
+        if (postimageReplay) {
+          expect(before?.entry).toMatchObject({
+            sessionId: a,
+            lifecycleRevision: selectionObserved?.revision,
+            lastRunId: mode === "receipt-replay-foreign-run" ? "different-run" : runId,
+            status: mode === "receipt-replay-incomplete" ? "done" : "killed",
+          });
+          expect(before?.entry.lifecycleRunId).toBeUndefined();
+        }
+        if (mode === "receipt-replay-settled-source-change") {
+          vi.mocked(
+            sessionReadOwner.loadGatewaySessionEntryReadOnlyInWorker,
+          ).mockImplementationOnce(async (...args) => {
+            const loaded = await loadEntry(...args);
+            if (!loaded.capturedReadSource) {
+              throw new Error("Postimage fixture has no captured source");
+            }
+            return {
+              ...loaded,
+              capturedReadSource: {
+                ...loaded.capturedReadSource,
+                databaseBirthtime: "other-fixture-store",
+              },
+            };
+          });
+        }
         const replay = reserved.write.persist(() => {
-          if (mode === "receipt-replay-guard-error") {
+          if (
+            mode === "receipt-replay-guard-error" ||
+            (mode === "receipt-replay-settled-lease-loss" && replayGuardChecks === 1)
+          ) {
             throw denied;
           }
           replayGuardChecks++;
         });
-        if (mode === "receipt-replay-guard-error") {
+        if (postimageReplay) {
+          if (mode === "receipt-replay-settled") {
+            await expect(replay).resolves.toBeUndefined();
+            expect(replayGuardChecks).toBeGreaterThanOrEqual(2);
+            expect(attempts()).toBe(beforeAttempts);
+          } else if (mode === "receipt-replay-settled-lease-loss") {
+            await expect(replay).rejects.toThrow(denied.message);
+            expect(attempts()).toBe(beforeAttempts);
+          } else if (mode === "receipt-replay-settled-source-change") {
+            await expect(replay).rejects.toThrow("original physical target");
+            expect(attempts()).toBe(beforeAttempts);
+          } else {
+            await expect(replay).rejects.toThrow();
+          }
+          expect(committed).toEqual([]);
+          expect(await durableVersion()).toEqual(before);
+          expect(replied).toBe(false);
+        } else if (mode === "receipt-replay-guard-error") {
           await expect(replay).rejects.toThrow(denied.message);
           expect(committed).toEqual([]);
         } else if (mode === "receipt-replay-new-claim") {

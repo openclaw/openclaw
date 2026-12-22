@@ -10,6 +10,7 @@ import {
 import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js";
 import type { QueueSettings } from "../auto-reply/reply/queue/types.js";
 import { tryResolveLegacyCompatibilityAgentId } from "../config/legacy.default-agent-owner.js";
+import type { CapturedSessionEntryReadSource } from "../config/sessions/session-entry-read-source.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   reserveAgentTerminalEvent,
@@ -395,6 +396,7 @@ export function abortChatRunById(
     onAbortCommitted?: () => void;
     expectedEntry?: RpcSourceRef;
     selectedLifecycleRevision?: string;
+    selectedReadSource?: CapturedSessionEntryReadSource;
     pendingInputEndCause?: "user-stop";
     preserveTerminal?: boolean;
     presentation?: ReturnType<typeof captureChatRunAbortPresentation>;
@@ -425,7 +427,12 @@ export function abortChatRunById(
     params.expectedEntry === active &&
     params.diagnosticReason === "user-stop" &&
     stopReason === "rpc"
-      ? captureRpcCancellationPublication(active, runId, params.selectedLifecycleRevision)
+      ? captureRpcCancellationPublication(
+          active,
+          runId,
+          params.selectedLifecycleRevision,
+          params.selectedReadSource,
+        )
       : undefined;
   const priorRetirement = active.input.retirementRequested;
   const priorOperationResult = active.input.claim?.operation?.result;

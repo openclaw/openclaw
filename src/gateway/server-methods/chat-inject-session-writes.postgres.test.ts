@@ -36,13 +36,23 @@ import {
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import type { FixtureOperations } from "../../infra/sqlite-worker-store.test-support.js";
 import * as queueOwner from "../../shared/store-writer-queue.js";
+import {
+  readAgentDatabaseLeases,
+  releaseExitedOpenClawAgentDatabaseLeaseInDatabase,
+} from "../../state/openclaw-agent-db-lease-rows.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { isAgentDatabaseClosing } from "../../state/openclaw-agent-db-resources.js";
+import { getOpenClawAgentDatabaseValidationForTransfer } from "../../state/openclaw-agent-db-validation-cache.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import type { AgentDatabaseExecutionScope } from "../../state/openclaw-agent-execution-contract.js";
 import { captureOpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  runOpenClawAgentWorkerWrite,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
+import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
+import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { injectGatewayAssistantMessage } from "./chat-inject.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 
@@ -719,8 +729,358 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL prepared peer loss", () => {
   });
 });
 
+describe.for(["open", "shared-owner", "agent-validation-start"] as const)(
+  "PostgreSQL optional peer preparation: %s",
+  (boundary) => {
+    useMixedAgentPair("postgres", "postgres");
+    it.skipIf(!mixedAgentConnection)(
+      "keeps primary claims and validation when its optional peer exits",
+      async ({ annotate }) => {
+        const target = prepareWindow();
+        const options = { agentId: "main", path: target.scope.storePath };
+        const execution = captureOpenClawAgentDatabaseExecution(options);
+        const source = createSessionWorkerExecutionSource(
+          () => execution.assertCurrent(),
+          "retired",
+        );
+        const lost = vi.fn();
+        const unlisten = execution.onTerminal(lost);
+        using observation = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+        try {
+          await execution.prepare(source);
+          const primary = execution.captureGenerationClaim();
+          const validation = getOpenClawAgentDatabaseValidationForTransfer(options);
+          assert(validation);
+          const leases = () =>
+            withEngineStoreAdmission(() =>
+              readAgentDatabaseLeases(openOpenClawStateDatabase().db)
+                .filter((row) => row.path === options.path)
+                .map((row) => row.lease_id)
+                .toSorted(),
+            );
+          const original = leases();
+          expect(original.length).toBeGreaterThan(0);
+          const broker = observation.mock.contexts.at(-1);
+          assert(broker instanceof SqliteWorkerBroker);
+          const slots: Set<StoreClient["actor"]["slot"]> = Reflect.get(broker, "slots");
+          const create = workerAdmission.createSqliteWorkerOperationAdmission;
+          let stopped: Promise<unknown> | undefined;
+          let peerLease: string | undefined;
+          let atExit: string[] | undefined;
+          let reached = 0;
+          let checkedLeasePair = 0;
+          using opens = vi.spyOn(broker, "open");
+          using gate = vi
+            .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
+            .mockImplementation((handler, attachment, prepare) =>
+              create(
+                (request, grant) => {
+                  if (
+                    request.stage === "prepare" &&
+                    isRecord(request.facts) &&
+                    request.facts.kind === "stopped-peer-lease-retirement"
+                  ) {
+                    const { input } = request.facts;
+                    assert(
+                      isRecord(input) && isRecord(input.outcome) && isRecord(input.outcome.primary),
+                    );
+                    expect(input.leaseId).toBe(peerLease);
+                    expect(original).toContain(input.outcome.primary.leaseId);
+                    const denied = vi.fn(() => true);
+                    for (const altered of [
+                      { ...input, leaseId: input.outcome.primary.leaseId },
+                      {
+                        ...input,
+                        outcome: {
+                          ...input.outcome,
+                          primary: { ...input.outcome.primary, leaseId: "obsolete-primary" },
+                        },
+                      },
+                    ]) {
+                      expect(() =>
+                        handler(
+                          {
+                            ...request,
+                            facts: { kind: "stopped-peer-lease-retirement", input: altered },
+                          },
+                          denied,
+                        ),
+                      ).toThrow("no longer matches its captured lease pair");
+                    }
+                    expect(denied).not.toHaveBeenCalled();
+                    checkedLeasePair++;
+                  }
+                  return handler(request, (before) =>
+                    grant(() => {
+                      before?.();
+                      if (
+                        stopped ||
+                        (boundary === "open"
+                          ? request.stage !== "open"
+                          : request.stage !== "prepare" ||
+                            !isRecord(request.facts) ||
+                            request.facts.kind !== boundary)
+                      ) {
+                        return;
+                      }
+                      const slot = [...slots].find(
+                        (candidate) =>
+                          candidate.carrierClass === "postgres-session" && candidate.current,
+                      );
+                      if (!slot) {
+                        return;
+                      }
+                      if (boundary !== "open") {
+                        assert(
+                          isRecord(request.facts) &&
+                            isRecord(request.facts.lease) &&
+                            typeof request.facts.lease.leaseId === "string",
+                        );
+                        peerLease = request.facts.lease.leaseId;
+                      }
+                      const actor = [...slot.actors].find(
+                        (entry) => entry.databasePath === options.path,
+                      );
+                      assert(actor);
+                      reached++;
+                      atExit = leases();
+                      if (boundary === "agent-validation-start") {
+                        withEngineStoreAdmission(() => {
+                          const state = openOpenClawStateDatabase();
+                          assert(peerLease);
+                          const [row] = readAgentDatabaseLeases(state.db, peerLease);
+                          assert(row && row.lease_id === peerLease);
+                          const receipt = {
+                            leaseId: row.lease_id,
+                            agentId: row.agent_id,
+                            path: row.path,
+                            ownerPid: row.owner_pid,
+                            ownerStartTime: row.owner_start_time,
+                            sharedStatePath: state.path,
+                            sharedStateIdentity: requireOpenClawStateDatabaseIdentity(state).key,
+                          };
+                          const evidence = {
+                            kind: "stopped-preparing-postgres-peer" as const,
+                            peerLeaseId: row.lease_id,
+                            physicalIdentity: validation.identity,
+                            birthtime: validation.birthtime,
+                            primary: { ...receipt, leaseId: "absent-primary" },
+                          };
+                          expect(() =>
+                            releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
+                              state.db,
+                              receipt,
+                              evidence,
+                            ),
+                          ).toThrow("lost its original primary or peer lease");
+                          expect(() =>
+                            releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
+                              state.db,
+                              { ...receipt, agentId: "different-agent" },
+                              evidence,
+                            ),
+                          ).toThrow("receipt no longer matches");
+                          expect(leases()).toEqual(atExit);
+                        });
+                      }
+                      stopped = Promise.all([slot.worker.terminate(), actor.nativeStopped]);
+                    }),
+                  );
+                },
+                attachment,
+                prepare,
+              ),
+            );
+          await expect(
+            execution.prepare({ ...source, sessionWrite: { kind: "append", ...target.scope } }),
+          ).rejects.toThrow();
+          expect(stopped).toBeDefined();
+          await stopped;
+          expect(gate).toHaveBeenCalled();
+          expect(reached).toBe(1);
+          expect(opens.mock.calls.filter((call) => call[3]?.sessionPeerOf)).toHaveLength(1);
+          if (boundary === "agent-validation-start") {
+            assert(peerLease && !original.includes(peerLease));
+            expect(atExit).toEqual([...original, peerLease].toSorted());
+          } else {
+            expect(atExit).toEqual(original);
+          }
+          await annotate(
+            JSON.stringify({ boundary, original, atExit, peerLease, after: leases(), reached }),
+          );
+          expect(lost).not.toHaveBeenCalled();
+          primary.assertCurrent();
+          expect(execution.captureGenerationClaim().incarnation).toBe(primary.incarnation);
+          expect(Atomics.load(new Int32Array(validation.valid), 0)).toBe(1);
+          expect(getOpenClawAgentDatabaseValidationForTransfer(options)?.receiptId).toBe(
+            validation.receiptId,
+          );
+          expect(leases()).toEqual(original);
+          expect(checkedLeasePair).toBe(boundary === "open" ? 0 : 1);
+          if (peerLease) {
+            expect(original).not.toContain(peerLease);
+          }
+          await execution.runExisting(source, (worker) =>
+            saveNativeMarker(worker, target.scope.sessionKey),
+          );
+          expect(await savedNativeMarker(target)).toEqual([{ aborted: "true" }]);
+        } finally {
+          unlisten();
+          await execution.release();
+        }
+      },
+    );
+  },
+);
+
 describe.skipIf(!mixedAgentConnection)("PostgreSQL terminal peer dispatch", () => {
   useMixedAgentPair("postgres", "postgres");
+
+  it.for(["current", "expired"] as const)(
+    "retains a queued Stop target after acquire-time capacity loss with %s authority",
+    async (authority, { signal }) => {
+      const target = prepareWindow();
+      const options = { agentId: "main", path: target.scope.storePath };
+      const execution = captureOpenClawAgentDatabaseExecution(options);
+      const source = createSessionWorkerExecutionSource(() => execution.assertCurrent(), "retired");
+      const releaseBlock = createDeferred();
+      const releasePrimary = createDeferred();
+      const waiting = createDeferred();
+      const order: string[] = [];
+      const pending: Promise<unknown>[] = [];
+      try {
+        await execution.prepare(source);
+        const primary = execution.reserveSessionLane?.();
+        const stop = execution.reserveSessionLane?.();
+        assert(primary && stop?.canUseStopPeer && !stop.canUsePeer);
+        try {
+          const queuedPrimary = createDeferred();
+          const offeredStop = createDeferred();
+          const enqueue = queueOwner.runQueuedStoreWrite;
+          using queued = vi
+            .spyOn(queueOwner, "runQueuedStoreWrite")
+            .mockImplementation(<T>(params: Parameters<typeof enqueue<T>>[0]) => {
+              const result = enqueue<T>(params);
+              if (params.resource?.alternatives.includes("pg-session-lane:2")) {
+                offeredStop.resolve();
+              } else if (params.resource) {
+                queuedPrimary.resolve();
+              }
+              return result;
+            });
+          const entered = createDeferred();
+          const block = runOpenClawAgentWriteAdmission(options, async () => {
+            entered.resolve();
+            await releaseBlock.promise;
+          });
+          pending.push(block);
+          await withinTest(
+            awaitGateBeforeSettlement(entered.promise, block, "block not held"),
+            signal,
+          );
+          const earlier = runOpenClawAgentWorkerWrite(
+            options,
+            async () => {
+              await releasePrimary.promise;
+              order.push("primary");
+            },
+            undefined,
+            signal,
+            undefined,
+            undefined,
+            undefined,
+            {
+              kind: "append",
+              sessionId: "earlier",
+              sessionKey: "earlier",
+              lane: primary,
+            },
+          ).finally(() => primary.release());
+          pending.push(earlier);
+          await withinTest(
+            awaitGateBeforeSettlement(queuedPrimary.promise, earlier, "primary not queued"),
+            signal,
+          );
+          const write = { ...target.scope, kind: "terminal-cancellation" as const, lane: stop };
+          const expired = new Error("Stop target expired during ordered wait");
+          let revoked = false;
+          const stopSource = createSessionWorkerExecutionSource(() => {
+            execution.assertCurrent();
+            if (revoked) {
+              throw expired;
+            }
+          }, "retired");
+          const save = runOpenClawAgentWorkerWrite(
+            options,
+            () => {
+              waiting.resolve();
+              return execution.runExisting(
+                { ...stopSource, sessionWrite: write },
+                async (worker) => {
+                  expect(
+                    queueOwner.isActiveStoreWriter(
+                      agentDatabaseWriteAdmissionState.queues,
+                      target.scope.storePath,
+                      new Set([
+                        "pg-session-key:" + target.scope.sessionKey,
+                        "pg-session-id:" + target.scope.sessionId,
+                      ]),
+                    ),
+                  ).toBe(true);
+                  order.push("save");
+                  await saveNativeMarker(worker, target.scope.sessionKey);
+                  return true;
+                },
+              );
+            },
+            undefined,
+            signal,
+            undefined,
+            undefined,
+            undefined,
+            write,
+          );
+          pending.push(save);
+          await withinTest(
+            awaitGateBeforeSettlement(offeredStop.promise, save, "Stop not offered"),
+            signal,
+          );
+          expect(
+            queued.mock.calls.some(([params]) =>
+              params.resource?.alternatives.includes("pg-session-lane:2"),
+            ),
+          ).toBe(true);
+          using capacity = vi
+            .spyOn(SqliteWorkerBroker.prototype, "canOpenSessionPeer")
+            .mockReturnValue(false);
+          releaseBlock.resolve();
+          await withinTest(
+            awaitGateBeforeSettlement(waiting.promise, save, "Stop not acquired"),
+            signal,
+          );
+          expect(capacity.mock.calls.some(([, isStop]) => isStop)).toBe(true);
+          expect(order).toEqual([]);
+          revoked = authority === "expired";
+          releasePrimary.resolve();
+          if (revoked) {
+            await expect(save).rejects.toBe(expired);
+          } else {
+            await expect(save).resolves.toBe(true);
+          }
+          expect(order).toEqual(revoked ? ["primary"] : ["primary", "save"]);
+          expect(await savedNativeMarker(target)).toEqual([{ aborted: revoked ? null : "true" }]);
+        } finally {
+          releaseBlock.resolve();
+          releasePrimary.resolve();
+          await Promise.allSettled(pending);
+          stop.release();
+          primary.release();
+        }
+      } finally {
+        await execution.release();
+      }
+    },
+  );
 
   it.for(["unposted refusal", "posted failure"] as const)(
     "settles a selected terminal lane once after %s",

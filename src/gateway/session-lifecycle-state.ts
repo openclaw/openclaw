@@ -184,6 +184,15 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 ) {
                   return;
                 }
+                if (
+                  row.status === "killed" &&
+                  row.lastRunId === params.event.runId &&
+                  row.lifecycleRunId === undefined &&
+                  row.sessionId === sessionEntry.entry?.sessionId &&
+                  row.lifecycleRevision === sessionEntry.entry?.lifecycleRevision
+                ) {
+                  return;
+                }
               }
               await persistPreparedGatewaySessionLifecycleEvent(
                 { ...params, assertCommitAllowed },

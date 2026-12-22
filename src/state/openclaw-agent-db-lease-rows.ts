@@ -1,9 +1,10 @@
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../infra/sqlite-database-admission.js";
+import { assertExistingDatabaseIdentity } from "../infra/sqlite-worker-identity.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import type { AgentLeaseRowIdentity } from "./openclaw-agent-db-contract.js";
 import { mayShareAgentDatabaseFile } from "./openclaw-agent-db-lease-provenance.js";
+import type { OpenClawAgentDatabaseWorkerLeaseReceipt } from "./openclaw-agent-db-lease.js";
 import { invalidateOpenClawAgentDatabaseValidation } from "./openclaw-agent-db-validation-cache.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
@@ -46,10 +47,18 @@ export function clearAgentDatabaseLeaseVerifications(
   }
 }
 
+export type StoppedPreparingPeer = {
+  kind: "stopped-preparing-postgres-peer";
+  peerLeaseId: string;
+  primary: OpenClawAgentDatabaseWorkerLeaseReceipt;
+  physicalIdentity: string;
+  birthtime: string;
+};
+
 export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
   database: EngineConnection,
-  receipt: AgentLeaseRowIdentity,
-  outcome: "refused-before-open" | "unknown",
+  receipt: OpenClawAgentDatabaseWorkerLeaseReceipt,
+  outcome: "refused-before-open" | "unknown" | StoppedPreparingPeer,
   onInvalidation?: () => void,
 ): void {
   const db = getNodeSqliteKysely<AgentDatabaseLeaseRows>(database);
@@ -65,7 +74,34 @@ export function releaseExitedOpenClawAgentDatabaseLeaseInDatabase(
   ) {
     throw new Error("SQLite reclamation Worker lease cleanup receipt no longer matches");
   }
-  if (outcome !== "refused-before-open") {
+  if (typeof outcome === "object" && outcome.kind === "stopped-preparing-postgres-peer") {
+    const primary = outcome.primary;
+    const live = readAgentDatabaseLeases(database, primary.leaseId)[0];
+    if (
+      outcome.peerLeaseId !== receipt.leaseId ||
+      primary.leaseId === receipt.leaseId ||
+      primary.agentId !== receipt.agentId ||
+      primary.path !== receipt.path ||
+      primary.ownerPid !== receipt.ownerPid ||
+      primary.ownerStartTime !== receipt.ownerStartTime ||
+      primary.sharedStatePath !== receipt.sharedStatePath ||
+      primary.sharedStateIdentity !== receipt.sharedStateIdentity ||
+      !live ||
+      live.agent_id !== primary.agentId ||
+      live.path !== primary.path ||
+      live.owner_pid !== primary.ownerPid ||
+      live.owner_start_time !== primary.ownerStartTime ||
+      !(live.opened_at > 0) ||
+      live.provenance !== row.provenance
+    ) {
+      throw new Error("Stopped peer reclamation lost its original primary or peer lease");
+    }
+    assertExistingDatabaseIdentity(
+      primary.path,
+      `file:${outcome.physicalIdentity}`,
+      outcome.birthtime,
+    );
+  } else if (outcome !== "refused-before-open") {
     onInvalidation?.();
     clearAgentDatabaseLeaseVerifications(database, receipt.path, "exited");
   }
