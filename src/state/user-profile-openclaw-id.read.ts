@@ -3,7 +3,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/sc
 import { executeSqliteQuerySync } from "../infra/kysely-sync.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
-import { tableExists } from "./openclaw-state-db-schema-helpers.js";
+import { tableExists, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
 import { delegatedProfileProvider } from "./user-profile-delegation.js";
 import {
   openClawIdProfileProvider,
@@ -43,11 +43,21 @@ export function readOpenClawIdUserProfilesInDatabase(
   }
   return runSqliteReadSnapshotSync(db, () => {
     const kysely = userProfilesDb(db);
+    const hasVerifiedEmailJson = tableHasColumn(
+      db,
+      "user_profile_identities",
+      "verified_email_json",
+    );
     const identities = executeSqliteQuerySync(
       db,
       kysely
         .selectFrom("user_profile_identities")
-        .select(["subject", "profile_id", "verified_email_json"])
+        .select(["subject", "profile_id"])
+        .select((eb) => [
+          hasVerifiedEmailJson
+            ? "verified_email_json"
+            : eb.val<string | null>(null).as("verified_email_json"),
+        ])
         .where("provider", "=", openClawIdProfileProvider)
         .where("subject", "in", [...new Set(accountIds)]),
     ).rows;
@@ -136,11 +146,17 @@ export function readOpenClawIdLinksOfProfileInDatabase(
   if (!tableExists(db, "user_profile_identities")) {
     return [];
   }
+  const hasVerifiedEmailJson = tableHasColumn(db, "user_profile_identities", "verified_email_json");
   return executeSqliteQuerySync(
     db,
     userProfilesDb(db)
       .selectFrom("user_profile_identities")
-      .select(["subject", "verified_email_json"])
+      .select(["subject"])
+      .select((eb) => [
+        hasVerifiedEmailJson
+          ? "verified_email_json"
+          : eb.val<string | null>(null).as("verified_email_json"),
+      ])
       .where("provider", "=", openClawIdProfileProvider)
       .where("profile_id", "=", profileId)
       .orderBy("created_at"),
