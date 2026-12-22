@@ -10,7 +10,9 @@ title: "TinyFish"
 
 ## Search without a key
 
-Install TinyFish's official ClawHub plugin (`@tiny-fish/openclaw-plugin`) and select its no-key search provider:
+Ask your agent to **install TinyFish** and click **Install** on the official `@tiny-fish` card. If web search is enabled but unavailable and the free provider is the only ready choice, OpenClaw selects it. If you already use a search provider, the agent offers to switch instead.
+
+To install the plugin (`@tiny-fish/openclaw-plugin`) and select free search from the CLI:
 
 ```bash
 openclaw plugins install tinyfish

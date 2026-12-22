@@ -681,6 +681,7 @@ export function projectChatTranscript(
         modelCatalog: props.modelCatalog,
         presented,
         onPermissionRetry: actions.onPermissionRetry,
+        onOpenHelper: item.helperSessionKey ? subagentActions.onOpenSession : undefined,
         recovery: props,
         allowTextRecovery: presented && !searchFiltering,
       };
