@@ -135,24 +135,31 @@ describe("createAnthropicVertexStreamFn", () => {
     vi.stubEnv("ANTHROPIC_VERTEX_PROJECT_ID", "default-project");
     vi.stubEnv("GOOGLE_CLOUD_LOCATION", "us-east5");
     const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
-    createAnthropicVertexStreamFnForModel({}, undefined, deps);
-    createAnthropicVertexStreamFnForModel(
+    const implicit = createAnthropicVertexStreamFnForModel({}, undefined, deps);
+    const explicit = createAnthropicVertexStreamFnForModel(
       {},
       { GOOGLE_CLOUD_PROJECT: "explicit-project", CLOUD_ML_REGION: "global" },
       deps,
     );
+    const model = makeModel({ id: "claude-sonnet-5" });
+    void implicit(model, { messages: [] }, {});
+    void explicit(model, { messages: [] }, {});
+    const common = { googleAuth: googleAuthClient, fetch: expect.any(Function), maxRetries: 0 };
     expect(anthropicVertexCtorMock.mock.calls).toEqual([
-      [{ googleAuth: googleAuthClient, projectId: "default-project", region: "us-east5" }],
-      [{ googleAuth: googleAuthClient, projectId: "explicit-project", region: "global" }],
+      [{ ...common, projectId: "default-project", region: "us-east5" }],
+      [{ ...common, projectId: "explicit-project", region: "global" }],
     ]);
   });
 
   it("omits projectId when ADC credentials are used without an explicit project", () => {
     const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
-    createAnthropicVertexStreamFn(undefined, "global", undefined, deps);
+    const streamFn = createAnthropicVertexStreamFn(undefined, "global", undefined, deps);
+    void streamFn(makeModel({ id: "claude-sonnet-5" }), { messages: [] }, {});
 
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      fetch: expect.any(Function),
+      maxRetries: 0,
       region: "global",
     });
   });
@@ -196,7 +203,12 @@ describe("createAnthropicVertexStreamFn", () => {
       createStreamDeps();
     const windowDescriptor = Object.getOwnPropertyDescriptor(globalThis, "window");
 
-    createAnthropicVertexStreamFn("vertex-project", "us-east5", undefined, deps);
+    void createAnthropicVertexStreamFn(
+      "vertex-project",
+      "us-east5",
+      undefined,
+      deps,
+    )(makeModel({ id: "claude-sonnet-5" }), { messages: [] }, {});
 
     expect(googleAuthCtorMock).toHaveBeenCalledWith({
       scopes: ["https://www.googleapis.com/auth/cloud-platform"],
@@ -251,10 +263,32 @@ describe("createAnthropicVertexStreamFn", () => {
     }
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      fetch: expect.any(Function),
+      maxRetries: 0,
       projectId: "vertex-project",
       region: "us-east5",
     });
     expect(Object.getOwnPropertyDescriptor(globalThis, "window")).toEqual(windowDescriptor);
+  });
+
+  it("builds the Vertex SDK client on the guarded fetch for the request model", () => {
+    const { deps, anthropicVertexCtorMock, googleAuthClient } = createStreamDeps();
+    const modelFetch = vi.fn<typeof fetch>();
+    const buildFetch = vi.fn(() => modelFetch);
+    const model = makeModel({ id: "claude-sonnet-4-6" });
+    const streamFn = createAnthropicVertexStreamFn("vertex-project", "us-east5", undefined, {
+      ...deps,
+      modelFetch: buildFetch,
+    });
+    void streamFn(model, { messages: [] }, {});
+    expect(buildFetch).toHaveBeenCalledWith(model);
+    expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
+      googleAuth: googleAuthClient,
+      fetch: modelFetch,
+      maxRetries: 0,
+      projectId: "vertex-project",
+      region: "us-east5",
+    });
   });
 
   it("restores the canonical API before calling the shared Anthropic transport", () => {
@@ -556,6 +590,8 @@ describe("createAnthropicVertexStreamFnForModel", () => {
     void streamFn(makeModel({ id: "claude-sonnet-5", maxTokens: 128_000 }), { messages: [] }, {});
     expect(anthropicVertexCtorMock).toHaveBeenCalledWith({
       googleAuth: googleAuthClient,
+      fetch: expect.any(Function),
+      maxRetries: 0,
       projectId: "vertex-project",
       region,
       baseURL: expected,

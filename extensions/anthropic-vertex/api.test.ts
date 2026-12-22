@@ -12,6 +12,7 @@ function makeModel(): Model<"anthropic-messages"> {
     id: "claude-sonnet-4-6",
     api: "anthropic-messages",
     provider: "anthropic-vertex",
+    baseUrl: "https://us-east5-aiplatform.googleapis.com",
     maxTokens: 128000,
   } as Model<"anthropic-messages">;
 }
@@ -41,12 +42,13 @@ describe("Anthropic Vertex API stream factories", () => {
         ),
     },
   ])("reuses the runtime stream factory across $name calls", async ({ create }) => {
-    const { deps, streamAnthropicMock, anthropicVertexCtorMock } = createStreamDeps();
+    const { deps, streamAnthropicMock, googleAuthCtorMock } = createStreamDeps();
     const streamFn = create(deps);
     const model = makeModel();
     await streamFn(model, { messages: [] }, {});
     await streamFn(model, { messages: [] }, {});
-    expect(anthropicVertexCtorMock).toHaveBeenCalledTimes(1);
+    // GoogleAuth owns the token cache; the SDK client follows per-request fetch policy.
+    expect(googleAuthCtorMock).toHaveBeenCalledTimes(1);
     expect(streamAnthropicMock).toHaveBeenCalledTimes(2);
   });
 });

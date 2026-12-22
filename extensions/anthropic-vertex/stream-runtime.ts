@@ -15,6 +15,7 @@ import {
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
   applyAnthropicThinkingOptions,
+  buildGuardedModelFetch,
   clampMaxTokensToModel,
   copyProviderAcceptanceObserver,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
@@ -45,6 +46,8 @@ type AnthropicVertexTransportOptions = ProviderStreamOptions &
 type AnthropicVertexClientOptions = {
   baseURL?: string;
   googleAuth: GoogleAuth;
+  fetch: typeof globalThis.fetch;
+  maxRetries: number;
   projectId?: string;
   region: string;
 };
@@ -54,6 +57,7 @@ export type AnthropicVertexStreamDeps = {
   AnthropicVertex: new (options: AnthropicVertexClientOptions) => unknown;
   GoogleAuth: new (options?: GoogleAuthOptions) => GoogleAuth;
   streamAnthropic: typeof streamDefault;
+  modelFetch?: typeof buildGuardedModelFetch;
 };
 
 const defaultAnthropicVertexStreamDeps: AnthropicVertexStreamDeps = {
@@ -85,19 +89,21 @@ export function createAnthropicVertexStreamFn(
       transporterOptions: { fetchImplementation: googleAuthFetch },
     },
   });
-  const client = new deps.AnthropicVertex({
-    googleAuth,
-    region,
-    ...(baseURL ? { baseURL } : {}),
-    ...(projectId ? { projectId } : {}),
-  });
-
   return (model, context, options) => {
     // Simple completions use a synthetic registry API to select this plugin.
     // The shared Anthropic transport must receive its canonical API or it recurses.
     const transportModel = (
       model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
     ) as Model<"anthropic-messages">;
+    // The token cache is shared, but fetch policy belongs to this request's model.
+    const client = new deps.AnthropicVertex({
+      googleAuth,
+      region,
+      fetch: (deps.modelFetch ?? buildGuardedModelFetch)(transportModel),
+      maxRetries: 0,
+      ...(baseURL ? { baseURL } : {}),
+      ...(projectId ? { projectId } : {}),
+    });
     // Leave 5.6 defaults to the shared mandatory adaptive thinking contract.
     const claude56 = /^claude-(?:opus|sonnet)-5-6(?=$|[^a-z0-9])/.test(
       resolveClaudeModelIdentity(transportModel),
