@@ -2,12 +2,14 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ensureOpenClawCliOnPath } from "../../infra/path-env.js";
 import { runCommandWithTimeout } from "../../process/exec.js";
+import { prepareBinaryAvailability } from "../../shared/config-eval.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { createFixtureSkillEntry } from "../test-support/test-helpers.js";
-import { installSkill } from "./install.js";
+import { installSkill, installSkillDependencies } from "./install.js";
 
 // mock-isolation: use only fixture recipes without loading host skill discovery or caches.
 vi.mock("../loading/workspace-skill-loader.js", () => ({ prepareWorkspaceSkills: vi.fn() }));
@@ -82,6 +84,37 @@ describe.each(["uv", "go"] as const)("%s bootstrap cache freshness", (kind) => {
         }
         expect({ recipes, bootstraps }).toEqual({ recipes: 2, bootstraps: 1 });
       });
+    });
+  });
+});
+
+it("discovers a uv tool when installation creates its user-local bin directory", async () => {
+  await withOpenClawTestState({ label: "uv-user-bin" }, async (state) => {
+    vi.spyOn(os, "homedir").mockReturnValue(state.home);
+    const uvBin = state.path("uv-bin");
+    const toolBin = path.join(state.home, ".local", "bin");
+    await fs.mkdir(uvBin);
+    await fs.writeFile(path.join(uvBin, "uv"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    vi.mocked(runCommandWithTimeout).mockImplementation(async () => {
+      await fs.mkdir(toolBin, { recursive: true });
+      await fs.writeFile(path.join(toolBin, "uv-installed-tool"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o755,
+      });
+      return { code: 0, stdout: "", stderr: "", signal: null, killed: false, termination: "exit" };
+    });
+    await withEnvAsync({ PATH: uvBin, OPENCLAW_PATH_BOOTSTRAPPED: undefined }, async () => {
+      ensureOpenClawCliOnPath();
+      const before = await prepareBinaryAvailability(["uv-installed-tool"]);
+      expect(before.hasBinary("uv-installed-tool")).toBe(false);
+      const result = await installSkillDependencies({
+        skillKey: "uv-installed-tool",
+        spec: { kind: "uv", package: "uv-installed-tool" },
+        preferences: { preferBrew: true, nodeManager: "npm" },
+        timeoutMs: 1_000,
+      });
+      expect(result.ok).toBe(true);
+      const after = await prepareBinaryAvailability(["uv-installed-tool"]);
+      expect(after.hasBinary("uv-installed-tool")).toBe(true);
     });
   });
 });

@@ -104,8 +104,6 @@ function fixture(): Fixture {
   return expectDefined(active.fixture, "active delegate fixture");
 }
 
-// Exercise the read-only producer alongside borrowing an actual raw standalone owner.
-// Selection, sessions, and disposal still run through the real delegate.
 vi.mock("../prepared-model-runtime.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../prepared-model-runtime.js")>();
   return {
@@ -316,8 +314,6 @@ function openTool(current: Fixture, name: string): Connection {
   return connection;
 }
 
-// These real SQLite handles stand at the existing MCP/LSP factory boundary;
-// this fixture tests runtime custody, not either wire protocol.
 vi.mock("../agent-bundle-mcp-tools.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../agent-bundle-mcp-tools.js")>();
   const runtimeModule = await import("../agent-bundle-mcp-runtime.js");
@@ -434,8 +430,6 @@ describe("delegate compaction resource retirement", () => {
   });
 
   afterEach(async () => {
-    // Vitest timeouts do not join the test body. Release it before shared cleanup
-    // can reset registries or the next case can install its fixture.
     cancelCase?.();
     await runningCase?.catch(() => {});
     vi.useRealTimers();
@@ -585,8 +579,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
         manager.appendMessage(assistant(model, "The action is complete."));
         manager.flushPendingPersistence();
         const originalMessages = manager.getBranch().filter((entry) => entry.type === "message");
-        // A distinct compaction workspace requires a new prepared owner instead of
-        // borrowing the already-published configured snapshot.
         const compactionWorkspace = mode.startsWith("reload")
           ? path.join(root, "compaction-workspace")
           : state.workspaceDir;
@@ -597,8 +589,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
           model: "model",
           trigger: mode.startsWith("reload") ? "overflow" : "manual",
           thinkLevel: "off" as const,
-          // Skill discovery has separate coverage; retain real environment custody
-          // without booting a discovery worker for every resource-lifetime case.
           skillsSnapshot: { prompt: "", skills: [] },
           config,
         };
@@ -815,8 +805,6 @@ module.exports = { id: ${JSON.stringify(providerId)}, register(api) {
                 await retirePluginCache(replacementCache);
               }
               if (mode.startsWith("reload")) {
-                // RUN registries remain root-owned; these compaction leases and
-                // their inventory references must nevertheless settle exactly once.
                 for (const release of current.releases) {
                   expect(release).toHaveBeenCalledOnce();
                 }

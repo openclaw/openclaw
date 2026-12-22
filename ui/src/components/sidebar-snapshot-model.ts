@@ -123,7 +123,6 @@ export function snapshotSessions(
         state: Object.values(state).some((value) => value !== undefined) ? state : undefined,
         childrenDisplayMode: display?.childrenDisplayMode,
         childLoadParentKeys: row.childLoadParentKeys?.filter((key) => !isIncognitoSessionKey(key)),
-        // Parent attention can summarize private descendants even after their rows are omitted.
         snapshotSubtitle: privateChildren ? undefined : display?.snapshotSubtitle,
         children: snapshotSessions(row.children, presentation),
       };
@@ -157,26 +156,20 @@ export function snapshotSections(
   const retained = new Set<string>(sections.map((section) => section.id));
   return {
     sections,
-    // Pinned and Online render outside the projected list sections.
     collapsedSections: [...collapsedSections].filter(
       (id) => id === "pinned" || id === "online" || retained.has(id),
     ),
   };
 }
 
-export function restoreSnapshotSession(
-  row: SidebarSnapshotSession,
-  selected: string,
-): SidebarRecentSession {
+export function restoreSnapshotSession(row: SidebarSnapshotSession): SidebarRecentSession {
   const state = row.state;
-  const children = row.children.map((child) => restoreSnapshotSession(child, selected));
+  const children = row.children.map(restoreSnapshotSession);
   return {
     ...row,
     ...state,
     snapshot: state ?? {},
     renameValue: row.label,
-    active: row.key === selected,
-    visuallyActive: row.key === selected,
     hasActiveRun: false,
     modelSelectionLocked: true,
     pinnable: false,
@@ -200,9 +193,6 @@ export function restoreSnapshotSession(
     childLoadParentKeys: row.childLoadParentKeys ?? [],
     children,
     loadingChildren: false,
-    containsActiveDescendant: children.some(
-      (child) => child.visuallyActive || child.containsActiveDescendant,
-    ),
     runningChildCount: state?.runningChildCount ?? 0,
   };
 }

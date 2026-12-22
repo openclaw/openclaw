@@ -7,6 +7,18 @@ read_when:
 title: "Messages"
 ---
 
+OpenClaw receives messages from your connected apps and routes them to a conversation. A reply can reach the conversation before you see it on your device.
+
+## Find a missing reply
+
+After a connection drops, reopen the same chat or channel thread. If you have access to the conversation in the OpenClaw App UI, check its history there too. A saved answer may be available even if the original notification never arrived.
+
+For example, if you asked your agent to send an email, check your sent folder before asking again. A missing reply doesn’t tell you whether the agent sent the email. Sending the same request again can start another task.
+
+If you expected a scheduled message, [check the automation’s delivery status](/automation/cron-jobs/delivery#check-a-report) instead.
+
+## How messages reach your agent
+
 Inbound messages move through routing, dedupe/debounce, an agent run, and outbound delivery:
 
 ```text
@@ -239,6 +251,7 @@ The terminal producer prepares the reply once and records whether it is visible 
 Conversation policy still controls admission and default reply expectations:
 
 - Direct and accepted group/channel requests normally receive answers. An explicit token-only `NO_REPLY` can end either silently. The legacy `HEARTBEAT_OK` marker does not request silence: presentation removes it, so it cannot satisfy a required reply.
+- With Decision assistance enabled and a configured [Decision Model](/concepts/decision-models#group-participation), embedded harnesses assess unmentioned group requests before generation. Positive assessments run ordinary replies; negative assessments skip generation.
 - Mention and access gates still decide which messages reach the agent. `silentReply.group: "allow"` permits optional handling of unaddressed group requests; it is not needed to honor an explicit `NO_REPLY`. In `message_tool` mode, optional bot messages get quiet-room participation guidance: stay silent unless there is something useful to add. Explicit bot mentions and required replies keep their normal delivery guidance.
 - [Ambient room events](/channels/ambient-room-events) can remain silent. In `message_tool` visible-reply mode, visible output uses `message(action=send)`. Private subagent completions record the parent's reviewed outcome internally.
 

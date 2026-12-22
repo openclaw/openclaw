@@ -66,7 +66,9 @@ consumer path, the model, and the old and new route. The field is absent when
 nothing moved, and older Gateways never send it. It is advisory and never
 blocks the write. Every config write logs the same lines when it commits,
 including writes from other methods such as `agents.update`, whose responses
-do not carry the field. Changes to saved credentials alone are not compared.
+do not carry the field. Changes to saved credentials alone are not compared
+by config writes; `models.authSetApiKey` compares the moves that storing its
+key causes and returns those lines in its own `billingRouteWarnings` field.
 
 `config.patch` also accepts `response: "summary"` for callers that only need a
 commit acknowledgment. It omits the full config from the response. A summary
@@ -92,7 +94,7 @@ already applied the exact saved source before the managed notification arrives, 
 RPC acknowledges that completed application without resolving secrets or scanning
 skills again. Shutdown,
 supersession by different content, or failed application returns `UNAVAILABLE`
-with recovery guidance. `config.set` acknowledges persistence only. With
+with recovery guidance. With
 `gateway.reload.mode: "off"`, a write that needs no restart is acknowledged once
 persisted and applies at the next restart; a write that needs a restart schedules one,
 except a `config.patch` from a CLI client (`openclaw config set/patch/unset` routed
@@ -119,9 +121,11 @@ active work to finish and refresh status. These diagnostics describe deferred
 channel reloads, not every persisted-but-unapplied configuration state.
 
 Once a reload has committed, it finishes its model and channel work before a
-newer config is applied. If that work needs restart recovery, the RPC returns
-`UNAVAILABLE`; wait for the Gateway to restart, then use `config.get` to verify
-the active revision.
+newer config is applied. If `config.patch`, `config.apply`, or `config.set` returns
+`UNAVAILABLE` saying the Gateway was updated but still needs a recovery restart,
+the write was saved. A later edit can cancel a deferred restart. If no restart
+is scheduled, restart the Gateway manually. After restart, run `config.get` and
+check that `appliedConfigHash` matches `configRevisionHash`.
 
 `config.patch` also accepts `replacePaths`, an array of config paths whose array
 replacement or deletion is intentional. If a patch removes existing array entries

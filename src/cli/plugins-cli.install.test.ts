@@ -538,7 +538,6 @@ describe("plugins cli install", () => {
     await installAccepted(raw);
 
     if (name === "@openclaw/diffs") {
-      // Official packages retain their core-compatible release selector within ClawHub.
       expect(mockCallArg(installClawHub)).toMatchObject({
         spec: expect.stringMatching(/^clawhub:@openclaw\/diffs@\d/),
       });
@@ -570,6 +569,15 @@ describe("plugins cli install", () => {
     expect(installNpm).not.toHaveBeenCalled();
     expect(installNpmHooks).not.toHaveBeenCalled();
     expect(configWriteMock).not.toHaveBeenCalled();
+  });
+
+  it("labels a ClawHub install on this host as started from the CLI", async () => {
+    setTty(false);
+    primeSuccessfulClawHubPluginInstall();
+
+    await installAccepted("clawhub:demo");
+
+    expect(mockCallArg(installClawHub)).toMatchObject({ clawhubInstallSource: "openclaw-cli" });
   });
 
   it("preserves invocation-wide policy acknowledgement across the ClawHub lifecycle lease", async () => {

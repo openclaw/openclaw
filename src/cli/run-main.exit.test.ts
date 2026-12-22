@@ -1,4 +1,3 @@
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,

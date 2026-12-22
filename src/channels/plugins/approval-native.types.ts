@@ -34,7 +34,6 @@ export type ChannelApprovalNativeAdapter = {
   ) => ChannelApprovalNativeTarget[] | Promise<ChannelApprovalNativeTarget[]>;
 };
 
-/** Native delivery discovery that can await worker-owned account state. */
 export type ChannelApprovalNativeAdapterAsync = Omit<
   ChannelApprovalNativeAdapter,
   "describeDeliveryCapabilities"

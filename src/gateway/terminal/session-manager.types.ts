@@ -29,11 +29,8 @@ export type AgentTerminalSessionDrain = {
 
 export type TerminalSession = {
   id: string;
-  /** Null only while a connection-owned session is detached. */
   owner: TerminalOwner | null;
-  /** Operator connections co-attached to an agent-owned session. */
   viewers: Set<string>;
-  /** Initial UI viewer may discard this shared PTY until either side adopts it. */
   unadoptedViewerConnId?: string;
   agentId: string;
   cwd: string;
@@ -45,15 +42,12 @@ export type TerminalSession = {
   createdAtMs: number;
   buffer: TerminalOutputRing;
   output: TerminalOutputController;
-  /** Kills the session when a detach outlives the grace period. */
   reaper: ReturnType<typeof setTimeout> | null;
   detachedAtMs: number | null;
-  /** Last PTY input/output timestamp; drives idle eviction under pool pressure. */
   lastActivityAtMs: number;
 };
 
 export type TerminalSessionManagerOptions = {
-  /** Host-selected restriction; never read from Gateway configuration. */
   disableGatewayLocalTerminals?: boolean;
   withOpenAdmission?: (
     request: TerminalOpenRequest,
@@ -63,7 +57,6 @@ export type TerminalSessionManagerOptions = {
   getBufferedAmount?: (connId: string) => number | undefined;
   spawn?: typeof spawnTerminalPty;
   maxSessions?: number;
-  /** Detach grace; 0 preserves kill-on-disconnect. Gateway wiring owns its default. */
   detachGraceMs?: number;
   maxDetachedSessions?: number;
   scrollbackChars?: number;
@@ -71,7 +64,6 @@ export type TerminalSessionManagerOptions = {
 
 export type TerminalOpenRequest = {
   owner: TerminalOwner;
-  /** Operator connection initially viewing an agent-owned session. */
   viewerConnId?: string;
   agentId: string;
   cwd: string;
@@ -81,9 +73,7 @@ export type TerminalOpenRequest = {
   cols: number;
   rows: number;
   env: Record<string, string>;
-  /** Request-scoped cancellation; a late backend is killed before registration. */
   signal?: AbortSignal;
-  /** The trusted caller marks node relays explicitly; omitted requests execute on the Gateway. */
   executionHost?: "gateway" | "node";
   createBackend?: () => Promise<TerminalBackend>;
   stageUpload?: (file: TerminalUploadFile) => Promise<TerminalUploadResult>;
@@ -97,7 +87,6 @@ export type TerminalAgentActionOutcome =
   | { ok: true }
   | { ok: false; code: "session_unavailable" | "backend_failed" };
 
-/** Abort state shared between a pending open and lifecycle/policy teardown. */
 export type TerminalPendingOpen = {
   agentId: string;
   abortMessage?: string;

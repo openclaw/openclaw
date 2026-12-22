@@ -1,5 +1,3 @@
-// Legacy config migration tests cover generic doctor repair of old config layouts.
-
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it } from "vitest";
 import { findLegacyConfigIssues } from "../../../config/legacy.js";
@@ -52,8 +50,14 @@ it("removes cron.runLog while preserving current cron config", () => {
 it("collapses split spawn flags per scope and resolves conflicts conservatively", () => {
   const bindings = { spawnSubagentSessions: true, spawnAcpSessions: true };
   const res = migratePaths({
+    "session.threadBindings": { spawnAcpSessions: true },
     "channels.discord.threadBindings": { enabled: true, ...bindings },
     "channels.discord.accounts.work.threadBindings": { ...bindings, spawnAcpSessions: false },
+    "channels.discord.accounts.other.threadBindings": { ...bindings, spawnSessions: false },
+  });
+  expect(res.config).toHaveProperty("session.threadBindings", { spawnSessions: true });
+  expect(res.config).toHaveProperty("channels.discord.accounts.other.threadBindings", {
+    spawnSessions: false,
   });
   expect(res.config).toHaveProperty("channels.discord.threadBindings", {
     enabled: true,
@@ -62,6 +66,7 @@ it("collapses split spawn flags per scope and resolves conflicts conservatively"
   expect(res.config).toHaveProperty("channels.discord.accounts.work.threadBindings", {
     spawnSessions: false,
   });
+  expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
 
 it("strips explicit bundled discovery mode after machine-state capture", () => {
@@ -535,6 +540,22 @@ describe("legacy migrate audio transcription", () => {
     expect(res.config).toEqual({});
   });
 
+  it("keeps an existing audio model and preferences over a legacy command", () => {
+    const media = {
+      models: [{ type: "cli", command: "current-cli", capabilities: ["audio"] }],
+      audio: { enabled: false, preferredModel: "cli:current-cli" },
+    };
+    const result = migrate({
+      audio: { transcription: { command: ["whisper-cli", "{input}"], timeoutSeconds: 30 } },
+      tools: { media },
+    });
+    expect(result.config).toEqual({ tools: { media } });
+    expect(result.changes).toContain(
+      "Removed audio.transcription (tools.media.models already set).",
+    );
+    expect(migrate(result.config)).toEqual({ config: null, changes: [] });
+  });
+
   it("rewrites legacy audio {input} placeholders to media templates", () => {
     const raw = configAt({
       "tools.media.models": [{ provider: "openai", model: "vision", capabilities: ["image"] }],
@@ -633,7 +654,7 @@ describe("legacy sandbox config migrate", () => {
 
 it.each([
   {
-    name: "moves only legacy x_search auth",
+    name: "moves legacy x_search auth and preferences to their separate destinations",
     paths: {
       "tools.web.x_search": { apiKey: "xai-legacy-key", enabled: true, model: "grok-4-1-fast" },
     },
@@ -651,10 +672,12 @@ it.each([
   },
 ])("$name into plugin-owned config", ({ paths, xSearch, webSearch }) => {
   const res = migratePaths(paths);
-  expect((res.config?.tools?.web as Record<string, unknown> | undefined)?.x_search).toEqual(
-    xSearch,
-  );
-  expect(res.config?.plugins?.entries?.xai).toEqual({ enabled: true, config: { webSearch } });
+  expect(res.config?.tools?.web).not.toHaveProperty("x_search");
+  expect(res.config?.plugins?.entries?.xai).toEqual({
+    enabled: true,
+    config: { webSearch, xSearch },
+  });
+  expect(migrate(res.config)).toEqual({ config: null, changes: [] });
 });
 
 describe("legacy bundled provider discovery migrate", () => {

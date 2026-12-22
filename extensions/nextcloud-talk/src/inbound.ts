@@ -111,8 +111,6 @@ export async function handleNextcloudTalkInbound(params: {
     cfg: config as OpenClawConfig,
     surface: CHANNEL_ID,
   });
-  // Talk encodes message text and rich parameters inside object.content. Keep
-  // the raw payload for the agent; command detection and execution share decoded text.
   const structuredBody = rawBody.startsWith("{") ? safeParseJson<unknown>(rawBody) : undefined;
   const structuredText =
     isRecord(structuredBody) && Object.hasOwn(structuredBody, "parameters")
@@ -140,8 +138,6 @@ export async function handleNextcloudTalkInbound(params: {
     });
   const allowFrom = normalizeStringEntries(account.config.allowFrom);
   const roomAllowFrom = normalizeStringEntries(roomConfig?.allowFrom);
-  // A room's own allowFrom narrows an open account policy to that list, as in IRC and Matrix.
-  // Account-level sender lists do not apply under "open", so the room list replaces them.
   const roomNarrowsOpenPolicy = groupPolicy === "open" && hasAllowEntries(roomAllowFrom);
   const senderGroupPolicy = roomNarrowsOpenPolicy ? "allowlist" : groupPolicy;
   const outerGroupAllowFrom = roomNarrowsOpenPolicy
@@ -280,7 +276,6 @@ export async function handleNextcloudTalkInbound(params: {
     }
   } else if (access.senderAccess.decision !== "allow") {
     if (access.senderAccess.decision === "pairing") {
-      // An unpaired API user's own file share is an echo, not a pairing request.
       if (await ignoreOwnOutboundFileShare()) {
         return;
       }
@@ -334,8 +329,6 @@ export async function handleNextcloudTalkInbound(params: {
     messageId: message.messageId,
     inboundEventKind: "user_request",
   };
-  // Prepare session history before revalidating authority or staging media, so
-  // a failed read cannot leak staged files or yield past the final dispatch fence.
   const buildEnvelope = await createChannelInboundEnvelopeBuilderAsync({ cfg: config, route });
   ingressAbortSignal?.throwIfAborted();
   access = await resolveAccess(isGroup ? wasMentioned : undefined, contextBinding);
@@ -369,8 +362,6 @@ export async function handleNextcloudTalkInbound(params: {
       senderId,
       ...details,
     });
-  // Claim retirement may race a store write that ignores or narrowly loses the abort.
-  // Clear local adoption state before best-effort deletion so no later branch can dispatch it.
   const deleteStagedMedia = async () => {
     const mediaId = stagedMediaId;
     stagedMediaId = undefined;
@@ -615,7 +606,6 @@ export async function handleNextcloudTalkInbound(params: {
       extra: {
         GroupSubject: isGroup ? roomName || roomToken : undefined,
         GroupSystemPrompt: isGroup ? normalizeOptionalString(roomConfig?.systemPrompt) : undefined,
-        // ReplyChain carries quoted identity without changing the outgoing ReplyToId fallback.
         ReplyChain:
           quote && visibleQuote
             ? [
@@ -683,7 +673,6 @@ export async function handleNextcloudTalkInbound(params: {
         },
       },
     } satisfies ChannelInboundTurnPlan<"provider_message_sending">;
-    // Dispatch owns accepted media even if its downstream processing rejects.
     mediaHandedOff = true;
     await core.channel.inbound.dispatch(dispatchParams);
   } finally {

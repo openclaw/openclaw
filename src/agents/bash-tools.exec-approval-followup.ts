@@ -1,8 +1,3 @@
-/**
- * Delivery orchestration for async exec approval follow-ups.
- * Resumes the originating agent session when possible and falls back to safe
- * direct delivery only when session resume is unavailable.
- */
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -95,11 +90,7 @@ type ExecApprovalFollowupParams = {
   approvalId: string;
   agentId?: string;
   sessionKey?: string;
-  /** Session UUID active when the approval was requested. Carried to the gateway
-   *  so a followup whose session key was rebound by /new or /reset is dropped. */
   expectedSessionId?: string;
-  /** `session.store` template, used by the direct/denied path to resolve the
-   *  key's current sessionId and drop a rebound followup before sending. */
   sessionStore?: string;
   turnSourceChannel?: string;
   turnSourceTo?: string;
@@ -145,13 +136,6 @@ function shouldSuppressExecDeniedFollowup(sessionKey: string | undefined): boole
   return isSubagentSessionKey(sessionKey) || isCronSessionKey(sessionKey);
 }
 
-/**
- * Direct/denied followups bypass the gateway agent dispatch, so the gateway
- * rebind guard never sees them. Resolve the session key's current sessionId and
- * report whether it was rebound away from the approval-time session by `/new`
- * or `/reset`. Failure to resolve is treated as "not rebound" so a
- * real result is never suppressed by accident.
- */
 async function isExecApprovalFollowupDirectDeliveryStale(params: {
   agentId: string | undefined;
   sessionKey: string | undefined;
@@ -194,8 +178,6 @@ async function isExecApprovalFollowupDirectDeliveryStale(params: {
       log.debug(`exec approval followup source retired for ${sessionKey}; suppressing delivery`);
       return true;
     }
-    // Fail open: if the session store can't be resolved we deliver rather than
-    // risk dropping a real followup, but log it so this rare path is observable.
     log.debug(
       `exec approval followup session-rebind check skipped for ${sessionKey}; delivering: ${formatUnknownError(err)}`,
     );
@@ -283,8 +265,6 @@ async function waitForAgentFollowupRun(params: {
         timeoutMs: waitTimeoutMs,
       });
     } catch {
-      // The accepted run remains the sole delivery owner. Keep observing
-      // across bounded gateway reconnects instead of racing it with direct delivery.
       consecutiveTransportErrors += 1;
       transportErrors += 1;
       const retryDelayMs = Math.min(
@@ -310,7 +290,6 @@ async function waitForAgentFollowupRun(params: {
   }
 }
 
-/** Sends an exec approval follow-up via session resume or safe direct delivery. */
 export async function sendExecApprovalFollowup(
   params: ExecApprovalFollowupParams,
 ): Promise<boolean> {
@@ -325,8 +304,6 @@ export async function sendExecApprovalFollowup(
     source && sessionKey
       ? readCapturedSessionActorEntry(source, sessionKey)?.lifecycleRevision
       : undefined;
-  // Trimmed text only classifies empty/denied results; the raw text is what reaches the
-  // agent so command whitespace survives the follow-up.
   const parsed = parseExecApprovalResultText(params.resultText);
   if (!parsed.raw) {
     return false;
@@ -365,9 +342,6 @@ export async function sendExecApprovalFollowup(
 
   if (sessionKey && params.direct !== true) {
     try {
-      // When the followup run has no deliverable route and no gateway-internal channel,
-      // preserve the raw turnSourceChannel so the spawned agent inherits messageProvider.
-      // Without this, tools.elevated.allowFrom.<provider> checks fail with provider=null.
       const fallbackChannel = sessionOnlyOriginChannel ?? params.turnSourceChannel;
       const agentArgs = {
         ...(params.agentId ? { agentId: params.agentId } : {}),

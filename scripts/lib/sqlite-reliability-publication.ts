@@ -98,8 +98,6 @@ async function runCrashPoint(params: {
     await waitForCrashPoint({ child, markerPath, readStderr: () => stderr });
     const targetVisibleAfterCrash = fs.existsSync(targetPath);
     const crashStagingEntries = listCrashStagingEntries(params.scratchPath);
-    // Publication retires its staging before afterPublish; only the earlier
-    // crash point must retain staging.
     if (params.crashPoint === "before-publish" && crashStagingEntries.length === 0) {
       throw new Error(`SQLite publication worker reached ${params.crashPoint} without staging.`);
     }

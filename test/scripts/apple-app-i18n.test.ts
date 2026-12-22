@@ -38,7 +38,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    // Synthetic calls are opt-in and limited to production-source reads; all other I/O stays real.
     readFile: async (...args: Parameters<typeof actual.readFile>) => {
       const file = typeof args[0] === "string" ? args[0].replaceAll("\\", "/") : "";
       const source = probe.catalogs.get(path.resolve(file)) ?? (await actual.readFile(...args));
@@ -165,7 +164,11 @@ it("rejects missing placeholders in artifact-derived macOS strings before writin
     );
     probe.catalogs.set(
       path.resolve("apps/.i18n/native/fr.json"),
-      JSON.stringify(artifact({ [id]: "Restant" })),
+      JSON.stringify({
+        version: 3,
+        locale: "fr",
+        translations: { [`native.android.remaining ${id}`]: "Restant" },
+      }),
     );
     await expect(apple.compileMacosLocalizations(output)).rejects.toThrow(
       'placeholder drift in fr for "Remaining %@"',
@@ -187,7 +190,6 @@ it("checks both app catalogs through the public strict and obsolete-warning path
       record.finished = performance.now();
     };
   };
-  // Keep failure diagnostics bounded without wrapping or rescheduling the real checks.
   onTestFailed(() => {
     const observedAt = performance.now();
     console.error(
@@ -203,7 +205,6 @@ it("checks both app catalogs through the public strict and obsolete-warning path
   });
   const root = await installNativeTranslationFixture();
   try {
-    // Source PRs defer generated locale files; normalize all sibling artifacts in memory.
     probe.captureWrites = true;
     const finishSync = startStage("sync");
     const { build, macosBuild } = await apple.syncAppleAppI18n();
@@ -270,8 +271,6 @@ it.each(["ios", "macos"] as const)(
     const warnings: string[] = [];
     const reportObsolete = (message: string) => warnings.push(message);
     const check = (actual: string, report?: (message: string) => void) => {
-      // Rebuild from each input: translated units survive generation and must still pass
-      // semantic validation after comparison, just as in the public check.
       const build = buildCatalog(JSON.parse(actual) as typeof catalog, inventory, []);
       apple.assertAppleCatalogCurrent(platform, actual, build.catalog, report);
       apple.validateAppleCatalog(platform, build.catalog);
@@ -343,7 +342,6 @@ it.each(["ios", "macos"] as const)(
       "translated German unit",
     ).value = "Missing format argument";
     const invalidBuild = buildCatalog(invalidTranslation, inventory, []);
-    // A translated value can be current byte-for-byte and still violate placeholders.
     expect(() =>
       apple.assertAppleCatalogCurrent(
         platform,

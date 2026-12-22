@@ -1,4 +1,3 @@
-// Memory Host SDK tests cover sqlite vec behavior.
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
@@ -87,7 +86,6 @@ describe("loadSqliteVecExtension", () => {
     mockPlatformVariantResolver(undefined);
     const { loadSqliteVecExtension } = await importLoader();
     const db = new DatabaseSync(":memory:", { allowExtension: true });
-    // Observe the unsafe call without crashing Node versions that dereference a closed handle.
     const enable = vi.spyOn(db, "enableLoadExtension").mockImplementation(() => {});
     const loading = loadSqliteVecExtension({ db });
     await started.promise;

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { renderAgentHarnessPreflightUserMessage } from "../../agents/embedded-agent-helpers/user-facing-text.js";
 import type { WorkerProvider } from "../../plugins/types.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { createWorkerSessionPlacementStore } from "./placement-store.js";
@@ -20,6 +21,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     inspect: WorkerProvider["inspect"],
     destroy = vi.fn(async () => {}),
     node = false,
+    unmigrated = false,
   ) {
     const placements = createWorkerSessionPlacementStore({ database: support.testState.stateDb });
     const provision = vi.fn(async () => {
@@ -30,7 +32,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     });
     const service = support.createService(
       support.createProvider({
-        supportedExecutionModes: ["worker-turn", "remote-exec"],
+        supportedExecutionModes: ["remote-exec"],
         inspect,
         destroy,
         provision,
@@ -45,7 +47,7 @@ describe("provider lease admission before a fresh turn claim", () => {
       const created = await service.createWithRequest({
         profileId: "development",
         idempotencyKey: "lease-admission-node",
-        executionMode: "worker-turn",
+        executionMode: "remote-exec",
       });
       environmentId = created.environmentId;
       await service.attachSession({
@@ -60,7 +62,7 @@ describe("provider lease admission before a fresh turn claim", () => {
     const placement = await advancePlacementFixtureToActive(
       placements,
       support.testState.stateDb,
-      { ...identity, executionMode: node ? "worker-turn" : "remote-exec" },
+      { ...identity, executionMode: unmigrated ? "worker-turn" : "remote-exec" },
       { environmentId, ownerEpoch: environment.ownerEpoch, seedEnvironment: false },
     );
     const claim = (signal?: AbortSignal, assertCurrent?: () => void) =>
@@ -70,7 +72,6 @@ describe("provider lease admission before a fresh turn claim", () => {
         identity,
         placement,
         runId: "fresh-input",
-        isCancellationRequested: () => false,
         signal,
         assertCurrent,
       });
@@ -86,6 +87,17 @@ describe("provider lease admission before a fresh turn claim", () => {
       provision,
     };
   }
+
+  it("refuses an unmigrated worker-turn placement with the Doctor fix", async () => {
+    const inspect = vi.fn<WorkerProvider["inspect"]>(async () => ({
+      status: "active",
+      sharedHost: false,
+    }));
+    const f = await fixture(inspect, undefined, true, true);
+    const error = await f.claim().catch((caught: unknown) => caught);
+    expect(renderAgentHarnessPreflightUserMessage(error)).toContain("openclaw doctor --fix");
+    f.expectUnclaimed();
+  });
 
   it("admits the first turn on an attested node without waiting for provider inspection", async () => {
     const entered = createDeferredCore();

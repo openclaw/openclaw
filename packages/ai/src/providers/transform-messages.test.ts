@@ -130,6 +130,30 @@ it.each<[ProviderModel, ModelInputContent[]]>([
   }
 });
 
+it.each([
+  ["openai-responses", true],
+  ["openclaw-openai-responses-transport", true],
+  ["openai-completions", true],
+  ["google-interactions", true],
+  ["google-generative-ai", true],
+  ["anthropic-messages", false],
+  ["google-vertex", false],
+] as const)("projects audio only on admitted %s routes", (api, supported) => {
+  const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
+  const omitted = text("(audio omitted: provider does not support audio input)");
+  const messages = [
+    { role: "user", content: [text("before"), audio, text("after")], timestamp: 1 },
+  ] satisfies ProviderMessage[];
+  for (const declared of [true, false]) {
+    const target: ProviderModel = { ...model, api, input: declared ? ["text", "audio"] : ["text"] };
+    expect(transformProviderMessages(messages, target)[0]?.content).toEqual([
+      text("before"),
+      supported && declared ? audio : omitted,
+      text("after"),
+    ]);
+  }
+});
+
 it("preserves structured tool blocks while projecting only real images", () => {
   const resource = { type: "resource", uri: "file:///tmp/result.json" };
   const blocks = [resource, image("a"), image(""), image("b"), resource, image("c")];
@@ -140,6 +164,47 @@ it("preserves structured tool blocks while projecting only real images", () => {
   expect(projected).toEqual([resource, omitted, resource, omitted]);
   expect(projected[0]).toBe(resource);
   expect(projected[2]).toBe(resource);
+});
+
+it.each([
+  ["same model", model.id],
+  ["another model", "source-model"],
+])("replays assistant text without its trailing whitespace run from the %s", (_name, source) => {
+  const signedThinking = {
+    type: "thinking" as const,
+    thinking: "plan\n\n",
+    thinkingSignature: "signed-reasoning",
+  };
+  const signedText = { ...text("signed\n\n\n"), textSignature: "msg_1" };
+  const spacedCall = { ...call(), arguments: { code: "a\n\n\n  " } };
+  const assistant = makeAssistant(
+    [
+      ...(source === model.id ? [signedThinking, signedText] : []),
+      text("I'll check "),
+      text("\n"),
+      ...(source === model.id ? [] : [{ type: "thinking" as const, thinking: "", redacted: true }]),
+      text("keep  \n\n  inner\t \n "),
+      spacedCall,
+      text(`Checking.${"\n".repeat(12)}`),
+      text("\n\n\n"),
+    ],
+    "toolUse",
+    { model: source },
+  );
+  const original = structuredClone(assistant);
+
+  const [replayed] = transformMessages([assistant, toolResult([text("ok")])], model);
+
+  expect(replayed?.content).toEqual([
+    ...(source === model.id ? [signedThinking, signedText] : []),
+    text("I'll check "),
+    text("\n"),
+    text("keep  \n\n  inner"),
+    spacedCall,
+    text("Checking."),
+    text("\n\n\n"),
+  ]);
+  expect(assistant).toEqual(original);
 });
 
 it.each([

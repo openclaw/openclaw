@@ -36,7 +36,7 @@ function dueJob(id: string): CronJob {
   });
 }
 
-async function fixture(jobs: CronJob[] = [], deps: Partial<CronServiceDeps> = {}) {
+async function fixture(jobs: CronJob[], deps: Partial<CronServiceDeps>) {
   const store = await makeStorePath();
   const sessionStorePath = path.join(path.dirname(store.storePath), "sessions", "sessions.json");
   await saveCronStore(store.storePath, { version: 1, jobs });
@@ -93,7 +93,6 @@ async function seedSessions(storePath: string, now = baseNow) {
 
 describe("CronService - session reaper runs in finally block (#31946)", () => {
   beforeEach(() => {
-    // Session maintenance workers use real time; only timer wakeups are fake.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     baseNow = Date.now();
     vi.clearAllMocks();

@@ -1,4 +1,3 @@
-// Codex tests cover plugin activation plugin behavior.
 import { describe, expect, it, vi } from "vitest";
 import { CodexAppInventoryCache } from "./app-inventory-cache.js";
 import { CodexAppServerRpcError } from "./client.js";

@@ -19,7 +19,6 @@ export type SshSandboxSession = {
   command: string;
   configPath: string;
   host: string;
-  /** Revalidate runtime authority after asynchronous upload preparation. */
   assertCurrent?: () => void;
   prepareCurrent?: () => Promise<void>;
 };
@@ -80,8 +79,6 @@ export async function createSshSandboxSessionFromSettings(
     settings.command.trim() || "ssh",
     "openclaw-sandbox",
     async (configDir) => {
-      // Inline secret material is written into the temp config dir with strict
-      // permissions so ssh can consume it without exposing values in argv/env.
       const materializedIdentity = settings.identityData
         ? await writeSecretMaterial(configDir, "identity", settings.identityData)
         : undefined;
@@ -161,7 +158,6 @@ export async function runSshSandboxCommand(
   return commandSession(params.session).runCommand(params);
 }
 
-/** Stage exec environment privately, keeping the established SSH cleanup contract. */
 export async function prepareSshSandboxExec(
   params: Parameters<RemoteShellSandboxSession["prepareExec"]>[0] & { session: SshSandboxSession },
 ): Promise<{ argv: string[]; cleanup: () => Promise<void> }> {
@@ -169,7 +165,6 @@ export async function prepareSshSandboxExec(
   return { argv: prepared.argv, cleanup: prepared.cleanup };
 }
 
-/** Stream a local directory with the shared guarded tar pipeline. */
 export async function uploadDirectoryToSshTarget(
   params: Parameters<RemoteShellSandboxSession["uploadDirectory"]>[0] & {
     session: SshSandboxSession;
@@ -196,7 +191,6 @@ async function createSshSandboxSession(
     await writePrivateFile(configPath, await buildConfigText(configDir));
     return { command, configPath, host };
   } catch (error) {
-    // Best-effort rollback must not replace the initialization failure.
     await fs.rm(configDir, { recursive: true, force: true }).catch(() => undefined);
     throw error;
   }
@@ -208,8 +202,6 @@ function assertSshConfigLineValue(value: string | undefined, field: string): voi
   }
 }
 
-// ssh_config tokenizes unquoted arguments on whitespace; default macOS key
-// locations ("Application Support") would otherwise parse as extra arguments.
 function quoteSshConfigPath(value: string): string {
   return /\s/.test(value) ? `"${value}"` : value;
 }

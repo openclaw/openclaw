@@ -26,7 +26,6 @@ import {
 import type { GatewayHttpServerOptions } from "./server-http.types.js";
 import type { StartupResult } from "./server/readiness.js";
 
-// This document must not depend on application assets or the request runtime it explains.
 const recoveryScript = `(() => {
   let timer;
   let controller;
@@ -81,7 +80,6 @@ const recoveryScript = `(() => {
 
 const SHELL_SIDEBAR = `<svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute"><defs>${controlUiStatusSidebarBrand}</defs></svg><aside class="sidebar status-sidebar" aria-hidden="true">${controlUiStatusSidebarContent}</aside>`;
 
-// The page only ever waits, so the mascot's own motion is its busy indicator.
 const MASCOT = renderOpenClawMascot("openclaw-mascot-shell");
 const MASCOT_STYLES = openClawMascotStyles({
   busy: ".mascot",
@@ -91,7 +89,6 @@ const MASCOT_STYLES = openClawMascotStyles({
 });
 
 function renderControlUiUnavailableDocument(title: string): string {
-  // Control UI default theme tokens and geometry (ui/src/styles); the fonts are app assets, so system faces stand in.
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark"><title>OpenClaw — Temporarily unavailable</title>
@@ -105,7 +102,7 @@ ${controlUiStatusSidebarStyles}
 .content{position:relative;display:flex;flex-direction:column;flex:1;min-width:0}
 .topbar{display:none}
 .wordmark{display:block;width:105px;height:32px;color:var(--text-strong)}
-main{position:relative;flex:1;min-height:100svh}
+main{flex:1;min-height:100svh}
 /* Every status page shares one anatomy: the mascot stands above a centred title, which holds a fixed height a little above centre. */
 .body{position:absolute;top:38%;left:50%;width:min(460px,calc(100% - 48px));transform:translateX(-50%);text-align:center}
 h1{position:relative;margin:0;color:var(--text-strong);font-size:22px;font-weight:600;line-height:28px;letter-spacing:-.01em;text-wrap:balance}
@@ -174,7 +171,6 @@ function serveControlUiUnavailableDocument(
   return true;
 }
 
-/** Static startup responses retain the normal proxy-attribution rejection owner. */
 function canServeControlUiDuringStartup(req: IncomingMessage): boolean {
   const gateway = getRuntimeConfigSnapshot()?.gateway;
   return (
@@ -186,7 +182,6 @@ function canServeControlUiDuringStartup(req: IncomingMessage): boolean {
   );
 }
 
-/** Prefer the real app; the standalone document is only an assets-unavailable fallback. */
 export async function serveControlUiStartupRequest(
   req: IncomingMessage,
   res: ServerResponse,

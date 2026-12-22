@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from "solid-js";
+import type { CronJob } from "../../api/types.ts";
 import type { AgentSelectOption } from "../../components/agent-select-types.ts";
 import "../../components/agent-select-registration.ts";
 import { highlightCodeHtml } from "../../components/markdown-code-blocks.ts";
@@ -49,7 +50,6 @@ function payloadFacts(props: CronProps) {
   return { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode };
 }
 
-/** Why the save button is disabled, and which fields block it. */
 function createSubmitState(props: CronProps) {
   const { selectedDeliveryMode } = payloadFacts(props);
   const blockingFields = createMemo(() =>
@@ -65,9 +65,9 @@ function createSubmitState(props: CronProps) {
   return { blockingFields, blockedByValidation, submitDisabledReason };
 }
 
-/** Save or create, with Cancel. Edit puts these in the header; create ends the form with them. */
 export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   const { submitDisabledReason } = createSubmitState(props);
+  const keepSaveFocus = () => props.mode === "job" && props.busy;
   return (
     <div class={["cron-editor-actions", `cron-editor-actions--${props.mode}`]}>
       {submitDisabledReason() ? (
@@ -90,8 +90,13 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
             type="button"
             class="btn primary"
             data-test-id="cron-submit"
-            disabled={props.busy || !props.canSubmit}
-            onClick={() => props.onSubmit()}
+            disabled={!props.canSubmit || (props.busy && !keepSaveFocus())}
+            aria-disabled={keepSaveFocus() ? "true" : undefined}
+            onClick={() => {
+              if (!props.busy && props.canSubmit) {
+                props.onSubmit();
+              }
+            }}
           >
             {props.busy
               ? t("cron.form.saving")
@@ -105,13 +110,12 @@ export function EditorActions(props: EditorProps & { onCancel: () => void }) {
   );
 }
 
-export function Editor(props: EditorProps & { phoneLayout: boolean }) {
+export function Editor(props: EditorProps & { phoneLayout: boolean; selectedJob?: CronJob }) {
   const { payloadLocked, isAgentTurn, supportsAnnounce, selectedDeliveryMode } =
     payloadFacts(props);
   const { blockingFields, blockedByValidation } = createSubmitState(props);
   const formDisabled = () => props.busy || !props.canManage;
-  const editableJob = () =>
-    props.mode === "job" && props.phoneLayout && props.canManage ? props.editingJob : undefined;
+  const editableJob = () => (props.phoneLayout && props.canManage ? props.selectedJob : undefined);
   return (
     <>
       <div class="cron-editor-layout">
@@ -235,13 +239,7 @@ export function Editor(props: EditorProps & { phoneLayout: boolean }) {
   );
 }
 
-/**
- * Which agent runs the automation. An empty id (or a cleared one) leaves the choice to the
- * Gateway, which falls back to its default agent; a stored id missing from the roster is kept
- * until another agent is picked.
- */
 function AgentRow(props: CronProps & { disabled: boolean }) {
-  // Typing elsewhere in the form replaces it; only the agent fields rebuild the options.
   const stored = createMemo(() => (props.form.clearAgent ? "" : props.form.agentId.trim()));
   const choice = createMemo(() => {
     const list = props.agentsList;
@@ -249,10 +247,8 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
     const byId = new Map(agents.map((agent) => [normalizeAgentId(agent.id), agent]));
     const value = stored() ? normalizeAgentId(stored()) : "";
     const unlisted = Boolean(list && value && !byId.has(value));
-    // System agents are not offered, but a job they own still names them.
     const system = list?.agents.find((agent) => normalizeAgentId(agent.id) === value);
     const options: AgentSelectOption[] = [
-      // Cron can inherit an owner from the session key or Gateway configuration.
       { value: "", label: t("cron.form.defaultAgent") },
       ...[...byId].map(([id, agent]) => ({ value: id, label: normalizeAgentLabel(agent), agent })),
       ...(unlisted
@@ -268,7 +264,6 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
           ]
         : []),
     ];
-    // An existing override can be cleared even if there is only one selectable agent.
     const hasOverride = Boolean(props.editingJob?.agentId?.trim());
     return {
       options,
@@ -297,9 +292,6 @@ function AgentRow(props: CronProps & { disabled: boolean }) {
   );
 }
 
-/**
- * New automations are named from the prompt. Edits and copies can change the name.
- */
 function PromptBlock(
   props: CronProps & {
     mode: CronPanelMode;
@@ -337,10 +329,8 @@ function PromptBlock(
             rows="1"
             value={props.form.name}
             aria-label={t("cron.form.fieldName")}
-            // An empty name keeps the saved one, so show it rather than an example.
             placeholder={props.editingJob?.name ?? t("cron.form.namePlaceholder")}
             onKeyDown={(event) => {
-              // The name is one line that wraps, as the single-line field it replaces.
               if (event.key === "Enter" && !event.isComposing) {
                 event.preventDefault();
               }

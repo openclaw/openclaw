@@ -1,9 +1,16 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
+import { hasInternalDiagnosticEventInterest } from "../infra/diagnostic-event-listener-presence.js";
+import { areDiagnosticsEnabledForProcess } from "../infra/diagnostic-events.js";
+import {
+  getActiveDiagnosticTraceContext,
+  type DiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
+import { capturePluginForcedRetirementObserver } from "./plugin-forced-retirement-observer.js";
 import { createPluginBackgroundRunner, createResumeSignal } from "./plugin-instance-background.js";
 import { createPluginInstanceBindings } from "./plugin-instance-bindings.js";
 import {
@@ -53,6 +60,12 @@ export { readPluginReplacementOperation } from "./plugin-replacement-operation.j
 
 const SHUTDOWN_TIMEOUT_MS = 5_000;
 const log = createSubsystemLogger("plugins/cleanup");
+
+const callTraces = new WeakMap<object, DiagnosticTraceContext>();
+
+function blocksServiceStop(call: PluginInstanceCall): boolean {
+  return !call.ownerLifetime && !call.joinedByServiceStop;
+}
 
 export class PluginInstance {
   readonly slots = new Map<string | symbol, { runtime: unknown }>();
@@ -144,7 +157,6 @@ export class PluginInstance {
     return () => void this.cleanups.delete(cleanup);
   }
 
-  /** Captured module resources retain physical custody after a forced logical retirement. */
   onModuleDispose(cleanup: () => void | Promise<void>): void {
     this.addCleanup(cleanup, "module");
   }
@@ -170,7 +182,6 @@ export class PluginInstance {
     return this.activeCall() !== undefined;
   }
 
-  /** The reload is waiting for this instance's live work. */
   get replacementPending(): boolean {
     return this.replacement.settled !== undefined;
   }
@@ -194,6 +205,23 @@ export class PluginInstance {
     return this.invoke(run);
   }
 
+  // A retained turn may finish a tool call while ordinary admission is closed.
+  // Use a real call lease so nested callbacks share its lifetime, not the turn's.
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T {
+    if (
+      !this.accepting &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this)
+    ) {
+      return this.hasActiveCall
+        ? run(true)
+        : this.invoke(() => run(true), this.lease({ registry }));
+    }
+    return run(false);
+  }
+
   runInRegistry<T>(
     registry: PluginRegistry | undefined,
     run: () => T,
@@ -203,14 +231,12 @@ export class PluginInstance {
     if (current) {
       return this.invoke(run, { token: current.token, release: () => undefined });
     }
-    // Fresh ordinary calls never inherit a scope's retained-consumer admission.
     if (!this.accepting || this.owner?.revoked) {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run, this.lease({ registry, joinDisposal: options?.joinDisposal }));
   }
 
-  /** Associates an identity-sensitive public value without replacing it with a view. */
   adopt<T>(value: T): T {
     return valueInstances.adopt(value, this);
   }
@@ -221,12 +247,10 @@ export class PluginInstance {
     );
   }
 
-  /** Detached host consumption retains its completion independently of its admitting caller. */
   runConsumer<T>(consume: () => T): T {
     return this.activeCall() ? this.invoke(consume) : this.run(consume);
   }
 
-  /** Service owners stop and join this authority before instance teardown. */
   retainOwnerWork() {
     if (!this.accepting || this.owner?.revoked) {
       throw this.refuseFreshCall(this.accepting);
@@ -234,11 +258,18 @@ export class PluginInstance {
     return this.bindings.retainOwnerWork();
   }
 
+  markServiceSchedulerCall(): void {
+    const current = invocation.getStore();
+    const call = current && this.calls.get(current.token);
+    if (call?.ownerJoined) {
+      call.joinedByServiceStop = true;
+    }
+  }
+
   get hasRetainedConsumers(): boolean {
     return this.consumers.size > 0;
   }
 
-  /** Track finite host work without granting invocation authority or joining disposal. */
   retainWork(reason: PluginRetentionReason = "unknown"): PluginWorkRelease {
     const token = {};
     this.retainedWork.add(token);
@@ -249,7 +280,6 @@ export class PluginInstance {
     });
   }
 
-  /** Observe live holds without changing admission, release, or plugin execution. */
   retentionSnapshot(
     options: { limit?: number; includeOwners?: boolean } = {},
   ): PluginRetentionSnapshot {
@@ -269,10 +299,10 @@ export class PluginInstance {
   }
 
   get ordinaryCallCount(): number {
-    return [...this.calls.values()].filter((call) => !call.cleanup && !call.ownerLifetime).length;
+    return [...this.calls.values()].filter((call) => !call.cleanup && blocksServiceStop(call))
+      .length;
   }
 
-  /** Background owners stop during teardown; only finite users delay supersession cleanup. */
   get admittedWorkCount(): number {
     return (
       this.retainedWorkCount +
@@ -285,7 +315,6 @@ export class PluginInstance {
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
-  /** Observe admitted work without closing callbacks or idle publication custody. */
   waitForRetainedWork(
     signal: AbortSignal,
     { includeConsumers = true, includeCalls = false } = {},
@@ -300,10 +329,9 @@ export class PluginInstance {
     );
   }
 
-  /** Observe when a pre-stop replacement drain would pass: no retained work or calls, cleanup included. */
   waitForIdle(signal: AbortSignal): Promise<void> {
     const settled = () =>
-      [...this.calls.values()].every((call) => call.ownerLifetime) && this.retainedWorkCount === 0;
+      ![...this.calls.values()].some(blocksServiceStop) && this.retainedWorkCount === 0;
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
 
@@ -311,7 +339,6 @@ export class PluginInstance {
     return createPluginInstanceCallRefusal(this.pluginId, accepting, this.replacement.settled);
   }
 
-  /** Retain executable use or idle donor custody through its physical completion. */
   retainConsumer(
     invoke?: <T>(run: () => T) => T,
     registry?: PluginRegistry,
@@ -320,7 +347,6 @@ export class PluginInstance {
   ): PluginInstanceConsumer {
     const current = this.activeCall();
     const parent = current && this.consumers.get(current.token);
-    // Only an exact live retained consumer can derive admission after ordinary closure.
     if ((!this.accepting || this.owner?.revoked) && !parent?.active) {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
@@ -353,8 +379,6 @@ export class PluginInstance {
       wrap: this.bindings.create(run, run),
       close: (cleanup) => {
         if (!closing && this.consumers.has(token)) {
-          // Host teardown outlives the caller scope, but must revoke operation callbacks first.
-          // Its separate token must not join disposal waiting on this physical hold.
           token.active = false;
           reference.cleanupState = "pending";
           closing = new Promise<void>((resolve) => {
@@ -379,13 +403,11 @@ export class PluginInstance {
     };
   }
 
-  /** Only lifecycle owners may admit teardown after ordinary calls have stopped. */
   runCleanup<T>(run: () => T): T {
     const current = this.activeCall();
     if (!current) {
       this.controller.signal.throwIfAborted();
     }
-    // Cleanup must not join the disposal that is waiting for this invocation.
     return this.invoke(
       run,
       current ? { token: current.token, release: () => undefined } : this.lease({ cleanup: true }),
@@ -420,7 +442,6 @@ export class PluginInstance {
               async (error: unknown) => {
                 held.registry = undefined;
                 cleanupFailures?.add(error);
-                // Preserve the call's failure; lifecycle observers still receive cleanup failures.
                 await release()?.catch(() => {});
                 throw error;
               },
@@ -430,7 +451,6 @@ export class PluginInstance {
             } else {
               valueInstances.set(settled.value, this);
             }
-            // Then getters and assimilation can execute plugin code; retain the admitting scope.
             // SAFETY: Promise-like calls retain their resolved value while joining owner cleanup.
             return settled.value as T;
           }
@@ -452,19 +472,17 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
       const enter = () => invocation.run(call, run);
-      // Deferred setup imports use the same SDK resolver facts as their initial load.
       return this.setupCache ? withPluginCache(this.setupCache, enter) : enter();
     }
     const { record } = this.owner;
     const generation = getPluginRuntimeGenerationRegistry();
-    // Prepared calls keep their registry; detached calls follow the adopted owner.
     const registry =
       this.consumers.get(token)?.registry ??
       this.calls.get(token)?.registry ??
@@ -488,15 +506,11 @@ export class PluginInstance {
     const parent = current && this.calls.get(current.token);
     const registry = options.registry ?? parent?.registry;
     const joinDisposal = !options.cleanup && options.joinDisposal !== false;
-    // Nested callbacks and streams keep the consumer's exact token; ordinary
-    // tokens could expire early or remain usable after that consumer closes.
     if (!options.registry && current && this.consumers.has(current.token)) {
       return { token: current.token, release: () => undefined };
     }
     const token = {};
     const cleanup = options.cleanup === true || parent?.cleanup === true;
-    // Not joining disposal never grants teardown authority to ordinary work; its
-    // lifecycle owner stops and joins that work during cleanup instead.
     this.referenceDiagnostics.record(
       token,
       current?.token,
@@ -509,13 +523,19 @@ export class PluginInstance {
       ownerJoined: !cleanup && !joinDisposal,
       ownerLifetime: options.ownerLifetime,
     });
+    const trace =
+      areDiagnosticsEnabledForProcess() &&
+      hasInternalDiagnosticEventInterest("diagnostic.phase.completed", true)
+        ? getActiveDiagnosticTraceContext()
+        : undefined;
+    if (trace) {
+      callTraces.set(token, trace);
+    }
     return {
       token,
       release: () => {
         this.calls.delete(token);
         this.waiters.forEach((wake) => wake());
-        // Earlier borrowers may feed other calls or hand off a stream. Only the
-        // last borrower joins disposal; cleanup callbacks cannot await themselves.
         return joinDisposal && this.calls.size === 0 && !this.controller.signal.aborted
           ? this.disposal?.observed
           : undefined;
@@ -557,8 +577,6 @@ export class PluginInstance {
     if (this.disposing || this.owner?.revoked || this.controller.signal.aborted) {
       throw new PluginInstanceUnavailableError(this.pluginId);
     }
-    // A failed drain can leave this owner quiesced, still holding its original
-    // loader. Host capture may copy that code without reopening ordinary calls.
     return this.runCleanup(() => {
       if (!this.captureModuleRecovery) {
         throw new Error(`Plugin ${this.pluginId} has no recoverable module loader`);
@@ -594,13 +612,11 @@ export class PluginInstance {
       }
       return { errors: [] };
     } catch (error) {
-      // A cancelled observation leaves admitted work and physical resources owned.
       return { errors: [error] };
     }
   }
 
   private waitForCalls(ignored: (token: object) => boolean, signal?: AbortSignal): Promise<void> {
-    // Reload owns its observation budget; disposal keeps its independent deadline.
     return waitForPluginInstanceSettlement(
       this.pluginId,
       this.waiters,
@@ -632,7 +648,7 @@ export class PluginInstance {
       this.quiesce();
       const terminalFailures = (this.disposalFailures = new Set<unknown>());
       const work = new AsyncWorkScope(terminalFailures);
-      // Physical cleanup outlives the releasing caller's invocation scope.
+      let phase = "waiting for tasks to finish";
       const physical = pluginInvocationContext.exit(
         async (): Promise<PluginInstanceDisposalResult> => {
           const cleanupCompletion = trackAsyncWork(async (): Promise<DisposalCleanup> => {
@@ -646,7 +662,6 @@ export class PluginInstance {
                 this.invoke(cleanup, this.lease({ cleanup: true }), terminalFailures),
               );
             try {
-              // Owner-joined work stops in cleanup; draining it first would wait until the deadline.
               await this.waitForCalls((token) => this.calls.get(token)?.ownerJoined === true);
             } catch (error) {
               failures.push(
@@ -657,8 +672,7 @@ export class PluginInstance {
                 ),
               );
             }
-            // Revoke ordinary call tokens even when they miss their drain deadline.
-            // Owner-joined work keeps its token; physical cleanup joins retained consumers.
+            phase = "waiting for other parts of OpenClaw to stop using it";
             this.callsExpired = true;
             await waitForPluginInstanceSettlement(
               this.pluginId,
@@ -667,15 +681,14 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
-              // Host hooks own their bounds; explicit cleanup starts its budget after they settle.
+              phase = "cleaning up in the Gateway";
               try {
-                // This internal lease cannot join the disposal promise awaiting these hooks.
                 await runCleanup(beforeCleanup);
               } catch (error) {
-                // Host admission/persistence guards are not plugin cleanup callbacks.
                 hostFailure = { error };
               }
             }
+            phase = "running the plugin’s cleanup steps";
             const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
@@ -696,13 +709,14 @@ export class PluginInstance {
                 failures.push(error);
               }
             }
+            phase = "waiting for cleanup to finish";
             await work.drain();
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
-          // Expired calls lose authority, but retain their code until they actually return.
+          phase = "waiting for the plugin to finish its last steps";
           await this.waitForCalls(() => false, new AbortController().signal);
-          // Retire captured membership before module cleanup can wait on its source worker.
+          phase = "unloading the plugin";
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
@@ -735,8 +749,6 @@ export class PluginInstance {
           }
           if (failures.length === 0) {
             releasePluginCacheInstance(this);
-            // Native ESM exports can outlive their instance. Keep its revocation identity, not
-            // the retired registry and every inspection/prepared resource keyed by that registry.
             if (this.owner) {
               releasePluginInstanceRegistry(this.owner);
             }
@@ -750,17 +762,39 @@ export class PluginInstance {
         }
       });
       void settled.catch(() => {});
+      const observeForcedRetirement = capturePluginForcedRetirementObserver();
       const observed = new Promise<PluginInstanceDisposalResult>((resolve, reject) => {
         const timer = setTimeout(() => {
+          let admissionCount = 0;
+          let cleanupCount = 0;
+          for (const call of this.calls.values()) {
+            if (call.ownerLifetime) {
+              admissionCount++;
+            } else if (call.cleanup) {
+              cleanupCount++;
+            }
+          }
           const fact = {
-            activeCallCount: this.calls.size,
+            activeCallCount: this.calls.size - admissionCount,
             retainedConsumerCount: this.consumers.size,
           };
           this.forcedRetirement = true;
-          // Admitted consumers keep their own authority until the host closes or releases them.
+          for (const [token, call] of this.calls) {
+            const trace = callTraces.get(token);
+            if (trace && !call.cleanup && !call.ownerLifetime) {
+              observeForcedRetirement?.(this.pluginId, trace);
+            }
+          }
           this.abortDisposal(work);
+          const details = [
+            `Running tasks: ${fact.activeCallCount - cleanupCount}`,
+            admissionCount && `Permissions still open for background work: ${admissionCount}`,
+            cleanupCount && `Cleanup tasks: ${cleanupCount}`,
+            fact.retainedConsumerCount &&
+              `Other parts of OpenClaw still using this plugin: ${fact.retainedConsumerCount}`,
+          ].filter(Boolean);
           const error = new PluginInstanceDrainTimeoutError(
-            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms: ${fact.activeCallCount} still-running call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
+            `The ${this.pluginId} plugin is still stopping after ${SHUTDOWN_TIMEOUT_MS / 1000} seconds. OpenClaw is ${phase}. ${details.join(". ")}.`,
             settled,
             {},
             fact,
@@ -770,11 +804,9 @@ export class PluginInstance {
         }, SHUTDOWN_TIMEOUT_MS);
         void physical.then(resolve, reject).finally(() => clearTimeout(timer));
       });
-      // Self-retirement is joined by the last returning call or stream.
       this.disposal = { observed, settled: physical };
       void observed.catch(() => {});
     }
-    // Final resource owners join physical cleanup; reload observers keep their bounded report.
     return this.activeCall()
       ? Promise.resolve({ errors: [] })
       : options?.waitForSettlement

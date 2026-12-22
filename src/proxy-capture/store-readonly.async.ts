@@ -6,7 +6,6 @@ export type AsyncDebugProxyCaptureReader = {
   readBlob(blobId: string): Promise<string | null>;
 };
 
-/** Capture the read target without opening or creating its database. */
 export function createDebugProxyCaptureReaderAsync(params: {
   env: NodeJS.ProcessEnv;
 }): AsyncDebugProxyCaptureReader {

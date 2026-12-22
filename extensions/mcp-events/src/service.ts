@@ -25,6 +25,7 @@ import {
 import type { EventSourceSnapshot, McpEventsDependencies } from "./types.js";
 
 type LiveBinding = SourceBinding & {
+  renewOnRestore?: boolean;
   pending?: Promise<void>;
   writes: Promise<void>;
 };
@@ -97,7 +98,6 @@ export class McpEventsService {
     this.scheduled.delete(id);
   }
 
-  /** Draft facts commit only after serialized storage; callbacks can verify during subscribe. */
   mutate(
     binding: LiveBinding,
     update: (facts: SubscriptionBinding) => void,
@@ -109,7 +109,6 @@ export class McpEventsService {
       update(next);
       next.updatedAt = this.now;
       await this.state.withCurrent({ assertCurrent }).register(next.bindingId, next);
-      // A committed update stays recorded even if authority was revoked after commit admission.
       binding.facts = next;
     });
     binding.writes = write.catch(() => {});
@@ -126,6 +125,7 @@ export class McpEventsService {
       }
       this.bindings.set(facts.bindingId, {
         facts,
+        renewOnRestore: facts.status === "active" && facts.failures === 0,
         live: facts.status !== "revoked",
         writes: Promise.resolve(),
       });
@@ -139,7 +139,6 @@ export class McpEventsService {
   async stop(): Promise<void> {
     this.deps.scheduler.beginClose();
     this.scheduled.clear();
-    // Ordinary restart retains subscriptions and cursors. It is not a user unsubscribe.
     for (const binding of this.bindings.values()) {
       binding.live = false;
     }
@@ -190,7 +189,6 @@ export class McpEventsService {
   private async reconcileSources() {
     const sources = await this.deps.cron.readEventSources();
     this.assertService();
-    // Persisted bindings and Cron authority are now admitted; subscribe may verify before returning.
     this.initialization = "ready";
     const desired = new Map(
       sources.filter((source) => source.enabled).map((source) => [source.jobId, source]),
@@ -230,7 +228,7 @@ export class McpEventsService {
         if (binding.pending) {
           continue;
         }
-        if (binding.facts.nextAttemptAt <= this.now) {
+        if (binding.renewOnRestore || binding.facts.nextAttemptAt <= this.now) {
           started.push(this.begin(binding, this.refresh.bind(this, binding)));
         } else {
           this.armRefresh(binding);
@@ -266,7 +264,6 @@ export class McpEventsService {
     this.deps.logger.warn(
       "mcp-events: source unavailable; check MCP account, event filters, and callback reachability",
     );
-    // Enabled sources remain desired. Only retired subscription cleanup has a finite retry budget.
     this.schedule(
       "source:" + source.jobId,
       this.now + Math.min(300_000, 1_000 * 2 ** Math.min(attempts, 9)),
@@ -275,7 +272,6 @@ export class McpEventsService {
           return;
         }
         try {
-          // Reconciliation alone creates bindings; retries must not race it into a second subscription.
           await this.reconcile();
         } catch {
           if (!this.signal.aborted) {
@@ -367,7 +363,6 @@ export class McpEventsService {
         updatedAt: this.now,
       };
       const binding: LiveBinding = { facts, source, live: true, writes: Promise.resolve() };
-      // The pending callback secret must be durable and routable before subscribe starts.
       await this.state
         .withCurrent({ assertCurrent: this.authority.guard(binding) })
         .register(bindingId, facts);
@@ -399,6 +394,8 @@ export class McpEventsService {
   }
 
   private async refresh(binding: LiveBinding) {
+    const earlyRenewal = binding.renewOnRestore && binding.facts.nextAttemptAt > this.now;
+    binding.renewOnRestore = false;
     let retryAt: number | undefined;
     try {
       await this.authority.refresh(binding);
@@ -412,7 +409,9 @@ export class McpEventsService {
         );
         await this.mutate(binding, (facts) => {
           facts.definition = definition;
-          facts.pendingSecret ??= createSigningSecret();
+          if (!earlyRenewal) {
+            facts.pendingSecret ??= createSigningSecret();
+          }
         });
       }
       const secret = binding.facts.pendingSecret ?? binding.facts.secret;
@@ -444,8 +443,9 @@ export class McpEventsService {
         facts.truncated ||= result.truncated;
         facts.failures = 0;
         delete facts.lastError;
-        facts.nextAttemptAt =
+        const refreshAt =
           this.now + Math.max(1, Math.floor((result.refreshBefore - this.now) * 0.8));
+        facts.nextAttemptAt = earlyRenewal ? Math.min(facts.nextAttemptAt, refreshAt) : refreshAt;
       });
     } catch (error) {
       if (!binding.live || this.signal.aborted) {
@@ -463,7 +463,6 @@ export class McpEventsService {
           return;
         }
       }
-      // Recording a failed authority observation is service bookkeeping, not authorized execution.
       const assertBindingCurrent = () => {
         this.assertService();
         if (!binding.live || this.bindings.get(binding.facts.bindingId) !== binding) {
@@ -483,7 +482,6 @@ export class McpEventsService {
         assertBindingCurrent,
       );
     } finally {
-      // A failed bookkeeping write must not consume the only recovery wakeup.
       if (binding.live) {
         this.armRefresh(binding, retryAt);
       }
@@ -495,7 +493,6 @@ export class McpEventsService {
       this.armCleanup(binding);
       return;
     }
-    // Invalidate local authority before persistence, remote cleanup, or any other await.
     binding.live = false;
     this.cancelScheduled("refresh:" + binding.facts.bindingId);
     let retryAt = this.now;
@@ -520,7 +517,6 @@ export class McpEventsService {
       retryAt = this.now + 1_000;
       throw error;
     } finally {
-      // The local retirement owns recovery even when its durable write fails.
       this.armCleanup(binding, retryAt);
       if (reason === "source_unavailable") {
         this.requestReconcile();
@@ -562,7 +558,6 @@ export class McpEventsService {
           ? binding.facts.nextAttemptAt
           : this.now;
     this.schedule("cleanup:" + binding.facts.bindingId, Math.max(retryAt, deadline), async () => {
-      // A refresh in flight may still activate remotely; join it before cleanup.
       await binding.pending?.catch(() => {});
       if (
         !this.signal.aborted &&
@@ -615,7 +610,6 @@ export class McpEventsService {
           this.assertService,
         );
       } finally {
-        // Neither failed bookkeeping nor deletion may consume the last cleanup wake.
         this.armCleanup(binding, retryAt);
       }
     });
@@ -666,7 +660,6 @@ export class McpEventsService {
           if (result.kind === "pending") {
             return { kind: "pending" };
           }
-          // The Cron owner atomically consumed this exact claim with its receipt. No second completion.
           return { kind: "transferred" };
         } catch (error) {
           if (isAuthorityUnavailable(error)) {
@@ -684,7 +677,6 @@ export class McpEventsService {
     return account;
   }
 
-  /** Hooks and durable enqueue wake the existing host scheduler; empty queues have no timer. */
   requestDrain(jobId?: string) {
     if (
       this.signal.aborted ||
@@ -713,7 +705,6 @@ export class McpEventsService {
             this.now - account.lastPrunedAt >= CHANNEL_INGRESS_RETENTION_DEFAULTS.pruneIntervalMs
           ) {
             const { pruneIntervalMs: _interval, ...retention } = CHANNEL_INGRESS_RETENTION_DEFAULTS;
-            // Pending and claimed rows have no retention eviction.
             await account.queue.prune({ ...retention, now: this.now });
             account.lastPrunedAt = this.now;
           }

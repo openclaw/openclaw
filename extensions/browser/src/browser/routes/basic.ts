@@ -1,6 +1,6 @@
 import { redactCdpUrl } from "../cdp.helpers.js";
-import { snapshotAria } from "../cdp.js";
-import { getChromeMcpPid, takeChromeMcpSnapshot } from "../chrome-mcp.js";
+import { countAriaSnapshotNodes } from "../cdp.js";
+import { getChromeMcpPid, probeChromeMcpSnapshot } from "../chrome-mcp.js";
 import { getBrowserExecutableError } from "../chrome.executable-probe.js";
 import { resolveBrowserExecutableForPlatform } from "../chrome.executables.js";
 import { getCachedChromeGraphicsDiagnostics } from "../chrome.graphics.js";
@@ -112,7 +112,6 @@ async function buildBrowserStatus(
   } else {
     cdpReady = await profileCtx.isTransportAvailable(STATUS_CDP_TRANSPORT_TIMEOUT_MS, signal);
     cdpHttp = cdpReady;
-    // Passive status observes HTTP/relay availability; deep doctor performs the live probe.
     pageReady = cdpReady;
   }
 
@@ -203,7 +202,7 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
   try {
     const tab = await profileCtx.ensureTabAvailable(undefined, { signal });
     if (capabilities.usesChromeMcp) {
-      await takeChromeMcpSnapshot({
+      await probeChromeMcpSnapshot({
         profileName: profileCtx.profile.name,
         profile: profileCtx.profile,
         targetId: tab.targetId,
@@ -224,7 +223,7 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
         summary: "No per-tab CDP WebSocket available for the lightweight live snapshot check",
       };
     }
-    const snap = await snapshotAria({
+    const nodeCount = await countAriaSnapshotNodes({
       wsUrl: tab.wsUrl,
       ...(tab.wsLookup ? { lookup: tab.wsLookup } : {}),
       limit: 25,
@@ -232,10 +231,10 @@ async function runBrowserLiveProbe(profileCtx: ProfileContext, signal: AbortSign
     return {
       id: "live-snapshot",
       label: "Live snapshot",
-      status: snap.nodes.length > 0 ? ("pass" as const) : ("warn" as const),
+      status: nodeCount > 0 ? ("pass" as const) : ("warn" as const),
       summary:
-        snap.nodes.length > 0
-          ? `CDP accessibility snapshot returned ${snap.nodes.length} nodes on ${tab.suggestedTargetId ?? tab.targetId}`
+        nodeCount > 0
+          ? `CDP accessibility snapshot returned ${nodeCount} nodes on ${tab.suggestedTargetId ?? tab.targetId}`
           : `CDP accessibility snapshot returned no nodes on ${tab.suggestedTargetId ?? tab.targetId}`,
     };
   } catch (err) {
@@ -418,8 +417,6 @@ export function registerBrowserBasicRoutes(app: BrowserRouteRegistrar, ctx: Brow
 
   app.post("/profiles/import", async (req, res) => {
     const body = readBody(req);
-    // Fail closed on a malformed domain filter: a caller that meant to scope
-    // the import must never silently import every cookie instead.
     let domains: string[] | undefined;
     try {
       domains = parseSystemProfileDomains(body.domains);

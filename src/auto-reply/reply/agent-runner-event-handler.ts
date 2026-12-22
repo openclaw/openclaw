@@ -69,7 +69,6 @@ export function createAgentRunEventHandler(params: {
     if (!shouldSuppressProgressAfterMessageToolDelivery()) {
       const status = evt.stream === "run_status";
       const { phase, reason } = evt.data;
-      // Fixed copy: retry messages carry countdowns that go stale on a channel card.
       const progressText = !status
         ? undefined
         : phase === "retrying"
@@ -83,7 +82,6 @@ export function createAgentRunEventHandler(params: {
               ? "Waiting for a free model slot"
               : "Waiting for the local model to respond"
             : undefined;
-      // A retried request sends no start status; its first output ends the wait.
       const modelResumed = status
         ? phase === "starting_model"
         : evt.stream === "assistant" ||
@@ -278,6 +276,7 @@ export function createAgentRunEventHandler(params: {
           createCompactionNoticePayload({
             phase: noticePhase,
             summaryRefused: evt.data.summaryRefused === true,
+            historyDropped: evt.data.historyDropped === true,
             currentMessageId,
             applyReplyToMode: params.turn.applyReplyToMode,
           }),

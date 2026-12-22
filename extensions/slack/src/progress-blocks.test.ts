@@ -404,8 +404,6 @@ describe("native Slack progress stream chunks", () => {
   });
 
   it("streams task details and output as append-only deltas", () => {
-    // Slack concatenates details/output per task_update for the same id, so a
-    // resent field must carry only the unsent suffix.
     const line = (status: string): ChannelProgressDraftLine => ({
       id: "call-1",
       kind: "command-output",

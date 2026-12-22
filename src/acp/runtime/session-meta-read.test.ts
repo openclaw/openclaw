@@ -156,7 +156,6 @@ it("preserves missing-entry binding fences and unreadable-store results without 
     });
     expect(fs.existsSync(path.dirname(storePath))).toBe(false);
 
-    // A bound canonical row cannot outlive its entry.
     seed(state.env, buildAcpDatabaseSessionKey(sessionKey, "main"), "old-lifecycle");
     expect((await readAcpSessionEntryAsync(input))?.acp).toBeUndefined();
 

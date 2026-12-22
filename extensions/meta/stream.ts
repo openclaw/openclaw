@@ -13,8 +13,6 @@ export function wrapMetaProviderStream(ctx: ProviderWrapStreamFnContext): Stream
     if (model.provider !== "meta") {
       return;
     }
-    // Responses treats zero as an unset caller cap. Restore the catalog limit
-    // without changing provider-selected behavior when the caller omits the field.
     if (options?.maxTokens === 0 && payload.max_output_tokens === undefined) {
       payload.max_output_tokens = model.maxTokens;
     }

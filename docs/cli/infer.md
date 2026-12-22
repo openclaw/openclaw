@@ -102,6 +102,7 @@ shell-completion metadata.
 - Use `model run --thinking <level>` for a one-shot thinking/reasoning override: `off`, `minimal`, `low`, `medium`, `high`, `adaptive`, `xhigh`, or `max`.
 - For `image describe`, `audio transcribe`, and `video describe`, `--model` must use the form `<provider/model>`.
 - For `audio transcribe` and `video describe`, `--model` sends the file only to that model; if it fails, the error is returned and no configured `tools.media.models` entry is tried.
+- For `audio transcribe` and `video describe`, selected `tools.media.models` request headers and bearer tokens support [SecretRefs](/gateway/secrets) without a Gateway. Model headers override section headers case-insensitively; unused or overridden secrets are not required.
 - For `image describe`, `--file` accepts local paths and HTTP(S) URLs; remote URLs go through the normal media-fetch SSRF policy.
 - Stateless execution commands (`model run`, `image *`, `audio *`, `video *`, `web *`, `embedding *`) default to local. Gateway-managed state commands (`tts status`) default to gateway.
 - The local path never requires the gateway to be running.
@@ -221,12 +222,12 @@ Notes:
 
   The response reports `ok`, `provider`, `model`, `attempts`, and written output paths. When `--output` is set, the final extension may follow the provider's returned MIME type.
 
-- For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning).
+- For `image describe` and `image describe-many`, use `--prompt` for a task-specific instruction (OCR, comparison, UI inspection, concise captioning). Without it, both commands use the matching media model entry’s `prompt`, then `tools.media.image.prompt`, then the built-in description prompt, including when `--model` is set.
 - Use `--timeout-ms` for slow local vision models or cold Ollama starts. For this request, it overrides the selected media model entry’s `timeoutSeconds`.
 - For `image describe`, an explicit `--model` (must be an image-capable `<provider/model>`) runs first, then tries configured `agents.defaults.imageModel.fallbacks` if that call fails. Input-preparation errors (missing file, unsupported URL) fail before any fallback attempt, and the model must be image-capable in the model catalog or provider config.
 - For local Ollama vision models, pull the model first and set `OLLAMA_API_KEY` to any placeholder value, for example `ollama-local`. See [Ollama](/providers/ollama#vision-and-image-description).
 - Both `image describe --model` and a text-only agent’s `view_image` use the auth profiles from the entry matching the selected provider and model (`profile` and `preferredProfile`).
-- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. Set `request.headers.Authorization` on the entry or under `tools.media.image` for that endpoint. In either location, you can use a [SecretRef](/gateway/secrets) instead of storing the header value in the config. The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
+- If you run Ollama vision on a separate server, `image describe` uses the selected media model entry’s `baseUrl` (with or without `--model`) or, if unset, `tools.media.image.baseUrl`. On the model entry, set `request.auth.mode` to `authorization-bearer` and `request.auth.token` to the vision token, or set `request.headers.Authorization` to the full header. You can also set the header under `tools.media.image`. Both the token and the header accept a [SecretRef](/gateway/secrets). If the model uses a different URL, you can leave the default server’s header secret unset. The legacy `headers` field still works. OpenClaw does not forward the chat server’s key or another vision server’s headers.
 - If chat and vision share an Ollama proxy URL but require different bearers, set the vision model entry’s `baseUrl` to that URL and its `request.headers.Authorization` to the vision bearer. Chat keeps using the provider API key.
 - For llmman vision models such as `llmman/gemma4:e4b`, configure the `llmman` provider with `input: ["text", "image"]` on the model entry and set `LLMMAN_API_KEY` to a placeholder such as `llmman-local`. See [llmman](/providers/llmman#vision-and-image-description).
 
@@ -246,7 +247,7 @@ openclaw infer audio transcribe --file ./memo.m4a --model openai/whisper-1 --jso
 If transcription skips a file, the error reports the reason when available,
 such as a missing file or the minimum or maximum size limit.
 
-For a local WebM recording, the CLI uses `ffprobe` (included with FFmpeg) to
+For a local WebM or MP4 recording, the CLI uses `ffprobe` (included with FFmpeg) to
 check for an audio track and no video track. Without `ffprobe`, use a WAV copy.
 
 An accepted interrupt cancels the pending transcription request and suppresses
@@ -309,8 +310,8 @@ Notes:
 - `video generate` accepts `--size`, `--aspect-ratio`, `--resolution`, `--duration`, `--audio`, `--watermark`, and `--timeout-ms`, forwarded to the video-generation runtime.
 - `--duration` is a number of seconds that must round to 1–9007199254740991 seconds. Zero, negative, nonnumeric, and smaller values that round to zero fail before provider dispatch. Valid fractions such as `2.5` retain normal provider-supported rounding; omitting the flag keeps the provider default.
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
-- With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
-- `--model` must be `<provider/model>` for `video describe`.
+- With `--output`, a complete, non-empty URL download is staged before publication; failed streams preserve existing files. If the generated name changes a supplied extension or adds a numbered suffix, existing files are refused. Choose a new name or explicitly name the final single-video destination to replace it.
+- `--model` must be `<provider/model>` for `video describe`. A matching media entry keeps its auth `profile` and request settings. This also applies when the entry omits `model` and the pin names the provider’s default video model.
 - If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 
 ## Web

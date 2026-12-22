@@ -4,6 +4,7 @@ import {
 } from "../acp/runtime/session-meta-keys.js";
 import { rowToAcpSessionMeta } from "../acp/runtime/session-meta-readonly.js";
 import { reconcileSessionWorktreeAvailability } from "../agents/worktrees/session-lifecycle.js";
+import { hasSameSessionRowFactsOwner } from "../config/sessions/session-row-facts-owner.js";
 import { normalizeStoreSessionKey } from "../config/sessions/store-entry.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
@@ -42,8 +43,14 @@ export function prepareSessionRowSharedFacts({
           entry: prepared.entry,
         },
       ]);
+      const retained = row.retainedDatabaseFacts;
       if (published) {
         prepared.acpMeta = published[0] ? rowToAcpSessionMeta(published[0]) : null;
+      } else if (
+        retained?.acpMeta !== undefined &&
+        hasSameSessionRowFactsOwner(retained.entry, prepared.entry)
+      ) {
+        prepared.acpMeta = retained.acpMeta;
       }
     }
     if (!prepared.entry?.worktree) {
@@ -104,7 +111,6 @@ export function prepareSessionRowSharedFacts({
       for (const [index, { prepared }] of sharedRows.entries()) {
         const sharedFacts = reply?.rows[index];
         if (prepared.worktree === undefined) {
-          // A missing registry record needs Git inspection. The selected conversation owns that read.
           prepared.worktree = sharedFacts?.worktree
             ? await reconcileSessionWorktreeAvailability(
                 sharedFacts.worktree,

@@ -1,4 +1,3 @@
-/** Tests proactive embedded maintenance and final-reply lifecycle safety. */
 import { describe, expect, it, vi } from "vitest";
 import type { SessionEntry } from "../config/sessions.js";
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
@@ -24,7 +23,6 @@ const {
   rotateAgentEventLifecycleGeneration,
 } = compactionTestRuntime;
 
-// Register hooks for this file, not as a cached support-module side effect.
 registerAgentCommandCompactionTestHooks();
 
 describe("agentCommand embedded maintenance", () => {
@@ -206,6 +204,7 @@ describe("agentCommand embedded maintenance", () => {
       pendingFinalDelivery = params.sessionEntry?.pendingFinalDelivery;
       expect(pendingFinalDelivery).toEqual({
         kind: "transport-only",
+        sourceRunId: expect.any(String),
         intentId: expect.any(String),
         deliveries: [{ id: expect.any(String), state: "prepared" }],
         createdAt: expect.any(Number),

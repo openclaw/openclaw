@@ -1,7 +1,3 @@
-/**
- * Sanitizes inline image payloads mirrored through Codex history so invalid
- * base64 data becomes readable text instead of poisoning replayed transcripts.
- */
 import {
   INLINE_IMAGE_DATA_URL_PREFIX,
   sanitizeInlineImageDataUrl,
@@ -52,7 +48,6 @@ function sanitizeImageContentRecord(
   return undefined;
 }
 
-/** Sanitizes images without copying unchanged history or mutating its owned snapshot. */
 export function sanitizeCodexHistoryImagePayloads<T>(value: T, label: string): T {
   if (Array.isArray(value)) {
     let next: unknown[] | undefined;

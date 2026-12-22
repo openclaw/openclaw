@@ -66,30 +66,34 @@ it("keeps Ultrafast selectable while showing and clearing a provider downgrade",
   await openPicker();
   const ultrafast = show("ultrafast", [observation]);
   expect([ultrafast.disabled, ultrafast.getAttribute("aria-checked")]).toEqual([false, "true"]);
-  expect(summary().title).toContain("Running at priority. Ultrafast isn’t available right now.");
+  const downgrade = "Speed: Ultrafast · A recent request used priority instead of Ultrafast.";
+  expect(summary().title).toBe(downgrade);
+  expect(summary().getAttribute("aria-label")).toBe(downgrade);
 
-  show("ultrafast", [{ requestedTier: "ultrafast" }]);
-  expect(summary().title).toContain("Ultrafast isn’t available right now.");
+  const unconfirmed = show("ultrafast", [{ requestedTier: "ultrafast" }]);
+  expect([unconfirmed.disabled, unconfirmed.getAttribute("aria-checked")]).toEqual([false, "true"]);
+  const unconfirmedLabel = "Speed: Ultrafast · A recent request didn’t confirm Ultrafast speed.";
+  expect(summary().title).toBe(unconfirmedLabel);
+  expect(summary().getAttribute("aria-label")).toBe(unconfirmedLabel);
 
   show(true, [observation]).click();
   expect(onFastModeSelect).toHaveBeenCalledWith("ultrafast", "tier-observation");
-  expect(summary().title).not.toContain("available right now");
+  expect(summary().title).toBe("Speed: Fast");
 
   const independent = [
     { requestedTier: "priority", responseTier: "default" },
     { requestedTier: "ultrafast", responseTier: "fast" },
   ];
   show(true, independent);
-  expect(summary().title).toContain("Running at default. Fast isn’t available right now.");
+  expect(summary().title).toContain("A recent request used default instead of Fast.");
   show("ultrafast", independent);
-  expect(summary().title).toContain("Running at fast. Ultrafast isn’t available right now.");
+  expect(summary().title).toContain("A recent request used fast instead of Ultrafast.");
 
   expect(show("ultrafast").getAttribute("aria-checked")).toBe("true");
   expect(summary().title).toBe("Speed: Ultrafast");
 });
 
 it("keeps an uncommitted reasoning preview when other picker props refresh", async () => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   const media = window.matchMedia("(prefers-reduced-motion: reduce)");
   Object.defineProperty(media, "matches", { value: true });
   vi.spyOn(window, "matchMedia").mockReturnValue(media);
@@ -107,7 +111,7 @@ it("keeps an uncommitted reasoning preview when other picker props refresh", asy
       sessionsResult: null,
       session: {
         thinkingDefault: "high",
-        thinkingLevels: ["low", "high", "ultra"].map((id) => ({ id, label: id })),
+        thinkingLevels: ["low", "high", "xhigh"].map((id) => ({ id, label: id })),
       },
     }),
     fastMode: {
@@ -128,11 +132,11 @@ it("keeps an uncommitted reasoning preview when other picker props refresh", asy
   slider.value = "2";
   slider.dispatchEvent(new Event("input", { bubbles: true }));
   flush();
-  expect(slider.getAttribute("aria-valuetext")).toBe("Ultra");
+  expect(slider.getAttribute("aria-valuetext")).toBe("Extra high");
   view.update(options(true));
   expect(host.querySelector("[data-chat-thinking-slider]")).toBe(slider);
-  expect([slider.value, slider.getAttribute("aria-valuetext")]).toEqual(["2", "Ultra"]);
+  expect([slider.value, slider.getAttribute("aria-valuetext")]).toEqual(["2", "Extra high"]);
   expect(onThinkingSelect).not.toHaveBeenCalled();
   slider.dispatchEvent(new Event("change", { bubbles: true }));
-  expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "reasoning-preview");
+  expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith("xhigh", "reasoning-preview");
 });

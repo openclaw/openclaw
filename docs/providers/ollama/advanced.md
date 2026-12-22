@@ -264,12 +264,12 @@ Other balance failures include guidance for checking the server or its access pe
   </Accordion>
 
   <Accordion title="Reasoning models">
-    Models named `deepseek-r1`, `reasoning`, `reason`, or `think` are treated
-    as reasoning-capable by default — no extra config needed:
-
-    ```bash
-    ollama pull deepseek-r1:32b
-    ```
+    A model is reasoning-capable when Ollama reports the `thinking` capability
+    for it (for example, `ollama pull deepseek-r1:32b`), with no extra config.
+    If Ollama reports no capabilities, curated Ollama Cloud models keep their
+    thinking support and other models start with `reasoning: false`. Set
+    `reasoning: true` on the model under `models.providers.ollama.models` to
+    enable it.
 
   </Accordion>
 

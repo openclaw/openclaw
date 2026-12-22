@@ -3,6 +3,7 @@ import "../test-support/browser-security.mock.js";
 import * as cdpHelpers from "./cdp.helpers.js";
 import {
   captureScreenshot,
+  countAriaSnapshotNodes,
   createTargetViaCdp,
   snapshotAria,
   snapshotRoleViaCdp,
@@ -44,24 +45,32 @@ it.each<[CaptureOptions, Record<string, unknown>, boolean]>([
   const { wsUrl, messages } = await startMockWsServer({
     "Page.bringToFront": cdpError("unsupported"),
     "Page.captureScreenshot": cdpResult({ data: Buffer.from("image").toString("base64") }),
+    "Runtime.evaluate": runtimeValueResult([1920, 1080]),
   });
-  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual(
-    Buffer.from("image"),
-  );
+  expect(await captureScreenshot({ wsUrl, ...options, timeoutMs: 12_345 })).toEqual({
+    buffer: Buffer.from("image"),
+    ...(options.fullPage ? {} : { viewport: { width: 1920, height: 1080 } }),
+  });
   expect(socket).toHaveBeenCalledWith(wsUrl, expect.any(Function), {
     commandTimeoutMs: 12_345,
     lookup: undefined,
+    signal: undefined,
+    abortScope: "operation",
   });
   expect(messages.map(({ method }) => method)).toEqual([
     "Page.enable",
     ...(activates ? ["Page.bringToFront"] : []),
+    ...(options.fullPage ? [] : ["Runtime.evaluate"]),
     "Page.captureScreenshot",
   ]);
   expect(messages.at(-1)?.params).toEqual(params);
 });
 
 it("rejects a capture with no image data", async () => {
-  const server = await startMockWsServer({ "Page.captureScreenshot": cdpResult() });
+  const server = await startMockWsServer({
+    "Page.captureScreenshot": cdpResult(),
+    "Runtime.evaluate": runtimeValueResult(null),
+  });
   await expect(captureScreenshot({ wsUrl: server.wsUrl })).rejects.toThrow(
     "Screenshot failed: missing data",
   );
@@ -76,6 +85,7 @@ it("rejects a target creation reply without an id", async () => {
 it("formats bounded AX trees from the wire, dropping missing children and coercing values", async () => {
   const server = await startMockWsServer({
     "Accessibility.enable": cdpError("denied"),
+    "DOM.describeNode": cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 42 } }),
     "Accessibility.getFullAXTree": cdpResult({
       nodes: [
         {
@@ -109,6 +119,16 @@ it("formats bounded AX trees from the wire, dropping missing children and coerci
   ]);
 });
 
+it("counts snapshot nodes without inspecting live controls", async () => {
+  const server = await startMockWsServer({
+    "Accessibility.getFullAXTree": axTreeResult([
+      ax("field", "textbox", "Password", { backendDOMNodeId: 42, value: { value: "••••" } }),
+    ]),
+  });
+  expect(await countAriaSnapshotNodes({ wsUrl: server.wsUrl })).toBe(1);
+  expect(server.messages.map(({ method }) => method)).not.toContain("DOM.describeNode");
+});
+
 it("returns an empty snapshot when the server omits nodes", async () => {
   const server = await startMockWsServer({ "Accessibility.getFullAXTree": cdpResult() });
   expect(await snapshotAria({ wsUrl: server.wsUrl, limit: Number.NaN })).toEqual({ nodes: [] });
@@ -117,9 +137,12 @@ it("builds role refs, promotes cursor-interactive nodes, and appends link urls",
   const server = await startMockWsServer({
     "DOM.getDocument": cdpResult({ root: { nodeId: 1 } }),
     "DOM.querySelectorAll": cdpResult({ nodeIds: [44] }),
-    "DOM.describeNode": cdpResult({
-      node: { backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
-    }),
+    "DOM.describeNode": (msg) =>
+      msg.params?.backendNodeId === 22
+        ? cdpResult({ node: { nodeName: "BUTTON", backendNodeId: 22 } })
+        : cdpResult({
+            node: { nodeName: "DIV", backendNodeId: 44, attributes: ["data-openclaw-cdp-ci", "0"] },
+          }),
     "DOM.resolveNode": cdpResult({ object: { objectId: "link1" } }),
     "Runtime.callFunctionOn": runtimeValueResult("https://docs.openclaw.ai/"),
     "Accessibility.getFullAXTree": axTreeResult([

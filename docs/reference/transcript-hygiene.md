@@ -367,6 +367,9 @@ inter-session user turns that only have provenance metadata.
   block attached to the tool call until the tool result has been replayed.
 - Custom/self-hosted model entries with `reasoning: true` preserve replayed
   reasoning metadata.
+- Custom Completions model entries that omit `reasoning` also keep streamed
+  reasoning and replay it under its streamed field name to the same provider
+  and model; model switches convert it like `reasoning: true` history. Entries with explicit `reasoning: false` strip it as above.
 - Provider-owned exceptions can opt out when their wire protocol requires
   replayed reasoning metadata.
 
