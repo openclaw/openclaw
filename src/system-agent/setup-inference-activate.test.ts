@@ -668,9 +668,25 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
-  it("does not reject a saved key for a model permission error", async () => {
+  it.each([
+    {
+      reason: "model permission failure",
+      error: "403 Forbidden: insufficient permissions",
+      auth: undefined,
+    },
+    {
+      reason: "rejected request override",
+      error: "401 invalid_api_key",
+      auth: { mode: "authorization-bearer" as const, token: "override" },
+    },
+  ])("does not reject the saved key for a $reason", async ({ auth, error }) => {
     const setup = await fixture({ authMethod: "api_key" });
-    setup.run.mockRejectedValueOnce(new Error("403 Forbidden: insufficient permissions"));
+    if (auth) {
+      assert(setup.config.models?.providers?.openai);
+      setup.config.models.providers.openai.request = { auth };
+      await writeConfig(setup, setup.config);
+    }
+    setup.run.mockRejectedValueOnce(new Error(error));
     expect(await setup.activate()).toMatchObject({ ok: false, status: "auth" });
     const saved = setup.readProfile();
     assert.ok(saved);
