@@ -53,8 +53,10 @@ export function queueStateDatabaseSpelling(
     if (registeredPath !== undefined) {
       (discovery.registeredPaths ??= []).push(registeredPath);
     }
-    // Keep an unconfigured directory name only until a registration or config claims this path.
     if (owner && discovery.ownerIsInferred && !ownerIsInferred) {
+      if (recoveryOwner(owner).length === 0) {
+        return;
+      }
       delete discovery.owners;
       delete discovery.ownerIsInferred;
     }

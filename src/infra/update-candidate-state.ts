@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import { resolveDaemonRuntimePinStorePath } from "../daemon/runtime-pin-paths.js";
 import { listDefaultAgentDatabasePaths } from "../state/agent-database-path-discovery.js";
 import {
@@ -129,8 +130,9 @@ export async function collectStateDatabasePaths(
   }
   const projected = (input.config.agents?.list ?? []).map((agent) => [agent.id, agent] as const);
   const agents = [...configured, ...projected];
-  const canonicalIds = new Set(["main", ...agents.map(([id]) => id)]);
+  const canonicalIds = new Set(["main", ...listGatewayOwnedAgentIds(input.config)]);
   for (const [id, agent] of agents) {
+    canonicalIds.add(id);
     directories.push(id);
     if (agent.agentDir) {
       queue(path.join(resolveUserPath(agent.agentDir, input.env), "openclaw-agent.sqlite"), {
