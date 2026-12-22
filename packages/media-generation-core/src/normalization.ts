@@ -356,28 +356,10 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     size = normalizedSize;
   }
 
-  if (size && !caps.supportsSize) {
-    // A size-only request can still be honored by providers that accept shape.
-    const translated = caps.supportsAspectRatio
-      ? resolveClosestAspectRatio({
-          requestedAspectRatio: aspectRatio,
-          requestedSize: size,
-          supportedAspectRatios: caps.aspectRatios,
-        })
-      : undefined;
-    if (translated) {
-      aspectRatio = translated;
-      normalization.aspectRatio = { applied: translated, derivedFrom: "size" };
-    } else {
-      ignoredOverrides.push({ key: "size", value: size });
-    }
-    size = undefined;
-  }
-
   if (aspectRatio && (caps.aspectRatios?.length ?? 0) > 0 && caps.supportsAspectRatio) {
     const normalizedAspectRatio = resolveClosestAspectRatio({
       requestedAspectRatio: aspectRatio,
-      requestedSize: size,
+      requestedSize: caps.supportsSize ? size : undefined,
       supportedAspectRatios: caps.aspectRatios,
     });
     if (normalizedAspectRatio && normalizedAspectRatio !== aspectRatio) {
@@ -387,7 +369,27 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
       ignoredOverrides.push({ key: "aspectRatio", value: aspectRatio });
     }
     aspectRatio = normalizedAspectRatio;
-  } else if (aspectRatio && !caps.supportsAspectRatio) {
+  }
+
+  if (size && !caps.supportsSize) {
+    // An explicit ratio wins. Only a missing or unrecognized ratio can come from size.
+    const translated =
+      caps.supportsAspectRatio && !aspectRatio
+        ? resolveClosestAspectRatio({
+            requestedSize: size,
+            supportedAspectRatios: caps.aspectRatios,
+          })
+        : undefined;
+    if (translated) {
+      aspectRatio = translated;
+      normalization.aspectRatio = { applied: translated, derivedFrom: "size" };
+    } else {
+      ignoredOverrides.push({ key: "size", value: size });
+    }
+    size = undefined;
+  }
+
+  if (aspectRatio && !caps.supportsAspectRatio) {
     const translated =
       caps.supportsSize && !size
         ? resolveClosestSize({
