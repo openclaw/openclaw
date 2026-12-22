@@ -110,14 +110,17 @@ it("asks for the Granola plugin before the Granola scribe can start", async () =
   expect(buttonNamed(signInRow, "Set up…").disabled).toBe(true);
 });
 
-it("starts the Granola scribe once the plugin is connected", async () => {
-  const { render, page, calls, load } = fixture({
-    granola: { installed: true, enabled: true, authorized: true },
-  });
+const granola = { installed: true, enabled: true, authorized: true };
+
+it("moves only the connected Granola scribe to Suggested and starts it with the same defaults", async () => {
+  const { render, page, calls, load } = fixture({ granola, sharedJobOwner: "other" });
   const view = await render();
-  const row = [...view.querySelectorAll(".scribe-row")].find((node) =>
+  const matches = [...view.querySelectorAll(".scribe-row")].filter((node) =>
     node.textContent?.includes("Learn from Granola"),
-  )!;
+  );
+  expect(matches).toHaveLength(1);
+  const row = matches[0]!;
+  expect(row.parentElement?.previousElementSibling?.textContent).toBe("Suggested · 1");
   expect(row.textContent).toContain("Granola connected");
   const setUp = buttonNamed(row, "Set up…");
   expect(setUp.disabled).toBe(false);
@@ -153,6 +156,21 @@ it("starts the Granola scribe once the plugin is connected", async () => {
     ],
     ["cron.run", { id: "job-new", mode: "force" }],
   ]);
+});
+
+it("leaves connected scribes available without write access or after setup in this store", async () => {
+  const displayName = "Scribe · Learn from Granola";
+  const session = { key: "s-granola", displayName, archived: true };
+  for (const world of [
+    { canWrite: false },
+    { sessions: { [displayName]: session } },
+    { sharedSession: { ...session, agentId: "research" } },
+    { sharedJobOwner: "research" },
+  ]) {
+    const view = await fixture({ granola, ...world }).render();
+    expect(view.textContent).not.toContain("Suggested");
+    expect(view.textContent).toContain("Granola connected");
+  }
 });
 
 it("starts a conversations scribe: creates its titled conversation and sends the prompt shown", async () => {

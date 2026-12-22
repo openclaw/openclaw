@@ -292,10 +292,15 @@ function list(ui: Page, snapshots: ScribeSnapshot[], detection: ScribeDetection)
   const { agentName, storeName } = pageNames(ui);
   const root = el("div", undefined, "scribes");
   root.append(el("p", t("knowledge.scribes.intro", { store: storeName }), "scribes-intro"));
-  const on = snapshots.filter((entry) => isOn(entry.status)),
-    rest = snapshots.filter((entry) => !isOn(entry.status));
+  const on = snapshots.filter((entry) => isOn(entry.status));
+  const suggested = snapshots.filter(
+    ({ scribe, unused }) =>
+      unused && scribe.plugin && detection.connected?.has(scribe.plugin.id) && canStart(ui, scribe),
+  );
+  const rest = snapshots.filter((entry) => !isOn(entry.status) && !suggested.includes(entry));
   for (const [heading, group] of [
     ["on", on],
+    ["suggested", suggested],
     ["available", rest],
   ] as const) {
     if (!group.length) {

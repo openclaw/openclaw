@@ -61,6 +61,7 @@ export default {
       "Scribes keep {store} up to date on their own. Each one uses a session that follows a skill shipped with Knowledge, once or on a schedule. Open one any time to see exactly what it did.",
     groups: {
       on: "On · {count}",
+      suggested: "Suggested · {count}",
       available: "Available · {count}",
     },
     footnote: "Ongoing scribes also appear on the Automations page.",

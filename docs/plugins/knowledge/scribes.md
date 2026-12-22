@@ -20,7 +20,10 @@ to the viewed agent's store. Part of the [Knowledge plugin](/plugins/knowledge)
 guide.
 
 Open **Knowledge** in the Control UI and select the **Scribes** tab.
-**Available** lists new scribes and completed one-time runs you can start again.
+**Suggested** lists scribes you can start for connected plugins if no agent
+sharing this store has set them up. Select **Set up…** to review the defaults.
+**Available** lists the remaining new scribes and completed one-time runs you
+can start again.
 All other scribes appear under **On**, including **Learn from Memory** imports
 marked **Importing**, **Waiting for a reply**, or **Stopped**.
 

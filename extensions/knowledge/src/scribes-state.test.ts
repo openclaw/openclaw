@@ -584,6 +584,7 @@ describe("scribes state", () => {
     expect(request).toHaveBeenCalledWith("sessions.list", {
       agentId: "main",
       search: scribeLabel(memory),
+      searchTitlesOnly: true,
       archived: "all",
       limit: 20,
     });
@@ -666,6 +667,7 @@ describe("scribes state", () => {
       activeConversations: 148,
       memoryFile: { size: 4096 },
       plugins: { composio: "ready", granola: "ready", notion: "ready" },
+      connected: new Set(["granola", "notion"]),
     });
     const failing = vi.fn(async () => {
       throw new Error("missing scope");
