@@ -15,6 +15,7 @@ import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagn
 import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
 import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js";
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
+import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../failover/user-copy.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
 import {
@@ -535,6 +536,11 @@ describe("terminal resolution", () => {
         expect(resolved.result.meta.executionTrace?.attempts ?? []).not.toContainEqual(
           expect.objectContaining({ result: "success" }),
         );
+        if (output === "empty") {
+          expect(resolved.result.payloads).toMatchObject([
+            { text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT, isError: true },
+          ]);
+        }
         if (cleanupFailed) {
           expect(resolved.result.payloads ?? []).toEqual(payloads ?? []);
           expect(resolved.result.messagingToolSentTexts).toEqual(attempt.messagingToolSentTexts);

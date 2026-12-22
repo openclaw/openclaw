@@ -193,6 +193,13 @@ export async function settleAgentFallbackCycle(params: {
     ) {
       cycle.modelPatch.captureFailure(embeddedError ?? terminalError);
     }
+    if (
+      embeddedError?.reason === "model_not_found" &&
+      !Object.hasOwn(deferredTerminal.metadata, "errorObservation") &&
+      !settledLifecycleTerminal?.hasDeferredErrorObservation()
+    ) {
+      deferredTerminal.metadata.errorObservation = { failoverReason: embeddedError.reason };
+    }
     emitSettledLifecycleError(
       terminalError,
       embeddedError?.notice
