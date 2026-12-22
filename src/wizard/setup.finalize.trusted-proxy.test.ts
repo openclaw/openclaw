@@ -209,12 +209,14 @@ describe("finalizeSetupWizard", () => {
     buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
     probeGatewayReachable.mockResolvedValue({ ok: true });
     const args = proxyArgs({
+      opts: { installDaemon: undefined },
       settings: { bind: "lan" },
       password: "local-gateway-password", // pragma: allowlist secret
       prompter: buildWizardPrompter(undefined, { defaultSelect: "reinstall" }),
     });
     await finalizeSetupWizard(args);
 
+    expect(buildGatewayInstallPlan).toHaveBeenCalled();
     expect(runTui).toHaveBeenCalledWith(
       expect.objectContaining({
         boundGateway: expect.objectContaining({
