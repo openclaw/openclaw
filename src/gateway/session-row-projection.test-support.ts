@@ -421,10 +421,10 @@ export function createSessionRowProjectionFixture(params: {
     ensureMaterialized: () => Promise.resolve(),
     prepareSelection: () => undefined,
     withSelectionPreparation: (consume) => consume(),
-    withSystemSelection: (systemId, consume) =>
-      systemId
-        ? createSessionRowPlacementProjection(undefined, () => undefined).withSystemFilter(
-            systemId,
+    withDeviceSelection: (environmentId, consume) =>
+      environmentId
+        ? createSessionRowPlacementProjection(undefined, () => undefined).withDeviceFilter(
+            environmentId,
             consume,
           )
         : consume(),

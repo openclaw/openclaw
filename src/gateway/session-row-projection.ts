@@ -24,7 +24,7 @@ import { createSessionProjectionDrain, yieldSessionListWork } from "./session-pr
 import { createSessionRowChildProjection } from "./session-row-child-activity.js";
 import * as rowMembership from "./session-row-membership-read.js";
 import { createSessionRowPlacementProjection } from "./session-row-placement-projection.js";
-import type { SessionSystemFilter } from "./session-row-placement-projection.types.js";
+import type { SessionDeviceFilter } from "./session-row-placement-projection.types.js";
 import type { readPreparedSessionRows } from "./session-row-prepared-read.js";
 import * as rowRelations from "./session-row-projection-ancestors.js";
 import {
@@ -890,12 +890,12 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     ensureMaterialized,
     prepareSelection,
     withSelectionPreparation,
-    withSystemSelection<T>(
-      systemId: string | undefined,
-      consume: (filter?: SessionSystemFilter) => Promise<T>,
+    withDeviceSelection<T>(
+      environmentId: string | undefined,
+      consume: (filter?: SessionDeviceFilter) => Promise<T>,
     ) {
       return withSelectionPreparation(() =>
-        systemId ? placementFacts.withSystemFilter(systemId, consume) : consume(),
+        environmentId ? placementFacts.withDeviceFilter(environmentId, consume) : consume(),
       );
     },
     needsSelectionPreparation: selectionNeedsPreparation,

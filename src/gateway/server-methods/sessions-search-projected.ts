@@ -45,11 +45,11 @@ export async function searchProjectedSessionTranscripts(params: {
     includeCatalog: true,
   };
   let searchIdentities: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>> | undefined;
-  const select = (systemFilter: SessionListFilterParams["systemFilter"]) => {
+  const select = (deviceFilter: SessionListFilterParams["deviceFilter"]) => {
     const { prepared, presentation, filters } = prepareProjectedSessionList({
       projection,
       opts: params.scope,
-      systemFilter,
+      deviceFilter,
       personalPins: params.personalPins,
       context: params.context,
       client: params.client,
@@ -109,7 +109,7 @@ export async function searchProjectedSessionTranscripts(params: {
           right.hit.timestamp - left.hit.timestamp ||
           left.hit.messageId.localeCompare(right.hit.messageId),
       );
-  return projection.withSystemSelection(params.scope.systemId, async (systemFilter) => {
+  return projection.withDeviceSelection(params.scope.environmentId, async (deviceFilter) => {
     for (let attempt = 0; attempt < 2; attempt++) {
       params.onPhase?.("prepareSelection");
       do {
@@ -122,7 +122,7 @@ export async function searchProjectedSessionTranscripts(params: {
         (searchIdentities && searchIdentities.cfg !== projection.state.cfg)
       );
       params.onPhase?.("select");
-      const selected = select(systemFilter);
+      const selected = select(deviceFilter);
       params.onPhase?.("transcripts");
       const pages = await Promise.all(
         Array.from(selected.stores, async ([path, { target, rows }]) => ({
@@ -154,7 +154,7 @@ export async function searchProjectedSessionTranscripts(params: {
         continue;
       }
       params.onPhase?.("select");
-      const current = select(systemFilter);
+      const current = select(deviceFilter);
       if (!sameSelection(selected, current)) {
         continue;
       }
@@ -244,7 +244,7 @@ export async function searchProjectedSessionTranscripts(params: {
           if (searchIdentities && searchIdentities.cfg !== projection.state.cfg) {
             return false;
           }
-          const refreshed = select(systemFilter);
+          const refreshed = select(deviceFilter);
           if (!sameSelection(selected, refreshed)) {
             return false;
           }

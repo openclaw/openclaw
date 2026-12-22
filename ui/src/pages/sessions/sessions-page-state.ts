@@ -41,7 +41,7 @@ import {
   updateSelectedSessions,
   type SessionDeleteRow,
 } from "./selection.ts";
-import { loadSessionSystems } from "./session-systems.ts";
+import { loadSessionDevices } from "./session-devices.ts";
 import type { SessionsAdvancedFiltersProps } from "./sessions-filters.tsx";
 import { createSessionsPageMenu } from "./sessions-page-menu.ts";
 import { createSessionsPageMutations } from "./sessions-page-mutations.ts";
@@ -94,8 +94,8 @@ export function createSessionsPage(
     includeUnknown: false,
     statusFilter: "active",
     searchQuery: "",
-    systemFilter: null,
-    systemOptions: [],
+    deviceFilter: null,
+    deviceOptions: [],
     groupFilter: null,
     ownerFilter: null,
     ownerOptions: [],
@@ -188,7 +188,7 @@ export function createSessionsPage(
       onIdentityChange: ({ presentationChanged }) => {
         appliedListResult = listBinding?.sessions.listSnapshot(listBinding.query).result;
         state.result = null;
-        state.systemOptions = [];
+        state.deviceOptions = [];
         state.error = null;
         state.selectedSessions = new Map();
         if (presentationChanged) {
@@ -314,7 +314,7 @@ export function createSessionsPage(
       return;
     }
     state.statusFilter = data.statusFilter;
-    state.systemFilter = data.systemFilter ?? null;
+    state.deviceFilter = data.deviceFilter ?? null;
     if (data.linkedSessionKey || deepLinkSessionKey) {
       state.activeMinutes = "";
       state.limit = String(SESSIONS_PAGE_DEFAULT_LIMIT);
@@ -481,20 +481,20 @@ export function createSessionsPage(
     if (state.statusFilter !== "active") {
       search.set("status", state.statusFilter);
     }
-    if (state.systemFilter) {
-      search.set("system", state.systemFilter);
+    if (state.deviceFilter) {
+      search.set("device", state.deviceFilter);
     }
     application.navigate("sessions", search.size ? { search: `?${search}` } : undefined);
   }
 
-  async function loadSystems() {
+  async function loadDevices() {
     const scope = captureRequestScope();
     if (!scope) {
       return;
     }
-    const options = await loadSessionSystems(scope);
+    const options = await loadSessionDevices(scope);
     if (isRequestScopeCurrent(scope)) {
-      state.systemOptions = options;
+      state.deviceOptions = options;
     }
   }
 
@@ -503,13 +503,13 @@ export function createSessionsPage(
     state.limit = next.limit;
     state.includeGlobal = next.includeGlobal;
     state.includeUnknown = next.includeUnknown;
-    const systemChanged = state.systemFilter !== next.systemFilter;
-    state.systemFilter = next.systemFilter;
+    const deviceChanged = state.deviceFilter !== next.deviceFilter;
+    state.deviceFilter = next.deviceFilter;
     state.groupFilter = next.groupFilter;
     state.ownerFilter = next.ownerFilter;
     state.selectedSessions = new Map();
     deepLinkSessionKey = null;
-    if (systemChanged) {
+    if (deviceChanged) {
       navigateFilters();
     }
     void refreshSessionList();
@@ -582,7 +582,7 @@ export function createSessionsPage(
         params: { key: "", archivedOnly: true, deleteTranscript: true },
       }),
       deleteSelectedDisabledReason: selectedDeleteDisabledReason(),
-      onFiltersOpen: () => void loadSystems(),
+      onFiltersOpen: () => void loadDevices(),
       onFiltersChange: (next: Parameters<typeof updateFilters>[0]) => updateFilters(next),
       onClearFilters: () => {
         state.searchQuery = "";
@@ -591,7 +591,7 @@ export function createSessionsPage(
           limit: String(SESSIONS_PAGE_DEFAULT_LIMIT),
           includeGlobal: true,
           includeUnknown: false,
-          systemFilter: null,
+          deviceFilter: null,
           groupFilter: null,
           ownerFilter: null,
         });

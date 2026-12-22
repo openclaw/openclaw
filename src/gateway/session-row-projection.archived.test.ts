@@ -196,14 +196,14 @@ it("keeps archived rows cold at hydration and across broad refreshes", async () 
     expect(placementReads).not.toHaveBeenCalled();
     const unassigned = await listRows(projection, {
       archived: true,
-      systemId: "unassigned",
+      environmentId: "unassigned",
       limit: 2,
     });
     expect(unassigned.totalCount).toBe(archived);
     expect(unassigned.sessions).toHaveLength(2);
-    expect((await listRows(projection, { archived: true, systemId: "gateway" })).sessions).toEqual(
-      [],
-    );
+    expect(
+      (await listRows(projection, { archived: true, environmentId: "gateway" })).sessions,
+    ).toEqual([]);
     expect(projection.selectEntries().filter(ready)).toHaveLength(live + 2);
   });
 });

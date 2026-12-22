@@ -17,7 +17,7 @@ import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
 import type {
   SessionRowPlacementFacts,
-  SessionSystemFilter,
+  SessionDeviceFilter,
 } from "./session-row-placement-projection.types.js";
 import {
   privateSessionRowReadKey,
@@ -38,27 +38,27 @@ import type { WorkerSessionPlacementProjection } from "./worker-environments/pla
 import type { WorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { isWorkerEnvironmentAttachedTo } from "./worker-environments/placement-target.js";
 
-function matchesSessionSystem(
-  systemId: string,
+function matchesSessionDevice(
+  environmentId: string,
   execNode: string | undefined,
   facts?: SessionRowPlacementFacts,
 ) {
   const placement = facts?.placement;
   if (!placement || placement.state === "local") {
     const node = execNode?.trim();
-    return systemId === (node ? `node:${node}` : "gateway");
+    return environmentId === (node ? `node:${node}` : "gateway");
   }
   if (!placement.environmentId) {
-    return systemId === "unassigned";
+    return environmentId === "unassigned";
   }
-  if (systemId === placement.environmentId) {
+  if (environmentId === placement.environmentId) {
     return true;
   }
   const environment = facts.environment;
-  if (environment?.providerId !== DEVICE_WORKER_PROVIDER_ID || !systemId.startsWith("node:")) {
+  if (environment?.providerId !== DEVICE_WORKER_PROVIDER_ID || !environmentId.startsWith("node:")) {
     return false;
   }
-  const device = systemId.slice(5);
+  const device = environmentId.slice(5);
   return (
     (placement.state === "active" &&
       environment.nodeDeviceId === device &&
@@ -227,14 +227,14 @@ export function createSessionRowPlacementProjection(
     }
   };
   const owner = {
-    async withSystemFilter<T>(
-      systemId: string,
-      consume: (filter: SessionSystemFilter) => Promise<T>,
+    async withDeviceFilter<T>(
+      environmentId: string,
+      consume: (filter: SessionDeviceFilter) => Promise<T>,
     ): Promise<T> {
       const pending = new Set<string>();
       const held: ReturnType<typeof acquireRead>[] = [];
-      const retry = new Error("Session system facts require preparation");
-      const filter: SessionSystemFilter = {
+      const retry = new Error("Session device facts require preparation");
+      const filter: SessionDeviceFilter = {
         matches({ sessionId, execNode }) {
           const facts =
             resident.get(sessionId) ??
@@ -243,7 +243,7 @@ export function createSessionRowPlacementProjection(
             pending.add(sessionId);
             return false;
           }
-          return matchesSessionSystem(systemId, execNode, facts);
+          return matchesSessionDevice(environmentId, execNode, facts);
         },
         assertReady() {
           if (pending.size) {

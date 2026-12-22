@@ -689,7 +689,7 @@ export function prepareProjectedSessionList(params: {
   metadataPrepared?: boolean;
   searchIdentities?: Awaited<ReturnType<typeof prepareSessionSearchIdentityNames>>;
   personalPins?: ReadonlyMap<string, number> | null;
-  systemFilter?: SessionListFilterParams["systemFilter"];
+  deviceFilter?: SessionListFilterParams["deviceFilter"];
   visibility?: WeakMap<object, boolean>;
   pageOnly?: boolean;
   modelSearchMayMatch?: (search: string) => boolean;
@@ -740,7 +740,7 @@ export function prepareProjectedSessionList(params: {
     ignoreSharedPins || personalPins === undefined || (opts.sortBy ?? "updatedAt") !== "updatedAt";
   const filters: SessionListFilterParams = {
     ...prepared,
-    systemFilter: params.systemFilter,
+    deviceFilter: params.deviceFilter,
     entries:
       ignoreSharedPins && personalPinRank && personalPins?.size
         ? function* (archived) {
@@ -897,7 +897,7 @@ export async function listProjectedSessions(params: {
         ? { agentId: opts.agentId, configuredAgentsOnly: opts.configuredAgentsOnly }
         : undefined,
   };
-  return projection.withSystemSelection(opts.systemId, async (systemFilter) => {
+  return projection.withDeviceSelection(opts.environmentId, async (deviceFilter) => {
     const dirtyRowCount = projection.dirtyRowCount;
     const materializedBefore = projection.materializedCount;
     diagnostics?.mark("materialize");
@@ -938,7 +938,7 @@ export async function listProjectedSessions(params: {
           return match;
         };
         const list = prepareProjectedSessionList({
-          systemFilter,
+          deviceFilter,
           projection,
           opts,
           key: exactKey,
@@ -966,7 +966,7 @@ export async function listProjectedSessions(params: {
             }),
           );
         const selection =
-          exactKey === undefined && !pageOnly && !systemFilter
+          exactKey === undefined && !pageOnly && !deviceFilter
             ? presentation.select(
                 opts,
                 select,

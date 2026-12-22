@@ -12,7 +12,7 @@ export function buildSessionsListQuery(
     includeUnknown: boolean;
     statusFilter: SessionArchivedFilter;
     searchQuery?: string;
-    systemFilter?: string | null;
+    deviceFilter?: string | null;
     groupFilter?: string | null;
     ownerFilter?: string | null;
   },
@@ -41,7 +41,7 @@ export function buildSessionsListQuery(
     includeLastMessage: false,
     archivedFilter: filters.statusFilter,
     ...(scopeAgentId ? { agentId: scopeAgentId } : {}),
-    ...(!deepLinkSessionKey && filters.systemFilter ? { systemId: filters.systemFilter } : {}),
+    ...(!deepLinkSessionKey && filters.deviceFilter ? { environmentId: filters.deviceFilter } : {}),
     ...(!deepLinkSessionKey && filters.groupFilter ? { group: filters.groupFilter } : {}),
     ...(!deepLinkSessionKey && filters.ownerFilter ? { ownerId: filters.ownerFilter } : {}),
   };

@@ -10,7 +10,7 @@ export type SessionRowPlacementFacts = {
   workspaceRecoveryPending: boolean;
 };
 
-export type SessionSystemFilter = {
+export type SessionDeviceFilter = {
   matches(entry: { sessionId: string; execNode?: string }): boolean;
   assertReady(): void;
 };

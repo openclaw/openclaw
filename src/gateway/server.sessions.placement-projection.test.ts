@@ -150,7 +150,7 @@ function failedPlacement(
   } satisfies WorkerSessionPlacementRecord;
 }
 
-test("sessions.list filters systems before counting and paging, including retired bindings", async () => {
+test("sessions.list filters devices before counting and paging, including retired bindings", async () => {
   await createSessionStoreDir();
   await writeSessionStore({
     entries: {
@@ -184,12 +184,12 @@ test("sessions.list filters systems before counting and paging, including retire
     nodeDeviceId: "runner",
     attachedSessionIds: ["sess-main"],
   });
-  const list = async (systemId: string, options: Record<string, unknown> = {}) => {
+  const list = async (environmentId: string, options: Record<string, unknown> = {}) => {
     const result = await directSessionReq<{
       sessions: GatewaySessionRow[];
       totalCount: number;
       nextOffset: number | null;
-    }>("sessions.list", { systemId, limit: 1, ...options }, { context });
+    }>("sessions.list", { environmentId, limit: 1, ...options }, { context });
     expect(result.ok).toBe(true);
     return {
       ids: result.payload?.sessions.map((row) => row.sessionId),
