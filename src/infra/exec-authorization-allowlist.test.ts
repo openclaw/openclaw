@@ -105,14 +105,78 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(allowed);
   });
 
-  it("preserves strict inline inspection on the matching wrapper in a chain", async () => {
+  it("matches a positional literal without trusting an outer substitution", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern, argPattern: "^[$][(]printf sample[)] [$]$" }],
+    };
+    const prefix = "sh -c '$0 \"$@\"' " + pattern;
+    expect((await evaluate(prefix + " '$(printf sample)' $", options)).allowlistSatisfied).toBe(
+      true,
+    );
+    expect((await evaluate(prefix + ' "$(printf sample)" $', options)).allowlistSatisfied).toBe(
+      false,
+    );
+  });
+
+  it("uses the decoded value of a quoted pattern joined to another word part", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const check = (argPattern: string) =>
+      evaluate('tool "a*"b $', {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist: [{ pattern, argPattern }],
+      });
+    expect((await check('^"a[*]"b [$]$')).allowlistSatisfied).toBe(false);
+    expect((await check("^a[*]b [$]$")).allowlistSatisfied).toBe(true);
+  });
+
+  it.each(["tool", "sh ./tool"])(
+    "requires stable arguments for a bound rule on %s",
+    async (command) => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, "tool");
+      const options = {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist: [{ pattern, argPattern: "^[*][.]txt [$]$" }],
+      };
+      expect((await evaluate(command + " *.txt $", options)).allowlistSatisfied).toBe(false);
+      expect((await evaluate(command + " '*.txt' $", options)).allowlistSatisfied).toBe(true);
+    },
+  );
+
+  it("keeps path-only authority independent of a generated literal grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const bound = {
+      pattern,
+      source: "allow-always" as const,
+      argPattern: buildCwdBoundHashedArgPattern(["tool", "*.txt", "$"], cwd, process.platform),
+    };
+    const options = { cwd, env: makePathEnv(cwd), allowlist: [bound] };
+    expect((await evaluate("tool *.txt $", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate("tool '*.txt' $", options)).allowlistSatisfied).toBe(true);
+    const wide = { pattern };
+    const result = await evaluate("tool *.txt $", { ...options, allowlist: [bound, wide] });
+    expect(result.allowlistMatches).toEqual([wide]);
+  });
+
+  it.each([
+    ["true && bash -c 'python3 -c pass'", "-c"],
+    ["true && bash -lc 'python3 -c pass'", "-lc"],
+    ["sh -c 'true && bash -c \"python3 -c pass\"'", "-c"],
+  ])("preserves strict inspection on the matching wrapper in %s", async (command, flag) => {
     const cwd = makeExecApprovalsTempDir();
     const pattern = makeExecutable(cwd, "bash");
-    const command = "true && bash -c 'python3 -c pass'";
     const result = await evaluate(command, {
       cwd,
       env: makePathEnv(cwd),
-      allowlist: [{ pattern, argPattern: "^-c python3 -c pass$" }],
+      allowlist: [{ pattern, argPattern: "^" + flag + " python3 -c pass$" }],
     });
     expect(result.segmentSatisfiedBy).toEqual(["safeBuiltins", "allowlist"]);
     expect(detectInlineEvalInSegments(result.segments.slice(0, 1))).toBeNull();

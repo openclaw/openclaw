@@ -66,7 +66,7 @@ export type CommandOperator = {
   parentCommandId?: string;
 };
 
-export type CommandRisk = { span: SourceSpan } & (
+export type CommandRisk = { span: SourceSpan; inWrapperPayload?: boolean } & (
   | { kind: "inline-eval"; command: string; flag: string; hit: InterpreterInlineEvalHit }
   | {
       kind: "shell-wrapper";
@@ -90,7 +90,7 @@ export type CommandRisk = { span: SourceSpan } & (
   | { kind: "alias" }
   | { kind: "function-definition"; name: string }
   | { kind: "line-continuation" }
-  | { kind: "ambiguous-token-separator"; inWrapperPayload: boolean }
+  | { kind: "ambiguous-token-separator" }
   | { kind: "heredoc" }
   | { kind: "here-string" }
   | { kind: "redirect" }

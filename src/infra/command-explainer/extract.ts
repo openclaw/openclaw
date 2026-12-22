@@ -1158,7 +1158,7 @@ function visitNode(
     output.risks.push({ kind: "line-continuation", span });
   }
   if (hasAmbiguousTokens(node, source)) {
-    output.risks.push({ kind: "ambiguous-token-separator", span, inWrapperPayload });
+    output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
   if (node.type === "function_definition") {
@@ -1237,7 +1237,7 @@ function visitNode(
       });
     } else if (parsed) {
       if (parsed.uncertain || hasIncompleteShellWords(source, node, nameNode, parsed)) {
-        output.risks.push({ kind: "ambiguous-token-separator", span, inWrapperPayload });
+        output.risks.push({ kind: "ambiguous-token-separator", span });
       }
       const commandId = `command-${output.commands.length}`;
       const step: RecordedCommandStep = {
@@ -1818,6 +1818,11 @@ function walk(
   }
   if (rootState.assignmentContext) {
     output.assignmentScopes.add(rootState.parentCommandId);
+  }
+  if (rootState.wrapperPayloadDepth === 1) {
+    for (const risk of output.risks.slice(initialRiskCount)) {
+      risk.inWrapperPayload = true;
+    }
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&

@@ -494,12 +494,10 @@ function createCandidate(params: {
   const isDirectShellWrapper =
     params.transport.kind === "direct" &&
     extractBindableShellWrapperInlineCommand(params.segment.argv);
-  if (isDirectShellWrapper) {
-    for (const risk of params.risks) {
-      if (risk.kind === "inline-eval" && riskInsideStep(risk, params.step)) {
-        params.segment.nestedInlineEval = risk.hit;
-        break;
-      }
+  for (const risk of params.risks) {
+    if (risk.kind === "inline-eval" && riskInsideStep(risk, params.step)) {
+      params.segment.nestedInlineEval = risk.hit;
+      break;
     }
   }
   const stepPromptReasons = stepReasons(params.step, params.risks);

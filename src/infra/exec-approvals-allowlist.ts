@@ -9,6 +9,9 @@ import {
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
+import { explainShellCommand } from "./command-explainer/extract.js";
+import { hasArgumentShellExpansionSource } from "./command-explainer/shell-text.js";
+import type { CommandStep } from "./command-explainer/types.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -770,6 +773,9 @@ async function evaluateAuthorizationPlan(params: {
       }
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };
       result.segments[index] = segment;
+    }
+    if (context.allowlist.length && hasArgumentShellExpansionSource(candidate.sourceStep)) {
+      context = { ...context, allowlist: context.allowlist.filter((entry) => !entry.argPattern) };
     }
     if (
       candidate.trustMode !== "prompt-only" &&

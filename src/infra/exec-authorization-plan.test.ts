@@ -20,6 +20,7 @@ function direct(input: string | string[], argv: string[], reasons?: string[]) {
 const wrapper = (payload: string) => direct(`sh -c '${payload}'`, ["sh", "-c", payload]);
 
 it.each([
+  { command: 'sh -c \'$0 "$@"\' touch "$(id)"', reason: "dynamic-executable" },
   { command: "$(whoami) --help", reason: "dynamic-executable" },
   { command: "cat <<EOF\nhello\nEOF", reason: "heredoc" },
   { command: "cat <(echo ok)", reason: "process-substitution" },
@@ -41,7 +42,6 @@ it.each([
   wrapper("if git diff --quiet; then git clean -fd; fi"),
   wrapper("gog-wrapper calendar events"),
   direct("sh -c '$0 \"$@\"' xargs echo SAFE", ["sh", "-c", '$0 "$@"', "xargs", "echo", "SAFE"]),
-  direct('sh -c \'$0 "$@"\' touch "$(id)"', ["sh", "-c", '$0 "$@"', "touch", "$(id)"]),
   {
     input: "env -S 'sh -c \"echo pwned\"' tr",
     candidate: {

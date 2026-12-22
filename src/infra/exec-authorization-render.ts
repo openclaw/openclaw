@@ -1,4 +1,5 @@
 import { shellEscape as shellEscapeSingleArg } from "../shared/shell-quote.js";
+import { hasArgumentShellExpansionSource } from "./command-explainer/shell-text.js";
 import type { SourceSpan } from "./command-explainer/types.js";
 import type { ExecSegmentSatisfiedBy } from "./exec-approvals-allowlist.js";
 import { resolvePlannedSegmentArgv } from "./exec-approvals-analysis.js";
@@ -28,7 +29,7 @@ function renderBareShellToken(value: string): string {
     : shellEscapeSingleArg(value);
 }
 
-function hasArgumentShellExpansionSource(
+function hasEnforcedShellExpansionSource(
   candidate: ExecAuthorizationCandidate,
   homeIndex = -1,
 ): boolean {
@@ -104,7 +105,7 @@ function replacementForCandidate(params: {
     segment.sourceArgv?.findIndex(
       (word, index) => index > 0 && word.startsWith("~/") && word !== segment.argv[index],
     ) ?? -1;
-  if (params.mode === "enforced" && hasArgumentShellExpansionSource(params.candidate, homeIndex)) {
+  if (params.mode === "enforced" && hasEnforcedShellExpansionSource(params.candidate, homeIndex)) {
     return { ok: false, reason: "shell expansion in enforced arguments" };
   }
   const shouldRewrite =
@@ -120,7 +121,10 @@ function replacementForCandidate(params: {
   if (!plannedArgv) {
     return { ok: false, reason: "segment execution plan unavailable" };
   }
-  if (params.satisfiedBy === "safeBins" && hasArgumentShellExpansionSource(params.candidate)) {
+  if (
+    params.satisfiedBy === "safeBins" &&
+    hasArgumentShellExpansionSource(params.candidate.sourceStep)
+  ) {
     return { ok: false, reason: "shell expansion in safe-bin arguments" };
   }
   if (params.mode === "enforced" && params.candidate.transport.kind === "shell-wrapper") {

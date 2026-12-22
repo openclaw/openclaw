@@ -146,10 +146,12 @@ export function wrapperCoversBlockingSyntax(
       UNSUPPORTED_DIRECT_SHELL_TOPOLOGY_SHAPES.has(shape),
     ) &&
     explanation.risks.every((risk) => {
-      if (risk.kind === "ambiguous-token-separator" && !risk.inWrapperPayload) {
-        return false;
+      if (!UNANALYZABLE_RISKS.has(risk.kind) && !isShellExpansionDynamicArgument(risk)) {
+        return true;
       }
-      return !UNANALYZABLE_RISKS.has(risk.kind) || riskInsideStep(risk, step);
+      return risk.inWrapperPayload
+        ? riskInsideStep(risk, step)
+        : riskBeforeStepExecutable(risk, step);
     })
   );
 }
