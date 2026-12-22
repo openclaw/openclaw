@@ -209,7 +209,6 @@ describe("finalizeSetupWizard", () => {
     buildGatewayInstallPlan.mockRejectedValueOnce(new Error("replacement plan failed"));
     probeGatewayReachable.mockResolvedValue({ ok: true });
     const args = proxyArgs({
-      opts: { installDaemon: true },
       settings: { bind: "lan" },
       password: "local-gateway-password", // pragma: allowlist secret
       prompter: buildWizardPrompter(undefined, { defaultSelect: "reinstall" }),

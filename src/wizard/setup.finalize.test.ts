@@ -827,9 +827,7 @@ describe("finalizeSetupWizard", () => {
       expectNoCalls(gatewayServiceUninstall, gatewayServiceInstall, waitForGatewayReachable);
       expect(probeGatewayReachable).toHaveBeenCalledOnce();
       expect(healthCommand).toHaveBeenCalledTimes(skipHealth ? 0 : 1);
-      expect(runTui).toHaveBeenCalledWith(
-        expect.objectContaining({ boundGateway: { url: "ws://127.0.0.1:18789" } }),
-      );
+      expect(runTui).not.toHaveBeenCalled();
       expectNoteContains(prompter, "replacement plan failed", "Gateway");
       expectNoteNotContains(prompter, "Gateway: not detected");
       expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("setup failed"));
@@ -852,12 +850,14 @@ describe("finalizeSetupWizard", () => {
         { defaultSelect: "restart" },
       );
       const runtime = createRuntime();
-      await finalize("advanced", {
+      const result = await finalize("advanced", {
         opts: { installDaemon: true, skipHealth: false },
         prompter,
         runtime,
       });
 
+      expect(result).toEqual({ launchedTui: false, requestedServiceFailed: true });
+      expect(runTui).not.toHaveBeenCalled();
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service restarted.");
       expect(progressStop).not.toHaveBeenCalledWith("Gateway service installed.");
       expect(waitForGatewayReachable).not.toHaveBeenCalled();
@@ -874,6 +874,17 @@ describe("finalizeSetupWizard", () => {
       expectNoteNotContains(prompter, "openclaw gateway restart");
     },
   );
+
+  it("keeps local chat when the default QuickStart service install fails", async () => {
+    gatewayServiceInstall.mockRejectedValueOnce(new Error("service install exploded"));
+    const prompter = createLaterPrompter();
+
+    const result = await finalize("quickstart", { opts: { installDaemon: undefined }, prompter });
+
+    expect(result).toEqual({ launchedTui: true });
+    expect(runTui).toHaveBeenCalledOnce();
+    expectNoteContains(prompter, "service install exploded", "Gateway");
+  });
 
   it("waits for the installed Gateway without a health check or a second probe", async () => {
     const prompter = createLaterPrompter();

@@ -465,7 +465,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
 
 export async function finalizeSetupWizard(
   options: FinalizeOnboardingOptions,
-): Promise<{ launchedTui: boolean }> {
+): Promise<{ launchedTui: boolean; requestedServiceFailed?: true }> {
   const { flow, opts, baseConfig, nextConfig, settings, prompter, runtime } = options;
   let gatewayProbe: { ok: boolean; detail?: string } = { ok: true };
   let gatewayHealthCheckFailed = false;
@@ -509,6 +509,7 @@ export async function finalizeSetupWizard(
     });
   }
 
+  const requestedServiceFailed = opts.installDaemon === true && gateway.status === "failed";
   const startedService = gateway.status === "ready" && gateway.action !== "reused";
   const skipHealth = opts.skipHealth && !sessionGateway;
   const setupSignal = getAsyncWorkSignal();
@@ -760,7 +761,7 @@ export async function finalizeSetupWizard(
     );
 
     let launchedTui = false;
-    const shouldLaunchTui = !opts.skipUi;
+    const shouldLaunchTui = !opts.skipUi && !requestedServiceFailed;
     const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {
@@ -984,7 +985,7 @@ export async function finalizeSetupWizard(
       launchedTui = true;
     }
 
-    return { launchedTui };
+    return { launchedTui, ...(requestedServiceFailed ? { requestedServiceFailed } : {}) };
   } finally {
     readinessAbort.abort();
     if (sessionGateway) {

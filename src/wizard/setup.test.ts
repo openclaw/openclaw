@@ -822,6 +822,18 @@ describe("runSetupWizard", () => {
     expect(persistedWizardConfigs()).toEqual([]);
   });
 
+  it("exits with an error when the requested Gateway service setup failed", async () => {
+    finalizeSetupWizard.mockResolvedValueOnce({
+      launchedTui: false,
+      requestedServiceFailed: true,
+    });
+    const runtime = createRuntime();
+
+    await runWizard({ installDaemon: true }, runtime);
+
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,

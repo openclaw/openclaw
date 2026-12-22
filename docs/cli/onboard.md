@@ -390,6 +390,8 @@ Onboarding waits for a reachable local Gateway before it succeeds. Use one of th
 - `--skip-daemon` to check once. Setup succeeds if no Gateway is listening, but fails if one is listening and unhealthy.
 - `--skip-health` to skip the check.
 
+With `--install-daemon`, a failed service install or restart ends setup with exit code 1. Terminal chat does not open, even if an older Gateway is still running.
+
 ## Common follow-up commands
 
 ```bash
