@@ -8,23 +8,27 @@ export type SandboxWorkspacePreparation = {
 
 export const SANDBOX_WORKSPACE_PREPARATION_STEP = "sandbox-workspaces";
 export const SANDBOX_WORKSPACE_PREPARATION_NOTICE =
-  "Preparing shared sandbox workspaces. Existing files will move to their new location without being copied. Affected old containers will be retained for recovery. You can continue using OpenClaw.";
+  "OpenClaw is preparing shared workspaces to keep shared and private files separate. You can continue using OpenClaw while it finishes.";
+export const SANDBOX_WORKSPACE_RECOVERY_NOTICE =
+  "Shared workspaces are ready. Some files remain in their previous location.";
 
 export function formatSandboxWorkspacePreparation(status: SandboxWorkspacePreparation): string {
-  const counts = `${status.completed} completed, ${status.remaining} remaining`;
-  const state =
+  const counts = `${status.completed} ready, ${status.remaining} remaining`;
+  const summary =
     status.state === "completed"
-      ? "Shared sandbox workspace preparation completed"
+      ? `${status.warnings.length ? SANDBOX_WORKSPACE_RECOVERY_NOTICE : "Shared workspaces are ready."} ${status.completed} prepared.`
       : status.state === "blocked"
-        ? "Shared sandbox workspace preparation needs attention"
+        ? `Some shared workspaces need attention. ${counts}.`
         : status.state === "running"
-          ? "Shared sandbox workspace preparation is running"
-          : "Shared sandbox workspace preparation is pending";
+          ? `Preparing shared workspaces. ${counts}.`
+          : `Waiting to prepare shared workspaces. ${counts}.`;
   return [
-    `${state}: ${counts}.`,
+    summary,
     status.operation,
     ...status.warnings,
-    ...(status.state === "blocked" ? ["Run openclaw doctor --fix to retry."] : []),
+    ...(status.state === "blocked"
+      ? ["After resolving the issue, run openclaw doctor --fix to retry."]
+      : []),
   ]
     .filter(Boolean)
     .join("\n");

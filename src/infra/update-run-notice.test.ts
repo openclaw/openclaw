@@ -57,7 +57,7 @@ describe("update conversation notices", () => {
         },
       ],
     });
-    expect(text).toContain("Preparing shared sandbox workspaces");
+    expect(text).toContain("OpenClaw is preparing shared workspaces");
     expect(text).toContain(`Settings changed:\n- ${migration.configChange.message}`);
     expect(text).not.toContain("/private/customer");
     expect(text).not.toContain("retained-name.txt");

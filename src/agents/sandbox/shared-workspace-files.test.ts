@@ -45,7 +45,7 @@ it("records the whole configured checkout as retained without moving or copying 
   const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
   expect(JSON.parse(receipt!.reportJson)).toMatchObject({ skipped: ["."] });
   expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBe(
-    `Shared workspace files remain in configured agent checkout ${await fs.realpath(rootDir)}. Recover any files needed by shared sandboxes into ${await fs.realpath(workspaceDir)}; the checkout was not moved.`,
+    `Your configured workspace remains at ${await fs.realpath(rootDir)}. Recover any files needed by shared sandboxes into ${await fs.realpath(workspaceDir)}.`,
   );
   await migrateSharedWorkspaceFiles({ ...params, config: {} });
   expect(await fs.readFile(path.join(rootDir, "README.md"), "utf8")).toBe("checkout");
@@ -69,7 +69,7 @@ it("loads omitted runtime config before deciding whether a shared root is an age
   expect(await fs.readFile(path.join(rootDir, "notes.txt"), "utf8")).toBe("keep in checkout");
   expect(await fs.readdir(workspaceDir)).toEqual([]);
   expect(await sharedWorkspaceFilesRecoveryWarning(params)).toContain(
-    `files remain in configured agent checkout ${await fs.realpath(rootDir)}`,
+    `configured workspace remains at ${await fs.realpath(rootDir)}`,
   );
 });
 

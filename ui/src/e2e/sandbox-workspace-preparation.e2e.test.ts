@@ -28,7 +28,7 @@ const states: SandboxWorkspacePreparation[] = [
     state: "running",
     completed: 1,
     remaining: 2,
-    operation: "Moving shared workspace files",
+    operation: "Preparing workspace files",
     warnings: [],
   },
   {
@@ -85,7 +85,7 @@ suite.define(() => {
   it.each([
     { layout: "mobile", width: 390, height: 844 },
     { layout: "desktop", width: 1280, height: 900 },
-  ])("explains a first-access wait while Files is preparing ($layout)", async (viewport) => {
+  ])("uses ordinary Files loading copy ($layout)", async (viewport) => {
     await suite.withPage({ ...createControlUiE2eContextOptions(), viewport }, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         historyMessages: [],
@@ -106,8 +106,7 @@ suite.define(() => {
       const panel = page.locator(
         viewport.layout === "mobile" ? ".chat-workspace-mobile" : ".workspace-desktop",
       );
-      const message =
-        "Loading workspace files… First access after an upgrade may prepare the workspace.";
+      const message = "Loading workspace files";
       const loading = panel.getByRole("status", { name: message, exact: true });
       await loading.waitFor();
       const proof = loading.getByText(message, { exact: true });
@@ -127,7 +126,7 @@ suite.define(() => {
     });
   });
 
-  it("shows direct-restart maintenance, recovery, and quiet completion", async () => {
+  it("shows blocked preparation and clears completed preparation with recovery notes", async () => {
     await suite.withPage(
       { ...createControlUiE2eContextOptions(), viewport: { width: 1280, height: 900 } },
       async ({ page }) => {
@@ -150,7 +149,7 @@ suite.define(() => {
           await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: status });
           await expect
             .poll(() => section.textContent())
-            .toContain(`${status.completed} completed, ${status.remaining} remaining`);
+            .toContain(`${status.completed} ready, ${status.remaining} remaining`);
           const frame = await takeControlUiScreenshotFrame(
             page,
             section,
@@ -166,19 +165,16 @@ suite.define(() => {
             warnings: ["Recover retained notes.md from /example/sandboxes."],
           },
         });
-        await section
-          .getByText(
-            "Shared workspaces are ready. Some original files remain available for recovery.",
-            { exact: true },
-          )
-          .waitFor();
+        await expect.poll(() => section.count()).toBe(0);
+        const timeline = page.locator(".updates-timeline");
+        await timeline.getByText("Up to date", { exact: true }).waitFor();
         const recoveryFrame = await takeControlUiScreenshotFrame(
           page,
-          section,
-          [section.getByRole("status")],
-          { animations: "disabled", elements: [section], scrollTo: section },
+          timeline,
+          [timeline.getByText("Up to date", { exact: true })],
+          { animations: "disabled", elements: [timeline], scrollTo: timeline },
         );
-        await saveFrame("recovery", page, recoveryFrame);
+        await saveFrame("completed-with-recovery", page, recoveryFrame);
         await gateway.setMethodResponse("status", { sandboxWorkspacePreparation: states[3] });
         await expect.poll(() => section.count()).toBe(0);
         expect(await page.locator(".updates-timeline").count()).toBe(1);

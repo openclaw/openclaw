@@ -233,7 +233,7 @@ it("keeps delayed sandbox preparation on its original successful update", async 
   openOpenClawStateDatabase();
   const run = await writes.createUpdateRunAsync({ trigger: "cli" });
   const progress = captureSharedWorkspaceProgress();
-  const first = await progress.begin("first", "Moving shared workspace files");
+  const first = await progress.begin("first", "Preparing workspace files");
   await first({ completed: true });
   await writeTrial({
     ...trialFor(run.runId, "committed"),
@@ -243,7 +243,7 @@ it("keeps delayed sandbox preparation on its original successful update", async 
   expect((await readTrial())?.reported).toBe(true);
   expect((await getUpdateRunAsync(run.runId))?.status).toBe("succeeded");
   await progress.plan(["second"], ["first"]);
-  const second = await progress.begin("second", "Checking existing sandbox runtimes");
+  const second = await progress.begin("second", "Checking existing sandboxes");
   await second({ error: new Error("Restore original engine") });
   expect((await getUpdateRunAsync(run.runId))?.steps).toContainEqual(
     expect.objectContaining({

@@ -47,21 +47,15 @@ export function SandboxWorkspacePreparationStatus(props: { status?: SandboxWorks
       .filter(Boolean)
       .join("\n");
   return (
-    <Show when={props.status}>
+    <Show when={props.status?.state === "completed" ? undefined : props.status}>
       {(current) => (
-        <Show when={current().state !== "completed" || current().warnings.length > 0}>
-          <SettingsSection title={t("updates.workspacePreparation.title")}>
-            <SettingsRow
-              info
-              title={t(
-                current().state === "completed"
-                  ? "updates.workspacePreparation.recoveryDescription"
-                  : "updates.workspacePreparation.description",
-              )}
-              description={<span role="status">{describe(current())}</span>}
-            />
-          </SettingsSection>
-        </Show>
+        <SettingsSection title={t("updates.workspacePreparation.title")}>
+          <SettingsRow
+            info
+            title={t("updates.workspacePreparation.description")}
+            description={<span role="status">{describe(current())}</span>}
+          />
+        </SettingsSection>
       )}
     </Show>
   );

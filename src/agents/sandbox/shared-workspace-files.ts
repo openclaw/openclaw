@@ -47,7 +47,7 @@ function migrationKey(rootDir: string, workspaceDir: string): string {
 }
 
 function retainedCheckoutWarning(rootDir: string, workspaceDir: string): string {
-  return `Shared workspace files remain in configured agent checkout ${rootDir}. Recover any files needed by shared sandboxes into ${workspaceDir}; the checkout was not moved.`;
+  return `Your configured workspace remains at ${rootDir}. Recover any files needed by shared sandboxes into ${workspaceDir}.`;
 }
 
 export async function sharedWorkspaceFilesReady(params: {
@@ -72,7 +72,7 @@ function fileRecoveryWarning(migration: {
   }
   return migration.skipped.includes(".")
     ? retainedCheckoutWarning(migration.rootDir, migration.workspaceDir)
-    : `Shared workspace preparation retained ${migration.skipped.length} entries in ${migration.rootDir}: ${migration.skipped.slice(0, 10).join(", ")}${migration.skipped.length > 10 ? ", …" : ""}. Recover any files you need into ${migration.workspaceDir}; the originals remain available.`;
+    : `OpenClaw left ${migration.skipped.length} ${migration.skipped.length === 1 ? "item" : "items"} at ${migration.rootDir}. Recover any files you need into ${migration.workspaceDir}. Retained items: ${migration.skipped.slice(0, 10).join(", ")}${migration.skipped.length > 10 ? ", and more" : ""}.`;
 }
 
 export async function sharedWorkspaceFilesRecoveryWarning(params: {
@@ -249,7 +249,7 @@ export async function migrateSharedWorkspaceFiles(params: {
         );
         finish = await captureSharedWorkspaceProgress().begin(
           sourceRoot,
-          "Moving shared workspace files",
+          "Preparing workspace files",
         );
         assertCurrent();
       };

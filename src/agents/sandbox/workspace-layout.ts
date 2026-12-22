@@ -386,7 +386,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     const repair = repairs[(first + visited) % repairs.length]!;
     const finish = await progress.begin(
       resolveSandboxHostPathViaExistingAncestor(repair.rootDir),
-      "Checking existing sandbox runtimes",
+      "Checking existing sandboxes",
     );
     let completed = false;
     let failure: unknown;
@@ -427,7 +427,7 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       failure = signal?.aborted ? undefined : error;
       assertCurrent();
       warnings.push(
-        `Shared sandbox workspace ${repair.rootDir} is still pending: ${error instanceof Error ? error.message : String(error)}`,
+        `Shared workspace ${repair.rootDir} still needs preparation. ${error instanceof Error ? error.message : String(error)}`,
       );
       if (deadline?.aborted) {
         break;

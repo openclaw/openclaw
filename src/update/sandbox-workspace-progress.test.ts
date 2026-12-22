@@ -49,7 +49,7 @@ it("records maintenance against the matching trial without changing its outcome"
     state: "running",
     completed: 2,
     remaining: 1,
-    operation: "Moving shared workspace files",
+    operation: "Preparing workspace files",
     warnings: [],
   });
   await report?.({
@@ -68,6 +68,20 @@ it("records maintenance against the matching trial without changing its outcome"
     expect.objectContaining({ context }),
   );
   expect(mocks.wake).toHaveBeenCalledWith("current");
+  const recovery =
+    "OpenClaw left 1 item at /test/old. Recover any files you need into /test/shared.";
+  await report?.({ state: "completed", completed: 3, remaining: 0, warnings: [recovery] });
+  expect(mocks.write).toHaveBeenLastCalledWith(
+    "current",
+    expect.objectContaining({
+      step: "sandbox-workspaces",
+      status: "completed",
+      detail: expect.stringContaining(
+        `Shared workspaces are ready. Some files remain in their previous location. 3 prepared.\n${recovery}`,
+      ),
+    }),
+    expect.objectContaining({ context }),
+  );
 });
 
 it.each([

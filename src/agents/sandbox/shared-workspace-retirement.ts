@@ -247,7 +247,7 @@ export async function retireLegacySharedWorkspaceRuntime(params: {
         }
         finish = await captureSharedWorkspaceProgress().begin(
           resolveSandboxHostPathViaExistingAncestor(params.rootDir),
-          `Retiring sandbox ${runtime.entry.containerName}`,
+          `Keeping sandbox ${runtime.entry.containerName} for recovery`,
         );
         assertCurrent();
         if (

@@ -6,7 +6,10 @@ import {
 } from "../agents/sandbox/workspace-layout.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCommandProcessSignal } from "../process/exec-spawn.js";
-import { SANDBOX_WORKSPACE_PREPARATION_NOTICE } from "../shared/sandbox-workspace-preparation.js";
+import {
+  SANDBOX_WORKSPACE_PREPARATION_NOTICE,
+  SANDBOX_WORKSPACE_RECOVERY_NOTICE,
+} from "../shared/sandbox-workspace-preparation.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-maintenance-context.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
 import type { DoctorPrompter } from "./doctor-prompter.js";
@@ -40,11 +43,12 @@ export async function maybeRepairSharedSandboxWorkspaces(
       [
         ...(roots.length > 0
           ? [
-              "Shared sandbox workspace preparation is pending:",
+              "These shared workspaces still need preparation:",
               ...roots.map((rootDir) => `- ${rootDir}`),
-              "The Gateway prepares these workspaces automatically. Run openclaw doctor --fix to retry now.",
+              "OpenClaw prepares them automatically. Run openclaw doctor --fix to retry now.",
             ]
           : []),
+        ...(roots.length === 0 && recovery.length > 0 ? [SANDBOX_WORKSPACE_RECOVERY_NOTICE] : []),
         ...recovery,
       ].join("\n"),
       "Sandbox workspaces",
@@ -57,16 +61,13 @@ export async function maybeRepairSharedSandboxWorkspaces(
     signal: resolveCommandProcessSignal(),
     onPreparation: () => note(SANDBOX_WORKSPACE_PREPARATION_NOTICE, "Sandbox workspaces"),
   });
-  const warnings = [
-    ...result.warnings,
-    ...(await inspectSharedSandboxWorkspaceFileRecovery(config)),
-  ];
+  const recovery = await inspectSharedSandboxWorkspaceFileRecovery(config);
+  const warnings = [...result.warnings, ...recovery];
   if (result.repaired > 0 || warnings.length > 0) {
     note(
       [
-        ...(result.repaired > 0
-          ? [`Prepared ${result.repaired} shared sandbox workspace(s).`]
-          : []),
+        ...(result.repaired > 0 ? [`Shared workspaces prepared: ${result.repaired}.`] : []),
+        ...(!result.pending && recovery.length > 0 ? [SANDBOX_WORKSPACE_RECOVERY_NOTICE] : []),
         ...warnings,
       ].join("\n"),
       "Sandbox workspaces",

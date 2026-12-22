@@ -86,13 +86,16 @@ retries it through the same owner.
 OpenClaw announces preparation before moving files or stopping an affected old
 container. You can follow completed and remaining workspaces in Settings → Updates
 or `openclaw gateway call status --admin --json`. Managed updates also record this
-work in their update details.
+work in their update details. The live progress section disappears when
+preparation finishes. Doctor and update history keep any file-recovery details.
+If preparation cannot finish, Settings → Updates continues to show the affected
+workspace and its recovery instructions.
 The Gateway can finish starting while preparation continues. `openclaw doctor`
 shows pending work and recovery instructions; `openclaw doctor --fix` retries it
 with exclusive maintenance ownership.
 
-OpenClaw moves ordinary files from the old shared root into the new directory
-without overwriting existing files or copying their contents. Their paths inside
+OpenClaw prepares ordinary files from the old shared root in the new directory
+without overwriting existing files. Their paths inside
 the sandbox remain unchanged; host-side scripts using the old paths need to use
 the new directory. Private workspace directories, setup metadata, conflicting
 destination paths, and links whose original file target cannot be preserved remain in

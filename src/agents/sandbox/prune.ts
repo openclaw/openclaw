@@ -400,7 +400,7 @@ async function pruneSandboxes(
       assertHost?.();
       assertCurrent?.();
       defaultRuntime.error?.(
-        `Shared sandbox workspace preparation is still pending: ${formatErrorMessage(error)}. Run openclaw doctor --fix to retry.`,
+        `Some shared workspaces still need preparation. ${formatErrorMessage(error)}. After resolving the issue, run openclaw doctor --fix to retry.`,
       );
     }
     const { runRetainedSharedWorkspacePrune } =

@@ -440,7 +440,7 @@ it.each([
     });
     expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
     expect(await inspectSharedSandboxWorkspaceFileRecovery(config)).toEqual([
-      expect.stringContaining(`configured agent checkout ${await fs.realpath(rootDir)}`),
+      expect.stringContaining(`configured workspace remains at ${await fs.realpath(rootDir)}`),
     ]);
   },
 );
@@ -502,7 +502,7 @@ it.each([false, true])(
     mocks.markReady.mockImplementation(actual.markRetainedSharedWorkspaceReplaced);
     const finish = await captureSharedWorkspaceProgress().begin(
       await fs.realpath(workspaceDir),
-      "Retiring sandbox retained-shared-checkout",
+      "Keeping sandbox retained-shared-checkout for recovery",
     );
     await finish();
     await captureSharedWorkspaceProgress().plan([await fs.realpath(workspaceDir)], []);
@@ -668,7 +668,7 @@ it.each([
       if (!retired && params.rootDir === rootDir) {
         const finish = await captureSharedWorkspaceProgress().begin(
           await fs.realpath(rootDir),
-          "Retiring sandbox old-shared",
+          "Keeping sandbox old-shared for recovery",
         );
         await finish();
         await writeSharedWorkspaceMigration(runtime, {

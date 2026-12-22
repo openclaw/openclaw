@@ -391,7 +391,7 @@ const catalog = {
       collapse: registerChatSessionEnglish.catalog.chat.workspaceFiles.collapse,
       showFiles: registerChatSessionEnglish.catalog.chat.workspaceFiles.showFiles,
       files: "Workspace",
-      loading: "Loading workspace files… First access after an upgrade may prepare the workspace.",
+      loading: "Loading workspace files",
       changed: "Changed",
       read: "Read",
       artifacts: registerChatSessionEnglish.catalog.chat.workspaceFiles.artifacts,
