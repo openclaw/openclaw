@@ -12,6 +12,7 @@ import { isBlockedHostnameOrIp } from "../infra/net/ssrf.js";
 import { CLI_OUTPUT_MAX_BUFFER } from "../media-understanding/defaults.js";
 import { resolveScopeDecision, resolveTimeoutMs } from "../media-understanding/resolve.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { truncateUtf8Prefix } from "../utils/utf8-truncate.js";
 import { DEFAULT_LINK_TIMEOUT_SECONDS, DEFAULT_MAX_LINKS } from "./defaults.js";
 
 const BARE_LINK_RE = /https?:\/\/\S+/gi;
@@ -125,6 +126,8 @@ export async function applyLinkUnderstanding(params: {
   }
 
   const outputs: string[] = [];
+  const marker = "[Link output truncated]";
+  let remainingBytes = CLI_OUTPUT_MAX_BUFFER;
   const pages = params.onPreparedLinks ? new Map<string, string>() : undefined;
   const timeoutMs =
     config.timeoutSeconds != null
@@ -135,7 +138,8 @@ export async function applyLinkUnderstanding(params: {
           ),
         );
   for (const url of links) {
-    if (params.signal?.aborted) {
+    const excerptBytes = remainingBytes - marker.length - 1;
+    if (params.signal?.aborted || excerptBytes <= 0) {
       break;
     }
     let fetched: Awaited<ReturnType<typeof fetchLinkContent>>;
@@ -188,6 +192,7 @@ export async function applyLinkUnderstanding(params: {
             DEFAULT_LINK_TIMEOUT_SECONDS,
           ),
           input: fetched.content,
+          maxOutputBytes: excerptBytes,
           signal: params.signal,
           killProcessTree: true,
           env: { OPENCLAW_LINK_FINAL_URL: fetched.finalUrl, OPENCLAW_LINK_URL: url },
@@ -203,6 +208,9 @@ export async function applyLinkUnderstanding(params: {
           );
         }
         output = result.stdout.trim();
+        if (result.stdoutTruncatedBytes) {
+          output = marker + "\n" + output;
+        }
         if (output) {
           break;
         }
@@ -218,7 +226,11 @@ export async function applyLinkUnderstanding(params: {
     if (params.signal?.aborted) {
       break;
     }
-    const page = output || fetched.content;
+    let page = output || fetched.content;
+    if (Buffer.byteLength(page) > remainingBytes) {
+      page = truncateUtf8Prefix(page, excerptBytes) + "\n" + marker;
+    }
+    remainingBytes -= Buffer.byteLength(page) + 1;
     outputs.push(page);
     pages?.set(url, page);
   }

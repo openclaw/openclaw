@@ -52,6 +52,36 @@ function mockGuardedFetch(body = "page body", resolvedUrl = "https://example.com
   return release;
 }
 
+it("marks incomplete link summaries in the message sent to the agent", async () => {
+  mockGuardedFetch();
+  commandMock.mockResolvedValueOnce({ code: 0, stdout: "last line", stdoutTruncatedBytes: 42 });
+  const { ctx, run } = fixture();
+  await run();
+  expect(ctx.agentText).toContain("[Link output truncated]\nlast line");
+});
+
+it("bounds combined link previews before fetching another page", async () => {
+  const body = "https://example.com/a https://example.com/b https://example.com/c";
+  for (let index = 0; index < 3; index++) {
+    mockGuardedFetch("a".repeat(3 * 1024 * 1024));
+  }
+  const ctx: MsgContext = { Body: body };
+  let selectPages: ((edited: string) => string) | undefined;
+  await applyLinkUnderstanding({
+    ctx,
+    cfg: cfg({ command: "curl", args: ["{{LinkUrl}}"] }),
+    onPreparedLinks: (select) => {
+      selectPages = select;
+    },
+  });
+  expect(selectPages?.(body) === ctx.LinkUnderstanding?.join("\n")).toBe(true);
+  expect(Buffer.byteLength(ctx.agentText ?? "")).toBeLessThanOrEqual(
+    body.length + 2 + 5 * 1024 * 1024,
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(ctx.agentText?.endsWith("[Link output truncated]")).toBe(true);
+});
+
 function mockCommand(stdout = "summarized page") {
   commandMock.mockResolvedValueOnce({ code: 0, stdout });
 }
