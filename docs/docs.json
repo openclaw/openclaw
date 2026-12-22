@@ -1524,7 +1524,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-assets"
+      "destination": "https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#control-ui-size-budgets"
     },
     {
       "source": "/ci/watching-pull-request-ci",
@@ -2855,7 +2855,8 @@
                       "tools/parallel-search",
                       "tools/perplexity-search",
                       "tools/searxng-search",
-                      "tools/tavily"
+                      "tools/tavily",
+                      "tools/tinyfish"
                     ]
                   }
                 ]
@@ -3151,6 +3152,7 @@
                     "group": "Runtime",
                     "pages": [
                       "platforms/mac/bundled-gateway",
+                      "platforms/mac/switch-to-npm",
                       "platforms/mac/health",
                       "platforms/mac/logging",
                       "platforms/mac/xpc"
@@ -3953,6 +3955,9 @@
                 "group": "Release notes",
                 "pages": [
                   "releases/index",
+                  "releases/2026.12.17",
+                  "releases/2026.12.16",
+                  "releases/2026.12.15",
                   "releases/2026.12.14",
                   "releases/2026.12.13",
                   "releases/2026.12.12",

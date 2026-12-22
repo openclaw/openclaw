@@ -18,13 +18,15 @@ conversation: a sheet or panel you opened stays behind when you switch sessions
 or return to one, and a saved desktop layout never opens a sheet by itself.
 Desktop keeps the **Layout** menu and separate **Details** control.
 
-Details keeps session metadata visible. Pull requests and automations appear
-expanded when they contain items; empty sections are omitted entirely. You can
-collapse populated sections without ordinary updates reopening them. Loading or
-failed automation reads show their status and retry action without an empty
-disclosure. Task progress remains independently collapsible. If the connection
-drops, progress shows **Disconnected · Activity may be outdated** while keeping
-the saved steps visible. A failed refresh keeps the last update and offers a retry.
+**Details** shows populated pull requests and automations expanded. Updates respect
+collapsed sections. Under **Automations**, **Pause all** pauses future runs of every
+automation you can manage in this session, including those behind **Show more**.
+Choose **Resume** to restart only the automations paused together. Jobs already
+paused or changed since then stay untouched. The undo list lives in this tab
+until you reload. Neither action uses model tokens.
+
+Task progress collapses independently. A disconnect shows **Disconnected · Activity
+may be outdated**. Failed refreshes keep the saved steps and offer a retry.
 
 ## OpenClaw system care
 
@@ -34,7 +36,7 @@ If no provider is configured, choose **Connect an AI provider**. If runtime veri
 
 Ask OpenClaw has its own identity. Greetings and command planning use the configured owner's model and runtime policy without loading that owner's workspace persona files, such as `SOUL.md` and `IDENTITY.md`.
 
-With a [required native worker](/gateway/cloud-workers/native-inference), the worker answers setup questions. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
+With a [required worker](/gateway/cloud-workers/native-inference), the Gateway answers setup questions with its own model while the required worker is connected as the session's sandbox. To inspect or change the Gateway, use Settings or type an exact command such as `config get gateway.port`. The Gateway asks for confirmation before applying changes.
 
 Onboarding suggestions can focus the recommended answer when nothing else has focus. If you have already focused the composer or another control, arriving suggestions leave your keyboard focus there.
 

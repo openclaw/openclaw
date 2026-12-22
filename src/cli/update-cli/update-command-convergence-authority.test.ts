@@ -16,6 +16,7 @@ import * as pluginRecords from "../../plugins/installed-plugin-index-records.js"
 import * as pluginLifecycle from "../../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { expectCallCount as expectCalls } from "../../test-utils/mock-call-assertions.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { VERSION } from "../../version.js";
 import { createUpdateCliBaseSnapshot } from "./update-cli-config.test-support.js";
@@ -99,10 +100,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(async (_command, args: string[]) => doctorOutput(args));
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 type ConvergenceParams = Parameters<typeof convergeUpdatePlugins>[0];
 function converge({

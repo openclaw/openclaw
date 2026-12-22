@@ -6,58 +6,27 @@ read_when:
   - You are adding or modifying a config migration
 ---
 
-Checks 0-2 cover config normalization, the legacy config key migrations, and how
-Doctor publishes shared-state schema during an update.
+Run `openclaw doctor --fix` to move an old config to the current format. This page lists every renamed or removed key and the repairs with extra rules.
 
 ## How migrations run
 
-- **`openclaw doctor --fix`** applies every repair on this page. Doctor writes a
-  validated repair only after it saves the original in the five-slot
-  `openclaw.json.bak` / `.bak.1` through `.bak.4` backup ring.
-- **`openclaw update`** runs the candidate's Doctor before it admits the new config,
-  including for older supported updaters. After a direct Git/source,
-  package-manager, or binary upgrade, run `openclaw doctor --fix` before normal
-  commands or Gateway startup.
-- **Gateway startup** applies deterministic config and stored automation
-  migrations, including after direct package installs and container replacement.
-  Startup does not rewrite legacy config keys, with one exception: on a writable,
-  unmanaged node config without `gateway.mode: "local"`, `openclaw node run` and
-  the macOS node worker save the repair with a backup when it yields valid config.
-  Other invalid legacy config stays unchanged and startup prints the `openclaw doctor --fix` hint. An interactive
-  terminal can offer to run Doctor and retry once; headless services stop. A valid
-  config mounted as a single file stays unchanged with a warning. If a migration
-  fails, startup names it and `openclaw doctor --fix`, and retries on the next start.
-- **Ordinary config reads and writes** require the current format. They do not
-  repair legacy keys.
+| Trigger                                        | What it does                                                                                                                                                                                                                                                                                           |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `openclaw doctor --fix`                        | Applies every repair on this page. It saves the original first, in `openclaw.json.bak` and `.bak.1` through `.bak.4`.                                                                                                                                                                                  |
+| `openclaw update`                              | Runs the new version's Doctor before using the new config.                                                                                                                                                                                                                                             |
+| Direct Git, package-manager, or binary upgrade | Doctor does not run automatically. Run `openclaw doctor --fix` before normal commands or Gateway startup.                                                                                                                                                                                              |
+| Gateway startup                                | Applies deterministic config and stored automation migrations, but does not rewrite legacy config keys. It stops with an `openclaw doctor --fix` hint when legacy config is invalid. A read-only config gets a warning and stays unchanged. A failed migration is named and retried on the next start. |
+| `openclaw node run` and the macOS node worker  | Save the repair with a backup when the config is writable, unmanaged, lacks `gateway.mode: "local"`, and the result is valid.                                                                                                                                                                          |
+| Ordinary config reads and writes               | Require the current format and repair nothing.                                                                                                                                                                                                                                                         |
 
-Startup keeps an unconfigured implicit primary model for a config stamped
-`2026.11.6` or earlier. For an unstamped config, it uses the shared database's
-`schema_meta.app_version` as evidence. Without that evidence the model stays unset.
-The notice names the preserved model and how to change it. A read-only config gets
-a warning instead. Doctor saves that primary explicitly before it records
-`meta.migrations.utilityModelSeparation: true`; existing primaries, fallbacks, and
-credential bindings stay authoritative. Ordinary config writes neither choose a
-primary nor set the marker.
-
-Plugin config repairs run in order. If a repair fails, Doctor keeps the config from
-before that repair, reports the failure, and continues. Repair the plugin, then run
-`openclaw doctor --fix` again.
-
-Doctor keeps model choices that a provider still serves. Retirement repairs need an
-explicit provider catalog retirement declaration. When a model migration moves a
-consumer between subscription/OAuth, metered API-key, and CLI credentials, Doctor
-reports the consumer, model, and old and new routes. `openclaw update status`
-records model-retirement repairs that wait for plugin installation.
-
-Stale agent model-reference repair reads agent-local `models.json` (line comments and
-trailing commas allowed) and leaves that file unchanged. In `models.mode: "replace"`,
-only explicit providers count; model refs routed through an enabled CLI backend stay
-available.
+- If one plugin's repair fails, Doctor keeps that config as it was, reports the failure, and continues. Repair the plugin, then rerun `openclaw doctor --fix`.
+- Doctor keeps models that a provider still serves. If a model migration changes between subscription, metered API-key, and CLI credentials, Doctor reports the consumer, model, and both routes. `openclaw update status` lists repairs waiting for plugin installation.
+- Configs stamped `2026.11.6` or earlier without a primary model keep their former implicit one. Doctor saves it and records `meta.migrations.utilityModelSeparation: true`; the notice explains how to change it.
+- Agent-local `models.json` files are read but never changed. In `models.mode: "replace"`, only explicit providers count.
 
 ## Legacy config keys
 
-Doctor applies these renames and removals. An existing value at the current key
-wins unless the note says otherwise.
+Doctor applies these renames and removals. An existing value at the current key wins unless the note says otherwise.
 
 | Old key                                                                                                        | New key                                                             | Notes                                                                                                   |
 | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -147,302 +116,167 @@ wins unless the note says otherwise.
 | `diagnostics.memoryPressureSnapshot`, `diagnostics.memoryPressureBundle`                                       | removed                                                             | No automatic capture replaces it; see [diagnostics](/gateway/diagnostics)                               |
 | runtime, channel, and final-layout tuning knobs retired in 2026.7                                              | removed                                                             | Built-in defaults apply                                                                                 |
 
-When Doctor removes retired tuning knobs, it prints one notice, for example:
-`Removed retired runtime tuning knobs: diagnostics.memoryPressureSnapshot; built-in defaults now apply.`
+Doctor prints one notice for removed tuning knobs, for example: `Removed retired runtime tuning knobs: diagnostics.memoryPressureSnapshot; built-in defaults now apply.`
 
-The Voice Call plugin supplies its own migrations. Current-format settings win over
-legacy values, and Doctor reports retained destinations. Plugin bundle files keep
-their external MCP `type` format; an unknown bundle HTTP transport is rejected. In
-both MCP server maps, existing correctly typed options win over old spellings.
-
-Flat TTS provider settings move into `tts.providers` at the top level and in Voice
-Call defaults. Channel and account overrides use the channel's supported schema;
-Feishu accepts `tts.providers.<provider>`. Discord `voice.tts.<provider>` blocks are
-[retired inputs](#retired-inputs).
+Plugin bundle files keep their external MCP `type` format; an unknown bundle HTTP transport is rejected. Channel and account TTS overrides use the channel's supported schema; Feishu accepts `tts.providers.<provider>`.
 
 ### Talk speech fields
 
-Doctor trims Talk provider IDs. The ElevenLabs plugin fills missing speech fields
-for `talk.provider`, the sole provider, or `elevenlabs` when none exists. With
-several providers and no selection, Doctor leaves the old fields; set
-`talk.provider` to a key in `talk.providers`, then run `openclaw doctor --fix`.
-
-Explicit QuickJS selection works even when generic plugins are disabled or
-allowlisted. An explicit deny or disabled entry for `code-mode-quickjs` still blocks
-it. Read [Code Mode executors](/tools/code-mode/executors) before you enable Node
-execution: `node:vm` is not a security boundary.
+The ElevenLabs plugin fills missing speech fields for `talk.provider`, the sole provider, or `elevenlabs` when none exists. With several providers and no selection, set `talk.provider` to a key in `talk.providers`, then run `openclaw doctor --fix`.
 
 ## Repairs with extra rules
 
 ### Plugin prompt-modification permission
 
-Doctor copies explicit `true` and `false` values to `allowPromptModification` and
-leaves an unset grant unset. Conflicting or invalid values stop the repair; fix the
-reported keys and run Doctor again. Ordinary reads reject the retired key.
-Plugin-owned `config` fields are not renamed. Inspection responses keep the
-`grants.hooks.allowPromptInjection` field for API compatibility.
+Doctor copies explicit `true` and `false` values to `allowPromptModification`. Conflicting or invalid values stop the repair; fix the reported keys and rerun Doctor. Inspection responses keep the `grants.hooks.allowPromptInjection` field for API compatibility.
+
+### Code Mode executor
+
+An explicit deny or disabled entry for `code-mode-quickjs` still blocks an explicit QuickJS selection. Read [Code Mode executors](/tools/code-mode/executors) before you enable Node execution: `node:vm` is not a security boundary.
 
 ### Retired A2UI widgets
 
-A2UI widgets and the `registerBoardWidgetContentKind` Plugin SDK API are removed. Use
-[`show_widget`](/tools/show-widget) with `kind: "html"`. Calls with `kind: "a2ui"`
-fail with `A2UI widgets were removed; use kind "html"`.
+A2UI widgets and the `registerBoardWidgetContentKind` Plugin SDK API are removed. Use [`show_widget`](/tools/show-widget) with `kind: "html"`. Calls with `kind: "a2ui"` fail with `A2UI widgets were removed; use kind "html"`.
 
-Doctor backs up the agent database, then deletes stored widgets with
-`pluginKind: "canvas:a2ui"` or `registeredContentKind: "a2ui"` and warns with the
-count. It does not convert them to HTML. Other widgets that used the retired
-registered-renderer API become inert HTML source previews.
+<Warning>
+Doctor backs up the agent database, then deletes stored A2UI widgets (`pluginKind: "canvas:a2ui"` or `registeredContentKind: "a2ui"`). It does not convert them to HTML. Other widgets that used the retired API become inert HTML source previews.
+</Warning>
 
 ### Retired Access plugin
 
-The OpenClaw ID Access page is part of the Control UI at `/access`. Doctor removes
-`openclaw-id-access` (case-insensitive) from `plugins.allow`, `plugins.deny`, and
-`plugins.entries`. An allowlist that named only this plugin becomes empty, which
-allows all plugins. The page is available to owners and members while OpenClaw ID
-is on. Old `/plugin?plugin=openclaw-id-access&id=access` links, including their
-`p.member`, `p.device`, and `p.request` parameters, open `/access`.
+The OpenClaw ID Access page is part of the Control UI at `/access`. Doctor removes `openclaw-id-access` from `plugins.allow`, `plugins.deny`, and `plugins.entries`. An allowlist that named only this plugin becomes empty, which allows all plugins. Old `/plugin?plugin=openclaw-id-access&id=access` links still open `/access`.
 
 ### Skill library tool split
 
-Personal-library authoring uses the `skill_library` tool, not `skill_workshop`.
-Until `meta.migrations.skillLibraryToolSplit: true` is set, Doctor adds
-`skill_library` wherever a tool policy list named `skill_workshop`. In
-`tools.gatewayPolicy`, it grants only the intersection of the `skill_workshop`
-actions and the personal-library actions. After the marker exists, Doctor never
-changes tool policy for the split again.
+Personal-library authoring uses the `skill_library` tool, not `skill_workshop`. Doctor adds `skill_library` once wherever a tool policy named `skill_workshop`, then records `meta.migrations.skillLibraryToolSplit: true`. In `tools.gatewayPolicy`, it grants only the actions both tools share.
 
 ### Skill Workshop plugin policy
 
-Skill Workshop is the bundled `skill-workshop` plugin, enabled by default. Until a
-config records `meta.migrations.skillWorkshopPlugin: true`, the runtime ignores an
-older `plugins.entries.skill-workshop` entry and a `skill-workshop` ID in
-`plugins.deny`, and config writes that change `plugins` are refused. Run
-`openclaw doctor --fix`, then retry.
-
-Doctor removes that older policy, adds `skill-workshop` to a non-empty
-`plugins.allow`, and records the marker. It never changes `plugins.enabled`. After
-the migration, an exclusive `plugins.allow` without `skill-workshop`, or
-`plugins.enabled: false`, keeps Workshop off; the Skill Workshop health check warns.
+Bundled `skill-workshop` defaults on. Until `meta.migrations.skillWorkshopPlugin: true`, OpenClaw ignores legacy Workshop rules (including denies) and blocks `plugins` changes. Run `openclaw doctor --fix` to remove legacy policy and add Workshop to nonempty `plugins.allow`, then retry. Afterward, a nonempty `plugins.allow` omitting Workshop or `plugins.enabled: false` disables it.
 
 ### Group allowlist fallback
 
-For channels with legacy DM sender fallback, Doctor copies `allowFrom` into an absent
-`groupAllowFrom`. Explicit lists, including `[]`, are kept. Lists stay absent when
-the effective `groupPolicy` disables groups.
+For channels with legacy DM sender fallback, Doctor copies `allowFrom` into an absent `groupAllowFrom`. Explicit lists, including `[]`, are kept. Nothing is copied when `groupPolicy` disables groups.
 
 ### Copied model allowlists
 
-The copied `agents.defaults.modelPolicy.allow` list keeps old restrictions but hides
-models added later. When an allowlist holds only the exact `agents.defaults.models`
-keys, interactive `openclaw doctor` offers provider wildcards (for example
-`openai/gpt-6-luna` → `openai/*`, `clawrouter/anthropic/claude-opus-5-5` →
-`clawrouter/anthropic/*`). The default answer is no. `--yes`, `--non-interactive`,
-runs without a terminal, and `openclaw update` never change the list. Lists that
-differ from the model map or already use a wildcard are not offered.
+A copied `agents.defaults.modelPolicy.allow` list hides models added later. When it holds only the exact `agents.defaults.models` keys, interactive `openclaw doctor` offers provider wildcards, for example `openai/gpt-6-luna` → `openai/*`. The default answer is no. `--yes`, `--non-interactive`, and `openclaw update` never change the list.
 
 ### Collaborative steering default
 
-Collaborative steering is on by default. Doctor does not write a steering override
-and keeps explicit `true` and `false` values. Unset an older explicit value to use
-the default. `collaborativeSteeringFallback: "reject"` stays available. See
-[Queue steering](/concepts/queue-steering).
+Collaborative steering is on by default. Doctor keeps explicit values; unset an older one to use the default. `collaborativeSteeringFallback: "reject"` stays available. See [Queue steering](/concepts/queue-steering).
 
 ### Removed security presets
 
-Configs with `security.preset` (`personal` or `corporate`) fail startup.
-`openclaw doctor --fix` removes the field. It does not expand the preset; configure
-execution, sandbox, file, steering, and messaging controls directly if you relied on
-it.
+Configs with `security.preset` (`personal` or `corporate`) fail startup. `openclaw doctor --fix` removes the field but does not expand the preset. Configure execution, sandbox, file, steering, and messaging controls directly if you relied on it.
 
 ### Cloud setup secret migration
 
-Doctor replaces each `setupEnv` name with a same-name store SecretRef under
-`settings.setupSecrets`. The store entry must already be protected
-(`kind: "secret"`) with explicit destination bindings. A conflicting host value or
-existing `setupSecrets` mapping leaves the profile unchanged.
+Doctor maps `setupEnv` names to matching store SecretRefs in `settings.setupSecrets`. Use `openclaw secrets` to ensure protected entries (`kind: "secret"`) explicitly bind destinations. Doctor never creates entries or infers hosts. Rerun Doctor. Conflicts preserve profiles. Unrepaired `setupEnv` blocks new provisioning.
 
-Reserved names (`OPENCLAW_*`, runner variables, proxy/CA variables) need manual
-migration: map each secret under a non-reserved `setupSecrets` key, update the setup
-command and repository setup files, then remove `setupEnv`. For example,
-`TS_AUTHKEY` can reference the existing `OPENCLAW_CW_TS_AUTHKEY` store ID.
-
-Doctor never creates store entries or infers allowed hosts. Fix the store with
-`openclaw secrets`, then rerun Doctor. Unrepaired `setupEnv` profiles refuse new
-provisioning, with no plaintext fallback.
+Reserved names (`OPENCLAW_*`, runner variables, proxy/CA variables) need manual migration: map each secret under a non-reserved `setupSecrets` key, update the setup command and repository setup files, then remove `setupEnv`. For example, `TS_AUTHKEY` can reference the existing `OPENCLAW_CW_TS_AUTHKEY` store ID.
 
 <a id="runtime-config-migration" />
 
 ### Heartbeat to ordinary automations
 
-`openclaw doctor --fix` converts July 2026 or newer heartbeat settings, persisted
-monitors, and structured heartbeat tasks into ordinary automations. It keeps job
-identity, history, scratch, disabled state, schedules, tool authority, delivery
-targets, and quiet hours. A standalone `HEARTBEAT_OK` marker in a saved prompt
-becomes `NO_REPLY`.
+`openclaw doctor --fix` converts heartbeat settings, monitors, and tasks from July 2026 or newer into ordinary automations. It keeps job identity, history, schedules, disabled state, tool authority, delivery targets, and quiet hours. A standalone `HEARTBEAT_OK` in a saved prompt becomes `NO_REPLY`. Afterward:
 
-Migrated jobs use standard Automations delivery: repeated updates can be delivered,
-and a missing route does not skip the run. A converted definition can need a
-one-time approval again. When existing scratch differs from `HEARTBEAT.md`, Doctor
-keeps both and prints a notice.
+- Repeated updates can be delivered, and a missing route does not skip the run.
+- A converted job can need a one-time approval again.
+- If existing scratch differs from `HEARTBEAT.md`, Doctor keeps both and prints a notice.
 
-If an interrupted cutover left an older pending job without its enablement facts,
-Doctor keeps the job and prints its exact disable command. Disable it, rerun
-`openclaw doctor --fix`, then re-enable it if intended.
+| Doctor reports                                            | What to do                                                                                          |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| An older pending job without enablement facts             | Run the printed disable command, rerun `openclaw doctor --fix`, then re-enable the job if intended. |
+| An unknown cron partition after the state directory moved | Run `openclaw doctor --fix` interactively to choose one. Cron stays paused until then.              |
+| Invalid active hours                                      | Use `HH:MM`: correct `6:00` to `06:00`, then rerun Doctor.                                          |
 
-If the state directory was moved before its default cron partition was recorded,
-interactive `openclaw doctor --fix` asks which partition to use. Cron stays paused
-until you choose. Noninteractive runs and `--yes` do not guess; they report: run
-`openclaw doctor --fix` interactively to select the cron partition and migrate
-heartbeat settings.
-
-Invalid active-hour values stay unchanged with a diagnostic. Times need `HH:MM`:
-correct `6:00` to `06:00`, then rerun `openclaw doctor --fix`. See
-[Heartbeat migration](/gateway/heartbeat).
+See [Heartbeat migration](/gateway/heartbeat).
 
 ### Memory flush model selection
 
-`openclaw doctor --fix` removes `agents.defaults.compaction.memoryFlush.model` and
-warns. Memory flushes use the active session model and its fallback chain. To keep
-memory extraction local, select a local session model and local fallbacks.
+`openclaw doctor --fix` removes `agents.defaults.compaction.memoryFlush.model` and warns. Memory flushes use the active session model and its fallbacks. To keep memory extraction local, select a local session model and local fallbacks.
 
 ### Provider configuration
 
-Set `models.providers.codex.nativeCodexRouting: true` when you provision a catalog
-for an explicitly configured native Codex app-server provider. Doctor and startup
-then keep the catalog and references on `codex`. A reference such as
-`codex/broker/vendor/model` selects provider `broker` and model `vendor/model`.
-
-GitHub Copilot needs explicit provider config, a saved Copilot auth profile, or
-`COPILOT_GITHUB_TOKEN`. `GH_TOKEN` and `GITHUB_TOKEN` do not activate it.
+- Set `models.providers.codex.nativeCodexRouting: true` for an explicitly configured native Codex app-server provider, so Doctor and startup keep its catalog and references on `codex`. `codex/broker/vendor/model` selects provider `broker` and model `vendor/model`.
+- GitHub Copilot needs explicit provider config, a saved Copilot auth profile, or `COPILOT_GITHUB_TOKEN`. `GH_TOKEN` and `GITHUB_TOKEN` do not activate it.
 
 ### Direct Ollama Cloud routing
 
-When `models.providers.ollama` points to `https://ollama.com`, Doctor moves it to
-`ollama-cloud` and rewrites model references in agent defaults, allowlists,
-per-agent settings, utility, subagent, and compaction models, cron jobs, and session
-overrides. Localhost, LAN, and custom endpoints stay on `ollama`. Doctor does not
-infer hosted routing from a model name. An explicit local `remote.baseUrl` for
-memory embeddings keeps `ollama`.
+When `models.providers.ollama` points to `https://ollama.com`, Doctor moves it to `ollama-cloud` and rewrites model references in agent, cron, and session settings. Localhost, LAN, and custom endpoints stay on `ollama`, as do memory embeddings with an explicit local `remote.baseUrl`.
 
-Both providers use `OLLAMA_API_KEY`. If the key exists only in a saved `ollama` auth
-profile, run `openclaw onboard --auth-choice ollama-cloud`. Migrated references drop
-their `@profile` suffix; re-pin with `/model <provider/model>@<profile>`.
+Both providers use `OLLAMA_API_KEY`. If the key exists only in a saved `ollama` auth profile, run `openclaw onboard --auth-choice ollama-cloud`. Migrated references drop their `@profile` suffix; re-pin with `/model <provider/model>@<profile>`.
 
 ### Claude CLI model routing
 
-Claude CLI sign-in writes `agents.defaults.models["anthropic/*"]` with the
-`claude-cli` runtime. Doctor adds that wildcard for older configs when the default
-model is an Anthropic model pinned to `claude-cli`, no `anthropic/*` entry or
-provider-level Anthropic runtime exists, and no Anthropic credential is configured
-(auth profile, provider API key, `ANTHROPIC_API_KEY`, or `ANTHROPIC_OAUTH_TOKEN`).
+Doctor rewrites `claude-cli/<model>` refs to `anthropic/<model>` with the `claude-cli` runtime pinned. It keeps the old refs and warns when an agent uses the same model through both routes. The same rule applies to `google-gemini-cli/*`.
 
-Doctor rewrites `claude-cli/<model>` refs to `anthropic/<model>` with the
-`claude-cli` runtime pinned. It keeps the old refs and warns when an agent uses the
-same model through both routes. The same rule applies to `google-gemini-cli/*`.
+For older configs whose default is an Anthropic model pinned to `claude-cli`, Doctor also adds `agents.defaults.models["anthropic/*"]` with that runtime. It does not do so when an Anthropic runtime or credential is already configured, including `ANTHROPIC_API_KEY` and `ANTHROPIC_OAUTH_TOKEN`.
 
 ### Command-owner target kinds
 
-Doctor keeps channel target kinds in `commands.ownerAllowFrom`, such as
-`discord:user:123456789012345678`. For an active owner-targeted heartbeat, it can
-restore a `user:` kind from the `.bak` through `.bak.4` history. Otherwise it reports
-the exact replacement to use after you confirm the ID.
+Doctor keeps channel target kinds in `commands.ownerAllowFrom`, such as `discord:user:123456789012345678`. For an active owner-targeted heartbeat, it can restore a missing `user:` from a config backup. Otherwise it reports the replacement to use after you confirm the ID.
 
 ### Legacy cron delivery settings
 
-A delivery object must name its mode: `none`, `announce`, or `webhook`. Doctor
-changes a missing or null mode and `deliver` to `announce`, and lowercases known
-modes. Unknown modes stay unchanged. The scheduler keeps unrepaired jobs visible,
-reports `openclaw doctor --fix`, and does not run them. For an unknown mode, review
-the intended route and set the delivery mode explicitly. Gateway `cron.add` and
-`cron.update` still accept `delivery.mode: "deliver"` and store `announce`.
+A delivery object must name its mode: `none`, `announce`, or `webhook`. Doctor changes a missing or null mode and `deliver` to `announce`. Jobs with an unrepaired mode stay visible but do not run; set the delivery mode explicitly. Gateway `cron.add` and `cron.update` still accept `delivery.mode: "deliver"` and store `announce`.
 
 ### Cron ownership before roster migration
 
-Before Doctor retires a legacy roster's default marker, it pins ownerless cron jobs to
-that historical agent and saves a verified SQLite backup. Ordinary config writes
-that would lose the historical owner are refused with `openclaw doctor --fix`
-guidance. Restricted agent views wait for Doctor when ownership is unresolved.
+Doctor assigns ownerless cron jobs to the old roster's default agent before it retires that marker, after a verified SQLite backup. Config writes that would lose this owner are refused until you run `openclaw doctor --fix`.
 
 ### Exec approval policy
 
-Doctor moves the `default` agent exec approval policy into `main`, merges allowlist
-entries and MCP grants, and gives string allowlist entries stable IDs. It saves
-`openclaw.sqlite.pre-exec-approvals-migration-*.bak` first. Runtime readers refuse
-legacy policy with `openclaw doctor --fix` guidance. Use `agents.main` in policies
-you submit; writes with `agents.default` are rejected.
+Doctor moves the `default` agent exec approval policy into `main` and merges allowlist entries and MCP grants. It saves `openclaw.sqlite.pre-exec-approvals-migration-*.bak` first. Legacy policy is refused at runtime. Use `agents.main` in policies you submit; writes with `agents.default` are rejected.
 
 ### Template provenance schema
 
-Template provenance inspection needs the current provenance columns. Older databases
-stop with `openclaw doctor --fix` guidance. Doctor saves a verified snapshot and adds
-the missing columns.
+Template provenance inspection on an older database stops with `openclaw doctor --fix` guidance. Doctor saves a verified snapshot and adds the missing columns.
 
 ### Channel account routing during an update
 
-Doctor keeps channel account maps and their implicit default route. When a
-policy-only, unlinked WhatsApp `accounts.default` sits beside named accounts, Doctor
-warns and changes nothing. To select a named account:
-`openclaw config set channels.whatsapp.defaultAccount '"work"' --strict-json`. To
-remove the default account after you preserve its shared policy:
-`openclaw channels remove --channel whatsapp --account default --delete`.
+Doctor warns when two or more `channels.<channel>.accounts` exist without `defaultAccount` or `accounts.default`, when `defaultAccount` names an unknown account, and when an unlinked WhatsApp `accounts.default` sits beside named accounts. It changes nothing. To select a named account:
 
-Doctor also warns when two or more `channels.<channel>.accounts` exist without
-`defaultAccount` or `accounts.default`, or when `defaultAccount` names an unknown
-account.
+```bash
+openclaw config set channels.whatsapp.defaultAccount '"work"' --strict-json
+```
+
+To remove the default account after you preserve its shared policy:
+
+```bash
+openclaw channels remove --channel whatsapp --account default --delete
+```
 
 ### Channel ownership during an update
 
-When Doctor migrates an `agents.list` roster without a `default: true` marker, it
-binds unbound accounts to the first agent from the old list. Existing bindings stay.
-If the original roster is unavailable, Doctor reports
-`unresolved: original roster unavailable` with the binding to add. That account stays
-blocked while other accounts run. Add the binding and restart the Gateway.
+When an `agents.list` roster has no `default: true` marker, Doctor binds unbound accounts to the first agent in the old list. If it reports `unresolved: original roster unavailable`, that account stays blocked while others run. Add the printed binding and restart the Gateway.
 
 ### Sender tool policies
 
-Doctor changes unprefixed `toolsBySender` keys to `id:` entries. A leading `@` is
-removed, matching ignores case, and the first policy wins when keys collide; Doctor
-reports shadowed entries. Runtime config requires typed sender keys or `"*"`.
-After a direct binary replacement, run `openclaw doctor --fix` before you start the
-Gateway. Explicit `id:@user:server` policies stay supported.
+Doctor changes unprefixed `toolsBySender` keys to `id:` entries. A leading `@` is removed, matching ignores case, and the first policy wins when keys collide; Doctor reports shadowed entries. Runtime config requires typed sender keys or `"*"`. Explicit `id:@user:server` policies stay supported.
 
 ### Agent roster migration
 
-Ordinary reads require keyed `agents.entries`. Doctor converts `agents.list` and
-retires `default` markers, keeping roster order, the historical owner, and the legacy
-workspace. For multi-agent rosters with no owner, Doctor sets
-`agents.defaults.systemAgent.agentId` from the unique `default: true` agent, or
-`main` when present. If no default can be identified, configure the system-agent
-owner explicitly. Keep the original markers until Doctor finishes both config and state repairs.
+Doctor converts `agents.list` to keyed `agents.entries` and retires `default` markers, keeping roster order and the legacy workspace. For multi-agent rosters with no owner, it sets `agents.defaults.systemAgent.agentId` from the unique `default: true` agent, or `main` when present. If neither exists, configure the owner explicitly. Keep the original markers until Doctor finishes both config and state repairs.
 
-If the system agent has no `workspace`, `openclaw doctor --fix` copies its customized
-`AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, `memory/`, and
-`skills/` files and records `agents.entries.<agentId>.workspace`:
+If the system agent has no `workspace`, `openclaw doctor --fix` records `agents.entries.<agentId>.workspace` and copies its customized `AGENTS.md`, `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, `memory/`, and `skills/`. Nothing is moved or deleted. The workspace is `<root>/<agentId>` when `agents.defaults.workspace` is set (for example `${WORKSPACE_ROOT}/<agentId>`), otherwise the launch workspace.
 
-- With `agents.defaults.workspace` set, the pin is `<root>/<agentId>`, written with
-  your original root (for example `${WORKSPACE_ROOT}/<agentId>`).
-- Without it, the pin is the launch workspace.
+A root-level `$include`, or a roster split across includes, can need manual preparation (see [include write constraints](/gateway/config-secrets-env)):
 
-Nothing is moved or deleted. `openclaw doctor` without `--fix` only describes the
-copies; accept "Apply recommended config repairs now?" to apply them.
-
-A root-level `$include`, or a roster split across includes, can need manual
-preparation (see [include write constraints](/gateway/config-secrets-env)). Back up
-everything, merge the original legacy config into one `openclaw.json` without
-removing markers, run `openclaw doctor --fix`, check with `openclaw config validate`,
-then split it again.
+1. Back up the root config, included files, and state.
+2. Merge the original legacy config into one `openclaw.json` without removing markers.
+3. Run `openclaw doctor --fix`, then `openclaw config validate`.
+4. Split the config again and validate it.
 
 ### Channel private-network opt-ins
 
-Matrix, Mattermost, and Tlon read only `network.dangerouslyAllowPrivateNetwork` at
-channel or account scope. Tlon's Doctor migrates the flat `allowPrivateNetwork` key.
-For Matrix and Mattermost flat keys, run `openclaw doctor --fix` on `2026.9.7` first.
+Matrix, Mattermost, and Tlon read only `network.dangerouslyAllowPrivateNetwork` at channel or account scope. Doctor migrates Tlon's flat `allowPrivateNetwork` key. For Matrix and Mattermost flat keys, run `openclaw doctor --fix` on `2026.9.7` first.
 
 ### Channel webhook listeners
 
-Feishu, Microsoft Teams, Nextcloud Talk, and Telegram receive webhooks on Gateway HTTP
-routes. New installs open no separate port unless `legacyWebhook: { port, host? }`
-sets one. For existing enabled webhook accounts, Doctor pins the old endpoint once:
+Feishu, Microsoft Teams, Nextcloud Talk, and Telegram receive webhooks on Gateway HTTP routes. New installs open no separate port unless `legacyWebhook: { port, host? }` sets one. For existing enabled webhook accounts, Doctor pins the old endpoint once and records `meta.migrations.webhookListeners`:
 
 | Channel         | Pinned endpoint       | Condition                                                                                |
 | --------------- | --------------------- | ---------------------------------------------------------------------------------------- |
@@ -451,124 +285,74 @@ sets one. For existing enabled webhook accounts, Doctor pins the old endpoint on
 | Nextcloud Talk  | `0.0.0.0:8788`        |                                                                                          |
 | Telegram        | `127.0.0.1:8787`      | Only when `webhookUrl` is not `gateway.publicOrigin` plus `webhookPath`; not for polling |
 
-Explicit objects and `legacyWebhook: false` stay authoritative. Doctor records
-`meta.migrations.webhookListeners`; keep the marker when you remove a pin. To close
-the old port, move the external callback or proxy upstream to the Gateway port and
-webhook path, verify delivery, then remove the pin. Use account-level
-`legacyWebhook: false` to disable an inherited endpoint. Update a retained older
-standalone channel plugin before you remove its pin; older plugin versions can still
-open the historical default port. Accounts that shared a path and
-secret on different ports need distinct secrets or paths first. Separately installed
-channel plugins need OpenClaw 2026.9.9 or newer. With environment-only Teams
-credentials, `gateway run --ambient-channels` still controls whether Teams runs.
+To close the old port:
+
+1. Move the external callback or proxy upstream to the Gateway port and webhook path, and verify delivery. Accounts that shared a path and secret on different ports need distinct secrets or paths first.
+2. Update any older standalone channel plugin, because older versions can still open the default port. Separately installed channel plugins need OpenClaw 2026.9.9 or newer.
+3. Remove the pin but keep the marker. Use account-level `legacyWebhook: false` to disable an inherited endpoint.
+
+With environment-only Teams credentials, `gateway run --ambient-channels` still controls whether Teams runs.
 
 ### Talk realtime inheritance
 
-Doctor fills missing `talk.realtime` settings from Voice Call, including in valid
-configs and during published updates that run Doctor without `--fix`. Explicit Talk
-settings win and SecretRefs stay references. Repeating the repair only fills missing
-destinations. After the repair, realtime Talk reads only `talk.realtime`.
+Doctor fills missing `talk.realtime` settings from Voice Call, including during updates that run Doctor without `--fix`. Explicit Talk settings win and SecretRefs stay references. Realtime Talk then reads only `talk.realtime`.
 
 ### ACP session metadata
 
-Doctor moves raw, agent-prefixed, and ownerless ACP metadata keys to normalized keys
-and imports ACP metadata from SQLite session entries, after a verified backup.
-Startup refuses unmigrated ACP state that has a current session binding; run
-`openclaw doctor --fix`.
+Doctor normalizes ACP metadata keys and imports ACP metadata from SQLite session entries, after a verified backup. Startup refuses unmigrated ACP state that has a current session binding; run `openclaw doctor --fix`.
 
 ### ACP agents' model precedence
 
-For an agent with `runtime.type: "acp"`, `agents.entries.*.model` or
-`agents.entries.*.model.primary` selects the ACP harness model. The native default
-comes from `agents.defaults.model`. Doctor reports this as
-`core/doctor/acp-agent-model` and changes nothing.
+For an agent with `runtime.type: "acp"`, `agents.entries.*.model` or `agents.entries.*.model.primary` selects the ACP harness model. The native default comes from `agents.defaults.model`. Doctor reports this as `core/doctor/acp-agent-model` and changes nothing.
 
 ### Saved model output caps
 
-The default output cap for a model with no `maxTokens` is 32768 tokens, or half the
-context window when that window is below 65,536 tokens (never below 8192 unless the
-window is smaller). Doctor reports `models.providers.*.models` rows with `maxTokens`
-4096 or 8192 as `core/doctor/legacy-output-cap`, skipping Mistral and providers with
-their own `maxTokens`. It changes nothing.
+A model with no `maxTokens` gets 32768 output tokens, or half its context window when that window is below 65,536 tokens (never below 8192 unless the window is smaller). Doctor reports `models.providers.*.models` rows with `maxTokens` 4096 or 8192 as `core/doctor/legacy-output-cap` and changes nothing. It skips Mistral and providers with their own `maxTokens`.
 
-Older Ollama setup could save a cloud model's whole context window as its output cap,
-and Ollama Cloud then rejects replies with "The reply length is set too high for
-this model." Interactive `openclaw doctor` offers to remove each such `maxTokens`
-field (default **No**). Updates, `--yes`, `--non-interactive`, and runs without a
-terminal leave caps alone. Local models, curated limits, provider-level caps, and an
-explicit Ollama `params.num_predict` are never offered.
+Older Ollama setups sometimes capped output at the context window. Ollama Cloud rejects this with "The reply length is set too high for this model." Interactive `openclaw doctor` offers per-cap `maxTokens` removal (default **No**), excluding local models and explicit `params.num_predict`. Updates, `--yes` and `--non-interactive` preserve caps.
 
 ### Missing plugins during migration
 
-A missing or uninstallable plugin does not block other repairs. Doctor keeps that
-plugin's legacy inputs, warns with the plugin and the command to finish, and refuses
-migration-aware edits that would change those inputs. Install or repair the plugin,
-then run `openclaw doctor --fix`. Disabling or uninstalling the plugin does not
-complete its migration. Doctor and `openclaw update status` report pending plugin
-upgrades.
+A missing plugin does not block other repairs. Doctor keeps that plugin's legacy inputs, refuses edits that would change them, and prints the command to finish. Install or repair the plugin, then run `openclaw doctor --fix`. Disabling or uninstalling it does not complete its migration. `openclaw update status` also reports pending plugin upgrades.
 
 ### Context engine plugin-ID selectors
 
-When `plugins.slots.contextEngine` holds a plugin ID and that plugin declares one
-different `contextEngineIds` entry, the selector never resolves and turns fall back
-to `legacy`. Doctor replaces the selector. Values that are
-already engine IDs, `legacy`, or `none` stay. With several engines or a disabled,
-denied, or conflicting owner, Doctor reports the engine ID to set. See
-[Plugin and engine IDs](/concepts/context-engine#plugin-and-engine-ids).
+When `plugins.slots.contextEngine` holds a plugin ID and that plugin declares one different `contextEngineIds` entry, turns fall back to `legacy`. Doctor replaces the selector. With several engines, or a disabled, denied, or conflicting owner, it reports the engine ID to set. See [Plugin and engine IDs](/concepts/context-engine#plugin-and-engine-ids).
 
 ### Blocked local plugins
 
-Doctor keeps the config entry and policy for a local plugin that discovery blocks,
-for example for ownership or writable-path checks. Fix the path, then rerun
-`openclaw doctor --fix` as the account that runs the Gateway.
+Doctor keeps the config entry and policy for a local plugin that discovery blocks, for example for ownership or writable-path checks. Fix the path, then rerun `openclaw doctor --fix` as the account that runs the Gateway.
 
 ### Retired TaskFlow Webhooks plugin
 
-`plugins.entries.webhooks` is ignored with a `plugin removed: webhooks` warning.
-`openclaw doctor --fix` removes the entry and its `plugins.allow` or `plugins.deny`
-references. Stored Tasks and TaskFlows stay. If Webhooks was the only allowed plugin,
-Doctor lists other enabled plugins in `plugins.allow`; if none remain, it sets
-`plugins.enabled: false`. Use [Gateway HTTP hooks](/automation/cron-jobs/webhooks)
-and `openclaw webhooks gmail` instead; TaskFlow record actions have no HTTP
-equivalent. If an active plugin's legacy ID aliases to a different owner, Doctor
-leaves the stale settings and warns; choose noncolliding allowed plugin IDs, then
-rerun `openclaw doctor --fix`.
+`plugins.entries.webhooks` is ignored with a `plugin removed: webhooks` warning. `openclaw doctor --fix` removes the entry and its `plugins.allow` or `plugins.deny` references. If Webhooks was the only allowed plugin, Doctor allows the other enabled plugins; if none remain, it sets `plugins.enabled: false`. If another active plugin claims the same legacy ID, choose noncolliding allowed plugin IDs and rerun Doctor.
+
+Stored Tasks and TaskFlows stay. Use [Gateway HTTP hooks](/automation/cron-jobs/webhooks) and `openclaw webhooks gmail` instead; TaskFlow record actions have no HTTP equivalent.
 
 ### Auth credential fields
 
-Doctor converts legacy auth-profile fields in JSON imports and SQLite stores after a
-verified backup: `mode` → `type`, `type: "apiKey"` → `api_key`, `apiKey` or `api_key`
-→ `key`, and a SecretRef in `key` or `token` → `keyRef` or `tokenRef`. Usable
-current-format values win. Runtime rejects convertible legacy fields with
-`openclaw doctor --fix` instructions.
+Doctor converts legacy auth-profile fields after a verified backup: `mode` → `type`, `type: "apiKey"` → `api_key`, `apiKey` or `api_key` → `key`, and a SecretRef in `key` or `token` → `keyRef` or `tokenRef`. Usable current-format values win. Runtime rejects legacy fields with `openclaw doctor --fix` instructions.
 
 <a id="replay-a-july-2026-config-upgrade" />
 
 ### Local memory embeddings
 
-Local embeddings keep the `local` provider and model. If managed `llama-server` setup
-is missing, Doctor and startup report degraded semantic recall. Run:
+Local embeddings keep the `local` provider, `memorySearch.model`, and `local.modelPath`. If managed `llama-server` setup is missing, Doctor and startup report degraded semantic recall. Run:
 
 ```bash
 openclaw models --agent main auth login --provider llama-cpp --method local
+openclaw memory status --deep
 ```
 
-Then verify with `openclaw memory status --deep`. Doctor keeps both
-`memorySearch.model` and `local.modelPath`. See [llama.cpp](/plugins/llama-cpp).
+See [llama.cpp](/plugins/llama-cpp).
 
 ## Retention policy
 
-OpenClaw supports migrations from formats written by releases published on or after
-July 1, 2026, by publication date. A format stays supported while any release in that
-window can still write or preserve it. For an older format, Doctor refuses the input,
-leaves it and the database untouched, and names an intermediate release to upgrade
-through. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
+OpenClaw supports migrations from formats written by releases published on or after July 1, 2026, by publication date. A format stays supported while any release in that window can still write or preserve it. For an older format, Doctor leaves the input and database untouched and names an intermediate release to upgrade through. See [upgrading very old versions](/install/updating#upgrading-very-old-versions).
 
 ### Deferred compaction checkpoints
 
-Runtime still reads session-entry `compactionCheckpoints`. `v2026.12.12` rewinds
-write them back, so the readers stay past January 1, 2027 while any supported release
-writes or preserves the format.
+Session-entry `compactionCheckpoints` stay readable past January 1, 2027, while any supported release writes or preserves them. `v2026.12.12` rewinds still write them.
 
 <a id="retired-state-and-config-formats" />
 <a id="workspace-setup" />
@@ -621,93 +405,63 @@ Retired config keys that Doctor refuses:
   `groups.<room>` or `rooms.<room>`, including account overrides.
 - Slack `channels.<id>.allow`, including account overrides.
 
-Doctor still imports these older files: cron `jobs.json` and `jobs-state.json`
-(`runs/*.jsonl` is archived), Voice Wake settings, plugin-binding approvals,
-conversation bindings, `credentials/oauth.json`, and referenced OAuth sidecars under
-`credentials/auth-profiles/`. It archives delivery queues, plugin install indexes, ACP
-replay ledgers, restart sentinels, and notification caches without replaying them.
-Old delivery payloads may already have been sent: inspect the archive and resend a
-still-needed message yourself. Reinstall a missing plugin from its archived package
-spec. Until Doctor runs, `openclaw gateway run` and a local `openclaw message send`
-skip these files with a warning and keep working.
-If an OAuth key is unavailable, sign in again with
-`openclaw models auth login --provider openai`. If a sidecar is missing, fix
-`OPENCLAW_OAUTH_DIR` or restore the file, then rerun `openclaw doctor --fix`.
+Doctor still handles these older files:
 
-`openclaw doctor --fix` removes `plugins.load.paths` entries that alias an
-available bundled plugin and keeps independent `--link` paths. Other
-[Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
+- **Imported:** cron `jobs.json` and `jobs-state.json`, Voice Wake settings, plugin-binding approvals, conversation bindings, `credentials/oauth.json`, and referenced OAuth sidecars under `credentials/auth-profiles/`.
+- **Archived, not replayed:** cron `runs/*.jsonl`, delivery queues, plugin install indexes, ACP replay ledgers, restart sentinels, and notification caches. Old deliveries may already have been sent; inspect the archive and resend a still-needed message yourself. Reinstall a missing plugin from its archived package spec.
 
-Telegram SQLite update-offset versions 1 and 2 stay supported; Doctor moves them to
-version 3 after a verified backup.
+Until Doctor runs, `openclaw gateway run` and a local `openclaw message send` skip these files with a warning. If an OAuth key is unavailable, sign in again with `openclaw models auth login --provider openai`. If a sidecar is missing, fix `OPENCLAW_OAUTH_DIR` or restore the file, then rerun `openclaw doctor --fix`.
+
+Doctor also removes `plugins.load.paths` entries that alias a bundled plugin, keeping independent `--link` paths. It moves Telegram SQLite update-offset versions 1 and 2 to version 3 after a verified backup. Other [Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
+
+### Google removed `adaptive` thinking migration
+
+Automatic config repair, `openclaw update`, and `openclaw doctor --fix` migrate saved `adaptive` (or `auto`) thinking settings on non-2.5 Google models (`google`, `google-vertex`, `google-gemini-cli`) to the fixed level they previously ran (`high` on the official AI Studio `google-interactions` route; on Vertex, Gemini CLI, and explicit `google-generative-ai` or custom-`baseUrl` routes, `high` for Neon, Hydrogen, Helium, Gemini 3 Pro/Flash previews, `gemini-pro-latest`/`gemini-flash-latest`, and Gemma 4, `minimal` for Gemini 3.1/3.5 Flash-Lite and `gemini-flash-lite-latest`, and `medium` for Carbon, Argon, and Gemini 3.5-3.8 Flash). When `agents.defaults.thinkingDefault` is `"adaptive"`, Doctor pins per-model `params.thinking` on affected Google models without overwriting shared defaults so `adaptive` remains intact for Gemini 2.5 and non-Google providers such as Claude. Persisted sessions whose selected model resolves to an affected Google model are migrated on `openclaw update` and `openclaw doctor --fix`.
 
 ### Session settings
 
-Global and project `settings.json` readers refuse retired settings and name them.
-Back up the file, then replace:
+Global and project `settings.json` files with retired settings are refused. Doctor does not rewrite them; OpenClaw `2026.9.7` keeps the former readers. Back up the file, then replace:
 
-- `queueMode` with `steeringMode`.
-- `websockets` with `transport`: `true` becomes `"websocket"`, `false` becomes `"sse"`.
-- An object-shaped `skills` with its `customDirectories` array, or `[]`. Move
-  `skills.enableSkillCommands` to top-level `enableSkillCommands`.
-- `retry.maxDelayMs` with `retry.provider.maxRetryDelayMs`.
-
-The `keybindings.json` reader refuses retired action names such as `interrupt` and
-`submit`; rename them to `app.interrupt` and `tui.input.submit`. Doctor does not
-rewrite these files. OpenClaw `2026.9.7` keeps the former readers.
+| Retired setting                                           | Replacement                                                                                                  |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `queueMode`                                               | `steeringMode`                                                                                               |
+| `websockets`                                              | `transport`: `true` becomes `"websocket"`, `false` becomes `"sse"`                                           |
+| Object-shaped `skills`                                    | Its `customDirectories` array, or `[]`. Move `skills.enableSkillCommands` to top-level `enableSkillCommands` |
+| `retry.maxDelayMs`                                        | `retry.provider.maxRetryDelayMs`                                                                             |
+| `keybindings.json` names such as `interrupt` and `submit` | `app.interrupt` and `tui.input.submit`                                                                       |
 
 ## Schema publication during a 2026.9.2 update
 
-When OpenClaw 2026.9.2 drives an update that needs a newer shared-state schema,
-Doctor applies the migration and reports
-`schema content applied; version publication deferred until update run <id> finishes`.
-The version is published once affected runs are at least five minutes old; a running
-row unchanged for more than 30 minutes counts as abandoned. CLI commands stay usable.
+When OpenClaw 2026.9.2 drives an update that needs a newer shared-state schema, Doctor applies the migration and reports `schema content applied; version publication deferred until update run <id> finishes`. The version is published once affected runs are at least five minutes old; a running row unchanged for more than 30 minutes counts as abandoned. CLI commands stay usable.
 
-Doctor reports `update-schema-bump-unfenced` when it cannot verify the handoff, backup
-coverage is missing, the shared-state metadata table is absent, or a migration fails.
-Follow the
-[manual update sequence](/install/updating#updating-from-2026.9.2-across-a-schema-bump).
-See [Database schemas](/reference/database-schemas#schema-bumps-and-older-updaters).
+`update-schema-bump-unfenced` means Doctor could not verify the handoff, backup coverage or the shared-state metadata table is missing, or a migration failed. Follow the [manual update sequence](/install/updating#updating-from-2026.9.2-across-a-schema-bump). See [Database schemas](/reference/database-schemas#schema-bumps-and-older-updaters).
 
 ## Native Codex recovery after Tasks removal
 
-The Codex plugin's `codex-native-task-assignments` migration imports recoverable
-native child work from legacy `task_runs` rows (`runtime = 'subagent'`,
-`task_kind = 'codex-native'`) whose owner stamp matches the current requester session,
-lifecycle, and Codex connection. Unstamped rows, including 2026.9.2-era rows, and
-ambiguous or mismatched work stay in place with a recoverable warning. Terminal
-deliveries already marked `failed` stay historical and are not restarted. Inspect the
-child in its original Codex account, or restore the pre-update backup with its
-matching OpenClaw version.
+The `codex-native-task-assignments` migration imports recoverable native Codex child work from legacy task records. Work that cannot be matched to its requester, including 2026.9.2-era records, stays in place with a warning; deliveries already marked `failed` are not restarted. Inspect the child in its original Codex account, or restore the pre-update backup with its matching OpenClaw version.
 
-Doctor marks a pending delivery `failed` with `Undeliverable historical delivery` when
-its task finished and its requester binding no longer matches.
-`codex-native-assignment-repair` removes duplicate or obsolete assignments; ordinary
-Gateway startup does not run it. Resolve its recoverable warnings, then rerun
-`openclaw doctor --fix`. After a
-direct binary replacement, run `openclaw doctor --fix` before you start the Gateway.
+Doctor marks a pending delivery `failed` with `Undeliverable historical delivery` when its task finished and its requester no longer matches. `codex-native-assignment-repair` removes duplicate or obsolete assignments; resolve its warnings, then rerun `openclaw doctor --fix`.
 
 ## Checks 0-2
 
 <AccordionGroup>
   <Accordion title="0. Optional update (git installs)">
-    In a git checkout, interactive Doctor offers to update first through the normal `openclaw update` lifecycle. Your saved update channel is unchanged. Externally managed installs skip this offer.
+    In a git checkout, interactive Doctor offers to run `openclaw update` first. Your saved update channel is unchanged. Externally managed installs skip this offer.
   </Accordion>
   <Accordion title="1. Config normalization">
-    Doctor rewrites legacy value shapes into the current schema, such as the Talk provider map.
+    Doctor rewrites legacy value shapes into the current schema.
 
     Doctor warns when `plugins.allow` is non-empty and tool policy uses wildcard or plugin-owned tool entries. `tools.allow: ["*"]` matches only tools from plugins that load.
 
-    A tool policy scope with nonempty `allow` and `alsoAllow` fails validation. `doctor --fix` merges them only when effective grants stay the same, and keeps `alsoAllow: []`. Otherwise it reports the keys to review. Sandbox lists always need manual repair.
+    A tool policy scope with nonempty `allow` and `alsoAllow` fails validation. `doctor --fix` merges them only when effective grants stay the same, and otherwise reports the keys to review. Sandbox lists always need manual repair.
 
   </Accordion>
   <Accordion title="2. Legacy config key migrations">
-    Doctor, including `doctor --non-interactive`, normalizes a legacy single-file config when the migrations produce a fully valid result. Includes, externally managed config, newer-written config, and remaining validation errors need `openclaw doctor --fix` or manual recovery. Older Git updaters can need `openclaw doctor --fix` after the update.
+    Doctor, including `doctor --non-interactive`, normalizes a legacy single-file config when the result is fully valid. Includes, externally managed config, newer-written config, and remaining validation errors need `openclaw doctor --fix` or manual recovery.
 
-    Doctor checks that the config, included files, and resolved values did not change before it writes. If they changed, rerun Doctor. A backup that needs legacy transforms must be restored through Doctor.
+    If the config changed while Doctor ran, rerun it. A backup that needs legacy transforms must be restored through Doctor.
 
-    See [Legacy config keys](#legacy-config-keys) for the full table and [Retention policy](#retention-policy) for retired formats.
+    See [Legacy config keys](#legacy-config-keys) and [Retention policy](#retention-policy).
 
   </Accordion>
 </AccordionGroup>

@@ -3,6 +3,11 @@ import { GatewayProtocolRequestError } from "@openclaw/gateway-client/browser";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectReply,
+  releasePendingReconnectReply,
+} from "../../app/connection-bootstrap.ts";
 import type { GatewayRequestHandler } from "../../test-helpers/gateway-client.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { GatewayBoardProvider } from "./gateway-provider.ts";
@@ -103,6 +108,111 @@ function acquire(
 }
 useMockCleanup({ realTimers: true, unstubGlobals: true });
 describe("board leases", () => {
+  it.each(["hidden", "before render", "explicit", "visible sibling", "retired"] as const)(
+    "observes a second foreground hold on a warm board: %s",
+    async (mode) => {
+      const client = boardClient();
+      const lease = acquire(client);
+      await loaded(lease.provider, snapshot());
+      const bootstrap = createConnectionBootstrapCoordinator();
+      onTestFinished(() => bootstrap.reset());
+      const pane = {};
+      bootstrap.setForegroundRoute(KEY);
+      bootstrap.synchronize({ client, connected: true });
+      const hold = (runId: string) => {
+        bootstrap.setForegroundPane(pane, {
+          client,
+          sessionKey: KEY,
+          ready: true,
+          replyHost: pane,
+          replyRunId: () => runId,
+        });
+        bootstrap.prioritizeReconnect(client);
+        expect(pendingReconnectReply(client)).toBeDefined();
+        return () => releasePendingReconnectReply(client, pane, runId);
+      };
+      const first = hold("one");
+      lease.update(client, true, capabilities, true);
+      await lease.retrySnapshot();
+      expect(client.requests).toHaveBeenCalledTimes(2);
+      first();
+      lease.update(client, true, capabilities, false);
+      const second = hold("two");
+      if (mode === "visible sibling") {
+        acquire(client);
+      }
+      if (mode !== "before render") {
+        lease.update(client, true, capabilities, true);
+      }
+      client.requests.mockResolvedValue(snapshot(2));
+      client.emit("board.changed", { sessionKey: KEY, revision: 2 });
+      await vi.dynamicImportSettled();
+      if (mode === "visible sibling") {
+        await loaded(lease.provider, snapshot(2));
+      } else {
+        expect(client.requests).toHaveBeenCalledTimes(2);
+      }
+      if (mode === "explicit") {
+        await lease.retrySnapshot();
+        await loaded(lease.provider, snapshot(2));
+      }
+      if (mode === "retired") {
+        lease.release();
+      }
+      expect(pendingReconnectReply(client)).toBeDefined();
+      second();
+      if (mode !== "retired") {
+        await loaded(lease.provider, snapshot(2));
+      }
+      await vi.dynamicImportSettled();
+      expect(client.requests).toHaveBeenCalledTimes(mode === "retired" ? 2 : 3);
+    },
+  );
+
+  it.each(["hidden", "released", "manual refresh"] as const)(
+    "defers an automatic change once the last board demand is %s",
+    async (mode) => {
+      const client = boardClient();
+      const hidden = acquire(client);
+      await loaded(hidden.provider, snapshot());
+      const bootstrap = createConnectionBootstrapCoordinator();
+      onTestFinished(() => bootstrap.reset());
+      const owner = {};
+      const runId = "foreground";
+      bootstrap.setForegroundRoute(KEY);
+      bootstrap.setForegroundPane(owner, {
+        client,
+        sessionKey: KEY,
+        ready: true,
+        replyHost: owner,
+        replyRunId: () => runId,
+      });
+      bootstrap.prioritizeReconnect(client);
+      bootstrap.synchronize({ client, connected: true });
+      hidden.update(client, true, capabilities, true);
+      if (mode === "manual refresh") {
+        await hidden.retrySnapshot();
+        expect(client.requests).toHaveBeenCalledTimes(2);
+      } else {
+        const visible = acquire(client);
+        if (mode === "released") {
+          visible.release();
+        } else {
+          visible.update(client, true, capabilities, true);
+        }
+      }
+      const prior = client.requests.mock.calls.length;
+      client.requests.mockResolvedValue(snapshot(2));
+      client.emit("board.changed", { sessionKey: KEY, revision: 2 });
+      await vi.dynamicImportSettled();
+      expect(pendingReconnectReply(client)).toBeDefined();
+      expect(client.requests).toHaveBeenCalledTimes(prior);
+      releasePendingReconnectReply(client, owner, runId);
+      await loaded(hidden.provider, snapshot(2));
+      expect(client.requests).toHaveBeenCalledTimes(prior + 1);
+    },
+  );
+
   it("persists authoritative receipts for late and surviving leases", async () => {
     let now = 1000;
     vi.spyOn(Date, "now").mockImplementation(() => now);

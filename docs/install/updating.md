@@ -146,7 +146,7 @@ then restart the Gateway.
 
 Before its checks, the new release compares its bundled dependencies with
 `dist/bundled-content-inventory.json` and restores changed files from
-`dist/bundled-content-repair.json.gz` in the staged package. If restoration
+`dist/bundled-content-repair.v1.zst` in the staged package. If restoration
 fails, the update is refused and the current version keeps running. When the
 target Doctor has the node-launcher repair, it replaces a legacy
 `dist/index.js node run` service command for a stopped node of the same
@@ -157,7 +157,7 @@ installation; running nodes, external supervisors, and wrappers such as
 
 | Installation                                                          | How to update                                                                                                                                                                                               |
 | --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| macOS app (`owner: "macos-app"`)                                      | Use the app updater. It updates the bundled Gateway and runtime together.                                                                                                                                   |
+| macOS app (`owner: "macos-app"`)                                      | Use the app updater (bundled Gateway + runtime), or [switch to npm](/platforms/mac/switch-to-npm).                                                                                                          |
 | Official container image (`owner: "container-image"`)                 | Pull the new image and recreate the container. See [Upgrading container images](/install/docker#upgrading-container-images).                                                                                |
 | Docker, Podman, Kubernetes                                            | Replace the image; the entrypoint starts the Gateway and boot migrates supported state in place.                                                                                                            |
 | [Standalone builds](/install/standalone#update-the-complete-artifact) | Update the owning desktop app, or replace the complete executable and runtime directory. Mixing artifacts from different builds is unsupported.                                                             |

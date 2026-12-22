@@ -479,6 +479,118 @@ it("finishes a timed-out maintenance sweep before retrying the slow retirement",
   expect(s.warn).toHaveBeenCalledOnce();
 });
 
+const deletionPending =
+  'coordinator DELETE /v1/checkpoints/chk_expired: http 409: {"error":"checkpoint_delete_in_progress"}';
+
+const deletionOverloaded =
+  'coordinator DELETE /v1/checkpoints/chk_expired: http 503: {"error":"coordinator_overloaded","retryable":true}';
+const inspectionOverloaded = deletionOverloaded.replace("DELETE", "GET");
+
+it.each([
+  ["timeout", "scheduled"],
+  ["delete overload", "scheduled"],
+  ["inspection overload", "manual"],
+  ["inspection overload", "replacement"],
+  ["timeout then overload", "scheduled"],
+  ["timeout", "manual"],
+  ["timeout", "replacement"],
+  ["in progress", "scheduled"],
+  ["in progress", "manual"],
+  ["in progress", "replacement"],
+  ["mixed", "scheduled"],
+])(
+  "paces repeated retirement failures (%s) without delaying %s recovery",
+  async (failure, recovery) => {
+    let clock = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => clock);
+    let blocked = true;
+    let attempts = 0;
+    const s = scenario(({ argv }) => {
+      if (blocked && argv[3] === "chk_expired") {
+        attempts++;
+        if (
+          failure === "delete overload" ||
+          (failure === "timeout then overload" && attempts === 2)
+        ) {
+          return commandResult({ code: 1, stderr: deletionOverloaded });
+        }
+        if (failure === "inspection overload") {
+          return commandResult({ code: 1, stderr: inspectionOverloaded });
+        }
+        if (failure === "in progress" || (failure === "mixed" && attempts === 2)) {
+          return commandResult({ code: 1, stderr: deletionPending });
+        }
+        clock += 60_000;
+        return commandResult({ termination: "timeout", code: null, killed: true });
+      }
+      return commandResult();
+    });
+    const record = warmRecord({ image: warmImage("chk_expired"), operation: retirement });
+    s.store.register("a-blocked", record);
+    const sweep = () => s.provider.maintain!(context());
+    await sweep();
+    await sweep();
+    s.store.register("b-idle", expiredImage("chk_idle"));
+    blocked = false;
+    clock += 5 * 60_000 - 1;
+    await sweep();
+    expect(s.checkpoints("delete").map((argv) => argv[3])).toEqual([
+      "chk_expired",
+      "chk_expired",
+      "chk_idle",
+    ]);
+    expect(s.warn).toHaveBeenCalledTimes(2);
+    expect(s.store.lookup("a-blocked")).toEqual(record);
+    expect(s.store.lookup("b-idle")).toBeUndefined();
+
+    if (recovery === "manual") {
+      await expect(s.provider.images.delete("chk_expired", [PROFILE])).resolves.toEqual({
+        status: "deleted",
+      });
+    } else {
+      if (recovery === "replacement") {
+        s.store.register("a-blocked", {
+          ...record,
+          image: warmImage("chk_expired", { createdAtMs: 2 }),
+        });
+      } else {
+        clock += 1;
+      }
+      await sweep();
+    }
+    expect(s.checkpoints("delete")).toHaveLength(4);
+    expect(s.store.lookup("a-blocked")).toBeUndefined();
+  },
+);
+
+it.each([
+  deletionPending.replace("chk_expired", "chk_other"),
+  deletionPending.replace("409", "503"),
+  deletionPending.replace("checkpoint_delete_in_progress", "checkpoint_busy"),
+  deletionPending.slice(0, -1),
+  deletionOverloaded.replace("503", "409"),
+  deletionOverloaded.replace("chk_expired", "chk_other"),
+  deletionOverloaded.replace("coordinator_overloaded", "coordinator_unavailable"),
+  deletionOverloaded.replace(',"retryable":true', ""),
+  deletionOverloaded.replace("true", "false"),
+  deletionOverloaded.replace("true", '"true"'),
+  inspectionOverloaded.replace("GET", "POST"),
+  inspectionOverloaded.replace("503", "409"),
+  inspectionOverloaded.replace("chk_expired", "chk_other"),
+  inspectionOverloaded.slice(0, -1),
+])("keeps retrying unrelated deletion errors (%s)", async (stderr) => {
+  const s = scenario(() => commandResult({ code: 1, stderr }));
+  s.store.register(
+    "expired",
+    warmRecord({ image: warmImage("chk_expired"), operation: retirement }),
+  );
+  for (let i = 0; i < 3; i++) {
+    await s.provider.maintain!(context());
+  }
+  expect(s.checkpoints("delete")).toHaveLength(3);
+  expect(s.store.lookup("expired")?.operation).toEqual(retirement);
+});
+
 it("continues with surviving profiles when the next deferred key disappears", async () => {
   const s = slowRetirementScenario();
   s.store.register("a-blocked", warmRecord({ operation: retirement }));

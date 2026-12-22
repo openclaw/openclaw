@@ -15,6 +15,7 @@ import {
 } from "../pages/chat/session-message-cache.ts";
 import { gatewayHelloForMethods } from "../test-helpers/gateway-methods.ts";
 import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
+import { holdReconnectReply } from "../test-helpers/reconnect-reply.ts";
 import { renderSolidRef } from "../test-helpers/render-solid-ref.ts";
 import { waitForSolid } from "../test-helpers/solid-settle.ts";
 import { createMarkdownRef } from "./markdown-dom-ref.ts";
@@ -396,6 +397,24 @@ describe("SessionLinkTitler", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     await decorate(titler, sessionAnchor());
     expect(request).toHaveBeenCalledTimes(3);
+  });
+
+  it("defers automatic link resolution but lets an explicit lookup proceed", async () => {
+    const { host, titler, request } = createTitler();
+    request.mockResolvedValue({ ok: false });
+    const release = holdReconnectReply(titler.client!);
+    const first = renderMarkdown(
+      titler,
+      host,
+      "[First](/chat/main/3c4d5e6f) [Second](/chat/main/aabbccdd)",
+    )();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).not.toHaveBeenCalled();
+    await titler.decorate(first);
+    expect(request).toHaveBeenCalledOnce();
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(request).toHaveBeenCalledTimes(2);
   });
 
   it.each([false, true])("keeps unresolved URLs navigable (retired title: %s)", async (retired) => {

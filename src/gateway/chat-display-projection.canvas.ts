@@ -51,6 +51,19 @@ export function projectToolResultDetails(
   }
   const projected: Record<string, unknown> = {};
   const name = invocation.toolName ?? invocation.name;
+  if (
+    typeof name === "string" &&
+    isExecLikeToolName(name) &&
+    (record.host === "gateway" || isDisplayRouteIdentifier(record.nodeId, 4 + 48 * 9)) &&
+    (record.status === "running" || record.status === "completed" || record.status === "failed")
+  ) {
+    if (record.host === "gateway") {
+      projected.host = record.host;
+    } else {
+      projected.nodeId = record.nodeId;
+    }
+    projected.status = record.status;
+  }
   if (name === "browser" && (record.browserDownload === true || readRecord(record.download))) {
     projected.browserDownload = true;
   }

@@ -23,11 +23,9 @@ import { fetchRemoteDefault } from "./base-fetch.js";
 import type { ResolvedWorktreeBase } from "./base-ref.types.js";
 import { estimateWorktreeGitBytes } from "./capacity.js";
 import { withWorktreeGitConfig, worktreeHasGitlinks } from "./checkout-git-config.js";
-import { canPrepareOrdinaryTemplate } from "./checkout-policy-key.js";
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import { commandError, listGitWorktrees, requireGit, requireGitPath, runGit } from "./git.js";
 import { timeWorktreePreparationPhase } from "./preparation-timing.js";
-import type { WorktreeTemplateRecord } from "./template-registry.js";
 import type { CreateManagedWorktreeParams, WorktreeWaitBudget } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
@@ -113,78 +111,6 @@ export async function resolveWorktreeCreationBase(
         : await prepareLocalDefault(repoRoot, signal, commitGuard, "fast-forward");
     },
   );
-}
-
-// A ready template satisfies a default-branch create when its commit is on that branch, so the
-// create starts there without fetching even when origin is ahead; background refresh advances
-// the template. Explicit refs keep the resolving path; a pinned commit uses the template only
-// when it names that commit. A stale start keeps the default branch as its upstream, as Git's tracking would.
-export async function resolveTemplateBase(
-  repoRoot: string,
-  params: Pick<
-    CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "provisionIgnoredFiles"
-  >,
-  { commonDir, sourceCommit: commit }: Pick<WorktreeTemplateRecord, "commonDir" | "sourceCommit">,
-  { allowStale }: { allowStale: boolean },
-): Promise<(ResolvedWorktreeBase & { upstream?: string }) | undefined> {
-  if (params.checkoutCommit !== undefined) {
-    return params.checkoutCommit === commit
-      ? { commit, gitOperand: commit, recordRef: params.baseRef ?? commit }
-      : undefined;
-  }
-  // An explicit ref keeps the resolving path, which owns its fetch and freshness.
-  if (params.baseRef !== undefined) {
-    return undefined;
-  }
-  const options = { signal: params.signal, beforeRun: params.commitGuard };
-  const head = await runGit(
-    repoRoot,
-    ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
-    options,
-  );
-  const remoteRef = head.termination === "exit" && head.code === 0 ? head.stdout.trim() : "";
-  // Without a refresh owner nothing fetches for the template, so a remote default takes the
-  // ordinary path, which fetches it.
-  if (remoteRef && !allowStale) {
-    return undefined;
-  }
-  const defaultRef = remoteRef.replace(/^refs\/remotes\//u, "");
-  // Without origin/HEAD the default is known only when there is no origin remote at all.
-  if (!remoteRef && (await runGit(repoRoot, ["remote", "get-url", "origin"], options)).code === 0) {
-    return undefined;
-  }
-  const tips = await runGit(
-    repoRoot,
-    ["rev-parse", "--verify", "--end-of-options", `${remoteRef || "HEAD"}^{commit}`],
-    options,
-  );
-  if (tips.termination !== "exit" || tips.code !== 0) {
-    return undefined;
-  }
-  const tip = tips.stdout.trim();
-  // Only a repository with origin may start behind: background refresh advances that
-  // template. A local-only HEAD must match exactly.
-  if (
-    tip !== commit &&
-    (!remoteRef ||
-      (await runGit(repoRoot, ["merge-base", "--is-ancestor", commit, tip], options)).code !== 0)
-  ) {
-    return undefined;
-  }
-  if (!remoteRef) {
-    return { commit, gitOperand: commit, recordRef: "HEAD", noOrigin: true };
-  }
-  if (tip === commit) {
-    return { commit, gitOperand: remoteRef, recordRef: defaultRef };
-  }
-  if (
-    params.provisionIgnoredFiles !== false &&
-    !(await canPrepareOrdinaryTemplate(repoRoot, commonDir, tip, options))
-  ) {
-    return undefined;
-  }
-  return { commit, gitOperand: commit, recordRef: defaultRef, upstream: defaultRef };
 }
 
 export async function resolveWorktreeBase(

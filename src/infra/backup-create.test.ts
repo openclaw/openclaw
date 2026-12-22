@@ -1685,13 +1685,23 @@ describe("createBackupArchive", () => {
     "omits reinstallable runtime trees and plugin dependencies while keeping plugin files",
     withState(async (state) => {
       const outputDir = state.path("backups");
-      const managedRoots = ["dev", "git", "npm-runtime", "plugin-runtime-deps", "tmp", "tools"];
+      const managedRoots = [
+        ".pnpm-store",
+        "dev",
+        "git",
+        "npm-runtime",
+        "plugin-runtime-deps",
+        "tmp",
+        "tools",
+      ];
       const durablePaths = [
+        ".pnpm-store-backup",
         "developer",
         "dev-backup",
         "temporary",
         "tmp-data",
         "agents/main/agent/runtime-home/sessions",
+        "agents/main/agent/runtime-home/.pnpm-store",
         "agents/main/agent/runtime-home/tmp-data",
         "agents/main/agent/runtime-home/.tmp-data",
         "agents/main/agent/runtime-home/temporary",
@@ -1756,6 +1766,7 @@ describe("createBackupArchive", () => {
       async (state) => {
         const stateDir = state.stateDir;
         const workspaceDir = path.join(stateDir, "dev", "workspace");
+        const pnpmStoreWorkspaceDir = path.join(stateDir, ".pnpm-store", "workspace");
         const tmpWorkspaceDir = path.join(stateDir, "tmp", "workspace");
         const agentTempRoot = path.join(
           stateDir,
@@ -1777,6 +1788,8 @@ describe("createBackupArchive", () => {
         for (const [relativePath, contents] of [
           ["tools/oauth/credentials.json", "{}\n"],
           ["dev/workspace/AGENTS.md", "durable workspace\n"],
+          [".pnpm-store/workspace/AGENTS.md", "durable store-nested workspace\n"],
+          [".pnpm-store/cache/entry", "rebuildable package cache\n"],
           ["tmp/workspace/AGENTS.md", "durable tmp workspace\n"],
           [
             "agents/main/agent/runtime-home/.tmp/workspace/AGENTS.md",
@@ -1803,6 +1816,7 @@ describe("createBackupArchive", () => {
               defaults: { systemAgent: { agentId: "main" } },
               entries: {
                 main: { workspace: workspaceDir },
+                store: { workspace: pnpmStoreWorkspaceDir },
                 external: { workspace: externalTmpWorkspaceDir },
                 worker: { workspace: tmpWorkspaceDir },
                 nested: { workspace: agentTmpWorkspaceDir },
@@ -1831,6 +1845,8 @@ describe("createBackupArchive", () => {
         const entries = await listArchiveEntries(result.archivePath);
 
         expectArchivePath(entries, "/state/dev/workspace/AGENTS.md", true);
+        expectArchivePath(entries, "/state/.pnpm-store/workspace/AGENTS.md", true);
+        expectArchivePath(entries, "/state/.pnpm-store/cache/entry", false);
         expectArchivePath(entries, "/state/dev/workspace/workspace.sqlite", true);
         expectArchivePath(entries, "/state/tmp/workspace/AGENTS.md", true);
         expectArchivePath(

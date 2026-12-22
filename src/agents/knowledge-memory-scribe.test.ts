@@ -31,11 +31,14 @@ it("reports only the checkpoint outcomes observed during this Memory import", as
     await initial.observe({ completed: [file.path] }, file);
   }
   expect(initial.report()).toMatch(/done.*Processed 2 files/);
-  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: [] });
+  await initial.observe({ files: [{ path: "memory/2026-10-02.md" }], completed: [] });
   expect(initial.report()).toMatch(
     /^Scribe status: needs attention.*Couldn’t confirm whether 1 file finished copying/,
   );
-  await initial.observe({ files: [{ path: "DREAMS.md" }], completed: ["DREAMS.md"] });
+  await initial.observe({
+    files: [{ path: "memory/2026-10-02.md" }],
+    completed: ["memory/2026-10-02.md"],
+  });
   expect(initial.report()).toMatch(/^Scribe status: needs attention/);
 
   const rerun = createEmbeddedRunTerminalRetryState("memory").completionCheck!.memoryScribe!;
@@ -94,10 +97,10 @@ it("reports the saved-memory outcome independently of workspace progress", async
   expect(work.report()).toContain("Copied 2 saved memories.");
 });
 
-it("requires every listed note while allowing absent optional root files", async () => {
+it("requires every listed note while allowing an absent MEMORY.md", async () => {
   const work = createEmbeddedRunTerminalRetryState({
     kind: "memory",
-    sources: ["memory-md", "daily-notes", "dreams"],
+    sources: ["memory-md", "daily-notes"],
   }).completionCheck!.memoryScribe!;
   const daily = ["memory/2026-12-01.md", "custom-memory/client.md", "/shared/notes/client.md"];
   const first = { path: daily[0]!, sha256: "a" };
@@ -108,8 +111,8 @@ it("requires every listed note while allowing absent optional root files", async
     [first.path],
     async () => daily,
   );
-  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*DREAMS.md/);
-  await work.observe(checked, undefined, ["MEMORY.md", "DREAMS.md"]);
+  expect(work.report()).toMatch(/needs attention.*MEMORY.md.*memory notes/);
+  await work.observe(checked, undefined, ["MEMORY.md"]);
   expect(work.report()).toMatch(/^Scribe status: needs attention/);
   for (const path of daily.slice(1)) {
     expect(work.continueIncomplete("Scribe status: done")).toContain(path);

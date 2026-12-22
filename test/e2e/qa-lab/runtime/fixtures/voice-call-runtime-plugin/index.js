@@ -72,7 +72,7 @@ export default {
       }
       const session = issue({
         providerName: "twilio",
-        callId,
+        callId: call.providerCallId,
         from: call.from,
         to: call.to,
         direction: call.direction,

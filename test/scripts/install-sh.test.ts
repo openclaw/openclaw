@@ -84,7 +84,7 @@ describe("install.sh", () => {
     expect(result.status).toBe(2);
     expect(result.stderr).toBe("");
     const output = stripVTControlCharacters(result.stdout);
-    expect(output).toContain("FAQ: https://docs.openclaw.ai/start/faq");
+    expect(output).toContain("FAQ: https://docs.openclaw.ai/help/faq");
     expect(output).toContain("Missing value for --install-method");
     expect(output.match(/Support: https:\/\/community\.openclaw\.ai\//g)).toHaveLength(2);
   });
@@ -1625,6 +1625,23 @@ EOF
     },
   );
 
+  it("previews missing macOS prerequisites without provisioning them", () => {
+    const result = runSuccessfulInstall(
+      `${strictInstaller}
+      parse_args --npm --dry-run
+      OSTYPE=darwin
+      cd "$HOME"
+      PATH="$HOME"
+      main`,
+    );
+    expect(result.stderr).toBe("");
+    const plan = stripVTControlCharacters(result.stdout);
+    expect(plan).toContain("Node.js: not on PATH");
+    expect(plan).toContain("Git: not on PATH; install Git");
+    expect(plan).toContain("Homebrew: install if needed for Node.js or Git");
+    expect(plan).toContain("OpenClaw: install globally with npm");
+  });
+
   it.each([
     { name: "flag", args: "--dry-run", dryRunEnv: "0", dryRun: true },
     { name: "environment", args: "", dryRunEnv: "1", dryRun: true },
@@ -2264,6 +2281,16 @@ EOF
     expect(result.stdout).toMatch(
       /install_homebrew\s+run_quiet_step:Installing Git brew install git/,
     );
+  });
+
+  it("stops when npm is missing even if Node.js is compatible", () => {
+    const result = runInstallShell(`${strictInstaller}
+      ln -s "${nodeExecutable}" "$HOME/node"
+      ln -s "$(command -v cut)" "$HOME/cut"
+      PATH="$HOME" NVM_DIR="" OS=linux INSTALL_METHOD=npm ensure_node
+    `);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("Install npm");
   });
 
   it.each([
@@ -4811,6 +4838,73 @@ describe("install.sh duplicate OpenClaw install detection", () => {
     expect(result.status).toBe(0);
     const stdinState = readFileSync(marker, "utf8").trim();
     expect(stdinState).toBe("ISOLATED");
+  });
+});
+
+describe("install.sh Windows-side OpenClaw on WSL", () => {
+  function writeOpenClawShim(dir: string, windowsShim: boolean) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "openclaw"), "#!/bin/sh\necho fixture-openclaw\n");
+    chmodSync(join(dir, "openclaw"), 0o755);
+    if (windowsShim) {
+      writeFileSync(join(dir, "openclaw.cmd"), "@ECHO off\r\n");
+    }
+  }
+
+  it("treats only a Windows npm shim on PATH as a fresh install on WSL", () => {
+    const tmp = tempDirs.make("openclaw-install-wsl-shim-");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    const linuxBin = join(tmp, "linux-bin");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(linuxBin, false);
+    const result = runSuccessfulInstall(`${strictInstaller}
+      ui_info() { printf 'info:%s\\n' "$*"; }
+      report() { if check_existing_openclaw; then echo "$1=existing"; else echo "$1=fresh"; fi; }
+      is_wsl() { return 0; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report wsl-windows-only
+      PATH=${JSON.stringify(`${windowsBin}:${linuxBin}:/usr/bin:/bin`)} report wsl-with-linux
+      is_wsl() { return 1; }
+      PATH=${JSON.stringify(`${windowsBin}:/usr/bin:/bin`)} report not-wsl
+    `);
+    expect(result.stdout).toContain("wsl-windows-only=fresh");
+    expect(result.stdout).toContain("wsl-with-linux=existing");
+    expect(result.stdout).toContain("not-wsl=existing");
+    expect(result.stdout.match(/Existing OpenClaw installation detected/g)).toHaveLength(2);
+  });
+
+  it("preserves upgrades for a native WSL npm prefix on a mounted drive", () => {
+    const result = runSuccessfulInstall(`${strictInstaller}
+      WSL_DISTRO_NAME=Ubuntu
+      type() { echo /mnt/c/wsl-npm/bin/openclaw; }
+      check_existing_openclaw
+    `);
+    expect(result.stdout).toContain("Existing OpenClaw installation detected, upgrading");
+  });
+
+  it("names the openclaw that still runs in the installing shell", () => {
+    const tmp = tempDirs.make("openclaw-install-shadow-");
+    const home = join(tmp, "home");
+    const windowsBin = join(tmp, "AppData", "Roaming", "npm");
+    writeOpenClawShim(windowsBin, true);
+    writeOpenClawShim(join(home, ".npm-global", "bin"), false);
+    const warn = (originalPath: string) =>
+      runSuccessfulInstall(
+        `${strictInstaller}
+        ORIGINAL_PATH=${JSON.stringify(originalPath)}
+        warn_shell_path_missing_dir "$HOME/.npm-global/bin" "npm global bin dir"`,
+        { HOME: home, PATH: "/usr/bin:/bin", SHELL: "/bin/bash", NVM_DIR: "" },
+      ).stdout;
+
+    const shadowed = warn(`${windowsBin}:/usr/bin:/bin`);
+    expect(shadowed).toContain("PATH missing npm global bin dir");
+    expect(shadowed).toContain(
+      `Until then, openclaw in this shell runs a different install: ${join(windowsBin, "openclaw")}`,
+    );
+    expect(shadowed.indexOf("Until then")).toBeGreaterThan(shadowed.indexOf("export PATH="));
+
+    const clean = warn("/usr/bin:/bin");
+    expect(clean).toContain("PATH missing npm global bin dir");
+    expect(clean).not.toContain("Until then");
   });
 });
 

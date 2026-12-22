@@ -77,7 +77,7 @@ Select **+** beside the composer for attachments and session capabilities. Chat 
 
 #### Compress to fit
 
-When a video exceeds the attachment limit or remaining batch budget, select **Compress to fit** to prepare a smaller copy on your device. Nothing uploads until you send. The copy keeps the displayed orientation, limits the longest edge to 1920 pixels and the frame rate to 30 fps, and must fit the per-file and batch limits. The original file is never changed. On failure, the card offers **Retry compression**; removing the file cancels preparation. If it still fails, trim the video, choose a smaller file, or try another browser.
+For videos exceeding either limit, choose **Compress to fit**. The local copy preserves orientation, capped at 1920 pixels on the longest edge and 30 fps. File and remaining batch limits apply. Nothing uploads until you send. Remove the file to cancel. If **Retry compression** fails, trim the video, choose a smaller file or switch browsers.
 
 #### Video preparation compatibility
 
@@ -95,7 +95,7 @@ The worker prefers MP4 when the browser's H.264 (and AAC, for audio) encoders ar
 Highlight text in a message to attach it to a message:
 
 - **Add to chat** stages the passage with an optional comment in the main composer. Enter saves; Shift+Enter adds a line. Saving does not send.
-- **Ask in side chat** stages it in [Side chat](#side-chat). With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
+- **Ask in side chat** opens [Side chat](#side-chat) with the passage quoted. With the Home agent sidebar open beside another chat, this becomes **Add to Home agent**.
 - **New session** opens the launcher with the passage attached; starting the session sends it as a quote with a link back to its source.
 
 Click a saved comment's marker to edit or delete it; the comment count offers **Remove all comments** (not undoable). Sent passages appear as quotes followed by your comment.
@@ -140,9 +140,22 @@ The Context panel shows remaining space and reserve when a prompt budget is know
 
 When the provider reports a prompt cache lifetime, the Usage table shows **Prompt cache**: `warm for 2:30`, `warm until 2:31 PM` (over five minutes left), `expired`, or `—` during a run. `/usage` reports the same.
 
+### Send a recording
+
+Look for **Audio input** in the model picker. Support varies by connection. Drop WAV or MP3 files in Chat or New Session, even with Labs off. Unsupported destinations or uploads totaling over 16 MiB use [ordinary file handling](/nodes/audio) for the whole batch.
+
+**Settings → Labs → Audio recordings** affects only the microphone (off by default). When enabled:
+
+- **Record audio** captures a clip. **Send** while recording, stop to review, or press **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including remote workspaces and device folders.
+
+The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
+
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
+
 ### Voice dictation
 
-Click the microphone to dictate into the draft and again to stop and keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
+Turn **Audio recordings** off to always dictate. Click the microphone to start and again to keep the text; **Escape** discards the recording. Recording continues in the background, though browsers may suspend it, especially on mobile. Choose **+ → Microphone options** or the microphone caret to select an input for dictation and Talk.
 
 If the connection drops while dictating in an existing chat, the Gateway can finish transcribing received audio. Reopen the conversation in the same browser and account to recover the text into the composer. The Gateway holds it in memory for up to 30 minutes; it does not survive a Gateway restart. Recovery never sends a message.
 
@@ -185,7 +198,7 @@ Tool calls group into activity rows that name the action and target, such as **R
 - Workflow and Code Mode calls show their children nested under the operation. Native Codex Code Mode calls show **run JavaScript** without a purpose; **Tool input** shows the source and **Raw details** the original response.
 - Retries stay in the working row (**Retrying…**, **Retrying in …s**, **Trying fallback model…**).
 
-In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Live turns, turns without an answer, and turns that handed off with `sessions_yield` stay expanded.
+In completed dashboard turns answered by OpenAI models, commentary, reasoning, and tool activity fold into one **Worked for…** disclosure above the answer, showing time from your message to the last recorded output. Other models keep work inline. Work stays expanded until the answer arrives, even across pauses and resumes.
 
 #### Inline command trail
 
@@ -203,9 +216,9 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 
 - When a reply fails, the transcript shows a short notice where the reply would appear; partial replies are kept. Identical consecutive failures share one notice with a count.
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
-- When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
+- Keep chat open to retry your message once at the provider’s reset time. **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching models cancels the timer; on another provider, choose **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
-- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. **Copy message text** copies your submitted text (not files) without sending it.
+- While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. Use **Copy as markdown** on your message to copy the text without resending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
 - Retained partial replies from an aborted, timed-out, or canceled run show **Interrupted**. If a reply cannot be saved, stopping still succeeds with a save warning; copy any text you want to keep.
 - Archived sessions stay readable; unarchive to continue.
@@ -267,13 +280,13 @@ Include a short `accTitle` and a plain-language `accDescr` (one-line `accDescr: 
 
 Click the diagram, or press **Enter** or **Space**, to open the zoomable viewer. **Diagram options** switches to source or **Expand diagram**; the copy button copies the Mermaid source. Diagrams are rendered by Pele, so layout can differ from Mermaid.js. Rendering starts when the fence closes. Invalid or overly complex diagrams keep their source with an error. Diagram source cannot run scripts, load external images, or add CSS.
 
-If the renderer fails to load or times out, reload the dashboard and check proxy authentication. The page fetches `assets/pele.min-*.js` and `assets/frame-*.js` with its normal cookies, including under `gateway.controlUi.basePath`; check the browser Network panel for those requests being blocked or redirected to a login page. With a custom `gateway.controlUi.root` or dev server whose `index.html` does not declare the renderer script hashes, the scripts load from an isolated frame without `SameSite=Lax` or `SameSite=Strict` cookies, so a cookie-authenticated proxy must allow those two static assets without cookies.
+For renderer failures or timeouts, reload and check proxy authentication. Check the Network panel for blocked requests or login redirects on `assets/pele.min-*.js` and `assets/frame-*.js`. Both normally use page cookies, including under `gateway.controlUi.basePath`. If a custom `gateway.controlUi.root` or dev server omits renderer hashes from `index.html`, an isolated frame loads both without `SameSite=Lax` or `SameSite=Strict` cookies. Allow cookie-free access to those two assets.
 
 <a id="source-previews-and-copying-code" />
 
 ### Code, links, and sources
 
-- **Copy code** preserves leading whitespace and the final newline. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
+- **Copy code** preserves the source's indentation and trailing newlines. It omits the extra newline before the closing fence. Long lines in user-message code can toggle between wrapping and horizontal scrolling.
 - Hover an external link to preview its title, description, and image, subject to **Automatically Fetch Link Favicons** (see [the privacy details](/web/control-ui/security-model#content-security-policy)).
 - Completed replies can show a **Sources** strip for links that match `web_search` or `web_fetch` results from the same run. Previews reuse retrieved content.
 - Hover a `SKILL.md` link to preview the installed skill's source.
@@ -345,15 +358,15 @@ Omit `channel` and `target` to reply to the current conversation. ClawHub suppli
 
 ## Side chat
 
-Side chat answers questions about the selected session and its project without entering or interrupting the main run. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side` (optionally followed by a question) in the main composer.
+Side chat lets you ask a question beside the current conversation without interrupting it. Open it from **Panels**, with Shift-Command-S (Apple) or Ctrl-Shift-S, or by typing `/btw` or `/side`. Add a question after either command to send it in Side chat.
 
-- Each question is a read-only fork of the session, like [`/btw`](/tools/btw): the session's model, system prompt, tools, and the history the model currently sees (after compaction, a summary plus recent messages), so it reuses the session's prompt cache. Earlier questions in the thread ride along as reference text. It never enters `chat.history`.
-- Read-only tools (file reads, session history, web reads) run only when you could run the session's main chat yourself; viewers and invited participants get answers from the conversation alone. Sessions on a native runtime, such as Codex, answer without tools, because their own tools cannot be limited to reads.
-- Side chat needs at least one saved message in the session. Send one in the main chat, then ask again.
-- Each person has a private thread per session; connections without a personal identity (such as a shared Gateway token) share one. Threads live in Gateway memory and are cleared by **Clear side chat**, closing the desktop tab, a Gateway restart, idle expiry, or resetting or deleting the session.
-- The Control UI keeps the latest 24 turns. Longer answers are shortened to fit 48 KiB per exchange, and older exchanges drop out of the thread once all of them together pass 48 KiB, so follow-ups can only refer to what is still there. Each connection can ask 4 questions a minute, and the Gateway 12; extra questions are refused with a retry time. After a minute, it shows **Still waiting for an answer**; each question has a five-minute limit. **Stop side chat answer** stops just that question.
-- Its toolbar attaches images, suggests emoji, dictates, and picks a model for Side chat only. **Default** is the session's model; another model answers without the session's cached prefix, so the first question costs more. Effort and speed follow the session. An image needs an image-capable model; otherwise Side chat refuses and points at the picker.
-- Runtimes that cannot fork a chat (CLI backends without fork support) refuse with a message that points at the model picker.
+Select a passage and choose **Ask in side chat**. Add a comment and press Enter or click the send arrow to send the quote and comment together. Leave the comment blank and press Enter to type below the quote in the Side chat composer. Nothing is sent until you submit that draft.
+
+Side chat starts with the conversation so far, through the last completed reply if the agent is busy. It uses that history as background and answers your question rather than continuing the original task. The original chat keeps its draft and doesn't receive your question or the reply.
+
+The pane header shows **Side chat** followed by the conversation title when available. Select **Show context** to read the earlier messages or **Hide context** to collapse them again. Hiding messages doesn't change what the agent can see.
+
+Side chat has the usual permissions and model controls. Closing the pane leaves the conversation in the sidebar. Archive it when you're done. On narrow screens, only the active pane appears.
 
 ### Session headline
 
@@ -406,6 +419,8 @@ The header's **Panels** control opens session tools such as Files, Terminal, Bro
 ### Session details
 
 **Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
+
+On desktop, **Participants** keeps the people list and profile links together. When at least two signed-in people have sent messages, hover over or select the message bubble to see their recorded counts, highest first. The total includes your messages and excludes agent replies. Older sessions may have incomplete counts. The bubble stays hidden when the participant list is incomplete.
 
 Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
 
@@ -499,7 +514,7 @@ Above the composer, choose **Steer** on a queued message, the pencil to edit, or
 
 ## Delivery and Gateway API
 
-- Messages show **Sending…** until acknowledged, **Waiting to send** while delivery starts or replays after reconnect, and **Waiting for reconnect** while offline. Rejected messages show **Not sent** with **Retry** and **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
+- Messages that start a turn appear at full brightness right away. A follow-up sent during a turn stays dimmed until the agent receives it. **Waiting for reconnect** means you’re offline. For **Not sent**, choose **Retry** or **Discard**. See [Offline and reconnect](/web/control-ui/offline-and-reconnect).
 - `chat.send` is non-blocking: it returns `{ runId, status: "started" }` and streams through `chat` events. Re-sending with the same `idempotencyKey` returns the cached acknowledgment, `{ runId, status: "in_flight" }`, or `{ runId, status: "ok" }`; reusing it with different content returns `chat-request-conflict`.
 - `chat.history` is rebuilt from the durable transcript and strips directive tags (such as `[[reply_to_*]]`), plain-text tool-call XML, model control tokens, and `NO_REPLY`-only answers. See [WebChat](/web/webchat).
 - `chat.message.get` fetches a full transcript entry by `sessionKey`, `agentId`, and `messageId`.

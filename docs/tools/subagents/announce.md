@@ -74,8 +74,12 @@ execution host reject stale work.
 When the completion turn cannot run or does not consume the result (the wake is
 refused, aborted, or the delivery path fails), OpenClaw appends the child's end
 state to the requester transcript once, as model-visible history, and settles the
-delivery. There is no retry. The entry names the child label, session, and run,
-and its status:
+delivery. While a requester turn is running, OpenClaw keeps the result owed and
+appends the entry after that turn ends, so the entry never lands in the middle of
+the turn's history and the prompt cache stays valid. Until the entry lands, a
+finished (not paused) child's result also appears in each turn's
+`Child results awaiting delivery` prompt context, which shows up to eight results. An owed result survives a Gateway restart. The entry names the child label, session, and run, and its
+status:
 
 - `completed`, with the child's result (at most 8,000 characters per child and
   32,000 per entry; a truncated result from a kept child says to ask the child for
@@ -93,10 +97,10 @@ resume the child, start a new one, or ignore it. A deleted requester receives
 nothing.
 
 If no requester turn is running, the Control UI also shows a **System** row for an
-undelivered result, a failed child, or a paused child that needs input. The row
-does not include the result. For known AI service failures it gives a plain
-reason, for example `because the AI service reached its usage limit`. The raw
-error is in the Gateway log entry `Subagent status appended to requester history`.
+undelivered result or failure ("Task update saved.") or a paused child that needs
+input ("A task needs your input."). The row does not include the task prompt,
+result, or delivery error. It is not added for results the requester has already
+consumed or that were already delivered.
 
 A completion turn that fails before it starts still gives the user an outcome:
 one failure notice in the requester's channel, or, for a direct-message

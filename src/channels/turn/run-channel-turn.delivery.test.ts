@@ -26,6 +26,7 @@ import type { PluginRuntime } from "../../plugins/runtime/types.js";
 import { createPluginRecord } from "../../plugins/status.test-helpers.js";
 import { createSuiteTempRootTracker } from "../../test-helpers/temp-dir.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
+import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import type { ChannelPlugin } from "../plugins/types.plugin.js";
 import {
@@ -508,8 +509,7 @@ describe("channel turn delivery", () => {
           ? [dispatcherSettlement, channelSettlement]
           : [channelSettlement, dispatcherSettlement]),
       ]);
-      expect(onDelivered).not.toHaveBeenCalled();
-      expect(emitMessageSent).not.toHaveBeenCalled();
+      expectNoCalls(onDelivered, emitMessageSent);
     },
   );
 
@@ -523,9 +523,7 @@ describe("channel turn delivery", () => {
       { OriginatingTo: "chat-1" },
       { channel: "whatsapp" },
     );
-    expect(runMessageSending).not.toHaveBeenCalled();
-    expect(durable).not.toHaveBeenCalled();
-    expect(deliver).not.toHaveBeenCalled();
+    expectNoCalls(runMessageSending, durable, deliver);
     expect(onDelivered).toHaveBeenCalledWith(reply, finalInfo, {
       visibleReplySent: false,
       suppression: { reason: "no_visible_payload" },
@@ -688,8 +686,7 @@ describe("channel turn delivery", () => {
       },
       { channel: "tlon", accountId: "acct" },
     );
-    expect(deliver).not.toHaveBeenCalled();
-    expect(runMessageSending).not.toHaveBeenCalled();
+    expectNoCalls(deliver, runMessageSending);
     const request: DurableSendRequest = {
       channel: "tlon",
       to: "chat/~nec/general",

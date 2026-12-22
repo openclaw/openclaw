@@ -18,13 +18,13 @@ import { useMockCleanup } from "../test-helpers/mock-cleanup.ts";
 import { mountSolid } from "../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../test-helpers/solid-settle.ts";
+import { backgroundImageOpacityLimit } from "./session-background-contrast.ts";
 import { SessionBackground } from "./session-background-host.tsx";
 import { readBackgroundImage } from "./session-background-image.ts";
 import {
   createBackgroundLayoutRef,
   SessionBackgroundLayoutScope,
 } from "./session-background-layout-context.tsx";
-import { backgroundImageOpacityLimit } from "./session-background-opacity.ts";
 import { SessionBackgroundView } from "./session-background-view.tsx";
 
 const image = (background: HTMLElement) => background.querySelector("img");

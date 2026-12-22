@@ -133,6 +133,6 @@ Custom summary construction belongs to a [context engine](/concepts/context-engi
 
 A degraded checkpoint always produces a visible warning, even with `notifyUser: false`.
 It names the possible loss of older details, identifiers, or pending requests.
-When older history was already outside the loaded view, it says so plainly and
-confirms that saved history was not deleted. The transcript's
+If older history is still missing after reload, the warning confirms that saved
+history was not deleted. The transcript's
 `details.qualityDegraded` and `details.historyDropped` fields preserve that distinction.

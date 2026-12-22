@@ -27,14 +27,18 @@ Enabling browser control gives the model a real browser. If that profile already
 - Keep Gateway and node hosts tailnet-only; avoid exposing browser control ports to LAN or public internet.
 - Disable browser proxy routing when not needed (`gateway.nodes.browser.mode="off"`).
 - Chrome MCP existing-session mode is not "safer" - it can act as you in whatever that host Chrome profile can reach.
-- Browser Relay Authentication v2 never sends the persistent extension relay
+- Browser Relay Authentication v3 never sends the persistent extension relay
   key. The extension and external CDP clients verify a signed server challenge
   before returning a short-lived, one-time, connection-bound HMAC proof. Proofs
-  bind the protocol version, role, transport, method, resource, flow, profile,
-  and relay instance; replay on the same or another socket fails.
+  bind the protocol version, intended listener, role, transport, method, resource,
+  flow, profile, and relay instance; replay on the same or another socket fails.
+- Existing v2 clients remain supported without a deadline. They lack listener
+  binding. Update the host and every client to use v3. Upgraded clients
+  remember which connections require v3. The legacy setting below controls
+  a separate authentication method.
 - `browser.extensionRelay.allowLegacyAuth` defaults to `true` for one migration
   window. This temporarily accepts old Bearer, Basic, and token-subprotocol
-  relay clients. Update every relay client, then set it to `false`. V2 clients
+  relay clients. Update every relay client, then set it to `false`. V3 clients
   never downgrade after a failed proof or unsupported response.
 - Chrome extension pairing stores its access mode in extension-owned Chrome
   storage, not Gateway config. **All tabs** exposes every eligible ordinary tab
@@ -113,7 +117,7 @@ prepares it again.
 
 Direct navigation to private/internal destinations stays blocked unless you explicitly opt in or configure a destination exception.
 
-- Default: `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset, so direct navigation to private/internal/special-use destinations stays blocked. Legacy alias `allowPrivateNetwork` still accepted.
+- Default: `browser.ssrfPolicy.dangerouslyAllowPrivateNetwork` unset, so direct navigation to private/internal/special-use destinations stays blocked. The retired `allowPrivateNetwork` key is invalid; rename it to `dangerouslyAllowPrivateNetwork`.
 - Existing-session reads and guarded actions check the current page after waiting for other Chrome MCP operations. If a page changes during the check or capture, OpenClaw rejects the affected result. Take a new snapshot and try again.
 - CDP and Playwright document reads check the committed main document that produces the result. A screenshot waiting for an element may follow an allowed navigation. OpenClaw rejects a denied or unidentified main document before returning or saving its content. Response-body reads use the producing document's recorded origins, including observed redirects. Navigating the tab afterward does not change those origins. These checks cannot undo browser requests already sent.
 - **Default-mode redirect limitation:** Chrome MCP (`existing-session`) and raw CDP fallback check the requested and final URLs, without inspecting intermediate redirects. A permitted public URL can redirect to a private destination before the final-URL check rejects the result. That rejection cannot undo a request already sent.

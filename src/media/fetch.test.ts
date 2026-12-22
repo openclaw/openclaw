@@ -57,7 +57,7 @@ async function listFiles(dir: string) {
   });
 }
 
-function mediaRequest(overrides: Partial<Parameters<typeof saveRemoteMedia>[0]> = {}) {
+function mediaRequest(overrides: Partial<Parameters<typeof saveRemoteMedia>[0]>) {
   return {
     url: "https://example.com/file.bin",
     lookupFn: makeLookupFn(),
@@ -184,7 +184,6 @@ describe("readRemoteMediaBuffer", () => {
       ssrfPolicy: { allowedHostnames: ["files.example.test"], allowRfc2544BenchmarkRange: true },
     }).catch((failure: unknown) => failure);
     expect(error).toBeInstanceOf(Error);
-    expect(String(error)).not.toContain(botToken);
     expect(String(error)).toBe(expectedErrorText);
   });
 

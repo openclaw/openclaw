@@ -193,7 +193,7 @@ Choose a mode from the chat composer's **Permissions** menu. On wider web compos
 
 For the OpenClaw native runtime, pending approvals from the old permissions are canceled, not granted. Changing permissions does not undo completed writes or other side effects. Commands and background processes that have already started are not rolled back.
 
-Active CLI-backed runs also keep their old permissions until they finish. OpenClaw saves the change, and the next turn uses it. Runs whose entire agent executes on a worker (`worker-turn`) do not support permission changes while active: OpenClaw rejects the change before saving it. Stop the task, change permissions, then continue in the same session. Worker placements that run only remote commands (`remote-exec`) follow the behavior of their locally running agent runtime.
+Active CLI-backed runs also keep their old permissions until they finish. OpenClaw saves the change, and the next turn uses it. Sessions placed on a paired device or cloud worker follow the behavior of their agent runtime, because the turn runs on the Gateway.
 
 `/codex permissions default` and `/codex permissions yolo` use the same session
 permission-change owner as the Control UI. The reply says that the change applies

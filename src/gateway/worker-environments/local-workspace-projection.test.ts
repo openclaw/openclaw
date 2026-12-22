@@ -9,8 +9,13 @@ import {
   withinTest,
 } from "../../../test/helpers/promise.js";
 import type { SandboxBackendHandle } from "../../agents/sandbox/backend-handle.types.js";
+import { nativeWorktreeFilesystem } from "../../agents/worktrees/filesystem-native.js";
 import { requireGit } from "../../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../../agents/worktrees/registry.test-support.js";
+import {
+  finishRetiredCheckoutForExpiryFixture,
+  waitForRetiredCheckoutCleanup,
+} from "../../agents/worktrees/service.test-support.js";
 import { clearRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import * as fsSafe from "../../infra/fs-safe.js";
@@ -174,6 +179,18 @@ it.each(["canonical", "projection"] as const)(
 );
 
 it("reuses warm workspaces and reconciles edits", () => proveWarmWorkspaceReuse(owner));
+
+it("cleans checkout files with the enclosing projection staging directory", async () => {
+  const remove = vi.spyOn(nativeWorktreeFilesystem, "remove");
+  const projection = await prepare();
+  const parent = path.dirname(projection);
+  const stagingRemovals = remove.mock.calls
+    .map(([destination]) => destination)
+    .filter((destination) => destination.startsWith(path.join(parent, ".prepare-")));
+  expect(stagingRemovals.map(path.dirname)).toEqual([parent]);
+  expect((await fs.readdir(parent)).filter((entry) => entry.startsWith(".prepare-"))).toEqual([]);
+  await expectText(projection, "source.txt", "original\n");
+});
 
 it("isolates cold capacity", ({ signal }) => proveColdPreparationCapacityIsolation(owner, signal));
 
@@ -911,6 +928,7 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
   const projection = await prepare();
   const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
   expect(removed.removed).toBe(true);
+  await finishRetiredCheckoutForExpiryFixture(owner.worktree);
   expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
   const gitWorker = await import("../../infra/git-worker.js");
   using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
@@ -919,25 +937,42 @@ it("waits between failed scheduled expiry checks but allows immediate manual rec
   expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
   expect(manifestReads()).toHaveLength(0);
 
-  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
-    removedAt: Date.now() - retentionMs - 1,
-  });
+  const removedAt = Date.now() - retentionMs - 1;
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, { removedAt });
   await writeText(projection, "source.txt", "unaccepted edit\n");
   const scheduled = () => service.collectArtifacts({ admitOrphanRemoval: () => true });
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
-  const deferred = await scheduled();
-  expect(deferred.issues).toContainEqual(
-    expect.objectContaining({ id: owner.worktree.id, stage: "snapshots", outcome: "deferred" }),
-  );
+  const expectDeferred = async () => {
+    const deferred = await scheduled();
+    expect(deferred.issues).toContainEqual(
+      expect.objectContaining({ id: owner.worktree.id, stage: "snapshots", outcome: "deferred" }),
+    );
+    expect(deferred.failedCount).toBe(0);
+  };
+  await expectDeferred();
   expect(manifestReads()).toHaveLength(1);
   const now = performance.now.bind(performance);
   using clock = vi.spyOn(performance, "now");
   clock.mockImplementation(() => now() + 31 * 60_000);
   expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  clock.mockImplementation(() => now() + 62 * 60_000);
+  await expectDeferred();
+  expect(manifestReads()).toHaveLength(2);
+  clock.mockImplementation(() => now() + 154 * 60_000);
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  clock.mockImplementation(() => now() + 185 * 60_000);
+  await expectDeferred();
+  clock.mockImplementation(() => now() + 215 * 60_000);
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+    removedAt: removedAt - 1,
+  });
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
   expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
   await writeText(projection, "source.txt", "original\n");
   expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
-  expect(manifestReads()).toHaveLength(3);
+  expect(manifestReads()).toHaveLength(6);
   expect(await readProjection()).toBeUndefined();
 });
 
@@ -991,6 +1026,7 @@ it.each([
       mode === "corrupt baseline retention" ||
       mode === "revoked retention"
     ) {
+      await waitForRetiredCheckoutCleanup(owner.worktree);
       await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
         removedAt: Date.now() - retentionMs - 1,
       });

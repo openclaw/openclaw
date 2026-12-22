@@ -68,22 +68,29 @@ export type GatewayClientInfo = {
   instanceId?: string;
 };
 
+export const LONG_OPERATION_RECEIPTS = "long-operation-receipts-v1";
 export const OPTIONAL_AUTH_ACCOUNT_NAME_CAP = "optional-auth-account-name";
 
 export const GATEWAY_CLIENT_CAPS = {
+  HELLO_FEATURE_CATALOG: "hello-feature-catalog-v1",
   AGENT_KIND: "agent-kind",
   APPROVALS: "approvals",
   APPROVAL_REVIEW_EVIDENCE: "approval-review-evidence",
+  CHAT_CURSOR_COMMANDS_ON_DEMAND: "chat-cursor-commands-on-demand",
   CHAT_ONLY_ASSISTANT_TEXT: "chat-only-assistant-text",
+  CHAT_SEND_TIMING: "chat-send-timing",
   CHAT_VIDEO_UPLOAD: "chat-video-upload",
   CHAT_QUEUE_STATUS: "chat-queue-status",
   CHAT_HISTORY_QUEUE_OBSERVATION: "chat-history-queue-observation",
+  CHAT_HISTORY_COMPACT_DELTA: "chat-history-compact-delta-v1",
+  CHAT_HISTORY_SILENT_REPLY: "chat-history-silent-reply",
   EXEC_APPROVALS: "exec-approvals",
   HEALTH_SUMMARY: "health-summary",
   HELLO_HEALTH_ON_DEMAND: "hello-health-on-demand",
   HELLO_PRESENCE_SELF: "hello-presence-self",
   INLINE_WIDGETS: "inline-widgets",
   INVITE_PENDING_PROFILES: "invite-pending-profiles",
+  LONG_OPERATION_RECEIPTS,
   MODEL_CATALOG_SNAPSHOT: "model-catalog-snapshot",
   MODEL_SELECTION_POLICY: "model-selection-policy",
   MODEL_WAIT_STATUS: "model-wait-status",
@@ -105,6 +112,7 @@ export const GATEWAY_CLIENT_CAPS = {
   SHUTDOWN_UPDATE_RUN_ID: "shutdown-update-run-id",
   PLUGIN_APPROVALS: "plugin-approvals",
   PRESENCE_DELTAS: "presence-deltas",
+  PRESENCE_ON_DEMAND: "presence-on-demand",
   TASK_SUGGESTIONS: "task-suggestions",
   TEMPLATE_GREETING_PENDING: "template-greeting-pending",
   TEMPLATE_SCRIPTS: "template-scripts",
@@ -115,7 +123,9 @@ export const GATEWAY_CLIENT_CAPS = {
   COMPACT_TOOL_EVENTS: "compact-tool-events",
   UI_AGENT_GITHUB_SETTINGS: "ui-agent-github-settings",
   UI_COMMANDS: "ui-commands",
+  UI_DESKTOP_COMMANDS: "ui-desktop-commands",
   ULTRAFAST: "ultrafast",
+  UPDATE_HOST_INSTALL: "update-host-install",
   USAGE_REFRESHING: "usage-refreshing",
 } as const;
 

@@ -340,6 +340,7 @@ it("reanchors across roots without reopening or blocking clicks", async () => {
 it("keeps native Tab entry and exit tied to the real cross-root invoker", async () => {
   const trigger = append(document.body, "input"),
     next = append(document.body, "input");
+  // A direct child of the shadow root uses the host's focus scope, not the invoker's.
   const { surface, owner, binding } = popup(append(shadow("closed"), "div"));
   const input = append(surface, "input");
   owner.bindTrigger(trigger);

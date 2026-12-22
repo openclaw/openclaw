@@ -66,8 +66,8 @@ describe("maybeSendAckReaction", () => {
 
   it.each([
     [undefined, { emoji: "🔥" }, ""],
-    [" ", { emoji: "🔥" }, "🔥"],
-    [" ", undefined, "👀"],
+    [" ", { emoji: "🔥" }, ""],
+    [" ", undefined, ""],
     [" ✅ ", { emoji: "🔥" }, "✅"],
   ] as const)(
     "resolves configured emoji %j and identity %j to %j",

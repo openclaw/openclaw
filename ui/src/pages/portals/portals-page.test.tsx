@@ -213,14 +213,16 @@ it.each(["catalogued", "uncatalogued", "unsupported"])(
     expectText(page).not.toContain("Ask the agent to start a portal:");
     expect(source.request).not.toHaveBeenCalled();
     source.updateSnapshot({ phase: "connected", hello });
-    await waitForText(page, "Ask the agent to start a portal:");
     if (mode === "unsupported") {
+      await waitForText(page, "This Gateway doesn’t support portals.");
+      expectText(page).not.toContain("Ask the agent to start a portal:");
+      expectText(page).not.toContain("Show me in a portal.");
+      expect(source.request).not.toHaveBeenCalled();
+    } else {
+      await waitForText(page, "Ask the agent to start a portal:");
       expectText(page).toContain("Show me in a portal.");
       expectText(page).toContain("Start the application in a portal.");
       expectText(page).toContain("Make the server available in a portal.");
-      expectText(page).toContain("This Gateway doesn’t support portals.");
-      expect(source.request).not.toHaveBeenCalled();
-    } else {
       await waitForRequest(source, "portal.list", {});
       expect(source.request).toHaveBeenCalledOnce();
     }

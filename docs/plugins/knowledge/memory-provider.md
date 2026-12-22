@@ -51,6 +51,11 @@ records:
 - Health reports scoped vault and ontology validation. Host status handles opened
   with `purpose: "status"` (doctor, CLI status) receive readiness only: no record
   counts, scope, IDs, or paths.
+- Shared writes (`store(request)`) are advertised alongside `capabilities.storeFields`
+  only when `writesEnabled` is true, the caller holds write authority, and the session
+  supplies `resolveUserMessageExcerpt`. Each call revalidates write admission (including
+  conversation grant downgrades to read-only), requires a host-verified `excerpt` and
+  valid claim `kind`, and runs Knowledge's native `remember` contradiction checks.
 
 The capability declares `knowledge_grep`, `knowledge_lookup`, and
 `knowledge_record` as recall tools. [Active Memory](/concepts/active-memory)
@@ -159,7 +164,10 @@ excerpt is exactly the approved summary.
 
 Project recall and Knowledge prompt hooks share one second of preparation wait
 per turn. When a hook runs out of time, the turn continues without its context
-and logs a hook timeout. If project recall runs out of time, the turn continues
+and logs a hook timeout. After the wait is spent, other Knowledge hooks are
+skipped, and the standing memory index is added only if it is already cached.
+These skips are logged at debug level.
+If project recall runs out of time, the turn continues
 without project candidates and emits a `diagnostic.phase.completed`
 event named `project-memory.recall`, with `outcome: skipped`,
 `reason: budget_exceeded`, and the elapsed time. Cold vault scans can exceed

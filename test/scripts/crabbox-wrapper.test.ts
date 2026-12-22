@@ -1122,7 +1122,11 @@ if (entry === ${JSON.stringify(implementationPath)}) {
     const child = spawn(command, args, options);
     if (${checkoutMissing} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
       child.on("message", (message) => {
-        if (message !== "ready") setImmediate(() => fs.writeFileSync(${JSON.stringify(nativeExitPath)}, JSON.stringify(message)));
+        if (message !== "ready") setImmediate(() => {
+          const temporary = ${JSON.stringify(nativeExitPath)} + "." + process.pid;
+          fs.writeFileSync(temporary, JSON.stringify(message));
+          fs.renameSync(temporary, ${JSON.stringify(nativeExitPath)});
+        });
       });
     }
     if (${receiptFailure} && args?.[0]?.endsWith("crabbox-staging-writer-owner.js")) {
@@ -4101,7 +4105,7 @@ console.error = function (...args) {
       name: "bootstraps Bun for AWS macOS script-stdin bun shebangs",
       input: ["#!/usr/bin/env bun", "console.log(Bun.version);"].join("\n"),
       includes: [
-        "bun_version=1.4.4",
+        "bun_version=1.5.0",
         'npm install --global --prefix "$bun_root" --fetch-timeout=120000 --fetch-retries=2 --fetch-retry-mintimeout=2000 --fetch-retry-maxtimeout=15000 "bun@${bun_version}"',
         "bun --version >&2 || return 1",
       ],

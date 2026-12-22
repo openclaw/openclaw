@@ -146,6 +146,8 @@ OPENCLAW_STATE_DIR=~/.openclaw-rescue \
 openclaw gateway --port 19789
 ```
 
+Set both paths in the environment that starts the second Gateway, as absolute paths, rather than through an included config file. Otherwise, it can confirm an update meant for the primary Gateway.
+
 ## Quick checks
 
 ```bash

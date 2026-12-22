@@ -32,6 +32,21 @@ it.each<{
   cause: string;
 }>([
   {
+    label: "unwritable prefix",
+    result: { status: "failed", reason: "prefix-not-writable" },
+    cause: "permission-denied",
+  },
+  {
+    label: "insufficient install space",
+    result: { status: "failed", reason: "insufficient-install-space" },
+    cause: "disk-full",
+  },
+  {
+    label: "Node compatibility check",
+    result: { status: "failed", reason: "node-engine-mismatch" },
+    cause: "node-unsupported",
+  },
+  {
     label: "success",
     result: { status: "succeeded" },
     cause: "none",
