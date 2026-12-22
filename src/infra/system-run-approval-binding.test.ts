@@ -343,6 +343,8 @@ describe("mutable file operand binding", () => {
     "checks startup and expansion inputs before binding an assignment wrapper",
     async () => {
       await withTempDir("approval-startup-", async (cwd) => {
+        const env = { PATH: `${cwd}${path.delimiter}${systemPath}` };
+        await fsp.writeFile(path.join(cwd, "zsh"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
         await fsp.writeFile(path.join(cwd, "=task"), "true\n");
         await fsp.writeFile(path.join(cwd, "task.sh"), "true\n");
         for (const text of [
@@ -352,12 +354,17 @@ describe("mutable file operand binding", () => {
           const result = await prepareSystemRunMutableFileBinding({
             command: { kind: "shell", text },
             cwd,
+            env,
           });
-          expect(result.ok, text).toBe(false);
+          expect(result, text).toMatchObject({
+            ok: false,
+            message: expect.stringContaining("cannot safely bind"),
+          });
         }
         const quoted = await bind(
           { kind: "shell", text: "zsh -f -o EQUALS -c 'PATH=bin; /bin/sh \"=task\"'" },
           cwd,
+          env,
         );
         expect(scriptPaths(quoted)).toEqual([path.join(cwd, "=task")]);
       });
