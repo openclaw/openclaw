@@ -154,6 +154,7 @@ function splitQuotedArgs(
     if (
       rejectShellSyntax &&
       (ch === "#" ||
+        ch === "^" ||
         (ch === "=" &&
           (!wordStarted || raw[i - 1] === "=" || (buf.endsWith(":") && buf.includes("=")))))
     ) {

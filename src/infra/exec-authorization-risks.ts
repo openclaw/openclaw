@@ -107,7 +107,13 @@ export function hasUnquotedShellExpansionSource(value: string, zsh = false): boo
     if (atWordStart && (char === "~" || (zsh && char === "="))) {
       return true;
     }
-    if (char === "{" || char === "*" || char === "?" || char === "[" || (zsh && char === "#")) {
+    if (
+      char === "{" ||
+      char === "*" ||
+      char === "?" ||
+      char === "[" ||
+      (zsh && (char === "#" || char === "^"))
+    ) {
       return true;
     }
     assignmentLike ||= zsh && char === "=";

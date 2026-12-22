@@ -381,7 +381,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       // file. Anything else keeps the unbound wrapper result.
       const text = extractShellWrapperInlineCommand(argv) ?? "";
       const zsh =
-        /[=#]/u.test(text) &&
+        /[=#^]/u.test(text) &&
         path.basename(resolveExecWrapperTrustPlan(argv).argv[0] ?? "") === "zsh";
       const expansions = new Set<number>();
       const expanded = (index: number) => {

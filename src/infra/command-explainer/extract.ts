@@ -87,8 +87,8 @@ type ShellAttributes = ShellOptions & {
 type FunctionAction =
   | {
       update: (shell: ShellAttributes, conditional: boolean, locals?: FunctionLocals) => void;
-      unset?: boolean;
-      readsParameter?: boolean;
+      builtin?: string;
+      parameterFailure?: "required" | "nounset";
       conditional: boolean;
     }
   | {
@@ -569,13 +569,37 @@ function shoptSetArguments(args: string[]) {
     );
 }
 
-function declarationHasArrayKey({ node, value }: CommandArgument) {
-  const initializer = node.type === "variable_assignment" ? node.childForFieldName("value") : null;
-  if (initializer?.type === "array") {
-    return hasArrayKey(initializer);
+function declarationRisks(parsed: CommandArgv) {
+  let unknown = parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment");
+  const expanded = new Set<string>();
+  for (const { node, value } of parsed.arguments) {
+    const initializer =
+      node.type === "variable_assignment" ? node.childForFieldName("value") : null;
+    if (initializer?.type === "array") {
+      unknown ||= hasArrayKey(initializer);
+      continue;
+    }
+    const word = initializer && shellWordValue(initializer);
+    const text = word?.value ?? value.replace(/^\w+\+?=/u, "");
+    const compound = text.startsWith("(");
+    unknown ||= compound && /[(\s]\[/u.test(text) && /\]\+?=/u.test(text);
+    if (word?.kind === "dynamic" || (compound && /[$<>]\(|\$\{|\$\[|`/u.test(text))) {
+      expanded.add(value);
+    }
   }
-  const text = initializer ? shellWordValue(initializer).value : value.replace(/^\w+\+?=/u, "");
-  return text.startsWith("(") && /[(\s]\[/u.test(text) && /\]\+?=/u.test(text);
+  return { unknown, expanded };
+}
+
+function parameterFailure(node: TreeSitterNode) {
+  let readsParameter = false;
+  for (const part of node.descendantsOfType(["simple_expansion", "expansion"])) {
+    const operator = part.childForFieldName("operator")?.text;
+    if (operator === ":?" || operator === "?") {
+      return "required";
+    }
+    readsParameter ||= !operator || !/^:?[+-]$/u.test(operator);
+  }
+  return readsParameter ? "nounset" : undefined;
 }
 
 function recordStandaloneAssignment(
@@ -643,7 +667,7 @@ function recordStandaloneAssignment(
   const array = value?.type === "array";
   calls.push({
     conditional,
-    readsParameter: !loop && node.descendantsOfType(["simple_expansion", "expansion"]).length > 0,
+    parameterFailure: loop ? undefined : parameterFailure(node),
     update(attributes) {
       if (prior) {
         Object.assign(context, prior);
@@ -959,6 +983,7 @@ function visitNode(
     recordStandaloneAssignment(node, state, span, output, calls, conditional);
   } else if (
     node.type === "unset_command" &&
+    node.firstChild?.text === "unset" &&
     !conditional &&
     node.namedChildren.every((child) => child.type === "variable_name" || child.text === "-v")
   ) {
@@ -967,7 +992,7 @@ function visitNode(
         const name = child.text;
         calls.push({
           conditional,
-          unset: true,
+          builtin: "unset",
           update(shell, uncertain) {
             if (!uncertain && !variableState(shell, name)?.readOnly) {
               shell.variables.set(name, { exported: false });
@@ -1013,7 +1038,7 @@ function visitNode(
       if (state.assignmentContext) {
         step.assignmentContext = state.assignmentContext;
       }
-      if (/[=#]/u.test(step.text)) {
+      if (/[=#^]/u.test(step.text)) {
         step.zshEquals =
           !state.shellArgv[0] || normalizeExecutableToken(state.shellArgv[0]) === "zsh";
       }
@@ -1037,17 +1062,11 @@ function visitNode(
           builtin === "local" ||
           builtin === "readonly"
         ) {
-          const unknown =
-            parsed.dynamicArguments.some((arg) => arg.node.type !== "variable_assignment") ||
-            parsed.arguments.some(declarationHasArrayKey);
-          const expanded = new Set(
-            parsed.dynamicArguments
-              .filter((arg) => arg.node.childForFieldName("value")?.type !== "array")
-              .map((arg) => arg.value),
-          );
+          const { unknown, expanded } = declarationRisks(parsed);
           const wrapper = state.outerWrapper;
           calls.push({
             conditional,
+            parameterFailure: parameterFailure(node),
             update(shell, uncertain, locals) {
               if (wrapper && unknown) {
                 wrapper.assignment = "opaque";
@@ -1063,6 +1082,7 @@ function visitNode(
           ];
           calls.push({
             conditional,
+            builtin: step.executable,
             update(shell, uncertain) {
               const next = resolvePosixShellOptions(options, shell);
               Object.assign(shell, uncertain ? possibleOptions(next, shell) : next);
@@ -1246,12 +1266,15 @@ function applyShellActions(
     const { definitions, inspected } = scope;
     const conditional = frame.conditional || Boolean(action.conditional);
     if ("update" in action) {
-      if (action.readsParameter && scope.nounset && scope.traps.has("EXIT")) {
+      if (
+        scope.traps.has("EXIT") &&
+        (action.parameterFailure === "required" ||
+          (action.parameterFailure === "nounset" && scope.nounset))
+      ) {
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
-      if (!action.unset || !definitions.has("unset")) {
-        action.update(scope, conditional, (frame.enclosing ?? frame).locals);
-      }
+      const shadowed = action.builtin !== undefined && definitions.has(action.builtin);
+      action.update(scope, conditional || shadowed, (frame.enclosing ?? frame).locals);
       inspected.clear();
     } else if ("step" in action) {
       if (action.step && variableState(scope, "AWKPATH")?.exported) {

@@ -506,7 +506,8 @@ export function resolveProgramFile(
       separateValue &&
       argv[index + 1]?.startsWith("-") &&
       (index === backupSuffix ||
-        (awk && executable !== "gawk" && flag !== "-F" && flag !== "-v" && flag !== "-f"))
+        (executable === "sed" && flag === "-l") ||
+        (awk && executable !== "gawk" && token !== "-F" && token !== "-v" && token !== "-f"))
     ) {
       return "ambiguous";
     }

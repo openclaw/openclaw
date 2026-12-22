@@ -399,6 +399,8 @@ describe("mutable file operand binding", () => {
     ["gawk", "-e 1 -f rules.awk ' input.txt '", "rules.awk"],
     ["gawk", "-e 1 -f rules.awk input.txt", "rules.awk"],
     ["gawk", "-F -f -f ./rules.awk input.txt", "rules.awk"],
+    ["awk", "-F -f -f ./rules.awk input.txt", "rules.awk"],
+    ["sed", "-l 60 -f ./rules.sed input.txt", "rules.sed"],
     ["gawk", "-Ffoo -f ./rules.awk", "rules.awk"],
     ["gawk", "-vfoo=1 -f ./rules.awk", "rules.awk"],
     ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
@@ -427,6 +429,10 @@ describe("mutable file operand binding", () => {
     ["sed -i -f ./one -ie -f ./two input.txt", false],
     ["awk -E./one -f ./two input.txt", false],
     ["awk -f ./one -e -f ./two input.txt", false],
+    ["awk -f ./one -sF -f ./two input.txt", false],
+    ["awk -f ./one -sv -f ./two input.txt", false],
+    ["sed -l -f ./one -f ./two input.txt", false],
+    ["sed -f ./one -l -- -f ./two input.txt", false],
     ["sed -i -e -f ./one -f ./two input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
@@ -512,30 +518,32 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32").each(["", "x=local; "])(
-    "checks Zsh extended glob program selection after %j",
-    async (prefix) => {
-      await withTempDir("approval-zsh-", async (cwd) => {
-        for (const name of ["awk", "zsh", "abc", "ab#c", "input"]) {
-          await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
-        }
-        const env = { PATH: cwd + ":/bin" };
-        const shell = prefix + "zsh -f -o EXTENDED_GLOB -lc ";
-        for (const payload of ["awk -f ./ab#c input | cat", "awk -f ./ab#c input"]) {
-          const command = { kind: "shell" as const, text: shell + "'" + payload + "'" };
-          expect(
-            (await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok,
-            payload,
-          ).toBe(false);
-        }
-        const text = shell + "'awk -f \"./ab#c\" input'";
-        const binding = await bind({ kind: "shell", text }, cwd, env);
-        expect(scriptPaths(binding)).toEqual([path.join(cwd, "ab#c")]);
-        await fsp.writeFile(path.join(cwd, "ab#c"), "changed");
-        await expectRevalidation(binding, cwd, false);
-      });
-    },
-  );
+  it.runIf(process.platform !== "win32").each([
+    ["ab#c", ""],
+    ["ab#c", "x=local; "],
+    ["^skip", ""],
+    ["^skip", "x=local; "],
+  ])("checks Zsh extended glob program %s after %j", async (pattern, prefix) => {
+    await withTempDir("approval-zsh-", async (cwd) => {
+      for (const name of ["awk", "zsh", "abc", pattern, "input"]) {
+        await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
+      }
+      const env = { PATH: cwd + ":/bin" };
+      const shell = prefix + "zsh -f -o EXTENDED_GLOB -lc ";
+      const program = "awk -f ./" + pattern + " input";
+      for (const payload of [program + " | cat", program]) {
+        const command = { kind: "shell" as const, text: shell + "'" + payload + "'" };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok, payload).toBe(
+          false,
+        );
+      }
+      const text = shell + "'awk -f \"./" + pattern + "\" input'";
+      const binding = await bind({ kind: "shell", text }, cwd, env);
+      expect(scriptPaths(binding)).toEqual([path.join(cwd, pattern)]);
+      await fsp.writeFile(path.join(cwd, pattern), "changed");
+      await expectRevalidation(binding, cwd, false);
+    });
+  });
 
   it.runIf(process.platform !== "win32")(
     "checks the login shell's program selection and preserves literal equals paths",
