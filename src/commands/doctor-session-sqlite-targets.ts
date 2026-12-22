@@ -115,6 +115,17 @@ export function createMigrationTargetInput(
   };
 }
 
+export function resolveStrictDoctorSessionSqliteStorePath(
+  store: string | undefined,
+): string | undefined {
+  if (store !== undefined && !store.trim()) {
+    throw new Error(
+      "--session-sqlite-store must not be empty. Supply a store path or omit --session-sqlite-store.",
+    );
+  }
+  return store;
+}
+
 export function resolveStrictDoctorSessionSqliteAgentId(
   agent: string | undefined,
 ): string | undefined {
@@ -208,11 +219,12 @@ export function resolveDoctorSessionSqliteTargets(params: {
   store?: string;
 }): { targets: SessionStoreTarget[]; knownTargets?: SessionStoreTarget[] } {
   const strictAgentId = resolveStrictDoctorSessionSqliteAgentId(params.agent);
-  if (params.store) {
+  const store = resolveStrictDoctorSessionSqliteStorePath(params.store);
+  if (store !== undefined) {
     return {
       targets: resolveSessionStoreTargets(
         params.cfg,
-        { store: params.store, agent: params.agent, allAgents: params.allAgents },
+        { store, agent: params.agent, allAgents: params.allAgents },
         { env: params.env },
       ),
     };
