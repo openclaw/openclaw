@@ -586,9 +586,9 @@ export default defineSingleProviderPluginEntry({
           const auth = ctx.resolveProviderAuth(PROVIDER_ID);
           let discoveryApiKey = auth.discoveryApiKey;
           if (!discoveryApiKey) {
+            const { isProviderAuthError, resolveApiKeyForProvider } =
+              await import("openclaw/plugin-sdk/provider-auth-runtime");
             try {
-              const { resolveApiKeyForProvider } =
-                await import("openclaw/plugin-sdk/provider-auth-runtime");
               discoveryApiKey = (
                 await resolveApiKeyForProvider({
                   provider: PROVIDER_ID,
@@ -598,8 +598,11 @@ export default defineSingleProviderPluginEntry({
                   ...(auth.profileId ? { profileId: auth.profileId, lockedProfile: true } : {}),
                 })
               )?.apiKey;
-            } catch {
-              return null;
+            } catch (error) {
+              if (isProviderAuthError(error, "missing-provider-auth")) {
+                return null;
+              }
+              throw error;
             }
           }
           const apiKey = auth.apiKey ?? discoveryApiKey;

@@ -6,7 +6,13 @@ import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalo
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const providerAuthRuntimeMocks = vi.hoisted(() => ({ resolveApiKeyForProvider: vi.fn() }));
+const providerAuthRuntimeMocks = vi.hoisted(() => ({
+  resolveApiKeyForProvider: vi.fn(),
+  isProviderAuthError: (error: unknown, code: string) =>
+    error instanceof Error && error.name === "ProviderAuthError" && "code" in error
+      ? error.code === code
+      : false,
+}));
 
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => providerAuthRuntimeMocks);
 
@@ -455,6 +461,31 @@ describe("ClawRouter plugin", () => {
     expect(new Headers(fetchCall?.[1]?.headers).get("Authorization")).toBe(
       "Bearer resolved-proxy-key",
     );
+  });
+
+  it("reports key resolution failures to discovery and stays quiet without a key", async () => {
+    const fetchMock = mockCatalogAuth();
+    const context = {
+      ...catalogContext("unused"),
+      resolveProviderAuth: () => ({
+        apiKey: undefined,
+        discoveryApiKey: undefined,
+        mode: "api_key" as const,
+        source: "profile" as const,
+      }),
+    };
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      new Error("secret provider timed out"),
+    );
+    await expect(provider?.catalog?.run(context)).rejects.toThrow("secret provider timed out");
+    providerAuthRuntimeMocks.resolveApiKeyForProvider.mockRejectedValueOnce(
+      Object.assign(new Error("No API key found"), {
+        name: "ProviderAuthError",
+        code: "missing-provider-auth",
+      }),
+    );
+    expect(await provider?.catalog?.run(context)).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("surfaces catalog authentication failures", async () => {
