@@ -8,17 +8,17 @@ import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import { isTrustedSafeBinPath } from "./exec-safe-bin-trust.js";
-import {
-  extractBindableShellWrapperInlineCommand,
-  normalizeExecutableToken,
-  POSIX_PARSEABLE_SHELL_WRAPPERS,
-  unwrapKnownShellMultiplexerInvocation,
-} from "./exec-wrapper-resolution.js";
+import { normalizeExecutableToken } from "./exec-wrapper-tokens.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   resolveExecutablePathAsync as resolveExecutableCandidatePath,
   resolveExecutablePathCandidate,
 } from "./executable-path.js";
+import {
+  extractBindableShellWrapperInlineCommand,
+  POSIX_PARSEABLE_SHELL_WRAPPERS,
+  unwrapKnownShellMultiplexerInvocation,
+} from "./shell-wrapper-resolution.js";
 import { getWindowsProgramFilesRoots } from "./windows-install-roots.js";
 
 export type ExecutableResolution = {
@@ -486,7 +486,7 @@ const compiledAllowlistEntries = new WeakMap<
 
 function prepareAllowlistEntry(entry: ExecAllowlistEntry, pattern: string) {
   let prepared = compiledAllowlistEntries.get(entry);
-  const literal = entry.source === "allow-always";
+  const literal = entry.source === "allow-always" && path.isAbsolute(pattern);
   if (
     prepared?.pattern !== pattern ||
     prepared.literal !== literal ||

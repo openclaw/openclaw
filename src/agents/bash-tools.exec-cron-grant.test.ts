@@ -76,11 +76,11 @@ const callGatewayToolMock = vi.hoisted(() =>
 
 vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/exec-approvals.js")>()),
-  evaluateShellAllowlistWithAuthorization: () => ({
+  evaluateShellAllowlistWithAuthorization: ({ command }: { command: string }) => ({
     allowlistMatches: [],
     analysisOk: true,
     allowlistSatisfied: true,
-    segments: [{ resolution: null, argv: allowlistSegment.argv }],
+    segments: [{ raw: command, resolution: null, argv: allowlistSegment.argv }],
     segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
     segmentSatisfiedBy: [],
   }),
