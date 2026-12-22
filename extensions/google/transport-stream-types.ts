@@ -68,6 +68,7 @@ export type GoogleSseAttempt =
   | { type: "timeout" };
 
 export type GoogleSseAttemptParams = {
+  kind: CanonicalGoogleTransportApi;
   guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
   url: string;
   headers: Record<string, string>;

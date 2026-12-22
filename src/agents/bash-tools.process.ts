@@ -39,6 +39,7 @@ import {
   hasExitWake,
   renderExecExitLabel,
 } from "./bash-tools.exec-output.js";
+import { PROCESS_ACTION_GUIDANCE, PROCESS_TOOL_ACTIONS } from "./bash-tools.process-actions.js";
 import { ProcessToolOutputSchema } from "./bash-tools.process-schema.js";
 import {
   isProcessObservationAction,
@@ -77,11 +78,6 @@ const DEFAULT_LOG_TAIL_LINES = 200;
 const DEFAULT_INPUT_WAIT_IDLE_MS = 15_000;
 const MIN_INPUT_WAIT_IDLE_MS = 1_000;
 const MAX_INPUT_WAIT_IDLE_MS = 10 * 60 * 1000;
-const PROCESS_TOOL_ACTIONS = (
-  processSchema.properties.action as typeof processSchema.properties.action & {
-    enum: readonly string[];
-  }
-).enum;
 type ProcessToolAction = (typeof PROCESS_TOOL_ACTIONS)[number];
 const pollScopeByAssistantMessage = new WeakMap<object, object>();
 
@@ -378,7 +374,7 @@ export function createProcessTool(
       const action = (args as { action?: unknown }).action;
       if (!PROCESS_TOOL_ACTIONS.includes(action as ProcessToolAction)) {
         return failText(
-          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}`,
+          `Invalid process action. Expected one of: ${PROCESS_TOOL_ACTIONS.join(", ")}. ${PROCESS_ACTION_GUIDANCE}`,
         );
       }
       if (defaults?.readOnly && !isProcessObservationAction(args)) {
@@ -525,7 +521,7 @@ export function createProcessTool(
             if (signal?.reason instanceof ToolInterruptedByUser) {
               return runningSessionResult(
                 scopedSession,
-                `Poll ended early for a new message. Background process ${sessionId} keeps running; use process poll to check it or process kill to stop it.`,
+                `Poll ended early for a new message. Background process ${sessionId} keeps running; poll this session again to check it, or kill it to stop it.`,
               );
             }
             if (signal?.aborted) {
@@ -721,8 +717,7 @@ export function createProcessTool(
         }
 
         case "kill":
-        case "clear":
-        case "remove": {
+        case "clear": {
           assertCurrent();
           if (scopedSession) {
             const controlError = sessionControlError(scopedSession);
@@ -731,32 +726,25 @@ export function createProcessTool(
             }
             if (params.action === "clear") {
               return failText(
-                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill or remove to stop it.`,
+                `Session ${sessionId} is still running and cannot be cleared. Wait for it to finish, or use kill to stop it.`,
               );
             }
-            const removing = params.action === "remove";
             if (!cancelBackgroundExecSession(scopedSession.id)) {
               return failText(
-                `Unable to ${removing ? "remove" : "terminate"} session ${sessionId}: no active supervisor cancellation handle. Use process poll to check whether it is already exiting.`,
+                `Unable to terminate session ${sessionId}: no active supervisor cancellation handle. Poll this session to check whether it is already exiting.`,
               );
             }
             assertSelectedCurrent(scopedSession);
-            if (removing) {
-              scopedSession.backgrounded = false;
-              deleteSession(sessionId);
-            }
             resetPollRetrySuggestion(sessionId);
             return textResult(
-              removing
-                ? `Removed session ${sessionId} from the process list. Termination was requested but is not yet confirmed.`
-                : `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+              `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
               {
                 status: "completed",
                 sessionId,
                 name: deriveSessionName(scopedSession.command),
                 cancellationRequested: true,
                 terminationConfirmed: false,
-                ...(!removing ? { followUp: { action: "poll", sessionId } } : {}),
+                followUp: { action: "poll", sessionId },
               },
             );
           }
@@ -776,10 +764,7 @@ export function createProcessTool(
             resetPollRetrySuggestion(sessionId);
             assertSelectedCurrent(scopedFinished);
             deleteSession(sessionId);
-            return textResult(
-              `${params.action === "clear" ? "Cleared" : "Removed"} session ${sessionId}.`,
-              { status: "completed" },
-            );
+            return textResult(`Cleared session ${sessionId}.`, { status: "completed" });
           }
           return failText(missingProcessMessage(sessionId));
         }

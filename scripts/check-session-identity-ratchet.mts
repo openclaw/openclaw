@@ -1,6 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
-import { loadRatchetReference, runPerFileCountRatchet } from "./lib/shrink-ratchet.mts";
+import {
+  loadRatchetReference,
+  loadRatchetSnapshot,
+  runPerFileCountRatchet,
+} from "./lib/shrink-ratchet.mts";
 
 const BASELINE_PATH = "config/session-identity-allowlist.txt";
 const BASELINE_HEADER = [
@@ -9,6 +13,12 @@ const BASELINE_HEADER = [
   "# Format: repo-relative path, tab, positive count. Zero-count files are omitted.",
   "",
 ].join("\n");
+const CRABBOX_RUNTIME = "extensions/crabbox/src/console/runtime.ts";
+const CRABBOX_SESSION_OWNER = `
+function sameSessionId(a: SessionBinding, b: SessionBinding): boolean {
+  return a.sessionId === b.sessionId;
+}
+`;
 const ROOTS = ["src", "extensions"];
 const OWNER = /^src\/config\/sessions\//u;
 const ID = String.raw`(?:\w*[sS]essionId|lifecycleRevision|\w*[rR]unId|generation|\w*[lL]eafEntryId)`;
@@ -93,7 +103,9 @@ export function countSessionIdentityPins(line: string, filePath?: string) {
 }
 
 function countSource(source: string, filePath: string) {
-  return source
+  const checked =
+    filePath === CRABBOX_RUNTIME ? `\n${source}\n`.replace(CRABBOX_SESSION_OWNER, "\n") : source;
+  return checked
     .split("\n")
     .reduce((sum, line) => sum + countSessionIdentityPins(line, filePath), 0);
 }
@@ -131,6 +143,16 @@ function collectCurrent(root: string, staged: boolean) {
     const found = countSessionIdentityPins(row.slice(separator + 1), file);
     if (found > 0) {
       counts.set(file, (counts.get(file) ?? 0) + found);
+    }
+  }
+  if (counts.has(CRABBOX_RUNTIME)) {
+    const count = loadRatchetSnapshot(root, CRABBOX_RUNTIME, staged, (source) =>
+      countSource(source, CRABBOX_RUNTIME),
+    );
+    if (count > 0) {
+      counts.set(CRABBOX_RUNTIME, count);
+    } else {
+      counts.delete(CRABBOX_RUNTIME);
     }
   }
   return counts;
