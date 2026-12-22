@@ -392,6 +392,46 @@ it.each([false, true])(
   },
 );
 
+it.each(["grant", "auth", "device"] as const)(
+  "keeps the original requester source when a timing redeclaration changes its %s",
+  async (change) => {
+    const { cron, storePath } = await setup();
+    const input = declaration({ agentId: "ops" });
+    const source: NonNullable<CronAddOptions["operatorSource"]> = {
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: "original",
+      snapshot: operatorRecoverySnapshotFixture("owner", "original", {
+        grant: { pluginId: "fixture-policy", grantId: "original" },
+      }),
+    };
+    const { id } = await add(cron, input, { operatorSource: source });
+    const before = (await storedJob(storePath, id)).operatorSource!.source;
+    const replacement = operatorRecoverySnapshotFixture("owner", "renewed", {
+      grant: { pluginId: "fixture-policy", grantId: change === "grant" ? "different" : "original" },
+      ...(change === "auth"
+        ? {
+            authPolicy: {
+              generation: "",
+              grantGeneration: "renewed",
+              role: "operator",
+              authMethod: "trusted-proxy",
+              verifiedIdentity: "owner@example.test",
+            },
+          }
+        : {}),
+      ...(change === "device" ? { device: { deviceId: "different", key: "ab".repeat(32) } } : {}),
+    });
+    await add(
+      cron,
+      { ...input, schedule: { kind: "every", everyMs: 7_200_000 } },
+      { operatorSource: { ...source, sourceRunId: "replacement", snapshot: replacement } },
+    );
+    expect((await storedJob(storePath, id)).operatorSource!.source).toEqual(before);
+  },
+);
+
 it("requires the saved Shared owner lineage for executable redeclarations", async () => {
   const { cron, storePath } = await setup();
   const input = declaration({ agentId: "ops" });

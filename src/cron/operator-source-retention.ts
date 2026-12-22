@@ -37,6 +37,28 @@ function sameRequester(
   );
 }
 
+function controlSourceGrant(snapshot: OperatorRunRecoverySnapshot) {
+  if (snapshot.sourceIngress === "principal") {
+    return {
+      sourceIngress: snapshot.sourceIngress,
+      grant: snapshot.grant,
+      ingress: snapshot.ingress,
+    };
+  }
+  const {
+    generation: _generation,
+    grantGeneration: _grantGeneration,
+    fallbackCredentialGeneration: _fallbackCredentialGeneration,
+    ...authPolicy
+  } = snapshot.authPolicy;
+  return {
+    sourceIngress: snapshot.sourceIngress,
+    grant: snapshot.grant,
+    authPolicy,
+    device: snapshot.device,
+  };
+}
+
 export function retainCronOperatorSource(params: {
   job: CronStoredJob;
   currentExecutionRevision: string;
@@ -100,6 +122,11 @@ export function retainCronOperatorSource(params: {
     fresh &&
     compatibleRequester &&
     (sameDevice || replaceRemovedDevice) &&
+    (replaceRemovedDevice ||
+      isDeepStrictEqual(
+        controlSourceGrant(previous.source.snapshot),
+        controlSourceGrant(fresh.snapshot),
+      )) &&
     (previous.source.kind === "gateway" || replaceRemovedDevice)
   ) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
