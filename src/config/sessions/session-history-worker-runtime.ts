@@ -20,6 +20,7 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { prepareSessionTranscriptReadTargetCore } from "./session-accessor.transcript-read-target.js";
 import { readRestoredSessionTranscript } from "./session-cold-storage-read.js";
+import { observeSessionHistoryRead } from "./session-history-read-spans.js";
 import type {
   SessionHistoryDelta,
   SessionHistorySubagentFacts,
@@ -42,7 +43,10 @@ import {
   withSessionHistoryWorkerDatabase,
   type SessionHistoryWorkerDatabase,
 } from "./session-transcript-worker-runtime.js";
-import type { SessionTranscriptHistoryWorkerInput } from "./session-transcript-worker.types.js";
+import type {
+  SessionHistoryReadTiming,
+  SessionTranscriptHistoryWorkerInput,
+} from "./session-transcript-worker.types.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
 type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataWorkerResult;
@@ -50,6 +54,8 @@ type ForegroundHistoryResult = SessionHistoryWorkerResult | SessionColdMetadataW
 type QueuedHistoryRead = {
   promise: Promise<ForegroundHistoryResult>;
   remainingReaders: number;
+  timed: boolean;
+  timing?: SessionHistoryReadTiming;
 };
 type AdmittedSessionHistoryDelta = SessionHistoryDelta & { assertCurrent: () => void };
 const queuedHistoryReads = new Map<string, QueuedHistoryRead>();
@@ -59,10 +65,12 @@ let pendingHistoryBytes = 0;
 function receivePage(
   queued: QueuedHistoryRead,
   signal?: AbortSignal,
+  observation?: ReturnType<typeof observeSessionHistoryRead>,
 ): Promise<ForegroundHistoryResult> {
   queued.remainingReaders++;
   return queued.promise.then(
     (page) => {
+      observation?.finish("ok", queued.timing);
       queued.remainingReaders--;
       signal?.throwIfAborted();
       if (queued.remainingReaders === 0) {
@@ -94,6 +102,7 @@ function receivePage(
       return structuredClone(page);
     },
     (error: unknown) => {
+      observation?.finish("error", queued.timing);
       queued.remainingReaders--;
       if (error instanceof SessionHistoryDeltaPreparationError) {
         signal?.throwIfAborted();
@@ -113,12 +122,24 @@ function readQueuedHistory(
   signal?: AbortSignal,
 ): Promise<ForegroundHistoryResult> {
   signal?.throwIfAborted();
+  const observation =
+    input.kind === "history-page" &&
+    (input.request.kind === "rpc" || input.request.kind === "delta")
+      ? observeSessionHistoryRead()
+      : undefined;
   const existing = queuedHistoryReads.get(key);
   if (existing) {
-    return receivePage(existing, signal);
+    if (observation) {
+      existing.timed = true;
+    }
+    return receivePage(existing, signal, observation);
   }
   const pending = createDeferredCore<ForegroundHistoryResult>();
-  const queued = { promise: pending.promise, remainingReaders: 0 };
+  const queued: QueuedHistoryRead = {
+    promise: pending.promise,
+    remainingReaders: 0,
+    timed: observation !== undefined,
+  };
   queuedHistoryReads.set(key, queued);
   const forget = () => {
     if (queuedHistoryReads.get(key) === queued) {
@@ -128,10 +149,16 @@ function readQueuedHistory(
   const operation =
     input.kind === "cold-metadata"
       ? owner.readColdMetadata({ sessionId: input.sessionId, env: input.env })
-      : owner.run(() => {
-          forget();
-          return input;
-        }, key.length * 2);
+      : owner.run(
+          () => {
+            forget();
+            return queued.timed ? { ...input, timed: true } : input;
+          },
+          key.length * 2,
+          (timing) => {
+            queued.timing = timing;
+          },
+        );
   void operation.then(
     (result) => {
       forget();
@@ -142,7 +169,7 @@ function readQueuedHistory(
       pending.reject(error);
     },
   );
-  return receivePage(queued, signal);
+  return receivePage(queued, signal, observation);
 }
 
 function captureHistoryRequest(request: SessionHistoryWorkerRequest): SessionHistoryWorkerRequest {
