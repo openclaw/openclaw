@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { createAdmittedRunOperatorAuthority as createTestOperatorAuthority } from "../../../agents/admitted-run-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   registerSessionBindingAdapter,
@@ -70,6 +71,34 @@ it("prefers the conversation binding over the native command context", async () 
   });
   expect(gatewayRequest).not.toHaveBeenCalled();
 });
+
+it.each([
+  { agents: "*" as const, allowed: true },
+  { agents: ["main"], allowed: false },
+  { agents: ["work"], allowed: true },
+])(
+  "applies the operator's agent limit to a bound target ($agents)",
+  async ({ agents, allowed }) => {
+    const params = createParams();
+    params.opts = {
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "restricted-acp-operator",
+        assertCurrent: () => {},
+        scopes: ["operator.admin"],
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents },
+      }),
+    };
+    const result = await resolveAcpTargetSessionKey({ commandParams: params });
+    if (allowed) {
+      expect(result).toEqual({ ok: true, agentId: "work", sessionKey: boundSessionKey });
+    } else {
+      expect(result).toEqual({
+        ok: false,
+        error: expect.stringContaining("does not include this agent"),
+      });
+    }
+  },
+);
 
 it("prefers an explicit ACP argument over the binding and native chat target", async () => {
   const explicitSessionKey = "agent:other:acp:selected";

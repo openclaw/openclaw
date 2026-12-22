@@ -59,6 +59,7 @@ import {
   resolveBoundReplyPayload,
   type SpawnedAcpSessionBinding,
 } from "./bindings.js";
+import { admitOperatorAgent } from "./operator-admission.js";
 import {
   ACP_STEER_OUTPUT_LIMIT,
   acpCommandErrorReply,
@@ -227,12 +228,15 @@ export async function handleAcpSpawnAction(
     return commandReply(`⚠️ ${restriction}`);
   }
 
-  const acpManager = getAcpSessionManager();
-  // Raw harness ids select a backend, not a new OpenClaw owner. Keep configured
-  // targets in their existing namespace; otherwise mirror sessions_spawn ownership.
   const ownerAgentId = listAgentIds(params.cfg).includes(spawn.agentId)
     ? spawn.agentId
     : params.agentId;
+  try {
+    admitOperatorAgent(params.opts?.operatorAuthority, ownerAgentId);
+  } catch (error) {
+    return commandReply(`⚠️ ${formatErrorMessage(error)}`);
+  }
+  const acpManager = getAcpSessionManager();
   const sessionKey = `agent:${ownerAgentId}:acp:${randomUUID()}`;
   const resolvedCwd = resolveSpawnedWorkspaceInheritance({
     config: params.cfg,

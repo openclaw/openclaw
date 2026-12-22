@@ -18,6 +18,15 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import type { MsgContext } from "../templating.js";
 import { setMinimalAcpCommandRegistryForTests } from "./commands-acp.channels.test-support.js";
 import {
+  mainAgentAuthority,
+  defaultAcpSessionKey,
+  defaultThreadId,
+  createAcpMeta,
+  createBoundThreadSession,
+  createAcpSessionEntry,
+  createAcpThreadBinding,
+} from "./commands-acp.sessions.test-support.js";
+import {
   createAcpCommandSessionBindingService,
   createAcpTestObservabilitySnapshot,
   createAcpTestSessionBinding as createSessionBinding,
@@ -136,21 +145,6 @@ function createParams(
   return params;
 }
 
-const defaultAcpSessionKey = "agent:codex:acp:s1";
-const defaultThreadId = "thread-1";
-
-function createAcpMeta(overrides: Partial<SessionAcpMeta> = {}): SessionAcpMeta {
-  return {
-    backend: "acpx",
-    agent: "codex",
-    runtimeSessionName: "runtime-1",
-    mode: "persistent",
-    state: "idle",
-    lastActivityAt: Date.now(),
-    ...overrides,
-  };
-}
-
 const runtimeBackend = {
   id: "acpx",
   runtime: {
@@ -182,43 +176,6 @@ function readTestAcpMeta(sessionKey: string): SessionAcpMeta {
     hoisted.readAcpSessionEntryMock({ sessionKey })?.acp ??
     createAcpMeta({ runtimeSessionName: `${sessionKey}:runtime` })
   );
-}
-
-function createBoundThreadSession(sessionKey: string = defaultAcpSessionKey) {
-  return createSessionBinding({
-    targetSessionKey: sessionKey,
-    conversation: {
-      channel: "discord",
-      accountId: "default",
-      conversationId: defaultThreadId,
-      parentConversationId: "parent-1",
-    },
-  });
-}
-
-function createAcpSessionEntry(options?: { sessionKey?: string; acp?: Partial<SessionAcpMeta> }) {
-  const sessionKey = options?.sessionKey ?? defaultAcpSessionKey;
-  return {
-    sessionKey,
-    storeSessionKey: sessionKey,
-    entry: { sessionId: "sess-acp", updatedAt: Date.now(), label: "codex-main" },
-    acp: createAcpMeta(options?.acp),
-  };
-}
-
-function createAcpThreadBinding(input: SessionBindingBindInput) {
-  return createSessionBinding({
-    targetSessionKey: input.targetSessionKey,
-    conversation: {
-      ...input.conversation,
-      ...(input.placement === "child"
-        ? {
-            conversationId: "thread-created",
-            parentConversationId: input.conversation.conversationId,
-          }
-        : {}),
-    },
-  });
 }
 
 function expectMockCallFields(
@@ -545,6 +502,46 @@ describe("/acp command", () => {
     expect(result?.reply?.text).toContain("ACP target harness id is required");
     expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
     expect(hoisted.sessionBindingBindMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { harness: "codex", configured: true, allowed: false },
+    { harness: "main", configured: true, allowed: true },
+    { harness: "codex", configured: false, allowed: true },
+  ])(
+    "applies the operator's agent limit to ACP spawn $harness (configured=$configured)",
+    async ({ harness, configured, allowed }) => {
+      const cfg: OpenClawConfig = {
+        ...baseCfg,
+        agents: {
+          ownership: "explicit",
+          entries: { main: {}, ...(configured ? { codex: {} } : {}) },
+        },
+      };
+      const params = createParams(`/acp spawn ${harness} --thread off`, cfg);
+      params.opts = { operatorAuthority: mainAgentAuthority() };
+      const result = await handleAcpCommand(params, true);
+      if (allowed) {
+        expect(result?.reply?.text).toContain("Spawned ACP session agent:main:acp:");
+        expect(hoisted.initializeSessionMock).toHaveBeenCalledOnce();
+      } else {
+        expect(result?.reply?.text).toContain("does not include this agent");
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("refuses an excluded ACP steering target before dispatch", async () => {
+    mockGatewaySessionResolution(defaultAcpSessionKey);
+    hoisted.readAcpSessionEntryMock.mockReturnValue(createAcpSessionEntry());
+    const params = createParams(`/acp steer --session ${defaultAcpSessionKey} tighten logging`, {
+      ...baseCfg,
+      agents: { ownership: "explicit", entries: { main: {}, codex: {} } },
+    });
+    params.opts = { operatorAuthority: mainAgentAuthority() };
+    const result = await handleAcpCommand(params, true);
+    expect(result?.reply?.text).toContain("does not include this agent");
+    expect(hoisted.runTurnMock).not.toHaveBeenCalled();
   });
 
   it("rejects Matrix thread-bound ACP spawn when spawnSessions is disabled", async () => {
