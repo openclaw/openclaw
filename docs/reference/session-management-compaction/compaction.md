@@ -131,8 +131,8 @@ Custom summary construction belongs to a [context engine](/concepts/context-engi
 - `openclaw sessions` / `openclaw sessions --json`
 - Gateway logs (`pnpm gateway:watch` or `openclaw logs --follow`)
 
-A degraded checkpoint always produces a visible warning, even with `notifyUser: false`.
-It names the possible loss of older details, identifiers, or pending requests.
-If older history is still missing after reload, the warning confirms that saved
-history was not deleted. The transcript's
+A degraded checkpoint always writes a warning to the Gateway log. The chat shows a
+warning only with `notifyUser: true`. That warning names the possible loss of older
+details, identifiers, or pending requests. If older history is still missing after
+reload, it confirms that saved history was not deleted. The transcript's
 `details.qualityDegraded` and `details.historyDropped` fields preserve that distinction.

@@ -3,7 +3,7 @@ summary: "How OpenClaw replaces older conversation history with one checkpoint s
 read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
-  - You saw a degraded compaction warning
+  - You saw a degraded compaction warning or log line
 title: "Compaction"
 ---
 
@@ -95,9 +95,10 @@ A checkpoint is marked `qualityDegraded` when:
 - the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
 - older history remains missing after reload and no checkpoint covers it.
 
-You see it in three places:
+You see it in these places:
 
-- The chat gets a warning even when compaction notices are off. For missing history, it says: "⚠️ Older conversation history was not in view before this summary. Saved history has not been deleted. Resend any important details that are missing." Other degraded summaries warn that older details, exact identifiers, or pending requests may be missing.
+- The Gateway log gets one warning with the session ID, a redacted session key and the reason: `Compaction checkpoint degraded: sessionId=<id> sessionKey=<hash> reason=<reason>`. The reason is `summary quality`, `summarizer refused` or `history not in view`.
+- The chat stays quiet by default. With [`notifyUser: true`](#compaction-notices), it gets a warning that older details, exact identifiers, or pending requests may be missing. For missing history, it says that saved history has not been deleted.
 - The reply to `/compact` and `openclaw sessions compact` includes a degraded-summary warning.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
@@ -123,7 +124,7 @@ Compaction uses the session's own model and account.
 
 ### Compaction notices
 
-Routine compaction is silent by default. A degraded checkpoint always produces a warning. Set `notifyUser: true` to also see when compaction starts and completes:
+Automatic compaction is silent by default, including when a checkpoint is degraded. Set `notifyUser: true` to see when compaction starts and completes, and to get a warning after a degraded checkpoint:
 
 ```json5
 {
