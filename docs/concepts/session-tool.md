@@ -113,10 +113,8 @@ openclaw gateway run --dangerously-allow-worker-messages-as-user research
 The Gateway refuses to delete this agent while the option names it. To delete it,
 restart the Gateway without the option first.
 
-As an administrator, start from a top-level chat you created with that agent. It
-must have no parent or spawning session, and a chat an agent started on your behalf
-does not qualify. To create a chat without a parent, run this command and open the
-chat identified by the returned `key`:
+As an admin, start a top-level chat yourself with that agent. Run this
+command and open the chat identified by the returned `key`.
 
 ```sh
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
@@ -140,8 +138,14 @@ after a restart.
 Stopping the coordinator cancels an opening message the worker has not accepted
 yet. After the worker accepts it, stop the worker in its own chat.
 
-Sandboxed, steered, and relayed requests default to child delegation. Set
-`asUser: true` to require a top-level chat or `asUser: false` for a child.
+Existing workers see your dashboard corrections under your profile only with
+`--dangerously-allow-worker-messages-as-user <agent-id>`. OpenClaw must verify
+you started the turn and sent every correction. Otherwise, workers see a
+forwarded message.
+
+For new sessions, sandboxed, steered, and relayed requests default to child
+delegation. Set `asUser: true` to require a top-level chat or `asUser: false`
+for a child.
 Plugins relying on parent links should track `sessionKey` and `sessionId` before
 enabling this option. Restart without the flag to disable it.
 

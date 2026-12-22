@@ -13,15 +13,14 @@ import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   chatGoalOperations,
-  chatGoalPresentation,
   chatGoalPending,
+  chatGoalResumeBusy,
   mutateChatGoal,
 } from "./chat-goals.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestPageState } from "./chat-page-state.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
-import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 const goal: SessionGoal = createSessionGoalFixture("goal-a", "Review the UI", {
   status: "paused",
@@ -72,48 +71,23 @@ function goalHost(requestHandlers: Record<string, unknown> = { "sessions.goal.up
 }
 
 describe("Goal control requests", () => {
-  it("confirms execution only from the started result and retains Goal after the run ends", async () => {
-    const activeGoal: SessionGoal = { ...goal, status: "active", updatedAt: 3 };
-    const pending = createDeferred<{
-      status: "started";
-      goalId: string;
-      runId: string;
-      goal: SessionGoal;
-    }>();
-    const host = goalHost({ "sessions.goal.update": () => pending.promise });
-    host.chatRunId = "accepted-input";
-    host.chatSending = true;
-    expect(chatGoalPresentation(host, activeGoal)).toMatchObject({
-      value: activeGoal,
-      executionConfirmed: false,
-    });
-    host.chatSending = false;
-    host.chatRunId = null;
-    const submitted = mutateChatGoal(host, { action: "resume", goalId: goal.id });
-    expect(chatGoalPresentation(host, activeGoal)?.executionConfirmed).toBe(false);
-    pending.resolve({ status: "started", goalId: goal.id, runId: "goal-run", goal: activeGoal });
-    expect(await submitted).toBe(true);
-    expect(chatGoalPresentation(host, activeGoal)).toMatchObject({
-      value: activeGoal,
-      executionConfirmed: true,
-      confirmedRunId: "goal-run",
-    });
-    reconcileChatRunLifecycle(host, {
-      outcome: "done",
-      runId: "goal-run",
-      clearLocalRun: true,
-      publishRunStatus: false,
-    });
-    expect(chatGoalPresentation(host, activeGoal)).toMatchObject({
-      value: activeGoal,
-      executionConfirmed: false,
-    });
-    for (const status of ["active", "paused", "complete", "blocked"] as const) {
-      const retained = { ...activeGoal, status };
-      expect(chatGoalPresentation(host, retained)?.value).toBe(retained);
-    }
-    expect(chatGoalPresentation(host, undefined)).toBeUndefined();
-  });
+  it.each(["waiting", "continuing"] as const)(
+    "clears %s on a local pause receipt",
+    async (goalRunState) => {
+      const host = goalHost({
+        "sessions.goal.update": { status: "updated", goalId: goal.id, goal },
+      });
+      host.sessions.patchRowLocal(host.sessionKey, {
+        goal: { ...goal, status: "active" },
+        goalRunState,
+      });
+      expect(await mutateChatGoal(host, { action: "pause", goalId: goal.id })).toBe(true);
+      const row = host.sessions.state.result?.sessions[0];
+      expect(row?.goal?.status).toBe("paused");
+      expect(row?.goalRunState).toBeUndefined();
+      expect(chatGoalResumeBusy(host, row)).toBe(false);
+    },
+  );
 
   it("shows a pending action and clears it after a lost ACK fails twice", async () => {
     vi.useFakeTimers();
@@ -253,8 +227,12 @@ describe("Goal control requests", () => {
       "sessions.goal.update": {
         status: "updated",
         goalId: goal.id,
-        goal: { ...goal, objective, updatedAt: 3 },
+        goal: { ...goal, status: "active", objective, updatedAt: 3 },
       },
+    });
+    host.sessions.patchRowLocal(host.sessionKey, {
+      goal: { ...goal, status: "active" },
+      goalRunState: "waiting",
     });
     setChatHistoryLoad(host, {
       phase: "pending-connection",
@@ -289,6 +267,7 @@ describe("Goal control requests", () => {
       { timeoutMs: 30_000 },
     );
     expect(host.sessions.state.result?.sessions[0]?.goal?.objective).toBe(objective);
+    expect(host.sessions.state.result?.sessions[0]?.goalRunState).toBe("waiting");
     expect(host.chatMessage).toBe("Unrelated draft");
     expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
   });
@@ -326,9 +305,6 @@ describe("Goal control requests", () => {
       });
       expect(await submitted).toBe(true);
       expect(host.chatRunId).toBe(replacement === "none" ? runId : null);
-      expect(chatGoalPresentation(host, updatedGoal)?.executionConfirmed).toBe(
-        replacement === "none",
-      );
       expect(host.chatMessages).toEqual([]);
       expect(host.chatMessage).toBe("Unrelated draft");
     },
