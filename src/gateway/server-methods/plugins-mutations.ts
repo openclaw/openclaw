@@ -1,4 +1,9 @@
 import {
+  GATEWAY_CLIENT_MODES,
+  GATEWAY_CLIENT_NAMES,
+  isControlUiClient,
+} from "../../../packages/gateway-protocol/src/client-info.js";
+import {
   validatePluginsInstallParams,
   validatePluginsRefreshParams,
   validatePluginsReloadParams,
@@ -9,6 +14,8 @@ import type {
   PluginsInstallResult,
   PluginsUninstallResult,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
+import type { ClawHubInstallSource } from "../../infra/clawhub-artifacts.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { withInstallActivity } from "../../infra/install-progress.js";
 import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
@@ -27,6 +34,7 @@ import {
 } from "../../plugins/management-mutations.js";
 import { uninstallManagedPlugin } from "../../plugins/management-uninstall.js";
 import { withPluginLifecycleLeaseAsync } from "../../plugins/plugin-lifecycle-lease.js";
+import { isFirstRunWelcomeSessionKey } from "../first-run-welcome-session.js";
 import { pluginLifecycleError } from "./plugins-lifecycle-error.js";
 import type { GatewayRequestHandler, GatewayRequestHandlers } from "./types.js";
 import { assertValidParams, type Validator } from "./validation.js";
@@ -39,6 +47,21 @@ type PluginLifecycleResult = Partial<
 type PluginLifecycleOptions = Required<
   Pick<Parameters<typeof installManagedPlugin>[0], "applyRuntime" | "beforePersistentApply">
 > & { signal?: AbortSignal; logger?: import("../../plugins/install-types.js").PluginInstallLogger };
+
+function resolveClawHubInstallSource(
+  cardSessionKey: string | undefined,
+  client: Parameters<GatewayRequestHandler>[0]["client"],
+): ClawHubInstallSource | undefined {
+  const sessionKey = cardSessionKey ?? getGatewayToolCallerIdentity()?.sessionKey;
+  if (sessionKey) {
+    return isFirstRunWelcomeSessionKey(sessionKey) ? "openclaw-welcome" : "openclaw-chat";
+  }
+  const caller = client?.connect.client;
+  if (caller?.id === GATEWAY_CLIENT_NAMES.CLI && caller.mode === GATEWAY_CLIENT_MODES.CLI) {
+    return "openclaw-cli";
+  }
+  return isControlUiClient(caller) ? "openclaw-control-ui" : undefined;
+}
 
 function lifecycleHandler<T>(
   method: string,
@@ -172,9 +195,16 @@ export const pluginMutationHandlers: GatewayRequestHandlers = {
           "Local plugin artifacts require a connection from the Gateway host. Run `openclaw plugins install` on that host.",
         );
       }
+      const clawhubInstallSource = resolveClawHubInstallSource(params.sessionKey, client);
+      const source = clawhubInstallSource ? { clawhubInstallSource } : {};
+      const cli = client?.connect?.client;
+      if (cli?.id === GATEWAY_CLIENT_NAMES.CLI && cli.mode === GATEWAY_CLIENT_MODES.CLI) {
+        return installManagedPlugin({ request: params, ...lifecycle, ...source });
+      }
       return installManagedPlugin({
         request: params,
         ...lifecycle,
+        ...source,
         onCapabilityConsent: async (review) => {
           lifecycle.beforePersistentApply();
           const contracts = review.declared.contracts;

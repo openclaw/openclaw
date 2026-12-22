@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import { builtinModules, createRequire } from "node:module";
 import path from "node:path";
+import { parse } from "@babel/parser";
+import traverse from "@babel/traverse";
 import { describe, expect, it } from "vitest";
 import { resolvePluginNpmRuntimeBuildPlan } from "../../../scripts/lib/plugin-npm-runtime-build.mts";
+import { runtimeProcessDependencyEntrypoints } from "../../infra/runtime-process-dependency-manifest.js";
 import { expectNoReaddirSyncDuring } from "../../test-utils/fs-scan-assertions.js";
 import {
   listGitTrackedFiles,
@@ -28,7 +31,7 @@ const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
   ["extensions/tlon", new Set(["@tloncorp/tlon-skill"])],
 ]);
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  ["extensions/discord", new Set(["@discord/embedded-app-sdk"])],
+  ["extensions/browser", new Set(["chrome-devtools-mcp"])],
   ["extensions/lobster", new Set(["@clawdbot/lobster"])],
 ]);
 
@@ -134,9 +137,40 @@ function isTypeOnlyClause(clause: string | undefined): boolean {
     .every((part) => !part.trim() || part.trim().startsWith("type "));
 }
 
+const PROCESS_SDK = "openclaw/plugin-sdk/process-runtime";
+const PROCESS_RESOLVER = "resolveRuntimeDependencyEntrypointUrl";
+const processPackageSpecifiers = new Map<string, string>(
+  Object.entries(runtimeProcessDependencyEntrypoints)
+    .filter(([, entry]) => entry.kind === "package")
+    .map(([name, entry]) => [name, entry.specifier]),
+);
+
+function collectProcessRuntimeImports(source: string): Set<string> {
+  const packages = new Set<string>();
+  if (source.includes(PROCESS_SDK) && source.includes(PROCESS_RESOLVER)) {
+    traverse(parse(source, { sourceType: "module", plugins: ["typescript", "jsx"] }), {
+      CallExpression(call) {
+        const [name] = call.node.arguments;
+        if (
+          name?.type !== "StringLiteral" ||
+          !call.get("callee").referencesImport(PROCESS_SDK, PROCESS_RESOLVER)
+        ) {
+          return;
+        }
+        const specifier = processPackageSpecifiers.get(name.value);
+        const pkg = specifier && packageNameForSpecifier(specifier);
+        if (pkg) {
+          packages.add(pkg);
+        }
+      },
+    });
+  }
+  return packages;
+}
+
 function collectRuntimeImports(filePath: string): string[] {
   const source = fs.readFileSync(path.resolve(REPO_ROOT, filePath), "utf8");
-  const imports = new Set<string>();
+  const imports = collectProcessRuntimeImports(source);
   const importRegex =
     /(import|export)\s+([^'";]*?\s+from\s+)?["']([^"']+)["']|import\s*\(\s*["']([^"']+)["']\s*\)|require\s*\(\s*["']([^"']+)["']\s*\)/g;
   let match: RegExpExecArray | null;
@@ -238,6 +272,20 @@ describe("extension runtime dependency manifests", () => {
     });
   });
 
+  it("counts process packages only for calls bound to the SDK resolver", () => {
+    const source =
+      'import { resolveRuntimeDependencyEntrypointUrl as resolve } from "openclaw/plugin-sdk/process-runtime";';
+    expect(
+      collectProcessRuntimeImports(
+        source +
+          '\n// resolve("chromeDevtoolsMcp", import.meta.url)\nfunction other(resolve) { resolve("chromeDevtoolsMcp"); }',
+      ),
+    ).toEqual(new Set());
+    expect(
+      collectProcessRuntimeImports(source + '\nresolve("chromeDevtoolsMcp", import.meta.url);'),
+    ).toEqual(new Set(["chrome-devtools-mcp"]));
+  });
+
   it("keeps json5 in memory-core for packaged runtime config parsing", () => {
     const manifest = readPackageManifest("extensions/memory-core/package.json");
 
@@ -266,9 +314,11 @@ describe("extension runtime dependency manifests", () => {
       const allowedOptional =
         OPTIONAL_UNDECLARED_RUNTIME_IMPORTS.get(extensionDir) ?? new Set<string>();
       const missing = new Map<string, string[]>();
+      const used = new Set<string>();
 
       for (const filePath of listRuntimeFiles(extensionDir)) {
         for (const packageName of collectRuntimeImports(filePath)) {
+          used.add(packageName);
           if (
             packageName === "openclaw" ||
             packageName.startsWith("@openclaw/") ||
@@ -302,6 +352,7 @@ describe("extension runtime dependency manifests", () => {
         .toSorted()
         .filter(
           (dependencyName) =>
+            !used.has(dependencyName) &&
             !allowedIndirect.has(dependencyName) &&
             !allowedComputed.has(dependencyName) &&
             bundledIndirect.get(dependencyName) !==

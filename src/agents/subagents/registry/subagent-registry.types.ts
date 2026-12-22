@@ -177,6 +177,14 @@ export type SubagentRunRecord = Omit<SubagentRunReadRecord, "execution" | "colle
   browserCleanupDispatchedAt?: number;
   deleteCleanupDispatchedAt?: number;
   requesterSettleWake?: RequesterSettleWakeState;
+  watchdogStopped?: true;
+  lateExecCompletion?: {
+    runId: string;
+    previousRunIds?: string[];
+    pendingMessage?: string;
+    turnTainted?: true;
+    settled?: true;
+  };
   attachmentId?: string;
   attachmentsDir?: string;
   attachmentsRootDir?: string;
@@ -206,6 +214,7 @@ export type SubagentRunMaintenanceRecord = Pick<
 > & {
   execution: Pick<SubagentExecutionState, "status" | "endedAt">;
   requesterSettleWake?: Pick<RequesterSettleWakeState, "status">;
+  lateExecCompletion?: Pick<NonNullable<SubagentRunRecord["lateExecCompletion"]>, "settled">;
   delivery?: Pick<SubagentCompletionDeliveryState, "status" | "suspendedAt">;
 };
 

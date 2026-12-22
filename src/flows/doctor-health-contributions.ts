@@ -1,7 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
 import { note } from "../../packages/terminal-core/src/note.js";
-// Doctor health contributions preserve the ordered interactive doctor flow while
-// exposing the same checks to structured lint and repair commands.
 import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import {
   DoctorStateMigrationRefusalError,
@@ -97,8 +95,6 @@ async function runGatewayConfigHealth(ctx: DoctorHealthFlowContext): Promise<voi
 }
 
 async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void> {
-  // Settle retired-plugin state cleanup (may replace ctx.cfg) before the
-  // legacy-state detect/migrate pair reads the config.
   await runCoreContributionHealth(ctx, [
     "core/doctor/removed-workspaces-state",
     "core/doctor/session-archive-read-cache",
@@ -136,7 +132,7 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
       ) {
         const migrated = await runLegacyStateMigrations({
           detected: legacyState,
-          integrityCheck: ctx.options.fullIntegrityCheck ? "full" : "quick",
+          integrityCheck: ctx.options.integrityCheck,
           config: ctx.cfg,
           legacySessionSurfaces,
         });
@@ -160,7 +156,6 @@ async function runLegacyStateHealth(ctx: DoctorHealthFlowContext): Promise<void>
     await import("../infra/exec-approvals-migration-gate.js");
   let removedExecApprovals: number;
   try {
-    // The legacy-state owner must import retired JSON before this gated SQLite update.
     removedExecApprovals = repairObsoleteGeneratedExecApprovals();
   } catch (error) {
     if (error instanceof ExecApprovalsMigrationRequiredError) {
@@ -339,8 +334,6 @@ async function runDoctorHealthContributionList(
       ctx.options.json !== true,
     );
   };
-  // A physical scan owns its worker. Use its wait for one serial lane of independent
-  // reports, and settle both lanes before continuing with the ordered interactive flow.
   const collectDuringScan = async (
     scan: Promise<void>,
     remaining: readonly DoctorHealthContribution[],
@@ -365,7 +358,6 @@ async function runDoctorHealthContributionList(
           preparedReports.set(contribution, await background.prepare(ctx));
         });
       } catch (error) {
-        // Keep optional warnings and fatal errors at the contribution's own position.
         preparedReports.set(contribution, () => {
           throw error;
         });
@@ -416,15 +408,12 @@ async function runDoctorHealthContributionList(
               await contribution.run(ctx);
             }
           } finally {
-            // Deferred session writers settle here. An optional diagnostic cannot
-            // turn their recorded refusal into permission for later repairs.
             throwIfDoctorStateMigrationRefused(ctx.configResult.stateMigrationStepReceipts);
           }
           if (ctx.configWriteRefusal && !afterRestart) {
             await reportDeferredLegacyState(ctx);
           }
         };
-        // A prepared report has already announced and timed its collection.
         const work = report ? run() : runWithProgress(contribution, run);
         if (
           collectAhead &&
@@ -440,8 +429,6 @@ async function runDoctorHealthContributionList(
           ctx.retirementOnly = false;
         }
         if (ctx.configWriteRefusal && !afterRestart) {
-          // Later repairs consume the candidate. Stop before they persist state
-          // derived from config that the writer deliberately left non-durable.
           return;
         }
         if (retirementOnly && !ctx.retirementOnly) {
@@ -449,7 +436,6 @@ async function runDoctorHealthContributionList(
           return;
         }
       } catch (error) {
-        // Cancellation ends the command, including when an optional check reports a warning.
         signal?.throwIfAborted();
         if (
           contribution.required ||
@@ -479,13 +465,11 @@ async function runDoctorHealthContributionList(
     }
   } finally {
     if (rehearsalInspections.size > 0) {
-      // Scope notices must not displace actionable warnings from the bounded result.
       ctx.runtime.log(
         `Deferred advisory inspections during copied-state rehearsal: ${[...rehearsalInspections].map((entry) => entry.id).join(", ")}. The live post-swap Doctor retains these checks.`,
       );
     }
     const findings = [...(ctx.updateBudget?.deferred.values() ?? [])];
-    // Preserve the deferred set before the existing bounded advisory digest.
     recordDoctorHealthWarnings(ctx, findings, [], { prepend: true });
     for (const finding of findings) {
       ctx.runtime.log(`[warning] ${finding.checkId} [${finding.errorCode}]: ${finding.message}`);
@@ -498,10 +482,6 @@ async function runDoctorHealthContributionList(
   }
 }
 
-/**
- * Runs the after-restart contributions the stopped pass reached. A refused pass would have
- * reached them before its refusal, so they run as they did there, without refusal handling.
- */
 export async function runDoctorAfterRestartContributions(
   ctx: DoctorHealthFlowContext,
 ): Promise<void> {
@@ -548,7 +528,6 @@ export async function runDoctorHealthContributions(ctx: DoctorHealthFlowContext)
     if (ctx.retirementOnly || ctx.configWriteRefusal) {
       return;
     }
-    // Late discovery reuses the same admitted context and committed-write receipts.
   }
   await runDoctorHealthContributionList(ctx, contributions);
 }

@@ -144,8 +144,6 @@ function failedLaunchResult(
     escapedCommand: "synthetic-missing",
     cwd: "/synthetic",
     durationMs: 0,
-    stdout: "",
-    stderr: "",
     error: serializeExecaError(error),
   };
 }

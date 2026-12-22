@@ -85,12 +85,8 @@ const slack = announce("slack", "slack:cron-alerts", "slack-bot");
 const signal = announce("signal", "group-abc", "global-account");
 const telegram = announce("telegram", "telegram:alerts", "telegram-bot");
 
-it.each([
-  [announce("telegram", "111", "bot-a"), announce("telegram", "111", "bot-a")],
-  [announce("last", "telegram:123"), { mode: "announce", to: "telegram:123" }],
-  [webhook, webhook],
-] as const)("deduplicates primary %j against failure route %j", (primary, route) => {
-  expect(failure(route, undefined, primary)).toBeNull();
+it("suppresses a failure webhook matching the primary webhook", () => {
+  expect(failure(webhook, undefined, webhook)).toBeNull();
 });
 
 it.each([

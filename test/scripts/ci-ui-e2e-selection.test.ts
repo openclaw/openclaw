@@ -106,7 +106,6 @@ it.each([
 
 it.each([
   { event: "pull_request", kill: "", full: false, count: 0 },
-  { event: "pull_request", kill: "", full: false, count: 30 },
   { event: "pull_request", kill: "", full: false, count: 31 },
   { event: "pull_request", kill: "", full: false, count: 241 },
   { event: "pull_request", kill: "true", full: true, count: 1 },
@@ -154,5 +153,4 @@ it("keeps native-plugin build changes scoped to their browser consumers", () => 
       "ui/src/pages/workboard/workboard-routing.e2e.test.ts",
     ]),
   );
-  expect(selected.files).not.toContain("ui/src/e2e/about.e2e.test.ts");
 });

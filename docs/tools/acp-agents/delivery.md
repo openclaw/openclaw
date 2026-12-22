@@ -149,6 +149,8 @@ sandbox.
 
 - The external harness can read/write according to its own CLI permissions and the selected `cwd`.
 - OpenClaw's sandbox policy does **not** wrap ACP harness execution.
+- `tools.exec.mode` (including `deny`) does not apply to the harness process. To stop an agent from spawning ACP harnesses, deny `exec` by name (`tools.deny: ["exec"]`) or set `acp.enabled: false`.
+- Harnesses load the project's own config from the session `cwd`, as their CLIs do when you trust a folder. Claude reads `.claude/settings.json`, `.claude/settings.local.json` and `.mcp.json`; Codex reads `.codex/config.toml`. Local MCP servers and hooks declared there can run commands on the Gateway host, some as soon as the session opens (for example a `SessionStart` hook), without an approval prompt from OpenClaw. Starting an ACP session in a directory, or letting an agent pick one (for example a repository it just cloned), trusts that directory's project config. To keep an agent from starting ACP sessions, deny `exec` by name or set `acp.enabled: false`. `acp.allowedAgents` only limits which harnesses can start; an allowed harness still loads the project config in its `cwd`.
 - OpenClaw still enforces ACP feature gates, allowed agents, session ownership, channel bindings, and Gateway delivery policy.
 - Use `runtime: "subagent"` for sandbox-enforced OpenClaw-native work.
 

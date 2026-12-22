@@ -108,7 +108,7 @@ configure them before using a link if that access is too broad.
 ## OpenClaw ID nodes (Labs)
 
 An owner-approved OpenClaw ID node invitation replaces the initial manual device
-pairing and command-surface approval. The owner must compare the six-digit code
+pairing and command-surface approval. The owner must compare the full code (eight characters for v2, six digits for v1)
 and explicitly approve the signed redemption, which includes the node's
 self-reported name, platform, commands, and capabilities.
 

@@ -12,6 +12,7 @@ import { resolveAgentModelPrimaryValue } from "../../../config/model-input.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../../config/types.models.js";
 import * as fetchGuard from "../../../infra/net/fetch-guard.js";
 import { ExitError } from "../../../runtime.js";
+import { unstubEnvsAndRestoreMocks } from "../../../test-utils/mock-cleanup.js";
 import { withTempDir } from "../../../test-utils/temp-dir.js";
 import { commitNonInteractiveOnboardConfig } from "../config-write.js";
 import { registerCustomCatalogImportTests } from "./auth-choice.catalog.test-support.js";
@@ -75,10 +76,7 @@ beforeEach(() => {
   resolveDeprecatedProviderInstallCatalogEntry.mockReset().mockReturnValue(undefined);
 });
 
-afterEach(() => {
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
-});
+afterEach(unstubEnvsAndRestoreMocks);
 
 const azureBaseUrl = "https://fixture.openai.azure.com/openai/v1";
 
@@ -469,18 +467,42 @@ describe("applyNonInteractiveAuthChoice", () => {
     );
   });
 
-  it.each([Response.json({ data: [] }), new Response("unavailable", { status: 503 })])(
-    "requires a manual model when discovery returns no usable ids (%#)",
-    async (response) => {
-      mockDiscovery(response);
-      const result = await applyCustom();
-      expect(result).toBeNull();
-      expect(runtime.error).toHaveBeenCalledWith(
-        "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
-      );
-      expect(runtime.exit).toHaveBeenCalledWith(1);
-    },
-  );
+  it("uses only eligible chat models for discovered defaults", async () => {
+    mockDiscovery(
+      Response.json({
+        data: [
+          { id: "disabled", available: false },
+          { id: "vectors", inference: { chat: false } },
+          { id: "vectors" },
+          { model: "deployment/z" },
+          { id: "another" },
+        ],
+      }),
+    );
+    const result = await applyCustom({ customProviderId: "local" });
+
+    expect(provider(result, "local")?.models.map((model) => model.id)).toEqual([
+      "another",
+      "deployment/z",
+    ]);
+    expect(resolveAgentModelPrimaryValue(result?.agents?.defaults?.model)).toBe(
+      "local/deployment/z",
+    );
+  });
+
+  it.each([
+    Response.json({ data: [] }),
+    Response.json({ data: [{ id: "rank", task: "reranking" }] }),
+    new Response("unavailable", { status: 503 }),
+  ])("requires a manual model when discovery returns no usable ids (%#)", async (response) => {
+    mockDiscovery(response);
+    const result = await applyCustom();
+    expect(result).toBeNull();
+    expect(runtime.error).toHaveBeenCalledWith(
+      "No models could be discovered from the custom provider. Check the base URL and credentials, or pass --custom-model-id explicitly.",
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+  });
 
   registerCustomCatalogImportTests(applyChoice);
 

@@ -8,6 +8,7 @@ import {
 } from "../agents/cli-image-turn-correlation.js";
 import type { AgentMessage } from "../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../agents/transcript-sanitize.js";
+import { latestRunCacheHitRate } from "../shared/prompt-cache-hit-rate.js";
 import { projectChatDisplayMessages } from "./chat-display-projection.js";
 import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
 import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
@@ -113,6 +114,31 @@ const caption = { type: "text", text: "real caption" };
 const document = { type: "document", source: { type: "text", data: "notes" } };
 
 describe("cli session history", () => {
+  it.each([
+    { read: undefined, rate: null },
+    { read: null, rate: null },
+    { read: -1, rate: null },
+    { read: 0, rate: 0 },
+    { read: 900, rate: 0.9 },
+  ])(
+    "preserves cache measurement on Claude history replay (read $read)",
+    async ({ read, rate }) => {
+      const usage = { input_tokens: 100, cache_read_input_tokens: read };
+      const { messages } = await readImportedHistory([
+        { ...nativeReply, message: { ...nativeReply.message, usage } },
+      ]);
+      const projected = projectChatDisplayMessages(messages);
+      expect(projected).toHaveLength(1);
+      expect(projected[0]).toMatchObject({
+        usage:
+          rate === null
+            ? { input: 100, cacheTelemetry: { state: "unavailable" } }
+            : { input: 100, cacheRead: read },
+      });
+      expect(latestRunCacheHitRate(projected)).toBe(rate);
+    },
+  );
+
   it("omits isMeta rows and records internal Claude context provenance", async () => {
     const notification =
       "<task-notification>\n<task-id>task-1</task-id>\n<status>completed</status>\n<summary>Background review finished.</summary>\n</task-notification>";

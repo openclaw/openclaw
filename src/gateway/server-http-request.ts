@@ -56,6 +56,8 @@ import {
 import {
   assertRemoteControlUiIngressCurrent,
   getRemoteControlUiIngressContext,
+  isManagedTailscaleServeRequest,
+  isOpenClawIdBrowserChannelRequest,
   markGatewayIngressTransport,
   prepareGatewayIngressAttribution,
   readGatewayIngressTransport,
@@ -65,6 +67,7 @@ import { normalizePluginNodeCapabilityScopedUrl } from "./plugin-node-capability
 import {
   handleProviderOAuthCallback,
   PROVIDER_OAUTH_CALLBACK_PATH,
+  PROVIDER_OAUTH_CONTINUE_PATH,
 } from "./provider-browser-auth.js";
 import {
   resolveRemoteControlUiHttpRoute,
@@ -112,7 +115,6 @@ export function createGatewayHttpRequestHandler(
 ): GatewayHttpRequestHandler {
   const {
     clients,
-    controlUiBasePath,
     controlUiRoot,
     handleHooksRequest,
     handlePluginRequest,
@@ -126,9 +128,20 @@ export function createGatewayHttpRequestHandler(
   } = opts;
   const getResolvedAuth = opts.getResolvedAuth ?? (() => resolvedAuth);
   const loadGatewayConfig = opts.getRuntimeConfig ?? getRuntimeConfig;
-  const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
-  const pluginAssetRoot = controlUiPluginAssetRoot(controlUiRouteBasePath);
-  const publicSessionRoute = createControlUiSessionRoutes(opts);
+  const uiMount = (options: typeof opts) => {
+    const { controlUiBasePath } = options;
+    const controlUiRouteBasePath = normalizeControlUiBasePath(controlUiBasePath);
+    return {
+      options,
+      controlUiRouteBasePath,
+      pluginAssetRoot: controlUiPluginAssetRoot(controlUiRouteBasePath),
+      publicSessionRoute: createControlUiSessionRoutes(options),
+    };
+  };
+  const configuredUi = uiMount(opts);
+  const tunnelUi = configuredUi.controlUiRouteBasePath
+    ? uiMount({ ...opts, controlUiBasePath: "" })
+    : undefined;
   const handleServerRequest = (
     req: IncomingMessage,
     res: ServerResponse,
@@ -152,6 +165,9 @@ export function createGatewayHttpRequestHandler(
     res: ServerResponse,
     expectation?: "continue" | "reject",
   ): Promise<"failed" | undefined> {
+    const { options, controlUiRouteBasePath, pluginAssetRoot, publicSessionRoute } =
+      tunnelUi && isOpenClawIdBrowserChannelRequest(req) ? tunnelUi : configuredUi;
+    const { controlUiBasePath } = options;
     const remoteIngress = getRemoteControlUiIngressContext(req);
     assertRemoteControlUiIngressCurrent(remoteIngress);
     if (getWebhookLegacyListener(req)) {
@@ -238,7 +254,7 @@ export function createGatewayHttpRequestHandler(
         (!remoteIngress || remoteRoute === "document")
       ) {
         const { serveControlUiStartupRequest } = await import("./control-ui-availability.js");
-        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, opts)) {
+        if (await serveControlUiStartupRequest(req, res, startup, requestUrl, options)) {
           return undefined;
         }
       }
@@ -435,8 +451,10 @@ export function createGatewayHttpRequestHandler(
         );
       }
 
-      addAdmittedStage(scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH, () =>
-        handleProviderOAuthCallback(req, res),
+      addAdmittedStage(
+        scopedRequestPath === PROVIDER_OAUTH_CALLBACK_PATH ||
+          scopedRequestPath === PROVIDER_OAUTH_CONTINUE_PATH,
+        () => handleProviderOAuthCallback(req, res),
       );
       addAdmittedStage(
         scopedRequestPath === "/api/chat/video-upload" ||
@@ -597,12 +615,23 @@ export function createGatewayHttpRequestHandler(
       addAdmittedStage(
         configSnapshot.mcp?.apps?.enabled === true &&
           (mcpAppRoute === "shell" || mcpAppRoute === "view"),
-        async () =>
-          (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
+        async () => {
+          const { MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE, resolveSandboxOrigin } =
+            await import("./sandbox-view.js");
+          const sandboxOrigin = resolveSandboxOrigin(
+            configSnapshot.mcp?.apps?.sandboxOrigin,
+            isManagedTailscaleServeRequest(req, ingressAttribution),
+          );
+          if (sandboxOrigin === null && (req.method === "GET" || req.method === "HEAD")) {
+            respondPlainText(res, 503, MANAGED_TAILSCALE_SANDBOX_UNAVAILABLE);
+            return true;
+          }
+          return (await getMcpAppStandaloneModule()).handleMcpAppStandaloneHttpRequest(req, res, {
             sandboxPort: configSnapshot.mcp?.apps?.sandboxPort,
-            sandboxOrigin: configSnapshot.mcp?.apps?.sandboxOrigin,
+            sandboxOrigin: sandboxOrigin ?? undefined,
             policyContext: opts.getGatewayRequestContext?.(),
-          }),
+          });
+        },
       );
       if (handlePluginRequest && (!remoteIngress || remoteRoute === "plugin-panel")) {
         let pluginAuthorization: Awaited<
@@ -682,6 +711,7 @@ export function createGatewayHttpRequestHandler(
           (await getControlUiAssistantMediaHandler(req.url, controlUiBasePath))?.(req, res, {
             ...controlUiRouteOptions,
             agentId: resolveAssistantAgentId(configSnapshot),
+            getGatewayRequestContext: opts.getGatewayRequestContext,
           }) ?? false,
         false,
         "assistant-media",
@@ -732,5 +762,10 @@ export function createGatewayHttpRequestHandler(
     }
   }
 
-  return Object.assign(handleServerRequest, { dispose: () => publicSessionRoute.dispose() });
+  return Object.assign(handleServerRequest, {
+    dispose() {
+      configuredUi.publicSessionRoute.dispose();
+      tunnelUi?.publicSessionRoute.dispose();
+    },
+  });
 }

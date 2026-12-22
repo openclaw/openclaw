@@ -3,7 +3,10 @@ import type { SessionPatch, SessionPatchOptions } from "./patch.ts";
 import type { SessionMutationsHost } from "./session-mutations-host.ts";
 import type { SessionConnectionScope } from "./session-types.ts";
 
-type Host = Pick<SessionMutationsHost, "connection" | "readState" | "publish" | "publishedRow">;
+type Host = Pick<
+  SessionMutationsHost,
+  "connection" | "readState" | "publish" | "publishedRow" | "notifyPendingChange"
+>;
 
 export function createSessionModelOverrides(host: Host) {
   const pendingModelPatches = new Map<
@@ -19,7 +22,7 @@ export function createSessionModelOverrides(host: Host) {
   const setModelOverride = (key: string, value: string | null | undefined, created = false) => {
     const normalizedKey = key.trim();
     if (!normalizedKey) {
-      return;
+      return false;
     }
     if (created) {
       pendingCreatedModelOverrides.add(normalizedKey);
@@ -38,7 +41,7 @@ export function createSessionModelOverrides(host: Host) {
         ? !hasOverride
         : hasOverride && state.modelOverrides[normalizedKey] === normalizedValue
     ) {
-      return;
+      return false;
     }
     const modelOverrides = { ...state.modelOverrides };
     if (normalizedValue === undefined) {
@@ -47,6 +50,7 @@ export function createSessionModelOverrides(host: Host) {
       modelOverrides[normalizedKey] = normalizedValue;
     }
     host.publish({ ...state, modelOverrides });
+    return true;
   };
 
   const retireModelOverride = (key: string) => {
@@ -54,8 +58,10 @@ export function createSessionModelOverrides(host: Host) {
     if (!normalizedKey) {
       return;
     }
-    pendingModelPatches.delete(normalizedKey);
-    setModelOverride(normalizedKey, undefined);
+    const wasPending = pendingModelPatches.delete(normalizedKey);
+    if (!setModelOverride(normalizedKey, undefined) && wasPending) {
+      host.notifyPendingChange();
+    }
   };
 
   const preparePatch = (
@@ -83,8 +89,11 @@ export function createSessionModelOverrides(host: Host) {
         },
         revision: 0,
       });
-      setModelOverride(key, patchParams.model);
+      const published = setModelOverride(key, patchParams.model);
       modelPatchRevision = pendingModelPatches.get(normalizedKey)?.revision ?? 0;
+      if (!published) {
+        host.notifyPendingChange();
+      }
     };
     const settleModelOverride = (completed: boolean) => {
       if (!modelPatchToken) {
@@ -96,18 +105,20 @@ export function createSessionModelOverrides(host: Host) {
       }
       pendingModelPatches.delete(normalizedKey);
       if (pendingModelPatch.revision !== modelPatchRevision) {
+        host.notifyPendingChange();
         return;
       }
+      let published: boolean;
       if (host.connection.isCurrent(scope) && ownsModelOverride()) {
         if (completed && !options.deferListRefresh) {
-          setModelOverride(key, undefined);
+          published = setModelOverride(key, undefined);
         } else {
           const previous = pendingModelPatch.previous;
           const created =
             !completed &&
             previous.created &&
             host.publishedRow(normalizedKey)?.modelOverrideSource === undefined;
-          setModelOverride(
+          published = setModelOverride(
             key,
             completed
               ? patchParams.model
@@ -118,13 +129,17 @@ export function createSessionModelOverrides(host: Host) {
           );
         }
       } else {
-        setModelOverride(key, undefined);
+        published = setModelOverride(key, undefined);
+      }
+      if (!published) {
+        host.notifyPendingChange();
       }
     };
     return { start: startModelPatch, settle: settleModelOverride };
   };
 
   return {
+    isPending: (key: string) => pendingModelPatches.has(key.trim()),
     set: setModelOverride,
     retire: retireModelOverride,
     preparePatch,

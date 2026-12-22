@@ -157,7 +157,7 @@ it("does not manufacture personal pins from plugin defaults", () => {
       sidebarEntries,
       pluginNavigation,
       pluginTabs: undefined,
-      rows: [],
+      sessionRows: new Map(),
     });
   const initial = reconcile(["route:usage"]);
   expect(initial.sidebarEntries).toEqual(["route:usage"]);
@@ -705,7 +705,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [navigationParent.key]: [child] },
       topmostRow: navigationParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 
@@ -740,7 +740,7 @@ describe("sidebar navigation lineage ownership", () => {
     expect(lineage).toMatchObject({
       rowsByParent: { [controlParent.key]: [childWithBlankParent] },
       topmostRow: controlParent,
-      lookupFailed: false,
+      lookupFailure: undefined,
     });
   });
 });

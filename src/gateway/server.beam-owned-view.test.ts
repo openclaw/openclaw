@@ -8,7 +8,8 @@ import type {
   SessionsCatalogReadResult,
   SessionsCatalogRouteResult,
 } from "../../packages/gateway-protocol/src/index.js";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
 import {
   listSessionEntriesCore,
@@ -176,13 +177,7 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       uploaderProfileId: ensureProfileForEmail("alice@example.test").id,
       items: [{ type: "userMessage", text: "Private legacy synthetic" }],
     });
-    const upload = async (
-      name: string,
-      id: string,
-      headers = {},
-      handoffId?: string,
-      contentName = name,
-    ) =>
+    const upload = async (name: string, id: string, handoffId?: string, contentName = name) =>
       fetch(`http://127.0.0.1:${port}/api/v1/beam/sessions`, {
         method: "POST",
         headers: {
@@ -195,7 +190,6 @@ test("HTTP Visitor publications are privately readable by their initial publishe
                 ? "operator.read"
                 : "operator.sessions.write",
           "content-type": "application/json",
-          ...headers,
         },
         body: JSON.stringify({
           version: 1,
@@ -304,7 +298,7 @@ test("HTTP Visitor publications are privately readable by their initial publishe
       expect(replaced.ok).toBe(true);
       expect(replaced.payload?.items[0]?.text).toBe("Private synthetic staff");
       expect(replaced.payload?.items[0]?.sender).toBeUndefined();
-      const released = await upload("alice", ids[0]!, {}, publication.publicationId, "staff");
+      const released = await upload("alice", ids[0]!, publication.publicationId, "staff");
       expect(released.status, await released.clone().text()).toBe(200);
       const continued = await rpcReq<{ sessionKey: string }>(alice, "beam.owned.continue", {
         ...request,
@@ -631,7 +625,7 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
       const request = await releaseBeam("7".repeat(32), modelA);
       const historyImport = await import("../plugins/session-catalog-history-import.js");
       const realImport = historyImport.importSessionCatalogHistory;
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const resume = createDeferredCore();
       const exited = createDeferredCore();
       let scope: { agentId: string; sessionKey: string; sessionId: string } | undefined;
@@ -658,14 +652,7 @@ test("preserves model admission and rolls back revoked owned Beam adoption", asy
         (error: unknown) => ({ error }),
       );
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            pending,
-            "adoption settled before real history import",
-          ),
-          signal,
-        );
+        await entered.waitBefore(pending, "adoption settled before real history import", signal);
         const inflight = expectDefined(scope, "pending destination scope");
         expect(loadSessionEntryReadOnly(inflight)?.initializationPending).toBe(true);
         expect(JSON.stringify(await loadTranscriptEvents(inflight))).toContain(

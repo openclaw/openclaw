@@ -169,11 +169,9 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           });
         }
       };
-      const repair = preparedLease?.startupRepair;
       return runSqliteIntegrityOperationSync(
         steps,
         () => assertAgentDatabaseOpenAuthority(steps, assertCurrent),
-        repair && !isMainThread ? (check, error) => repair(check, error, assertCurrent) : undefined,
         isMainThread ? runSqliteIntegrityCheckInWorkerSync : undefined,
       );
     };
@@ -197,14 +195,10 @@ export function createOpenClawAgentDatabaseAdmissionOwner(
           facts: { kind: "agent-open-resume", lease: preparedLease.receipt },
         });
       });
-    const repair = preparedLease.startupRepair;
     const database = await runSqliteIntegrityOperationInWorker(steps, {
       busyTimeoutMs: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS,
       signal,
       beforeResume: assertCurrent,
-      repairIntegrityError: repair
-        ? (check, error) => repair(check, error, assertCurrent)
-        : undefined,
     });
     if (!database) {
       throw new Error("Agent database opening ended without its native owner");

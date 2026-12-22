@@ -5,6 +5,7 @@ import type {
   SessionGitHubPublishParams,
   SessionGitHubStatusResult,
 } from "../../packages/gateway-protocol/src/schema/session-github-publication.js";
+import { resolveGitHubHost } from "../agents/github-host-runtime.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import type { GitHubPublicationRow as PublicationRow } from "../state/github-publication-read.types.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
@@ -14,6 +15,7 @@ import {
   prepareGitHubPublicationSession,
   readGitHubPublicationWorktreeOwner,
 } from "./github-publication-availability.js";
+import { bindNamedGitHubPublication, parsePullRequestUrl } from "./github-publication-inspect.js";
 import {
   digestGitHubPublicationRequest as digestRequest,
   projectGitHubPublicationResult as publicationResult,
@@ -60,6 +62,7 @@ export type GitHubPublicationSessionRequest = SessionGitHubPublishParams & {
 };
 
 export type GitHubPublicationClaimRequestV2 = Omit<GitHubPublicationClaimRequest, "requester"> & {
+  pullRequestUrl?: string;
   requester: GitHubPublicationRequesterV2;
 };
 export type GitHubPublicationSessionRequestV2 = Omit<
@@ -121,19 +124,21 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     using selected = await prepareGitHubPublicationSession(input.sessionKey, {
       cfg: params.getCommittedRuntimeConfig(),
       agentId: input.agentId,
+      fields: ["sessionId", "lifecycleRevision", "archivedAt", "repositoryWorkspaceId"],
     });
     const loaded = selected.loaded;
     const sessionId = loaded.entry?.sessionId;
     if (!sessionId) {
       throw new Error("GitHub publication session changed.");
     }
-    using owner = await readGitHubPublicationWorktreeOwner({
-      allowExistingPullRequest: true,
-      sessionId,
-      sessionKey: input.sessionKey,
-      agentId: input.agentId,
-    });
-    const { worktree } = owner;
+    const host = resolveGitHubHost();
+    const requested =
+      input.pullRequestUrl === undefined
+        ? undefined
+        : parsePullRequestUrl(input.pullRequestUrl, host);
+    const pullRequestUrl = requested
+      ? `https://${host}/${requested.repository}/pull/${requested.number}`
+      : undefined;
     const placement = await params.placements.getAsync(sessionId);
     const claim = placement ? exactClaimForPlacement(placement) : undefined;
     const requestingClaim =
@@ -141,6 +146,7 @@ export function createGitHubPublicationCoordinatorMethods(params: {
     if (requestingClaim) {
       const accepted = await params.requestForClaimV2({
         expectedPublisher: expected,
+        pullRequestUrl,
         claim: requestingClaim,
         sessionKey: loaded.canonicalKey,
         agentId: input.agentId,
@@ -170,11 +176,38 @@ export function createGitHubPublicationCoordinatorMethods(params: {
       sessionId,
       idempotencyKey: input.idempotencyKey,
     });
+    if (!existing && pullRequestUrl) {
+      const identity = await prepareCurrentGitHubPublicationIdentity(input.agentId);
+      assertExpectedSharedGitHubPublisher(
+        expected,
+        { source: identity.source, ...identity.account },
+        { idempotencyKey: input.idempotencyKey, hasRequest: () => false },
+      );
+      await bindNamedGitHubPublication({
+        pullRequestUrl,
+        session: { agentId: input.agentId, sessionKey: loaded.canonicalKey, sessionId },
+        requester: input.requester,
+        identity,
+        assertCurrent: () => {
+          params.assertCurrent();
+          params.signal.throwIfAborted();
+          selected.readCurrent();
+        },
+      });
+    }
+    using owner = await readGitHubPublicationWorktreeOwner({
+      allowExistingPullRequest: true,
+      sessionId,
+      sessionKey: input.sessionKey,
+      agentId: input.agentId,
+    });
+    const { worktree } = owner;
     const requestDigest = digestRequest({
       sessionId,
       idempotencyKey: input.idempotencyKey,
       title: input.title,
       body: input.body,
+      pullRequestUrl,
       draft:
         existing && existing.draft == null && input.draft === undefined
           ? undefined

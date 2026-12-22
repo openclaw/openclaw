@@ -43,7 +43,6 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { INTERNAL_MESSAGE_CHANNEL, isOperatorUiClient } from "../../utils/message-channel.js";
 import { discardPreparedInboundMedia } from "../chat-attachments.js";
 import { errorShapeFromError } from "../error-shape.js";
-import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { createAgentRunModelSelectionHandler } from "../server-methods/agent-run-model-selection.js";
 import { resolveSessionRuntimeCwd } from "../server-methods/agent-session-reset.js";
 import { resolveChatSendCallerContext } from "../server-methods/gateway-client-identity.js";
@@ -53,7 +52,10 @@ import { reactivateCompletedSubagentSession } from "../session-subagent-reactiva
 import { prepareGatewaySkillAuthoring } from "../skill-library-authoring.js";
 import { captureGatewayUiCommandTarget } from "../ui-command-target.js";
 import { buildAbortedAgentPayload, setGatewayDedupeEntries } from "./agent-dedupe.js";
-import { yieldAfterAgentAcceptedAck } from "./agent-handler-helpers.js";
+import {
+  adoptLeasedRuntimeGeneration,
+  yieldAfterAgentAcceptedAck,
+} from "./agent-handler-helpers.js";
 import { captureAgentJobSession } from "./agent-job.js";
 import { createAgentRunDiagnostics } from "./agent-run-diagnostics.js";
 import { withAgentRunDispatchExecutionIdentity } from "./agent-run-dispatch-execution-identity.js";
@@ -342,7 +344,6 @@ async function executeAgentRun(
             context: params.context,
             signal: abortController.signal,
             assertCurrent: assertDispatchCurrent,
-            runSetupScript: params.client?.connect.scopes?.includes(ADMIN_SCOPE) === true,
           });
           assertDispatchCurrent();
           workspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
@@ -354,10 +355,10 @@ async function executeAgentRun(
             await prepared.acquireWorkspaceModelRuntime(workspaceOverride),
           );
           assertDispatchCurrent();
-          replyDispatchRuntime = Object.freeze({
-            ...replyDispatchRuntime,
-            pluginGeneration: preparedModelRuntimeLease.pluginGeneration,
-          });
+          replyDispatchRuntime = adoptLeasedRuntimeGeneration(
+            replyDispatchRuntime,
+            preparedModelRuntimeLease,
+          );
         }
 
         let { message, execApprovalContinuationPromptRange } = prepared.userTurn;
@@ -471,7 +472,9 @@ async function executeAgentRun(
               commandRuntimeContext: {
                 config: replyDispatchRuntime.config,
                 pluginGeneration: replyDispatchRuntime.pluginGeneration,
-                freshChild: params.freshChild,
+                ...(params.client?.internal?.agentRunTracking === "native_subagent"
+                  ? { nativeSubagentLaunch: true }
+                  : {}),
               },
               cronCreatorAuthority: prepared.cronCreatorAuthority,
               ingressOpts: {
@@ -487,6 +490,9 @@ async function executeAgentRun(
                 to: params.delivery.resolvedTo,
                 sessionId: params.resolvedSessionId,
                 sessionKey: params.resolvedSessionKey,
+                oneShotCliRun:
+                  gatewayContext?.oneShotCliSessionKey !== undefined &&
+                  gatewayContext.oneShotCliSessionKey === params.resolvedSessionKey,
                 thinking: prepared.effectiveThinking,
                 deliver: params.delivery.deliver,
                 deliveryTargetMode: params.delivery.deliveryTargetMode,
@@ -523,9 +529,12 @@ async function executeAgentRun(
                 bootstrapContextMode: params.request.bootstrapContextMode,
                 bootstrapContextRunKind: params.effectiveBootstrapContextRunKind,
                 toolsAllow: pluginSubagentToolsAllow,
+                senderPermissionMode:
+                  params.client?.internal?.agentToolCaller?.senderPermissionMode,
                 runtimePluginToolGrant,
                 trustedInternalHandoff: prepared.trustedInternalHandoff,
                 acpTurnSource: params.request.acpTurnSource,
+                configuredAcpTarget: prepared.configuredAcpTarget,
                 internalEvents: params.request.internalEvents,
                 runtimeContextFragments: prepared.userTurn.runtimeContextFragments,
                 inputProvenance: params.inputProvenance,
@@ -555,6 +564,11 @@ async function executeAgentRun(
                   }
                   if (prepared.activeRunAbort.registered) {
                     prepared.activeRunAbort.bindAgentRunDelegatedAuthority(authority);
+                    if (prepared.activeRunAbort.entry) {
+                      // Restart recovery resumes this run under the same ceiling.
+                      prepared.activeRunAbort.entry.adapter.permissionCeiling =
+                        admittedRunContext.executionGrant?.permissionCeiling;
+                    }
                   }
                 },
                 internalDeliverySuppressErrors:

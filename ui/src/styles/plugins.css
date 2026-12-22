@@ -1,13 +1,8 @@
 @import "../pages/plugins/skill-preview.css";
 
-
 .plugins-hub-header .page-title {
   margin: 0;
   font-size: 26px;
-}
-
-.plugins-hub-header .hub-tabs--sub .hub-tab {
-  padding-block: var(--space-2);
 }
 
 .plugins-hub-header__secondary {
@@ -1536,6 +1531,26 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
   transform: translateY(-50%);
 }
 
+.plugin-draft-label,
+.plugin-draft-reference {
+  display: inline-block;
+  white-space: pre;
+}
+
+.plugin-draft-label {
+  max-inline-size: 100%;
+}
+
+.plugin-draft-reference {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.plugin-draft-reference::before {
+  content: attr(data-reference);
+}
+
 .agent-chat__composer-prediction.agent-chat__plugin-draft-overlay {
   position: absolute;
   inset: 0;
@@ -1551,16 +1566,18 @@ openclaw-modal-dialog.plugins-consent-modal > .oc-modal-dialog {
 .agent-chat__composer-combobox
   > textarea:has(~ .agent-chat__plugin-draft-overlay):not(
     [data-composer-overflow],
+    [data-native-plugin-draft],
     [data-composing]
   ) {
   color: transparent;
+  text-indent: var(--plugin-mention-offset, 0px);
   caret-color: var(--text-strong);
 }
 
 .agent-chat__composer-combobox
-  > textarea:is([data-composer-overflow], [data-composing])
+  > textarea:is([data-composer-overflow], [data-native-plugin-draft], [data-composing])
   ~ .agent-chat__plugin-draft-overlay {
-  display: none;
+  visibility: hidden;
 }
 
 .plugin-catalog-results--rows {

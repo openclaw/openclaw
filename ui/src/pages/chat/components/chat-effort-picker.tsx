@@ -56,9 +56,10 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
     const sliderUnanchored = selection.kind === "unanchored";
     const defaultLevelLabel = formatEffortLabel(props.thinking.inherited.displayLabel);
     const reasoningValueText = formatEffortLabel(selection.displayLabel);
-    const reasoningValueLabel = hasThinkingOverride
-      ? reasoningValueText
-      : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
+    const reasoningValueLabel =
+      hasThinkingOverride || !props.thinking.inherited.named
+        ? reasoningValueText
+        : t("chat.modelControls.defaultWithLevel", { level: defaultLevelLabel });
     const ultrafast = props.fastMode.currentOverride === "ultrafast";
     const speedLabel = ultrafast
       ? t("chat.modelControls.ultrafast")

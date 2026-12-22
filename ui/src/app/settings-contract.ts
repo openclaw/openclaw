@@ -209,6 +209,7 @@ export type UiSettings = {
   chatWorkspaceDock?: ChatWorkspaceDock;
   boardSessionViews?: BoardSessionViews;
   dashboardsDisplay?: DashboardsDisplay;
+  activityProfileUsageCollapsed?: boolean; // Usage block on every Activity person profile
   sessionFilesDisplay?: SessionFilesDisplay;
   sidebarSessionLayouts?: SidebarSessionLayouts;
   sidebarSessionActivePanels?: SidebarSessionActivePanels;

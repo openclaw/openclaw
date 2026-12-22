@@ -1,4 +1,3 @@
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
@@ -114,7 +113,7 @@ export async function runUpdateStateInspectionWorker(params: {
             : []),
         ],
         {
-          cwd: os.tmpdir(),
+          cwd: params.stagingRoot,
           input: params.readOnlySource
             ? undefined
             : JSON.stringify({

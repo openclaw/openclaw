@@ -39,6 +39,7 @@ export function selectBoundedContextRows<
   selectedRows: T[];
   serializedBytes: number;
   truncated: boolean;
+  omittedRow?: T;
   boundaryReserved: boolean;
 } {
   if (limits && headerBytes > limits.maxBytes) {
@@ -51,11 +52,13 @@ export function selectBoundedContextRows<
   const selectedRows: T[] = [];
   let serializedBytes = headerBytes + (reserved?.serialized_bytes ?? 0);
   let truncated = false;
+  let omittedRow: T | undefined;
   let examinedRows = 0;
   let checkpointSelected = false;
   for (const row of rows) {
     if (limits && examinedRows++ >= limits.maxEvents) {
       truncated = true;
+      omittedRow = row;
       break;
     }
     if (limits && row.prompt_checkpoint === 1) {
@@ -67,12 +70,19 @@ export function selectBoundedContextRows<
     const bytes = reserved?.matches(row) ? 0 : row.serialized_bytes;
     if (limits && serializedBytes + bytes > limits.maxBytes) {
       truncated = true;
+      omittedRow = row;
       break;
     }
     selectedRows.push(row);
     serializedBytes += bytes;
   }
-  return { selectedRows, serializedBytes, truncated, boundaryReserved: reserved !== undefined };
+  return {
+    selectedRows,
+    serializedBytes,
+    truncated,
+    omittedRow,
+    boundaryReserved: reserved !== undefined,
+  };
 }
 
 export function selectBoundedContextStart(

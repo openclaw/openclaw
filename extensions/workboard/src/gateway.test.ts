@@ -142,6 +142,46 @@ describe("workboard gateway methods", () => {
     expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
   });
 
+  it("retains existing Gateway picks while their facts are unavailable", async () => {
+    const [saved, added, unreadable] = [facts("saved"), facts("added"), facts("unreadable")];
+    let available = true;
+    const gateway = referenceGateway(() => [
+      available ? saved : { ...saved, unavailable: "temporary facts outage" },
+      added,
+    ]);
+    const store = createWorkboardSqliteTestStore();
+    const sessionsBoard = await startEmptySessionsBoardService(store, gateway);
+    const { invoke } = createGateway({ store, sessionsBoard, gateway });
+    expect(
+      (
+        await invoke("boards.upsert", {
+          id: "picked",
+          kind: "sessions",
+          scope: { includeSessionKeys: [saved.key] },
+        })
+      ).ok,
+    ).toBe(true);
+    available = false;
+    const scope = { includeSessionKeys: [saved.key, added.key] };
+    expect((await invoke("sessionsBoard.update", { boardId: "picked", patch: { scope } })).ok).toBe(
+      true,
+    );
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    expect(
+      (
+        await invoke("sessionsBoard.update", {
+          boardId: "picked",
+          patch: { scope: { includeSessionKeys: [...scope.includeSessionKeys, unreadable.key] } },
+        })
+      ).ok,
+    ).toBe(false);
+    expect((await store.getSessionsBoard("picked")).sessions.scope).toEqual(scope);
+    available = true;
+    expect(
+      (await invoke("sessionsBoard.read", { boardId: "picked" })).data.board.sessions.scope,
+    ).toEqual(scope);
+  });
+
   it("rejects new client attachment bytes after disabling uploads without blocking agent output or reads", async () => {
     const { api, invoke, store } = createGateway();
     let config: OpenClawPluginApi["config"] = {};
@@ -562,6 +602,40 @@ describe("workboard gateway methods", () => {
     expect(rejected ? result.error : result.data).toMatchObject(
       rejected ? expected.error : expected,
     );
+  });
+
+  it("returns the persisted card separately from the accepted worker on a recording failure", async () => {
+    let refused = false;
+    const store = createWorkboardSqliteTestStore({
+      beforeCardWrite: (_id, { card }) => {
+        if (!refused && card.metadata?.automation?.launch?.phase === "accepted") {
+          refused = true;
+          throw new Error("fixture acknowledgement write refused");
+        }
+      },
+    });
+    const sessionKey = "agent:main:subagent:accepted-worker";
+    const run = vi.fn<SubagentRun>().mockResolvedValue({ sessionKey, runId: "accepted-run" });
+    const { invoke } = createGateway({ store, run });
+    const card = await store.create({
+      title: "Accepted worker",
+      status: "ready",
+      workspaceAccess: { unrestricted: true },
+    });
+
+    const { ok, data } = await invoke("cards.start", { id: card.id });
+    expect(refused).toBe(true);
+    expect(run).toHaveBeenCalledOnce();
+    expect(ok).toBe(true);
+    expect(data).toMatchObject({ cardId: card.id, runId: "accepted-run", sessionKey });
+    const persisted = await store.get(card.id);
+    expect(persisted?.metadata?.automation?.launch?.phase).toBe("prepared");
+    expect(data.card).toMatchObject({
+      sessionKey: persisted?.sessionKey,
+      runId: persisted?.runId,
+      execution: persisted?.execution,
+      metadata: { attempts: persisted?.metadata?.attempts },
+    });
   });
 
   it("returns an actionable exact-card admission failure", async () => {

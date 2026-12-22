@@ -28,6 +28,7 @@ import {
 } from "./run/attempt-delivery-state.js";
 import type { normalizeEmbeddedRunAttempt } from "./run/attempt-normalization.js";
 import type { RunEmbeddedAgentParamsWithSessionFile } from "./run/internal-params.js";
+import { createProviderRetryState } from "./run/retry-budget.js";
 import {
   normalizeEmbeddedRunAttemptResult,
   resolveSuccessfulToolNames,
@@ -39,6 +40,13 @@ import { toNormalizedUsage } from "./usage-accumulator.js";
 export type EmbeddedPluginRuntimeRefresh = ReturnType<
   typeof createEmbeddedAgentPluginRuntimeRefresh
 >;
+
+type AttemptNormalizationInput = Parameters<typeof normalizeEmbeddedRunAttempt>[0];
+type ContinuationInput = Pick<
+  AttemptNormalizationInput,
+  "runInput" | "sessionPromptState" | "usageAccumulator" | "provider" | "modelId"
+> &
+  Partial<Pick<AttemptNormalizationInput, "dispatchedAttempt">>;
 
 function continuationPrompt(source: PluginRuntimeRefreshSource | undefined): string {
   return source === "reload"
@@ -63,7 +71,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   };
 
   function buildContinuation(
-    input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
+    input: ContinuationInput,
     assertActive: () => void,
     isTurnTainted: () => boolean,
     options: {
@@ -72,12 +80,16 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     },
   ): EmbeddedAgentRunResult {
     assertActive();
-    const attempt = normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
-    for (const name of resolveSuccessfulToolNames(attempt)) {
-      successfulToolNames.add(name);
+    const attempt =
+      input.dispatchedAttempt &&
+      normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
+    if (attempt) {
+      for (const name of resolveSuccessfulToolNames(attempt)) {
+        successfulToolNames.add(name);
+      }
+      delivered = copyAttemptDeliveryState(attempt);
+      pendingToolMedia.capture(attempt);
     }
-    delivered = copyAttemptDeliveryState(attempt);
-    pendingToolMedia.capture(attempt);
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
     continuation = {
@@ -99,7 +111,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
             pluginRuntimeRefreshMessages: [
               ...(params.pluginRuntimeRefreshMessages ?? []),
               ...(session.continuation?.messages ?? []),
-              ...(attempt.pluginRuntimeRefreshMessages ?? []),
+              ...(attempt?.pluginRuntimeRefreshMessages ?? []),
             ],
             suppressNextUserMessagePersistence: true,
             prompt: options.prompt,
@@ -143,16 +155,17 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
   }
 
   function continueAfterSupersededRuntime(
-    input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
+    input: ContinuationInput,
     assertActive: () => void,
     isTurnTainted: () => boolean,
     options: {
       continueFromTranscript: boolean;
       includeToolFailureInstruction?: boolean;
+      prompt?: string;
     },
   ): EmbeddedAgentRunResult {
     supersededRuntimeRetries += 1;
-    const basePrompt = continuationPrompt("reload");
+    const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
       continueFromTranscript: options.continueFromTranscript,
       prompt: options.includeToolFailureInstruction
@@ -166,6 +179,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       closeGeneration();
       return refresh.run(run);
     },
+    providerRetries: createProviderRetryState(),
     get supersededRuntimeRetries() {
       return supersededRuntimeRetries;
     },

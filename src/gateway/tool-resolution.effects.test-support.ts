@@ -9,11 +9,7 @@ import { createOpenClawCodingToolsAsync } from "../agents/agent-tools.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import * as configCli from "../cli/config-cli.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -52,7 +48,6 @@ export function registerGatewayToolFinalEffectTests() {
       resetAgentRunRegistryForTest();
       resetPluginStateStoreForTests();
       resetCommandQueueStateForTest();
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
     });

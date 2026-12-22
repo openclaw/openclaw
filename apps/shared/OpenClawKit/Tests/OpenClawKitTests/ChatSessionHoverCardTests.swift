@@ -298,7 +298,8 @@ struct ChatSessionHoverCardTests {
         facts.unwatch(barrier)
     }
 
-    @Test func `global and ordinary progress remain distinct despite shared events`() async throws {
+    @Test(arguments: ["null", "0.5", "9223372036854775808"])
+    func `global and ordinary progress remain distinct despite shared events`(_ revision: String) async throws {
         let wire = HoverFactsWire()
         let facts = OpenClawChatSidebarHoverFacts()
         facts.connect { try await wire.send($0) }
@@ -330,7 +331,7 @@ struct ChatSessionHoverCardTests {
         #expect(facts.progress(sessionKey: "agent:ops:global", agentID: "ops")?.revision == 2)
         facts.receive(
             event: "progressCard.changed",
-            payload: Data(#"{"sessionKey":"agent:ops:global","revision":null}"#.utf8))
+            payload: Data(#"{"sessionKey":"agent:ops:global","revision":\#(revision)}"#.utf8))
         var refreshed = Set<String>()
         for _ in 0..<2 {
             let call = await wire.next("progressCard.get")

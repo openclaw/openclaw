@@ -45,7 +45,7 @@ import { bindCurrentPluginInstanceCallbacks } from "../../plugins/plugin-instanc
 import { copyChannelParticipantAdmissionEvidence } from "../message-access/admission-evidence.js";
 import { resolveMessageReceiptPrimaryId } from "../message/receipt.js";
 import { createChannelReplyPipeline } from "../message/reply-pipeline.js";
-import { recordInboundSession } from "../session.js";
+import { recordInboundSession, resolvePinnedMainDmRouteSessionKey } from "../session.js";
 import { bindChannelDeliveryOwner, bindChannelReplyOptionsOwner } from "./delivery-owner.js";
 import {
   createSuppressedChannelDeliveryResult,
@@ -386,6 +386,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
+    pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
       agentRun = [start.runId, start.executionIdentityToken];
     }),

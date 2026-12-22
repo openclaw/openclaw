@@ -92,6 +92,7 @@ Security notes:
 - Clients that offer discovery-based routing should use the resolved service endpoint (SRV + A/AAAA). Treat `lanHost`, `tailnetDns`, `gatewayPort`, and `gatewayTlsSha256` as hints only.
 - Where supported, SSH auto-targeting should likewise use the resolved service host, not TXT-only hints.
 - TLS pinning must never let an advertised `gatewayTlsSha256` override a previously stored pin.
+- The iOS app offers one-tap **Trust certificate** after a discovered gateway's certificate changes only when the resolved host is inside the discovery domain (`*.local` for `local.`, or the wide-area zone). Otherwise review the certificate, or forget the gateway and pair it again.
 - iOS/Android nodes should treat discovery-based direct connects as **TLS-only** and require explicit user confirmation before trusting a first-time fingerprint.
 
 The macOS app treats the resolved endpoint as a hint too. Selecting **Nearby Gateways** opens the connection editor; it does not authenticate to the advertised destination, change a saved route, or import SSH details or a certificate pin. Supply a trusted address, SSH target, or owner-provided setup code, then save the connection. See [Configure in the app](/platforms/mac/remote#configure-in-the-app).

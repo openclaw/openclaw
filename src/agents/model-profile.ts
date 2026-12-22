@@ -1,47 +1,115 @@
+import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
-  type AgentProfileV2Context,
   type AgentProfileV2Origin,
+  type AgentProfileV2OwnerSection,
   type AgentProfileV2ResolutionOptions,
   type AgentProfileV2Requirements,
+  type AgentProfileV2Task,
   prepareAgentProfileRegistryV2,
   resolveAgentProfileV2,
 } from "agentprofiles";
 import { z } from "zod";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
+import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type {
+  EmbeddedModelProfile,
+  ModelProfileContext,
+  ModelProfileSelection,
   ModelProfileToolSearchDefaults,
+  ModelProfileWorkspaceContext,
+  NonChatOrMixedContext,
   PreparedModelProfile,
-  ToolSearchProjection,
+  PreparedTaskModelProfile,
+  ToolDefaultsProjection,
 } from "./model-profile.types.js";
 
 const PROFILE_OWNER_NAMESPACE = "openclaw.ai";
 
-export const toolSearchDefaultsSchema = z.strictObject({
+const toolSearchDefaultsSchema = z.strictObject({
   enabled: z.boolean(),
   mode: z.enum(["tools", "directory"]),
   searchDefaultLimit: z.number().int().positive(),
   maxSearchLimit: z.number().int().positive(),
 }) satisfies z.ZodType<ModelProfileToolSearchDefaults>;
-const toolSearchDefaultKeys = toolSearchDefaultsSchema.keyof().options;
+const codeModeDefaultsSchema = z.strictObject({
+  enabled: z.union([z.boolean(), z.literal("auto")]),
+  executor: z.enum(["node", "quickjs"]),
+  mode: z.literal("only"),
+  timeoutMs: z.number().int().positive(),
+  memoryLimitBytes: z.number().int().positive(),
+  maxOutputBytes: z.number().int().positive(),
+  maxSnapshotBytes: z.number().int().positive(),
+  maxPendingToolCalls: z.number().int().positive(),
+  snapshotTtlSeconds: z.number().int().positive(),
+  searchDefaultLimit: z.number().int().positive(),
+  maxSearchLimit: z.number().int().positive(),
+}) satisfies z.ZodType<CodeModeConfig>;
 
+export const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial();
+export const profileCodeModeDefaultsSchema = codeModeDefaultsSchema.partial();
+const ownerToolsSchema = z.strictObject({
+  catalog: z.literal("compact").optional(),
+  toolSearch: profileToolSearchDefaultsSchema.optional(),
+  compactToolSearch: toolSearchDefaultsSchema.optional(),
+  codeMode: profileCodeModeDefaultsSchema.optional(),
+});
+
+const workspaceLimit = z.number().int().positive();
+const workspaceContextSchema = z
+  .strictObject({
+    totalMaxChars: workspaceLimit,
+    files: z
+      .strictObject({
+        "AGENTS.md": workspaceLimit,
+        "SOUL.md": workspaceLimit,
+        "IDENTITY.md": workspaceLimit,
+        "USER.md": workspaceLimit,
+      })
+      .readonly(),
+  })
+  .readonly() satisfies z.ZodType<ModelProfileWorkspaceContext>;
+
+const ownerChatDefaultsSchema = z.strictObject({
+  tools: ownerToolsSchema,
+  workspaceContext: workspaceContextSchema.optional(),
+});
 const ownerSettingsSchema = z.strictObject({
   schemaVersion: z.literal(1),
   embedded: z.strictObject({
     chat: z.strictObject({
-      defaults: z.strictObject({
-        tools: z.strictObject({
-          toolSearch: toolSearchDefaultsSchema.partial().optional(),
-        }),
-      }),
+      defaults: ownerChatDefaultsSchema,
     }),
   }),
 });
 
-type ChatProfileContext = AgentProfileV2Context & { runtime: string; task: "chat" };
-type ProfileSelection = {
-  agent?: string;
-  defaults?: string;
+function projectToolDefaults<T extends object>(
+  owners: readonly AgentProfileV2OwnerSection[],
+  read: (profileId: string) => Partial<T> | undefined,
+): ToolDefaultsProjection<T> {
+  const defaults: Partial<T> = {};
+  const origins: Partial<Record<keyof T, AgentProfileV2Origin>> = {};
+  for (const owner of owners) {
+    if (owner.namespace !== PROFILE_OWNER_NAMESPACE) {
+      continue;
+    }
+    const fields = read(owner.profileId);
+    if (!fields) {
+      continue;
+    }
+    for (const key in fields) {
+      if (Object.hasOwn(fields, key)) {
+        defaults[key] = fields[key];
+        origins[key] = owner.origin;
+      }
+    }
+  }
+  return Object.freeze({ defaults: Object.freeze(defaults), origins: Object.freeze(origins) });
+}
+
+type ProfileSelection = ModelProfileSelection & {
   supportsRequirements?: (requirements: AgentProfileV2Requirements) => boolean;
 };
+
 function resolveExplicitProfile(
   agent: string | undefined,
   defaults: string | undefined,
@@ -53,6 +121,7 @@ function resolveExplicitProfile(
   return { profileId, source: agent !== undefined ? "agent-explicit" : "defaults-explicit" };
 }
 
+/** Validate owner settings once and enforce requirements on the selected profile. */
 export function prepareOpenClawModelProfiles(
   registry: unknown,
   options: {
@@ -64,50 +133,38 @@ export function prepareOpenClawModelProfiles(
   const { fallbackProfileId, packIdentities } = options;
   const baseProfileIds = options.baseProfileIds && [...options.baseProfileIds];
   const prepared = prepareAgentProfileRegistryV2(registry, { packIdentities });
-  const ownerToolSearchDefaults = new Map<
-    string,
-    Readonly<Partial<ModelProfileToolSearchDefaults>>
-  >();
+  const ownerDefaults = new Map<string, z.infer<typeof ownerChatDefaultsSchema>>();
   for (const [profileId, profile] of Object.entries(prepared.data.profiles)) {
     const section = profile.spec[PROFILE_OWNER_NAMESPACE];
     if (section === undefined) {
       continue;
     }
     const settings = ownerSettingsSchema.safeParse(section);
-    if (!settings.success) {
+    if (
+      !settings.success ||
+      (settings.data.embedded.chat.defaults.tools.compactToolSearch &&
+        profileId !== fallbackProfileId)
+    ) {
       throw new Error(
         "Invalid " + PROFILE_OWNER_NAMESPACE + " settings in model profile " + profileId + ".",
       );
     }
-    const toolSearch = settings.data.embedded.chat.defaults.tools.toolSearch;
-    if (toolSearch !== undefined) {
-      ownerToolSearchDefaults.set(profileId, Object.freeze(toolSearch));
-    }
+    ownerDefaults.set(profileId, settings.data.embedded.chat.defaults);
   }
 
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext & { runtime: "embedded" },
-    selection?: ProfileSelection,
-  ): PreparedModelProfile & { toolSearch: ToolSearchProjection };
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile;
-  function resolveOpenClawModelProfile(
-    context: ChatProfileContext,
-    selection?: ProfileSelection,
-  ): PreparedModelProfile {
+  function resolveTask(context: ModelProfileContext, selection?: ProfileSelection) {
     const resolved = resolveAgentProfileV2(prepared, context, {
       fallbackProfileId,
       baseProfileIds,
       explicit: resolveExplicitProfile(selection?.agent, selection?.defaults),
     });
-
+    const { task } = context;
+    const embeddedChat = task === "chat" && context.runtime === "embedded";
     for (const owner of resolved.requiredOwners) {
       if (
         owner.namespace !== PROFILE_OWNER_NAMESPACE ||
         owner.schemaVersion !== 1 ||
-        context.runtime !== "embedded"
+        !embeddedChat
       ) {
         throw new Error(
           "Model profile " +
@@ -121,7 +178,9 @@ export function prepareOpenClawModelProfiles(
       }
     }
 
-    const requirements = resolved.common?.behavior?.chat?.requirements;
+    const behaviorKey = task === "speech-synthesis" ? "synthesis" : task;
+    const behavior = resolved.common?.behavior?.[behaviorKey];
+    const requirements = behavior?.requirements;
     if (requirements !== undefined && selection?.supportsRequirements?.(requirements) !== true) {
       throw new Error(
         "The selected route does not satisfy model profile " +
@@ -130,32 +189,81 @@ export function prepareOpenClawModelProfiles(
       );
     }
 
-    if (context.runtime !== "embedded") {
+    if (task !== "chat") {
+      const prefix = `/behavior/${behaviorKey}/`;
+      const origins = Object.fromEntries(
+        Object.entries(resolved.origins).filter(([path]) => path.startsWith(prefix)),
+      );
+      return Object.freeze({
+        task,
+        behavior,
+        profileId: resolved.profileId,
+        context: resolved.context,
+        selection: resolved.selection,
+        ancestry: resolved.ancestry,
+        origins: Object.freeze(origins),
+        diagnostics: resolved.diagnostics,
+      });
+    }
+    if (!embeddedChat) {
       return Object.freeze({ resolved });
     }
 
-    const defaults: Partial<ModelProfileToolSearchDefaults> = {};
-    const origins: Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>> = {};
+    const toolSearch = projectToolDefaults<ModelProfileToolSearchDefaults>(
+      resolved.ownerSections,
+      (id) => ownerDefaults.get(id)?.tools.toolSearch,
+    );
+    const codeMode = projectToolDefaults<CodeModeConfig>(
+      resolved.ownerSections,
+      (id) => ownerDefaults.get(id)?.tools.codeMode,
+    );
+    let toolCatalog: PreparedModelProfile["toolCatalog"];
+    let workspaceContext: PreparedModelProfile["workspaceContext"];
     for (const owner of resolved.ownerSections) {
       if (owner.namespace !== PROFILE_OWNER_NAMESPACE) {
         continue;
       }
-      const toolSearch = ownerToolSearchDefaults.get(owner.profileId);
-      if (toolSearch === undefined) {
-        continue;
+      // Unlike per-field tool limits, a workspace budget is a single coupled preset.
+      const defaults = ownerDefaults.get(owner.profileId);
+      if (defaults?.tools.catalog) {
+        toolCatalog = Object.freeze({ mode: defaults.tools.catalog, origin: owner.origin });
       }
-      Object.assign(defaults, toolSearch);
-      for (const key of toolSearchDefaultKeys) {
-        if (Object.hasOwn(toolSearch, key)) {
-          origins[key] = owner.origin;
-        }
+      if (defaults?.workspaceContext) {
+        workspaceContext = Object.freeze({
+          defaults: defaults.workspaceContext,
+          origin: owner.origin,
+        });
       }
     }
-    const toolSearch: ToolSearchProjection = {
-      defaults: Object.freeze(defaults),
-      origins: Object.freeze(origins),
-    };
-    return Object.freeze({ resolved, toolSearch: Object.freeze(toolSearch) });
+    return Object.freeze({
+      resolved,
+      toolSearch,
+      codeMode,
+      ...(toolCatalog ? { toolCatalog } : {}),
+      ...(workspaceContext ? { workspaceContext } : {}),
+    });
+  }
+
+  function resolveOpenClawModelProfile<Task extends AgentProfileV2Task>(
+    context: NonChatOrMixedContext<Task>,
+    selection?: ProfileSelection,
+  ): PreparedTaskModelProfile<Task>;
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat"> & { runtime: "embedded" },
+    selection?: ProfileSelection,
+  ): EmbeddedModelProfile;
+  function resolveOpenClawModelProfile(
+    context: ModelProfileContext<"chat">,
+    selection?: ProfileSelection,
+  ): PreparedModelProfile;
+  function resolveOpenClawModelProfile(context: ModelProfileContext, selection?: ProfileSelection) {
+    try {
+      return resolveTask(context, selection);
+    } catch (cause) {
+      const error = toErrorObject(cause, "Model profile resolution failed.");
+      recordModelFallbackStop(error);
+      throw error;
+    }
   }
 
   return resolveOpenClawModelProfile;

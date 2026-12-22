@@ -94,9 +94,27 @@ it("keeps daily headers aligned with numeric cells", () => {
     },
   ]);
   expect(csv).toBe(
-    "date,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens,inputCost,outputCost,cacheReadCost,cacheWriteCost,totalCost\n" +
-      "2026-09-23,1,2,3,4,10,0,-2,3,4,-2",
+    "date,inputTokens,outputTokens,cacheReadTokens,cacheWriteTokens,totalTokens,inputCost,outputCost,cacheReadCost,cacheWriteCost,totalCost,cacheUnmeasuredInput\n" +
+      "2026-09-23,1,2,3,4,10,0,-2,3,4,-2,0",
   );
+});
+
+it("exports the unmeasured prompt share separately from token and billing totals", () => {
+  const usage = {
+    ...createEmptyCostUsageTotals(),
+    input: 50,
+    output: 4,
+    cacheRead: 90,
+    cacheWrite: 60,
+    totalTokens: 204,
+    totalCost: 0.02,
+    cacheUnmeasuredInput: 100,
+  };
+  const sessions = csvForLabel("mixed", usage);
+  expect(sessions.split("\n")[0]).toMatch(/totalCost,cacheUnmeasuredInput$/u);
+  expect(sessions).toMatch(/,50,4,90,60,204,0\.02,100$/u);
+  expect(buildDailyCsv([{ date: "2026-09-23", ...usage }])).toMatch(/,0\.02,100$/u);
+  expect(csvForLabel("missing")).toMatch(/,$/u);
 });
 
 it.each([

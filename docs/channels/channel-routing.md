@@ -17,8 +17,7 @@ channel converge on the agent's [main session](/concepts/main-session).
 - **Channel**: a channel plugin such as `discord`, `googlechat`, `imessage`, `irc`, `line`, `signal`, `slack`, `telegram`, or `whatsapp`. `webchat` is the internal WebChat UI channel and is not a configurable outbound channel.
 - **AccountId**: per-channel account instance (when supported).
 - Optional channel default account: `channels.<channel>.defaultAccount` chooses
-  which account is used when an outbound path does not specify `accountId`.
-  - In multi-account setups, set an explicit default (`defaultAccount` or an account named `default`) when two or more accounts are configured. Without it, fallback routing may pick the first normalized account ID.
+  which account is used when an outbound path does not specify `accountId`. See the [shared account schema](/gateway/config-channels/shared-policies#multi-account-all-channels).
 - **AgentId**: an isolated workspace + session store ("brain").
 - **SessionKey**: the bucket key used to store context and control concurrency.
 
@@ -79,12 +78,20 @@ When `session.dmScope` is `main`, direct messages may share one main session.
 To prevent the session's `lastRoute` from being overwritten by non-owner DMs,
 OpenClaw infers a pinned owner from `allowFrom` when all of these are true:
 
-- `allowFrom` has exactly one non-wildcard entry.
+- `allowFrom` has exactly one non-wildcard entry. Senders approved through
+  pairing are not counted.
 - The entry can be normalized to a concrete sender ID for that channel.
 - The inbound DM sender does not match that pinned owner.
 
-In that mismatch case, OpenClaw still records inbound session metadata, but it
-skips updating the main session `lastRoute`.
+In that mismatch case, OpenClaw still replies to the sender and, on channels
+whose reply setup carries the pin, keeps the main session's current `lastRoute`.
+Main-session reminders keep going wherever that route already points.
+
+The pin preserves the current route; it does not create or repair one. If the
+owner has not messaged yet, or the route already points at another sender, the
+owner sends a new DM to set it. Some channels, such as WhatsApp and IRC, do not
+yet carry the pin into reply setup, so a non-owner DM there can still move the
+route.
 
 ## Guarded inbound recording
 

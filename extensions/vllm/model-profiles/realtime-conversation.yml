@@ -1,0 +1,27 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: vllm-omni-duplex-conversation
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/9864287f76e8404cc67d26b52ebbc12768d8f056/extensions/vllm/realtime-voice-bridge.ts
+      revision: 9864287f76e8404cc67d26b52ebbc12768d8f056
+extends: openclaw/base
+appliesTo:
+  providers: [vllm-omni-duplex]
+  runtimes: [embedded]
+  tasks: [realtime]
+  classes: ["openclaw:vllm-omni-duplex-conversation"]
+spec:
+  common:
+    behavior:
+      realtime:
+        mode: conversation
+        inputAudio:
+          encoding: pcm16
+          sampleRateHz: 24000
+          channels: 1
+        outputAudio:
+          encoding: pcm16
+          sampleRateHz: 24000
+          channels: 1

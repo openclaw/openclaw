@@ -25,6 +25,7 @@ import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths
 import { retireIdleOpenClawStateReadWorkers } from "../state/openclaw-state-read-worker.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import {
   type OpenClawTestState,
   withOpenClawTestState,
@@ -35,10 +36,7 @@ import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { backupDoctorMigrationDatabases } from "./doctor-migration-backup.js";
 import { preserveDoctorOriginalState } from "./doctor-original-capture.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 function withDoctorRehearsalState<T>(run: (state: OpenClawTestState) => Promise<T>): Promise<T> {
   return withOpenClawTestState({ scenario: "minimal" }, (state) => {

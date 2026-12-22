@@ -12,11 +12,12 @@ Manifest fields that generic core config helpers read: dangerous-flag detection,
 
 ## configContracts reference
 
-Use `configContracts` for manifest-owned config behavior that generic core helpers need without importing plugin runtime: dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing.
+Use `configContracts` for manifest-owned config behavior that generic core helpers need without importing plugin runtime: executable argument review, dangerous-flag detection, SecretRef migration targets, and legacy config-path narrowing.
 
 ```json
 {
   "configContracts": {
+    "argvPaths": ["workers.*.args"],
     "compatibilityMigrationPaths": ["legacyProvider"],
     "compatibilityRuntimePaths": ["legacyProvider.webhook"],
     "dangerousFlags": [
@@ -39,12 +40,21 @@ Use `configContracts` for manifest-owned config behavior that generic core helpe
 }
 ```
 
-| Field                         | Required | Type       | What it means                                                                                                                                                                                                                          |
-| ----------------------------- | -------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `compatibilityMigrationPaths` | No       | `string[]` | Root-relative config paths that indicate this plugin's setup-time compatibility migrations might apply. Lets generic runtime config reads skip every plugin setup surface when the config never references the plugin.                 |
-| `compatibilityRuntimePaths`   | No       | `string[]` | Root-relative compatibility paths this plugin can service during runtime before plugin code fully activates. Use this for legacy surfaces that should narrow bundled candidate sets without importing every compatible plugin runtime. |
-| `dangerousFlags`              | No       | `object[]` | Config literals that `openclaw doctor` should flag as insecure or dangerous when enabled. See [dangerousFlags entries](#dangerousflags-entries).                                                                                       |
-| `secretInputs`                | No       | `object`   | Config paths under `plugins.entries.<id>.config` for SecretRef migration, audit, startup materialization, and optional runtime owner isolation. See [secretInputs paths](#secretinputs-paths).                                         |
+| Field                         | Required | Type                   | What it means                                                                                                                                                                                                                          |
+| ----------------------------- | -------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `argvPaths`                   | No       | `(string \| object)[]` | Executable argument paths relative to `plugins.entries.<id>.config`. See [argvPaths entries](#argvpaths-entries).                                                                                                                      |
+| `compatibilityMigrationPaths` | No       | `string[]`             | Root-relative config paths that indicate this plugin's setup-time compatibility migrations might apply. Lets generic runtime config reads skip every plugin setup surface when the config never references the plugin.                 |
+| `compatibilityRuntimePaths`   | No       | `string[]`             | Root-relative compatibility paths this plugin can service during runtime before plugin code fully activates. Use this for legacy surfaces that should narrow bundled candidate sets without importing every compatible plugin runtime. |
+| `dangerousFlags`              | No       | `object[]`             | Config literals that `openclaw doctor` should flag as insecure or dangerous when enabled. See [dangerousFlags entries](#dangerousflags-entries).                                                                                       |
+| `secretInputs`                | No       | `object`               | Config paths under `plugins.entries.<id>.config` for SecretRef migration, audit, startup materialization, and optional runtime owner isolation. See [secretInputs paths](#secretinputs-paths).                                         |
+
+### argvPaths entries
+
+Declare executable argument lists that require contextual credential redaction during delegated configuration approval. Each path is dot-separated, ends in `args`, and supports `*` for a map key or array entry. The sibling `command` field identifies the executable. For example, `workers.*.args` covers every configured worker without treating unrelated plugin arrays as commands.
+
+String entries describe literal argv: empty and whitespace-only strings remain separate arguments. If the runtime parser trims each argument and drops empty entries, use `{ "path": "appServer.args", "normalization": "trim-drop-empty" }`. This lets approval redaction find the actual credential value without hiding a later argument on literal argv surfaces.
+
+The shared approval view preserves the command and ordinary arguments while hiding recognized credential values. Delegated edits must submit the complete argument list as a string array. If a plugin also accepts a string form, users can submit the equivalent array or use the local config CLI. This metadata does not change the plugin's configuration schema or runtime parser.
 
 ### dangerousFlags entries
 

@@ -104,14 +104,12 @@ require V2 and reject visibly before queue or I/O when only V1 is available;
 they never fall back to an unchecked V1 callback. Existing deprecation windows
 for injection capabilities are unchanged.
 
-Copilot remains V1-only: `@github/copilot-sdk` 1.0.11 awaits trace-context and
-JSON-RPC writer preparation after `send` entry without a final-dispatch guard.
-Scoped steering therefore fails before its queue, question claim, or provider
-I/O; ordinary unscoped injection is unchanged. Check status, cancel the run, or
-start a new explicit request instead. Update the runtime when guarded injection
-is supported. Once upstream supplies a final-dispatch assertion, migrate
-Copilot to V2 and remove this internal V1 reliance; do not add an unchecked
-fallback or shorten the shipped API's deprecation window.
+Copilot uses V1 message injection. The `@microsoft/copilot-sdk` method `send`
+awaits trace context without exposing a final authorization check. OpenClaw
+rejects scoped steering before queuing a message, claiming a question, or
+contacting the provider. Unscoped injection still works. Check status,
+cancel the run, or start a new request. Migrate to V2 when the SDK can
+check authorization at dispatch. Preserve the published support window.
 
 ## Tool-result middleware
 
@@ -210,7 +208,9 @@ question answer text. Conversation fields are model context, not tool authority.
 and tool authority. Pass the admitted message as `currentUserMessage`; the helper
 extracts its text parts and `idempotencyKey` for ordinary and authorized hooks.
 String input and a separate `currentUserMessageId` remain supported. The harness
-owns the fallback when no admitted message exists.
+owns the fallback when no admitted message exists. Pass `execContext` (callable tool
+names, `execOverrides`, `bashElevated`) to get per-turn exec guidance, such as the
+pending-update `background: true` hint.
 
 Supply `messages` as an array or an async loader, which runs only when a `before_prompt_build`
 hook needs history. Heartbeat-only contributions do not read conversation history.
@@ -380,6 +380,14 @@ Set `event.modelIterations` when the harness observes model calls directly, and
 `event.skillsUsed` from the run's skill-usage record. `ctx.modelIterations` and
 `ctx.skillWorkshopAvailable` are deprecated aliases for those two fields,
 supported through 2026-12-31.
+
+Set `ctx.readOnly` from `params.hostCapabilities.readOnly`, narrowed by any
+stricter native runtime policy. The host captures the admitted session mode and
+participant ceiling before handing control to the harness. Treat an absent
+value as read-only. Delayed work retains this restriction; it does not gain
+write authority when the foreground session's mode changes. Forked-turn outcomes
+report their effective `readOnly` restriction, including a session that became
+read-only before the queued fork started.
 
 Set `completedTurnSource` to the transcript target and entry id of the turn's
 final message. The helpers resolve it once, under the turn lease, and pass

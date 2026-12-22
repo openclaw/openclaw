@@ -20,6 +20,7 @@ import {
 } from "./notification-authority.js";
 import { prepareDeviceTokenBindingLookup } from "./openclaw-id/device-token-binding.js";
 import {
+  admitRecordedOpenClawIdGrantPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
@@ -52,27 +53,37 @@ export type WebPushAuthority = NotificationAuthoritySnapshot & {
   principal: Awaited<ReturnType<typeof prepareOpenClawIdTunnelPrincipalLookup>>;
 };
 
-export function listCurrentWebPushTargets(
-  params: WebPushAuthority & {
+export function currentPushDevice(
+  params: Pick<WebPushAuthority, "cfg" | "profile" | "devicePeer" | "principal"> & {
     requiredScopes: readonly string[];
     visibilityScopes?: readonly string[];
   },
-): CurrentWebPushTarget[] {
-  const pairedByDeviceId = new Map(params.pairedDevices.map((device) => [device.deviceId, device]));
-  return params.subscriptions.flatMap((subscription) => {
-    const device = pairedByDeviceId.get(subscription.deviceId);
-    const { cfg, requiredScopes, visibilityScopes: requestedVisibilityScopes } = params;
-    const profile = subscription.userProfileId
-      ? params.profile?.readCurrentIdentity(subscription.userProfileId)
-      : undefined;
-    const preferences = params.preferences;
-    if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
-      return [];
+  binding: {
+    deviceId: string;
+    userProfileId?: string | null;
+    openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
+  },
+  device: PairedDevice | undefined,
+) {
+  const { cfg, requiredScopes, visibilityScopes: requestedVisibilityScopes } = params;
+  const profile = binding.userProfileId
+    ? params.profile?.readCurrentIdentity(binding.userProfileId)
+    : undefined;
+  let principal: OpenClawIdTunnelPrincipal | undefined;
+  let tokenScopes: readonly string[] | undefined;
+  if (binding.openclawIdPrincipal) {
+    principal = admitRecordedOpenClawIdGrantPrincipal(binding.openclawIdPrincipal);
+    if (!principal) {
+      return undefined;
     }
-    const peerKey = params.devicePeer(subscription.deviceId, OPERATOR_ROLE);
-    const principal = peerKey ? params.principal(peerKey) : undefined;
+  } else {
+    if (!device || !hasEffectivePairedDeviceRole(device, OPERATOR_ROLE)) {
+      return undefined;
+    }
+    const peerKey = params.devicePeer(binding.deviceId, OPERATOR_ROLE);
+    principal = peerKey ? params.principal(peerKey) : undefined;
     if (peerKey && !principal) {
-      return [];
+      return undefined;
     }
     const operatorToken = device.tokens?.[OPERATOR_ROLE];
     const approvedScopes = device.approvedScopes ?? device.scopes;
@@ -86,55 +97,77 @@ export function listCurrentWebPushTargets(
         allowedScopes: approvedScopes,
       })
     ) {
-      return [];
+      return undefined;
     }
+    tokenScopes = operatorToken.scopes;
+  }
 
-    const storedProfileId = subscription.userProfileId;
-    const userProfileId = profile?.profileId ?? null;
-    if (
-      (storedProfileId && !userProfileId) ||
-      (isNamedOperatorRoleEnforcementEnabled(cfg) && !userProfileId)
-    ) {
-      return [];
-    }
-    const rolePolicy = openclawIdSubjectRolePolicy(principal, () =>
-      userProfileId && profile ? notificationRecipientRolePolicy(cfg, profile) : undefined,
-    );
-    if (
-      isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile)) &&
-      !rolePolicy &&
-      principal?.kind !== "owner"
-    ) {
-      return [];
-    }
-    const scopesAllowed = (requestedScopes: readonly string[]) =>
+  const storedProfileId = binding.userProfileId;
+  const userProfileId = profile?.profileId ?? null;
+  if (
+    (storedProfileId && !userProfileId) ||
+    (isNamedOperatorRoleEnforcementEnabled(cfg) && !userProfileId)
+  ) {
+    return undefined;
+  }
+  const rolePolicy = openclawIdSubjectRolePolicy(principal, () =>
+    userProfileId && profile ? notificationRecipientRolePolicy(cfg, profile) : undefined,
+  );
+  if (
+    isOperatorRoleEnforcedFor(cfg, operatorRoleSubject(profile)) &&
+    !rolePolicy &&
+    principal?.kind !== "owner"
+  ) {
+    return undefined;
+  }
+  const scopesAllowed = (requestedScopes: readonly string[]) =>
+    (!tokenScopes ||
       roleScopesAllow({
         role: OPERATOR_ROLE,
         requestedScopes,
-        allowedScopes: operatorToken.scopes,
-      }) &&
-      (!rolePolicy ||
-        roleScopesAllow({
-          role: OPERATOR_ROLE,
-          requestedScopes,
-          allowedScopes: rolePolicy.scopes,
-        }));
-    if (!scopesAllowed(requiredScopes)) {
+        allowedScopes: tokenScopes,
+      })) &&
+    (!rolePolicy ||
+      roleScopesAllow({
+        role: OPERATOR_ROLE,
+        requestedScopes,
+        allowedScopes: rolePolicy.scopes,
+      }));
+  if (!scopesAllowed(requiredScopes)) {
+    return undefined;
+  }
+  const visibilityScopes =
+    rolePolicy || principal?.kind === "owner"
+      ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
+      : [];
+  return {
+    scopes: [...new Set([...requiredScopes, ...visibilityScopes])],
+    userProfileId,
+    profile,
+    principal,
+  };
+}
+
+export function listCurrentWebPushTargets(
+  params: WebPushAuthority & {
+    requiredScopes: readonly string[];
+    visibilityScopes?: readonly string[];
+  },
+): CurrentWebPushTarget[] {
+  const pairedByDeviceId = new Map(params.pairedDevices.map((device) => [device.deviceId, device]));
+  return params.subscriptions.flatMap((subscription) => {
+    const device = pairedByDeviceId.get(subscription.deviceId);
+    const target = currentPushDevice(params, subscription, device);
+    if (!target) {
       return [];
     }
-    const visibilityScopes =
-      rolePolicy || principal?.kind === "owner"
-        ? (requestedVisibilityScopes ?? []).filter((scope) => scopesAllowed([scope]))
-        : [];
+    const { userProfileId } = target;
     return [
       {
         subscription,
-        scopes: [...new Set([...requiredScopes, ...visibilityScopes])],
-        userProfileId,
-        profile,
-        principal,
+        ...target,
         preferences: resolveEffectiveWebPushPreferences({
-          user: userProfileId ? preferences.get(userProfileId) : undefined,
+          user: userProfileId ? params.preferences.get(userProfileId) : undefined,
           device: subscription.devicePreferences,
         }),
       },
@@ -313,6 +346,15 @@ export function notificationPersonClient(params: {
 }
 
 export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient {
+  return pushDeviceClient(target, target.subscription.deviceId, "web");
+}
+
+export function pushDeviceClient(
+  target: Pick<CurrentWebPushTarget, "profile" | "principal" | "userProfileId" | "scopes">,
+  deviceId: string,
+  platform: "ios" | "web",
+): GatewayClient {
+  const version = `${platform}-push`;
   return {
     preparedSessionProfile: target.profile,
     ...(target.principal ? { internal: { openclawIdPrincipal: target.principal } } : {}),
@@ -320,17 +362,17 @@ export function webPushTargetClient(target: CurrentWebPushTarget): GatewayClient
       minProtocol: 1,
       maxProtocol: 1,
       client: {
-        id: GATEWAY_CLIENT_IDS.CONTROL_UI,
-        version: "web-push",
-        platform: "web",
-        mode: GATEWAY_CLIENT_MODES.WEBCHAT,
+        id: platform === "ios" ? GATEWAY_CLIENT_IDS.IOS_APP : GATEWAY_CLIENT_IDS.CONTROL_UI,
+        version,
+        platform,
+        mode: platform === "ios" ? GATEWAY_CLIENT_MODES.UI : GATEWAY_CLIENT_MODES.WEBCHAT,
       },
       device: {
-        id: target.subscription.deviceId,
-        publicKey: "web-push",
-        signature: "web-push",
+        id: deviceId,
+        publicKey: version,
+        signature: version,
         signedAt: 0,
-        nonce: "web-push",
+        nonce: version,
       },
       role: OPERATOR_ROLE,
       scopes: target.scopes,

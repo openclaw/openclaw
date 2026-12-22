@@ -8,6 +8,7 @@ import {
   ErrorCodes,
   type SystemInfoResult,
   validateSystemInfoParams,
+  validateSystemsHistoryParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { validatePresenceActivityParams } from "../../../packages/gateway-protocol/src/schema/presence.js";
 import {
@@ -49,7 +50,11 @@ import { listSystemPresence, updateSystemPresence } from "../../infra/system-pre
 import { normalizeAgentId, resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import { monotonicNow } from "../../shared/monotonic-time.js";
 import { hasGatewayAdminScope } from "../operator-scopes.js";
-import { acceptsPresenceDeltas, createPresenceReset } from "../presence-delivery.js";
+import {
+  acceptsPresenceDeltas,
+  createPresenceDeliverySnapshot,
+  createPresenceReset,
+} from "../presence-delivery.js";
 import { createPresenceRecipientProjection } from "../presence-projection.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { readPreparedCatalog } from "../server-model-catalog-auth.js";
@@ -166,10 +171,16 @@ async function collectSystemInfo(
     osLabel: resolveRuntimeOsLabel(),
     ...(lanAddress ? { lanAddress } : {}),
     port,
+    runtime: process.versions.bun
+      ? "bun"
+      : process.release.name === "node" && process.versions.node
+        ? "node"
+        : undefined,
     nodeVersion: process.version,
     pid: process.pid,
     processInstanceId: getGatewayProcessInstanceId(),
     uptimeMs: Math.round(process.uptime() * 1000),
+    hostUptimeMs: Math.round(os.uptime() * 1000),
     cpuCount,
     ...(cpuModel ? { cpuModel } : {}),
     ...(loadAverage.some((value) => value !== 0) ? { loadAverage } : {}),
@@ -254,8 +265,23 @@ export const systemHandlers: GatewayRequestHandlers = {
       projection,
     })(client);
     if (client && params.snapshot === true && acceptsPresenceDeltas(client)) {
+      const reset = createPresenceReset(source, presence, getPresenceVersion());
+      if (client.presenceDeferred) {
+        respond(true, reset, undefined, undefined, () => {
+          const snapshot = createPresenceDeliverySnapshot(reset.keys, presence, reset.version);
+          client.presenceSnapshot = snapshot;
+          client.presenceDeferred = false;
+          return (error) => {
+            if (error && client.presenceSnapshot === snapshot) {
+              client.presenceSnapshot = undefined;
+              client.presenceDeferred = true;
+            }
+          };
+        });
+        return;
+      }
       client.presenceSnapshot = undefined;
-      respond(true, createPresenceReset(source, presence, getPresenceVersion()), undefined);
+      respond(true, reset, undefined);
     } else {
       respond(true, presence, undefined);
     }
@@ -265,6 +291,12 @@ export const systemHandlers: GatewayRequestHandlers = {
       return;
     }
     respond(true, await collectSystemInfo(context, hasGatewayAdminScope(client)), undefined);
+  },
+  "systems.history": ({ params, respond, context }) => {
+    if (!assertValidParams(params, validateSystemsHistoryParams, "systems.history", respond)) {
+      return;
+    }
+    respond(true, context.nodeRegistry.hostStatsHistory.read(params, Date.now()), undefined);
   },
   "system-event": async (options) => {
     const { params, respond, context, client } = options;

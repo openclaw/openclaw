@@ -1,9 +1,9 @@
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
-import { createDeferredCore } from "../../shared/deferred.js";
 import * as profileAuthority from "../../state/user-channel-identity-operations.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity,
@@ -16,6 +16,7 @@ import {
   setDeviceTokenBindingOwner,
   setDeviceTokenBindingsLoading,
 } from "./device-token-binding.js";
+import { memberAddition } from "./member-addition.test-support.js";
 import { withMissingMemberRolePresets } from "./member-role-presets.js";
 import {
   legacyMemberSnapshot,
@@ -40,13 +41,7 @@ it.each(["startup", "profile preparation"])(
       const peerKey = `iroh:${"a".repeat(64)}` as const;
       expect(
         await claw.authority.submit(
-          await claw.sign({
-            op: "add",
-            account_id: accountId,
-            role: "operator",
-            peer_keys: [peerKey],
-            invite_id: null,
-          }),
+          await claw.sign(memberAddition(accountId, "operator", [peerKey], null)),
           "tunnel",
         ),
       ).toMatchObject({ ok: true });
@@ -81,8 +76,7 @@ it.each(["startup", "profile preparation"])(
       expect(before?.operatorSources?.[profile.id]).toEqual(snapshot);
       expect(before?.resumeAfterRestart?.operatorSource).toEqual({ kind: "gateway", snapshot });
       let serviceConfig = config.gateway.openclawId;
-      const reached = createDeferredCore();
-      const resume = createDeferredCore();
+      const gate = createEnteredGate();
       const prepare = profileAuthority.prepareUserProfileRoleAuthority;
       using preparation =
         disabledDuring === "profile preparation"
@@ -90,8 +84,7 @@ it.each(["startup", "profile preparation"])(
               .spyOn(profileAuthority, "prepareUserProfileRoleAuthority")
               .mockImplementationOnce(async (...args) => {
                 const preparedProfile = await prepare(...args);
-                reached.resolve();
-                await resume.promise;
+                await gate.hold();
                 return preparedProfile;
               })
           : undefined;
@@ -104,13 +97,13 @@ it.each(["startup", "profile preparation"])(
       try {
         const loading = service.loadTokenBindings();
         if (preparation) {
-          await reached.promise;
+          await gate.entered;
           serviceConfig = { enabled: false };
           setRuntimeConfigSnapshot({
             ...config,
             gateway: { ...config.gateway, openclawId: serviceConfig },
           });
-          resume.resolve();
+          gate.release();
         }
         await loading;
         expect(
@@ -149,7 +142,7 @@ it.each(["startup", "profile preparation"])(
           snapshot: migrated,
         });
       } finally {
-        resume.resolve();
+        gate.release();
         await service.stop();
         setDeviceTokenBindingOwner(undefined);
         setDeviceTokenBindingsLoading(Promise.resolve());

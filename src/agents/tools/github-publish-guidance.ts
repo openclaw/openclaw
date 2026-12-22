@@ -13,12 +13,12 @@ export function describeGitHubPublishTool(options: {
     "GitHub issues and PRs via Gateway credentials. Follow next.",
     "- readiness: observe only; optional publishingSessionKey and existing requestId. Never resubmit.",
     "- inspect_pr: read a PR by pullRequestUrl.",
-    "- create_issue: title and optional body.",
-    "- create_comment: issueNumber/body in the current project.",
+    "- create_issue: title, optional body (registered project).",
+    "- create_comment: issueNumber/body (same project).",
   ];
   if (options.publicationAvailable) {
     lines.push(
-      `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}.`,
+      `- publish (default): PR from accepted work; draft: true for draft. Missing title/body use first branch commit${options.workspacePreparationAvailable ? "; local checkout: workspacePath" : ""}. Named update: pullRequestUrl.`,
       "- rebase: read by pullRequestUrl, then rebase with expectedHeadCommit.",
       "- edit: read first, then change title/body with expectedHeadCommit.",
       "- ready, request_review: mark ready or request re-review when asked.",
@@ -51,7 +51,7 @@ export const githubActionGuidance = {
   create_issue: "If creation is unconfirmed, check the repository before retrying.",
   create_comment: "If the post is unconfirmed, check the thread before retrying.",
   prepare_pr:
-    "Tests and Auto Review use the returned review base. If headChanged is true, repeat to integrate the newer head. Resolve any conflictPaths, then repeat with conflictsResolved: true and expectedHeadCommit set to the returned headCommit. Then omit action to append accepted changes to the original PR; a remote head change refuses publication, so integrate it and never create a replacement PR. For edit, ready or request_review on the bound PR, read with edit first and send expectedHeadCommit without requestId.",
+    "Tests and Auto Review use the returned review base. If headChanged is true, repeat to integrate the newer head. Resolve any conflictPaths, then repeat with conflictsResolved: true and expectedHeadCommit set to the returned headCommit. Then publish with the same pullRequestUrl to append accepted changes to the original PR; a remote head change refuses publication, so integrate it and never create a replacement PR. For edit, ready or request_review on the bound PR, read with edit first and send expectedHeadCommit without requestId.",
   refresh_base:
     "Resolve returned conflicts, then repeat with conflictsResolved: true and the returned baseCommit. Tests and Auto Review use the returned review base (mode local). Refresh never publishes or imports a newer PR head; use prepare_pr for that.",
   editRead:
@@ -68,7 +68,7 @@ export const githubActionGuidance = {
   close:
     "Closing keeps saved work and does not merge. Inspect again after an uncertain response before retrying.",
   publish:
-    'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR.',
+    'requested or publishing means accepted, not finished: retain requestId, finish the turn and await its result here; do not submit another publication to recover it. The receipt does not resume you. If authorized review, CI or landing remains, continue before ending the turn, or schedule a continuation with automations when it offers add (at + agentTurn + sessionTarget "session:<this session key from Runtime>"; rearm a waiting one with next_check, not a new job); otherwise explain the remaining work. Publishing this checkout again updates the same PR. For a named update, keep pullRequestUrl and use its publishing or prepared checkout; never create a replacement.',
 } as const;
 
 export function guidedPrReadResult(

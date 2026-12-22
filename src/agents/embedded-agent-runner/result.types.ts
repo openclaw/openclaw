@@ -9,6 +9,7 @@ import type {
   SessionSystemPromptReport,
 } from "../../config/sessions/types.js";
 import type { AccessProgramFallback } from "../../shared/access-program-notice.js";
+import type { UltrafastFallback } from "../../shared/fast-mode.js";
 import type { AgentRunTerminalReceipt } from "../agent-run-terminal-receipt.js";
 import type { AgentRunTerminalReplySnapshot } from "../agent-run-terminal-reply.types.js";
 import type { AgentTerminalSnapshot } from "../agent-terminal-snapshot.js";
@@ -23,6 +24,7 @@ export type EmbeddedAgentMeta = {
   requestedFastMode?: FastMode;
   cyberAccessProgram?: "standard" | "daybreak_blue" | "daybreak_red";
   cyberAccessProgramFallback?: AccessProgramFallback;
+  ultrafastFallback?: UltrafastFallback;
   cyberAccessProgramRepair?: {
     previous: "standard" | "daybreak_blue" | "daybreak_red";
     program: "standard" | "daybreak_blue" | "daybreak_red";
@@ -134,16 +136,18 @@ export type EmbeddedAgentRunMeta = {
   finalAssistantRawText?: string;
   finalAssistantMessageRawText?: string;
   replayInvalid?: boolean;
+  hadPotentialSideEffects?: boolean;
   livenessState?: EmbeddedRunLivenessState;
   timeoutPhase?: AgentRunTimeoutPhase;
   providerStarted?: boolean;
   modelFallbackTranscriptToModel?: string;
+  ultrafastFallbackNotice?: "transcript" | "live";
   modelFallbackStopReason?:
     | "agent_run_terminal_timeout"
     | "idle_timeout_circuit_breaker"
     | "provider_review_continuation";
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
-  intentionalTerminalCompletion?: "tool-batch";
+  intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   suppressErrorNotice?: boolean;
@@ -224,6 +228,7 @@ export type EmbeddedAgentRunPayload = {
   mediaUrls?: string[];
   replyToId?: string;
   isError?: boolean;
+  failure?: ReplyPayload["failure"];
   isStatusNotice?: boolean;
   isReasoning?: boolean;
   isCommentary?: boolean;

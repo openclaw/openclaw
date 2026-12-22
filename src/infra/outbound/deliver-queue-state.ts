@@ -6,9 +6,11 @@ import {
   resolveDeliveryNotSentRetryability,
 } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../sqlite-worker-contract.js";
 import { OutboundHandoffRejectedError } from "./deliver-handoff.js";
 import {
   OutboundDeliveryError,
+  OutboundDeliveryQueueStartError,
   type OutboundDeliveryQueuePolicy,
   type OutboundPayloadDeliveryOutcome,
   type PlatformMessageNotDispatchedError,
@@ -23,6 +25,7 @@ import {
   failDeliveryAfterPlatformSend,
   failDeliveryBeforePlatformSend,
   finalizeDeliveryFailureSettlement,
+  findDeliveryIntentOwner,
   loadPendingDelivery,
   markDeliveryPlatformOutcomeUnknown,
   markDeliveryPlatformSendAttemptStarted,
@@ -90,7 +93,18 @@ export function createQueuedDeliveryOwner(
         },
         context,
         terminalOutcome,
-      );
+      ).catch(async (error: unknown) => {
+        if (
+          terminalOutcome ||
+          !hasSqliteWorkerOutcomeUnknown(error) ||
+          (await findDeliveryIntentOwner(owner.queueId, owner.stateDir, context))
+        ) {
+          throw error;
+        }
+        owner.signal?.throwIfAborted();
+        custody = "released";
+        return undefined;
+      });
       if (release) {
         custody = "released";
       }
@@ -173,12 +187,13 @@ export function findTerminalBatchRejection(errors: readonly unknown[]) {
 export function isProvenBatchNotSent(
   error: unknown,
   outcomes: readonly OutboundPayloadDeliveryOutcome[],
+  provesNoSend = isProvenDeliveryNotSentError,
 ): boolean {
   return (
-    isProvenDeliveryNotSentError(error) &&
+    provesNoSend(error) &&
     outcomes.every((outcome) =>
       outcome.status === "failed"
-        ? !outcome.sentBeforeError && isProvenDeliveryNotSentError(outcome.error)
+        ? !outcome.sentBeforeError && provesNoSend(outcome.error)
         : outcome.status === "suppressed" && outcome.reason !== "adapter_returned_no_identity",
     )
   );
@@ -275,7 +290,7 @@ export async function persistQueuedPreSendState(
     return "marked";
   } catch (markErr: unknown) {
     if (params.queuePolicy === "required") {
-      throw markErr;
+      throw new OutboundDeliveryQueueStartError(formatErrorMessage(markErr), { cause: markErr });
     }
     log.warn(
       `failed to mark queued delivery ${owner.queueId} as platform-send-attempt-started; removing replay intent before best-effort send: ${formatErrorMessage(markErr)}`,

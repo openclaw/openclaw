@@ -9,7 +9,6 @@ import {
   UI_PREFERENCE_DEFAULTS,
 } from "../../../packages/gateway-protocol/src/schema/ui-appearance-preferences.ts";
 import { CONTROL_UI_TOKEN_SESSION_KEY_PREFIX } from "../../../src/shared/control-ui-storage.js";
-import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../app-navigation.ts";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { isSupportedLocale } from "../i18n/index.ts";
 import { normalizeBoardSessionViews } from "../lib/board/settings.ts";
@@ -20,6 +19,7 @@ import {
   normalizeSidebarSessionLayouts,
 } from "../pages/chat/sidebar-layout-persistence.ts";
 import { normalizeChatSplitLayout } from "../pages/chat/split-layout-persistence.ts";
+import { DEFAULT_SIDEBAR_ENTRIES, normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { isRemoteControlUiIngress } from "./remote-ingress.ts";
@@ -46,7 +46,6 @@ import {
 import { normalizeTerminalFontFamily } from "./terminal-font.ts";
 import { parseThemeSelection } from "./theme.ts";
 import { normalizeTypefaceOverride } from "./typography.ts";
-import { normalizeLocalUserIdentity, type LocalUserIdentity } from "./user-identity.ts";
 
 export {
   normalizeCatalogOpenTarget,
@@ -95,13 +94,13 @@ type PersistedUiSettings = Omit<
 
 type PersistedSettingsSource = {
   gatewayUrl: string;
-  parsed: PersistedUiSettings;
+  parsed: Partial<PersistedUiSettings>;
   available: boolean;
 };
 
 type SettingsStorageFallback = {
   key: string;
-  record: PersistedUiSettings;
+  record: Partial<PersistedUiSettings> & { gatewayUrl: string };
   pendingNavigation: Record<string, ProfileNavigation> | null;
 };
 
@@ -111,7 +110,6 @@ export const NAV_WIDTH_MIN = 240;
 export const NAV_WIDTH_MAX = 400;
 const NAV_WIDTH_DEFAULT = 258;
 const CURRENT_GATEWAY_SELECTION_KEY_PREFIX = "openclaw.control.currentGateway.v1:";
-const LOCAL_USER_IDENTITY_KEY = "openclaw.control.user.v1";
 const LEGACY_TOKEN_SESSION_KEY = "openclaw.control.token.v1";
 const MAX_SCOPED_SESSION_ENTRIES = 10;
 
@@ -173,12 +171,12 @@ export function readSettingsForGateway(
 ): PersistedSettingsSource | null {
   const key = settingsKeyForGateway(targetUrl);
   const cached = settingsFallback?.key === key ? settingsFallback : null;
-  let scoped: PersistedUiSettings | null | undefined;
+  let scoped: Partial<PersistedUiSettings> | undefined;
   try {
     if (!storage && cached) {
       return { gatewayUrl: targetUrl, parsed: cached.record, available: false };
     }
-    scoped = safeParseJson(storage?.getItem(key) ?? "") as PersistedUiSettings | null | undefined;
+    scoped = asOptionalRecord(safeParseJson(storage?.getItem(key) ?? ""));
   } catch (error) {
     if (!cached) {
       throw error;
@@ -187,7 +185,7 @@ export function readSettingsForGateway(
   }
   const storedUrl = normalizeOptionalString(scoped?.gatewayUrl);
   if (storedUrl && gatewayOriginScope(storedUrl) !== gatewayOriginScope(targetUrl)) {
-    scoped = null;
+    scoped = undefined;
   }
   if (cached?.pendingNavigation) {
     scoped = {
@@ -222,7 +220,7 @@ export function readSettingsForGateway(
 }
 
 export function profileNavigation(
-  parsed: PersistedUiSettings | undefined,
+  parsed: Partial<PersistedUiSettings> | undefined,
   profileId: string,
 ): ProfileNavigation | null {
   const entry = asOptionalRecord(parsed?.navigationByProfile?.[profileId]);
@@ -236,7 +234,7 @@ function tokenSessionKeyForGateway(gatewayUrl: string): string {
 
 function resolveScopedSessionSelection(
   gatewayUrl: string,
-  parsed: PersistedUiSettings,
+  parsed: Partial<PersistedUiSettings>,
   fallback: ScopedSessionSelection,
 ): ScopedSessionSelection {
   const scoped = parsed.sessionsByGateway?.[gatewayOriginScope(gatewayUrl)];
@@ -443,6 +441,7 @@ export function loadUiPreferences(
       chatWorkspaceDock: normalizeChatWorkspaceDock(parsed.chatWorkspaceDock),
       boardSessionViews: normalizeBoardSessionViews(parsed.boardSessionViews),
       dashboardsDisplay: normalizeDashboardsDisplay(parsed.dashboardsDisplay),
+      activityProfileUsageCollapsed: parsed.activityProfileUsageCollapsed === true || undefined,
       sessionFilesDisplay: normalizeSessionFilesDisplay(parsed.sessionFilesDisplay),
       sidebarSessionLayouts: normalizeSidebarSessionLayouts(parsed.sidebarSessionLayouts),
       sidebarSessionActivePanels: normalizeSidebarSessionActivePanels(
@@ -502,19 +501,6 @@ export function patchSettings(
   });
   settingsChangeListener?.(previous, next);
   return next;
-}
-
-export function loadLocalUserIdentity(): LocalUserIdentity {
-  const storage = getSafeLocalStorage();
-  try {
-    const raw = storage?.getItem(LOCAL_USER_IDENTITY_KEY);
-    if (!raw) {
-      return normalizeLocalUserIdentity();
-    }
-    return normalizeLocalUserIdentity(JSON.parse(raw) as Partial<LocalUserIdentity>);
-  } catch {
-    return normalizeLocalUserIdentity();
-  }
 }
 
 export function saveSettings(
@@ -605,6 +591,7 @@ export function saveSettings(
         ? next.boardSessionViews
         : undefined,
     dashboardsDisplay: normalizeDashboardsDisplay(next.dashboardsDisplay),
+    activityProfileUsageCollapsed: next.activityProfileUsageCollapsed === true || undefined,
     sessionFilesDisplay: normalizeSessionFilesDisplay(next.sessionFilesDisplay),
     sidebarSessionLayouts:
       next.sidebarSessionLayouts && Object.keys(next.sidebarSessionLayouts).length > 0
