@@ -39,6 +39,7 @@ export interface PluginInstanceHandle extends PluginInvocationInstance, PluginIn
   readonly hasRetainedConsumers: boolean;
   readonly owner?: PluginInstanceOwner;
   toolRegistrationComplete: boolean;
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T;
   runConsumer<T>(consume: () => T): T;
   retainOwnerWork(): { run<T>(run: () => T): T; release(this: void): void };
   markServiceSchedulerCall(): void;

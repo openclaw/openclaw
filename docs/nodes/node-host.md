@@ -99,7 +99,7 @@ openclaw node start
 openclaw node restart
 ```
 
-`node install` accepts the flags above except `--session-host`, plus `--runtime <node|bun>` (default: `node`) and `--force` to reinstall. Bun requires version 1.4.3+ with WAL-reset-safe `node:sqlite`; Node remains recommended. `node status`, `node stop`, and `node uninstall` are also available.
+`node install` accepts the flags above except `--session-host`, plus `--runtime <node|bun>` (default: `node`) and `--force` to reinstall. Bun requires version 1.4.4+ with WAL-reset-safe `node:sqlite`; Node remains recommended. `node status`, `node stop`, and `node uninstall` are also available.
 
 `openclaw --profile <name> node install` runs a separate service: `ai.openclaw.node.<name>` on macOS, `openclaw-node-<name>.service` on Linux, or `OpenClaw Node (<name>)` on Windows. Use the same `--profile` for its other commands.
 

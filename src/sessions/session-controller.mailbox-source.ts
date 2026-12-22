@@ -70,6 +70,29 @@ export function settleSessionControllerSourceInjectionOrder(
   input.injectionOrder.settle(consumed);
 }
 
+const publishedTurns = new WeakSet<SessionControllerInput>();
+
+export function publishSessionControllerTurn(input: SessionControllerInput): void {
+  if (
+    input.sourceAdapter?.projectSessionActive === false ||
+    publishedTurns.has(input) ||
+    input.retirementRequested ||
+    input.abortSignal.aborted
+  ) {
+    return;
+  }
+  publishedTurns.add(input);
+  const publish = () =>
+    emitSessionLifecycleEvent({
+      sessionKey: input.mailbox.key,
+      agentId: input.target?.agentId,
+      reason: "mailbox",
+      scope: "runtime",
+    });
+  void input.settlement.promise.then(publish, publish);
+  publish();
+}
+
 export function notifySessionControllerInputSteering(input: SessionControllerInput): void {
   emitSessionLifecycleEvent({
     sessionKey: input.mailbox.key,

@@ -397,29 +397,35 @@ it("does not borrow recording support from the only case variant in a partial ca
   await expect(read("voice")).resolves.toMatchObject({ recording: { supported: true } });
 });
 
-it("does not turn descriptive audio metadata into recording support on an incompatible API", async () => {
-  const provider = "fixture";
-  const context = createModelsListTestContext({
-    cfg: {
-      gateway: { controlUi: { experimental: { audioRecordings: true } } },
-      agents: { defaults: { model: "fixture/sound", models: { "fixture/sound": {} } } },
-    },
-    catalog: [
-      { provider, id: "sound", name: "Sound", api: "openai-completions", input: ["text", "audio"] },
-    ],
-    catalogComplete: true,
-    preparedAuthStore: modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
-  });
-  const response = await requestModelsList(context, {
-    agentId: "main",
-    view: "configured",
-    includeDetails: true,
-  });
-  expect(response.mock.calls[0]?.[1]).toMatchObject({
-    models: [{ available: true, input: ["text", "audio"] }],
-    recording: { supported: false },
-  });
-});
+it.each([
+  { api: "anthropic-messages", supported: false },
+  { api: "google-generative-ai", supported: true },
+  { api: "google-interactions", supported: true },
+  { api: "openai-completions", supported: true },
+] as const)(
+  "requires both declared audio and a compatible API ($api)",
+  async ({ api, supported }) => {
+    const provider = "fixture";
+    const context = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: { defaults: { model: "fixture/sound", models: { "fixture/sound": {} } } },
+      },
+      catalog: [{ provider, id: "sound", name: "Sound", api, input: ["text", "audio"] }],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
+    });
+    const response = await requestModelsList(context, {
+      agentId: "main",
+      view: "configured",
+      includeDetails: true,
+    });
+    expect(response.mock.calls[0]?.[1]).toMatchObject({
+      models: [{ available: true, input: ["text", "audio"] }],
+      recording: { supported },
+    });
+  },
+);
 
 it.each([false, true])(
   "offers recording in an unplaced chat only when remote placement is optional (required: %s)",
