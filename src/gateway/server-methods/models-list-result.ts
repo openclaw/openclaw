@@ -26,7 +26,7 @@ import {
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { createModelSpeedPolicyResolver } from "../../agents/model-fast-mode.js";
 import {
-  accountAudioInput,
+  selectedAccountAudioInput,
   createConfiguredInputLookup,
   supportsRecordingInput,
 } from "../../agents/model-input.js";
@@ -578,10 +578,12 @@ export async function prepareModelsListResult({
               })
             : undefined;
         const pinnedProfileId = decisions.pinnedProfileForEntry(entry);
-        const accountAudio = accountAudioInput(entry.provider, entry.id, route ?? entry, {
-          profileId: evaluation.selectedProfileId,
-          outcomes: decisions.snapshot.providerOutcomes,
-        });
+        const accountAudio = selectedAccountAudioInput(
+          decisions,
+          evaluation.selectedProfileId,
+          entry,
+          route ?? entry,
+        );
         const recording =
           runtimeId === "openclaw" &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&

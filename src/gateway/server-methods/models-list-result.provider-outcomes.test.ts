@@ -620,9 +620,14 @@ it("previews the selected draft account rather than the default under a shared l
   );
 });
 
-it.each([false, true])(
-  "uses the named fallback's private audio decision (%s)",
-  async (advertised) => {
+it.each([
+  [false, false],
+  [false, true],
+  [true, false],
+  [true, true],
+] as const)(
+  "uses private recording metadata (named fallback: %s, advertised: %s)",
+  async (named, advertised) => {
     const { createPreparedAccountCatalogAccess } =
       await import("../../agents/prepared-model-runtime.catalog-auth.js");
     const accountCatalog = createPreparedAccountCatalogAccess(() => true);
@@ -650,14 +655,16 @@ it.each([false, true])(
         gateway: { controlUi: { experimental: { audioRecordings: true } } },
         agents: {
           defaults: {
-            model: { primary: "text/plain", fallbacks: [`openai/${openaiModel.id}@${profileId}`] },
+            model: named
+              ? { primary: "text/plain", fallbacks: [`openai/${openaiModel.id}@${profileId}`] }
+              : { primary: `openai/${openaiModel.id}` },
             models: {
               "text/plain": {},
               [`openai/${openaiModel.id}`]: { agentRuntime: { id: "openclaw" } },
             },
           },
         },
-        auth: { order: { openai: ["openai:default"] } },
+        auth: { order: { openai: [named ? "openai:default" : profileId] } },
       },
       catalog: [
         { provider: "text", id: "plain", name: "Plain", api: "openai-responses", input: ["text"] },
@@ -678,7 +685,22 @@ it.each([false, true])(
       ),
     });
     const response = await requestModelsList(context, { agentId: "main", view: "configured" });
-    expect(response.mock.calls[0]?.[1]).toMatchObject({ recording: { supported: advertised } });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({ recording: { supported: advertised } });
+    if (!named) {
+      const audioChoice = expect.objectContaining({
+        id: openaiModel.id,
+        input: expect.arrayContaining(["audio"]),
+      });
+      expect(result).toMatchObject({
+        models: expect.arrayContaining([expect.objectContaining({ id: openaiModel.id })]),
+      });
+      expect(result).toMatchObject({
+        models: advertised
+          ? expect.arrayContaining([audioChoice])
+          : expect.not.arrayContaining([audioChoice]),
+      });
+    }
   },
 );
 

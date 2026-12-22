@@ -293,15 +293,24 @@ export function prepareModelCatalogPublication(
   const providerOutcomes: NonNullable<ModelCatalogSnapshot["providerOutcomes"]>[number][] = [];
   for (const outcome of catalog.providerOutcomes ?? []) {
     const accepted = previous?.providerOutcomes?.find(
-      (candidate) => candidate.provider === outcome.provider,
+      (candidate) =>
+        candidate.provider === outcome.provider && candidate.profileId === outcome.profileId,
     );
-    providerOutcomes.push(
-      outcome.status !== "ready" &&
-        retainedProviders.has(normalizeProvider(outcome.provider)) &&
-        accepted?.listedModelIds !== undefined
-        ? { ...outcome, listedModelIds: accepted.listedModelIds }
-        : outcome,
-    );
+    if (
+      outcome.status === "ready" ||
+      !retainedProviders.has(normalizeProvider(outcome.provider)) ||
+      !accepted
+    ) {
+      providerOutcomes.push(outcome);
+      continue;
+    }
+    providerOutcomes.push({
+      ...outcome,
+      ...(accepted.listedModelIds ? { listedModelIds: accepted.listedModelIds } : {}),
+      ...(accepted.modelAudioInput
+        ? { modelAudioInput: { ...accepted.modelAudioInput, byModel: {} } }
+        : {}),
+    });
   }
   const published: ModelCatalogSnapshot = {
     ...catalog,

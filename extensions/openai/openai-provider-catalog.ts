@@ -107,7 +107,7 @@ function resolveCodexModelFallback(modelId: string): ModelDefinitionConfig | und
 function buildOpenAICodexModelFromLiveRow(
   modelId: string,
   row: unknown,
-  audioDecision: boolean | undefined,
+  { chat, audioDecision }: { chat?: boolean; audioDecision?: boolean },
   readers: OpenAILiveModelReaders,
 ): ModelDefinitionConfig {
   const { readLiveModelCatalogStringField, readLiveModelCatalogPositiveSafeIntegerField } = readers;
@@ -166,8 +166,12 @@ function buildOpenAICodexModelFromLiveRow(
     api: "openai-chatgpt-responses",
     baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
     reasoning: (reasoningLevels?.length ?? 0) > 0 || fallback?.reasoning || false,
-    input: resolveCodexModelInput(row, fallback, audioDecision),
-    ...(audioDecision === false ? { inference: { chat: true, audioInput: false } } : {}),
+    input: resolveCodexModelInput(row, fallback, chat === false ? false : audioDecision),
+    ...(chat === false
+      ? { inference: { chat: false } }
+      : audioDecision === false
+        ? { inference: { chat: true, audioInput: false } }
+        : {}),
     cost: fallback?.cost ?? OPENAI_UNKNOWN_MODEL_COST,
     contextWindow,
     maxTokens,
@@ -246,8 +250,13 @@ async function buildOpenAICodexLiveProviderConfig(params: {
         const eligible = catalogRuntime.collectEligibleLiveModelCapabilities(visible, (row) =>
           catalogRuntime.readLiveModelCatalogStringField(row, "id"),
         );
-        const models = Array.from(eligible, ([id, { representative, audioDecision }]) =>
-          buildOpenAICodexModelFromLiveRow(id, representative, audioDecision, catalogRuntime),
+        const models = Array.from(eligible, ([id, capabilities]) =>
+          buildOpenAICodexModelFromLiveRow(
+            id,
+            capabilities.representative,
+            capabilities,
+            catalogRuntime,
+          ),
         );
         return {
           provider: {

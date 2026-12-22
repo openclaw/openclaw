@@ -17,6 +17,7 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import type { readUnsentRecording } from "../sessions/user-turn-transcript-admission.js";
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import type { EmbeddedRunAttemptParams } from "./embedded-agent-runner/run/types.js";
+import type { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { findSelectedCatalogEntry } from "./model-catalog-lookup.js";
 import { selectModelCatalogRuntimeEntry } from "./model-catalog-view.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
@@ -234,6 +235,25 @@ export function accountAudioInput(
     return selected.status === "ready" && selected.modelAudioInput?.byModel[id] === true;
   }
   return account.outcomes?.some(matches) ? false : undefined;
+}
+
+export function selectedAccountAudioInput(
+  decisions: ReturnType<typeof createModelCatalogDecisions>,
+  profileId: string | undefined,
+  model: { provider: string; id: string },
+  route: RecordingRoute,
+): boolean | undefined {
+  if (!profileId || !acceptsAudioBlocks(route.api)) {
+    return undefined;
+  }
+  const credential = decisions.authStore.profiles[profileId];
+  return accountAudioInput(model.provider, model.id, route, {
+    profileId,
+    outcomes: decisions.snapshot.providerOutcomes,
+    privateOutcomes: credential
+      ? decisions.accountCatalog?.readPublishedOutcomes(profileId, credential)
+      : undefined,
+  });
 }
 
 export function supportsRecordingInput(

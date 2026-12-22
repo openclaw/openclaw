@@ -372,6 +372,51 @@ describe("buildOpenAIProvider", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves non-chat subscription rows (non-chat first: %s)",
+    async (first) => {
+      const voice = {
+        slug: "voice-only",
+        input_modalities: ["text", "audio"],
+        output_modalities: ["audio"],
+      };
+      const weak = { slug: voice.slug, input_modalities: ["text", "audio"] };
+      const chat = {
+        ...weak,
+        slug: "chat",
+        output_modalities: ["text"],
+        capabilities: { chat: true },
+      };
+      const result = await runCatalogWithFetchGuard({
+        auth: {
+          mode: "oauth",
+          apiKey: `synthetic-nonchat-${first}`,
+          profileId: "openai:audio",
+          source: "profile",
+        },
+        fetchGuard: async ({ url }) => ({
+          response: Response.json({
+            models: [
+              ...(first ? [voice, weak] : [weak, voice]),
+              { ...voice, slug: "single" },
+              chat,
+            ],
+          }),
+          finalUrl: url,
+          release: async () => {},
+        }),
+      });
+      expect(result.provider.models).toMatchObject([
+        { id: voice.slug, inference: { chat: false }, input: ["text"] },
+        { id: "single", inference: { chat: false }, input: ["text"] },
+        { id: "chat", input: ["text", "audio"] },
+      ]);
+      expect(result.outcomes).toMatchObject([
+        { modelAudioInput: { byModel: { [voice.slug]: false, single: false, chat: true } } },
+      ]);
+    },
+  );
+
   registerOpenAIServiceTierCatalogTests({
     runCatalogWithFetchGuard,
   });

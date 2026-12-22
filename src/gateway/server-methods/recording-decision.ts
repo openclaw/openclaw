@@ -11,7 +11,7 @@ import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { previewModelFallbackAttempt } from "../../agents/model-fallback-plan.js";
 import { resolveFallbackAuthProfileId } from "../../agents/model-fallback-rate-limit.js";
 import {
-  accountAudioInput,
+  selectedAccountAudioInput,
   hasAuthoredInputWithoutAudio,
   recordingDestinationRevision,
   supportsRecordingInput,
@@ -205,17 +205,10 @@ export function recordingDecision(input: {
     return unavailable;
   }
   const profileId = evaluation?.selectedProfileId ?? profile;
-  const credential = profileId && chosen?.authStore.profiles[profileId];
-  const accountAudio = entry
-    ? accountAudioInput(provider, model, evaluation?.selectedRoute ?? entry, {
-        profileId,
-        privateOutcomes:
-          profileId && credential && acceptsAudioBlocks(entry.api)
-            ? chosen?.accountCatalog?.readPublishedOutcomes(profileId, credential)
-            : undefined,
-        outcomes: chosen?.snapshot.providerOutcomes,
-      })
-    : undefined;
+  const accountAudio =
+    entry && chosen
+      ? selectedAccountAudioInput(chosen, profileId, entry, evaluation?.selectedRoute ?? entry)
+      : undefined;
   const supported = entry
     ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
         cfg,
