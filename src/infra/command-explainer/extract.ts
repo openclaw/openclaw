@@ -377,6 +377,9 @@ function recordStandaloneAssignment(
   if (!target || !effect) {
     return;
   }
+  if (!state.outerWrapper) {
+    output.shapes.add("top-level-special-assignment");
+  }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const word = value && shellWordValue(value);
   const literal =

@@ -1,3 +1,4 @@
+import type { InterpreterInlineEvalHit } from "./command-analysis/inline-eval.js";
 import type { CommandResolution } from "./exec-command-resolution.js";
 
 export type ExecCommandSegment = {
@@ -5,6 +6,7 @@ export type ExecCommandSegment = {
   argv: string[];
   sourceArgv?: string[];
   inspection?: ExecCommandSegment[];
+  nestedInlineEval?: InterpreterInlineEvalHit;
   shellBinding?: "parsed" | "changed-path" | "unverified";
   resolution: CommandResolution | null;
 };

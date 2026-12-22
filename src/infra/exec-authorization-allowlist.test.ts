@@ -173,6 +173,14 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const wrapper = "bash -c 'true >/dev/null'";
     expect((await evaluate(wrapper, options)).allowlistSatisfied).toBe(true);
     expect((await evaluate(`${wrapper}; RANDOM=2`, options)).allowlistSatisfied).toBe(false);
+    for (const [suffix, allowed] of [
+      ["; RANDOM=2", false],
+      ["; localValue=2", true],
+    ] as const) {
+      const command = wrapper + suffix;
+      const result = await evaluate(command, { ...options, shellArgv: ["bash", "-c", command] });
+      expect(result.allowlistSatisfied, command).toBe(allowed);
+    }
   });
 
   it.each(["\r", "\v", "\f"])(

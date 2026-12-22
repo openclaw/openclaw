@@ -6,6 +6,7 @@ export type CommandContext =
   | "wrapper-payload";
 
 export type CommandShape =
+  | "top-level-special-assignment"
   | "pipeline"
   | "and"
   | "or"

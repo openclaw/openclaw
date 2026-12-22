@@ -250,7 +250,10 @@ export function detectInlineEvalInSegments(
 ): InterpreterInlineEvalHit | null {
   for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const hit = detectInlineEvalArgv(effective) ?? detectInlineEvalArgv(segment.argv);
+    const hit =
+      detectInlineEvalArgv(effective) ??
+      detectInlineEvalArgv(segment.argv) ??
+      segment.nestedInlineEval;
     if (hit) {
       return hit;
     }

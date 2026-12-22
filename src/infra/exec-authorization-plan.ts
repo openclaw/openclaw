@@ -1,4 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -437,36 +438,33 @@ async function wrapperPayloadPlan(params: {
   const nestedStepsForWrapper = wrapper.step.id
     ? params.nestedSteps.filter((entry) => entry.step.parentCommandId === wrapper.step.id)
     : params.nestedSteps;
-  const child = nestedStepsForWrapper[0];
+  const reusable =
+    carriedSteps !== null ||
+    (params.topLevelSteps.length === 1 &&
+      canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
   if (wrapper.step.assignment) {
+    const child = nestedStepsForWrapper[0];
     if (
       params.topLevelSteps.length !== 1 ||
       !child ||
       carriedSteps ||
       params.nestedSteps.length !== nestedStepsForWrapper.length ||
+      wrapper.segment.inspection?.length !== nestedStepsForWrapper.length ||
       nestedStepsForWrapper.some(
         ({ step, segment }) => segment.shellBinding || hasCommandPrelude(step),
       )
     ) {
       return null;
     }
-    if (nestedStepsForWrapper.length === 1) {
-      wrapper.segment.shellBinding = "parsed";
-    }
-    if (wrapper.step.assignment !== "inert") {
+    const shellBinding =
+      nestedStepsForWrapper.length === 1 && child.step.afterAssignment ? "parsed" : "unverified";
+    if (!reusable || wrapper.step.assignment !== "inert") {
+      wrapper.segment.shellBinding = shellBinding;
       return null;
     }
-  }
-  if (
-    !carriedSteps &&
-    (params.topLevelSteps.length !== 1 ||
-      !canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)))
-  ) {
+    child.segment.inspection = [{ ...wrapper.segment, inspection: undefined, shellBinding }];
+  } else if (!reusable) {
     return null;
-  }
-  if (child && wrapper.step.assignment === "inert") {
-    wrapper.segment.inspection = undefined;
-    child.segment.inspection = [wrapper.segment];
   }
   const transport: ExecAuthorizationTransport = {
     kind: "shell-wrapper",
@@ -540,7 +538,11 @@ async function planFromExplanation(params: {
       nestedSteps.push({ step, segment });
     }
     if (wrapper) {
-      (wrapper.inspection ??= []).push(segment);
+      if (wrapper.shellBinding || step.context !== "wrapper-payload") {
+        (wrapper.inspection ??= []).push(segment);
+      } else {
+        wrapper.nestedInlineEval ??= detectInlineEvalInSegments([segment]) ?? undefined;
+      }
       if (step.id) {
         wrappers.set(step.id, wrapper);
       }
@@ -553,6 +555,7 @@ async function planFromExplanation(params: {
     Boolean(
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
+      !params.explanation.shapes.includes("top-level-special-assignment") &&
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
   if (!params.explanation.ok || (blockingRisk && !canFallBackToExactWrapper)) {
