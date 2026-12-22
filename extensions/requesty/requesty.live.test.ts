@@ -1,4 +1,3 @@
-// Requesty live tests prove model discovery, streamed text, and a tool-call round trip.
 import { completeSimple, streamSimple, type Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -20,7 +19,8 @@ import plugin from "./index.js";
 const REQUESTY_API_KEY = process.env.REQUESTY_API_KEY?.trim() ?? "";
 const LIVE = isLiveTestEnabled(["REQUESTY_LIVE_TEST"]) && REQUESTY_API_KEY.length > 0;
 const describeLive = LIVE ? describe : describe.skip;
-const defaultModelIds = getStaticRequestyModelCatalog().map((model) => model.id);
+const defaultModels = getStaticRequestyModelCatalog();
+const defaultModelIds = defaultModels.map((model) => model.id);
 
 function liveCatalogContext(): ProviderCatalogContext {
   return {
@@ -56,13 +56,13 @@ function liveModel(id: string): Model<"openai-completions"> {
 }
 
 describeLive("requesty plugin live", () => {
-  it("discovers the key's managed policies including all three defaults", async () => {
+  it("discovers the key's managed policies including every built-in default", async () => {
     const provider = await discoverLiveCatalog();
     expect(provider.models.every((model) => !model.id.includes("/"))).toBe(true);
-    for (const modelId of defaultModelIds) {
+    for (const { id: modelId, cost } of defaultModels) {
       const model = provider.models.find((candidate) => candidate.id === modelId);
       expect(model, `managed default ${modelId}`).toBeDefined();
-      expect(model?.cost.input).toBeGreaterThan(0);
+      expect((model?.cost.input ?? 0) > 0, `${modelId} is priced`).toBe(cost.input > 0);
       expect(model?.contextWindow).toBeGreaterThan(0);
     }
   }, 30_000);

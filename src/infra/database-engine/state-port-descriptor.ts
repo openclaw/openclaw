@@ -83,8 +83,6 @@ function createStatePortDescriptor(
     if (backup?.version === sourceVersion && backup.id === "state") {
       return backup;
     }
-    // v28 appends publication draft choices; v24-v26 additionally retain older indexes.
-    // v29 removes credential tables; v30 fences policies; v31 adds per-path workspace baselines.
     if (
       backup ||
       OPENCLAW_STATE_SCHEMA_VERSION !== 42 ||
@@ -98,7 +96,6 @@ function createStatePortDescriptor(
     }
   }
   const source = sourceVersion < 29 ? statePostgresRuntime.clientCredentialSource : undefined;
-  // The generated catalog owns these tagged facts; project only the copy fields.
   const isColumn = (
     fact: PostgresCatalogFact,
   ): fact is typeof fact & { value: PortTable["columns"][number] } => fact.kind === "column";
@@ -254,11 +251,18 @@ function createStatePortDescriptor(
     eager.tables.push(...credentials.tables);
     eager.expectedCatalog.push(...credentials.expectedCatalog);
   }
+  const subagentRunsHasPostgresMaintenanceProtected =
+    eager.tables
+      .find((table) => table.name === "subagent_runs")
+      ?.columns.some((column) => column.name === "maintenance_protected") ?? false;
   const descriptor: PortDescriptor = {
     id: "state",
     version: sourceVersion,
     minimumPostgresVersion: manifest.minimumPostgresVersion,
     retainedSqliteTables: RETAINED_STATE_TABLES,
+    ...(!subagentRunsHasPostgresMaintenanceProtected
+      ? { sqliteSourceOnlyColumns: { subagent_runs: ["maintenance_protected"] } }
+      : {}),
     ...eager,
     fragments: metadata.fragments.map((fragment) => {
       const runtime = statePostgresRuntime.fragments.find((entry) => entry.id === fragment.id)!;
@@ -279,7 +283,17 @@ function createStatePortDescriptor(
       return {
         version,
         migrationRequired: false,
-        pendingColumns: pendingSqliteColumns(db, CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS),
+        pendingColumns: pendingSqliteColumns(
+          db,
+          !subagentRunsHasPostgresMaintenanceProtected
+            ? CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS.filter(
+                (col) =>
+                  !(
+                    col.tableName === "subagent_runs" && col.columnName === "maintenance_protected"
+                  ),
+              )
+            : CLAW_FIRST_USE_ADDITIVE_STATE_COLUMN_DEFINITIONS,
+        ),
       };
     },
     migrateSqliteSource(file, _version, assertCurrent) {
@@ -289,8 +303,6 @@ function createStatePortDescriptor(
       ensureFirstUseAdditiveStateColumnsForStrictMigration(db);
     },
     async admit(file, input) {
-      // Historical SQLite images use their descriptor; restored PG anchors still
-      // require owner admission against the exact predecessor without migrating.
       if (sourceVersion !== OPENCLAW_STATE_SCHEMA_VERSION && !input) {
         return;
       }
@@ -321,7 +333,6 @@ function createStatePortDescriptor(
     inspectSqliteSource: undefined,
     migrateSqliteSource: undefined,
   };
-  // Both v39 layouts must survive an exact backup and restore before Doctor upgrades them.
   if (sourceVersion === 39 && hasBootstrapDeferred) {
     return {
       ...predecessor,

@@ -1,4 +1,3 @@
-/** Tests node-host invoke command routing and event emission. */
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -382,6 +381,7 @@ describe("node host invoke", () => {
         ask: "off",
         askFallback: "deny",
         autoAllowSkills: false,
+        allowAlways: true,
       },
     },
   ])("returns a redacted exec approvals snapshot $label", async ({ params, resolvedDefaults }) => {
@@ -819,9 +819,11 @@ describe("node host invoke", () => {
         setRuntimeConfigSnapshot({});
         saveExecApprovals({ version: 1, defaults: { security: "full", ask: "off" } });
         const executable = path.join(fs.realpathSync(state.root), "native-agent.cjs");
-        fs.writeFileSync(executable, `#!${process.execPath}\nprocess.stdout.write('ok');\n`, {
-          mode: 0o700,
-        });
+        fs.writeFileSync(
+          executable,
+          `#!${process.execPath}\nprocess.stdout.write(process.argv.includes("--version") ? "2.1.299 (Claude Code)" : "ok");\n`,
+          { mode: 0o700 },
+        );
         const request = vi.fn<GatewayClient["request"]>().mockResolvedValue(null);
         await handleInvoke(
           {
@@ -908,8 +910,6 @@ describe("node host invoke", () => {
       plan?: { policySnapshot?: unknown };
     };
     expect(payload.execPolicy).toEqual({ security: "full", ask: "off" });
-    // The plan snapshot binds persisted approval state. Effective config-layer
-    // policy is returned separately above and re-evaluated at execution.
     expect(payload.plan?.policySnapshot).toEqual({
       security: "full",
       ask: "off",

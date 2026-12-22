@@ -20,7 +20,6 @@ export {
 export { normalizeE164, pathExists, resolveUserPath } from "../utils.js";
 export { listConfiguredAccountIds } from "./account-configured-ids.js";
 
-/** Resolve an account by id, then fall back to the default account when the primary lacks credentials. */
 export function resolveAccountWithDefaultFallback<TAccount>(params: {
   accountId?: string | null;
   normalizeAccountId: (accountId?: string | null) => string;

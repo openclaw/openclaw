@@ -20,6 +20,7 @@ import {
   setOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import {
   pairedOperator,
@@ -60,7 +61,6 @@ it("admits an untiered person's session work only through their recorded, curren
     await record();
     const admitted = await admit();
     try {
-      // The original connection's scopes, never an administrator substitute.
       expect(admitted.authority.scopes).toEqual(["operator.write"]);
     } finally {
       admitted.release();
@@ -78,7 +78,6 @@ it("admits a restart wake for a Tailscale Control UI person whose browser key wa
       device: pairedOperator(),
       tokenlessDevice: true,
     });
-    // Tailscale Serve skips Control UI pairing: the browser presents its key, unpaired.
     const config: OpenClawConfig = {
       gateway: { auth: { mode: "token", token: "fixture-token", allowTailscale: true } },
     };
@@ -98,7 +97,6 @@ it("admits a restart wake for a Tailscale Control UI person whose browser key wa
       });
     await expect(admit()).rejects.toThrow("Your role on this Gateway does not allow it");
 
-    // A new message from this person is admitted and records its source.
     const message = expectDefined(
       await prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),
@@ -137,14 +135,11 @@ it("keeps recorded sources across transcript rotation and defers to configured r
     expect(rotated?.operatorSources?.[profile.id]?.scopes).toEqual(["operator.admin"]);
 
     const reader: OpenClawConfig = {
-      gateway: {
-        roles: {
-          default: "reader",
-          definitions: {
-            reader: { scopes: ["operator.read"], agents: "*", sessions: { others: "none" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("reader", {
+        scopes: ["operator.read"],
+        agents: "*",
+        sessions: { others: "none" },
+      }),
     };
     fixture.setConfig(reader);
     await expect(

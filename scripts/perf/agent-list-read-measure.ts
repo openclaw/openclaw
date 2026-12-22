@@ -1,24 +1,6 @@
-/**
- * Warm agent-list owner read, with real state-reader transport and committed deletion facts.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/agent-list-read-measure.ts \
- *   --state-dir "$PWD/.local/agent-list-measure" --iterations 2000 --mode timing
- * Repeat with --mode allocation; --owner accepts an adjacent baseline agent-list.ts copy.
- * Run baseline/candidate in separate processes in AB/BA order. Fixture: 40 configured
- * agents, registered store paths, and one retained deletion. No Gateway latency claim.
- * Acceptance: identical response digest, zero repeated discovery requests, lower CPU
- * or allocation without a repeatable latency regression. Timing is untraced; allocation
- * includes collected objects. Output records per-call tails, samples, CPU and host load.
- * --enriched measures listAgentsForGateway (including permission/model/avatar projection)
- * instead of the basic roster; --sandbox all|off selects the global sandbox posture.
- * For that mode --owner accepts an adjacent baseline session-utils-store.ts copy.
- * Use a fresh state directory per process (the fixture retains a deletion tombstone).
- * --mode cpu-profile --profile-output <file> captures a separate attribution pass;
- * allocation mode also accepts --profile-output. CPU for decisions comes from timing mode.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -26,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -98,8 +80,6 @@ runOpenClawStateWriteTransaction((database) => {
   });
 });
 const inspector = new Session();
-const allocationBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-  node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 try {
   const golden = JSON.stringify(await listAgents(cfg));
   assert.equal(JSON.parse(golden).agents.length, 39);
@@ -160,7 +140,7 @@ try {
       digest: createHash("sha256").update(golden.replaceAll(root, "/synthetic")).digest("hex"),
       cpuUsPerCall: (used.user + used.system) / iterations,
       mainThreadCpuUsPerCall: (mainThread.user + mainThread.system) / iterations,
-      allocationBytesPerCall: profile ? allocationBytes(profile.head) / iterations : undefined,
+      allocationBytesPerCall: profile ? sumSampledHeapBytes(profile.head) / iterations : undefined,
       workerRequestsPerCall: workerRequests,
       p50Ms: latencies[Math.floor(iterations * 0.5)],
       p99Ms: latencies[Math.floor(iterations * 0.99)],

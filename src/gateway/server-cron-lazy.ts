@@ -1,5 +1,6 @@
-// Defers scheduler startup until cron is touched by runtime or API handlers.
+import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { DEFAULT_CRON_ENABLED } from "../config/cron-limits.js";
+import { readRuntimeConfig } from "../config/runtime-snapshot.js";
 import {
   getGatewayServiceInstallation,
   withGatewayServiceInstallation,
@@ -16,7 +17,6 @@ import type {
 import type { buildGatewayCronService } from "./server-cron.js";
 import { expectSessionAutomationSource } from "./session-automation-index.js";
 
-/** Creates a cron state proxy that imports the real cron service on first use. */
 export function createLazyGatewayCronState(
   params: Parameters<typeof buildGatewayCronService>[0],
 ): GatewayCronState {
@@ -28,7 +28,6 @@ export function createLazyGatewayCronState(
   const cronEnabled =
     env.OPENCLAW_SKIP_CRON !== "1" && (params.cfg.cron?.enabled ?? DEFAULT_CRON_ENABLED);
   if (cronEnabled) {
-    // Session maintenance defers archiving until these jobs can protect their parents.
     expectSessionAutomationSource();
   }
   let loaded: GatewayCronState | null = null;
@@ -67,12 +66,8 @@ export function createLazyGatewayCronState(
     if (loaded) {
       return loaded;
     }
-    // Share the same import promise across concurrent API calls so only one
-    // scheduler instance is built for a Gateway process.
     return await cronStateLoader.load();
   };
-  // Installation facts belong to this service, including calls from detached transports.
-  // Do not capture request authority or the rest of the caller's async context.
   const runWithInstallation = <T>(run: () => T): T =>
     withGatewayServiceInstallation(installationContext, run);
   const bindOwnedCron = (loadState: () => Promise<GatewayCronState>) => {
@@ -87,7 +82,6 @@ export function createLazyGatewayCronState(
   const bindCron = bindOwnedCron(load);
   const bindStartedCron = bindOwnedCron(async () => {
     const resolved = await load();
-    // Startup recovery must finish before a new receipt can become running.
     if (!stopped) {
       await cron.start();
     }
@@ -97,8 +91,6 @@ export function createLazyGatewayCronState(
   const stopResolvedCron = async (resolved: GatewayCronState): Promise<void> =>
     runWithInstallation(async () => {
       if (exitWatcherHandoff) {
-        // A cancelled startup must join the exact prepared owner's drain, not
-        // prepare or stop another owner after its watchers have been adopted.
         await (exitWatcherHandoffStop ??= exitWatcherHandoff.stopOwner());
       } else if (resolved.cron.stopAndDrain) {
         await resolved.cron.stopAndDrain();
@@ -113,7 +105,6 @@ export function createLazyGatewayCronState(
     stopped = true;
     lifecycleGeneration += 1;
     exitWatcherHandoff ??= handoff;
-    // An import owns no scheduler resources; final close prevents its late construction.
     const resolved = loaded;
     if (resolved) {
       await measureGatewayCloseStep("restart.close.cron-owner", () => stopResolvedCron(resolved));
@@ -137,8 +128,6 @@ export function createLazyGatewayCronState(
       }
       const loading = cronStateLoader.peek();
       if (loading) {
-        // Stop may happen while the dynamic import is still in flight; attach a
-        // cleanup continuation instead of forcing cron to load synchronously.
         void loading
           .then((resolved) => {
             if (!stopped) {
@@ -146,9 +135,7 @@ export function createLazyGatewayCronState(
             }
             runWithInstallation(() => resolved.cron.stop());
           })
-          .catch(() => {
-            // Failed loading created no service to stop; its caller owns the error.
-          });
+          .catch(() => {});
       }
     },
     async stopAndDrain() {
@@ -181,12 +168,28 @@ export function createLazyGatewayCronState(
         current.cron.removeAgentJobsTransactional(agentId, commit),
       );
     },
+    async reauthorizeOpenClawIdJobs(jobs, assertCurrent) {
+      const current = await load();
+      if (!current.cron.reauthorizeOpenClawIdJobs || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return runWithInstallation(() =>
+        current.cron.reauthorizeOpenClawIdJobs!(jobs, assertCurrent),
+      );
+    },
     quiesceJobs: bindCron((state) => state.cron.quiesceJobs.bind(state.cron)),
     run: bindStartedCron((state) => state.cron.run.bind(state.cron)),
     enqueueRun: bindStartedCron((state) => state.cron.enqueueRun.bind(state.cron)),
     waitForManualRun: bindCron((state) => state.cron.waitForManualRun.bind(state.cron)),
     readEventSources: bindCron((state) => state.cron.readEventSources.bind(state.cron)),
     runEvent: bindCron((state) => state.cron.runEvent.bind(state.cron)),
+    async prepareStoreKey() {
+      const current = await load();
+      if (!current.cron.prepareStoreKey || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return runWithInstallation(() => current.cron.prepareStoreKey!());
+    },
     getStoreKey() {
       const storeKey = loaded?.cron.getStoreKey?.();
       if (!storeKey) {
@@ -200,10 +203,33 @@ export function createLazyGatewayCronState(
     acceptsScriptPayload(job, script) {
       return loaded?.cron.acceptsScriptPayload(job, script) ?? false;
     },
+    async stopOpenClawIdRuns(lineage) {
+      return loaded && !stopped && !closed
+        ? runWithInstallation(() => loaded?.cron.stopOpenClawIdRuns?.(lineage))
+        : undefined;
+    },
+    async suspendOpenClawIdJobs(lineage, assertCurrent) {
+      const captured = { ...lineage };
+      assertCurrent();
+      const current = await load();
+      if (!current.cron.suspendOpenClawIdJobs || stopped || closed) {
+        throw new Error("The automation scheduler is unavailable.");
+      }
+      return await runWithInstallation(() =>
+        current.cron.suspendOpenClawIdJobs!(captured, assertCurrent),
+      );
+    },
+    openClawIdResetImpact(lineage) {
+      return loaded?.cron.openClawIdResetImpact?.(lineage) ?? null;
+    },
     getLoadedJobs() {
       return loaded?.cron.getLoadedJobs();
     },
     readJob: bindCron((state) => state.cron.readJob.bind(state.cron)),
+    recordReview: bindCron((state) => state.cron.recordReview.bind(state.cron)),
+    async resolveLastDeliveryChannel(job, patch) {
+      return await loaded?.cron.resolveLastDeliveryChannel?.(job, patch);
+    },
     async readScratch(id, options) {
       options?.assertCurrent?.();
       const current = await load();
@@ -211,9 +237,7 @@ export function createLazyGatewayCronState(
       return await runWithInstallation(() => current.cron.readScratch(id, options));
     },
     writeScratch: bindCron((state) => state.cron.writeScratch.bind(state.cron)),
-    getDefaultAgentId() {
-      return loaded?.cron.getDefaultAgentId();
-    },
+    getDefaultAgentId: () => tryResolveAmbientOwnerAgentId(readRuntimeConfig()),
     async prepareWake() {
       await load();
     },
@@ -222,9 +246,6 @@ export function createLazyGatewayCronState(
         return { ok: false };
       }
       if (!loaded) {
-        // A wake should kick off lazy loading but cannot claim success before
-        // cron exists and knows whether the target job is wakeable.
-        // Warm-up has no accepted wake; an awaited API call reports load failures.
         void load().catch(() => {});
         return { ok: false };
       }
@@ -274,11 +295,9 @@ export function createLazyGatewayCronState(
         },
       };
     },
-    // Reload hooks follow the serving lazy owner.
     reconcileExitWatchers: bindCron((state) => state.reconcileExitWatchers.bind(state)),
     reconcileStreamWatchers: bindCron((state) => state.reconcileStreamWatchers.bind(state)),
     async stopStreamWatchers() {
-      // Nothing to stop before the heavy cron service is built.
       await runWithInstallation(() => loaded?.stopStreamWatchers());
     },
   };

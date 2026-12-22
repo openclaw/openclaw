@@ -11,7 +11,7 @@ import { inferControlUiPublicAssetPath } from "./public-assets.ts";
 export type ThemeName = ThemeId | "custom";
 export type { ThemeMode };
 type ThemeFamily = Exclude<BuiltinThemeId, "claw" | "knot"> | "openknot" | "custom";
-export type ResolvedTheme = "dark" | "light" | ThemeFamily | `${ThemeFamily}-light`;
+type ResolvedTheme = "dark" | "light" | ThemeFamily | `${ThemeFamily}-light`;
 
 export function parseThemeSelection(
   themeRaw: unknown,
@@ -37,9 +37,7 @@ export function resolveTheme(theme: ThemeName, mode: ThemeMode): ResolvedTheme {
   return resolvedMode === "light" ? `${family}-light` : family;
 }
 
-/** Publish theme colors only after their stylesheet is available. */
 export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void): void {
-  // Consume the document-start host marker without changing the saved theme ID.
   const nativeIOS =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("openclaw-native-ios");
@@ -50,8 +48,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
     ready();
     return;
   }
-  // Retain visited palettes, including the private iOS embed palette. Their exclusive selectors
-  // leave the previous theme intact during loading and make repeat switches synchronous.
   const palette = nativeIOS ? "native-ios" : theme;
   const id = `openclaw-theme-palette-${palette}`;
   const existing = document.getElementById(id);
@@ -63,8 +59,6 @@ export function syncThemePaletteStylesheet(theme: ThemeName, ready: () => void):
   const finish = (event: Event) => {
     stops.forEach((stop) => stop());
     if (event.type === "error") {
-      // Failed assets must not strand startup; normal CSS defaults stay readable.
-      // Remove the failed link so a later selection can retry rather than wait forever.
       console.error(`Theme palette failed to load; reload to retry: ${link.href}`);
       link.remove();
     }

@@ -1,4 +1,3 @@
-// Load the deferred Gateway and model runtime during collection, outside the authority deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { randomUUID, X509Certificate } from "node:crypto";
@@ -103,7 +102,6 @@ function seedSession(
   });
 }
 
-// Attempt every cleanup even if an earlier owner fails to close.
 async function cleanupAll(...actions: Array<() => Promise<unknown>>) {
   const [first, ...rest] = actions;
   if (first) {
@@ -181,7 +179,6 @@ it(
       const runExecution = await observeGatewayRunExecution();
       cleanups.push(() => runExecution.restore());
       const waitForRun = async (client: Client, runId: string) => {
-        // A queued RPC observation is nonterminal; join the run's actual effects first.
         await withinTest(runExecution.waitForCompletion(runId), signal);
         const terminal = await client.request<{ status: string }>(
           "agent.wait",
@@ -304,7 +301,6 @@ it(
           "chat.history",
           { sessionKey: "global", agentId, limit: 20 },
         );
-      // Keep both fixture agents resident while alternating owners; the runtime retains one idle executor.
       for (const agentId of ["main", "work"]) {
         agentExecutions.push(captureOpenClawAgentDatabaseExecution({ agentId, env: state.env }));
       }
@@ -342,7 +338,6 @@ it(
         code: "INVALID_REQUEST",
       });
       await expectUnchanged();
-      // Reset through a separate administrator; member turns must retain their narrow scopes.
       let resetGlobalSessions = false;
       for (const [first, second, withAttachment] of [
         ["main", "work", false],
@@ -417,8 +412,6 @@ it(
           const otherAttachmentRef = attachmentRefs.get(otherAgentId);
           const ownMedia = attachmentRef ? [attachmentRef] : [];
           const otherMedia = otherAttachmentRef ? [otherAttachmentRef] : [];
-          // Captioned documents retain replay metadata in storage; the live upload gets
-          // the model-facing attachment note through the current-turn prompt envelope.
           expectText(providerInput, attachments ? ownMedia : [], otherMedia);
           const transcript = await loadTranscriptEvents({
             agentId,
@@ -451,8 +444,6 @@ it(
       const aliasSource = ensureProfileForEmail(aliasEmail);
       linkEmail(proxyUser, replacement.id);
       expect(await profileId(client)).toBe(replacement.id);
-      // Keep both execution sources alive. Retiring either captured canonical
-      // identity revokes authority; merging another profile into the sender does not.
       const backer = await connectAs(proxyBacking, "backing", "203.0.113.52");
       cleanups.push(() => disconnectGatewayClient(backer));
       const backingProfileId = await profileId(backer);
@@ -493,7 +484,6 @@ it(
         items: [{ runId: steering.runId, state: "queued", message: { content: steeringMessage } }],
       });
       expect(JSON.stringify(await loadTranscriptEvents(profile))).not.toContain(steeringMessage);
-      // A persisted queue row precedes the runtime's acceptance of this exact input.
       await expect(
         expectHeld(
           steeringAccepted.promise,

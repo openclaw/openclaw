@@ -270,7 +270,7 @@ it.each(["history", "sharing"] as const)(
   },
 );
 
-it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive"] as const)(
+it.each(["completed", "created", "queued", "unknown", "outbox", "archive"] as const)(
   "preserves delivery evidence and refuses unsettled %s state before retiring the source",
   async (state) => {
     await withDoctorConfigPreflightHome(async (home) => {
@@ -317,12 +317,6 @@ it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive
                 "INSERT INTO context_engine_turn_outbox (advancement_key, engine_id, session_id, payload_json, created_at) VALUES ('pending', 'synthetic', 'receipt-session', '{}', 100)",
               )
               .run();
-          } else if (state === "goal") {
-            database.db
-              .prepare(
-                "INSERT INTO session_goal_operations (session_key, operation_id, session_id, request_fingerprint, result_json, expires_at) VALUES (?, 'pending-goal', 'receipt-session', 'request', '{}', ?)",
-              )
-              .run(key, Date.parse("2100-01-01T00:00:00Z"));
           } else if (state === "archive") {
             ensureSessionTranscriptArchiveSchema(database.db);
             const archive = Buffer.from('{"type":"session","id":"archived"}\n');
@@ -361,9 +355,7 @@ it.each(["completed", "created", "queued", "unknown", "outbox", "goal", "archive
         await expect(repairOwner(cfg)).rejects.toThrow("retired source");
         expect(inventory(canonical)).toEqual(sourceEvidence);
       } else {
-        await expect(repairOwner(cfg)).rejects.toThrow(
-          /pending|goal-operation|transcript archives/,
-        );
+        await expect(repairOwner(cfg)).rejects.toThrow(/pending|transcript archives/);
         expect(readSession(canonical, key)).toEqual({ found: true, value: undefined });
         expect(readSession(legacy, key)).toEqual(original);
         expect(inventory(legacy)).toEqual(sourceEvidence);

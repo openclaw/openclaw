@@ -94,6 +94,7 @@ listed here.
 | `matchesContextOverflowError`     | Provider-owned context-window overflow matcher                                                                 | Provider has raw overflow errors generic heuristics would miss                                                                                |
 | `classifyFailoverReason`          | Provider-owned failure classification and bounded retry schedules                                              | Provider can map raw errors to a reason and optional exact retry waits, without owning a retry loop                                           |
 | `isCacheTtlEligible`              | Prompt-cache policy for proxy/backhaul providers                                                               | Provider needs proxy-specific cache TTL gating                                                                                                |
+| `resolvePromptCacheLifetimeMs`    | Idle lifetime of an implicit prompt cache                                                                      | Provider caches prompts without reporting a write tier, and the lifetime is measured or documented                                            |
 | `buildMissingAuthMessage`         | Replacement for the generic missing-auth recovery message                                                      | Provider needs a provider-specific missing-auth recovery hint                                                                                 |
 | `augmentModelCatalog`             | Synthetic/final catalog rows appended after discovery (deprecated, see below)                                  | Provider needs synthetic forward-compat rows in `models list` and pickers                                                                     |
 | `resolveThinkingProfile`          | Model-specific `/think` level set, display labels, and default                                                 | Ladder must restrict or relabel base levels; derive it from `compat` with `resolveEffortThinkingProfile`                                      |
@@ -133,6 +134,10 @@ Normalization dispatch is hook-specific:
   A directly registered provider owns its ID; compatibility aliases match only
   when no literal provider exists, preserving alias-only routes and explicit
   API-owner eligibility.
+- `normalizeResolvedModel` can run during discovery and again after the runner
+  merges the selected model’s overrides. Only the second call receives
+  `phase: "configured"`. Respect explicit limits on that model and return a
+  copy when changing it so other requests can reuse the discovery result.
 - `normalizeTransport` tries the matched provider first. Only if that does not
   change `api` or `baseUrl` and the provider has no `models.providers.<id>` entry
   does it try other transport hooks, stopping at the first change.

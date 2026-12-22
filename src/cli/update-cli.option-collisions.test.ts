@@ -38,6 +38,10 @@ vi.mock("./update-cli/status.js", () => ({ updateStatusCommand: mocks.status }))
 vi.mock("./update-cli/wizard.js", () => ({ updateWizardCommand: mocks.wizard }));
 // mock-isolation: control check completion without opening configured stores.
 vi.mock("../update/check-release.js", () => ({ checkRelease: mocks.checkRelease }));
+// mock-isolation: plugin maintenance and release checks must run without loading the legacy updater.
+vi.mock("./update-cli/shared.js", () => {
+  throw new Error("Unexpected legacy updater import");
+});
 vi.mock("../runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../runtime.js")>()),
   defaultRuntime: mocks.defaultRuntime,
@@ -69,6 +73,12 @@ const sha = "a".repeat(40);
 type Invocation = { args: string | string[]; expected: unknown };
 type ForwardedInvocation = Invocation & { target: typeof mocks.update };
 beforeEach(() => vi.clearAllMocks());
+
+it("validates the plugin maintenance timeout without loading the legacy updater", async () => {
+  await expect(run(["plugins", "--json", "--channel", "stable", "--timeout", "0"])).rejects.toThrow(
+    "--timeout must be a positive integer (seconds)",
+  );
+});
 
 it.each([
   { args: [], elapsedMs: 180_000, expires: true },

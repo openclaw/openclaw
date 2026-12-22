@@ -136,6 +136,7 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
   const inspect = ({ version, tarball }: ReturnType<typeof makeSource>) =>
     inspectSource(root, tarball, { version });
   const contracts = [restart, cleanup, empty].map(inspect);
+  expect(contracts.map((row) => row.bridgeFreeFirstHop)).toEqual([false, false, true]);
   const missingChunks = contracts.map((row) => row.expectedMissingChunk);
   expect(missingChunks).toEqual(["shared-DFJEouXv.js", null, null]);
   expect(contracts.slice(1).map(({ negativeControl }) => negativeControl)).toEqual([
@@ -155,6 +156,19 @@ it("selects recorded baselines and verifies their bytes before choosing restart 
   expect(() => inspectSource(root, restart.tarball)).toThrow(
     "unrecorded first-hop source requires an explicit expected missing chunk",
   );
+});
+
+it("strips generated files absent from the recorder, including the isolation helper", () => {
+  const generated = ["old-abcdefgh.mjs", "update-compat-isolated-bridge.mjs"];
+  const root = makePackageFixture({
+    bridges: false,
+    distFiles: Object.fromEntries(generated.map((name) => [name, `${bridgeHeader}\nexport {};\n`])),
+  });
+  expect(removeBridges(root).toSorted()).toEqual(generated.map((name) => `dist/${name}`));
+  expect(readJson(path.join(root, "dist/postinstall-inventory.json"))).toEqual([
+    "dist/build-info.json",
+    "dist/index.js",
+  ]);
 });
 
 it.each(["candidate", "harness"])("removes %s bridges, retaining stable/native entries", (kind) => {
@@ -454,7 +468,6 @@ it.each([
 ])(
   "stamps a future plugin with the core target it is served beside: $target",
   ({ target, expected }) => {
-    // A plugin released with 2026.11.5 beside a core cut from a newer candidate.
     const root = tempDirs.make("openclaw-future-plugin-");
     writeJson(path.join(root, "package/package.json"), {
       name: "@openclaw/zalo",

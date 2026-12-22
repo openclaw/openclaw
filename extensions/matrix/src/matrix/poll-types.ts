@@ -1,4 +1,3 @@
-// Matrix polls follow MSC3381.
 import {
   M_POLL_KIND_DISCLOSED,
   type PollKind as MatrixPollKind,
@@ -130,8 +129,6 @@ export function parsePollStart(content: PollStartContent): ParsedPollStart | nul
     return null;
   }
 
-  // Sender-controlled event content can violate declared Matrix types; discard
-  // malformed answers here so context building never drops the whole message.
   const rawAnswers: unknown = poll.answers;
   const answers = (Array.isArray(rawAnswers) ? rawAnswers : [])
     .map((answer) => ({
@@ -189,7 +186,6 @@ function parsePollResponseAnswerIds(
   if (!isRecord(response) || !Array.isArray(response.answers)) {
     return [];
   }
-  // An unknown ID spoils the whole response, even beyond the selection limit.
   const answers: unknown[] = response.answers;
   return answers.every((id): id is string => typeof id === "string" && answerIds.has(id))
     ? answers

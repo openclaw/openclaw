@@ -1,7 +1,5 @@
 import { createInterface } from "node:readline";
 
-// Only the transport is synthetic. The parent handles refresh through its real
-// client runtime, auth bridge, OAuth manager, and private persisted profile.
 createInterface({ input: process.stdin }).on("line", (line) => {
   const message = JSON.parse(line);
   const output =

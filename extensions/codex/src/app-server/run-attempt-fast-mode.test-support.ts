@@ -49,7 +49,6 @@ type ModeCase = {
   limit: number | undefined;
 };
 
-/** Exercise speed changes under the attempt suite's shared lifecycle and cleanup. */
 export function registerCodexFastModeTests({
   createRunPaths,
   writeExistingBinding,
@@ -214,7 +213,6 @@ export function registerCodexFastModeTests({
           data: expect.objectContaining({ phase: "turn_starting", serviceTier: "priority" }),
         });
       }
-      // A resumed binding on another model also reads the multi-agent versions once.
       expect(harness.requests.filter((request) => request.method === "model/list")).toHaveLength(
         (fastMode === "ultrafast" && enableUltrafast ? 1 : 0) + (fresh ? 0 : 1),
       );
@@ -224,7 +222,6 @@ export function registerCodexFastModeTests({
   it.each([
     ["revoked Ultrafast", "ultrafast", undefined, "priority", false],
     ["unsupported priority baseline", undefined, "priority", "priority", false],
-    // Removing the cap cold-resumes native defaults, clearing the previous tier override.
     ["unsupported default baseline", undefined, undefined, undefined, false],
     ["ChatGPT sign-in", "ultrafast", undefined, "ultrafast", true],
   ] as const)(

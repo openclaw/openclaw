@@ -1,10 +1,17 @@
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
-import type { ApplicationGateway } from "./gateway.ts";
+import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
+import { isRestrictedSessionGuest } from "./operator-access.ts";
 
-/** Visitor Access plugin method; its presence in hello is the only feature gate. */
 export const GUEST_WELCOME_ENSURE_METHOD = "visitor-access.welcome.ensure";
 
-/** Hidden covers idle, the first in-flight call, ready, and not applicable. */
+/** Guest welcome owns the landing for restricted guests on Gateways that offer it. */
+export function guestWelcomeApplies(snapshot: Pick<ApplicationGatewaySnapshot, "hello">): boolean {
+  return (
+    isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) === true &&
+    isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
+  );
+}
+
 export type GuestWelcomePresentation =
   | { kind: "hidden" }
   | { kind: "pending" }
@@ -12,7 +19,6 @@ export type GuestWelcomePresentation =
 
 export type GuestWelcomeOptions = {
   gateway: Pick<ApplicationGateway, "snapshot" | "subscribe" | "connection">;
-  /** True only while the guest still sits on the default Home landing, never a deep link. */
   isHomeLanding: () => Promise<boolean>;
   openSession: (sessionKey: string, agentId: string) => void;
 };
@@ -26,11 +32,6 @@ type GuestWelcomeOwner = {
 
 const HIDDEN: GuestWelcomePresentation = { kind: "hidden" };
 
-/**
- * Startup handle for the guest welcome owner. Its code loads only once a Gateway
- * advertises the method, so other users never download it. Keep this module a leaf:
- * the owner imports its contract from here.
- */
 export function createGuestWelcome(options: GuestWelcomeOptions) {
   let owner: GuestWelcomeOwner | undefined;
   let loading = false;
@@ -53,7 +54,6 @@ export function createGuestWelcome(options: GuestWelcomeOptions) {
         stopOwner = owner.start();
       }
     } catch {
-      // A failed chunk load retries on the next Gateway publication.
       loading = false;
     }
   };

@@ -25,7 +25,6 @@
   font-weight: 600;
 }
 
-/* The pending reply names its author like its sent reply line. */
 .chat-reply-preview__label {
   color: var(--muted);
   font-weight: 400;
@@ -84,15 +83,13 @@
   flex-shrink: 0;
   width: 16px;
   height: 16px;
+
+  & svg {
+    width: 100%;
+    height: 100%;
+  }
 }
 
-.composer-context-strip__icon svg {
-  width: 100%;
-  height: 100%;
-}
-
-/* The 28px box overhangs the strip by 2px on each side, so the strip keeps its
-   height and the glyph stays centred on the stack's trailing control column. */
 .composer-context-strip__dismiss {
   position: relative;
   margin: -2px;
@@ -100,13 +97,11 @@
 
 @media (max-width: 768px), (pointer: coarse) {
   .composer-context-strip {
-    /* Keep adjacent dismiss targets from overlapping when contexts stack. */
     padding-block: 10px;
   }
 
   .composer-context-strip__dismiss::before {
     position: absolute;
-    /* The 28px button needs 8px per side to retain its 44px touch target. */
     inset: -8px;
     content: "";
   }

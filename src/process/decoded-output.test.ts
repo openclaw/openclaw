@@ -142,7 +142,6 @@ it("rejects disposal after EOF while the sink finish event is queued", async () 
   await firstChunk.promise;
   source.end();
   await finished(source);
-  // Let the async final callback queue finish before disposal queues its error.
   await Promise.resolve();
   output.close();
   await expect(consumed).rejects.toThrow("Process stdout consumption closed");

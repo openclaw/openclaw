@@ -16,21 +16,21 @@ export { normalizeOptionalString as normalizeText } from "@openclaw/normalizatio
 
 export type ConfiguredAcpBindingChannel = ChannelId;
 
-export type ConfiguredAcpBindingSpec = {
+export type ConfiguredAcpTarget = {
+  agentId: string;
+  acpAgentId?: string;
+  mode: AcpRuntimeSessionMode;
+  model?: string;
+  thinking?: string;
+  cwd?: string;
+  backend?: string;
+};
+
+export type ConfiguredAcpBindingSpec = ConfiguredAcpTarget & {
   channel: ConfiguredAcpBindingChannel;
   accountId: string;
   conversationId: string;
   parentConversationId?: string;
-  /** Owning OpenClaw agent id (used for session identity/storage). */
-  agentId: string;
-  /** ACP harness agent id override (falls back to agentId when omitted). */
-  acpAgentId?: string;
-  mode: AcpRuntimeSessionMode;
-  model?: string;
-  /** Owner agent's effective thinking default, forwarded as the ACP session's thinking runtime option. */
-  thinking?: string;
-  cwd?: string;
-  backend?: string;
   label?: string;
 };
 

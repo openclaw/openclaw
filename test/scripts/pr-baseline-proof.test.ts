@@ -119,8 +119,6 @@ const fixture = reuseBaselineFixture((root) => {
     "test: independently signed canonical main",
   );
   const baseline = f.git(f.repo, "rev-parse", "HEAD");
-  // The explicit producer is a current-official-main operation, not an edit of
-  // the older retained workflow binding or an unlanded wrapper opt-in.
   workflow = baseline;
   f.git(
     f.repo,
@@ -162,8 +160,6 @@ const fixture = reuseBaselineFixture((root) => {
       fix: "Obtain the proof",
     },
   ];
-  // External incoming-review artifacts are fresh; native preparation and its
-  // real publication receipt deliberately remain bound to the original A.
   f.writeLocal("review.json", JSON.stringify(fresh));
   f.writeLocal("pr-meta.json", JSON.stringify({ ...f.meta, headRefOid: published }));
   f.writeLocal(
@@ -325,8 +321,6 @@ function advanceQualification(
   const marker = f.local("qualification-advanced");
   const selectionMarker = f.local("selection-advanced");
   if (advanceTracking) {
-    // Advance shared tracking at the descriptor handoff; locked qualification
-    // below independently fetches the remote main and authenticates its closure.
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
@@ -424,8 +418,6 @@ describePosix("proof workflow selection across main advancement", () => {
       );
       f.git(f.repo, "reset", "--hard", f.baseline);
       const result = workflowAdmission(f, phase, main);
-      // Reads authenticate the held selection; the fresh locked checkpoint
-      // owns closure comparison. Shared tracking can advance between them.
       const rejectsDrift = changed && phase !== "read";
       expect(result.status, result.stdout + result.stderr).toBe(rejectsDrift ? 1 : 0);
       if (rejectsDrift) {
@@ -535,8 +527,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
     (fault) => {
       const f = boundFixture();
       const workflow = f.sourceReview.correction.proofPublication.workflowSource;
-      // This eager wrapper component lives outside scripts/pr-lib, so an
-      // intersection or wrapper-directory-only comparison would miss its drift.
       const component = "scripts/lib/record-shared.mjs";
       if (fault === "content") {
         writeFileSync(
@@ -775,8 +765,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
     writeFileSync(archive, original);
     const marker = f.local("bound-custody-replaced");
     replaceCustodyAfterObservation(f, marker);
-    // The interrupted install already owns candidate authority; refusal must
-    // preserve that exact state, not reconstruct the pristine predecessor.
     const beforeRecoveryLoss = nativeState(f);
     const lost = f.run(command, f.args, f.extra);
     nativeTrace(f, "refused-bound-custody-recovery", beforeRecoveryLoss, lost, 0, marker);
@@ -786,7 +774,6 @@ describePosix("proof baseline with retained predecessor authority", () => {
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(f.source);
     expect(nativeState(f)).toEqual(beforeRecoveryLoss);
     expect(f.readLocal("review-transition.json")).toEqual(journal);
-    // Remove only the injected foreign owner in this settled private fixture.
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", f.source);
     const beforeRecovery = nativeState(f);
     const recovered = f.run(command, f.args, f.extra);
@@ -978,7 +965,6 @@ function nativeTrace(
 describePosix("proof baseline from the retained publication lifecycle", () => {
   describe("acceptance lifetime", () => {
     beforeAll(() => {
-      // Both cases restore the same pristine, already-published source.
       fixture();
     });
 
@@ -991,8 +977,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
           const refresh = f.run(command, f.args, f.extra);
           expect(refresh.status, refresh.stdout + refresh.stderr).toBe(0);
         } else {
-          // This continuation needs only a signed descendant of the published
-          // head, not the fixture's separate merge with foreign-signed main.
           f.prepGit("reset", "--hard", f.published);
           writeFileSync(join(f.worktree, f.product[0]!), "subsequent signed correction\n");
           f.prepGit("commit", "-qam", "fix: follow up after the published candidate");
@@ -1090,7 +1074,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     const initialized = JSON.parse(f.readLocal("correction-review.json").toString());
     expect(initialized.pr.headSha).toBe(candidate);
     expect(initialized.correction.proofPublication).toBeUndefined();
-    // An M review cannot approve C; forged gate success cannot change that.
     f.writeLocal("correction-review.json", f.readLocal("source-review.json"));
     expect(f.run("prepare-publish-for-proof", [], f.extra).status).not.toBe(0);
 
@@ -1132,8 +1115,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       '"recommendation":"NEEDS WORK"',
     );
     expect(existsSync(f.local("prep.env"))).toBe(false);
-    // A later native continuation reads historical source admission from its
-    // archive, never from the newly active incoming metadata or review.
     writeFileSync(join(f.worktree, f.product[0]!), "later correction\n");
     f.prepGit("commit", "-qam", "fix: later independently reviewed correction");
     const descendant = f.prepGit("rev-parse", "HEAD");
@@ -1286,7 +1267,7 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       ...f.extra,
       NODE_OPTIONS: "--import=" + hook,
     });
-    expect(merge.status).not.toBe(0); // External CI/policy observations are deliberately unavailable.
+    expect(merge.status).not.toBe(0);
     const validations = readFileSync(phases, "utf8")
       .trim()
       .split("\n")
@@ -1315,7 +1296,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
       ...f.extra,
       NODE_OPTIONS: "--import=" + hook,
     });
-    // External CI observation is unavailable, but real source review must finish.
     expect(resumed.status).not.toBe(0);
     const resumedReviews = readFileSync(phases, "utf8")
       .trim()
@@ -1530,7 +1510,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
 
   it("recovers only the original signed transition after an interrupted restore", () => {
     const f = fixture();
-    // Force a non-identical materialization so the real restore owner is reached.
     writeFileSync(join(f.repo, "docs/upstream.md"), "canonical upstream\n");
     f.git(f.repo, "add", "docs/upstream.md");
     f.git(f.repo, "commit", "-qm", "test: newer canonical main");
@@ -1586,7 +1565,6 @@ describePosix("proof baseline from the retained publication lifecycle", () => {
     expect(f.git(f.repo, "rev-parse", "refs/openclaw/pr-operation-locks/42")).toBe(f.source);
     expect(nativeState(f)).toEqual(beforeRecoveryLoss);
     expect(f.readLocal("review-transition.json")).toEqual(journal);
-    // The injected foreign ref belongs only to this settled private fixture.
     f.git(f.repo, "update-ref", "-d", "refs/openclaw/pr-operation-locks/42", f.source);
     const beforeRecovery = nativeState(f);
     const recovered = f.run(command, args, f.extra);

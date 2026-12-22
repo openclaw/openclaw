@@ -1,10 +1,15 @@
-import type { ControlUiHost, ControlUiPanel } from "openclaw/plugin-sdk/control-ui";
+import type {
+  ControlUiHost,
+  ControlUiPanel,
+  ControlUiSession,
+} from "openclaw/plugin-sdk/control-ui";
 import { createFeatureClient } from "openclaw/plugin-sdk/feature-contract";
 import { browserContract } from "./browser-contract.js";
 import { coalesceChanges } from "./change-refresh.js";
 import type { FullOutputContract } from "./contract.js";
 import { t } from "./i18n/index.js";
 import { markdownView } from "./markdown-view.js";
+import { recordPageTarget } from "./page-location.js";
 import type { ActivityOutput } from "./session-activity.js";
 import { viewingClient } from "./store-view-client.js";
 import { icon } from "./ui-icons.js";
@@ -158,18 +163,58 @@ export function registerSessionPanel(host: ControlUiHost) {
         }),
       );
       const valid = (g: number) => !disposed && !context.signal.aborted && g === generation;
-      function target() {
+      type ActivitySession = Pick<ControlUiSession, "sessionId" | "agentId">;
+      type Lookup = { row?: ActivitySession | null };
+      let lookup: Lookup | undefined;
+      function sync(refresh = false) {
         const key = host.sessions.normalizeKey(context.props.sessionKey);
-        const row = host.sessions.rows.find((r) => host.sessions.normalizeKey(r.key) === key);
-        return {
+        const matches = (row: ControlUiSession) =>
+          host.sessions.normalizeKey(row.key) === key &&
+          (!context.props.agentId || !row.agentId || row.agentId === context.props.agentId);
+        const row = host.sessions.rows.find(matches);
+        if (
+          row?.sessionId ||
+          !context.presented ||
+          !host.connection.connected ||
+          !host.connection.canRead
+        ) {
+          lookup = undefined;
+        } else if (!lookup || refresh) {
+          const read: Lookup = { row: lookup?.row ?? undefined };
+          lookup = read;
+          void host
+            .request<{ session: ControlUiSession | null }>("sessions.describe", {
+              key,
+              agentId: context.props.agentId,
+            })
+            .then(
+              ({ session }) => {
+                if (lookup !== read) {
+                  return;
+                }
+                read.row = session?.sessionId && matches(session) ? session : null;
+                if (setTarget(key, read.row)) {
+                  void load();
+                }
+              },
+              () => {
+                if (lookup === read) {
+                  read.row = null;
+                  setTarget(key);
+                  status.textContent = t("knowledge.sessionPanel.refreshFailed");
+                }
+              },
+            );
+        }
+        return setTarget(key, row?.sessionId ? row : lookup?.row);
+      }
+      function setTarget(key: string, row?: ActivitySession | null) {
+        const current = {
           key,
           id: row?.sessionId ?? "",
           agent: context.props.agentId ?? row?.agentId ?? /^agent:([^:]+):/.exec(key)?.[1] ?? "",
         };
-      }
-      function sync() {
-        const current = target(),
-          id = JSON.stringify([current.key, current.id, current.agent]);
+        const id = JSON.stringify([current.key, current.id, current.agent]);
         if (id === identity) {
           return false;
         }
@@ -191,7 +236,7 @@ export function registerSessionPanel(host: ControlUiHost) {
         older.hidden = true;
         return true;
       }
-      const pageTarget = (id: string) => ({ id: "overview", params: { agent, vault, record: id } });
+      const pageTarget = (id: string) => recordPageTarget(agent, vault, id);
       function render() {
         const focused = document.activeElement;
         const focusedEvent =
@@ -383,7 +428,6 @@ export function registerSessionPanel(host: ControlUiHost) {
           void load();
         }
       });
-      // Do not collapse loaded history on every poll. Reopening returns to the newest window.
       const changes = coalesceChanges(
         () => {
           if (rows.length <= 40 && !selected) {
@@ -392,8 +436,55 @@ export function registerSessionPanel(host: ControlUiHost) {
         },
         () => context.presented,
       );
+      const stopSession = host.onEvent("sessions.changed", (event) => {
+        if (
+          !lookup ||
+          !event ||
+          typeof event !== "object" ||
+          !("sessionKey" in event) ||
+          typeof event.sessionKey !== "string" ||
+          host.sessions.normalizeKey(event.sessionKey) !== sessionKey ||
+          ("agentId" in event && event.agentId && agent && event.agentId !== agent)
+        ) {
+          return;
+        }
+        const reason = "reason" in event ? event.reason : undefined;
+        if (reason !== "delete" && reason !== "reset" && reason !== "new") {
+          const snapshot = "session" in event ? event.session : undefined;
+          if (
+            !agent ||
+            !snapshot ||
+            typeof snapshot !== "object" ||
+            !("key" in snapshot) ||
+            typeof snapshot.key !== "string" ||
+            host.sessions.normalizeKey(snapshot.key) !== sessionKey ||
+            ("agentId" in snapshot && snapshot.agentId && snapshot.agentId !== agent) ||
+            !("sessionId" in snapshot) ||
+            typeof snapshot.sessionId !== "string" ||
+            !snapshot.sessionId
+          ) {
+            if (sync(true)) {
+              void load();
+            }
+            return;
+          }
+          lookup = { row: { sessionId: snapshot.sessionId, agentId: agent } };
+          if (setTarget(sessionKey, lookup.row)) {
+            void load();
+          }
+          return;
+        }
+        lookup = undefined;
+        if (sync()) {
+          void load();
+        }
+      });
       const poll = setInterval(() => {
         if (changes.active() && rows.length <= 40 && !selected) {
+          if (lookup?.row === null) {
+            lookup = undefined;
+            sync();
+          }
           void load();
         }
       }, 10000);
@@ -403,8 +494,14 @@ export function registerSessionPanel(host: ControlUiHost) {
         update(nextContext) {
           const opened = !context.presented && nextContext.presented;
           context = nextContext;
-          // Key or agent changes remount the panel; host publications track same-key replacements.
+          if (!context.presented && lookup) {
+            lookup = undefined;
+            setTarget(sessionKey);
+          }
           if (opened) {
+            if (!sessionId) {
+              sync();
+            }
             void load();
           }
         },
@@ -412,9 +509,11 @@ export function registerSessionPanel(host: ControlUiHost) {
           disposed = true;
           ++generation;
           ++previewGeneration;
+          lookup = undefined;
           clearInterval(poll);
           changes.dispose();
           unsubscribe();
+          stopSession();
           unwatch();
           root.remove();
         },

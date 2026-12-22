@@ -1,8 +1,7 @@
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { vitestInfrastructureExitCode } from "./vitest-outcome.mts";
 import { installVitestWorkerDescriptor } from "./vitest-worker-descriptor.mts";
 
-// Private argv keeps the generation out of config hashes and inherited Node
-// preloads. The project runner or Vitest still parses its original CLI arguments.
 if (import.meta.main) {
   void (async () => {
     try {
@@ -25,8 +24,9 @@ if (import.meta.main) {
       process.argv = [process.argv[0]!, fileURLToPath(cliUrl), ...args];
       await import(cliUrl.href);
     } catch (error) {
+      // Setup failures must stop bounded admission; the public runner owns the trailer.
+      process.exitCode = vitestInfrastructureExitCode(Number(process.exitCode));
       console.error(error);
-      process.exitCode = 1;
     }
   })();
 }

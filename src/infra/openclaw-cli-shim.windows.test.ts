@@ -71,7 +71,6 @@ describe.skipIf(process.platform !== "win32")("native Windows source CLI shim", 
       const f = await sourceFixture(root);
       const shim = await f.shim();
       const caller = path.join(root, "caller.cmd");
-      // Forward literal arguments from a caller with expansion disabled into an enabled shell.
       await fs.writeFile(
         caller,
         [

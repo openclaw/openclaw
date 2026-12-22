@@ -1,7 +1,6 @@
 import type { GatewayHelloOk } from "../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "./gateway.ts";
 
-/** Seed only capabilities actually advertised by this hello, never the retired connection. */
 export function readHelloPluginCapabilities(
   hello: GatewayHelloOk,
 ): ApplicationGatewaySnapshot["pluginCapabilities"] {

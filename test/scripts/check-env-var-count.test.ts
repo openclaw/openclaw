@@ -39,11 +39,21 @@ function createRepo(files: Record<string, string> = {}, initialCount?: number) {
   return { root, git, write, commit, setCount, check, collect };
 }
 
-it("blocks unrecorded CI names while recorded budget growth only warns", () => {
+it("reports new and inherited names on main while keeping release checks and malformed budgets strict", () => {
   const { root, check, write } = createRepo({}, 0);
   write("src/runtime.ts", "process.env.OPENCLAW_CANARY;\n");
   vi.stubEnv("GITHUB_ACTIONS", "true");
   vi.stubEnv("GITHUB_STEP_SUMMARY", path.join(root, "summary.md"));
+  vi.stubEnv("GITHUB_EVENT_NAME", "pull_request");
+  vi.stubEnv("GITHUB_BASE_REF", "main");
+  expect(check("--base", "HEAD")).toBe(1);
+  expect(fs.readFileSync(path.join(root, "summary.md"), "utf8")).toContain(
+    "count 1 exceeds budget 0",
+  );
+  write(budgetPath, "invalid\n");
+  expect(() => check("--base", "HEAD")).toThrow(/non-negative integer/u);
+  write(budgetPath, "0\n");
+  vi.stubEnv("GITHUB_BASE_REF", "release/2026.11.4");
   expect(() => check("--base", "HEAD")).toThrow(/count 1 exceeds budget 0/u);
   write(budgetPath, "1\n");
   expect(check("--base", "HEAD")).toBe(1);

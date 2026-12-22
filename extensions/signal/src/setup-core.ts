@@ -93,7 +93,6 @@ export function normalizeSignalAccountInput(value: string | null | undefined): s
     return null;
   }
   const phoneInput = trimmed.replace(/^signal:/i, "").trim();
-  // Setup accepts formatting punctuation, but embedded or duplicate pluses are invalid input.
   const plusCount = phoneInput.match(/\+/g)?.length ?? 0;
   if (plusCount > 1 || (plusCount === 1 && !phoneInput.startsWith("+"))) {
     return null;
@@ -150,7 +149,7 @@ export const signalDmPolicy = createChannelDmPolicy({
         "- +15555550123",
         "- uuid:123e4567-e89b-12d3-a456-426614174000",
         t("wizard.signal.multipleEntries"),
-        `Docs: ${formatDocsLink("/signal", "signal")}`,
+        `Docs: ${formatDocsLink("/channels/signal", "signal")}`,
       ],
       message: t("wizard.signal.allowFromPrompt"),
       placeholder: "+15555550123, uuid:123e4567-e89b-12d3-a456-426614174000",
@@ -225,7 +224,7 @@ export const signalCompletionNote = {
     t("wizard.signal.nextLinkDevice"),
     t("wizard.signal.nextScanQr"),
     `Then run: ${formatCliCommand("openclaw gateway call channels.status --params '{\"probe\":true}'")}`,
-    `Docs: ${formatDocsLink("/signal", "signal")}`,
+    `Docs: ${formatDocsLink("/channels/signal", "signal")}`,
   ],
 };
 
@@ -279,8 +278,6 @@ const signalSetupAdapterBase = createPatchedAccountSetupAdapter<SignalSetupInput
     const account = normalizeSignalAccountInput(input.signalNumber);
     const transport = input.httpUrl
       ? {
-          // Bare --http-url is classified once by prepareAccountConfigInput. Keep the historical
-          // external-native default for direct adapter callers that already bypass preparation.
           kind: input.signalTransport ?? ("external-native" as const),
           url: normalizeSignalTransportUrl(input.httpUrl),
         }
@@ -307,14 +304,12 @@ function restorePromotedSignalDefaultAccount(cfg: OpenClawConfig): OpenClawConfi
   const { account, transport: _shadowedTransport, ...remainingDefault } = promoted;
   const accounts = { ...signal.accounts };
   delete accounts[promotedKey];
-  // Retain the canonical winner after its number moves to root, including an empty entry.
   accounts[DEFAULT_ACCOUNT_ID] = remainingDefault;
   return patchTopLevelChannelConfigSection({ cfg, channel, patch: { account, accounts } });
 }
 
 export const signalSetupAdapter: ChannelSetupAdapter<SignalSetupInput> = {
   ...signalSetupAdapterBase,
-  // Named accounts inherit the root number; moving it would change existing routes.
   namedAccountPromotionKeys: [],
   prepareAccountConfigInput: async (params): Promise<SignalSetupInput> => {
     if (!params.input.httpUrl || params.input.signalTransport) {
@@ -338,8 +333,6 @@ export const signalSetupAdapter: ChannelSetupAdapter<SignalSetupInput> = {
     } catch {
       const existing = resolveConfiguredSignalTransport(params.cfg, params.accountId);
       if (existing?.kind === "container" || existing?.kind === "external-native") {
-        // Leave the kind unset so applyAccountConfig preserves the established protocol while
-        // changing only its URL. A fresh account has no such fact and must choose explicitly.
         return params.input;
       }
       throw new Error(
@@ -357,8 +350,6 @@ export const signalSetupAdapter: ChannelSetupAdapter<SignalSetupInput> = {
   ],
   applyAccountConfig: (params) => {
     const accountId = normalizeAccountId(params.accountId);
-    // Generic multi-account setup can promote the root account but not its owner-specific
-    // transport. Rejoin that pair here so Signal keeps one canonical default-account shape.
     const cfg = restorePromotedSignalDefaultAccount(params.cfg);
     const previousTransport = resolveConfiguredSignalTransport(cfg, accountId);
     const next = signalSetupAdapterBase.applyAccountConfig?.({ ...params, cfg, accountId }) ?? cfg;
@@ -380,7 +371,6 @@ export const signalSetupAdapter: ChannelSetupAdapter<SignalSetupInput> = {
       cfg: next,
       accountId,
       transport: prepareSignalManagedNativeTransport({
-        // Use pre-patch transport state so aligned connection URLs can follow authored bind edits.
         cfg,
         accountId,
         overrides: managedTransportOverridesFromSetupInput(params.input),

@@ -1,4 +1,3 @@
-// Covers persisted installed package ownership and phase-local path validation.
 import fs from "node:fs";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -18,18 +17,11 @@ import { resolvePluginManifestInstallOwner as manifestOwner } from "./manifest-i
 import { loadPluginManifestRegistryForInstalledIndex as loadRegistry } from "./manifest-registry-installed.js";
 import { createIndex } from "./manifest-registry-installed.test-helpers.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-installed-manifest-registry", () => {
   clearPluginMetadataLifecycleCaches();
-  cleanupTrackedTempDirs(tempDirs);
 });
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-installed-manifest-registry", tempDirs);
-}
 
 function writeJson(root: string, filename: string, value: unknown) {
   fs.writeFileSync(path.join(root, filename), JSON.stringify(value), "utf8");

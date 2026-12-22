@@ -1,5 +1,4 @@
 import { vi } from "vitest";
-import { clearConfigCache } from "../config/config.js";
 import { closeOpenClawAgentDatabasesForTest } from "../state/openclaw-agent-db.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -12,7 +11,6 @@ export async function resetSetupInferenceState() {
   await closeOpenClawStateDatabaseAsync();
   closeOpenClawStateDatabaseForTest();
   tempDirs.cleanup();
-  clearConfigCache();
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
 }

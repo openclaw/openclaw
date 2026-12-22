@@ -36,11 +36,9 @@ function createSessionEntryQueryCache(database: EngineConnection) {
       if (revision && last?.revision === revision && last.key === key) {
         return last.row && { ...last.row };
       }
-      // All compiled shapes share one payload; a new revision also retires unused shapes.
       clearLast?.();
       const row = query(key);
       if (revision && getSqliteReadScopeRevision(database) === revision) {
-        // Native row strings may use two bytes per code unit; do not scan their contents.
         const bytes = Object.values(row ?? {}).reduce<number>(
           (total, value) => total + (typeof value === "string" ? value.length * 2 : 0),
           key.length * 2,
@@ -50,13 +48,11 @@ function createSessionEntryQueryCache(database: EngineConnection) {
           clearLast = clear;
         }
       }
-      // Mutation snapshots and parsers own their row, never the retained SQL result.
       return row && { ...row };
     };
   };
 }
 
-// Compiled queries survive payload eviction and remain scoped to their native connection.
 export const getExactSessionEntryQueries = createSqliteQueryCache((database: EngineConnection) => {
   const cacheQuery = createSessionEntryQueryCache(database);
   const rowQueries = new Map<string, (key: string) => ResolvedSessionEntryRow["row"] | undefined>();
@@ -110,16 +106,10 @@ export const getExactSessionEntryQueries = createSqliteQueryCache((database: Eng
   };
 });
 
-/**
- * Session rows whose `entry_json` holds only `fields` (which include `sessionId` and
- * `updatedAt`), for the canonical parser. Exceptional rows keep their whole entry.
- */
 function selectSessionEntryFieldRows(
   database: Pick<OpenClawAgentDatabase, "db">,
   fields: readonly ["sessionId", "updatedAt", ...Array<keyof SessionEntry>],
 ) {
-  // Preserve raw JSON strings, including escaped surrogates. Duplicate keys, overdepth
-  // JSON and literal NUL retain the existing parser's semantics through the fallback.
   const entryJson =
     /* kysely-allow-raw: bounded field projection of exact session rows; field names are constants. */ sql<string>`
     CASE WHEN json_valid(entry_json)

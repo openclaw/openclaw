@@ -8,7 +8,6 @@ import type { InputProvenance } from "../../sessions/input-provenance.js";
 const GENERATED_IMAGE_UNINSPECTED_NOTE =
   "[Generated image not inspected: no vision model produced a description. Do not claim to have inspected its content; refer to it only by what was requested.]";
 
-/** Only image_generate attaches its produced files to the completion turn it wakes. */
 function isGeneratedImageCompletion(provenance: InputProvenance | undefined): boolean {
   return (
     provenance?.kind === "inter_session" &&
@@ -16,7 +15,6 @@ function isGeneratedImageCompletion(provenance: InputProvenance | undefined): bo
   );
 }
 
-/** Text-only agent turns share chat's image preparation while retaining their primary model. */
 export async function prepareAgentImageUnderstanding(params: {
   message: string;
   media: MediaFact[];
@@ -48,8 +46,6 @@ export async function prepareAgentImageUnderstanding(params: {
       (output) => output.kind === "image.description" && output.text.trim(),
     )
   ) {
-    // The agent produced these files itself; a missing description must not wedge the
-    // completion turn. Continue without pixels and tell the agent it has not seen them.
     if (isGeneratedImageCompletion(inputProvenance)) {
       return {
         message: `${message}\n\n${GENERATED_IMAGE_UNINSPECTED_NOTE}`,
@@ -62,7 +58,6 @@ export async function prepareAgentImageUnderstanding(params: {
   }
   return {
     message: ctx.agentText ?? message,
-    // The pixels remain in the transcript; this text-only turn consumes the description.
     media: media.map((fact) => Object.assign({}, fact, { hydrationSuppressed: true })),
   };
 }

@@ -30,6 +30,7 @@ import { preserveDocumentStyle } from "../../test-helpers/preserve-document-styl
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import * as realtimeTalk from "../chat/talk/session.ts";
 import {
   completeConfigContext,
@@ -54,7 +55,6 @@ beforeAll(() =>
 const switchActiveRealtimeTalkCameras =
   vi.fn<typeof realtimeTalk.switchActiveRealtimeTalkCameras>();
 
-// Mount helpers fill capabilities unrelated to each scenario.
 function configContext(overrides: object = {}) {
   return {
     gateway: { snapshot: { phase: "disconnected" } },
@@ -438,7 +438,6 @@ it.each([
   flush();
   enumerateDevices.mockReset().mockResolvedValue([]);
   const startsWithPermission = scenario === "permission failure";
-  // devicechange refreshes both pickers; only this scenario's picker is delayed.
   if (!startsWithPermission && kind === "camera") {
     enumerateDevices.mockResolvedValueOnce([]);
   }
@@ -728,8 +727,6 @@ it.each([
 ] as const)(
   "shows the %s settings document as Gateway-managed for scopes %j: %s",
   async (pageId, scopes, managed) => {
-    // A read-scope config.get carries only the public display projection, so its absent
-    // values are undisclosed; a form or raw view built from it would present defaults.
     const context = configContext({
       gateway: {
         snapshot: {
@@ -808,6 +805,40 @@ it.each([false, true])("presents and retries update status reads (failed=%s)", a
   expect(status()).not.toContain("Synthetic status read failed");
   expect(refreshUpdateStatus).toHaveBeenCalledTimes(2);
 });
+
+it.each([true, false])(
+  "ticks the running step only for a live update read (live=%s)",
+  async (live) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const startedAtMs = Date.now() - 5_000;
+    const context = configContext({
+      gateway: connectedGateway(["update.status", "update.run"]),
+      overlays: {
+        refreshUpdateStatus: vi.fn(async () => true),
+        snapshot: {
+          updateRunning: true,
+          updateRunLive: live,
+          updateRun: createUpdateRunFixture({
+            phase: "staging",
+            steps: [{ step: "staging", status: "in_progress", startedAtMs }],
+          }),
+        },
+      },
+    });
+    const { container } = mountConfigPage(context, { pageId: "updates" });
+    const step = () => container.querySelector('[data-step="prepare"]')?.textContent ?? "";
+    await waitForSolid(() => expect(step()).toContain(live ? "5s so far" : "In progress"));
+    vi.advanceTimersByTime(2_000);
+    await waitForSolid(() => expect(step()).toContain(live ? "7s so far" : "In progress"));
+    expect(step()).not.toContain(live ? "5s so far" : "so far");
+    const detail = container.querySelector('[data-step="prepare"] .updates-steps__detail');
+    expect(detail?.getAttribute("role")).toBe(live ? "timer" : null);
+    expect(detail?.getAttribute("aria-live")).toBe(live ? "off" : null);
+  },
+);
 
 it("retires an update status receipt when the page leaves and re-enters", async () => {
   const first = deferred<boolean>();

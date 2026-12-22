@@ -33,7 +33,6 @@ function storedJob(overrides: Partial<CronStoredJob> = {}): CronStoredJob {
   };
 }
 
-// A job linked to its creating conversation's exact incarnation by a profile requester.
 const linked: Partial<CronStoredJob> = {
   sourceConversation: { sessionKey: PARENT, sessionId: "parent-session", lifecycleRevision: "r1" },
   createdActor: { type: "human", source: "profile", id: "profile-1" },
@@ -119,7 +118,6 @@ describe("scheduled-run access review", () => {
   });
 
   it("reports a session-target job's yield and CLI automations narrowing", () => {
-    // The collector runs a session-target job in its target session.
     const job = storedJob({ sessionTarget: `session:${PARENT}` });
     const facts = assembleScheduledAdmissionFacts(
       {
@@ -211,7 +209,6 @@ describe("scheduled-run access review", () => {
         cliBackend: "claude-cli",
       }),
     );
-    // Only the owner context gains owner-only tools on the CLI backend.
     expect(report.runtimeOwner).toEqual([
       { job: expect.objectContaining({ id: "job-1" }), cliBackend: "claude-cli" },
     ]);

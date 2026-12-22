@@ -1,4 +1,3 @@
-// Covers trust-plan unwrapping for exec command wrappers.
 import { describe, expect, test } from "vitest";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 
@@ -27,7 +26,6 @@ const defaultPolicyPlan: Omit<TrustPlan, "argv" | "policyArgv" | "dispatchChain"
   shellInlineCommand: null,
 };
 
-// Explicit suffix offsets keep expected argv independent of wrapper parsing.
 function unwrapped(
   argv: string[],
   target: number,

@@ -4,15 +4,14 @@ import {
   resolveClaudeModelIdentity,
   resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
+  resolveClaudeOpusSonnet56ModelIdentity,
+  resolveClaudeSonnet55ModelIdentity,
 } from "./anthropic-model-contract.js";
 
-/** Anthropic beta that re-serves safety refusals on an allowed fallback model. */
 export const ANTHROPIC_SERVER_SIDE_FALLBACK_BETA = "server-side-fallback-2026-07-01";
 
-/** Let Anthropic select the recommended model for each refusal category. */
 export const ANTHROPIC_SERVER_SIDE_FALLBACKS = "default" as const;
 
-// Opus 5 and 4.8 share rates; Opus 5.5 discounts cache reads further.
 export const CLAUDE_OPUS_FALLBACK_MODEL_COST = {
   input: 5,
   output: 25,
@@ -27,6 +26,9 @@ const CLAUDE_OPUS_55_FALLBACK_MODEL_COST = {
   cacheWrite: 5,
 } as const;
 
+const SONNET_5_COST = { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 };
+const SONNET_55_COST = { ...SONNET_5_COST, cacheRead: 0.1 };
+
 export type AnthropicFallbackBoundary = {
   fromModel: string | null;
   toModel: string | null;
@@ -38,6 +40,16 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   }
   const ref = { id: modelId };
   const normalized = resolveClaudeModelIdentity(ref);
+  const release = resolveClaudeOpusSonnet56ModelIdentity(ref);
+  if (release) {
+    return release;
+  }
+  if (resolveClaudeSonnet55ModelIdentity(ref)) {
+    return "claude-sonnet-5-5";
+  }
+  if (normalized === "sonnet-5" || /^claude-sonnet-5(?:-\d{8})?$/.test(normalized)) {
+    return "claude-sonnet-5";
+  }
   if (resolveClaudeOpus55ModelIdentity(ref)) {
     return "claude-opus-5-5";
   }
@@ -53,8 +65,14 @@ function resolveFallbackModelIdentity(modelId: string | null): string | null {
   return normalized || null;
 }
 
-function resolveClaudeOpusFallbackCost(modelId: string | null): Model["cost"] | undefined {
-  if (modelId === "claude-opus-5-5") {
+function resolveClaudeFallbackCost(modelId: string | null): Model["cost"] | undefined {
+  if (modelId === "claude-sonnet-5-5" || modelId === "claude-sonnet-5-6") {
+    return SONNET_55_COST;
+  }
+  if (modelId === "claude-sonnet-5") {
+    return SONNET_5_COST;
+  }
+  if (modelId === "claude-opus-5-5" || modelId === "claude-opus-5-6") {
     return CLAUDE_OPUS_55_FALLBACK_MODEL_COST;
   }
   return modelId === "claude-opus-5" || modelId === "claude-opus-4-8"
@@ -62,7 +80,6 @@ function resolveClaudeOpusFallbackCost(modelId: string | null): Model["cost"] | 
     : undefined;
 }
 
-/** Resolve billed rates from the serving model reported by Anthropic's fallback stream. */
 export function resolveAnthropicFallbackServingModelCost(params: {
   requestedModelId: string;
   servingModelId: string | null;
@@ -70,18 +87,17 @@ export function resolveAnthropicFallbackServingModelCost(params: {
 }): Model["cost"] {
   const requestedModelId = resolveFallbackModelIdentity(params.requestedModelId);
   const servingModelId = resolveFallbackModelIdentity(params.servingModelId);
-  const servingCost = resolveClaudeOpusFallbackCost(servingModelId);
+  const servingCost = resolveClaudeFallbackCost(servingModelId);
   if (!servingCost || servingModelId === requestedModelId) {
     return params.requestedCost;
   }
-  const requestedCost = resolveClaudeOpusFallbackCost(requestedModelId);
+  const requestedCost = resolveClaudeFallbackCost(requestedModelId);
   if (requestedCost === servingCost) {
     return params.requestedCost;
   }
   if (!requestedCost) {
     return servingCost;
   }
-  // Preserve fast/custom multipliers when Opus 5.5 changes the base rates.
   return {
     input: (params.requestedCost.input / requestedCost.input) * servingCost.input,
     output: (params.requestedCost.output / requestedCost.output) * servingCost.output,
@@ -99,7 +115,6 @@ function readBoundaryModel(value: unknown): string | null {
   return typeof model === "string" && model.trim() ? model : null;
 }
 
-/** Reads a `fallback` content block marking where one model's output gives way to the next. */
 export function readAnthropicFallbackBoundary(block: unknown): AnthropicFallbackBoundary | null {
   if (!block || typeof block !== "object") {
     return null;
@@ -114,10 +129,6 @@ export function readAnthropicFallbackBoundary(block: unknown): AnthropicFallback
   };
 }
 
-/**
- * Drops pre-fallback thinking/tool calls while preserving the text prefix that
- * the serving model continued. Dropped tool calls must never execute or replay.
- */
 export function applyAnthropicFallbackBoundary(params: {
   output: {
     content: Array<{ type: string }>;

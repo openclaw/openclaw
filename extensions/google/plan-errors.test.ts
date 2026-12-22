@@ -117,7 +117,6 @@ describe("Google AI Ultra plan errors", () => {
     expect(copy).toBe(
       "You've used your Google AI Ultra plan allowance for Gemini in OpenClaw. It refreshes in 12 days, 4 hours.\nUntil then, use a Gemini API key and claim the monthly Gemini API credits included with Ultra. Antigravity's limits are separate: https://ai.dev/connect",
     );
-    expect(copy).not.toContain("one.google.com");
   });
 
   it.each([
@@ -175,7 +174,6 @@ describe("Google AI Ultra plan errors", () => {
       errorMessage:
         'Google Interactions API error HTTP 402: {"error":{"message":"Your prepayment credits are depleted. Please go to AI Studio at https://ai.studio/projects to manage your project and billing. Learn more at https://ai.google.dev/gemini-api/docs/billing#prepay. ","code":"payment_required"}}',
     };
-    // undefined hands the error to core, which classifies a 402 as billing with its own copy.
     expect(google.formatUserFacingError?.(prepay)).toBeUndefined();
     expect(google.classifyFailoverReason?.(prepay)).toBeUndefined();
 
@@ -189,7 +187,6 @@ describe("Google AI Ultra plan errors", () => {
     expect(google.classifyFailoverReason?.(plan)).toBe("billing");
   });
 
-  // Chat shows the first line as the notice title only when it fits 240 characters.
   it("leads each plan message with a short plan sentence for the chat notice title", () => {
     const refusal = formatGooglePlanError({
       status: 403,

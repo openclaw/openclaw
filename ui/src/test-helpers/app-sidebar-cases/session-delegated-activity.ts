@@ -161,8 +161,7 @@ describe("AppSidebar delegated activity", () => {
         ).not.toBeNull(),
       { timeout: 5_000 },
     );
-    expect(mixed.sidebar.querySelector("[data-agent-collapse]")).toBeNull();
-    expect(mixed.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
+    expect(agent().querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
     expect(mixed.sidebar.querySelector(`[data-session-key="${childKey}"]`)).toBeNull();
     expect(mixed.sidebar.querySelector(`[data-session-key="${persistentKey}"]`)).toBeNull();
 
@@ -239,7 +238,7 @@ describe("AppSidebar delegated activity", () => {
     );
   });
 
-  it("keeps session actions out of the agent-only roster", async () => {
+  it("shows persistent sessions but not background runs as rows in Show all", async () => {
     const parentKey = "agent:main:dashboard:release";
     const runKey = "agent:main:subagent:review";
     const rosterRows = [
@@ -274,7 +273,7 @@ describe("AppSidebar delegated activity", () => {
     await waitForFast(() =>
       expect(mounted.sidebar.querySelector('[data-agent-group="main"]')).not.toBeNull(),
     );
-    expect(mounted.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).toBeNull();
+    expect(mounted.sidebar.querySelector(`[data-session-key="${parentKey}"]`)).not.toBeNull();
     expect(mounted.sidebar.querySelector(`[data-session-key="${runKey}"]`)).toBeNull();
     expect(mounted.sidebar.querySelector("openclaw-session-menu")).toBeNull();
   });

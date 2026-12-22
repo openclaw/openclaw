@@ -9,7 +9,7 @@ import type {
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { createChatSubmissions } from "../../app/chat-submissions.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import {
   captureChatOutboxAdmission,
@@ -34,6 +34,7 @@ import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
@@ -397,16 +398,14 @@ describe("server-owned pending input display", () => {
       const acceptedPage =
         custody === "consumed"
           ? emptyPage
-          : pendingPage(custody, {
-              role: "user",
-              content: "Keep my accepted input",
-              timestamp: 90,
-              __openclaw: {
+          : pendingPage(
+              custody,
+              nativeMessage("user", "Keep my accepted input", 90, {
                 id: `pending:${input.id}`,
                 senderName: "Authoritative Author",
                 media: [{ url: "media://inbound/initial.png", contentType: "image/png" }],
-              },
-            });
+              }),
+            );
       const receipts =
         custody === "consumed"
           ? [
@@ -498,7 +497,6 @@ describe("server-owned pending input display", () => {
       expect(host.chatToolMessages).toEqual([tool]);
       const displayed = getChatPendingInputs(host)?.page;
       expect(displayed).toEqual(acceptedPage);
-      // Empty later snapshots and a fresh pane must not turn retained image bytes back into input.
       reduceChatSessionProjection(
         host,
         { type: "snapshotLoaded", messages: history },
@@ -510,17 +508,14 @@ describe("server-owned pending input display", () => {
         false,
       );
       expect(remounted.chatMessages).toEqual([]);
-      // Retirement does not hide distinct or uncorrelated server-owned inputs.
       const otherInputs = ["other-accepted-source", undefined].map((runId) => ({
         id: `other-${runId ?? "uncorrelated"}`,
         acceptedAt: input.acceptedAt,
         state: input.state,
         runId,
-        message: {
-          role: "user",
-          content: "Keep my accepted input",
-          __openclaw: { media: [{ url: "media://inbound/another.png" }] },
-        },
+        message: untimedMessage("user", "Keep my accepted input", {
+          media: [{ url: "media://inbound/another.png" }],
+        }),
       }));
       applyChatPendingInputs(host, {
         ...acceptedPage,
@@ -727,7 +722,7 @@ describe("server-owned pending input display", () => {
         : undefined;
       if (reference && payloadOwner) {
         sessionStorage.setItem("openclaw.control.outboxTab.v1", reference.tabId);
-        const stored = await outboxPayloadStore.readOutboxPayload(payloadOwner, reference);
+        const stored = await payloadRead.readOutboxPayload(payloadOwner, reference);
         if (stored.status !== "ready") {
           throw new Error(`Expected stored custody bytes: ${stored.reason}`);
         }
@@ -747,7 +742,7 @@ describe("server-owned pending input display", () => {
       expect(getChatPendingInputs(host)?.page).toEqual(acceptedPage);
       if (reference && payloadOwner) {
         await vi.waitFor(async () => {
-          expect(await outboxPayloadStore.readOutboxPayload(payloadOwner, reference)).toEqual({
+          expect(await payloadRead.readOutboxPayload(payloadOwner, reference)).toEqual({
             status: "failed",
             reason: "missing",
           });

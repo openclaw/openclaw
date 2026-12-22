@@ -22,7 +22,6 @@ function pathAncestors(owners: ReadonlyMap<string, readonly string[]>) {
   };
 }
 
-/** Retain immutable ancestry snapshots of fresh Git inventories, including external aliases. */
 export function createPreparedWorktreePathIndex() {
   let previous: readonly OwnedPath[] = [];
   const paths = new Map<string, { key: string; count: number }>();
@@ -66,7 +65,6 @@ export function createPreparedWorktreePathIndex() {
       entry.count++;
       changed.set(entry.key, []);
     }
-    // Only changed buckets are replaced; in-flight preparations keep their original snapshot.
     for (const record of records) {
       changed.get(paths.get(record.path)!.key)?.push(record.id);
     }
@@ -84,7 +82,6 @@ export function createPreparedWorktreePathIndex() {
   };
 }
 
-/** Canonical path ancestry for one allocation-owned inventory. */
 export function indexWorktreePaths(records: readonly OwnedPath[]) {
   const owners = new Map<string, string[]>();
   for (const record of records) {

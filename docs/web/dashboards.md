@@ -153,6 +153,8 @@ never needs the agent.
   documents can still scroll inside a widget when they reach its size limit.
 - **Tabs.** A board can have several pages — say, an overview tab and a
   focused tab with one big widget. Each tab remembers its widget layout.
+  Tabs that do not fit in the available space move into **More dashboard tabs**.
+  The selected tab stays in the row.
   Visited tabs stay loaded while the dashboard is retained, preserving local
   filters and widget interactions when you switch back. Unvisited tabs load on
   demand; changed content still refreshes, and removed tabs release their widgets.
@@ -455,5 +457,5 @@ under `<stateDir>/workspaces`, without importing that content into a dashboard.
 - Dashboard-enabled threads appear in `/dashboards`. Closing the Dashboard tab
   or side panel does not delete the dashboard or remove it from the gallery.
 - The security model, storage details, and design rationale live in
-  [Dashboard Architecture](/web/dashboard-architecture), including the
+  [Dashboard Architecture](https://github.com/openclaw/openclaw/blob/main/contributing/web/dashboard-architecture.md), including the
   documented sandbox tradeoffs.

@@ -1,5 +1,6 @@
 import type { PreparedAgentRunAdmission } from "../../agents/admitted-run-context.js";
 import type { BootstrapContextRunKind } from "../../agents/bootstrap-mode.js";
+import type { RunEntryGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import type { RunEntryCandidateOptions } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { DeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
@@ -36,7 +37,6 @@ type AgentFallbackRunContext = {
   timing: AgentTurnTimingTracker;
 };
 
-/** Inputs prepared once per fallback candidate and consumed by either runtime adapter. */
 export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   AgentFallbackRunContext & {
     messageActionTurnCapability?: string;
@@ -44,7 +44,7 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
     provider: string;
     model: string;
     candidateThinkLevel?: ThinkLevel;
-    preparedModelProfile: PreparedCandidateModelProfile;
+    preparedModelProfile?: PreparedCandidateModelProfile;
     candidateFastMode: Pick<RunEmbeddedAgentParams, "fastMode" | "fastModeAutoOnSeconds">;
     runLane: RunEmbeddedAgentParams["lane"];
     suppressQueuedUserPersistenceForCandidate: boolean;
@@ -67,14 +67,14 @@ export type AgentFallbackCandidateCommonParams = RunEntryCandidateOptions &
   };
 
 export type AgentFallbackCycleState = {
+  liveFallbackNotice?: string;
+  goalUsage: RunEntryGoalUsage;
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   sessionWriter?: Extract<AgentTurnInternalResult, { kind: "settled" }>["sessionWriter"];
   deferredLifecycle: DeferredEmbeddedRunLifecycleManager;
   lifecycleGeneration: string;
-  /** Turn admission time; terminal backstops must not stamp failure time as the start. */
   turnStartedAtMs: number;
   compaction: AgentTurnCompaction;
-  /** Failure attribution only; model start does not prove current token freshness. */
   postCompactionModelAttempted: boolean;
   attemptedRuntimeProvider: string;
   attemptedRuntimeModel: string;
@@ -87,7 +87,7 @@ export type AgentFallbackCycleState = {
 };
 
 export type AgentFallbackCycleResult =
-  | {
+  | (RunEntryGoalUsage & {
       kind: "completed";
       runResult: EmbeddedAgentRunResult;
       fallbackProvider: string;
@@ -95,7 +95,7 @@ export type AgentFallbackCycleResult =
       fallbackExhausted: boolean;
       fallbackAttempts: RuntimeFallbackAttempt[];
       terminalRunFailed: boolean;
-    }
+    })
   | Extract<AgentTurnInternalResult, { kind: "final" | "aborted" }>;
 
 export type AgentFallbackCycleParams = AgentFallbackRunContext & {

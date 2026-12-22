@@ -34,8 +34,6 @@ function createBeamMirrorService(params: {
       const active = createBeamMirrorRunner({
         catalogExports: ctx.catalogExports,
         resolveExecutable: params.resolveExecutable,
-        // Bind each read and commit to the selected source and current caller.
-        // A module-scoped handle survives an operator disconnect or catalog removal.
         getPublicationStore: (authority) =>
           params.runtime.state.openKeyedStoreV2<MirrorPublicationStoreValue>(
             { namespace: "mirror-publications", retention: "retained" },

@@ -2,9 +2,16 @@ import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
+extension OpenClawChatSessionEntry {
+    var offersDashboardShortcut: Bool {
+        self.hasBoard ?? (self.boardFace == "dashboard")
+    }
+}
+
 struct ChatInfoPage: View {
     let visit: ChatInfoVisit
     let writesDisabled: Bool
+    let openDashboard: (OpenClawChatSessionTarget) -> Void
     @Environment(ChatInfoCatalog.self) private var catalog
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.colorScheme) private var colorScheme
@@ -12,6 +19,8 @@ struct ChatInfoPage: View {
     @State private var renaming = false
     @State private var newName = ""
     @State private var confirmsReset = false
+    @State private var showsContext = false
+    @State private var showsChanges = false
     @State private var transcriptShareItem: TranscriptShareItem?
     @State private var transcriptExportTask: Task<Void, Never>?
 
@@ -31,6 +40,11 @@ struct ChatInfoPage: View {
 
     private var session: OpenClawChatSessionEntry? {
         self.isCurrent ? self.visit.model.activeSessionEntry() ?? self.visit.session : self.visit.session
+    }
+
+    private var latestRun: (input: Int, output: Int)? {
+        guard let input = self.session?.inputTokens, let output = self.session?.outputTokens else { return nil }
+        return (input, output)
     }
 
     private var title: String {
@@ -114,22 +128,93 @@ struct ChatInfoPage: View {
                 self.header
                 self.actions
             }
-            if let environment = self.visit.environment {
+            if self.isCurrent, let session = self.session, session.offersDashboardShortcut {
+                Button {
+                    self.openDashboard(.init(
+                        sessionKey: session.key, agentID: session.agentId ?? self.visit.catalogTarget.agentID))
+                } label: {
+                    ChatInfoIconRow(symbol: "rectangle.grid.2x2", tint: OpenClawBrand.textSecondary) {
+                        HStack {
+                            Text("Dashboard").font(OpenClawType.body)
+                            Spacer()
+                            Image(systemName: "chevron.forward").font(OpenClawType.caption2SemiBold)
+                                .foregroundStyle(OpenClawBrand.textSecondary).accessibilityHidden(true)
+                        }
+                    }.contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .chatSectionSurface(OpenClawBrand.surfaceRaised)
+                .accessibilityIdentifier("chat-info-dashboard")
+            }
+            let machine = self.visit.isProfile ? nil : ChatInfoMachine(
+                session: self.session,
+                pendingRuns: self.visit.model.pendingRunCount)
+            if self.visit.environment != nil || machine != nil {
                 ChatInfoSection("Environment") {
-                    ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                    VStack(spacing: 0) {
+                        if let environment = self.visit.environment {
+                            if self.visit.reviewsChanges {
+                                Button { self.showsChanges = true } label: {
+                                    ChatInfoEnvironmentRow(
+                                        environment: environment,
+                                        changes: self.visit.checkoutChanges)
+                                        .contentShape(.rect)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityHint(Text("Shows the changed files"))
+                                .accessibilityIdentifier("chat-info-changes-open")
+                                .sheet(isPresented: self.$showsChanges) {
+                                    ChatChangesSheet(read: ChatChangesRead(
+                                        target: self.visit.catalogTarget,
+                                        gatewayID: self.visit.catalogGatewayID))
+                                }
+                            } else {
+                                ChatInfoEnvironmentRow(environment: environment, changes: self.visit.checkoutChanges)
+                            }
+                        }
+                        if let machine {
+                            if self.visit.environment != nil { Divider().padding(.leading, 47) }
+                            ChatInfoMachineRow(
+                                machine: machine,
+                                gatewayID: self.visit.catalogGatewayID,
+                                current: {
+                                    self.isCurrent ? ChatInfoMachine(
+                                        session: self.session,
+                                        pendingRuns: self.visit.model.pendingRunCount) : nil
+                                },
+                                disabled: self.disabled)
+                        }
+                    }
                 }
             }
             if let pullRequests = self.visit.pullRequests {
                 ChatInfoSection("Pull requests") { pullRequests }
             }
             ChatInfoMedia(visit: self.visit)
-            ChatInfoSection("Automations") { ChatInfoAutomations(visit: self.visit) }
+            ChatInfoAutomations(visit: self.visit)
             if let usage = self.visit.model.contextUsage ?? self.catalog.usage {
                 ChatInfoSection("Context") {
                     ChatInfoContext(
                         usage: usage,
                         canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
-                        compact: { self.visit.model.requestSessionCompact() })
+                        compact: { self.visit.model.requestSessionCompact() },
+                        open: { self.showsContext = true })
+                }
+                .sheet(isPresented: self.$showsContext) {
+                    ChatContextSheet(
+                        read: ChatContextWeightRead(
+                            target: self.visit.catalogTarget,
+                            gatewayID: self.visit.catalogGatewayID,
+                            sessionID: self.session?.sessionId,
+                            model: self.session.flatMap { $0.activeModel ?? $0.model },
+                            provider: self.session.flatMap { $0.activeModelProvider ?? $0.modelProvider }),
+                        usage: usage,
+                        latestRun: self.latestRun,
+                        canCompact: !self.disabled && self.visit.model.canRequestSessionCompact,
+                        compact: {
+                            self.visit.model.requestSessionCompact()
+                            self.showsContext = false
+                        })
                 }
             }
         }

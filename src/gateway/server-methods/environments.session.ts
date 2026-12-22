@@ -24,7 +24,15 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { dispatchUiCommandToRequester } from "./ui-command.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
-/** Binds machine effects to the authenticated conversation and its current incarnation. */
+export function readSessionEnvironmentToolCaller(client: GatewayRequestHandlerOptions["client"]) {
+  const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
+  return (
+    client?.internal?.agentToolCaller ??
+    client?.internal?.agentRuntimeIdentity ??
+    (ambient?.operationalRunInstance ? ambient : undefined)
+  );
+}
+
 export async function resolveSessionEnvironmentCaller(
   options: GatewayRequestHandlerOptions,
   requested: { sessionKey?: string; agentId?: string } = {},
@@ -36,9 +44,8 @@ export async function resolveSessionEnvironmentCaller(
 }> {
   const { context, client } = options;
   const tool = client?.internal?.agentToolCaller;
-  const runtime = client?.internal?.agentRuntimeIdentity;
   const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
-  const owner = tool ?? runtime ?? (ambient?.operationalRunInstance ? ambient : undefined);
+  const owner = readSessionEnvironmentToolCaller(client);
   if (!client || (client.internal?.syntheticClient && !owner)) {
     throw new Error(
       "Conversation environments require an authenticated operator or admitted agent run",
