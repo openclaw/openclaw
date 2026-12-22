@@ -111,17 +111,27 @@ export async function replayAgentDeletionTerminalWrites(
   }
 }
 
-export function hasPendingAgentDeletionWorkAdmission(target: AgentWorkAdmissionTarget): boolean {
+export function getPendingAgentDeletionWorkAdmissionReason(
+  target: AgentWorkAdmissionTarget,
+): AgentDeletionPendingError | undefined {
   if (sessionWorkAdmissionClosures.size === 0) {
-    return false;
+    return undefined;
   }
   const agent = agentWorkAdmissionIdentity(target);
-  return [...sessionWorkAdmissionClosures].some(
-    (owner) =>
+  for (const owner of sessionWorkAdmissionClosures) {
+    if (
       owner.identities.length === 0 &&
       owner.reason instanceof AgentDeletionPendingError &&
-      matchesAgentWorkAdmission(owner.agent, agent),
-  );
+      matchesAgentWorkAdmission(owner.agent, agent)
+    ) {
+      return owner.reason;
+    }
+  }
+  return undefined;
+}
+
+export function hasPendingAgentDeletionWorkAdmission(target: AgentWorkAdmissionTarget): boolean {
+  return getPendingAgentDeletionWorkAdmissionReason(target) !== undefined;
 }
 
 export function assertAgentSessionWriteAdmission(

@@ -548,6 +548,7 @@ export async function publishPreparedModelRuntimeOwnerBatch(
     results.set(candidate.owner, { ...result, snapshot });
     candidate.owner.pluginGeneration = result.pluginGeneration;
     candidate.owner.needsRefresh = false;
+    candidate.owner.catalogRecovery = undefined;
   };
   await using _ = {
     [Symbol.asyncDispose]: async () => {

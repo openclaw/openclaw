@@ -13,6 +13,7 @@ import * as agentDatabase from "../state/openclaw-agent-execution.js";
 import { createTestCheckpoint } from "./entered-gate.test-support.js";
 import {
   getPreparedModelRuntimeSnapshot,
+  loadPublishedGatewayReplyDispatchRuntime,
   prepareModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
 } from "./prepared-model-runtime.js";
@@ -147,11 +148,14 @@ it("applies an auth removal that retires an owner during config database prepara
 });
 
 it.each(["before-refresh", "during-database-prep"] as const)(
-  "skips a draining agent %s and still converges live agents",
+  "skips a draining agent %s, converges live agents, and recovers on first reply after rollback",
   async (timing) => {
     fixture.mocks.configuredAgentIds = ["default", "draining"];
-    const cfg = {};
-    await refreshPreparedModelRuntimeSnapshots(cfg, {
+    const initialCfg = {};
+    const reloadedCfg = {
+      agents: { defaults: { model: { primary: "custom/reloaded-model" } } },
+    };
+    await refreshPreparedModelRuntimeSnapshots(initialCfg, {
       gatewayLifecycle: true,
       catalogMode: "static",
     });
@@ -174,22 +178,28 @@ it.each(["before-refresh", "during-database-prep"] as const)(
       });
     try {
       await expect(
-        refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" }),
+        refreshPreparedModelRuntimeSnapshots(reloadedCfg, { catalogMode: "static" }),
       ).resolves.toBeUndefined();
       expect(
         getPreparedModelRuntimeSnapshot({
-          config: cfg,
+          config: reloadedCfg,
           agentId: "default",
           agentDir: fixture.state.agentDir("default"),
         })?.isCurrent(),
       ).toBe(true);
+      expect((await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))?.config).toBe(
+        reloadedCfg,
+      );
       expect(
         getPreparedModelRuntimeSnapshot({
-          config: cfg,
+          config: reloadedCfg,
           agentId: "draining",
           agentDir: fixture.state.agentDir("draining"),
         }),
       ).toBeUndefined();
+      await expect(loadPublishedGatewayReplyDispatchRuntime({ agentId: "draining" })).rejects.toBe(
+        reason,
+      );
       if (timing === "before-refresh") {
         expect(preparedAgentIds).not.toContain("draining");
       } else {
@@ -199,16 +209,54 @@ it.each(["before-refresh", "during-database-prep"] as const)(
     } finally {
       reopen?.();
     }
-    await refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" });
+    const recovered = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "draining" });
+    expect(recovered?.agentId).toBe("draining");
+    expect(recovered?.config).toBe(reloadedCfg);
     expect(
       getPreparedModelRuntimeSnapshot({
-        config: cfg,
+        config: reloadedCfg,
         agentId: "draining",
         agentDir: fixture.state.agentDir("draining"),
       })?.isCurrent(),
     ).toBe(true);
   },
 );
+
+it("skips a draining agent during inherited auth mutation refresh and recovers after rollback", async () => {
+  fixture.mocks.configuredAgentIds = ["default", "draining"];
+  const cfg = {};
+  await refreshPreparedModelRuntimeSnapshots(cfg, {
+    gatewayLifecycle: true,
+    catalogMode: "static",
+  });
+  const reason = new AgentDeletionPendingError("Agent draining deletion is draining active work.");
+  const reopen = closeAgentWorkAdmissions({ agentId: "draining", reason });
+  using preparation = vi
+    .spyOn(agentDatabase, "prepareOpenClawAgentDatabaseExecution")
+    .mockImplementation(async (options) => {
+      assertAgentSessionWriteAdmission(options);
+    });
+  try {
+    fixture.mocks.mutationListener!({
+      affectsInheritedStores: true,
+      profileSetChanged: true,
+    });
+    await expect(
+      refreshPreparedModelRuntimeSnapshots(cfg, { catalogMode: "static" }),
+    ).resolves.toBeUndefined();
+    expect((await loadPublishedGatewayReplyDispatchRuntime({ agentId: "default" }))?.agentId).toBe(
+      "default",
+    );
+    await expect(loadPublishedGatewayReplyDispatchRuntime({ agentId: "draining" })).rejects.toBe(
+      reason,
+    );
+  } finally {
+    reopen();
+  }
+  const recovered = await loadPublishedGatewayReplyDispatchRuntime({ agentId: "draining" });
+  expect(recovered?.agentId).toBe("draining");
+  expect(preparation).toHaveBeenCalled();
+});
 
 it("still fails refresh on non-deletion database preparation errors", async () => {
   fixture.mocks.configuredAgentIds = ["default", "failing"];

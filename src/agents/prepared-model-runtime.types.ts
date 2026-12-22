@@ -281,6 +281,7 @@ export type PreparedModelRuntimeOwner = {
     error: Error;
     scheduledAttempted: boolean;
     retryAfter: number;
+    pluginMetadataSnapshot?: PreparedModelRuntimePluginGeneration["pluginMetadataSnapshot"];
     replacementGateId?: PreparedModelRuntimeReplacementGateId;
     pending?: Promise<void>;
   };
