@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import type {
   BeforeToolCallFailureDisposition,
   EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -21,6 +20,7 @@ import type { CodexAppServerClient } from "./client.js";
 import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import type { CodexInferenceThreadQualification } from "./inference-qualification.js";
+import { buildCodexNativeHookRelayId } from "./native-hook-relay-id.js";
 import { createCodexNativeHookRemoteCredential } from "./native-hook-relay-remote.js";
 import { nativeHookRelayUnregisterQueue } from "./native-hook-relay-state.js";
 import type { CodexNativeModelInputTools } from "./native-model-input-tools.js";
@@ -33,6 +33,7 @@ import {
 } from "./native-subagent-submission.js";
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { resolveCodexToolAbortTerminalReason } from "./tool-abort-terminal-reason.js";
+export { buildCodexNativeHookRelayId } from "./native-hook-relay-id.js";
 
 const CODEX_NATIVE_HOOK_RELAY_EVENTS: readonly NativeHookRelayEvent[] = [
   "pre_tool_use",
@@ -83,6 +84,7 @@ export type CodexNativePreToolUseFailure = {
 };
 
 export type CodexNativeHookRelay = ReturnType<typeof registerNativeHookRelayForBundledRuntime> & {
+  childRouteSignal: AbortSignal;
   authorizeRetentionAfterSuccessfulYield: () => void;
   hasClaimedDirectChild: () => boolean;
   claimDirectChild: (threadId: string) => () => void;
@@ -234,6 +236,7 @@ export function createCodexNativeHookRelay(params: {
     "multi_agent_v1send_input",
   ];
   const directChildClaims = new Map<string, symbol>();
+  const childRoutes = new AbortController();
   const pendingDirectChildAdmissions = new Map<
     string,
     ReturnType<typeof createDeferred<symbol>> & { waiters: number }
@@ -433,6 +436,7 @@ export function createCodexNativeHookRelay(params: {
           });
       },
       onDispose: () => {
+        childRoutes.abort();
         foregroundClosed = true;
         rejectPendingAdmissions("native hook relay registration closed");
         processAdmissionDisposed = true;
@@ -483,6 +487,7 @@ export function createCodexNativeHookRelay(params: {
   }
   return {
     ...relay,
+    childRouteSignal: childRoutes.signal,
     unregister: () => {
       foregroundClosed = true;
       rejectPendingAdmissions("native hook relay foreground closed");
@@ -577,20 +582,6 @@ export function resolveCodexNativeHookRelayTtlMs(params: {
     params.turnStartTimeoutMs +
     CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS;
   return Math.max(CODEX_NATIVE_HOOK_RELAY_MIN_TTL_MS, Math.floor(relayBudgetMs));
-}
-
-export function buildCodexNativeHookRelayId(params: {
-  agentId: string | undefined;
-  sessionId: string;
-  sessionKey: string | undefined;
-}): string {
-  const hash = createHash("sha256");
-  hash.update("openclaw:codex:native-hook-relay:v1");
-  hash.update("\0");
-  hash.update(params.agentId?.trim() || "");
-  hash.update("\0");
-  hash.update(params.sessionKey?.trim() || params.sessionId);
-  return `codex-${hash.digest("hex").slice(0, 40)}`;
 }
 
 const CODEX_HOOK_EVENTS: Record<

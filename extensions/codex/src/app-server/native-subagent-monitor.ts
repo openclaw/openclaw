@@ -7,6 +7,10 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS } from "./attempt-client-cleanup.js";
 import {
+  childAdmissionCancelled,
+  rejectPendingDirectChild,
+} from "./native-child-admission-checks.js";
+import {
   CodexNativeSubagentAdmissionCustody,
   releaseCompletionCustody,
 } from "./native-subagent-admission-custody.js";
@@ -1610,24 +1614,8 @@ class Monitor {
     owner?: ParentOwner,
     history = state.historyOwner,
   ): boolean {
-    const reservation = this.cancellationReservations.get(state);
-    const requestMatches = reservation?.params.acceptsRequest(owner?.requestCustody) === true;
-    const generationMatches =
-      (owner ? owner.requesterSessionId : history?.sessionId) === reservation?.params.sessionId &&
-      (owner ? owner.requesterLifecycleRevision : history?.lifecycleRevision) ===
-        reservation?.params.lifecycleRevision;
-    if (
-      owner?.descendantsCancelled ||
-      (reservation?.accepted && generationMatches && requestMatches)
-    ) {
-      if (reservation) {
-        reservation.lateAdmission = true;
-      }
-      return true;
-    }
-    return false;
+    return childAdmissionCancelled(this.cancellationReservations.get(state), state, owner, history);
   }
-
   private registerChildThread(
     state: ParentState,
     childInput: string | NativeSubagentAssignment,
@@ -1794,6 +1782,25 @@ class Monitor {
   private currentChild(threadId: string): ChildState | undefined {
     const runId = this.knownChildren.get(threadId)?.assignment.runId;
     return runId ? this.childStates.get(runId) : undefined;
+  }
+
+  async prepareChildApproval(threadId: string, turnId: string) {
+    const child = this.currentChild(threadId);
+    const parent = this.knownChildren.get(threadId)?.parent;
+    if (!child?.directOwner || !parent || child.nativeTurnId !== turnId) {
+      return undefined;
+    }
+    const owner = child.directOwner;
+    const isCurrent = () =>
+      this.isCurrentParent(parent) &&
+      this.currentChild(threadId) === child &&
+      child.directOwner === owner &&
+      child.nativeTurnId === turnId &&
+      !child.terminal &&
+      !child.cancellationRequested &&
+      !owner.descendantsCancelled;
+    await parent.submissionStore?.assertCurrentAsync();
+    return isCurrent() ? isCurrent : undefined;
   }
 
   private isCurrentParent(state: ParentState): boolean {
@@ -2250,24 +2257,8 @@ class Monitor {
     childThreadId: string,
     reason: string,
   ): void {
-    if (
-      [...this.admissionCustody.entries.values()]
-        .flat()
-        .some(
-          (evidence) =>
-            evidence.kind === "interaction" &&
-            evidence.parentThreadId === state.parentThreadId &&
-            evidence.childThreadId === childThreadId,
-        )
-    ) {
-      // The ended turn cannot reject hooks waiting for an accepted follow-up.
-      return;
-    }
-    for (const owner of state.owners.values()) {
-      owner.rejectPendingDirectChild?.(childThreadId, reason);
-    }
+    rejectPendingDirectChild(this.admissionCustody, state, childThreadId, reason);
   }
-
   private updateChildThreadOwnership(
     operation: "claim" | "retain" | "release",
     childThreadId: string,

@@ -21,6 +21,7 @@ import {
 import { safeParseJson, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
 import { permissionHostRisks } from "./approval-host-risks.js";
+import { buildApprovalResponse, requestedPermissions } from "./approval-response.js";
 import {
   commandApprovalAllowedDecisions,
   commandApprovalCapabilities,
@@ -67,12 +68,23 @@ type SanitizedApprovalPreview = {
 type ApprovalNativeHookRelay = Pick<
   NativeHookRelayRegistrationHandle,
   "allowedEvents" | "generation" | "relayId"
->;
+> & { parentThreadId?: string };
+
+type ApprovalRun = Pick<EmbeddedRunAttemptParams, "workspaceDir" | "onAgentEvent"> & {
+  hostCapabilities: Pick<
+    EmbeddedRunAttemptParams["hostCapabilities"],
+    | "assertActive"
+    | "prepareMutableFileApproval"
+    | "runBeforeToolCall"
+    | "requestApproval"
+    | "waitForApproval"
+  >;
+};
 
 export async function handleCodexAppServerApprovalRequest(params: {
   method: string;
   requestParams: JsonValue | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: ApprovalRun;
   threadId: string;
   turnId: string;
   nativeHookRelay?: ApprovalNativeHookRelay;
@@ -84,12 +96,25 @@ export async function handleCodexAppServerApprovalRequest(params: {
     approvalKind?: CodexApprovalKind,
   ) => void;
 }): Promise<JsonValue | undefined> {
-  const requestParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
+  const rawParams = isJsonObject(params.requestParams) ? params.requestParams : undefined;
   if (
-    readString(requestParams, "threadId") !== params.threadId ||
-    readString(requestParams, "turnId") !== params.turnId
+    !rawParams ||
+    readString(rawParams, "threadId") !== params.threadId ||
+    readString(rawParams, "turnId") !== params.turnId
   ) {
     return undefined;
+  }
+  let requestParams = rawParams;
+  if (params.nativeHookRelay?.parentThreadId) {
+    if (!commandApprovalCapabilities(rawParams).once) {
+      return { decision: "decline" };
+    }
+    requestParams = {
+      ...rawParams,
+      availableDecisions: ["accept", "decline"],
+      proposedExecpolicyAmendment: null,
+      proposedNetworkPolicyAmendments: null,
+    };
   }
   const context = buildApprovalContext({
     method: params.method,
@@ -219,7 +244,7 @@ export async function handleCodexAppServerApprovalRequest(params: {
     }
     const policyOutcome = await runOpenClawToolPolicyForApprovalRequest({
       method: params.method,
-      requestParams,
+      requestParams: rawParams,
       paramsForRun: params.paramsForRun,
       context,
       nativeHookRelay: params.nativeHookRelay,
@@ -363,40 +388,6 @@ function recordNativeToolFailureDisposition(
   }
 }
 
-function buildApprovalResponse(
-  method: string,
-  requestParams: JsonObject | undefined,
-  outcome: AppServerApprovalOutcome,
-): JsonValue {
-  if (method === "item/commandExecution/requestApproval") {
-    return { decision: resolveCommandApproval(requestParams, outcome).decision };
-  }
-  if (method === "item/fileChange/requestApproval") {
-    return {
-      decision: {
-        cancelled: "cancel",
-        denied: "decline",
-        unavailable: "decline",
-        "approved-session": "acceptForSession",
-        "approved-once": "accept",
-      }[outcome],
-    };
-  }
-  if (method === "item/permissions/requestApproval") {
-    return {
-      permissions:
-        outcome === "approved-session" || outcome === "approved-once"
-          ? requestedPermissions(requestParams)
-          : {},
-      scope: outcome === "approved-session" ? "session" : "turn",
-    };
-  }
-  return {
-    decision: "decline",
-    reason: "OpenClaw codex app-server bridge does not grant native approvals yet.",
-  };
-}
-
 function buildApprovalContext(params: { method: string; requestParams: JsonObject | undefined }) {
   const itemId =
     readString(params.requestParams, "itemId") ??
@@ -498,7 +489,7 @@ type ApprovalPolicyOutcome =
 async function runOpenClawToolPolicyForApprovalRequest(params: {
   method: string;
   requestParams: JsonObject | undefined;
-  paramsForRun: EmbeddedRunAttemptParams;
+  paramsForRun: ApprovalRun;
   context: ApprovalContext;
   nativeHookRelay?: ApprovalNativeHookRelay;
   autoApprove?: boolean;
@@ -564,9 +555,11 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
       return undefined;
     }
     const turnId = readString(params.requestParams, "turnId");
+    const threadId = readString(params.requestParams, "threadId") ?? "";
     const payload: JsonObject = {
       hook_event_name: "PreToolUse",
-      session_id: readString(params.requestParams, "threadId") ?? "",
+      session_id: nativeHookRelay.parentThreadId ?? threadId,
+      ...(nativeHookRelay.parentThreadId ? { agent_id: threadId } : {}),
       openclaw_approval_mode: "report",
       tool_name: "exec_command",
       ...(params.context.approvalId ? { tool_use_id: params.context.approvalId } : {}),
@@ -729,15 +722,6 @@ function nativeApprovalAllowedDecisions(params: {
   return params.method === "item/commandExecution/requestApproval"
     ? commandApprovalAllowedDecisions(params.requestParams, params.requiresOneShot)
     : undefined;
-}
-
-function requestedPermissions(requestParams: JsonObject | undefined): JsonObject {
-  const permissions = isJsonObject(requestParams?.permissions) ? requestParams.permissions : {};
-  return Object.fromEntries(
-    ["network", "fileSystem"].flatMap((key) =>
-      isJsonObject(permissions[key]) ? [[key, permissions[key]]] : [],
-    ),
-  );
 }
 
 function describeCommandApprovalDetails(requestParams: JsonObject | undefined): string[] {

@@ -1,4 +1,3 @@
-import type { AgentHarnessRuntimeArtifactBinding } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { captureSessionEntryCurrentCheckAsync } from "openclaw/plugin-sdk/session-binding-runtime";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import {
@@ -16,12 +15,12 @@ import { shouldAutoApproveCodexAppServerApprovals } from "./config.js";
 import { CodexAppServerEventProjector } from "./event-projector.js";
 import { buildCodexHookRequester } from "./hook-requester.js";
 import { getCodexInferenceThreadQualification } from "./inference-routing.js";
+import { claimNativeChildApproval } from "./native-child-approval-route.js";
 import {
   buildCodexNativeHookRelayDisabledConfig,
   buildCodexNativeHookRelayConfig,
   CODEX_NATIVE_HOOK_RELAY_TTL_GRACE_MS,
   createCodexNativeHookRelay,
-  type CodexNativeHookRelay,
 } from "./native-hook-relay.js";
 import { createCodexNativePreToolUseFailureBuffer } from "./native-pre-tool-use-failures.js";
 import { CodexNativeProcessAuthority } from "./native-process-authority.js";
@@ -33,16 +32,13 @@ import {
 import { createCodexNativeSubagentHistoryOwner } from "./native-subagent-history-owner.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { CodexNativeSubagentSubmissionStore } from "./native-subagent-submission.js";
-import type { CodexSandboxPolicy, CodexTurnEnvironmentParams } from "./protocol.js";
 import {
   reportCodexBackgroundCleanupFailure,
   runCodexCleanupStep,
 } from "./run-attempt-lifecycle.js";
 import type { CodexAttemptPrompt } from "./run-attempt-prompt.js";
-import {
-  releaseCodexSandboxExecServerEnvironment,
-  type CodexSandboxExecEnvironment,
-} from "./sandbox-exec-server.js";
+import { createAttemptResourceState } from "./run-attempt-resource-state.js";
+import { releaseCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
 import { clearCodexBindingForClient } from "./session-binding.js";
 import {
   clearSharedCodexAppServerClientIfCurrentAndUnclaimed,
@@ -59,7 +55,6 @@ import {
 } from "./thread-ownership.js";
 import { isCodexNativeDelegationDisabledForRun } from "./thread-requests.js";
 import { createCodexTrajectoryRecorder } from "./trajectory.js";
-import type { CodexAppServerTurnRouter, CodexThreadRouteReservation } from "./turn-router.js";
 
 const CODEX_ONE_SHOT_CLIENT_CLOSE_OPTIONS = {
   exitTimeoutMs: 6_000,
@@ -122,45 +117,7 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
     }
   };
   const trajectoryRecorder = createCodexTrajectoryRecorder(params.hostCapabilities.trajectory);
-  const initialResourceState: {
-    client: CodexAppServerClient | undefined;
-    thread: CodexAppServerThreadLifecycleBinding | undefined;
-    turnRouter: CodexAppServerTurnRouter | undefined;
-    sandboxExecEnvironment: CodexSandboxExecEnvironment | undefined;
-    executionDisconnectError: Error | undefined;
-    releaseInferenceContext: (() => void) | undefined;
-  } = {
-    client: undefined,
-    thread: undefined,
-    turnRouter: undefined,
-    sandboxExecEnvironment: undefined,
-    executionDisconnectError: undefined,
-    releaseInferenceContext: undefined,
-  };
-  const state = {
-    runtimeArtifact: undefined as AgentHarnessRuntimeArtifactBinding | undefined,
-    turnRoute: undefined as CodexThreadRouteReservation | undefined,
-    routeActivated: false,
-    detachRouteAbort: (() => undefined) as () => void,
-    trajectoryEndRecorded: false,
-    nativeHookRelay: undefined as CodexNativeHookRelay | undefined,
-    nativeSubagentMonitor: undefined as
-      | Awaited<ReturnType<typeof codexNativeSubagentMonitorRuntime.register>>
-      | undefined,
-    runtimeContinuationStarted: false,
-    releaseSharedClientLease: undefined as (() => void) | undefined,
-    startupClientUnsafe: false,
-    turnStartAttempted: false,
-    nativeSettlementExpired: false,
-    sharedCodexClientRetiredForOneShotCleanup: false,
-    ...initialResourceState,
-    codexEnvironmentSelection: undefined as CodexTurnEnvironmentParams[] | undefined,
-    codexExecutionCwd: effectiveCwd,
-    codexSandboxPolicy: undefined as CodexSandboxPolicy | undefined,
-    restartContextEngineCodexThread: undefined as
-      | (() => Promise<CodexAppServerThreadLifecycleBinding>)
-      | undefined,
-  };
+  const state = createAttemptResourceState(effectiveCwd);
   const projectorRef: { current?: CodexAppServerEventProjector } = {};
   const nativePreToolUseFailures = createCodexNativePreToolUseFailureBuffer({
     agentId: sessionAgentId,
@@ -342,7 +299,14 @@ export function prepareCodexAttemptResources(prompt: CodexAttemptPrompt) {
           isTurnYielded: () => attemptTools.toolState.yieldDetected,
           retainClient: retainSharedCodexAppServerClientIfCurrent.bind(undefined, client),
           retainParentThread: protectCodexAppServerLiveThread.bind(undefined, client),
-          claimDirectChild: (childThreadId) => nativeHookRelay?.claimDirectChild(childThreadId),
+          claimDirectChild: (threadId) =>
+            claimNativeChildApproval(
+              client,
+              nativeHookRelay,
+              parentThreadId,
+              params.workspaceDir,
+              threadId,
+            ),
           rejectPendingDirectChild: (childThreadId, reason) =>
             nativeHookRelay?.rejectPendingDirectChild(childThreadId, reason),
           ...(params.sessionKey && params.agentHarnessCompletionScope
