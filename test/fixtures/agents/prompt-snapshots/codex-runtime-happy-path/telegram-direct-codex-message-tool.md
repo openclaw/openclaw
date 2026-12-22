@@ -156,6 +156,10 @@
       "kind": "untrusted",
       "value": "{\"sender\":{\"id\":\"1000001\",\"name\":\"Pash\",\"username\":\"pash\"}}"
     },
+    "openclaw_history_recovery": {
+      "kind": "application",
+      "value": "Any earlier OpenClaw history-recovery guidance does not apply to this turn."
+    },
     "openclaw_source_delivery": {
       "kind": "application",
       "value": "Current source-delivery policy for this turn (replaces earlier source-delivery guidance):\nThis turn has no current conversation. Your final response is private: OpenClaw posts it nowhere, and the workflow that started this turn decides whether the sender receives it.\n\n`send`: `target` + `message`; target required this turn.\n\nCommentary is optional progress and may be hidden. Include answers to every still-pending user question, including questions received during ongoing work, in your final response."
@@ -231,8 +235,8 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
 ```json
 {
   "additionalContext": {
-    "chars": 997,
-    "roughTokens": 250
+    "chars": 1129,
+    "roughTokens": 283
   },
   "codexCollaborationModeDeveloperInstructions": {
     "chars": 0,
@@ -263,12 +267,12 @@ This is the deterministic model-bound layer stack OpenClaw can snapshot for the 
     "roughTokens": 0
   },
   "totalTextOnly": {
-    "chars": 11783,
-    "roughTokens": 2946
+    "chars": 11915,
+    "roughTokens": 2979
   },
   "totalWithDynamicToolsJson": {
-    "chars": 116819,
-    "roughTokens": 29205
+    "chars": 116951,
+    "roughTokens": 29238
   },
   "userInputText": {
     "chars": 879,
@@ -429,6 +433,12 @@ No per-turn collaboration text is supplied. Ordinary managed sessions suppress n
 
 ```text
 <external_openclaw_current_sender>{"sender":{"id":"1000001","name":"Pash","username":"pash"}}</external_openclaw_current_sender>
+```
+
+### Developer: OpenClaw Additional Context (openclaw_history_recovery)
+
+```text
+<openclaw_history_recovery>Any earlier OpenClaw history-recovery guidance does not apply to this turn.</openclaw_history_recovery>
 ```
 
 ### Developer: OpenClaw Additional Context (openclaw_source_delivery)

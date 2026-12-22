@@ -95,6 +95,54 @@ const unquote = (part: JsonValue) =>
 const historyText = (parts: JsonValue[]) => parts.map(unquote).join("");
 const isImage = (part: JsonValue) => isJsonObject(part) && part.type === "input_image";
 
+function installHistoryTools(params: EmbeddedRunAttemptParams) {
+  setCodexTestToolFactory(params, () =>
+    ["sessions_search", "sessions_history"].map((name) => ({
+      name,
+      label: name,
+      description: name,
+      parameters: { type: "object", properties: {}, additionalProperties: true },
+      execute: async () => ({ content: [{ type: "text" as const, text: "" }], details: {} }),
+    })),
+  );
+}
+
+it("uses the compact slot only for a fresh truncated projection, not on reuse or withdrawal", async () => {
+  const { params, assemble } = seedParams();
+  delete params.authoredContextTokenCap;
+  params.contextTokenBudget = 8_000;
+  installHistoryTools(params);
+  let allowed = true;
+  params.hostCapabilities = {
+    ...params.hostCapabilities,
+    canSearchCurrentSessionHistory: () => allowed,
+    prepareContextMedia: async () => ({ images: [] }),
+  };
+  assemble.mockResolvedValue({
+    messages: [userMessage("earlier ".repeat(5000), 1), userMessage("latest correction", 2)],
+    estimatedTokens: 10_000,
+  });
+  const harness = selectedHarness();
+  for (const phase of ["fresh", "reuse", "withdrawn"]) {
+    allowed = phase !== "withdrawn";
+    const requests = await runTurn(params, harness, phase, "thread-selected-1", true);
+    expect(requests.some(({ method }) => method === "thread/start")).toBe(phase === "fresh");
+    const turn = requests.find(({ method }) => method === "turn/start")?.params;
+    expect(turn).toMatchObject({
+      additionalContext: {
+        openclaw_history_recovery: {
+          kind: "application",
+          value: expect.stringContaining(
+            phase === "fresh" ? "sessionKey=current only" : "does not apply to this turn",
+          ),
+        },
+      },
+    });
+    expect(JSON.stringify(turn)).toContain("chars from older context");
+    expect(JSON.stringify(turn)).toContain("latest correction");
+  }
+});
+
 it.each(["allowed", "denied", "withdrawn"] as const)(
   "sends only current host-approved recovery advice (%s)",
   async (mode) => {
@@ -102,15 +150,7 @@ it.each(["allowed", "denied", "withdrawn"] as const)(
     const shouldDeliver = mode === "allowed";
     const { params } = seedParams();
     delete params.contextEngine;
-    setCodexTestToolFactory(params, () =>
-      ["sessions_search", "sessions_history"].map((name) => ({
-        name,
-        label: name,
-        description: name,
-        parameters: { type: "object", properties: {}, additionalProperties: true },
-        execute: async () => ({ content: [{ type: "text" as const, text: "" }], details: {} }),
-      })),
-    );
+    installHistoryTools(params);
     params.hostCapabilities = {
       ...params.hostCapabilities,
       canSearchCurrentSessionHistory: () => allowed,

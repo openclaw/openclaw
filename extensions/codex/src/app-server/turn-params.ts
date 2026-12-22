@@ -93,7 +93,7 @@ export async function buildTurnStartParams(
     parentLocalEgress?: boolean;
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
-    historyRecovery?: boolean;
+    historyRecovery?: boolean | "compact";
     messageToolAvailable?: boolean;
     taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
@@ -158,12 +158,16 @@ export async function buildTurnStartParams(
       ].join("\n"),
     },
   };
-  additionalContext[HISTORY_RECOVERY_CONTEXT_KEY] = options.historyRecovery
-    ? HISTORY_RECOVERY_CONTEXT
-    : {
-        kind: "application",
-        value: "Any earlier OpenClaw history-recovery guidance does not apply to this turn.",
-      };
+  additionalContext[HISTORY_RECOVERY_CONTEXT_KEY] =
+    options.historyRecovery === true
+      ? HISTORY_RECOVERY_CONTEXT
+      : {
+          kind: "application",
+          value:
+            options.historyRecovery === "compact"
+              ? "Need context? sessions_search, sessions_history: sessionKey=current only."
+              : "Any earlier OpenClaw history-recovery guidance does not apply to this turn.",
+        };
   if (currentSender) {
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",

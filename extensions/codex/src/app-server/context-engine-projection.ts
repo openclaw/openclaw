@@ -15,7 +15,7 @@ import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
-  historyRecovery?: true;
+  historyRecovery?: true | "compact";
   promptText: string;
   promptContextRange?: CodexProjectedContextRange;
   imageGroups?: CodexProjectedImageGroup[];
@@ -216,11 +216,18 @@ export async function projectContextEngineAssemblyForCodex(params: {
     ) +
     2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
     16;
-  const recovery =
-    params.historyRecovery &&
-    (fitted.retainedStart > 0 ||
-      messages.some((message) => message.role === "compactionSummary")) &&
-    fitted.text.length + retainedImageChars + guidanceBytes <= maxRenderedContextChars;
+  let recovery: CodexContextProjection["historyRecovery"];
+  if (params.historyRecovery) {
+    const truncated = fitted.retainedStart > 0;
+    if (
+      fitted.text.length + retainedImageChars + guidanceBytes <= maxRenderedContextChars &&
+      (truncated || messages.some((message) => message.role === "compactionSummary"))
+    ) {
+      recovery = true;
+    } else if (truncated) {
+      recovery = "compact";
+    }
+  }
   const imageGroups: CodexProjectedImageGroup[] = [];
   let offset = 0;
   for (const entry of ordered) {
@@ -263,7 +270,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
     ...(params.systemPromptAddition?.trim()
       ? { developerInstructionAddition: params.systemPromptAddition.trim() }
       : {}),
-    ...(recovery ? { historyRecovery: true as const } : {}),
+    ...(recovery ? { historyRecovery: recovery } : {}),
     promptText,
     ...(promptContextRange ? { promptContextRange } : {}),
     ...(context.imageGroups.length && promptPrefix

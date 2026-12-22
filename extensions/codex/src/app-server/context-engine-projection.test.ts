@@ -62,7 +62,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
       });
     const history = [textMessage("assistant", "old ".repeat(500)), recent];
     const cut = await render(history);
-    expect(cut.historyRecovery).toBeUndefined();
+    expect(cut.historyRecovery).toBe("compact");
     expect(cut.promptText).not.toContain("sessions_search");
     expect(cut.promptText).toContain("last visible turn");
     expect(cut.promptText.endsWith("What should I change?")).toBe(true);
@@ -71,7 +71,7 @@ describe("projectContextEngineAssemblyForCodex", () => {
     expect((await render([recent])).historyRecovery).toBeUndefined();
     const tiny = await render(history, true, 100);
     expect(tiny.promptText).toContain("last visible turn");
-    expect(tiny.historyRecovery).toBeUndefined();
+    expect(tiny.historyRecovery).toBe("compact");
     const replay = await render([...summaryMessages("compaction", "Stored checkpoint"), recent]);
     expect(replay.promptText).toContain("Stored checkpoint");
     expect(replay.historyRecovery).toBe(true);
@@ -101,9 +101,31 @@ describe("projectContextEngineAssemblyForCodex", () => {
     };
     const original = await projectContextEngineAssemblyForCodex(params);
     expect(original.promptText).toContain("Use 180 C, not 200 C");
-    expect(
-      await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true }),
-    ).toEqual(original);
+    const { historyRecovery, ...projected } = await projectContextEngineAssemblyForCodex({
+      ...params,
+      historyRecovery: true,
+    });
+    expect(projected).toEqual(original);
+    expect(historyRecovery).toBe("compact");
+  });
+
+  it("does not shift or remove image spans for a compact recovery cue", async () => {
+    const image = { type: "image" as const, mimeType: "image/png", data: "image-bytes" };
+    const params = {
+      assembledMessages: [
+        textMessage("assistant", "old ".repeat(500)),
+        textMessage("user", "photo"),
+      ],
+      prompt: "Which one?",
+      maxRenderedContextChars: IMAGE_BLOCK_TOKENS * 4 + 512,
+      prepareFileContext: async (message: AgentMessage) => ({
+        images: message.role === "user" ? [image] : [],
+      }),
+    };
+    const original = await projectContextEngineAssemblyForCodex(params);
+    expect(original.imageGroups?.[0]?.images).toEqual([image]);
+    const guided = await projectContextEngineAssemblyForCodex({ ...params, historyRecovery: true });
+    expect(guided).toEqual({ ...original, historyRecovery: "compact" });
   });
 
   it("keeps checkpoint images ahead of recovery advice when only the images fit", async () => {

@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
   type ContextHandoffRecord,
+  hasHistoryRecoveryTools,
   selectNativeSwitchHistory,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { getSessionEntryAsync } from "openclaw/plugin-sdk/session-store-runtime";
@@ -118,11 +119,8 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       toolBridge.callableTools.map((tool) => tool.name).filter((name) => available.has(name)),
     );
   };
-  const historyRecovery = () => {
-    const tools = availableRecoveryTools();
-    return tools.has("sessions_search") && tools.has("sessions_history");
-  };
-  let turnHistoryRecovery = false;
+  const historyRecovery = () => hasHistoryRecoveryTools(availableRecoveryTools());
+  let turnHistoryRecovery: boolean | "compact" = false;
   const nativeHistoryProvenancePrefix =
     params.trigger === "user" ? buildCodexHistoryProvenancePrefix(params) : undefined;
   const forkedSession =
@@ -255,7 +253,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       historyRecovery: historyRecovery(),
     });
     assertProjectionCurrent();
-    turnHistoryRecovery = projection.historyRecovery === true;
+    turnHistoryRecovery = projection.historyRecovery ?? false;
     contextImageGroups = projection.imageGroups ?? [];
     promptState.promptText = projection.promptText;
     promptState.promptContextRange = projection.promptContextRange;
@@ -369,7 +367,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       turnHistoryRecovery =
         !configuredContextBudget &&
         projectionDecision.project &&
-        projection.historyRecovery === true;
+        (projection.historyRecovery ?? false);
       const { contextEngineProjection } = history.promptState;
       preparedBootstrapProjection = history.preparedBootstrapProjection;
       contextEngineBootstrapPromptApplied = projectionDecision.project;
@@ -631,7 +629,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       }
       const projection = await preparedBootstrapProjection();
       assertProjectionCurrent();
-      turnHistoryRecovery = projection.historyRecovery === true;
+      turnHistoryRecovery = projection.historyRecovery ?? false;
       contextImageGroups = projection.imageGroups ?? [];
       promptState.promptText = projection.promptText;
       promptState.promptContextRange = projection.promptContextRange;
@@ -768,7 +766,15 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
-    historyRecoveryAvailable: () => turnHistoryRecovery && historyRecovery(),
+    historyRecoveryAvailable: () => {
+      if (
+        !turnHistoryRecovery ||
+        (turnHistoryRecovery === "compact" && nativeThreadAction !== "started")
+      ) {
+        return false;
+      }
+      return historyRecovery() && turnHistoryRecovery;
+    },
     turnState,
     refreshWorkspaceReferences: (include: boolean) => {
       turnState.codexTurnPromptText = decorateCodexTurnPromptText(turnState.promptBuild, include);

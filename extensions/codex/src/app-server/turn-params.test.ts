@@ -1,3 +1,4 @@
+import { estimateTokens } from "openclaw/plugin-sdk/agent-core";
 import { GPT5_BEHAVIOR_CONTRACT as CODEX_GPT5_BEHAVIOR_CONTRACT } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -107,6 +108,28 @@ it("refreshes and clears presence without rewriting native turn input", async ()
     expect(turn.input).toEqual(textInput(params.prompt));
   }
 });
+it("fits scoped recovery in the inactive application slot without changing the input", async () => {
+  const params = paramsForTurn();
+  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: "compact" }));
+  const inactive = await buildTurnStartParams(params, turnOptions());
+  const cue = active.additionalContext!.openclaw_history_recovery!;
+  expect(cue).toEqual(
+    application("Need context? sessions_search, sessions_history: sessionKey=current only."),
+  );
+  expect(active.input).toEqual(inactive.input);
+  const costs = (turn: typeof active) => {
+    const key = "openclaw_history_recovery";
+    const entry = turn.additionalContext![key]!;
+    const rendered = `<${key}>${entry.value}</${key}>`;
+    return [JSON.stringify({ [key]: entry }), rendered].flatMap((content) => [
+      Buffer.byteLength(content),
+      estimateTokens({ role: "user", content, timestamp: 0 }),
+    ]);
+  };
+  const allowance = costs(inactive);
+  costs(active).forEach((cost, i) => expect(cost).toBeLessThanOrEqual(allowance[i]!));
+});
+
 it("withdraws recovery guidance on the next ordinary turn", async () => {
   const params = paramsForTurn();
   const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
