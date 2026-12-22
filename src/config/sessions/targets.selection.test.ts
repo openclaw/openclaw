@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
   resolveAgentSessionStoreTargets as selectAgentStores,
@@ -87,8 +88,8 @@ it.each([
   expect(() => selectStores({}, { [option]: value })).toThrow(`--${option} must not be blank`);
 });
 
-it.each(["客服", "---", "🚀"] as const)(
-  "rejects unrepresentable --agent (%j) instead of falling back to main",
+it.each(["客服", "---", "🚀", "work 中文"] as const)(
+  "rejects unrepresentable or partially rewritten --agent (%j) instead of targeting a different agent",
   (invalidAgent) => {
     const root = tempDirs.make("unrepresentable-agent-");
     const env = { OPENCLAW_STATE_DIR: root };
@@ -147,4 +148,14 @@ it("still normalizes valid mixed-case ASCII --agent ids", () => {
       storePath: path.join(root, "agents", "work", "sessions", "sessions.json"),
     },
   ]);
+});
+
+it.each(["", "---", "ops 中文", "K", "../../etc/evil", "a".repeat(65)])(
+  "refuses to select a rewritten agent id %j",
+  (value) => {
+    expect(normalizeAgentIdSelectorStrict(value).ok).toBe(false);
+  },
+);
+it("selects an existing agent after ASCII case folding and trimming", () => {
+  expect(normalizeAgentIdSelectorStrict("  OPS  ")).toEqual({ ok: true, value: "ops" });
 });

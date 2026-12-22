@@ -7,7 +7,7 @@ import {
   tryResolveLegacyCompatibilityAgentId,
 } from "../../agents/agent-scope.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import type { RespondFn } from "./types.js";
 
 export function resolveConfiguredAgentIdOrRespondError(
@@ -15,7 +15,7 @@ export function resolveConfiguredAgentIdOrRespondError(
   cfg: OpenClawConfig,
   respond: RespondFn,
 ): string | null {
-  const normalized = normalizeAgentIdStrict(rawAgentId);
+  const normalized = normalizeAgentIdSelectorStrict(rawAgentId);
   if (normalized.ok && listAgentIds(cfg).includes(normalized.value)) {
     return normalized.value;
   }

@@ -7,7 +7,10 @@ import {
   resolveDefaultAgentId,
 } from "../../agents/agent-scope-config.js";
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import {
+  normalizeAgentIdSelectorStrict,
+  normalizeAgentIdStrict,
+} from "../../routing/session-key.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
@@ -282,7 +285,7 @@ export function resolveAgentSessionStoreTargets(
   params: SessionStoreTargetReadOptions & { sqliteOnly?: boolean },
 ): SessionStoreTarget[] {
   const env = params.env ?? process.env;
-  const normalized = normalizeAgentIdStrict(agentId);
+  const normalized = normalizeAgentIdSelectorStrict(agentId);
   if (!normalized.ok) {
     return [];
   }
@@ -438,7 +441,7 @@ export function resolveConfiguredAgentDatabaseTargets(
   const { env } = params;
   let requested: string | undefined;
   if (params.agentId !== undefined) {
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       return [];
     }
@@ -494,7 +497,7 @@ export function isConfiguredAgentDatabaseTarget(
 }
 
 function normalizeExplicitAgentId(cfg: OpenClawConfig, requestedAgent: string): string {
-  const normalized = normalizeAgentIdStrict(requestedAgent);
+  const normalized = normalizeAgentIdSelectorStrict(requestedAgent);
   if (!normalized.ok) {
     return resolveConfiguredAgentId(cfg, requestedAgent);
   }

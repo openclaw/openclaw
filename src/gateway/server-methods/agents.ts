@@ -44,7 +44,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   runWithGatewayDetachedWorkContinuation,
 } from "../../process/gateway-work-admission.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { resolveUserPath } from "../../utils.js";
 import { prepareOperatorModelPresentation } from "../operator-model-presentation.js";
 import {
@@ -459,7 +459,7 @@ export const agentsHandlers: GatewayRequestHandlers = {
       }
     };
     const cfg = context.getRuntimeConfig();
-    const normalized = normalizeAgentIdStrict(params.agentId);
+    const normalized = normalizeAgentIdSelectorStrict(params.agentId);
     if (!normalized.ok) {
       respondAgentNotFound(respond, params.agentId);
       return;
