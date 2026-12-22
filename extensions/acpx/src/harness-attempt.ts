@@ -23,6 +23,7 @@ import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { appendSessionTranscriptMessageByIdentityStrict } from "openclaw/plugin-sdk/session-transcript-runtime";
 import type { AcpRuntimeHandle, AcpRuntimeTurnInput } from "../runtime-api.js";
 import { buildAcpReplayPrompt } from "./harness-replay.js";
+import { mayBecomeAcpSilentText, isAcpSilentText } from "./harness-silent.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 
 export async function runAcpHarnessAttempt(params: {
@@ -66,6 +67,7 @@ export async function runAcpHarnessAttempt(params: {
   }
   let handle: AcpRuntimeHandle | undefined;
   let text = "";
+  let emittedLength = 0;
   let reasoning = "";
   let started = false;
   let settled = false;
@@ -306,14 +308,17 @@ export async function runAcpHarnessAttempt(params: {
             reasoning += event.text;
             await input.onReasoningStream?.({ text: reasoning });
           } else {
-            if (!text) {
+            text += event.text;
+            if (!emittedLength && mayBecomeAcpSilentText(text)) return;
+            if (!emittedLength) {
               await input.onAssistantMessageStart?.();
               assertActive();
             }
-            text += event.text;
+            const delta = text.slice(emittedLength);
+            emittedLength = text.length;
             const update = {
               stream: "assistant",
-              data: { text, delta: event.text, itemId: assistantItemId },
+              data: { text, delta, itemId: assistantItemId },
             };
             emitAgentEvent({
               runId: input.runId,
@@ -348,6 +353,7 @@ export async function runAcpHarnessAttempt(params: {
       throw approvalFailure;
     }
     cancelled = outcome.terminalStatus === "cancelled";
+    if (isAcpSilentText(text)) text = "";
     if (!text.trim() && denied) {
       text = `${params.label} could not complete this turn because permission was not granted.`;
     } else if (!text.trim() && toolMetas.some((tool) => tool.isError)) {
