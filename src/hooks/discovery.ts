@@ -11,6 +11,7 @@ import { openRootFileSync, readFileDescriptorBoundedSync } from "../infra/bounda
 import { INSTALL_TRANSACTION_DIR_PREFIX } from "../infra/install-safe-path.js";
 import { isPathInsideWithRealpath } from "../security/scan-paths.js";
 import { resolveHookManifestMetadata } from "./frontmatter.js";
+import { shouldRejectHardlinkedHookFiles } from "./policy.js";
 import type { Hook, HookEntry, HookSource } from "./types.js";
 
 const HOOK_METADATA_MAX_BYTES = 1024 * 1024;
@@ -30,11 +31,16 @@ export type HookDiscoveryRoot = {
   includeRoot?: boolean;
 };
 
-function readHookPackagePaths(dir: string, warn?: HookDiscoveryWarning): string[] {
+function readHookPackagePaths(
+  dir: string,
+  source: HookSource,
+  warn?: HookDiscoveryWarning,
+): string[] {
   const manifestPath = path.join(dir, "package.json");
   const raw = readRootFileUtf8(
     {
       absolutePath: manifestPath,
+      source,
       rootPath: dir,
       boundaryLabel: "hook package directory",
       maxBytes: HOOK_METADATA_MAX_BYTES,
@@ -66,6 +72,7 @@ function loadHookFromDir(
   const content = readRootFileUtf8(
     {
       absolutePath: hookMdPath,
+      source: params.source,
       rootPath: params.hookDir,
       boundaryLabel: "hook directory",
       maxBytes: HOOK_METADATA_MAX_BYTES,
@@ -88,6 +95,7 @@ function loadHookFromDir(
       const safeCandidatePath = withOpenedRootFileSync(
         {
           absolutePath: candidatePath,
+          source: params.source,
           warn,
           rootPath: params.hookDir,
           boundaryLabel: "hook directory",
@@ -135,7 +143,7 @@ function loadHooksFromCandidate(
   warn?: HookDiscoveryWarning,
 ): DiscoveredHookEntry[] | null {
   const { hookDir, source, pluginId } = params;
-  const packageHooks = readHookPackagePaths(hookDir, warn);
+  const packageHooks = readHookPackagePaths(hookDir, source, warn);
   if (packageHooks.length === 0) {
     if (!fs.existsSync(path.join(hookDir, "HOOK.md"))) {
       return null;
@@ -192,7 +200,13 @@ export function loadHookEntriesFromDir(
 }
 
 function readRootFileUtf8(
-  params: { absolutePath: string; rootPath: string; boundaryLabel: string; maxBytes: number },
+  params: {
+    absolutePath: string;
+    rootPath: string;
+    boundaryLabel: string;
+    source: HookSource;
+    maxBytes: number;
+  },
   warn?: HookDiscoveryWarning,
 ): string | null {
   return withOpenedRootFileSync({ ...params, warn }, (opened) => {
@@ -218,6 +232,7 @@ function withOpenedRootFileSync<T>(
     absolutePath: string;
     rootPath: string;
     boundaryLabel: string;
+    source: HookSource;
     warn?: HookDiscoveryWarning;
   },
   read: (opened: { fd: number; path: string }) => T,
@@ -227,6 +242,7 @@ function withOpenedRootFileSync<T>(
     rootPath: params.rootPath,
     boundaryLabel: params.boundaryLabel,
     rejectSymlinks: false,
+    rejectHardlinks: shouldRejectHardlinkedHookFiles(params.source),
   });
   if (!opened.ok) {
     if (opened.error instanceof FsSafeError && opened.error.code === "hardlink") {
