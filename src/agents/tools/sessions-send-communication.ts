@@ -42,7 +42,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
-import { captureOrchestratorGrant } from "./session-orchestrator-grant.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -93,6 +93,10 @@ export async function prepareSessionsSendCommunication(params: {
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
+  const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
+  if (requireOwner && (!params.allowWorkerMessage || !params.target.entry)) {
+    throw new SessionCommunicationDeniedError(asUserRefusal);
+  }
   const run = caller?.operationalRunInstance;
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
@@ -544,6 +548,9 @@ export async function prepareSessionsSendCommunication(params: {
       (!grant.consumeReview || grant.consumeReview())
         ? grant.commitGuard(run.runId, params.signal)
         : undefined;
+    if (requireOwner && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
     const inputProvenance: InputProvenance | undefined = ownerRequest
       ? { kind: "external_user", sourceTool: "sessions_send" }
       : params.inputProvenance;
