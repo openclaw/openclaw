@@ -128,7 +128,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           ? (JSON.parse(emitted) as { hints: string[] }).hints
           : emitted.split("\n");
         expect(hints.filter((hint) => hint.startsWith("Fix:"))).toEqual([
-          "Fix: start `openclaw gateway run`, re-run `openclaw onboard --install-daemon`, or use `openclaw onboard --skip-health`.",
+          "Fix: start `openclaw gateway run`, or re-run the same command with `--install-daemon` or `--skip-health` added, leaving out any `--reset`, `--reset-scope`, `--team`, or `--skip-daemon`.",
         ]);
         if (json) {
           expect(JSON.parse(emitted)).toMatchObject({
@@ -447,7 +447,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
       );
 
       expect(log.mock.calls.flat().join("\n")).toMatch(
-        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*openclaw onboard --install-daemon[\s\S]*openclaw onboard --skip-health/,
+        /Setup complete; gateway was not installed or started because daemon installation was explicitly skipped\.[\s\S]*Gateway did not become reachable[\s\S]*Classification: not-listening[\s\S]*only waits for an already-running gateway unless you pass `--install-daemon` to `openclaw onboard`[\s\S]*re-run the same command with `--install-daemon` or `--skip-health` added, leaving out any `--reset`, `--reset-scope`, `--team`, or `--skip-daemon`\./,
       );
       expect(gatewayReachableState.mock).toHaveBeenCalledOnce();
       expect(waitForGatewayReachableMock).not.toHaveBeenCalled();
