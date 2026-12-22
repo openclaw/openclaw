@@ -3,6 +3,7 @@ import {
   getReplyPayloadMetadata,
   markReplyPayloadAsTtsSupplement,
   type ReplyPayload,
+  setReplyPayloadMetadata,
 } from "../auto-reply/reply-payload.js";
 import { getChannelPlugin } from "../channels/plugins/registry.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
@@ -226,7 +227,14 @@ export async function maybeApplyTtsToPayloadCore(
       } catch (error) {
         if (error instanceof AgentHarnessModelRequestPolicyError) {
           logVerbose("TTS: a policy blocked this text; skipping audio.");
-          return applyExplicitSpeechVisibleFallback(nextPayload, params.channel, explicitTtsText);
+          const fallback = applyExplicitSpeechVisibleFallback(
+            nextPayload,
+            params.channel,
+            explicitTtsText,
+          );
+          return fallback === nextPayload
+            ? nextPayload
+            : setReplyPayloadMetadata(fallback, { ttsTextFallback: true });
         }
         logVerbose("TTS: summarization failed, truncating instead.");
         textForAudio = `${truncateUtf16Safe(textForAudio, maxLength - 3)}...`;
