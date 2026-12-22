@@ -1,13 +1,20 @@
 /** Safety checks for deleting agents whose workspaces may overlap other agents. */
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { normalizeAgentId } from "../routing/session-key.js";
+import { normalizeAgentId, normalizeAgentIdStrict } from "../routing/session-key.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { listAgentEntries, resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveSharedAuthStoreOwnership } from "./auth-profiles/path-resolve.js";
 import type { SharedAuthStoreOwnership } from "./auth-profiles/types.js";
 import { resolveLegacyInheritedAuthAgentId } from "./legacy-inherited-auth-dir.js";
 import { resolveCanonicalWorkspacePath } from "./workspace-state-identity.js";
+
+export function resolveAgentIdForDeletion(input: string): string | undefined {
+  // Deletion can ignore ASCII case and surrounding whitespace, but must never derive an ID from a name.
+  const id = input.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const normalized = normalizeAgentIdStrict(id);
+  return normalized.ok && normalized.value === id ? id : undefined;
+}
 
 /** True when deleting this agent database would remove the legacy shared auth store. */
 export function isSharedAuthStoreOwner(params: {

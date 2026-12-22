@@ -1480,16 +1480,6 @@ describe("agents.delete", () => {
     expect(mocks.writeConfigFile).not.toHaveBeenCalled();
   });
 
-  it("rejects an unrepresentable id before targeting the main agent", async () => {
-    mocks.sharedAuthStoreOwnership = { location: "state-db" };
-    mocks.loadConfigReturn = agentConfig({ main: {}, ops: {} });
-
-    const respond = await call("agents.delete", { agentId: "агент✨" });
-
-    expectRespondErrorContaining(respond, 'agent "агент✨" not found');
-    expectUncalled(mocks.writeConfigFile, mocks.movePathToTrash);
-  });
-
   it("rejects invalid params (missing agentId)", async () => {
     const respond = await call("agents.delete", {});
 
@@ -1497,7 +1487,7 @@ describe("agents.delete", () => {
   });
 
   it("returns not found after a previous deletion removed the agent", async () => {
-    const first = await call("agents.delete", { agentId: "test-agent", deleteFiles: false });
+    const first = await call("agents.delete", { agentId: " Test-Agent ", deleteFiles: false });
     expectRespondOk(first, { ok: true });
     mocks.writeConfigFile.mockClear();
 

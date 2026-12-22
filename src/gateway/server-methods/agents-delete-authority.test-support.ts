@@ -1,9 +1,18 @@
 import { expect, it, type Mock } from "vitest";
 import { memorySessionActorOwners } from "../../config/sessions/session-actor-memory-owner.js";
-import { expectRespondOk } from "./agents-mutate.test-support.js";
+import {
+  agentConfig,
+  expectRespondErrorContaining,
+  expectRespondOk,
+  expectUncalled,
+} from "./agents-mutate.test-support.js";
 
 type AgentDeletionAuthorityHarness = {
   mocks: {
+    loadConfigReturn: Record<string, unknown>;
+    sharedAuthStoreOwnership: { location: "legacy-main" | "state-db" };
+    beginAgentDeletionRetire: Mock;
+    movePathToTrash: Mock<(pathname?: string) => Promise<string>>;
     cronRemoveAgentJobsTransactional: Mock<
       (agentId: string, commit: () => Promise<unknown>) => Promise<unknown>
     >;
@@ -28,6 +37,25 @@ export function registerAgentDeletionAuthorityTests({
   mocks,
   call,
 }: AgentDeletionAuthorityHarness): void {
+  it.each(["агент✨", "Ops 中文", "test agent", "K", "a".repeat(65)])(
+    "rejects %s before deletion can target another agent",
+    async (agentId) => {
+      mocks.sharedAuthStoreOwnership = { location: "state-db" };
+      mocks.loadConfigReturn = agentConfig({
+        main: {},
+        ops: {},
+        "test-agent": {},
+        k: {},
+        ["a".repeat(64)]: {},
+      });
+
+      const respond = await call("agents.delete", { agentId });
+
+      expectRespondErrorContaining(respond, `agent "${agentId}" not found`);
+      expectUncalled(mocks.beginAgentDeletionRetire, mocks.writeConfigFile, mocks.movePathToTrash);
+    },
+  );
+
   it("removes only the deleted agent's authority before committing its roster removal", async () => {
     const memoryOwner = memorySessionActorOwners.get({
       agentId: "test-agent",

@@ -216,6 +216,21 @@ describe("agents delete command", () => {
     expectNoLocalMutation();
   });
 
+  it("does not delete a different agent when given a display name", async ({ state }) => {
+    const cfg = agentConfig({
+      entries: { main: {}, ops: {}, "ops-cn": { name: "Ops 中文" } },
+    });
+    const sessions = { "agent:ops:main": session("ops") };
+    await state.setup({ cfg, sessions });
+
+    await removeAgent({ id: "Ops 中文", json: true });
+
+    expectJsonFailure(expect.stringContaining('Agent "Ops 中文" not found'));
+    expect(gatewayMocks.callGateway).not.toHaveBeenCalled();
+    expectNoLocalMutation();
+    expectSessionStore(cfg, sessions);
+  });
+
   it.for(["invalid id", "sole agent", "inherited-auth owner"] as const)(
     "rejects deletion of %s before mutation",
     async (kind, { state }) => {
