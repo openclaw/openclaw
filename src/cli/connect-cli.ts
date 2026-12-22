@@ -351,6 +351,7 @@ export function registerConnectCli(program: Command): void {
           displayName: opts.displayName,
           commands: opts.commands,
           allCommands: opts.allCommands,
+          ...(opts.targetFile ? { targetFileConsumed: true } : {}),
         };
 
         if (!opts.service) {

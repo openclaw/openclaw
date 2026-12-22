@@ -59,6 +59,8 @@ import { prepareNodeHostRuntime } from "./runtime.js";
 import { ensureNodeHostStateReady } from "./startup-state-readiness.js";
 
 type NodeHostRunOptions = {
+  /** The original command deleted its target file, so repeating it cannot connect. */
+  targetFileConsumed?: boolean;
   preparedRuntime?: Awaited<ReturnType<typeof prepareNodeHostRuntime>>;
   gatewayTarget?: NodeHostGatewayConfig;
   gatewayHost: string;
@@ -350,6 +352,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
   let consecutivePermanentGatewayRejections = 0;
   const autoUpdateAbort = new AbortController();
   let autoUpdateStart: Promise<void> | undefined;
+  let canRepeatCommand = !opts.targetFileConsumed;
   let autoUpdater: { stop: () => Promise<void>; wake: () => void } | undefined;
   const persistWinningGateway = (winningGateway: NodeHostGatewayConfig) => {
     if (resumeConfig || gateway.kind === "openclaw-id") {
@@ -528,7 +531,9 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       const reason = info.reason.trim() || "no close reason";
       // The Gateway no longer speaks this node's protocol; only a newer release can reconnect.
       const updating =
-        info.detailCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH && canAutoUpdate();
+        info.detailCode === ConnectErrorDetailCodes.PROTOCOL_MISMATCH &&
+        canAutoUpdate() &&
+        (canRepeatCommand || tunnel !== undefined);
       const action = shouldExit
         ? "exiting for supervisor restart"
         : updating
@@ -632,6 +637,7 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       args.push("--parent-stdin");
     }
     await setNodeHostLauncherRestartArguments(args);
+    canRepeatCommand = true;
   }
 
   async function startAutoUpdate(): Promise<void> {

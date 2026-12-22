@@ -288,6 +288,29 @@ describe("node runner auto-update handoff", () => {
     });
   });
 
+  it("waits when the Gateway refuses a node whose target file is gone", async () => {
+    await withRunningNodeHost({ targetFileConsumed: true }, async () => {
+      const refuse = () =>
+        mocks.capturedGatewayClientOptions[0]?.onReconnectPaused?.({
+          code: 1002,
+          reason: "protocol mismatch",
+          detailCode: "PROTOCOL_MISMATCH",
+        });
+      const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+      onTestFinished(() => stderr.mockRestore());
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(expect.stringContaining("waiting for operator action"));
+      expect(updateMocks.send).not.toHaveBeenCalled();
+
+      receiveHello(undefined, 1);
+      await expectCalls(updateMocks.discover);
+      refuse();
+      expect(stderr).toHaveBeenCalledWith(
+        expect.stringContaining("checking for a compatible release"),
+      );
+    });
+  });
+
   it("does not schedule updates for service enrollment", async () => {
     await withRunningNodeHost({ stopAfterFirstConnect: true }, async ({ running, stop }) => {
       receiveHello(undefined, 1);
