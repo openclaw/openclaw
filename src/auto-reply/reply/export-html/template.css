@@ -48,7 +48,7 @@
 }
 
 :root {
-  --line-height: 18px; /* 12px font * 1.5 */
+  --line-height: 18px;
 }
 
 body {
@@ -388,7 +388,6 @@ body {
   border-color: var(--success, #22c55e);
 }
 
-/* Highlight effect for deep-linked messages */
 .user-message.highlight,
 .assistant-message.highlight {
   animation: highlight-pulse 2s ease-out;
@@ -578,7 +577,6 @@ body {
   font-weight: bold;
 }
 
-/* Compaction / Branch Summary - matches customMessage colors from TUI */
 .compaction {
   background: var(--customMessageBg);
   border-radius: 4px;
@@ -879,7 +877,6 @@ body {
 .hljs-doctag {
   color: var(--syntaxString);
 }
-/* Function names: hljs v11 uses .hljs-title.function_ compound class */
 .hljs-function,
 .hljs-title,
 .hljs-title.function_,
@@ -887,7 +884,6 @@ body {
 .hljs-name {
   color: var(--syntaxFunction);
 }
-/* Types: hljs v11 uses .hljs-title.class_ for class names */
 .hljs-type,
 .hljs-class,
 .hljs-title.class_,

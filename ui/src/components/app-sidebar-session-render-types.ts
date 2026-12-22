@@ -16,6 +16,7 @@ import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import type { SolidBridgeElement } from "../lib/solid-bridge.ts";
 import type { NewSessionTarget } from "../pages/new-session/location.ts";
 import type { ContributionsElement } from "../plugins/control-ui-contributions.solid.tsx";
+import type { SidebarRouteRowFlags, SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import type { SidebarSessionCatalog } from "./app-sidebar-session-catalogs.ts";
 import type { SessionPullRequestIndicators } from "./app-sidebar-session-pr-indicators.ts";
 import type {
@@ -43,7 +44,7 @@ export interface SessionListHost {
     pathname: string,
     profileRelation?: SessionCatalogProfileRelation,
   ): void;
-  loadMoreSidebarSessions(section?: RenderableSessionSection): Promise<void>;
+  loadMoreSidebarSessions(): Promise<void>;
   readonly presencePeople?: Map<string, HTMLElement>;
   readonly sidebarSnapshot?: import("./sidebar-snapshot-model.ts").SidebarSnapshotModel | null;
   readonly sidebarAgentsMode?: "chip" | "roster";
@@ -66,13 +67,16 @@ export interface SessionListHost {
     "resolveSubtitle" | "heldSubtitle" | "mountCatalogRow"
   >;
   readonly selectedSessionKeys: ReadonlySet<string>;
+  /** Reactive route flags by row key; see SidebarRouteSelection. */
+  readonly routeFlags: Readonly<Record<string, SidebarRouteRowFlags | undefined>>;
+  sidebarRouteSelection(): SidebarRouteSelection;
+  routeOpensDraft(row: Pick<SidebarRecentSession, "key" | "agentId">): boolean;
   readonly connected: boolean;
   readonly sessionData: Pick<
     SessionDataOwner,
     | "childSessionErrorsByParent"
     | "dismissSessionListError"
     | "loadMoreSessionCatalog"
-    | "loadMoreSidebarSessions"
     | "presenceInstanceId"
     | "presencePayload"
     | "refreshSessionCatalogs"
@@ -84,11 +88,15 @@ export interface SessionListHost {
     | "visibleSessionLimits"
   >;
   readonly sessionsGrouping: SidebarSessionsGrouping;
+  readonly sessionsNestProjectGroups: boolean;
   readonly collapsedSessionSections: ReadonlySet<string>;
   readonly sessionOrganizer: Pick<
     SessionOrganizer,
     | "draggingSidebarSection"
     | "draggingSessionKey"
+    | "dragOverSession"
+    | "leaveSession"
+    | "parentDropTarget"
     | "isDraggingChildSession"
     | "finishSessionDrag"
     | "finishSidebarSectionDrag"
@@ -106,6 +114,7 @@ export interface SessionListHost {
     | "startSidebarSectionDrag"
     | "archiveSessionWithUndo"
     | "patchSession"
+    | "restorePromotionFocus"
     | "isPersonalSessionPin"
     | "setPersonalSessionPin"
     | "sectionHeaders"
@@ -196,7 +205,7 @@ export type SidebarSessionListHost = SessionListHost & {
       | "loadingMoreSessionCatalogIds"
     >;
   projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
-  reconciledSidebarZone(): {
+  sidebarZone(): {
     entries: readonly SidebarZoneEntry[];
     sessionRows: ReadonlyMap<string, SidebarRecentSession>;
   };
@@ -211,7 +220,6 @@ type BridgeAttributes<Props> = SolidJSX.HTMLAttributes<SolidBridgeElement<Props>
   [Key in keyof Props as `prop:${Key & string}`]?: Props[Key];
 };
 
-// These contracts are UI-local; public SDK declarations must not import renderer modules.
 declare module "@solidjs/web" {
   namespace JSX {
     interface IntrinsicElements {

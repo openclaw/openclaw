@@ -2,7 +2,6 @@
 import SwiftUI
 
 /// Reader-driven older history for the iOS transcript List (web `ui/src/pages/chat/chat-pane-history.ts:292-381`).
-/// It only loads; `ChatReadingPosition` keeps the rows on screen still while the page is prepended.
 @MainActor
 final class ChatOlderHistoryReader {
     /// Web `CHAT_HISTORY_PREFETCH_EDGE_PX` (`chat-pane-shared.ts:128`).
@@ -16,15 +15,6 @@ final class ChatOlderHistoryReader {
         defer { self.lastTopDistance = topDistance }
         guard readerScrolling, let last = self.lastTopDistance else { return false }
         return topDistance < last && topDistance <= Self.prefetchEdge
-    }
-
-    func load(_ viewModel: OpenClawChatViewModel, readingPosition: ChatReadingPosition) {
-        guard viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory else { return }
-        viewModel.olderHistoryCanPublish = { [weak readingPosition] in
-            readingPosition?.canPublishOlderHistory ?? true
-        }
-        viewModel.olderHistoryWillPrepend = { [weak readingPosition] in readingPosition?.olderPageWillPrepend() }
-        Task { @MainActor in await viewModel.loadOlderHistory() }
     }
 
     func reset() {
@@ -43,17 +33,28 @@ extension View {
         self.onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, topDistance in
-            // A failed read stays manual until "Show earlier" succeeds (web `chat-pane-history.ts:332-337`).
+            // A failed read stays manual until "Try again" succeeds (web `chat-pane-history.ts:332-337`).
             guard reader.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
                   viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
                   !viewModel.olderHistoryLoadFailed else { return }
             load()
         }
+        .onChange(of: ObjectIdentifier(viewModel), initial: true) { _, _ in
+            let readingPosition = scroll.readingPosition
+            viewModel.olderHistoryCanPublish = { [weak readingPosition] in
+                readingPosition?.canPublishOlderHistory ?? true
+            }
+            viewModel.olderHistoryWillPrepend = { [weak readingPosition] in readingPosition?.olderPageWillPrepend() }
+            viewModel.olderHistoryWillFinishCachedPage = { [weak readingPosition] in
+                readingPosition?.olderPageWillPrepend(finishesCachedPage: true)
+            }
+        }
     }
 }
 
-/// First List row while older history exists. Its height is constant across idle, loading and
-/// failed states so the rows below it never move until a page is prepended.
+/// First List row while older history exists. It always lays out the failure line, hidden unless
+/// the read failed, so its height is the same in the idle, loading and failed states and the rows
+/// below never move until a page is prepended, even when that line wraps at large text sizes.
 struct ChatOlderHistoryBoundaryRow: View {
     let viewModel: OpenClawChatViewModel
     let load: @MainActor () -> Void
@@ -61,17 +62,20 @@ struct ChatOlderHistoryBoundaryRow: View {
     var body: some View {
         if self.viewModel.canLoadOlderHistory {
             ZStack {
+                self.failureLine.hidden()
                 if self.viewModel.isLoadingOlderHistory {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel(Text("Loading earlier messages"))
                 } else if self.viewModel.olderHistoryLoadFailed {
                     Button(action: self.load) {
-                        Text("Show earlier")
-                            .font(OpenClawChatTypography.footnote)
+                        self.failureLine
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Couldn’t load earlier messages, Try again"))
+                    .accessibilityHint(Text("Loads the earlier messages again."))
                     .accessibilityIdentifier("chat-older-history-retry")
                 }
             }
@@ -80,6 +84,25 @@ struct ChatOlderHistoryBoundaryRow: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
         }
+    }
+
+    private var failureLine: some View {
+        Text(Self.failureMessage)
+            .font(OpenClawChatTypography.footnote)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
+
+    /// One translatable sentence; only the action keeps the primary color.
+    private static var failureMessage: AttributedString {
+        let action = String(localized: "Try again")
+        var message = AttributedString(
+            String(format: String(localized: "Couldn’t load earlier messages · %@"), action))
+        message.foregroundColor = .secondary
+        if let range = message.range(of: action, options: .backwards) {
+            message[range].foregroundColor = .primary
+        }
+        return message
     }
 }
 #endif

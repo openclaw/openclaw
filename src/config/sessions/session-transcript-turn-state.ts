@@ -8,7 +8,6 @@ import type {
 import type { SqliteSessionTurnOptions } from "./session-turn.types.js";
 import type { InternalSessionEntry as SessionEntry } from "./types.js";
 
-/** Capture ordinary transcript admission state; execution authority remains live. */
 export function buildSessionTranscriptTurnExpectedState(
   entry: SessionEntry,
 ): SessionTranscriptTurnExpectedState {
@@ -123,7 +122,6 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
   };
 }
 
-/** Prepare the shared entry-selection policy without opening a database. */
 export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOptions) {
   const initialEntry = options.initialSessionEntry
     ? structuredClone(options.initialSessionEntry)
@@ -147,7 +145,6 @@ export function prepareSessionTranscriptTurnEntry(options: SqliteSessionTurnOpti
     ) {
       return undefined;
     }
-    // A prepared creation cannot adopt a row that appeared while admission was awaiting work.
     if (initialEntry) {
       return selected ? undefined : initialEntry;
     }

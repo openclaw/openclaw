@@ -6,7 +6,6 @@ import { registerPreferencesEnglish } from "./en-preferences.ts";
 import { registerSettingsSidebarEnglish } from "./en-settings-sidebar.ts";
 import { en } from "./en.ts";
 
-// Settings copy loads with its lazy page or search, not the startup shell.
 const enSettings = {
   languages: {
     en: "English",
@@ -51,12 +50,17 @@ const enSettings = {
       hiddenSessionSections: "Hidden session sections",
       showSessionSection: "Show",
     },
+    modelControls: {
+      decisionHelp:
+        "Handles structured choices and scores. Select a decision model to enable it; chat models are not used as fallback.",
+      decisionAgentHelp:
+        "Use the global decision model, choose an override, or disable decisions for this agent.",
+    },
   },
   agents: {
     createdBy: registerSettingsSidebarEnglish.catalog.agents.createdBy,
     defaults: {
       title: "Agent defaults",
-      description: "Defaults every agent inherits unless overridden.",
     },
     copyId: "Copy ID",
     setDefault: "Set default",
@@ -233,6 +237,20 @@ const enSettings = {
       collapsePreview: "Collapse preview",
       editFile: "Edit file",
       closePreview: "Close preview",
+      scriptsTitle: "Optional scripts",
+      scriptsHint:
+        "Scripts can run commands on your device. Read each one before you turn it on. You can leave them all off.",
+      scriptReview: "Review script",
+      scriptEnable: "Turn on script",
+      scriptEnabled: "On",
+      scriptConflict: "A file or folder already has this name. Keep it, or move it and try again.",
+      scriptFolderBlocked:
+        "This script needs a folder at “{path}”, but a file is there. Keep the file, or move it and try again.",
+      retryScripts: "Retry loading optional scripts",
+      scriptListFailed: "Couldn’t load optional scripts.",
+      scriptUnavailable: "This script can’t be displayed, so it stays off.",
+      scriptFailed: "Couldn’t open this script. Select “Review script” to try again.",
+      scriptEnableFailed: "Couldn’t turn on this script. Review it again.",
       coreFilesTitle: "Core files",
       coreFilesSubtitle: "Instructions for this agent’s behavior, identity, and tools.",
       workspace: "Workspace",
@@ -273,11 +291,9 @@ const enSettings = {
       stateNotConfigured: "Not configured",
       details: "Details",
       setUp: registerModelProviderAuthEnglish.catalog.channels.hub.setUp,
-      guidedSetup: "Guided step-by-step setup",
       openDetails: "Open details",
       lastMessageAgo: "Last message {ago}",
       browseAllTitle: "More channels…",
-      browseAllSubtitle: "Browse all channels, including plugins you can install.",
       runSetup: "Run setup",
       adminRequired: "You can view channels, but only admins can change them.",
       adminRequiredTooltip: "Admin access required to change channels.",
@@ -470,6 +486,7 @@ const enSettings = {
       voice: "Voice",
       customCommand: "Custom command…",
       groupCloud: "Cloud",
+      groupLocal: "Local",
       groupConfigured: "Configured",
       program: "Program",
       arguments: "Arguments (one per line)",
@@ -492,7 +509,7 @@ const enSettings = {
       notReady: "Not configured",
       unavailable: "Unavailable",
       unavailableHint: "Connect to the Gateway to check Talk readiness.",
-      catalogFailedHint: "Couldn’t check Talk readiness.",
+      catalogFailedHint: "Couldn’t check whether Talk is ready.",
     },
     provider: {
       custom: "Custom…",
@@ -514,7 +531,7 @@ const enSettings = {
       default: "Provider default",
       unsupported: "unsupported",
       unsupportedDefault:
-        "This saved voice is unavailable for the selected route. Provider default will be used.",
+        "The saved voice name doesn’t exactly match an available voice in this list.",
     },
     gptLive: {
       title: "GPT-Live",
@@ -524,29 +541,48 @@ const enSettings = {
     transcription: {
       title: "Speech to text",
       unavailableHint: "Connect to the Gateway to check speech-to-text readiness.",
-      failedHint: "Couldn’t check speech-to-text readiness.",
-      readyWithoutProvider: "A local transcription model is ready.",
-      localModels: "Local audio models",
+      failedHint: "Couldn’t check whether speech to text is ready.",
+      readyWithoutProvider: "Transcription is ready.",
+      useVoiceNotes: "Use voice note settings",
+      voiceNotesNotReady: "Check the voice notes model.",
+      voiceNotesHint: "Use the same audio model as voice notes.",
+      automaticHint: "Let the Gateway choose a provider.",
+      inheritedNotReady: "{provider} isn’t ready. {guidance}",
+      noneReady: "No provider is ready for automatic selection. Choose a provider to set it up.",
+      untested: "Setup found · Not tested",
+      localSetup: "Check local setup in Plugins.",
+      noKeyOwner: "Choose a system agent before adding a provider key.",
+      checkingSetup: "Checking setup options…",
+      setupFailed: "Couldn’t load setup options.",
+      retrySetup: "Retry dictation setup check",
+      retryVoiceNotes: "Retry voice note setup check",
+      checkAuth: "Check provider authentication.",
+      checkKey: "Check the API key in Models.",
+      checkEnvironment: "Check the API key on the Gateway.",
+      checkSetup: "Check provider setup in Plugins.",
+      unavailableProvider: "Provider not listed. Check Plugins or choose another provider.",
+      openPlugins: "Open Plugins",
       talkVoiceCall: "{provider} live transcription, set in Voice Call settings.",
       talkVoiceModel: "{provider}, set by the voice model in AI Agents settings.",
       talkAutomatic: "{provider} live transcription, picked automatically from your keys.",
       talkNotSetUp: "Not set up yet. Add a live transcription key in Voice Call settings.",
-      talkUsesVoiceNotes: "Uses the voice notes model below.",
-      talkUsesFallback: "Uses {provider}, because the voice notes model below isn’t ready.",
+      talkUsesVoiceNotes: "Uses the voice notes model.",
+      talkUsesFallback: "Uses {provider}, because the voice notes model isn’t ready.",
       talkUses: "Uses {provider}.",
       change: "Change",
       setUp: "Set up",
       voiceNotesTitle: "Voice notes",
       modelTitle: "Speech-to-text model",
       invalidModel:
-        "“{value}” isn’t a provider/model reference, so it wasn’t saved. Use provider/model, for example openrouter/openai/whisper-large-v3-turbo.",
+        "“{value}” wasn’t saved. Enter a model as provider/model, such as openrouter/openai/whisper-large-v3-turbo.",
       automatic: "Automatic",
       custom: "Other model (provider/model)",
       providerNotReady: "Not ready",
       providerNotReadyDescription:
         "{provider} can’t transcribe yet. It may need a key, which is added on Settings → Models, or it may not support speech to text.",
+      providerSignIn: "Check your {provider} sign-in in Models.",
       providerKeyOutsideModels:
-        "{provider} can’t transcribe yet. Models can’t add its key: set it in the Gateway’s environment, or pick another model.",
+        "{provider} isn’t ready for voice notes. Choose another model, or set its API key in the Gateway’s environment if it needs one.",
       openModels: "Open Models",
     },
   },
@@ -577,6 +613,10 @@ const enSettings = {
     unsupportedArray: "Unsupported array schema. Use Raw mode.",
     add: "Add",
     removeItem: "Remove item",
+    bindingRoute: "Route binding",
+    bindingAcp: "ACP binding",
+    bindingChannel: "{channel} · {kind}",
+    bindingDuplicate: "{label} (row {row})",
     customEntries: "Custom entries",
     addEntry: "Add entry",
     key: "Key",
@@ -584,7 +624,8 @@ const enSettings = {
     renameRejected: "Rename not applied. The original key was kept. {reason}",
     secretSaved: "Saved",
     secretUnsavedOnLeave: "{field} has unsaved changes",
-    secretDroppedOnConnectionChange: "{field} wasn't saved because the connection changed",
+    secretDroppedOnConnectionChange:
+      "OpenClaw cleared your draft for {field} because the connection changed. Check the Gateway before entering it again.",
     secretReview: "Review",
     renameDuplicateKey: "This key is already in use.",
     renameInvalidKey: "Enter a key this setting allows.",
@@ -722,6 +763,14 @@ const enSettings = {
     },
   },
   agentTools: {
+    sshMachines: "SSH machines",
+    sshAccess: "Machine access",
+    sshAll: "All saved machines",
+    sshSelected: "Selected only",
+    sshAllHint: "Includes machines you save later. Command rules still apply.",
+    sshNone: "No machines allowed. New machines stay off until you select them.",
+    sshSelectedHint: "Only machines you turn on are allowed. Command rules still apply.",
+    sshRemoved: "No longer saved. Turn off to remove from this list.",
     pluginSource: "Plugin",
     channelSource: "Channel: {id}",
     channel: "Channel",
@@ -817,7 +866,7 @@ const enSettings = {
       "Configure a provider for OpenClaw web search. External harnesses may also supply their own search tools.",
     configured: "Configured",
     pluginUnavailable: "Enable plugin to use",
-    pluginMissing: "Install plugin to use",
+    pluginMissing: "Plugin required",
     testInChat: "Test in chat",
     testInChatHint: "Open a new session with this agent and model. Nothing is sent automatically.",
     needsSetup: "Needs setup",
@@ -881,12 +930,12 @@ const enSettings = {
       p99: "p99",
       p99Hint: "99% of measured pings completed in this time or less.",
       unit: "ms",
-      failed: "Last ping failed. Retrying…",
+      failed: "The last Gateway ping failed. OpenClaw will try again.",
       unavailable: "Ping isn’t available for this connection.",
     },
     activity: {
       title: "Gateway activity",
-      failed: "Couldn’t refresh activity. Retrying…",
+      failed: "Couldn’t refresh activity. OpenClaw will try again.",
       unavailable: "Host activity isn’t available for this connection.",
       offline: "Reconnect to see activity.",
     },
@@ -919,7 +968,6 @@ const enSettings = {
       trustedProxy: "Authenticated via trusted proxy.",
       trustedProxyStatus: "Trusted proxy",
       sessionKey: "Default session",
-      sessionKeyHint: "Save the session to open in this browser without reconnecting.",
       saved: "Saved",
       unsavedHint: "Connection changes haven’t been applied.",
       applyReconnect: "Apply and reconnect",
@@ -1019,7 +1067,8 @@ const enSettings = {
       buildReused: "Reusing the build already in progress",
       capacity:
         "The cloud device pool has no room for this build. Wait for space, or raise the pool limit under Advanced if you can edit it.",
-      invalidProject: "Couldn’t build the snapshot. Choose a local Git checkout with a commit.",
+      invalidProject:
+        "Couldn’t build the snapshot. On the computer running OpenClaw, check the repository’s root folder and make sure its latest commit contains files.",
       invalidProfile:
         "Couldn’t build the snapshot. Choose an available cloud device that supports project preparation, or check its settings.",
       cancelBuild: "Cancel build",
@@ -1067,7 +1116,7 @@ const enSettings = {
     settingsSaved: "Saved. Changes apply without restarting the Gateway.",
     adminRequired: "You need admin access to manage cloud device profiles.",
     reconnectRequired: "Reconnect to manage cloud device profiles.",
-    unavailableAccess: "Cloud devices aren’t available with your current access.",
+    unavailableAccess: "This connection doesn’t support changing cloud device settings.",
     catalogFailed: "Couldn’t load cloud device profiles. Try again. {error}",
     providerFact: "Provider: {provider}",
     backendFact: "Crabbox backend: {backend}",
@@ -1159,6 +1208,11 @@ const enSettings = {
       saveFailed:
         "OpenClaw couldn’t confirm your cloud device settings were saved. Check what’s saved before trying again.",
       deleteFailed: "Couldn’t delete the profile. Reload the page and try again.",
+      poolNotStarted: "Saving the pool limit didn’t start. Try again.",
+      retentionNotStarted: "Saving the snapshot retention policy didn’t start. Try again.",
+      repositoryNotStarted: "Changing this repository’s default profile didn’t start. Try again.",
+      profileSaveNotStarted: "Saving the cloud device profile didn’t start. Try again.",
+      profileDeleteNotStarted: "Deleting {profile} didn’t start. Try again.",
     },
   },
   modelProviders: {
@@ -1181,7 +1235,7 @@ const enSettings = {
       setupDescription:
         "Choose how to connect. Setup can also verify and select a model for this agent.",
       done: "Provider credentials saved.",
-      statusRefreshFailed: "Sign-in saved, but refreshing status failed. Retry",
+      statusRefreshFailed: "Couldn’t refresh provider status. Select Retry to check again.",
       startChat: "Start a new chat with {model}",
       modelReady: "{model} is ready for your agent.",
       missingSelection:
@@ -1216,16 +1270,53 @@ const enSettings = {
       discover: "Find local models",
     },
     noMatches: "No providers match your search.",
+    pull: {
+      title: "Pull a model",
+      description:
+        "Ask the llmman or Ollama server this Gateway uses to download a model. Nothing downloads until you press Pull.",
+      provider: "Server",
+      providerLlmman: "llmman",
+      providerOllama: "Ollama",
+      model: "Model",
+      modelPlaceholder: "qwen3.8, gemma4:e4b or hf.co/org/model",
+      search: "Search llmman models",
+      searchPlaceholder: "Search Docker Hub and Hugging Face",
+      searching: "Searching…",
+      searchEmpty: "No models found.",
+      searchRetry: "Retry search",
+      searchDockerHub: "Docker Hub",
+      searchHuggingFace: "Hugging Face",
+      searchPulls: "{count} pulls",
+      searchFit: "{percent}% of the llmman server's model memory",
+      button: "Pull",
+      cancel: "Cancel",
+      cancelling: "Cancelling…",
+      stopWatching: "Stop watching",
+      stoppingWatch: "Stopping…",
+      preparing: "Starting the download…",
+      progressLabel: "Download progress for {model}",
+      bytes: "{completed} of {total}",
+      succeeded: "{model} was pulled to {provider}. The model lists on this page are refreshed.",
+      failed:
+        "Could not pull {model} ({reason}). Check that the {provider} server is running, reachable and has free disk space, then press Pull again.",
+      cancelled: "Pull of {model} was cancelled.",
+      detached:
+        "Stopped watching {model}. {provider} may still be downloading it; check the {provider} server.",
+      cancelFailed: "Could not cancel the pull: {reason}",
+      stopWatchingFailed: "Could not stop watching the pull: {reason}",
+      unexpectedReply: "The Gateway sent an unexpected reply.",
+    },
     updated: "Updated {time}",
     status: {
       ok: "Signed in",
       ready: "Ready",
       expiring: "Expiring",
       expired: "Expired",
-      missing: "Not signed in",
+      missing: "A credential needs attention",
       apiKey: registerModelProviderAuthEnglish.catalog.modelProviders.status.apiKey,
-      denied: "Credentials rejected",
+      denied: "Can’t access the provider’s model list",
       signInExpired: "Sign-in expired",
+      accessUnconfirmed: "Access unconfirmed",
       refreshing: "Refreshing",
       managedExternally: "Managed externally",
       configured: "Account added",
@@ -1233,13 +1324,14 @@ const enSettings = {
     },
     expiresIn: "Account access expires in {time}",
     signInAgainBy: "Sign in again by {day}",
-    accessTokenExpiresIn: "Access token expires in {time}",
     accessTokenExpired: "Access token expired",
-    accessTokenExpiryHelp: "Access-token expiry alone does not mean you need to sign in again.",
     models: "{count} models",
     modelOne: "1 model",
     modelsAvailable: "{available} of {count} models available",
     modelsAvailableOne: "{available} of 1 model available",
+    modelAvailabilityUnknown: "1 model · availability unknown",
+    modelsAvailabilityUnknown: "{count} models · availability unknown",
+    modelsAvailabilityPartial: "{count} models · {available} available · {unknown} unknown",
     noStats: "No live usage data reported by this provider.",
     viewUsage: "View usage",
     row: {
@@ -1277,10 +1369,7 @@ const enSettings = {
     },
     profiles: {
       title: "Accounts",
-      kindApiKey: "API key",
-      kindToken: "Access token",
-      kindOauth: "Signed-in account",
-      kindNumbered: "{kind} {number}",
+      ...registerModelProviderAuthEnglish.catalog.modelProviders.profiles,
       accounts: "{count} accounts",
       reorderHint: "Drag to reorder",
       reorder: "Reorder {account}, position {position}",
@@ -1295,7 +1384,8 @@ const enSettings = {
       clearConfigOrderHint:
         "Remove auth.order.{provider} from the Gateway configuration for all agents. An agent with its own custom order keeps it. Accounts stay connected.",
       clearConfigOrderNote: "Removed auth.order.{provider}.",
-      clearConfigOrderChanged: "auth.order.{provider} is no longer in the Gateway configuration.",
+      clearConfigOrderChanged:
+        "OpenClaw couldn’t find an account order for {provider} in the configuration it read.",
       addAccount: "Add account",
       signInAgain: "Sign in again",
       signInAgainFor: "Sign in again as {account}",
@@ -1317,17 +1407,22 @@ const enSettings = {
       set: "Set API key",
       replace: "Replace",
       replaceNamed: "Replace API key",
+      replaceFor: "Replace the API key for {account}",
+      configAndAccount: "Provider settings and {account}",
       saved: "API key saved.",
+      outsideOrder: "{name} is saved but hasn’t been tested. OpenClaw won’t use it automatically.",
+      outsideOrderHelp: "Learn more about including this key in Account priority",
       verified: "API key saved and verified.",
       checking: "Checking…",
-      checkFailed: "The provider didn’t accept this key. Enter a different one.",
+      checkFailed:
+        "OpenClaw couldn’t verify access with this key. Check the key and its permissions.",
       checkBillingFailed:
         "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then use Test access to try again.",
       checkInconclusive:
         "API key saved, but the check didn’t finish. {reason} Use Test access to try again.",
       checkUnavailable:
         "API key saved, but OpenClaw couldn’t check it. Use Test access to try again.",
-      authModeBlocked: "API key changes aren’t available with the current sign-in method.",
+      authModeBlocked: "This provider isn’t set up to use an API key.",
     },
     voice: {
       title: "Talk, speech, and transcription",
@@ -1344,13 +1439,14 @@ const enSettings = {
       failed: "Could not verify access to {provider}.",
       latency: "Request round-trip: {ms} ms",
       status: {
+        skipped: "Not checked",
         ok: "Access verified",
-        auth: "Authentication failed",
-        rate_limit: "Rate limited",
+        auth: "Authentication not verified",
+        rate_limit: "Rate or capacity limit",
         billing: "Billing problem",
         timeout: "Timed out",
-        format: "Invalid response",
-        unknown: "Access failed",
+        format: "Model, request, or response issue",
+        unknown: "Access check failed",
         no_model: "No models available",
         partial: "Access verified with warnings",
       },
@@ -1365,7 +1461,6 @@ const enSettings = {
       title: "Sign out of {account}?",
       confirm:
         "The saved sign-in for {provider} is removed from OpenClaw. You can add this account again later.",
-      loggingOut: "Signing out…",
       done: "Signed out",
       deviceAction: "Sign out on this device",
       deviceActionFor: "Sign out {account} on this device",
@@ -1407,7 +1502,7 @@ const enSettings = {
       verified: "Added {provider}. Access verified.",
       ready: "Added {provider}. {model} is ready to chat.",
       billingFailed:
-        "API key saved, but the account couldn’t be used. {reason} Check the provider’s billing or quota, then save again.",
+        "API key saved, but setup reported a billing issue. {reason} Check the provider’s billing or quota, then save again.",
     },
     defaults: {
       title: "Defaults for all agents",
@@ -1476,7 +1571,7 @@ const enSettings = {
       signInCommandHint:
         "Run {command} in a terminal on the computer running OpenClaw to sign in, then check again.",
       updateCommandHint:
-        "{name} could not list models. Update it with {command} in a terminal on the computer running OpenClaw, then check again.",
+        "OpenClaw couldn’t list models for {name}. Use the refresh button beside Installed agents to check again. Optional app update: run {command} in a terminal on the computer running OpenClaw.",
       discoveryHint:
         "Open {name} on the computer running OpenClaw and check its access and sign-in, then check again.",
       toggle: "Use {name}",
@@ -1487,7 +1582,7 @@ const enSettings = {
       note: "Update installed agents from the OpenClaw app",
       enabled: "{name} is enabled.",
       sessionExpired:
-        "This setup session ended. Close this dialog and check the installed agent status.",
+        "This setup session ended. Close this dialog, then check the agent’s status under Installed agents.",
     },
     readOnly: {
       disconnected: "Reconnect to change model settings.",
@@ -1514,17 +1609,15 @@ const enSettings = {
     installKind: {
       package: "Package",
       git: "Git checkout",
+      host: "Host-managed",
       immutable: "Immutable release",
       unknown: "Unknown",
     },
     page: {
       channel: "Release channel",
-      channelDescription: "Choose which OpenClaw release track this Gateway follows.",
       checkForUpdates: "Check for updates",
-      checkForUpdatesDescription: "Periodically check for new versions and show update notices.",
       automaticUpdates: "Automatic updates",
-      automaticUpdatesDescription:
-        "Schedule available updates automatically. Dev auto-updates apply to git checkouts.",
+      automaticUpdatesDescription: "Automatic Dev updates require a Git checkout.",
       schedule: "Update schedule",
       scheduleDescription:
         "Times use the Gateway host's timezone, not this browser's. This controls when an update starts; rollout delays, idle checks, and the countdown still apply.",
@@ -1555,6 +1648,9 @@ const enSettings = {
       checksDisabledAutomaticHint: "Turn on Check for updates to resume automatic updates.",
       statusTitle: "Update status",
       hostManaged: "Updates are managed by the app or host that runs this Gateway.",
+      managedBy: "Managed by {name}",
+      managedByHost: "Managed by your host",
+      hostUpdateHint: "Update this Gateway through the app or host that runs it.",
       commits: "Commits",
       statusUnavailable: "Update status unavailable",
       gitCommitAhead: "{count} commit ahead of tracked upstream",
@@ -1617,7 +1713,6 @@ const enSettings = {
       keepGatewayRunning: "Keep OpenClaw running when the app is closed",
       keepGatewayRunningHint:
         "Runs the Gateway as a background service so channels and automations keep working after you quit OpenClaw.",
-      keepGatewayRunningFailed: "Couldn’t change whether OpenClaw stays running. Try again.",
       quickChat: "Quick chat enabled",
       quickChatHint:
         "Show a floating composer for quick messages, summoned with a global shortcut.",
@@ -1722,7 +1817,8 @@ const enSettings = {
         "Copy cookies from a Chrome-family profile into an isolated managed profile.",
       importBrowserLogins: "Import browser logins…",
       cookieSync: "Cookie sync",
-      cookieSyncUnavailable: "Cookie sync requires remote mode with an external OpenClaw CLI.",
+      cookieSyncUnavailable:
+        "Cookie sync requires a remote Gateway connection and the OpenClaw CLI on this Mac.",
       cookieSyncEnabled: "Sync cookies to the remote computer",
       cookieSyncHint:
         "Continuously copy this Mac's logged-in cookies for the domains below into the remote OpenClaw browser profile. Off by default.",
@@ -1734,7 +1830,7 @@ const enSettings = {
       targetProfile: "Target profile",
       targetProfileHint: "Managed profile on the remote computer that receives the cookies.",
       syncStatus: "Cookie sync status",
-      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Error" },
+      syncStates: { off: "Off", idle: "Idle", running: "Syncing", error: "Sync failed" },
       developer: "Developer",
       debugTools: "Show Debug tools",
       debugWindow: "Debug window",
@@ -1801,7 +1897,7 @@ const enSettings = {
     deviceTalk: {
       wakeEnabled: "Voice wake",
       unsupported:
-        "Voice wake is unavailable on this Mac. It requires macOS 26 or newer and on-device recognition for the selected language.",
+        "Voice wake needs macOS 26 or later and on-device speech recognition for your primary language.",
       unsupportedDevice: "Voice wake is unavailable on this device.",
       talkEnabled: "Talk mode",
       talkButtonEnabled: "Show Talk button",
@@ -1831,7 +1927,7 @@ const enSettings = {
       microphoneTest: "Test microphone…",
       triggerWords: "Trigger words",
       triggerWordsHint: "All devices on this Gateway",
-      triggerWordsUnavailable: "Voice wake trigger editing is not enabled on this Gateway.",
+      triggerWordsUnavailable: "Trigger words aren’t available with this connection.",
       triggerWordsError: "Couldn’t save trigger words. Try again. {error}",
       triggerWordsLoadError: "Couldn’t load trigger words. Try again. {error}",
       triggerWordsSaveFailed:
@@ -1854,6 +1950,7 @@ const enSettings = {
         "Node.js is for trusted code; its VM is not a security sandbox. QuickJS runs code in an isolated WebAssembly runtime. Calls through OpenClaw tools use the same permissions. Applies to future replies; agent overrides take precedence.",
       executorNode: "Node.js (default)",
       executorQuickjs: "QuickJS (isolated)",
+      executorQuickjsGuests: "Choose QuickJS to let invited guests use Code Mode.",
       toolSearch: "Tool Search",
       toolSearchDescription:
         "Defer tool schemas and discover tools on demand. Enabled by default with structured tool calls. Code Mode takes precedence when engaged; native harness tool surfaces remain independent. Applies to future replies.",
@@ -1969,7 +2066,8 @@ const enSettings = {
       title: "Push notifications",
       nativeTitle: "Notifications",
       gatewayAccess: "Notification access",
-      gatewayAccessRequired: "You don’t have access to manage browser notifications.",
+      gatewayAccessRequired:
+        "You need write access to this Gateway to manage browser notifications.",
       gatewayDisconnected: "Reconnect to manage browser notifications.",
       localSubscription: "Browser subscription only",
       unavailableHint: "This browser doesn’t support notifications.",
@@ -2047,7 +2145,7 @@ const enSettings = {
       chatAppsHint:
         "Send notifications as direct messages to your linked chat accounts. Each account is off until you turn it on, and uses the account defaults above unless you override them.",
       chatAppsAccountHint: "Direct messages from the {account} account",
-      chatAppsUnreachable: "Not delivered: {reason}",
+      chatAppsUnreachable: "Notification issue reported: {reason}",
       chatAppsDetail: "Message detail",
       chatAppsNone: "No linked chat accounts",
       chatAppsNoneHint: "Link a chat account to your profile to receive notifications there.",
@@ -2065,9 +2163,10 @@ const enSettings = {
     appearance: {
       customTheme: "Custom",
       themeImport: {
-        invalidLink: "Unsupported tweakcn link. Expected a theme share URL.",
-        invalidToken: "Unsupported tweakcn token: {token}",
-        missingToken: "tweakcn theme is missing required token: {token}",
+        invalidLink:
+          "OpenClaw can’t read the theme ID in this link. Copy the theme’s Share link from tweakcn.",
+        invalidToken: "OpenClaw can’t use the theme’s {token} value.",
+        missingToken: "The theme is missing a required value: {token}.",
       },
       intro: "Choose how OpenClaw looks in this browser. Preferences stay here unless noted.",
       languageAndText: "Language and text",
@@ -2081,7 +2180,6 @@ const enSettings = {
         source: "Artwork",
         presentation: "Style",
         faded: "Faded",
-        fadedHint: "Fades into a quiet reading area.",
         "full-bleed": "Full bleed",
         "full-bleedHint": "Edge-to-edge artwork with text contrast protected.",
         placementOffHint: "Both pages are off. Adjust the preview above, then enable a page here.",
@@ -2099,16 +2197,17 @@ const enSettings = {
         newSession: "New session page",
         sessions: "Sessions",
         visibility: "Image visibility",
-        visibilityHint: "Adjust to preview. Esc to dismiss.",
+        visibilityHint: "Press Esc to close the preview.",
 
         browserOnly: "Saved in this browser. Connect with a personal profile to upload an image.",
-        profileRequired: "Connect with a personal profile to save a custom image.",
+        profileRequired:
+          "Connect with a personal profile to add, replace, or remove a custom background image.",
         readOnly: "You need permission to edit your profile to upload images.",
         uploading: "Preparing your image…",
         removing: "Removing your image…",
-        saveFailed: "Couldn’t save your background. Check your connection and try again.",
-        unavailable: "Couldn’t load your background image. Choose another image or try again.",
-        invalidFile: "Choose a JPEG, PNG, or WebP image within the upload size limit.",
+        saveFailed: "There was a problem updating your background.",
+        unavailable: "Couldn’t load the background image preview. Reopen Appearance to try again.",
+        invalidFile: "Choose a nonempty JPEG, PNG, or WebP image up to 8 MiB.",
         conflict: "Your background changed elsewhere. Check the current selection and try again.",
         private: "Only your view · saved to your profile.",
       },
@@ -2156,20 +2255,22 @@ const enSettings = {
         pink: "Pink",
         slate: "Slate",
       },
-      importFailed: "Couldn’t import the theme. Check the link and try again.",
+      importFailed: "There was a problem importing the theme.",
       importErrors: {
         empty: "Paste a tweakcn theme link.",
-        invalidUrl: "Enter a complete tweakcn URL.",
+        invalidUrl: "Enter a tweakcn theme link or a theme ID.",
         unsupportedHost: "Use a theme link from tweakcn.com.",
         unsupportedLink: "Use a tweakcn theme share link.",
         responseUrl: "tweakcn returned an unexpected response URL.",
         redirect: "tweakcn redirected to an unexpected URL.",
         http: "tweakcn returned HTTP {status}.",
-        tooLarge: "The theme file is too large.",
+        tooLarge: "This theme file exceeds the 200 KB limit. Try a different theme.",
         unreadable: "tweakcn returned an unreadable theme file.",
-        invalidJson: "tweakcn returned invalid JSON.",
-        invalidTheme: "tweakcn returned an invalid theme file.",
-        timeout: "The request to tweakcn timed out.",
+        invalidJson:
+          "tweakcn sent a response in a format OpenClaw couldn’t read. Try a different theme.",
+        invalidTheme:
+          "The theme file doesn’t have the settings OpenClaw expects. Try a different theme.",
+        timeout: "The theme download from tweakcn took too long. Try importing again.",
       },
       importedTheme: "Imported theme",
       import: "Import",
@@ -2242,11 +2343,11 @@ const enSettings = {
       modelAuto: "auto ({model})",
       modelConfigured: "configured ({model})",
       modelDisabled: "disabled",
-      modelUnavailable: "Utility model status unavailable",
+      modelUnavailable: "OpenClaw can’t show the default small model for this Gateway.",
       modelNotLoaded: "Utility model status not loaded",
       modelPicker: "Small model",
       modelPickerHint: "Used for observer digests and other short utility tasks.",
-      modelCatalogUnavailable: "Explicit model catalog unavailable",
+      modelCatalogUnavailable: "OpenClaw can’t show the list of individual models.",
       auto: "Auto (provider default)",
       disabled: "Disabled",
       toggleNote: "Update the session observer",
@@ -2257,7 +2358,7 @@ const enSettings = {
       gateway: "Gateway",
       status: "Status",
     },
-    readRestricted: "These settings are managed by Gateway operators.",
+    readRestricted: "These settings require Gateway admin access. Ask an admin for help.",
     readDisconnected: "Reconnect to load these Gateway settings.",
     root: "<root>",
     itemCount: "[{count} item]",
@@ -2287,12 +2388,13 @@ const enSettings = {
     autoSaveConflict: registerSettingsSidebarEnglish.catalog.configView.autoSaveConflict,
     retry: registerSettingsSidebarEnglish.catalog.configView.retry,
     applyChanges: registerSettingsSidebarEnglish.catalog.configView.applyChanges,
-    reloadBlocked: en.configView.reloadBlocked,
+    reloadBlocked: registerSettingsSidebarEnglish.catalog.configView.reloadBlocked,
     rawDraftBlocksApply: registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksApply,
     rawDraftBlocksFormEdit:
       registerSettingsSidebarEnglish.catalog.configView.rawDraftBlocksFormEdit,
     rawDraftUnverified: registerSettingsSidebarEnglish.catalog.configView.rawDraftUnverified,
-    invalidConfig: "Your configuration is invalid. Some settings may not work as expected.",
+    invalidConfig:
+      "OpenClaw couldn’t validate the saved Gateway settings. Some settings may not work as expected.",
     dismissWarning: "Dismiss warning",
     viewPendingChangesRaw: "View pending changes",
     hideEnvValues: "Hide environment values",
@@ -2319,7 +2421,7 @@ const enSettings = {
     rawDiscard: "Discard",
     rawDraftPendingFormTitle:
       "Unsaved raw config edits — save or discard them before switching to Form.",
-    rawDiffUnavailable: "Changes detected (JSON diff not available)",
+    rawDiffUnavailable: "Your draft text changed. No comparison is available.",
     rawConfig: "Raw config (JSON/JSON5)",
     sessionSources: {
       title: "Session sources",
@@ -2378,6 +2480,7 @@ const enSettings = {
     sessionStorage: {
       title: "Session storage",
       description: "Chat counts and disk usage across agent databases.",
+      limits: "Session maintenance limits",
       transcripts: "Chats",
       transcriptCounts: "{hot} uncompressed · {cold} archived",
       database: "Databases",
@@ -2396,7 +2499,7 @@ const enSettings = {
       runningProgress: "{archived} chats archived · {externalized} archives moved to files",
       externalized: "{count} compressed archives moved from the database to files.",
       idle: "Idle",
-      failed: "Needs attention",
+      failed: "Maintenance failed",
       adminRequired: "You need admin access to inspect session storage.",
       disconnected: "Reconnect to inspect session storage.",
       automatic: "Automatic archival",
@@ -2416,10 +2519,42 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    upgrade: {
+      title: "Knowledge is available",
+      blocked: "Can’t switch to Knowledge",
+      unsuccessful: "Couldn’t switch to Knowledge",
+      retry: "Try again",
+      check: "Check your memory import",
+      description:
+        "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
+      guide: "How Knowledge works",
+      importDetails:
+        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+      privateChats: "Past private chats aren’t searched automatically.",
+      pending:
+        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restart:
+        "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
+      paths:
+        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
+      sessions:
+        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
+      notes:
+        "Memory Core is still on. This import copies text notes, but some memories use other file types. Keep Memory Core to search them.",
+      deferred: "Knowledge couldn’t start.",
+      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      restored: "Memory Core is back on. {reason} Your originals are safe.",
+      restorePending: "{reason} Your original memories are safe.",
+      switch: "Switch to Knowledge",
+      switching: "Switching to Knowledge…",
+      failed:
+        "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
+      importFailed:
+        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
+    },
     tabs: {
       overview: "Overview",
       memories: "Memories",
-      dreams: "Dreams",
       settings: "Settings",
     },
 
@@ -2458,89 +2593,6 @@ const enSettings = {
     import: {
       title: "Import",
     },
-    dreaming: {
-      title: "Dreaming",
-      intro:
-        "Dreaming uses one automation for all agents. These settings apply to every agent and are managed by the {plugin} plugin.",
-      frequency: {
-        label: "Schedule (cron)",
-        help: "Schedule for the full dreaming sweep (light, REM, then deep). Leave empty for the plugin default.",
-      },
-      timezone: {
-        label: "Timezone",
-        help: "IANA timezone used to interpret the cron cadence.",
-        default: "Gateway local timezone",
-      },
-      model: {
-        label: "Dreaming model",
-        help: "Provider/model override for dream diary narration. Requires subagent model overrides to be allowed.",
-        placeholder: "anthropic/claude-sonnet-4-6",
-        default: "Agent model",
-      },
-      verboseLogging: {
-        label: "Verbose logging",
-        help: "Log each dreaming phase in detail. Useful when tuning thresholds.",
-      },
-      storage: {
-        title: "Storage",
-        description: "Where promoted memories and dreaming reports are written.",
-        modeLabel: "Storage mode",
-        modeHelp: "Inline writes into the memory file; separate keeps a dedicated report file.",
-        modes: {
-          inline: "Inline",
-          separate: "Separate",
-          both: "Both",
-        },
-        separateReportsLabel: "Separate reports",
-        separateReportsHelp: "Keep dreaming reports out of the main memory file.",
-      },
-      phases: {
-        title: "Phases",
-        light: {
-          title: "Light phase",
-          description: "Cheap recent-activity pass that stages replay candidates.",
-        },
-        deep: {
-          title: "Deep phase",
-          description: "Scored promotion pass that graduates short-term entries into memory.",
-        },
-        rem: {
-          title: "REM phase",
-          description: "Pattern pass that looks for recurring themes across the lookback window.",
-        },
-      },
-      phaseFields: {
-        enabled: "Enabled",
-        enabledHelp: "Run this phase during the sweep.",
-        lookbackDays: "Lookback days",
-        lookbackDaysHelp: "How far back this phase reads. Leave empty for the plugin default.",
-        limit: "Limit",
-        limitHelp: "Maximum entries this phase processes per run.",
-        dedupeSimilarity: "Dedupe similarity",
-        dedupeSimilarityHelp: "Similarity above which two candidates are treated as duplicates.",
-        minScore: "Minimum score",
-        minScoreHelp: "Promotion score an entry must reach.",
-        minRecallCount: "Minimum recalls",
-        minRecallCountHelp: "How often an entry must be recalled before it can be promoted.",
-        minUniqueQueries: "Minimum unique queries",
-        minUniqueQueriesHelp: "How many distinct queries must have surfaced the entry.",
-        recencyHalfLifeDays: "Recency half-life (days)",
-        recencyHalfLifeDaysHelp: "How quickly older recall signals lose weight.",
-        maxAgeDays: "Maximum age (days)",
-        maxAgeDaysHelp: "Ignore short-term entries older than this.",
-        maxPromotedSnippetTokens: "Max promoted snippet tokens",
-        maxPromotedSnippetTokensHelp:
-          "Token budget for each promoted snippet. Provenance stays attached.",
-        minPatternStrength: "Minimum pattern strength",
-        minPatternStrengthHelp: "Strength a recurring pattern must reach to be reported.",
-      },
-      unsupported: {
-        title: "Dreaming settings",
-        rowTitle: "Not available for this engine",
-        description:
-          "The {plugin} plugin owns the memory slot and its config schema has no dreaming section, so these settings cannot be stored. Switch the engine above to edit them.",
-      },
-    },
   },
 } satisfies TranslationMap;
 
@@ -2559,15 +2611,15 @@ export const registerSettingsEnglish = Object.assign(
     en.memoryPage = enSettings.memoryPage;
     en.modelProviders = enSettings.modelProviders;
     en.searchPage = enSettings.searchPage;
-    // Extend the shared objects: eager save/update copy and existing readers survive.
     en.cloudWorkersPage = enSettings.cloudWorkersPage;
     Object.assign(en.connection, enSettings.connection);
     Object.assign(en.configPage, enSettings.configPage);
     Object.assign(en.configView, enSettings.configView);
     Object.assign(en.updates, enSettings.updates);
     Object.assign(en.languages, enSettings.languages);
-    const { sidebar, ...chat } = enSettings.chat;
+    const { modelControls, sidebar, ...chat } = enSettings.chat;
     Object.assign(en.chat, chat);
+    Object.assign(en.chat.modelControls, modelControls);
     Object.assign(en.chat.sidebar, sidebar);
   },
   { catalog: enSettings },

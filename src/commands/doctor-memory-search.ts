@@ -226,6 +226,15 @@ export async function noteMemorySearchHealth(
   cfg: OpenClawConfig,
   opts?: MemorySearchHealthOptions,
 ): Promise<void> {
+  if (
+    cfg.agents?.defaults?.workspaceFileMode ||
+    Object.values(cfg.agents?.entries ?? {}).some((agent) => agent.workspaceFileMode)
+  ) {
+    note(
+      "Bundled memory no longer uses workspaceFileMode. New session imports are private (0600). Existing files keep their permissions.",
+      "Memory file permissions",
+    );
+  }
   await inspectMemorySearchHealth(cfg, opts ?? {}, ({ text }) => note(text, "Memory search"));
 }
 
@@ -290,7 +299,6 @@ async function inspectMemorySearchHealth(
         .trim();
       emit({
         text,
-        // Labeled disabled-agent notes have historically remained lint warnings.
         finding:
           informational || (disabled && !labelAgents)
             ? null
@@ -361,8 +369,6 @@ async function inspectMemorySearchHealthForAgent(
     );
     return;
   }
-  // Resolve the owner only where Memory Core's checks need it, so these early
-  // returns never load the slot plugin.
   const backendConfig = resolveActiveMemoryBackendConfig({ cfg, agentId });
   if (backendConfig?.backend === "provider-runtime") {
     let memoryProvider: Awaited<ReturnType<typeof getActiveMemoryProviderCore>>["provider"] = null;
@@ -574,7 +580,6 @@ async function inspectMemorySearchHealthForAgent(
     if (opts?.gatewayMemoryProbe?.checked && opts.gatewayMemoryProbe.ready) {
       return;
     }
-    // Shallow probes are intentionally skipped; transport timeouts still warrant a warning.
     if (opts?.gatewayMemoryProbe?.skipped) {
       return;
     }
@@ -636,9 +641,6 @@ function hasLocalEmbeddings(local: { modelPath?: string }): boolean {
   if (!modelPath) {
     return false;
   }
-  // Remote/downloadable models (hf: or http:) aren't pre-resolved on disk,
-  // so we can't confirm availability without a network call. Treat as
-  // potentially available — the user configured it intentionally.
   if (/^(hf:|https?:)/i.test(modelPath)) {
     return true;
   }

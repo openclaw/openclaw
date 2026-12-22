@@ -249,7 +249,6 @@ describe("MemoryImportPage", () => {
     );
     const context = createContext(request);
     const agents = createAgentCapability(context.gateway);
-    // The application shell owns the initial shared roster request.
     const initial = agents.ensureList();
     const page = await mountPage({ ...context, agents });
     try {
@@ -322,13 +321,54 @@ describe("MemoryImportPage", () => {
       type: "hello-ok",
       protocol: 1,
       auth: { role: "operator", scopes: ["operator.read", "operator.write"] },
-      features: { methods: ["migrations.memory.plan"] },
+      features: { methods: ["migrations.memory.plan", "memory.sessionBackfill.preview.markdown"] },
     } as ApplicationGatewaySnapshot["hello"];
     const page = await mountPage(context);
 
     flush();
     expect(request).not.toHaveBeenCalled();
     expect(page.textContent).toContain("You need admin access to import memory.");
+    expect(page.querySelector("[data-test-id='memory-session-backfill']")).toBeNull();
+  });
+
+  it.each([
+    {
+      catalog: "legacy staging only",
+      methods: [
+        "migrations.memory.plan",
+        "memory.sessionBackfill.preview",
+        "memory.sessionBackfill.apply",
+        "memory.sessionBackfill.rollback",
+      ],
+      showNotice: true,
+    },
+    { catalog: "explicitly absent", methods: ["migrations.memory.plan"], showNotice: true },
+    { catalog: "unknown", methods: undefined, showNotice: false },
+    {
+      catalog: "advertised",
+      methods: ["migrations.memory.plan", "memory.sessionBackfill.preview.markdown"],
+      showNotice: false,
+    },
+  ])("renders past-session import when Preview is $catalog", async ({ methods, showNotice }) => {
+    const request = createRequest({ "migrations.memory.plan": () => createPlan() });
+    const context = createContext(request);
+    context.gateway.snapshot.hello = methods
+      ? gatewayHelloForMethods(methods)
+      : { ...gatewayHelloForMethods([]), features: {} };
+    const page = await mountPage(context);
+    const section = page.querySelector("[data-test-id='memory-session-backfill']");
+    expect(section?.textContent).toContain("From past sessions");
+    const unavailable = "Importing from past sessions isn’t available on this Gateway.";
+    if (showNotice) {
+      expect(section?.textContent).toContain(unavailable);
+      for (const operation of ["preview", "apply", "rollback"]) {
+        expect(findButton(page, "backfill-" + operation)).toBeNull();
+      }
+    } else {
+      expect(section?.textContent).not.toContain(unavailable);
+      expect(findButton(page, "backfill-preview")?.disabled).toBe(false);
+    }
+    expect(request.mock.calls.map(([method]) => method)).toEqual(["migrations.memory.plan"]);
   });
 
   it("keeps a failed plan stable until the operator explicitly refreshes", async () => {
@@ -464,7 +504,7 @@ describe("MemoryImportPage", () => {
     });
     const request = createRequest({
       "migrations.memory.plan": (params) => ({ ...plan, agentId: params.agentId ?? "research" }),
-      "memory.sessionBackfill.preview": () => ({
+      "memory.sessionBackfill.preview.markdown": () => ({
         days: 1,
         candidates: 1,
         staged: 0,
@@ -552,7 +592,7 @@ describe("MemoryImportPage", () => {
       });
       const context = createContext(request);
       context.gateway.snapshot.selfUser = { id: "first", name: "First" };
-      const hello = gatewayHelloForMethods(["memory.sessionBackfill.preview"]);
+      const hello = gatewayHelloForMethods(["memory.sessionBackfill.preview.markdown"]);
       context.gateway.snapshot.hello = {
         ...hello,
         auth: { ...hello.auth, recoveryScope: "first" },
@@ -571,7 +611,6 @@ describe("MemoryImportPage", () => {
         };
       }
       context.notify();
-      // A retained button cannot submit the previous identity's confirmation before rendering catches up.
       confirm.click();
       expect(request.mock.calls.every(([method]) => method === "migrations.memory.plan")).toBe(
         true,
@@ -695,7 +734,7 @@ describe("MemoryImportPage", () => {
       const request = createRequest({
         "migrations.memory.plan": (params) => createPlan(params.agentId),
         "migrations.memory.apply": () => pending.promise,
-        "memory.sessionBackfill.apply": () => pending.promise,
+        "memory.sessionBackfill.apply.markdown": () => pending.promise,
       });
       const context = createContext(request);
       context.agents.state.agentsList = agentRoster("research", "writer");
@@ -742,7 +781,7 @@ describe("MemoryImportPage", () => {
   ])("previews past-session candidates from $from to $to", async ({ from, to }) => {
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
-      "memory.sessionBackfill.preview": () => ({
+      "memory.sessionBackfill.preview.markdown": () => ({
         days: 1,
         candidates: 2,
         staged: 0,
@@ -766,7 +805,7 @@ describe("MemoryImportPage", () => {
     expect(page.textContent).toContain("preview shows the first bounded batch");
     expect(page.textContent).toContain("Candidates: 2 · Days: 1");
     expect(request.mock.calls.at(-1)).toEqual([
-      "memory.sessionBackfill.preview",
+      "memory.sessionBackfill.preview.markdown",
       { agentId: "research", ...(from ? { from } : {}), ...(to ? { to } : {}), limitDays: 14 },
     ]);
   });
@@ -775,7 +814,7 @@ describe("MemoryImportPage", () => {
     let applyCalls = 0;
     const request = createRequest({
       "migrations.memory.plan": () => createPlan(),
-      "memory.sessionBackfill.apply": () => {
+      "memory.sessionBackfill.apply.markdown": () => {
         applyCalls += 1;
         if (applyCalls === 1) {
           return {
@@ -810,9 +849,9 @@ describe("MemoryImportPage", () => {
     findButton(page, "backfill-apply")?.click();
 
     await waitForMemoryImport(() =>
-      expect(page.textContent).toContain("Added to short-term memory: 3"),
+      expect(page.textContent).toContain("Imported to workspace files: 3"),
     );
-    expect(page.textContent).toContain("left out to avoid duplicates");
+    expect(page.textContent).toContain("left out some messages to avoid duplicates");
     expect(applyCalls).toBe(3);
     expect(page.textContent).toContain("4 session candidates processed");
     expect(page.textContent).toContain("1 day processed");
@@ -825,7 +864,7 @@ describe("MemoryImportPage", () => {
     }
     setDate(from, "2026-07-01");
     flush();
-    expect(page.textContent).not.toContain("Added to short-term memory: 3");
+    expect(page.textContent).not.toContain("Imported to workspace files: 3");
   });
 
   it("guides a rejected file import back to the current plan without losing its selection", async () => {
@@ -896,7 +935,7 @@ describe("MemoryImportPage", () => {
       "UNAVAILABLE",
       false,
       "Couldn’t confirm the session memory rollback.",
-      "Check this agent’s short-term memory before making more changes.",
+      "Check this agent’s imported memory files before making more changes.",
     ],
   ] as const)(
     "shows one toast for backfill %s returning %s (earlier batch: %s)",
@@ -904,7 +943,7 @@ describe("MemoryImportPage", () => {
       const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
       const rejection = new GatewayProtocolRequestError({ code, message: "Synthetic write error" });
       retainGatewayResponsePayload(rejection, undefined);
-      const method = "memory.sessionBackfill." + operation;
+      const method = `memory.sessionBackfill.${operation}.markdown`;
       let calls = 0;
       const request = createRequest({
         "migrations.memory.plan": () => createPlan(),
@@ -941,7 +980,7 @@ describe("MemoryImportPage", () => {
       expect(page.querySelector("[role='alert']")).toBeNull();
       expect(calls).toBe(earlierBatch ? 2 : 1);
       if (earlierBatch) {
-        expect(page.textContent).toContain("1 added to short-term memory");
+        expect(page.textContent).toContain("1 written to workspace files");
       }
       expect(request.mock.calls.at(-1)).toEqual([
         method,
@@ -959,7 +998,7 @@ describe("MemoryImportPage", () => {
       const notice = vi.spyOn(toast, "showToast").mockReturnValue(true);
       const request = createRequest({
         "migrations.memory.plan": () => createPlan(),
-        "memory.sessionBackfill.apply": () => ({
+        "memory.sessionBackfill.apply.markdown": () => ({
           days: candidates,
           candidates,
           staged: candidates,
@@ -975,17 +1014,17 @@ describe("MemoryImportPage", () => {
         expect(notice).toHaveBeenCalledExactlyOnceWith({
           severity: "error",
           message,
-          description: "Check this agent’s short-term memory before making more changes.",
+          description: "Check this agent’s imported memory files before making more changes.",
         }),
       );
       await waitForButton(page, "backfill-apply", false);
       expect(
-        request.mock.calls.filter(([method]) => method === "memory.sessionBackfill.apply"),
+        request.mock.calls.filter(([method]) => method === "memory.sessionBackfill.apply.markdown"),
       ).toHaveLength(1);
       expect(page.querySelector("[role='alert']")).toBeNull();
       const progress = page.querySelector(".memory-import__backfill-progress");
       if (candidates > 0) {
-        expect(progress?.textContent).toContain("1 added to short-term memory");
+        expect(progress?.textContent).toContain("1 written to workspace files");
       } else {
         expect(progress).toBeNull();
       }

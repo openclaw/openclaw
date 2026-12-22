@@ -221,7 +221,6 @@ describe("Slack Web API routing", () => {
       await expect(createSlackWebClient("xoxb-shared", config).auth.test()).resolves.toMatchObject({
         ok: true,
       });
-      // The timed-out read may never arrive; only the shared client's arrival is certain.
       expect(requests.length).toBeGreaterThanOrEqual(1);
       expect(requests.at(-1)?.authorization).toBe("Bearer xoxb-shared");
     });

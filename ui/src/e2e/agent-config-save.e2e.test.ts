@@ -1,4 +1,3 @@
-// Control UI E2E proves per-agent config writes use the canonical keyed shape.
 import { expect, it } from "vitest";
 import { createRequireRecord } from "../../../test/helpers/record.js";
 import { sourceConfigSnapshot } from "../lib/config/config-snapshot.test-support.ts";
@@ -76,7 +75,6 @@ suite.define(() => {
       await expect.poll(() => error.isVisible()).toBe(true);
       await expect.poll(() => trigger.getAttribute("disabled")).not.toBeNull();
 
-      // A failed read offers its own Retry; the panel has no Reload to fall back on.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "recovered-agent-config"),
@@ -99,7 +97,6 @@ suite.define(() => {
         agents: { entries: { main: { model: "openai/reconnect-draft" } } },
       });
 
-      // An unacknowledged save keeps the draft dirty without racing the debounce.
       const readsBeforeReconnect = (await gateway.getRequests("config.get")).length;
       await reconnectMockGateway(page, gateway);
       await gateway.rejectDeferred("config.set", {
@@ -111,14 +108,13 @@ suite.define(() => {
       await expect.poll(() => pickerValue(primary)).toBe("openai/reconnect-draft");
       await expect.poll(() => indicator.textContent()).toContain("Settings save needs attention");
       expect(await indicator.getByRole("status").textContent()).toContain(
-        "The last configuration change could not be confirmed",
+        "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
       );
       expect(await indicator.getByRole("button", { name: "Retry", exact: true }).isEnabled()).toBe(
         true,
       );
       expect(await gateway.getRequests("config.set")).toHaveLength(writesBeforeReconnect + 1);
 
-      // The kept draft retries as is, then edits resume saving on their own.
       await gateway.setMethodResponse(
         "config.get",
         configResponse(config, "reloaded-agent-config"),
@@ -128,7 +124,6 @@ suite.define(() => {
       await gateway.deferNext("config.set");
       await indicator.getByRole("button", { name: "Retry", exact: true }).click();
       const retried = await saveParams(gateway, writesBeforeRetry);
-      // The initial read-error fixture has no stateful config store; supply its acknowledgement.
       await gateway.resolveDeferred("config.set", {
         config: JSON.parse(String(retried.raw)),
         hash: "retried-agent-config",
@@ -236,6 +231,30 @@ suite.define(() => {
       });
     },
   );
+
+  it("keeps an empty SSH selection distinct from access to all saved machines", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const machines = { Cedar: { host: "cedar.example", port: 22, user: "operator" } };
+      const exec = { mode: "ask", allowMachines: ["Cedar"] };
+      const config = {
+        agents: { entries: { main: { tools: { exec } } } },
+        gateway: { nodes: { ssh: machines } },
+      };
+      const gateway = await installMockGateway(page, {
+        featureMethods: [...defaultControlUiFeatureMethods, "agents.list", "config.get"],
+        methodResponses: { "agents.list": agentRoster, "config.get": configResponse(config) },
+      });
+      await page.goto(`${suite.server.baseUrl}settings/agents/main/tools`);
+      await gateway.deferNext("config.set");
+      await page.getByRole("switch", { name: "Cedar", exact: true }).click();
+      const { raw } = await saveParams(gateway);
+      expect(JSON.parse(String(raw))).toEqual({
+        ...config,
+        agents: { entries: { main: { tools: { exec: { mode: "ask", allowMachines: [] } } } } },
+      });
+      await gateway.resolveDeferred("config.set", { ok: true });
+    });
+  });
 
   it.each(["switch", "phone name"])("edits inherited skills via %s", async (target) => {
     const options = createControlUiE2eContextOptions();

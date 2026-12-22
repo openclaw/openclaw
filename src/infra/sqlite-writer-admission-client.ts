@@ -21,7 +21,6 @@ const REQUESTED = 0;
 const GRANTED = 1;
 const TIMED_OUT = 3;
 
-/** Cleanup borrows a physical database, independently of the actor's other clients. */
 export function assertSqliteWorkerDatabaseIdentity(owner: SqliteWorkerOperationContext): void {
   const identity = owner.databaseIdentity;
   if (!identity) {
@@ -46,7 +45,6 @@ export function assertSqliteWorkerRequestCustody(owner: SqliteWorkerOperationCon
   assertSqliteWorkerRequestAuthority(owner);
 }
 
-/** Physical source qualification may block; live authority must be read afterward. */
 export function assertSqliteWorkerRequestAuthority(owner: SqliteWorkerOperationContext): void {
   if (owner.requestCustody && !readSqliteWorkerRequestCustody(owner.requestCustody)) {
     const refusal = new SqliteWorkerError("SQLite worker request custody is revoked", "closed");
@@ -60,7 +58,6 @@ export function assertSqliteWorkerRequestAuthority(owner: SqliteWorkerOperationC
   }
 }
 
-/** Ask the live host owner for a native stage; preparation precedes writer-lock acquisition. */
 export function requestSqliteWorkerOperationAdmission(
   request: SqliteWorkerAdmissionRequest,
   transferList: Transferable[] = [],
@@ -87,8 +84,6 @@ export function requestSqliteWorkerOperationAdmission(
     },
     transferList,
   );
-  // Cancellation revokes this request, never grants authority. Settlement still
-  // joins native rollback before the broker releases operation custody.
   while (Atomics.load(decision, 0) === REQUESTED) {
     const remainingMs =
       deadlineNs === undefined
@@ -127,6 +122,5 @@ export function requestSqliteWorkerOperationAdmission(
     throw refusal;
   }
   assertSqliteWorkerRequestCustody(scope.owner);
-  // A fresh live grant authorizes compensation after a previous stage was refused.
   delete scope.owner.refusal;
 }

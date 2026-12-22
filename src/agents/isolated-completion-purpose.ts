@@ -1,4 +1,3 @@
-/** Bounded internal diagnostic labels, independent of execution policy triggers. */
 export type IsolatedCompletionPurpose =
   | "isolated-completion"
   | "session-activity-summary"

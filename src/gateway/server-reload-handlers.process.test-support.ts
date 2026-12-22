@@ -29,7 +29,6 @@ export async function createSupervisedExitWatcherFixture(fixtureDir: string) {
   const supervisor = getProcessSupervisor();
   const childStarted = createDeferred();
   const spawning = createDeferred<ManagedRun>();
-  // Reconciliation can handle a rejected spawn before the test joins its receipt.
   void spawning.promise.catch(() => {});
   const spawnChild = supervisor.spawn.bind(supervisor);
   let stdout = "";

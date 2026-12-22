@@ -3,6 +3,11 @@ import { Command } from "commander";
 import { expect, it, vi } from "vitest";
 import { registerMaintenanceCommands } from "../cli/program/register.maintenance.js";
 import { resolveGatewayService } from "../daemon/service.js";
+import {
+  createDoctorHealthFlowContext,
+  createDoctorPrompterFixture,
+} from "../flows/doctor-health-context.test-support.js";
+import { finishDoctorMaintenanceThenDiagnose } from "../flows/doctor-health-maintenance-steps.js";
 import { ExitError } from "../runtime.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { doctorCommand } from "./doctor.js";
@@ -16,6 +21,42 @@ vi.mock("./doctor.js", () => ({ doctorCommand: vi.fn() }));
 
 const settlement = await import("./doctor-maintenance.settlement.test-support.js");
 const { begin, boundary } = settlement;
+
+it.each([
+  { refresh: true, listeners: [{ pid: 42 }], scans: 1 },
+  { refresh: true, listeners: [], scans: 0 },
+  { refresh: false, listeners: [{ pid: 42 }, { pid: 43 }], scans: 0 },
+])("limits guided cleanup to the restored Gateway (%j)", async ({ refresh, listeners, scans }) => {
+  settlement.stopped.serviceUpdateVerdict = {
+    kind: "owned",
+    root: refresh ? "/synthetic/old-install" : settlement.root,
+    fingerprint: "fixture",
+    refreshDefinition: refresh,
+    requiresInstallRootRefresh: refresh,
+  };
+  boundary.revalidate.mockResolvedValueOnce(settlement.stopped.serviceUpdateVerdict);
+  boundary.health.mockResolvedValue({
+    outcome: "ready",
+    healthy: true,
+    runtime: { status: "running", pid: 42 },
+    portUsage: { status: "busy", listeners },
+  });
+  const ctx = createDoctorHealthFlowContext({ prompter: createDoctorPrompterFixture(false, true) });
+  const maintenance = await beginDoctorMaintenance({
+    root: settlement.root,
+    runtime: ctx.runtime,
+    options: {},
+    interactiveRepair: true,
+  });
+  await finishDoctorMaintenanceThenDiagnose({
+    maintenance: maintenance!,
+    interactiveRepair: true,
+    completed: ctx,
+    ctx,
+    measure: async (_, run) => run(),
+  });
+  expect(boundary.scan).toHaveBeenCalledTimes(scans);
+});
 
 it.each([
   { outcome: "starting", phase: "waiting for Gateway listener", elapsedMs: 60_000, code: 0 },
@@ -47,7 +88,6 @@ it.each([
     throw new ExitError(exitCode);
   });
   const maintenance = await begin();
-  // Run restoration through the real CLI exit boundary without unrelated repair scans.
   vi.mocked(doctorCommand).mockImplementation(async () => maintenance!.finish({}));
   const program = new Command();
   registerMaintenanceCommands(program);
@@ -79,7 +119,6 @@ it.each([
   expect(boundary.log).not.toHaveBeenCalledWith(
     "Gateway restarted and verified after Doctor maintenance.",
   );
-  // A stop duration is reported only for a verified restart.
   expect(boundary.log).not.toHaveBeenCalledWith(expect.stringMatching(/^The Gateway was stopped/u));
   expect(boundary.restart).toHaveBeenCalledOnce();
 });

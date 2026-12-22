@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -20,7 +21,7 @@ it("refuses a source replaced while update metadata code loads before opening SQ
   const pathname = path.join(directory, "state.sqlite");
   fs.writeFileSync(pathname, "original source");
   const identity = readDatabasePathIdentitySync(pathname);
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const resume = createDeferred();
   // mock-isolation: Hold only module preparation; source identity and the metadata handler stay real.
   vi.doMock("../infra/update-run-reconciliation.read.js", async () => {
@@ -42,11 +43,7 @@ it("refuses a source replaced while update metadata code loads before opening SQ
     },
   );
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Metadata read finished before import",
-    );
+    await entered.waitBefore(pending, "Metadata read finished before import");
     expect(nativeOpen).not.toHaveBeenCalled();
     fs.renameSync(pathname, `${pathname}.original`);
     fs.writeFileSync(pathname, "replacement source");

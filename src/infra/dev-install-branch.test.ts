@@ -71,8 +71,17 @@ describe("resolveDevInstallGitBranch", () => {
 
   it("returns null when the package root is nested inside an unrelated repo", async () => {
     const nested = path.join(root, "node_modules", "openclaw");
-    await fs.mkdir(nested, { recursive: true });
-    expect(await resolveBranch(nested, { code: 0, stdout: "some-branch\n" })).toBeNull();
+    await fs.mkdir(path.join(nested, ".git"), { recursive: true });
+    const runCommand = vi.fn(
+      makeRunCommand({
+        toplevel: { code: 0, stdout: `${root}\n` },
+        branch: { code: 0, stdout: "some-branch\n" },
+      }),
+    );
+    expect(await resolveBranch(nested, undefined, undefined, runCommand)).toBeNull();
+    expect(runCommand.mock.calls.map(([argv]) => argv)).toEqual([
+      ["git", "-C", nested, "rev-parse", "--show-toplevel"],
+    ]);
   });
 
   it.each(["main", "master", "HEAD", ""])("hides mainline/detached state %j", async (name) => {

@@ -38,6 +38,8 @@ A matching ready worker skips provisioning, even when the repository has advance
 
 When the running Gateway has already confirmed a ready worker's dedicated lease, claiming it takes precedence over a repeat background inspection. After a Gateway restart or provider replacement, adoption still confirms the lease before use.
 
+A ready worker also needs a connected device to accept a session. Disconnected reserves appear as unavailable and stop counting as ready supply until they reconnect. They still count toward pool limits while their machines exist. Dispatch skips them without waiting for reconnection and records up to 16 rejected candidates in the debug log, with one bounded reason per candidate.
+
 For pinned public GitHub commits, the Gateway reuses admitted repository metadata and recipe facts within the same configuration generation. Machine class and operating system selections share these source facts. Profiles, agent lifecycles, repositories, commits, and credential scopes have separate entries. Each dispatch still admits its own caller and credentials. Resolving a branch again, replacing configuration, or rotating credentials requires fresh source admission. Private and enterprise repositories keep their current access checks.
 
 Workspace verification reuses content hashes saved with the snapshot when file identity, size, and timestamps still match. Registration admits the saved manifests once and verifies workspace contents before READY, after checkpoint capture and its command cleanup finish. A dedicated node can reuse that verification at first binding when its execution owner records no intervening workspace-capable launch and the prepared generation is unchanged. Node-owned service inspection and bundle-only prewarm do not invalidate it. Active workspace-capable processes, unknown execution history, refresh, or restart require full verification. A debug log names the fallback reason when a claim needs full verification. Direct root edits on an idle dedicated box are outside this observation boundary.
@@ -215,7 +217,13 @@ Before manual recovery, stop the owning Gateway, any original capture processes,
 openclaw crabbox warm-images --recover <capture-selector> --acknowledge-provider-cleanup
 ```
 
-The acknowledgement attests that the original capture and worker are stopped and untracked artifacts are resolved; elapsed time alone does not establish those facts. Recovery clears that capture reservation and its source lease's allocation, preserves known checkpoint references and all other allocation choices, and rejects a replaced selector. It does not stop processes, run provider commands, delete snapshots, or allocate a worker. Restart the Gateway afterward; the next eligible worker can capture again. Failed checkpoint retirements retry during periodic maintenance or that profile's later capture or warm-image-enabled worker teardown after provider deletion errors are resolved; they do not use capture recovery.
+The acknowledgement attests that the original capture and worker are stopped and untracked artifacts are resolved; elapsed time alone does not establish those facts. Recovery clears that capture reservation and its source lease's allocation, preserves known checkpoint references and all other allocation choices, and rejects a replaced selector. It does not stop processes, run provider commands, delete snapshots, or allocate a worker. Restart the Gateway afterward; the next eligible worker can capture again.
+
+Maintenance retains failed checkpoint deletions separately from capture recovery.
+It waits five minutes after two consecutive scheduled attempts time out, find deletion
+in progress, or encounter a retryable coordinator overload. Each repeat restarts the wait.
+You can retry **Delete** immediately. A later capture or warm-image-enabled worker
+teardown can also retry. Restarting the Gateway clears the wait.
 
 ### Upgrade warm-image state
 

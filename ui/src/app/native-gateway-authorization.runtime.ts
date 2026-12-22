@@ -8,7 +8,7 @@ import {
 } from "@openclaw/gateway-protocol/client-info";
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { t } from "../i18n/index.ts";
-import { registerLocalErrorsEnglish } from "../i18n/locales/en-local-errors.ts";
+import { registerNativeGatewayEnglish } from "../i18n/locales/en-native-gateway.ts";
 import { formatConnectionError, formatConnectionErrorSummary } from "../lib/connection-error.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { generateUUID } from "../lib/uuid.ts";
@@ -19,11 +19,8 @@ import {
   type NativeGatewayConnectAuth,
 } from "./native-gateway-auth-contract.ts";
 
-registerLocalErrorsEnglish();
+registerNativeGatewayEnglish();
 
-// Transient refusals recover within the normal backoff. A document the app keeps
-// refusing still retries, but no longer every 15 seconds for hours. The count belongs
-// to the document, so a replaced client (page activation, Retry) does not reset it.
 const NATIVE_AUTH_FAST_REFUSALS = 10;
 const NATIVE_AUTH_REFUSED_RETRY_MS = 5 * 60_000;
 
@@ -45,8 +42,6 @@ export function createNativeGatewayChallengeHandler(
     if (!transport.available()) {
       throw new Error(t("runtimeErrors.nativeUnavailable"));
     }
-    // Match the supported native challenge representation before dispatch. A
-    // malformed challenge cannot recover when the native connection reconnects.
     if (
       !/[^\p{White_Space}\p{Control}\ufeff]/u.test(nonce) ||
       new TextEncoder().encode(nonce).length > 512 ||
@@ -92,7 +87,6 @@ export function createNativeGatewayChallengeHandler(
         );
       const timer = setTimeout(
         () => finish(new NativeGatewayAuthUnavailableError(t("runtimeErrors.nativeTimeout"))),
-        // Leave half the preauth budget for sending the signed connect and receiving hello.
         DEFAULT_PREAUTH_HANDSHAKE_TIMEOUT_MS / 2,
       );
       transport.pending.set(request.id, (reply) => {
@@ -119,13 +113,10 @@ export function createNativeGatewayChallengeHandler(
 }
 
 function readNativeCredential(value: unknown): NativeGatewayAuthorization["auth"] {
-  // Preserve the accepted native method. In particular, role-configured Gateways
-  // distinguish shared-owner token/password auth from device-token authentication.
   if (!isRecord(value)) {
     throw new Error("The app returned an invalid Gateway credential. Reconnect in the app.");
   }
   const keys = Object.keys(value);
-  // Ingress-authenticated sessions sign device proof without a reusable Gateway credential.
   if (keys.length === 0) {
     return {};
   }

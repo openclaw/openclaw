@@ -86,8 +86,6 @@ it("loads inspector-only context copy with the panel while keeping the breakdown
 });
 let restoreElementRegistration: (() => void) | undefined;
 beforeEach(() => {
-  // Cold imports rerun module registrars; jsdom keeps its element registry.
-  // These catalog tests import consumers without mounting their elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")
@@ -140,7 +138,9 @@ it("loads dictation and Talk relay errors only with their owners", async () => {
   await import("../pages/chat/talk/gateway-relay.ts");
   registerChatComposerEnglish();
   expect(manager.t(dictationKey)).toBe("Dictation can’t use the Gateway’s audio format.");
-  expect(manager.t(relayKey)).toBe("Realtime output is missing its turn identity.");
+  expect(manager.t(relayKey)).toBe(
+    "Talk ended because OpenClaw couldn’t tell which reply the audio belonged to.",
+  );
   expect(manager.t("chat.composer.dictationInterruptedRecovery")).toBe("Text kept in your draft.");
   expect(en.chat.composer).toBe(composer);
 });
@@ -300,6 +300,16 @@ it.each([
     "Continue in terminal",
     () => import("../pages/chat/components/continue-in-terminal-dialog.tsx"),
   ],
+  [
+    "chat.sessionHeader.continueInTerminal.disconnected",
+    "Reconnect to continue in a terminal.",
+    () => import("../pages/chat/components/chat-header-session-menu-content.tsx"),
+  ],
+  [
+    "chat.sessionHeader.versionsEmptyTitle",
+    "No earlier versions yet.",
+    () => import("../pages/chat/components/chat-session-versions-mobile.tsx"),
+  ],
 ] as const)("loads cold owner copy only with its consumer: %s", async (key, copy, load) => {
   const { en, manager } = await loadI18n({ common: { health: "Gesundheit" } });
   const { registerEnglishCatalog } = await import("../lib/reactive/i18n.ts");
@@ -314,7 +324,9 @@ it.each([
   await load();
 
   expect(manager.t(key)).toBe(copy);
-  if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
+  if (key.startsWith("chat.sessionHeader.continueInTerminal.disconnected")) {
+    expect(manager.t("chat.sessionSharing.copyPublicLink")).toBe("Copy public link");
+  } else if (key.startsWith("chat.sessionSharing.") || key.startsWith("chat.sessionSuggestions.")) {
     expect(manager.t("chat.sessionDetails.contextProject")).toBe(
       "chat.sessionDetails.contextProject",
     );

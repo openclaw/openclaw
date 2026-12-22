@@ -35,6 +35,7 @@ import { readActiveTranscriptEntryAnchor } from "./session-accessor.sqlite-trans
 import { appendTranscriptMessage } from "./session-accessor.sqlite-transcript-write.js";
 import { rewriteTranscriptMessageAtAnchor } from "./session-accessor.transcript.js";
 import * as archivePruningDiagnostics from "./session-history-archive-pruning-diagnostics.js";
+import { reclaimSqliteFreePages } from "./session-history-archive-pruning.js";
 import { withSessionHistoryBudgetSweepsForTest } from "./session-history-budget.test-support.js";
 import {
   enforceSqliteSessionHistoryDiskBudget,
@@ -169,7 +170,6 @@ it.each(["checkpointed", "newer-frames", "deleted-rows", "recovery-during-handof
         recover();
       }
     });
-    // Settle schema and initial allocation before measuring steady-state traffic.
     write.run(Buffer.from("committed-init"), -1);
     expect(database.walMaintenance.checkpoint()).toBe(true);
     warn.mockClear();
@@ -328,14 +328,13 @@ it.each(["transaction", "iterator"] as const)(
       expect(diagnostics).toEqual([
         expect.objectContaining({
           completed: false,
-          checkpointCalls: 2,
+          checkpointCalls: 10,
           checkpointIncomplete: 1,
           walBytesBefore: before.databaseWalBytes,
           walBytesAfter: before.databaseWalBytes,
         }),
       ]);
       assert(blocked?.checkpoint);
-      // A delayed worker fact remains older even when its wall clock was ahead.
       publishSqliteWalCheckpointObservation(database.path, {
         ...previouslyCompleted,
         health: {
@@ -363,7 +362,6 @@ it.each(["transaction", "iterator"] as const)(
       });
       release();
       if (kind === "iterator") {
-        // Native autocheckpoints and other workers need not publish a host observation.
         database.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
         expect(fs.statSync(`${database.path}-wal`).size).toBe(0);
         await kick(Date.now() + 4 * 3600_000, true);
@@ -487,7 +485,6 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
   expect(database.walMaintenance.checkpoint()).toBe(true);
   const { enforce, inspect, kick } = budget(storePath);
   await expect(enforce()).resolves.toMatchObject(noWork);
-  // Settle any initial allocation; this pass records protected pressure with no work left.
   await expect(enforce()).resolves.toMatchObject({ freedBytes: 0 });
   const before = (await fs.promises.stat(database.path)).size;
   const anchor = readActiveTranscriptEntryAnchor({ ...scope, entryId: "large-answer" });
@@ -502,7 +499,6 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
   expect(
     Number(database.db.prepare("PRAGMA freelist_count").get()?.freelist_count),
   ).toBeGreaterThan(0);
-  // Manual preview continues to report definite logical reclamation only.
   await expect(inspect()).resolves.toMatchObject({ wouldMutate: false });
   const now = Date.now() + 31 * 60_000;
   vi.spyOn(Date, "now").mockReturnValue(now);
@@ -516,3 +512,100 @@ it("reclaims newly freed pages after rewriting a protected current transcript", 
       .get(scope.sessionKey),
   ).toEqual({ current_session_id: scope.sessionId });
 });
+
+it("shares the checkpoint retry allowance between reclamation calls", async () => {
+  const { options, database } = await fixture();
+  const write = traffic(database);
+  write.run(Buffer.of(1), 1);
+  expect(database.walMaintenance.checkpoint()).toBe(true);
+  const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
+  try {
+    reader.exec("BEGIN");
+    readTraffic(reader);
+    write.run(Buffer.of(2), 2);
+    const checkpointRetry = { remainingMs: 10 };
+    const reclaimPages = vi.fn(async () => database.walMaintenance.reclaimFreePages());
+    const retry = () =>
+      reclaimSqliteFreePages(options, undefined, { reclaimPages, checkpointRetry });
+    await expect(retry()).resolves.toBe(false);
+    expect(reclaimPages).toHaveBeenCalledTimes(2);
+    await expect(retry()).resolves.toBe(false);
+    expect(reclaimPages).toHaveBeenCalledTimes(4);
+    await expect(retry()).resolves.toBe(false);
+    expect(reclaimPages).toHaveBeenCalledTimes(5);
+    reader.exec("ROLLBACK");
+    await expect(retry()).resolves.toBe(true);
+  } finally {
+    reader.close();
+  }
+});
+
+it.each(["brief", "held"] as const)(
+  "waits for a complete checkpoint between archive removals with a %s reader",
+  async (kind) => {
+    const { options, database, sessions, storePath } = await fixture("minimal", "wal-budget-busy-");
+    const archiveBytes = 256 * 1024;
+    const files = Array.from({ length: 12 }, (_, index) => {
+      const name = `busy-${index}.jsonl.deleted.2020-01-01T00-00-00.000Z`;
+      insertArchive(database, index, name);
+      const file = path.join(sessions, name);
+      fs.writeFileSync(file, Buffer.alloc(archiveBytes, 65 + index));
+      return file;
+    });
+    expect(database.walMaintenance.checkpoint()).toBe(true);
+    const initial = await measureSessionPhysicalDiskUsage(storePath);
+    const maintenance = limit(
+      initial.totalBytes - 1,
+      initial.totalBytes - files.length * archiveBytes,
+    );
+    const { enforce } = budget(storePath, maintenance, options);
+    const diagnostics = observePruning();
+    const reader = openNodeSqliteDatabase(database.path, { readOnly: true });
+    const databasePathKey = sqliteReaderDatabasePathKey(database.path);
+    const removed = () => files.filter((file) => !fs.existsSync(file)).length;
+    const blocked: number[] = [];
+    let released = 0;
+    const stop = onSqliteWalCheckpoint(({ databasePath, health }) => {
+      if (databasePath !== databasePathKey) {
+        return;
+      }
+      // Pin the next deletion after cleanup has already made progress.
+      if (health.state === "complete" && !reader.isTransaction && removed() > 0) {
+        reader.exec("BEGIN");
+        reader.prepare("SELECT count(*) FROM session_transcript_archives").get();
+      } else if (health.state === "blocked" && reader.isTransaction) {
+        blocked.push(removed());
+        // Keep the snapshot through both the truncate and passive probes.
+        if (kind === "brief" && blocked.length % 2 === 0) {
+          reader.exec("ROLLBACK");
+          released++;
+        }
+      }
+    });
+    try {
+      const result = await enforce();
+      expect(result?.removedFiles).toBe(removed());
+      expect(blocked.length).toBeGreaterThanOrEqual(2);
+      if (kind === "brief") {
+        expect(result?.deferredReason).toBeUndefined();
+        expect(released).toBeGreaterThan(1);
+        expect(removed()).toBe(files.length);
+        expect(result?.totalBytesAfter).toBeLessThanOrEqual(maintenance.highWaterBytes!);
+        expect(diagnostics.at(-1)).toMatchObject({ completed: true, checkpointIncomplete: 0 });
+      } else {
+        expect(reader.isTransaction).toBe(true);
+        expect(result?.deferredReason).toBe("checkpoint-incomplete");
+        expect(removed()).toBeGreaterThan(0);
+        expect(removed()).toBeLessThan(files.length);
+        expect(new Set(blocked)).toEqual(new Set([removed()]));
+        expect(diagnostics.at(-1)).toMatchObject({ completed: false, checkpointIncomplete: 1 });
+      }
+    } finally {
+      stop();
+      if (reader.isTransaction) {
+        reader.exec("ROLLBACK");
+      }
+      reader.close();
+    }
+  },
+);

@@ -27,8 +27,6 @@ type ActiveZaloListener = {
 
 type ZaloSessionState = ReturnType<typeof createZaloSessionState>;
 
-// Bundled modules survive replacement; the SDK slot follows the invoking instance,
-// while direct standalone calls keep their existing process-local session lifetime.
 const zalouserSessionStore = createPluginRuntimeStore<ZaloSessionState>({
   key: "zalouser:sessions",
   errorMessage: "Zalouser sessions not initialized",
@@ -97,9 +95,7 @@ export function invalidateApi(
   if (api) {
     try {
       api.listener.stop();
-    } catch {
-      // ignore
-    }
+    } catch {}
   }
   apiByProfile.delete(profile);
   apiInitByProfile.delete(profile);
@@ -116,8 +112,6 @@ export function resetQrLogin(
   }
   try {
     active.abort?.();
-  } catch {
-    // ignore
-  }
+  } catch {}
   activeQrLogins.delete(profile);
 }

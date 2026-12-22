@@ -38,7 +38,6 @@ const FullConnection = Type.Object({
   evidence: Type.Optional(Type.Array(Evidence, { maxItems: 3 })),
   evidenceTruncated: Type.Optional(Type.Boolean()),
 });
-/** A list row plus the direction it connects from. */
 export const DirectedRow = Type.Union([
   Type.Object({ direction: Direction, ...ClaimRow.properties }, { additionalProperties: false }),
   Type.Object(

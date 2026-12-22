@@ -350,6 +350,7 @@ describe("slash-http cfg threading", () => {
           ]),
         ]),
         cfg,
+        singlePost: true,
       }),
     );
     const sentText = mockState.sendMessageMattermost.mock.calls[0]?.[1];

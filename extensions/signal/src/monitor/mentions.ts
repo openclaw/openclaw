@@ -92,7 +92,6 @@ export async function resolveSignalMentionDecision(params: {
     }
     return Boolean(botPhone && normalizeAccountPhone(number) === botPhone);
   };
-  // signal-cli's legacy author field can contain a UUID when no number is known.
   const legacyQuoteAuthor = quote?.author?.trim();
   const quotePhone =
     quote?.authorNumber ?? (legacyQuoteAuthor?.startsWith("+") ? legacyQuoteAuthor : undefined);
@@ -110,7 +109,6 @@ export async function resolveSignalMentionDecision(params: {
       to: `group:${groupId}`,
       replyToId: String(quoteId),
     });
-    // An inbound or older reply context can have the bot's account identity too.
     quotesBot =
       quoted?.author !== undefined &&
       quoted.sentByOpenClaw === true &&

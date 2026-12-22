@@ -22,11 +22,6 @@ const REGISTRY_KEYS = {
 
 const LIVE_CATALOG_TIMEOUT_MS = 10_000;
 
-/**
- * Models one provider serves for a generation kind, from the provider's registered live
- * catalog. Undefined means there is no live answer (no hook, no auth, empty or failed), and
- * the caller shows the provider's static ids as examples.
- */
 export async function listLiveGenerationModels(params: {
   cfg?: OpenClawConfig;
   kind: MediaGenerationCatalogKind;
@@ -37,7 +32,6 @@ export async function listLiveGenerationModels(params: {
 }): Promise<UnifiedModelCatalogEntry[] | undefined> {
   const cfg = params.cfg ?? {};
   const registries: PluginRegistry[] = [];
-  // The registries that serve the generation providers also own their catalog hooks.
   resolvePluginCapabilityProviders({ key: REGISTRY_KEYS[params.kind], cfg }, (selected) => {
     if (selected) {
       registries.push(selected);
@@ -79,7 +73,6 @@ export async function listLiveGenerationModels(params: {
     );
     return models.length > 0 ? models : undefined;
   } catch (error) {
-    // A failed live list falls back to the static examples; generation still sends any id.
     log.warn(
       `${params.provider} ${params.kind} live model list failed: ${formatErrorMessage(error)}`,
     );

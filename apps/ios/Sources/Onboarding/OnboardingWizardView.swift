@@ -1,4 +1,3 @@
-import Combine
 import OpenClawKit
 import PhotosUI
 import SwiftUI
@@ -45,7 +44,6 @@ struct OnboardingWizardView: View {
     @State private var pendingTargetSuppression = GatewayPendingTargetSuppression()
     @State private var selectedPhoto: PhotosPickerItem?
     @State private var showGatewayProblemDetails: Bool = false
-    @State private var lastPairingAutoResumeAttemptAt: Date?
     @State private var stagedGatewaySetupLink: GatewayConnectDeepLink?
     @State private var qrCodeCompletion = OnboardingQRCodeCompletion()
     @State private var setupCode: String = ""
@@ -53,7 +51,6 @@ struct OnboardingWizardView: View {
     @State private var setupAttemptID: GatewaySetupAttempt?
     @State private var manualConnectGeneration: UInt64 = 0
     @FocusState private var focusedField: OnboardingFocusedField?
-    private static let pairingAutoResumeTicker = Timer.publish(every: 2.0, on: .main, in: .common).autoconnect()
 
     @State private var showNewUserGuide: Bool = false
     let allowSkip: Bool
@@ -127,10 +124,6 @@ struct OnboardingWizardView: View {
             .onChange(of: self.scenePhase) { _, newValue in
                 guard newValue == ScenePhase.active else { return }
                 self.applyPendingGatewaySetupLinkIfNeeded()
-                self.attemptAutomaticPairingResumeIfNeeded()
-            }
-            .onReceive(Self.pairingAutoResumeTicker) { _ in
-                self.attemptAutomaticPairingResumeIfNeeded()
             }
     }
 
@@ -1097,36 +1090,11 @@ extension OnboardingWizardView {
         self.showQRScanner = true
     }
 
-    private func resumeAfterPairingApproval(silent: Bool = false) {
-        // We intentionally stop reconnect churn while unpaired to avoid generating multiple pending requests.
-        // The forced reconnect below leaves the pause and allows reconnects when it commits; resuming
-        // here too would let the waiting loops attempt first and send a second pairing request.
-        // Pairing state is sticky to prevent UI flip-flop during reconnect churn.
-        // Once the user explicitly resumes after approving, clear the sticky issue
-        // so new status/auth errors can surface instead of being masked as pairing.
-        if !silent {
-            self.issue = .none
-            self.connectMessage = "Retrying after approval…"
-            self.statusLine = "Retrying after approval…"
-        }
-        Task { await self.retryLastAttempt(silent: silent) }
-    }
-
-    private func attemptAutomaticPairingResumeIfNeeded() {
-        guard self.scenePhase == .active else { return }
-        guard self.step == .auth else { return }
-        guard self.issue.needsPairing else { return }
-        guard self.connectingGateway == nil else { return }
-        // The view's pairing issue is sticky; retry automatically only while every live pause is a
-        // pairing approval, never alongside a rate limit or rejected credential.
-        guard self.appModel.connection.isPausedOnlyForPairing else { return }
-
-        let now = Date()
-        if let last = lastPairingAutoResumeAttemptAt, now.timeIntervalSince(last) < 6 {
-            return
-        }
-        self.lastPairingAutoResumeAttemptAt = now
-        self.resumeAfterPairingApproval(silent: true)
+    private func resumeAfterPairingApproval() {
+        self.issue = .none
+        self.connectMessage = "Retrying after approval…"
+        self.statusLine = "Retrying after approval…"
+        Task { await self.retryLastAttempt() }
     }
 
     private func updateConnectionIssue(problem: GatewayConnectionProblem?, statusText: String) {
@@ -1494,14 +1462,12 @@ extension OnboardingWizardView {
         }
     }
 
-    private func retryLastAttempt(silent: Bool = false) async {
-        self.connectingGateway = silent ? .retryAutomatically : .retry
+    private func retryLastAttempt() async {
+        self.connectingGateway = .retry
         self.localConnectionFailure = nil
         // Keep current auth/pairing issue sticky while retrying to avoid Step 3 UI flip-flop.
-        if !silent {
-            self.connectMessage = "Retrying…"
-            self.statusLine = "Retrying last connection…"
-        }
+        self.connectMessage = "Retrying…"
+        self.statusLine = "Retrying last connection…"
         defer { self.connectingGateway = nil }
 
         switch self.gatewayController.pendingGatewayRetryKind ?? GatewaySettingsStore.activeGatewayEntry()?.kind {
@@ -1521,9 +1487,7 @@ extension OnboardingWizardView {
                 await self.connectCurrentManualGateway(host: host, port: port, forceReconnect: true)
                 return
             }
-            if !silent {
-                self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
-            }
+            self.setConnectionFailure("No connection to retry. Check the gateway host and port.")
         }
     }
 

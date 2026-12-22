@@ -1,22 +1,6 @@
-/**
- * Indexed provider-bound context publication against a canonical synthetic fixture.
- * Seed with team-shape-fixture.ts --state-dir <new-dir> --sessions 5000
- * --runs 0 --approvals 0 --cron 0 --projects 1 --transcript-mib <pilot-scaled-mib>
- * --worktree-files 62000 --worktree-file-bytes 19000.
- * Inspect physical DB bytes: transcript indexes make logical MiB a poor size proxy.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/context-publication-measure.ts
- *   --state-dir <fixture> --iterations 100 --mode timing|allocation
- * Each operation awaits the real publisher/writer; records main-thread and total
- * process CPU, main-thread allocation, and wall time. Five A/A pairs detect noise.
- * Baseline had no per-request write: this reports the added owner cost, not a
- * claimed storage speedup. Existing maintenance settings retain the seeded age
- * and size; before/after inventory counts stay outside the measured operation.
- * No transcript payload or workspace files are traversed.
- */
 import assert from "node:assert/strict";
 import { channel } from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -24,7 +8,7 @@ import { parseArgs } from "node:util";
 import type { SessionMaintenanceConfig } from "../../src/config/types.base.js";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -49,7 +33,6 @@ const env = {
   OPENCLAW_STATE_DIR: root,
   TMPDIR: path.join(root, "tmp"),
 };
-// Bind fixture scope before importing owners whose resolvers capture environment.
 process.env = env;
 const { publishEmbeddedRequestContext } =
   await import("../../src/agents/embedded-agent-runner/run/attempt-context-accounting.js");
@@ -145,9 +128,7 @@ try {
       let allocatedBytes: number | undefined;
       if (values.mode === "allocation") {
         const { profile } = await inspector.post("HeapProfiler.stopSampling");
-        const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-          node.selfSize + node.children.reduce((value, child) => value + sum(child), 0);
-        allocatedBytes = sum(profile.head);
+        allocatedBytes = sumSampledHeapBytes(profile.head);
         inspector.disconnect();
       }
       assert.equal(loadSessionEntry(target)?.totalTokens, tokens);

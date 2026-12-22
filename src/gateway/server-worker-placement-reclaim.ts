@@ -138,7 +138,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             identities: lifecycleIdentities,
           }).released;
         } catch (error) {
-          // The synchronous abort producer must still persist its terminal/partial outcome.
           interruptionError = toErrorObject(error, "Session work interruption failed");
         }
       };
@@ -166,13 +165,9 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             },
           },
           assertCurrent: assertCancellationCurrent,
-          // A queued dispatch can coexist with local chat before any placement exists.
-          // Interrupt only after canonical abort snapshots partials and retires approvals.
           ...(pendingSettlement ? { onCancellationStarted: interrupt } : {}),
         });
         interrupt();
-        // Caller timeouts do not settle provider work. Keep this exact operation outside
-        // the native-turn deadline, then bound the remaining admission/turn drains.
         await settled;
         if (interruptionError !== undefined) {
           throw interruptionError;
@@ -255,13 +250,10 @@ export function createGatewayWorkerPlacementReclaimBarriers(
       !dispatch &&
       (!placement || placement.state === "local" || placement.state === "reclaimed")
     ) {
-      // A predecessor Stop is an ordering dependency, not authority to cancel local chat.
       await pending?.settled;
       assertCurrent();
       return await run(assertCurrent);
     }
-    // This lease blocks ingress without a mutex: predecessors must still be able to
-    // settle their lifecycle work before Stop enters session cleanup.
     const release = closeSessionControllerAdmission({
       scope: target.storePath,
       identities: lifecycleIdentities,
@@ -280,8 +272,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             assertCurrent();
             const current = params.placements.get(sessionId);
             const captured = pending?.currentPlacement();
-            // A predecessor can retain an older phase after its captured dispatch completes.
-            // Keep the newest recorded fact within the lifecycle just revalidated above.
             const expected =
               captured && (!placement || captured.generation > placement.generation)
                 ? captured
@@ -363,7 +353,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
           }
           assertBindingCurrent();
           using resolved = await resolveReclaimTarget();
-          // Keep the captured binding through the lifecycle wait and drain.
           assertBindingCurrent();
           beforeDrain?.();
           resolved.assertCurrent(getRuntimeConfig());
@@ -381,9 +370,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
               assertDrainCurrent();
               return;
             }
-            // This held lifecycle may replace its own repository binding with a managed
-            // worktree. Keep caller/session generation here; prepared recovery retains
-            // the writer independently, rather than retaining the pre-handoff cwd.
             authorize?.();
             const entry = context.readCurrentTarget().entry;
             if (
@@ -430,7 +416,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
             `Session ${sessionKey} changed before failed cloud worker cleanup. Retry.`,
           );
         }
-        // Keep the retained session lifetime through cleanup and durable completion.
         authorize?.();
       };
       return await runSessionMutation({
@@ -438,8 +423,6 @@ export function createGatewayWorkerPlacementReclaimBarriers(
         scope: target.storePath,
         identities: lifecycleIdentities,
         prepare: async (lifecycle) => {
-          // A preceding failed cleanup may already have returned this placement to local.
-          // Its idempotent result must not cancel work admitted after that completed Stop.
           const placement = await params.placements.getAsync(sessionId);
           assertCurrent();
           if (placement?.state === "failed") {

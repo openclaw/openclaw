@@ -14,8 +14,8 @@ import type { ModelRef } from "../agents/model-ref-shared.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../agents/model-selection-config.js";
 import type { AgentWaitResult } from "../agents/run-wait.types.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
-import type { NormalizedUsage } from "../agents/usage.js";
 import { normalizeThinkLevel } from "../auto-reply/thinking.js";
+import { matchesSessionGeneration } from "../config/sessions/session-delivery-generation.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizePluginsConfig } from "../plugins/config-state.js";
 import { resolveConversationAccessAllowed } from "../plugins/hook-policy-decisions.js";
@@ -26,16 +26,16 @@ import {
   getPluginRuntimeGatewayRequestScope,
 } from "../plugins/runtime/gateway-request-scope.js";
 import { nativeSubagentRuntime } from "../plugins/runtime/native-subagent-context.js";
-import type { LlmCompleteUsage } from "../plugins/runtime/runtime-llm.types.js";
 import { resolvePluginSubagentCompletionRequester } from "../plugins/runtime/subagent-requester-context.js";
 import type { PluginRuntime } from "../plugins/runtime/types.js";
 import type { PluginOrigin } from "../plugins/types.js";
 import { enqueueCommandInLane } from "../process/command-queue.js";
 import { getGatewayRestartDrainSignal } from "../process/gateway-work-admission.js";
 import { CommandLane } from "../process/lanes.js";
+import { hasOperatorBoundary } from "./operator-role-policy.js";
 import { ADMIN_SCOPE, hasGatewayAdminScope } from "./operator-scopes.js";
 import type { GatewayContextResolver, GatewayRequestOptions } from "./server-methods/types.js";
-import { forkPluginSession, runPluginForkedTurn } from "./server-plugin-forked-turn.js";
+import { runPluginForkedTurn } from "./server-plugin-forked-turn.js";
 import {
   dispatchGatewayMethodInProcess,
   getInProcessGatewayRequestContext,
@@ -43,6 +43,8 @@ import {
   withInProcessGatewayRead,
 } from "./server-plugin-in-process-dispatch.js";
 import { resolvePluginSubagentToolsAlsoAllow } from "./server-plugin-runtime-client.js";
+import { resolveRequestedSessionAgentId } from "./session-request-agent.js";
+import { createSessionListEntryFilter } from "./session-sharing-read.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 
 function normalizePluginSubagentRunRuntime(
@@ -196,11 +198,14 @@ export function createGatewaySubagentRuntime(
             PLUGIN_SUBAGENT_SESSION_MESSAGES_MAX_LIMIT,
             Math.max(1, Math.floor(params.limit)),
           );
-    const payload = await dispatchGatewayMethodInProcess<{ messages?: unknown[] }>(
+    const payload = await dispatchGatewayMethodInProcess<
+      Awaited<ReturnType<PluginRuntime["subagent"]["getSessionMessages"]>>
+    >(
       "sessions.get",
       {
         key: params.sessionKey,
         ...(limit != null && { limit }),
+        ...(params.inputRunIds !== undefined && { inputRunIds: params.inputRunIds }),
       },
       {
         resolveGatewayContext,
@@ -209,10 +214,12 @@ export function createGatewaySubagentRuntime(
           : {}),
       },
     );
-    return { messages: Array.isArray(payload?.messages) ? payload.messages : [] };
+    return {
+      messages: Array.isArray(payload?.messages) ? payload.messages : [],
+      ...(payload?.inputReceipts !== undefined && { inputReceipts: payload.inputReceipts }),
+    };
   };
 
-  /** Plugin identity, live Gateway binding and conversation access shared by both fork kinds. */
   const bindPluginSessionFork = () => {
     const scope = getPluginRuntimeGatewayRequestScope();
     const pluginId = scope?.pluginId?.trim();
@@ -314,26 +321,16 @@ export function createGatewaySubagentRuntime(
                 const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
                 const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
                 const sessionEntry = target.entry;
-                // Lazy: a static import pulls the agent runtime into the Gateway startup chunk
-                // and the build rejects it (INEFFECTIVE_DYNAMIC_IMPORT on subagent-registry).
-                const { runBtwSideQuestion } = await import("../agents/btw.js");
+                const { runSessionSideFork } = await import("../agents/session-side-fork.js");
                 assertCurrent();
                 signal.throwIfAborted();
-                let usage: LlmCompleteUsage | undefined;
-                const recordUsage = (value: NormalizedUsage | undefined) => {
-                  usage = value
-                    ? {
-                        inputTokens: value.input,
-                        outputTokens: value.output,
-                        cacheReadTokens: value.cacheRead,
-                        cacheWriteTokens: value.cacheWrite,
-                        totalTokens: value.total,
-                        costUsd: value.cost?.total,
-                      }
-                    : undefined;
-                };
                 const result = await execution.run(() =>
-                  runBtwSideQuestion({
+                  runSessionSideFork({
+                    owner: `plugin:${pluginId}`,
+                    prompt: params.message,
+                    tools: [],
+                    forkModel: "latest-turn",
+                    ...(pluginId === "advisor" ? { sideForkHistory: "recent" as const } : {}),
                     cfg,
                     agentId,
                     agentDir: resolveAgentDir(cfg, agentId),
@@ -349,48 +346,35 @@ export function createGatewaySubagentRuntime(
                     assertCurrent,
                     operatorAuthority: execution.operatorAuthority,
                     opts: { abortSignal: runSignal, timeoutOverrideMs: timeoutMs },
-                    onUsage: recordUsage,
-                    // The session's harness decides who forks: Codex runs its own tool-free
-                    // side question; the built-in runtime forks through `runSessionFork`.
-                    sessionFork: async () => {
-                      const forked = await forkPluginSession({
-                        cfg,
-                        agentId,
-                        pluginId,
-                        session: {
-                          key: target.canonicalKey,
-                          storePath: target.storePath,
-                          sessionId: sessionEntry.sessionId,
-                          entry: sessionEntry,
-                        },
-                        prompt: params.message,
-                        tools: [],
-                        operatorAuthority: execution.operatorAuthority,
-                        runId: randomUUID(),
-                        timeoutMs,
-                        abortSignal: runSignal,
-                        assertCurrent,
-                        run: (work) => work(),
-                        onSettled: (outcome, value) => {
-                          if (!outcome.ok) {
-                            throw outcome.error;
-                          }
-                          recordUsage(value);
-                          return outcome.text ?? "";
-                        },
-                      });
-                      return { text: forked.status === "settled" ? forked.value : "" };
-                    },
                   }),
                 );
                 assertCurrent();
                 runSignal.throwIfAborted();
-                if (!result?.text) {
+                if (!result.text) {
                   throw new Error("Session fork produced no answer.");
                 }
-                return { text: result.text, ...(usage ? { usage } : {}) };
+                const usage = result.usage;
+                return {
+                  text: result.text,
+                  ...(usage
+                    ? {
+                        usage: {
+                          inputTokens: usage.input,
+                          outputTokens: usage.output,
+                          cacheReadTokens: usage.cacheRead,
+                          cacheWriteTokens: usage.cacheWrite,
+                          totalTokens: usage.total,
+                          costUsd: usage.cost?.total,
+                        },
+                      }
+                    : {}),
+                };
               },
-              { priority: "background", abortSignal: signal },
+              {
+                priority: "background",
+                abortSignal: signal,
+                taskIdentity: { taskKind: "plugin-session-fork" },
+              },
             );
           },
         );
@@ -415,7 +399,6 @@ export function createGatewaySubagentRuntime(
     },
     native: nativeSubagentRuntime,
     async complete(request) {
-      // Authorization and credential selection must use the same request across queue waits.
       const params = { ...request };
       const scope = getPluginRuntimeGatewayRequestScope();
       const pluginId = scope?.pluginId?.trim();
@@ -484,8 +467,6 @@ export function createGatewaySubagentRuntime(
             );
             const timeoutMs = resolveTimerTimeoutMs(params.timeoutMs, 30_000);
             const runSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
-            // Hold capacity through runtime cleanup; a response-only abort race would
-            // admit another completion while the previous model still unwinds.
             const fallbackResult = await execution.run(() =>
               runWithModelFallback({
                 cfg,
@@ -616,8 +597,6 @@ export function createGatewaySubagentRuntime(
         }
         const authProfileId = params.provider ? undefined : splitTrailingAuthProfile(model).profile;
         assertPluginSubagentModelAllowed(policy, selection, pluginId, authProfileId);
-        // The command owns parsing. Replacing its input with this result would
-        // apply non-idempotent provider aliases again; retain the authorized syntax.
       }
       const payload = await dispatchGatewayMethodInProcess<{
         runId?: string;
@@ -636,7 +615,6 @@ export function createGatewaySubagentRuntime(
           ...(params.lane && { lane: params.lane }),
           ...(params.cwd && { cwd: params.cwd }),
           ...(params.lightContext === true && { bootstrapContextMode: "lightweight" }),
-          // The Gateway agent schema requires a nonempty idempotency key.
           idempotencyKey: params.idempotencyKey || randomUUID(),
         },
         {
@@ -658,6 +636,103 @@ export function createGatewaySubagentRuntime(
       const sessionKey = payload?.sessionKey?.trim() || params.sessionKey;
       const runtime = normalizePluginSubagentRunRuntime(payload?.runtime);
       return { runId, sessionKey, ...(runtime ? { runtime } : {}) };
+    },
+    async getCurrentExecution(request) {
+      const params = { ...request };
+      runtimeLifetime?.throwIfAborted();
+      const scope = getPluginRuntimeGatewayRequestScope();
+      const pluginId = normalizeOptionalString(scope?.pluginId);
+      if (!pluginId) {
+        return null;
+      }
+      return await withInProcessGatewayRead(
+        {
+          method: "sessions.get",
+          requestParams: { key: params.sessionKey },
+          scope,
+          resolveGatewayContext,
+          callerAuthorityError: "Plugin execution lookup caller authority expired.",
+          onMissingSession: () => {
+            runtimeLifetime?.throwIfAborted();
+            return null;
+          },
+        },
+        async (resolved, assertReadCurrent) => {
+          const assertCurrent = () => {
+            runtimeLifetime?.throwIfAborted();
+            assertReadCurrent();
+          };
+          const { withReadySessionRows } = await import("./session-row-prepared-read.js");
+          const { requireSessionRowProjection } =
+            await import("./session-row-projection-access.js");
+          const projection = requireSessionRowProjection(resolved.context);
+          const requested = resolveRequestedSessionAgentId(
+            resolved.context.getRuntimeConfig(),
+            params.sessionKey,
+            undefined,
+            "read",
+          );
+          if (!requested.ok) {
+            throw new Error(requested.error.message);
+          }
+          const query = { key: params.sessionKey, agentId: requested.agentId };
+          const selected = await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              const row = read.describe(query);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              return row && boundaryFilter?.(row.key, row.entry) !== false ? row : undefined;
+            },
+          );
+          if (
+            selected?.entry.pluginOwnerId !== pluginId ||
+            !matchesSessionGeneration({ ...params, exact: "transcript" }, selected.entry)
+          ) {
+            return null;
+          }
+          const { getLatestSubagentRunByChildSessionKey } =
+            await import("../agents/subagents/registry/subagent-registry-read.js");
+          assertCurrent();
+          const current = await getLatestSubagentRunByChildSessionKey(
+            selected.key,
+            selected.agentId,
+            params,
+          );
+          return await withReadySessionRows(
+            projection,
+            () => [query],
+            (read) => {
+              assertCurrent();
+              const row = read.describe(query, selected);
+              const policyConfig = read.state.policyConfig;
+              const boundaryFilter = hasOperatorBoundary(resolved.client, policyConfig)
+                ? createSessionListEntryFilter({
+                    client: resolved.client,
+                    cfg: policyConfig,
+                    membership: row?.membership,
+                  })
+                : undefined;
+              if (
+                row?.entry.pluginOwnerId !== pluginId ||
+                !matchesSessionGeneration({ ...params, exact: "transcript" }, row.entry) ||
+                boundaryFilter?.(row.key, row.entry) === false
+              ) {
+                return null;
+              }
+              return current ? { runId: current.runId, generation: current.generation ?? 0 } : null;
+            },
+          );
+        },
+      );
     },
     async waitForRun(params) {
       const payload = await dispatchGatewayMethodInProcess<AgentWaitResult>(

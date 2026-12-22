@@ -1,7 +1,6 @@
 import { normalizeMeetUrlForReuse } from "./google-meet-urls.js";
 import { GOOGLE_MEET_TRANSCRIPT_MAX_LINES } from "./types.js";
 
-// Status observation and explicit final capture share the same line-commit owner.
 export const CAPTION_LINE_COMMIT_SOURCE = `
   const captionSelf = (value) => value === true ? "self" : value === false ? "other" : "unknown";
   const captionHistoryKey = (text, ownEcho) => JSON.stringify([text, captionSelf(ownEcho)]);
@@ -76,7 +75,7 @@ export function meetTranscriptScript(
   let currentMeetingUrl;
   try {
     const currentUrl = new URL(location.href);
-    currentMeetingUrl = currentUrl.origin + currentUrl.pathname.toLowerCase().replace(/\\/$/, "");
+    currentMeetingUrl = currentUrl.origin + currentUrl.pathname.toLowerCase().replace(/^[/]meet[/]/, "/").replace(/\\/$/, "");
   } catch {
     return JSON.stringify({ urlMatched: false });
   }

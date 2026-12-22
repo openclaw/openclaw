@@ -23,7 +23,6 @@ import { setChatRunOwner } from "./history-merge.ts";
 import { cacheChatSessionSnapshot } from "./session-message-cache.ts";
 
 beforeEach(() => {
-  // jsdom has no Web Animations API; the browser suite owns motion proof.
   vi.stubGlobal("matchMedia", (query: string) =>
     createMediaQueryList(query, query === "(prefers-reduced-motion: reduce)"),
   );
@@ -118,7 +117,6 @@ async function createControlsFixture(
   const container = document.createElement("div");
   document.body.append(container);
   renderPaneModelControl(controls.composerControls, container, true);
-  // Await lazy module work before starting the DOM readiness deadline.
   await import("./components/chat-model-picker-panel.tsx");
   await waitForSolid(() =>
     expect(container.querySelector(".chat-controls__model-menu")).not.toBeNull(),
@@ -134,11 +132,12 @@ async function createControlsFixture(
 }
 
 describe("chat pane model-setting permissions", () => {
-  it("explains why a read-only connection cannot change thinking level or session permissions", async () => {
+  it("explains why a read-only connection cannot change Effort or session permissions", async () => {
     const { controls, container } = await createControlsFixture("operator.read");
-    expect(
-      container.querySelector("[data-chat-thinking-select]")?.getAttribute("aria-description"),
-    ).toBe("You need write access to this session to change Effort.");
+    const effort = container.querySelector("[data-chat-thinking-select]");
+    const reason = "You need write access to this session to change Effort.";
+    expect(effort?.getAttribute("title")).toBe(reason);
+    expect(effort?.getAttribute("aria-description")).toBe(reason);
     const picker = mountSolid(ChatPermissionPicker, controls.permissionPicker!);
     expect(
       picker.container

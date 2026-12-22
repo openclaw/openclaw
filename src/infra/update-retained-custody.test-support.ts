@@ -6,7 +6,6 @@ export type RetainedBorrowerSource = Extract<
   ManagedHandoffLease,
   { version: 3 }
 >["nativeBorrower"]["source"];
-/** Seed a historical record; production intentionally has no v3 writer. */
 export function seedRetainedBorrower(
   databasePath: string,
   parent: ManagedHandoffLease,
@@ -40,7 +39,6 @@ export function seedRetainedBorrower(
   }
 }
 
-/** Coordinates from the real held sidecar, never source or release authority. */
 export function heldServiceLockCoordinate(directory: string): string {
   const names = fs
     .readdirSync(directory)

@@ -1,7 +1,6 @@
 import type { TranslationMap } from "../lib/types.ts";
 import { en } from "./en.ts";
 
-// Sidebar navigation and save feedback must work without the Config/search catalog.
 const enSettingsSidebar = {
   agents: { createdBy: "Created by {id}" },
   configView: {
@@ -20,9 +19,9 @@ const enSettingsSidebar = {
     retry: "Retry",
     applyChanges: "Apply changes",
     writeGatewayChanged:
-      "This unsettled change belongs to a different Gateway. Reconnect to that Gateway to retry, or discard the draft.",
-    writeUnconfirmed:
-      "The last configuration change could not be confirmed. Your draft is kept. Retry before changing other settings.",
+      "This draft belongs to a different Gateway. Reconnect to that Gateway to check whether the change was saved, or discard the draft.",
+    writeUnconfirmed: "OpenClaw couldn’t confirm the last settings change. Your draft is kept.",
+    reloadBlocked: "Finish saving or discard pending config changes before reloading.",
     rawDraftBlocksApply: "Save or discard edits in the Raw editor before applying changes.",
     rawDraftBlocksFormEdit:
       "Unsaved raw config edits could not be parsed; resolve them in the Raw editor before changing settings.",

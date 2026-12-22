@@ -47,8 +47,19 @@
 .clawrouter-pool__grant-header {
   align-items: flex-start;
 }
-.clawrouter-pool__refresh {
+.clawrouter-pool__grant-header > div {
+  min-inline-size: 0;
+}
+
+.clawrouter-pool__grant-header > .clawrouter-pool__badge {
   flex-shrink: 0;
+  max-inline-size: 45%;
+}
+
+.clawrouter-pool__refresh {
+  display: inline-grid;
+  flex-shrink: 0;
+  max-inline-size: 50%;
   padding: var(--space-2) var(--space-4);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
@@ -57,14 +68,24 @@
   font: inherit;
 }
 
-.clawrouter-pool__refresh:hover:not(:disabled) {
+.clawrouter-pool__refresh > span {
+  grid-area: 1 / 1;
+}
+
+.clawrouter-pool__refresh:not([aria-disabled="true"]) > span:last-child,
+.clawrouter-pool__refresh[aria-disabled="true"] > span:first-child {
+  visibility: hidden;
+}
+
+.clawrouter-pool__refresh:hover:not(:disabled, [aria-disabled="true"]) {
   background: var(--bg-hover);
 }
 .clawrouter-pool__refresh:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 3px;
 }
-.clawrouter-pool__refresh:disabled {
+.clawrouter-pool__refresh:disabled,
+.clawrouter-pool__refresh[aria-disabled="true"] {
   opacity: 0.6;
 }
 .clawrouter-pool__hint,
@@ -206,6 +227,9 @@
   }
   .clawrouter-pool__grant-header {
     flex-direction: column;
+  }
+  .clawrouter-pool__grant-header > .clawrouter-pool__badge {
+    max-inline-size: 100%;
   }
   .clawrouter-pool__stats {
     grid-template-columns: repeat(2, minmax(0, 1fr));

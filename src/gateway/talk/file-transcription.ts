@@ -21,7 +21,6 @@ export type TalkFileTranscriptionConfig = {
   providers: Array<{ id: string; models: string[]; configured: boolean }>;
 };
 
-/** Explicit file models use the same selection and input budget as uploaded voice notes. */
 export async function resolveTalkFileTranscriptionConfig(
   cfg: OpenClawConfig,
   agentId?: string,
@@ -35,7 +34,6 @@ export async function resolveTalkFileTranscriptionConfig(
       import("../../media-understanding/resolve.js"),
     ]);
   const registry = new Map<string, MediaUnderstandingProvider>();
-  // File transcription only uses configured models; don't discover unrelated media plugins.
   for (const providerId of new Set(
     cfg.tools.media.models.flatMap(({ provider }) =>
       provider ? [normalizeMediaProviderId(provider)] : [],
@@ -130,7 +128,6 @@ function encodeWav(audio: Buffer): Buffer {
   return wav;
 }
 
-/** Adapts the browser's existing audio frames to the file-transcription owner. */
 export function createTalkFileTranscriptionSession(
   config: TalkFileTranscriptionConfig,
   callbacks: RealtimeTranscriptionSessionCallbacks,
@@ -160,7 +157,6 @@ export function createTalkFileTranscriptionSession(
       if (cancellation.signal.aborted || bytes === 0) {
         return;
       }
-      // Snapshot borrowed frames before yielding; decode after directory setup to preserve I/O overlap.
       const audio = Buffer.concat(chunks, bytes);
       chunks.length = 0;
       bytes = 0;

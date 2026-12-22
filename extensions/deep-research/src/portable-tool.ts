@@ -69,7 +69,6 @@ export async function executePortableResearch(
             { signal: workSignal },
           ),
         );
-        // Record retrieval with the actual effect, not each replay of its receipt.
         return name === "web_fetch"
           ? { ...receipt, retrievedAt: new Date().toISOString() }
           : receipt;
@@ -92,11 +91,14 @@ export async function executePortableResearch(
         const result = await memo(`model:${prompt}`, () =>
           api.runtime.llm.complete({
             model: request.model,
-            // The explicit OAuth-only contract is direct-only in the host API.
-            // Never drop that funding constraint to select a native runtime.
             ...(request.requiredAuthMode
               ? { requiredAuthMode: request.requiredAuthMode }
-              : { execution: { mode: "isolated-agent-runtime" as const } }),
+              : {
+                  execution: {
+                    mode: "isolated-agent-runtime" as const,
+                    timeoutMs: request.budget?.durationMs,
+                  },
+                }),
             messages: [{ role: "user", content: prompt }] satisfies [
               { role: "user"; content: string },
             ],
@@ -131,8 +133,6 @@ export async function executePortableResearch(
           searchSchema,
           (await invoke("web_search", { query, count: 5 }, workSignal)).details,
         );
-        // Answer-style search is discovery only. Fetch cited URLs separately;
-        // synthesized answer prose is never promoted to source evidence.
         const hits = "results" in result ? result.results : (result.citations ?? []);
         return hits.map((hit) => ({ url: hit.url, title: hit.title ?? hit.url }));
       },
@@ -153,7 +153,6 @@ export async function executePortableResearch(
     },
     signal,
   );
-  // Cancellation stops effects, but current authority may still publish retained evidence.
   context.assertInvocationCurrent();
   if (report.status !== "cancelled") {
     signal?.throwIfAborted();

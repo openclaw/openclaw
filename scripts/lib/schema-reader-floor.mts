@@ -1,5 +1,3 @@
-// Decides whether a change to the SQLite or PostgreSQL schema raises a store's reader floor.
-// The floor rules come from the store owners; this file only compares base and head facts.
 import { DatabaseSync } from "node:sqlite";
 import { isValidSchemaMinReader } from "../../src/infra/database-engine/schema-floor.ts";
 import { parseSqliteTableDefinition } from "../../src/infra/sqlite-schema-contract-assembly.ts";
@@ -17,17 +15,14 @@ export type FloorSide = {
   version: number;
   sql: string;
   agentReaderFloors?: { strict: number; fresh: number };
-  /** Floor a fresh PostgreSQL agent store publishes (`agentEngineSchema.minReader`). */
   freshPostgresFloor?: number;
   migrationSchema?: (version: number) => string;
-  /** Every exported compatibility object of the family's allowlist modules. */
   compatibility: CompatibilityExports;
   postgresSteps: readonly PostgresStep[];
 };
 export type FloorInput = {
   base: Record<SchemaFamily, FloorSide>;
   head: Record<SchemaFamily, FloorSide>;
-  /** Changed classifier or check inputs not verified as comment-only. */
   changedGuardFiles: readonly string[];
 };
 
@@ -36,7 +31,6 @@ const STORES = {
   agent: {
     sqlite: "per-agent SQLite store",
     postgres: "per-agent PostgreSQL store",
-    // The compatibility finishAgentSchemaMigration uses to derive the floor.
     compatibility: "AGENT_SCHEMA_COMPATIBILITY",
   },
   state: {
@@ -76,7 +70,6 @@ function openCatalog(sql: string): Catalog {
     if (row.type === "index") {
       indexes.add(row.name.toLowerCase());
     } else if (row.type === "table") {
-      // Virtual tables have no ordinary column list; the classifier still compares them.
       const columns = row.sql?.startsWith("CREATE VIRTUAL")
         ? new Map<string, string>()
         : parseSqliteTableDefinition(row.sql, row.name).columns;
@@ -136,7 +129,6 @@ function hasObject(catalog: Catalog, kind: "table" | "index" | "column", name: s
   return catalog.tables.get(table)?.has(column) === true;
 }
 
-/** Allowlist entries the head adds for objects the base catalog already has. */
 function findAllowlistBypasses(
   base: CompatibilityExports,
   head: CompatibilityExports,
@@ -175,10 +167,6 @@ function findAllowlistBypasses(
   return found;
 }
 
-/**
- * Writes PostgreSQL engine metadata, which holds the store floor (`openclaw_schema_meta.min_reader`).
- * PostgreSQL never reads a floor from the agent's own `schema_meta`.
- */
 const FLOOR_WRITE =
   /\b(?:INSERT\s+INTO|UPDATE|ALTER\s+TABLE|DELETE\s+FROM|DROP\s+TABLE|TRUNCATE(?:\s+TABLE)?)\s+(?:IF\s+EXISTS\s+)?(?:[\w"]+\.)?"?openclaw_schema_meta\b/iu;
 
@@ -190,10 +178,6 @@ function migrationSchemaOrError(schema: (version: number) => string, version: nu
   }
 }
 
-/**
- * The agent files an additive bump edits, checked by content: the fresh PostgreSQL floor, the
- * PostgreSQL steps already released, and the migration-schema history of released versions.
- */
 function evaluateAgentContent(input: FloorInput): string[] {
   const messages: string[] = [];
   const before = input.base.agent;
@@ -209,7 +193,6 @@ function evaluateAgentContent(input: FloorInput): string[] {
   }
   const released = new Map(before.postgresSteps.map((step) => [step.version, step]));
   for (const step of after.postgresSteps) {
-    // Step SQL runs before the adapter publishes the step floor, so it may not write a floor.
     if (step.sql !== undefined && FLOOR_WRITE.test(step.sql)) {
       messages.push(
         `schema-reader-floor: the PostgreSQL agent migration to schema ${step.version} writes reader-floor metadata in its SQL. Only the migration adapter publishes floors. ${LANDING}`,
@@ -224,7 +207,6 @@ function evaluateAgentContent(input: FloorInput): string[] {
   }
   if (before.migrationSchema && after.migrationSchema) {
     const rewritten: number[] = [];
-    // The current version may change additively without a bump; the catalog diff judges that.
     for (let version = 1; version <= Math.min(before.version, after.version - 1); version++) {
       if (
         migrationSchemaOrError(before.migrationSchema, version) !==
@@ -247,7 +229,6 @@ function evaluateAgentContent(input: FloorInput): string[] {
   return messages;
 }
 
-/** One paragraph per floor raise or unchecked floor risk; empty when every store keeps its floor. */
 export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
   const messages: string[] = [];
   if (input.changedGuardFiles.length > 0) {
@@ -273,14 +254,12 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const before = input.base[family];
     const after = input.head[family];
     const stateGreenPath = family === "state" ? ` ${STATE_GREEN_PATH}` : "";
-    // Readers at the old floor run the base classifier, so the base allowlists decide.
     const compatibility = before.compatibility[store.compatibility];
     if (!compatibility) {
       throw new Error(`Missing ${store.compatibility} for the ${store.sqlite}.`);
     }
     const baseCatalog = openCatalog(before.sql);
     const headCatalog = openCatalog(after.sql);
-    // The base SQL hash need not be in the head's generated catalogs, so pass its own catalog.
     const issues =
       before.sql === after.sql
         ? []
@@ -291,7 +270,6 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
           );
     const causes = describeIssues(issues, baseCatalog, headCatalog);
     if (after.version > before.version) {
-      // Per-agent SQLite keeps the old floor only for a step the classifier accepts.
       if (family === "state" || issues.length > 0) {
         messages.push(
           `schema-reader-floor: the ${store.sqlite} moves from schema ${before.version} to ${after.version}, and its floor rises from ${before.version} to ${after.version}, so OpenClaw builds older than schema ${after.version} can no longer open it. Cause: ${issues.length > 0 ? causes : "the version bump itself; the tables change additively"}. ${additiveWay(issues)}${stateGreenPath} ${LANDING}`,
@@ -311,7 +289,6 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
     const baseFloors = new Map(
       before.postgresSteps.map((step) => [step.version, step.minReader ?? step.version]),
     );
-    // Each publisher retains max(stored floor, step floor), not just the newest declaration.
     const oldFloor = Math.max(
       ...before.postgresSteps
         .filter((step) => step.version <= before.version)
@@ -319,7 +296,6 @@ export function evaluateSchemaReaderFloor(input: FloorInput): string[] {
       before.postgresSteps.length === 0 ? before.version : 1,
     );
     for (const { version, minReader } of after.postgresSteps) {
-      // The migration adapter records a floor below the version; the runtime refuses to read an invalid one.
       if (
         minReader !== undefined &&
         minReader < version &&

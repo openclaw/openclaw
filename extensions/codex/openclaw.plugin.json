@@ -66,6 +66,11 @@
     {
       "disposition": "regenerable",
       "scope": "agent",
+      "relativePath": "codex-home/.sqlite-maintenance.lock"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
       "relativePath": "codex-home/logs_2.sqlite",
       "profile": "local-companion"
     },
@@ -565,6 +570,10 @@
     }
   },
   "configContracts": {
+    "argvPaths": [
+      { "path": "appServer.args", "normalization": "trim-drop-empty" },
+      "supervision.endpoints.*.args"
+    ],
     "secretInputs": {
       "paths": [
         { "path": "appServer.authToken", "expected": "string" },

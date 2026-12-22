@@ -15,7 +15,6 @@ import {
   type SqliteWorkerOperationAdmission,
 } from "../infra/sqlite-worker-operation-admission.js";
 import { observeSqliteWorkerAdmissionFinish } from "../infra/sqlite-worker-operation-settlement.js";
-// Runtime approval operations retain the shared-state owner through worker settlement.
 import {
   createSqliteWorkerWriteAdmission,
   reserveSqliteWorkerInputPreparation,
@@ -66,7 +65,6 @@ export {
   OperatorApprovalHistoryCursorError,
 } from "./operator-approval-store.rows.js";
 
-/** Storage admission failure is not evidence that a pending row is corrupt. */
 export function isOperatorApprovalStoreRefusal(error: unknown): boolean {
   return collectNestedErrorCandidates(error).some(
     (cause) =>
@@ -164,7 +162,6 @@ function execute<Key extends Operation>(
       path: databaseOptions?.database?.path ?? databaseOptions?.path,
     });
   const captured = structuredClone(input);
-  // Worker settlement owns its work; live guards retain the caller's approval scope.
   const assertCallerCurrent = AsyncLocalStorage.bind(() => {
     guard?.assertCurrent();
     assertCurrent?.();
@@ -198,7 +195,6 @@ function execute<Key extends Operation>(
     const grants = operatorStandingGrantPublication.begin(owner);
     const exec = execApprovalsPublication.begin({
       ...owner,
-      // Approval bookkeeping cannot revoke exec authority; durable MCP grants can.
       publishPending: options?.changesExecPolicy === true,
     });
     observeSqliteWorkerCommittedFacts(admission, ({ facts }) => {
@@ -217,8 +213,6 @@ function execute<Key extends Operation>(
     });
     return retained;
   };
-  // Completed replay reuse must wait behind writers from their FIFO admission,
-  // including writes whose worker has not yet published a pending receipt.
   let releaseWrite = options?.read
     ? undefined
     : retainQueuedWrite(context.admission.identity.canonicalPath);
@@ -244,7 +238,6 @@ function execute<Key extends Operation>(
         releaseWrite ??= retainQueuedWrite(context.admission.identity.canonicalPath);
         return await preparation.handoff(() => scope.execute({ type, input: captured }));
       } finally {
-        // Broker settlement retains the native receipt even when the command reply is lost.
         const facts = admission?.committed?.facts;
         if (
           options?.onCommitted &&
@@ -283,7 +276,6 @@ export function listPendingOperatorApprovals(params: Input<"operatorApprovals.pe
   return execute("operatorApprovals.pending", params, {
     read: {
       command: { type: "operatorApprovals.pending", input },
-      // Repairs retain this operation's FIFO position and publish normal committed receipts.
       project: (result) =>
         result.type === "operatorApprovals.pending" && !result.pending.corrupt.length
           ? result.pending.records
@@ -311,7 +303,6 @@ export async function prepareOperatorApprovalReplay(
         onCurrent: (current) => {
           isCurrent = current;
         },
-        // Due expirations and corrupt rows retain this admission through writer settlement.
         project: (read) =>
           read.type === "operatorApprovals.prepareReplay" &&
           read.replay.outcome === "pending" &&
@@ -325,7 +316,6 @@ export async function prepareOperatorApprovalReplay(
 }
 export function resolveOperatorApproval(
   params: Input<"operatorApprovals.resolve"> & {
-    /** Non-throwing observer of this operation's real native commit. */
     onCommitted?: (resolutionKey: string) => void;
   },
 ) {
@@ -401,8 +391,6 @@ async function readApprovalStore<T>(
     guard?.assertCurrent();
     assertCurrent?.();
   };
-  // Wait for earlier mutations and preserve writable/open admission. Historical
-  // snapshots do not hold the mutation FIFO while the read worker scans rows.
   await runApprovalStoreOperation(
     context,
     captured,

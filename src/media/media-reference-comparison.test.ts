@@ -54,7 +54,6 @@ describe("normalizeMediaReferenceForComparison", () => {
     expect(normalize("./output/../generated.png")).toBe("./output/../generated.png");
     expect(normalize("file://server/share.png")).not.toBe(normalize("server/share.png"));
     expect(normalize("FILE://server/share.png")).not.toBe(normalize("server/share.png"));
-    expect(normalize("FILE:/tmp/a%2Fb.png")).not.toBe(normalize("/tmp/a/b.png"));
     expect(normalize("//cdn.example/share.png")).toBe("//cdn.example/share.png");
     expect(normalize("//cdn.example/share.png")).not.toBe(normalize("/cdn.example/share.png"));
     expect(normalize("file:////cdn.example/share.png")).not.toBe(

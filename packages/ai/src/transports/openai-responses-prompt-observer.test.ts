@@ -149,7 +149,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  // Reused session IDs must not inherit HTTP continuation entries from another case.
   cleanupSessionResources();
   closeOpenAICodexWebSocketSessions();
   vi.restoreAllMocks();

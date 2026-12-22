@@ -1,13 +1,12 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { createMemo, createSignal, For, Show } from "solid-js";
+import { isSubagentSessionRow } from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
+import { Icon } from "../../components/solid/icon.tsx";
 import { normalizeAgentLabel } from "../../lib/agents/display.ts";
 import { presenceViewerLabel } from "../../lib/presence-users.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import {
-  isSubagentSessionKey,
-  resolveUiSessionNavigationParentKey,
-} from "../../lib/sessions/session-key.ts";
+import { resolveUiSessionNavigationParentKey } from "../../lib/sessions/session-key.ts";
 import {
   groupSessionRows,
   type SessionRowGroup,
@@ -17,11 +16,11 @@ import { getAgentIdentity, SessionRow } from "./session-row.tsx";
 import { categoryDropHandlers } from "./sessions-filters.tsx";
 import type { SessionsProps } from "./view-types.ts";
 
-type SessionListGroup = SessionRowGroup & { label?: string };
+type SessionListGroup = SessionRowGroup & { label?: string; collapsed?: true };
 
 const PINNED_GROUP_ID = "\u0000pinned";
 
-export function labelAgentGroups(
+function labelAgentGroups(
   groups: SessionRowGroup[],
   props: Pick<SessionsProps, "agents" | "agentIdentityById">,
 ): SessionListGroup[] {
@@ -79,7 +78,7 @@ function groupLabel(
   return group.label ?? id;
 }
 
-export type SessionListProjection = {
+type SessionListProjection = {
   groups: SessionListGroup[];
   subagents: ReadonlyMap<string, GatewaySessionRow[]>;
   rootKeys: string[];
@@ -89,34 +88,34 @@ export function projectSessionList(
   rows: readonly GatewaySessionRow[],
   props: Pick<SessionsProps, "groupBy" | "categoryCatalog" | "agents" | "agentIdentityById">,
 ): SessionListProjection {
-  const byKey = new Map(rows.map((row) => [row.key, row]));
-  const parentOf = (row: GatewaySessionRow) => {
-    if (!isSubagentSessionKey(row.key)) {
-      return undefined;
-    }
-    const parent = resolveUiSessionNavigationParentKey(row);
-    return parent && parent !== row.key && byKey.has(parent) ? parent : undefined;
-  };
-  const subagents = new Map<string, GatewaySessionRow[]>();
-  const nested = new Set<string>();
+  const roots: GatewaySessionRow[] = [];
+  const subagentsByKey = new Map<string, GatewaySessionRow>();
   for (const row of rows) {
-    const seen = new Set([row.key]);
-    let root = parentOf(row);
-    while (root && !seen.has(root)) {
-      seen.add(root);
-      const next = parentOf(byKey.get(root)!);
-      if (!next) {
-        break;
-      }
-      root = next;
+    if (isSubagentSessionRow(row.key, row)) {
+      subagentsByKey.set(row.key, row);
+    } else {
+      roots.push(row);
     }
-    if (!root || root === row.key || !byKey.has(root) || parentOf(byKey.get(root)!)) {
+  }
+  const rootKeys = new Set(roots.map((row) => row.key));
+  const subagents = new Map<string, GatewaySessionRow[]>();
+  for (const row of subagentsByKey.values()) {
+    let root = resolveUiSessionNavigationParentKey(row);
+    const seen = new Set([row.key]);
+    while (root && subagentsByKey.has(root) && !seen.has(root)) {
+      seen.add(root);
+      root = resolveUiSessionNavigationParentKey(subagentsByKey.get(root));
+    }
+    if (!root || !rootKeys.has(root)) {
       continue;
     }
-    nested.add(row.key);
-    subagents.set(root, [...(subagents.get(root) ?? []), row]);
+    const children = subagents.get(root);
+    if (children) {
+      children.push(row);
+    } else {
+      subagents.set(root, [row]);
+    }
   }
-  const roots = rows.filter((row) => !nested.has(row.key));
   const pinned = roots.filter((row) => row.pinned === true);
   const rest = roots.filter((row) => row.pinned !== true);
   const mode = props.groupBy;
@@ -134,17 +133,24 @@ export function projectSessionList(
   return {
     groups: [...(pinned.length ? [{ id: PINNED_GROUP_ID, rows: pinned }] : []), ...labeled],
     subagents,
-    rootKeys: roots.map((row) => row.key),
+    rootKeys: [...rootKeys],
   };
 }
 
 export function limitSessionList(
   projection: SessionListProjection,
   count: number,
+  pinnedCollapsed: boolean,
 ): SessionListProjection & { hiddenCount: number } {
   let remaining = count;
+  let collapsedCount = 0;
   const groups: SessionListGroup[] = [];
   for (const group of projection.groups) {
+    if (pinnedCollapsed && group.id === PINNED_GROUP_ID) {
+      collapsedCount = group.rows.length;
+      groups.push({ ...group, rows: [], collapsed: true });
+      continue;
+    }
     if (remaining <= 0) {
       break;
     }
@@ -157,12 +163,16 @@ export function limitSessionList(
     groups,
     subagents: projection.subagents,
     rootKeys,
-    hiddenCount: projection.rootKeys.length - rootKeys.length,
+    hiddenCount: projection.rootKeys.length - rootKeys.length - collapsedCount,
   };
 }
 
 export function SessionList(
-  props: SessionsProps & { projection: SessionListProjection; selecting: boolean },
+  props: SessionsProps & {
+    projection: SessionListProjection;
+    selecting: boolean;
+    onTogglePinned: () => void;
+  },
 ) {
   const [openParents, setOpenParents] = createSignal<ReadonlySet<string>>(new Set());
   const toggleSubagents = (key: string) =>
@@ -192,11 +202,27 @@ export function SessionList(
               onDrop={(event: DragEvent) => drop()?.drop?.(event)}
             >
               <Show when={label()}>
-                <div class="session-list__heading" aria-hidden="true">
-                  {label()}
-                </div>
+                {group().id === PINNED_GROUP_ID ? (
+                  <button
+                    type="button"
+                    class="session-list__heading session-list__disclosure"
+                    aria-expanded={group().collapsed ? "false" : "true"}
+                    onClick={() => props.onTogglePinned()}
+                  >
+                    {label()}
+                    <Icon name={group().collapsed ? "chevronRight" : "chevronDown"} />
+                  </button>
+                ) : (
+                  <div class="session-list__heading" aria-hidden="true">
+                    {label()}
+                  </div>
+                )}
               </Show>
-              <div class="session-list__rows" role="list">
+              <div
+                class="session-list__rows"
+                role="list"
+                aria-hidden={group().collapsed ? "true" : undefined}
+              >
                 <For each={group().rows} keyed={(row) => row.key}>
                   {(row, index) => (
                     <SessionRow

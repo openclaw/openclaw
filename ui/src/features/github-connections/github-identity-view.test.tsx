@@ -12,6 +12,7 @@ import { restorePropertyDescriptor } from "../../test-helpers/property-descripto
 import { flush } from "../../test-helpers/solid-settle.ts";
 import {
   authorizationCode,
+  availableIdentity,
   availableStatus,
   createMutationRunner,
   setupRequest,
@@ -21,6 +22,7 @@ import type { GitHubAuthorizationState } from "./github-identity-shared.ts";
 import {
   GitHubConnectionError,
   GitHubConnectionSetup,
+  GitHubDetails,
   GitHubIdentity,
 } from "./github-identity-view.tsx";
 import { githubIdentityViewFixture } from "./github-identity.test-support.ts";
@@ -46,6 +48,21 @@ afterEach(() => {
 });
 
 describe("GitHub identity view", () => {
+  it.each([
+    ["failed", "Couldn’t renew GitHub access."],
+    ["unavailable", "OpenClaw can’t renew GitHub access. An admin can sign in again."],
+  ] as const)(
+    "describes %s account renewal separately from current access",
+    (refreshState, message) => {
+      const view = mountSolid(() => (
+        <GitHubDetails identity={{ ...availableIdentity, refreshState }} />
+      ));
+      expect(view.getByText("Account renewal").closest(".settings-row")?.textContent).toContain(
+        message,
+      );
+    },
+  );
+
   it.each([
     ["personal", false, false, "You need read access to view this GitHub account."],
     ["system", false, false, "You need admin access to change this GitHub account."],
@@ -228,7 +245,7 @@ describe("GitHub identity view", () => {
     await vi.advanceTimersByTimeAsync(0);
     flush();
     expect(view.getByRole("alert").textContent).toContain("Synthetic GitHub status unavailable");
-    expect(view.getByText("Couldn’t load account status. Try again.")).toBeTruthy();
+    expect(view.getByText("Couldn’t load GitHub account status.")).toBeTruthy();
     expect(view.queryByText("No verified account")).toBeNull();
     expect(view.queryByText("Uses the shared agent account")).toBeNull();
     identity.showPatFallback();
@@ -367,7 +384,6 @@ describe("GitHub identity view", () => {
               identity = createGitHubIdentityView({
                 runExternalMutation: createMutationRunner(client),
               });
-              // Profile shows the account summary with its setup beneath it.
               return (
                 <>
                   <GitHubIdentity identity={identity} onOpenConnections={vi.fn()} />
@@ -493,6 +509,22 @@ describe("GitHub identity view", () => {
     await vi.advanceTimersByTimeAsync(0);
     expect(writeText.mock.calls.map(([text]) => text)).toEqual(["first", "second"]);
     expect(current.dataset.copyState).toBe("copied");
+  });
+
+  it("says the sign-in check will retry automatically while the code stays active", () => {
+    const identity = githubIdentityViewFixture({
+      connectionReady: true,
+      authorizable: true,
+      authorizationActive: true,
+      authorization: {
+        ...authorizationCode,
+        phase: "network_error",
+        displayExpiresAtMs: Date.now() + authorizationCode.expiresInMs,
+      },
+    });
+    const view = mountSolid(() => <GitHubConnectionSetup identity={identity} />);
+    expect(view.getByText("Couldn’t check GitHub sign-in. Retrying automatically.")).toBeTruthy();
+    expect(view.getByText(authorizationCode.userCode)).toBeTruthy();
   });
 
   it("announces authorization-code copy outcomes in a status region", async () => {

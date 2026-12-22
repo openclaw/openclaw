@@ -3,7 +3,6 @@ import type { TranslationMap } from "../lib/types.ts";
 import { registerChatSessionEnglish } from "./en-chat-session.ts";
 import { en } from "./en.ts";
 
-// Shared labels stay synchronous; these labels follow optional session surfaces.
 const catalog = {
   chat: {
     sessionDetails: {
@@ -82,7 +81,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        resumeUnconfirmed: "Couldn’t confirm the goal resumed",
         pursuing: "Pursuing goal",
         active: "Goal active",
         paused: "Goal paused",
@@ -94,9 +92,9 @@ const catalog = {
       },
       progress: {
         updating: "Updating saved progress",
-        updateUnavailable: "Couldn’t update progress. Try again; your last plan is saved.",
-        timedOut: "Reply timed out; plan saved",
-        failed: "Reply failed; plan saved",
+        updateUnavailable: "Couldn’t update progress. Your last plan is saved. Try again.",
+        timedOut: "Reply timed out. Plan saved.",
+        failed: "Reply failed. Plan saved.",
         stopped: "Reply stopped; plan saved",
         count: "{completed}/{total}",
         description: "Task progress, {step}, {completed} of {total} completed, {status}",
@@ -125,7 +123,7 @@ const catalog = {
         publishedBadge: "Published",
         failed: "Couldn’t publish",
         unavailable: "Publication unavailable",
-        discoveryUnavailable: "Account discovery unavailable",
+        discoveryUnavailable: "Couldn’t load publishing options",
         confirm: "Confirm publication",
         unconfirmed: "Publication not confirmed",
         verifyBeforeRetry: "Verify the result before publishing again",
@@ -150,7 +148,7 @@ const catalog = {
     providerPolicy: {
       bufferingTitle: "Cyber safety review",
       bufferingBody: "OpenAI is reviewing this response for cyber safety.",
-      blockedTitle: "Cyber policy block",
+      blockedTitle: "Response blocked",
       blockedBody: "OpenAI blocked this response under its cyber policy.",
       fallbackTitle: "Provider changed the model",
       fallbackBody: "OpenAI routed this response to {model}.",
@@ -158,13 +156,14 @@ const catalog = {
       escalatedTitle: "Retried on Daybreak",
       escalatedBody: "OpenAI declined this request; retried on {model}.",
       unavailableTitle: "Daybreak unavailable",
-      unavailableBody: "OpenAI declined this request; {model} is not authorized.",
+      unavailableBody: "OpenAI declined this request, and Daybreak wasn’t available with {model}.",
+      unavailableUnknownBody: "OpenAI declined this request, and Daybreak wasn’t available.",
     },
     diskSpace: {
       warningTitle: "Cloud session disk space is low",
       criticalTitle: "Cloud session disk space is critically low",
       warningBody:
-        "{percent}% used · {free} free. Delete unneeded files or stop the cloud worker before large writes.",
+        "{percent}% used · {free} free. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
       criticalBody:
         "{percent}% used · {free} free. The agent may stop if it can’t write files. Delete files you don’t need, or stop the cloud device before writing large files if you have access.",
     },
@@ -198,38 +197,6 @@ const catalog = {
       close: "Close player",
       strict: "Inline playback is disabled in strict embed mode. Open this video on YouTube.",
       narrow: "Open this video on YouTube to play it in a larger window.",
-    },
-    rail: {
-      title: "Side chat",
-      collapse: registerChatSessionEnglish.catalog.chat.rail.collapse,
-      show: registerChatSessionEnglish.catalog.chat.rail.show,
-      clear: registerChatSessionEnglish.catalog.chat.rail.clear,
-      pullRequests: "Pull requests",
-      checksPassing: "{count} passed",
-      checksFailing: "{count} failed",
-      checksPending: "{count} running",
-      empty: "Answers come from this session’s conversation and its project files.",
-      askLabel: "Ask in side chat",
-      askPlaceholder: "Ask a question",
-      askImageQuestion: "What does this image show?",
-      askSelectionQuestion: "Respond to the selected text and comments.",
-      selectionTooLong: registerChatSessionEnglish.catalog.chat.rail.selectionTooLong,
-      askSubmit: "Ask",
-      askBusy: "Side chat is already answering a question.",
-      askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
-      askMissing: "This session is no longer available.",
-      askModelUnavailable:
-        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
-      askImageUnsupported:
-        "This side chat model can’t read images. Choose a model that supports images, then try again.",
-      askRateLimited: "Side chat reached its question limit. Try again shortly.",
-      askTimeout: "Side chat timed out.",
-      askStop: "Stop side chat answer",
-      askStopped: "Answer stopped.",
-      askStopFailed: "Couldn’t stop the side chat answer. Try again.",
-      askStillWaiting: "Still waiting for an answer",
-      askUnavailable: "Side chat couldn’t answer this question.",
-      askRetry: "Retry",
     },
     sessionDiff: {
       expandFile: "Expand file",
@@ -358,12 +325,25 @@ const catalog = {
           "Copy this command to continue the current session. It is safe to paste in common terminals and shells.",
         authNote:
           "The command contains no secrets. The terminal signs in separately, and session access controls still apply.",
+        disconnected: "Reconnect to continue in a terminal.",
+        queryRouted:
+          "OpenClaw can’t create a terminal command for a Gateway address with a query string. Use the CLI or a Gateway address without one.",
+        unavailable:
+          "This session can’t continue in a terminal. Check the session and Gateway address.",
       },
+      versionsHelp:
+        "Saved copies of this conversation from rewinds or repairs. You can return to an earlier version here.",
+      versionsEmptyTitle: "No earlier versions yet.",
+      versionsEmptyDescription: "Saved versions appear after a rewind or repair.",
+      untitledBranch: "Untitled version",
+      oneMessage: "{count} message",
+      messages: "{count} messages",
+      activeBranch: "Current version",
     },
     workspaceConflict: {
       titleOne: "1 cloud workspace conflict",
       titleMany: "{count} cloud workspace conflicts",
-      summary: "Local versions kept. Review them or use the cloud version.",
+      summary: "Expand to see affected paths.",
       showCommands: "Show commands",
       copyStagedResult: "Copy staged result reference",
       inspectCloud: "Review the first cloud version",
@@ -382,6 +362,8 @@ const catalog = {
       attachmentsUnknown: "Chat attachment coverage is not yet known.",
       attachmentsPartial:
         "Showing attachments available in the loaded chat. Earlier or omitted content may contain more.",
+      occurrence: "{index} of {count}",
+      occurrenceName: "{name} ({position})",
       mobile: {
         searchFolder: "Search in {folder}",
         empty: "No files match this filter.",
@@ -446,7 +428,6 @@ export const registerChatSessionOptionalEnglish = Object.assign(
     Object.assign(en.chat.workerRuntimeInstall, catalog.chat.workerRuntimeInstall);
     Object.assign(en.chat.skillLearned, catalog.chat.skillLearned);
     Object.assign(en.chat.youtube, catalog.chat.youtube);
-    Object.assign(en.chat.rail, catalog.chat.rail);
     Object.assign(en.chat.sessionDiff, catalog.chat.sessionDiff);
     mergeCatalog(en.chat.subagentsPanel, catalog.chat.subagentsPanel);
     mergeCatalog(en.chat.sessionHeader, catalog.chat.sessionHeader);

@@ -10,7 +10,6 @@ import type {
 import { isJsonObject, type RpcResponse } from "./protocol.js";
 import { CODEX_APP_SERVER_OVERLOADED_ERROR_CODE, CodexAppServerRpcError } from "./rpc-error.js";
 
-/** Settles one wire attempt and reports newly observed native execution. */
 export function dispatchCodexAppServerResponse(
   response: RpcResponse,
   attempts: Map<number | string, CodexClientRequestAttempt>,

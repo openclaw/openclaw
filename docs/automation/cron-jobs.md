@@ -13,6 +13,8 @@ Automations are OpenClaw's built-in scheduler. The scheduler persists jobs, wake
 
 Manage automations with the `openclaw automations` CLI; `openclaw cron` remains an alias for the same commands.
 
+In the Control UI, right-click an automation in the sidebar or use its **More actions** button. On a keyboard, press **Shift+F10** or the **Menu** key; on a touchscreen, press and hold the row. **Clone** opens a draft, and **Delete** asks for confirmation.
+
 ## Quick start
 
 <Steps>
@@ -22,7 +24,6 @@ Manage automations with the `openclaw automations` CLI; `openclaw cron` remains 
       --name "Reminder" \
       --session main \
       --system-event "Reminder: check the automations docs draft" \
-      --wake now \
       --delete-after-run
     ```
   </Step>

@@ -5,7 +5,6 @@ import type { DegradedSecretOwner, SecretOwnerRefState } from "./runtime-degrade
 import type { SecretResolverWarning } from "./runtime-shared.js";
 import type { RuntimeWebToolsMetadata } from "./runtime-web-tools.types.js";
 
-/** Prepared secrets runtime snapshot activated for fast secret resolution. */
 export type PreparedSecretsRuntimeSnapshot = {
   sourceConfig: OpenClawConfig;
   config: OpenClawConfig;
@@ -18,7 +17,6 @@ export type PreparedSecretsRuntimeSnapshot = {
   webTools: RuntimeWebToolsMetadata;
 };
 
-/** Return mutable copies; the publication owner freezes its config revisions separately. */
 export function cloneSecretsRuntimeSnapshot(
   snapshot: PreparedSecretsRuntimeSnapshot,
   authStores: PreparedSecretsRuntimeSnapshot["authStores"],

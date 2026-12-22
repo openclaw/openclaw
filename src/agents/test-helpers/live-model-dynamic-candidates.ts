@@ -26,6 +26,8 @@ type LiveProviderScope = Pick<
 type LiveModelPolicyRef = ModelRef & LiveProviderScope;
 
 const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
+  "anthropic/claude-opus-5-6",
+  "anthropic/claude-sonnet-5-6",
   "anthropic/claude-opus-5-5",
   "anthropic/claude-opus-5",
   "anthropic/claude-opus-4-8",
@@ -33,7 +35,7 @@ const HIGH_SIGNAL_LIVE_MODEL_PRIORITY = [
   "anthropic/claude-sonnet-5",
   "anthropic/claude-sonnet-4-6",
   "anthropic/claude-opus-4-7",
-  "google/gemini-4-argon",
+  "google/gemini-4-carbon",
   "google/gemini-3.1-pro-preview",
   "google/gemini-3.8-flash",
   "google/gemini-3.5-flash",
@@ -116,7 +118,6 @@ export function isSmallLiveModelRef(ref: ModelRef): boolean {
 export function isModernModelRef(ref: LiveModelPolicyRef): boolean {
   const provider = normalizeProviderId(ref.provider ?? "");
   const modelId = normalizeLowercaseStringOrEmpty(ref.id);
-  // Live fixtures enable plugins in their scoped config; ambient Vitest defaults disable them.
   if (!provider || !modelId) {
     return false;
   }
@@ -350,11 +351,6 @@ export function applyLiveProviderPluginDiscoveryCompat(params: {
   };
 }
 
-/**
- * Append missing live candidates through their owning resolution path.
- * Explicit selections use agent resolution, including accepted bundled aliases;
- * prioritized sweeps retain provider discovery without expanding static catalogs.
- */
 export async function appendLiveModelCandidates(
   params: LiveProviderScope & {
     models: Model[];
@@ -400,8 +396,6 @@ export async function appendLiveModelCandidates(
       });
       model = result.model;
     } else {
-      // Dynamic model hooks receive the originally requested provider/id so they
-      // can map aliases or live service identifiers before returning a catalog row.
       const context = {
         config,
         agentDir,
@@ -435,8 +429,6 @@ export async function appendLiveModelCandidates(
       continue;
     }
     const resolvedKey = canonicalLiveModelRef(model);
-    // De-dupe against the resolved identity as well as the requested ref; hooks
-    // may canonicalize provider ids or return aliases.
     if (!resolvedKey || seen.has(resolvedKey)) {
       continue;
     }

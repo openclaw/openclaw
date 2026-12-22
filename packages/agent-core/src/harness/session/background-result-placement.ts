@@ -8,7 +8,6 @@ export type BackgroundResultPlacement = {
   resultEntryIds: string[];
 };
 
-/** Pending artifacts remain displayable, but only their placement enters model context. */
 export function isPendingBackgroundResultMessage(message: unknown): message is Extract<
   AgentMessage,
   { role: "assistant" }
@@ -33,7 +32,6 @@ export function readBackgroundResultPlacement(
   if (value?.type !== "custom" || value.customType !== BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
     return undefined;
   }
-  // The error names the failed check and the entry id only; it never carries payload content.
   const invalid = (reason: string) =>
     new Error(
       `Invalid background result placement marker: ${reason}${typeof value.id === "string" ? ` (entry ${value.id})` : ""}`,
@@ -57,7 +55,6 @@ export function readBackgroundResultPlacement(
   return { afterEntryId: data.afterEntryId, resultEntryIds: data.resultEntryIds };
 }
 
-/** The transient replay copy never changes the accepted artifact or its media ownership. */
 export function projectPlacedBackgroundResultMessage(message: AgentMessage): AgentMessage {
   if (!isPendingBackgroundResultMessage(message)) {
     throw new Error("Background result placement references an unavailable pending artifact");
