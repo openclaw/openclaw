@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -105,32 +104,32 @@ export function assertHumanCronExecutionAccess(
   if (!isDirectCronOwnerClient(client) || client?.connect?.scopes?.includes("operator.admin")) {
     return;
   }
-  if (operatorScopeSatisfied("operator.write", client?.connect?.scopes ?? [])) {
-    return;
-  }
+  const stream = job.schedule.kind === "stream" || patch?.schedule?.kind === "stream";
+  const sandboxed =
+    job.streamExecutionHost === "sandbox" || ("streamSandbox" in job && Boolean(job.streamSandbox));
   const hostCommand =
     job.payload.kind === "command" ||
     job.schedule.kind === "on-exit" ||
-    job.schedule.kind === "stream" ||
     patch?.payload?.kind === "command" ||
     patch?.schedule?.kind === "on-exit" ||
-    patch?.schedule?.kind === "stream";
-  // Pause, delete, and transfer remain available without authorizing another host process.
-  const currentFields = new Map(Object.entries(job));
-  const passivePatch =
+    (stream && !sandboxed);
+  if (!hostCommand) {
+    return;
+  }
+  // Never replay executable or authority-bearing fields, even if they compare equal.
+  const passive =
     patch &&
     Object.entries(patch).every(
       ([key, value]) =>
-        isDeepStrictEqual(value, currentFields.get(key)) ||
-        key === "name" ||
-        key === "ownerProfileId" ||
-        key === "displayName" ||
         key === "description" ||
-        (key === "enabled" && patch.enabled === false),
+        key === "displayName" ||
+        key === "ownerProfileId" ||
+        (key === "name" && job.payload.kind === "command") ||
+        (key === "enabled" && value === false),
     );
-  if (hostCommand && !passivePatch) {
+  if (!passive) {
     throw new TypeError(
-      "Running or changing host-command automations requires operator.write. You can still pause, transfer, or delete your automation.",
+      "Running, enabling or changing host-command automations requires operator.admin. You can still pause, transfer, or delete your automation.",
     );
   }
 }

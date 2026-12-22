@@ -6,6 +6,7 @@ import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
 import { getGatewayProcessInstanceId } from "../process-instance.js";
 import { assertCronModelJobAllowed, resolveCronMutationCommitGuard } from "./cron-caller-scope.js";
 import { isCronInvalidRequestError } from "./cron-error-classification.js";
+import { assertHumanCronExecutionAccess } from "./cron-human-owner.js";
 import { cronRunQueuesBehindCaller } from "./cron-input-validation.js";
 import {
   assertCronReadCurrent,
@@ -36,6 +37,7 @@ export const cronRunHandler = scopedCronJobHandler(
     let result: Awaited<ReturnType<typeof context.cron.enqueueRun>>;
     const cfg = context.getRuntimeConfig();
     try {
+      assertHumanCronExecutionAccess(client, job);
       assertCronModelJobAllowed(client, cfg, job);
       const commitGuard = resolveCronMutationCommitGuard(
         client,
