@@ -354,6 +354,32 @@ describe("loader", () => {
     await expectMessages(["valid"]);
   });
 
+  it("runs a bundled hook with hard-linked package metadata, descriptor and handler", async () => {
+    const bundled = path.join(tmpDir, "bundled");
+    vi.stubEnv("OPENCLAW_BUNDLED_HOOKS_DIR", bundled);
+    const pack = path.join(bundled, "pack");
+    const dir = writeHook("linked", { sourceDir: pack });
+    const manifest = path.join(pack, "package.json");
+    await fs.writeFile(manifest, JSON.stringify({ openclaw: { hooks: ["./linked"] } }));
+    for (const file of [manifest, path.join(dir, "HOOK.md"), path.join(dir, "handler.js")]) {
+      await fs.link(file, path.join(tmpDir, path.basename(file)));
+    }
+    expect(await load(hookConfig(["linked"], true))).toBe(1);
+    await expectMessages(["linked"]);
+  });
+
+  it("rejects an escaping bundled hook handler", async () => {
+    const bundled = path.join(tmpDir, "bundled");
+    vi.stubEnv("OPENCLAW_BUNDLED_HOOKS_DIR", bundled);
+    const dir = writeHook("escaped", { sourceDir: bundled });
+    const handler = path.join(dir, "handler.js");
+    const outside = path.join(tmpDir, "outside.js");
+    await fs.rename(handler, outside);
+    await fs.symlink(outside, handler);
+    expect(await load(hookConfig(["escaped"], true), { failureMode: "best-effort" })).toBe(0);
+    await expectMessages([]);
+  });
+
   it("keeps workspace hooks disabled by default until explicitly enabled", async () => {
     writeHook("workspace-hook", { sourceDir: path.join(tmpDir, "hooks") });
 
@@ -505,6 +531,41 @@ describe("loader", () => {
         await expectMessages(["bundle-hook-ok"]);
         (await prepare(createConfig(false))).commit();
         await expectMessages([]);
+      },
+    );
+
+    it.each(["HOOK.md", "handler.js"])(
+      "warns and skips managed, workspace and plugin hooks with hard-linked %s",
+      async (file) => {
+        setLoggerOverride({ level: "silent", consoleLevel: "warn" });
+        const warn = vi.fn();
+        loggingState.rawConsole = { log: vi.fn(), info: vi.fn(), warn, error: vi.fn() };
+        const plugin = await writeBundleHookFixture();
+        const dirs = [
+          writeHook("managed"),
+          writeHook("workspace", { sourceDir: path.join(tmpDir, "hooks") }),
+          path.join(plugin, "hooks", "bundle-hook"),
+        ];
+        const config = {
+          ...createConfig(true),
+          ...hookConfig(["managed", "workspace", "bundle-hook"], true),
+        };
+        publishSnapshot(config);
+        expect(
+          loadWorkspaceHookEntries(tmpDir, { config })
+            .map(({ hook }) => hook.source)
+            .toSorted(),
+        ).toEqual(["openclaw-managed", "openclaw-plugin", "openclaw-workspace"]);
+        for (const dir of dirs) {
+          await fs.link(path.join(dir, file), path.join(tmpDir, path.basename(dir) + "-link"));
+        }
+        expect(await load(config, { failureMode: "best-effort" })).toBe(0);
+        await expectMessages([]);
+        for (const dir of dirs) {
+          expect(warn).toHaveBeenCalledWith(
+            expect.stringContaining(`Skipping hard-linked hook file: ${path.join(dir, file)}`),
+          );
+        }
       },
     );
 
