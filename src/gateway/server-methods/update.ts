@@ -25,10 +25,7 @@ import {
 } from "../../infra/restart-sentinel.js";
 import { normalizeGatewayRestartDelayMs, scheduleGatewayRestart } from "../../infra/restart.js";
 import { detectRespawnSupervisor } from "../../infra/supervisor-markers.js";
-import {
-  normalizeUpdateChannel,
-  resolveEffectiveUpdateChannel,
-} from "../../infra/update-channels.js";
+import { resolveEffectiveUpdateChannel } from "../../infra/update-channels.js";
 import { currentUpdateCheckLifecycle } from "../../infra/update-check-lifecycle.js";
 import { CONTROL_PLANE_UPDATE_HANDOFF_STARTED_REASON } from "../../infra/update-control-plane-sentinel.js";
 import { devUpdateTargetFromGitTarget } from "../../infra/update-dev-target.js";
@@ -74,6 +71,7 @@ import { parseRestartRequestParams } from "./restart-request.js";
 import type { GatewayRequestHandlers } from "./types.js";
 import {
   admitGatewayUpdateRequest,
+  readSavedUpdateChannel,
   retainUpdateRequesterAuthority,
   createUnexpectedUpdateFailureResult,
   recordHandoffFailure,
@@ -278,7 +276,7 @@ export const updateHandlers: GatewayRequestHandlers = {
       ...(continuationMessage !== undefined ? { continuationMessage } : {}),
     };
     try {
-      const configChannel = normalizeUpdateChannel(config.update?.channel);
+      const configChannel = await readSavedUpdateChannel(config);
       const { status, installSurface } = await resolveGatewayUpdateAdmission(runId, timeoutMs);
       const installRoot = installSurface.root;
       result.mode = installSurface.mode;

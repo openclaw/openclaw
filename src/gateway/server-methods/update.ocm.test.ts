@@ -13,6 +13,7 @@ import { captureFullEnv, deleteTestEnvValue, setTestEnvValue } from "../../test-
 import {
   invokeUpdateRun,
   normalizeUpdateChannelMock,
+  readConfigFileSnapshotMock,
   startManagedServiceUpdateHandoffMock,
 } from "./update.test-harness.js";
 
@@ -120,9 +121,16 @@ it.each([
         job.state = "succeeded";
         job.result = result;
       }
+      const snapshot = await readConfigFileSnapshotMock();
+      readConfigFileSnapshotMock.mockResolvedValue({
+        ...snapshot,
+        config: { update: { channel: "beta" } },
+      });
       normalizeUpdateChannelMock.mockReturnValue("beta");
       const respond = vi.fn();
-      await invokeUpdateRun({}, respond, { update: { channel: "beta" } });
+      // `update --channel beta` saved the file; the runtime snapshot has not reloaded yet.
+      await invokeUpdateRun({}, respond, { update: { channel: "stable" } });
+      expect(normalizeUpdateChannelMock).toHaveBeenCalledWith("beta");
       expect(respond).toHaveBeenCalledWith(
         true,
         expect.objectContaining({ runId: `ocm:${job.id}`, ok: true }),

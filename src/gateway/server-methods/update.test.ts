@@ -23,6 +23,7 @@ import {
   isRestartEnabledMock,
   detectRespawnSupervisorMock as detectSupervisor,
   normalizeUpdateChannelMock,
+  readConfigFileSnapshotMock,
   getUpdateAvailableMock,
   adoptUpdateCampaignMock,
   startManagedServiceUpdateHandoffMock as startHandoff,
@@ -525,6 +526,21 @@ describe("update.run restart scheduling", () => {
     expect(startHandoff).toHaveBeenCalledTimes(1);
     expect(startHandoff.mock.calls[0]?.[0]).not.toHaveProperty("channel");
     expect(payload?.handoff?.command).not.toContain("--channel");
+  });
+  it("hands off the saved update channel before the Gateway runtime reloads", async () => {
+    const snapshot = await readConfigFileSnapshotMock();
+    readConfigFileSnapshotMock.mockResolvedValue({
+      ...snapshot,
+      config: { update: { channel: "beta" } },
+    });
+    normalizeUpdateChannelMock.mockReturnValue("beta");
+    detectSupervisor.mockReturnValueOnce("launchd");
+    mockGlobalInstallSurface();
+    await withEnvAsync({ OPENCLAW_LAUNCHD_LABEL: "ai.openclaw.gateway" }, () =>
+      captureUpdateRunPayload({}, { update: { channel: "stable" } }),
+    );
+    expect(normalizeUpdateChannelMock).toHaveBeenCalledWith("beta");
+    expectHandoff({ channel: "beta" });
   });
   it("forwards stored extended-stable to package managed-service handoff", async () => {
     normalizeUpdateChannelMock.mockReturnValueOnce("extended-stable");
