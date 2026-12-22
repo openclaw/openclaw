@@ -1,13 +1,5 @@
 import { normalizeOptionalLowercaseString, normalizeOptionalString } from "./string-coerce.js";
 
-export function escapeMarkdownText(text: string): string {
-  return text.replace(/[!-/:-@[-`{-~]/g, "\\$&");
-}
-
-export function escapeChatMarkdownText(text: string): string {
-  return escapeMarkdownText(text).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
-}
-
 export function commonPrefixLength(left: string, right: string): number {
   const limit = Math.min(left.length, right.length);
   let index = 0;

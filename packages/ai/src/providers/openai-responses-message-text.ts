@@ -1,5 +1,5 @@
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { escapeChatMarkdownText } from "@openclaw/normalization-core/string-normalization";
 
 export type ResponsesMessageText = {
   text: string;

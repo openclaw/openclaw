@@ -1,4 +1,4 @@
-import { escapeChatMarkdownText } from "@openclaw/normalization-core/string-normalization";
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-escape";
 import { Portal, render } from "@solidjs/web";
 import { selectedRenderedMathParts } from "../../../components/markdown-math-element.ts";
 import { t } from "../../../i18n/index.ts";
