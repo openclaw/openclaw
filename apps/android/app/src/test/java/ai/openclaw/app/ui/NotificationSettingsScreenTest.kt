@@ -220,18 +220,20 @@ class NotificationSettingsScreenTest {
     prefs.gatewayRegistry.setActive(gateway.stableId)
     showNotificationSettings()
     composeRule.waitForIdle()
-    val first = "agent:main:subagent:first"
-    val second = "agent:main:subagent:second"
+    val first = "agent:main:subagent:0f69d5ae-43ea-4a1b-9c2d-1b2c3d4e5f60"
+    val second = "agent:main:subagent:7a1c9e02-58bd-4f3a-8e11-6d5c4b3a2910"
+    val channel = "discord:channel:unnamed"
     composeRule.runOnIdle {
-      publishSessions(listOf("agent:main:main", first, second).map { ChatSessionEntry(key = it, updatedAtMs = null) })
+      publishSessions(listOf("agent:main:main", first, second, channel).map { ChatSessionEntry(key = it, updatedAtMs = null) })
     }
 
     composeRule.onNodeWithText("Choose Thread").performScrollTo().performClick()
     composeRule.onAllNodesWithText("Main thread").assertCountEquals(2)
-    composeRule.onNodeWithText(first).assertExists()
-    composeRule.onNodeWithText(second).performClick()
+    composeRule.onNodeWithText("Subagent · 0F69D5AE").assertExists()
+    composeRule.onNodeWithText(channel).assertExists()
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").performClick()
     composeRule.runOnIdle { assertEquals(second, prefs.getNotificationForwardingPolicy(app.packageName).sessionKey) }
-    composeRule.onNodeWithText(second).assertExists()
+    composeRule.onNodeWithText("Subagent · 7A1C9E02").assertExists()
   }
 
   private fun publishSessions(sessions: List<ChatSessionEntry>) {

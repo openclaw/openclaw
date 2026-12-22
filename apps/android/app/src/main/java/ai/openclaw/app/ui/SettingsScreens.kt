@@ -196,6 +196,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @Composable
 internal fun SettingsDetailScreen(
@@ -1177,6 +1178,15 @@ private fun NotificationSettingsScreen(
   }
 }
 
+private fun subagentTitle(key: String): String? {
+  val token = key.substringAfterLast(':')
+  if (":subagent:" !in key || !uuidPattern.matches(token)) return null
+  val shortId = token.take(8).uppercase(Locale.ROOT)
+  return nativeString("Subagent · \$shortId", shortId)
+}
+
+private val uuidPattern = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
 @Composable
 private fun NotificationDestinationPanel(
   sessions: List<ChatSessionEntry>,
@@ -1186,7 +1196,9 @@ private fun NotificationDestinationPanel(
   var expanded by remember { mutableStateOf(false) }
   val mainThread = nativeString("Main thread")
   val threadTitle: (ChatSessionEntry) -> String = { session ->
-    sessionPresentationTitle(session) { if (isHomeSession(session.key, session)) mainThread else session.key }
+    sessionPresentationTitle(session) {
+      if (isHomeSession(session.key, session)) mainThread else subagentTitle(session.key) ?: session.key
+    }
   }
   val selectedTitle = selectedKey?.let { key -> sessions.firstOrNull { it.key == key }?.let(threadTitle) ?: key }
   ClawPanel(verticalArrangement = Arrangement.spacedBy(ClawTheme.spacing.xxs)) {
