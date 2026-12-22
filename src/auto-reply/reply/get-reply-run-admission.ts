@@ -248,36 +248,38 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
         media: opts?.media,
       }),
     );
-  const skillResult = isFastTestRuntimeEnv()
-    ? {
-        sessionEntry,
-        skillsSnapshot: sessionEntry?.skillsSnapshot,
-      }
-    : await traceRunPhase("reply.ensure_skill_snapshot", async () => {
-        const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
-        return await ensureSkillSnapshot({
-          agentId,
-          // Command continuations prepare the target before adopting its run slot below.
-          reader:
-            opts?.replyOperation && opts.replyOperation.key === sessionKey
-              ? getReplyOperationSessionReader(opts.replyOperation)
-              : undefined,
+  // Fast runs can skip a fresh scan, but saved snapshots omit the runtime
+  // catalog needed to render the same tools and prompt on the next turn.
+  const skillResult =
+    isFastTestRuntimeEnv() && !sessionEntry?.skillsSnapshot
+      ? {
           sessionEntry,
-          sessionEntryHandle,
-          sessionStore,
-          sessionKey,
-          storePath,
-          sessionId,
-          isFirstTurnInSession,
-          workspaceDir: context.skillsWorkspaceDir,
-          executionWorkspaceDir: context.workspaceDir,
-          cfg,
-          execOverrides: params.execOverrides,
-          skillFilter: opts?.skillFilter,
-          skillOverrides: opts?.skillOverrides,
-          assertCurrent: assertPreparationActive,
+          skillsSnapshot: sessionEntry?.skillsSnapshot,
+        }
+      : await traceRunPhase("reply.ensure_skill_snapshot", async () => {
+          const { ensureSkillSnapshot } = await loadSessionUpdatesRuntime();
+          return await ensureSkillSnapshot({
+            agentId,
+            reader:
+              opts?.replyOperation && opts.replyOperation.key === sessionKey
+                ? getReplyOperationSessionReader(opts.replyOperation)
+                : undefined,
+            sessionEntry,
+            sessionEntryHandle,
+            sessionStore,
+            sessionKey,
+            storePath,
+            sessionId,
+            isFirstTurnInSession,
+            workspaceDir: context.skillsWorkspaceDir,
+            executionWorkspaceDir: context.workspaceDir,
+            cfg,
+            execOverrides: params.execOverrides,
+            skillFilter: opts?.skillFilter,
+            skillOverrides: opts?.skillOverrides,
+            assertCurrent: assertPreparationActive,
+          });
         });
-      });
   sessionEntry = skillResult.sessionEntry;
   if (sessionEntry) {
     sessionEntryHandle?.replaceCurrent(sessionEntry);
