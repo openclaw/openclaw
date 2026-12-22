@@ -332,3 +332,134 @@ it("recovers a failed lean watch host and releases its watches", async ({ signal
     await state.cleanup();
   }
 });
+
+it("moves lean memory watches to the worker once one covers extraPaths", async ({ signal }) => {
+  const wait = <T>(work: Promise<T>) => withinTest(work, signal);
+  const state = await createOpenClawTestState({ label: "local-memory-lean-extra" });
+  const mode = process.versions.bun ? "poll" : "events";
+  vi.stubEnv("CHOKIDAR_USEPOLLING", mode === "poll" ? "true" : "false");
+  vi.stubEnv("CHOKIDAR_INTERVAL", "40");
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "require");
+  resources.profile = "lean";
+  leanHosts.splice(0);
+  const memory = path.join(state.workspaceDir, "memory");
+  const note = path.join(memory, "note.md");
+  const extra = state.path("extra.md");
+  const unavailable = vi.fn();
+  const seen: string[][] = [[], []];
+  const waiters = new Map<string, ReturnType<typeof createDeferred<void>>>();
+  const expectSeen = (index: number, contents: string) => {
+    const key = `${index}:${contents}`;
+    const waiter = waiters.get(key) ?? createDeferred<void>();
+    waiters.set(key, waiter);
+    if (seen[index]!.includes(contents)) {
+      waiter.resolve();
+    }
+    return wait(waiter.promise);
+  };
+  const owner = (index: number, extraPaths: string[], file: string) =>
+    new LocalMemoryFileWatcher({
+      workspaceDir: state.workspaceDir,
+      agentId: "main",
+      runInBackgroundContext: AsyncLocalStorage.snapshot(),
+      settings: {
+        extraPaths,
+        multimodal: { enabled: false, modalities: [], maxFileBytes: 10485760 },
+        sync: { watchDebounceMs: 0 },
+      },
+      onUnavailable: unavailable,
+      onChange: async () => {
+        const contents = await fs.readFile(file, "utf8");
+        seen[index]!.push(contents);
+        waiters.get(`${index}:${contents}`)?.resolve();
+      },
+    });
+  const owners = [owner(0, [], note), owner(1, [extra], extra)];
+  try {
+    await fs.mkdir(memory);
+    await fs.writeFile(note, "initial");
+    await fs.writeFile(extra, "initial");
+    await wait(owners[0]!.start());
+    expect(leanHosts.length).toBe(1);
+    expect(workers).toHaveLength(0);
+    await fs.writeFile(note, "in-thread");
+    await expectSeen(0, "in-thread");
+
+    await wait(owners[1]!.start());
+    expect(workers).toHaveLength(1);
+    expect(workers[0]!.threadId).toBeGreaterThan(0);
+    expect(leanHosts.length).toBe(1);
+    await fs.writeFile(note, "moved");
+    await fs.writeFile(extra, "extra");
+    await Promise.all([expectSeen(0, "moved"), expectSeen(1, "extra")]);
+    for (const entry of owners) {
+      expect(entry.capacityDegraded).toBe(false);
+      expect(
+        entry.health().every((item) => item.state === "ready" || item.state === "reconciling"),
+      ).toBe(true);
+    }
+
+    await wait(owners[1]!.close());
+    await fs.writeFile(note, "after-extra-close");
+    await expectSeen(0, "after-extra-close");
+    await wait(owners[0]!.close());
+    expect(workers[0]!.threadId).toBe(-1);
+    expect(workers).toHaveLength(1);
+    expect(leanHosts.length).toBe(1);
+    expect(unavailable).not.toHaveBeenCalled();
+  } finally {
+    resources.profile = "standard";
+    await wait(Promise.allSettled(owners.map((entry) => entry.close())));
+    await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
+    leanHosts.splice(0);
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});
+
+it("starts lean memory watches with extraPaths on the worker", async ({ signal }) => {
+  const wait = <T>(work: Promise<T>) => withinTest(work, signal);
+  const state = await createOpenClawTestState({ label: "local-memory-lean-extra-first" });
+  const mode = process.versions.bun ? "poll" : "events";
+  vi.stubEnv("CHOKIDAR_USEPOLLING", mode === "poll" ? "true" : "false");
+  vi.stubEnv("CHOKIDAR_INTERVAL", "40");
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "require");
+  resources.profile = "lean";
+  leanHosts.splice(0);
+  const extra = state.path("extra.md");
+  const edited = createDeferred<void>();
+  const owner = new LocalMemoryFileWatcher({
+    workspaceDir: state.workspaceDir,
+    agentId: "main",
+    runInBackgroundContext: AsyncLocalStorage.snapshot(),
+    settings: {
+      extraPaths: [extra],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 10485760 },
+      sync: { watchDebounceMs: 0 },
+    },
+    onUnavailable: vi.fn(),
+    onChange: async () => {
+      if ((await fs.readFile(extra, "utf8")) === "edited") {
+        edited.resolve();
+      }
+    },
+  });
+  try {
+    await fs.mkdir(path.join(state.workspaceDir, "memory"));
+    await fs.writeFile(extra, "initial");
+    await wait(owner.start());
+    expect(workers).toHaveLength(1);
+    expect(leanHosts.length).toBe(0);
+    await fs.writeFile(extra, "edited");
+    await wait(edited.promise);
+    await wait(owner.close());
+    expect(workers[0]!.threadId).toBe(-1);
+  } finally {
+    resources.profile = "standard";
+    await wait(owner.close());
+    await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
+    leanHosts.splice(0);
+    vi.unstubAllEnvs();
+    await state.cleanup();
+  }
+});

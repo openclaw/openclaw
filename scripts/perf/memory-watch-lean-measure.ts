@@ -45,6 +45,7 @@ const arms = { baseline: path.resolve(values.baseline), candidate: path.resolve(
 const token = "synthetic-memory-watch-measure-token";
 const tree = path.join(output, "tree");
 const indexWaitMs = values.polling ? 120_000 : 60_000;
+const probes = treeFiles > 0 ? (["memory", "extra"] as const) : (["memory"] as const);
 
 type Sample = Awaited<ReturnType<typeof runGateway>>;
 
@@ -203,7 +204,9 @@ async function runGateway(round: number, arm: keyof typeof arms, phase: "cold" |
           resources: { profile: "lean" },
         },
         agents: { entries: { main: { workspace } } },
-        memory: { search: { enabled: true, provider: "none", extraPaths: [tree] } },
+        memory: {
+          search: { enabled: true, provider: "none", extraPaths: treeFiles > 0 ? [tree] : [] },
+        },
         cron: { enabled: false },
       },
       null,
@@ -266,7 +269,9 @@ async function runGateway(round: number, arm: keyof typeof arms, phase: "cold" |
     const needles = { memory: `memory-${name}-${phase}`, extra: `extra-${name}-${phase}` };
     const editAt = performance.now();
     await fs.appendFile(path.join(workspace, "memory", "2026-12-01.md"), `\n${needles.memory}\n`);
-    await fs.appendFile(path.join(tree, "probe.md"), `\n${needles.extra}\n`);
+    if (treeFiles > 0) {
+      await fs.appendFile(path.join(tree, "probe.md"), `\n${needles.extra}\n`);
+    }
     const database = path.join(
       root,
       "home",
@@ -278,12 +283,12 @@ async function runGateway(round: number, arm: keyof typeof arms, phase: "cold" |
     );
     const indexedMs: Record<keyof typeof needles, number | null> = { memory: null, extra: null };
     while (performance.now() - editAt < indexWaitMs) {
-      for (const key of ["memory", "extra"] as const) {
+      for (const key of probes) {
         if (indexedMs[key] === null && indexed(database, needles[key])) {
           indexedMs[key] = performance.now() - editAt;
         }
       }
-      if (indexedMs.memory !== null && indexedMs.extra !== null) {
+      if (probes.every((key) => indexedMs[key] !== null)) {
         break;
       }
       await delay(100);
@@ -372,7 +377,9 @@ function summarize(all: Sample[]) {
         samples: group.length,
         cleanExits: group.filter((sample) => sample.exit.code === 0).length,
         missedIndex: group.filter(
-          (sample) => sample.indexedMs.memory === null || sample.indexedMs.extra === null,
+          (sample) =>
+            sample.indexedMs.memory === null ||
+            (sample.treeFiles > 0 && sample.indexedMs.extra === null),
         ).length,
         watcherWarnings: group.reduce((total, sample) => total + sample.watcherWarnings, 0),
         ...Object.fromEntries(
