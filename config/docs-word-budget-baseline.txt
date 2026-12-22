@@ -101,7 +101,6 @@ docs/gateway/trusted-proxy-auth.md	39
 docs/help/environment.md	37
 docs/help/faq-first-run/quick-start.md	33
 docs/install/backups.md	44
-docs/install/bun-compatibility.md	46
 docs/install/docker.md	54
 docs/install/installer.md	70
 docs/install/standalone.md	59

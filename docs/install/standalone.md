@@ -63,7 +63,7 @@ On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
 target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default
 `15.0`). Standalone builds prefer this library before host discovery; an explicit
 `OPENCLAW_SQLITE_LIBRARY` remains an override. Homebrew is not required to run
-the artifact. See [SQLite library selection](/install/bun-compatibility#sqlite-library-selection).
+the artifact. See [SQLite library selection](/install/bun#sqlite-library-selection).
 
 The build produces exactly these deliverables:
 
