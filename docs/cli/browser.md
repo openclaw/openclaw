@@ -82,6 +82,19 @@ openclaw browser --browser-profile openclaw reset-profile   # moves the profile'
 
 Browsers that OpenClaw starts are headless by default. For a visible window, set `browser.headless=false`, `browser.profiles.<name>.headless=false`, or `OPENCLAW_BROWSER_HEADLESS=0`. Linux then needs `DISPLAY` or `WAYLAND_DISPLAY`.
 
+### Headless user-agent compatibility
+
+If a site fails only in headless mode, try the regular Chrome product marker with the installed browser's version.
+
+```bash
+openclaw config set browser.headlessUserAgent chrome
+openclaw browser stop
+openclaw browser start --headless
+openclaw browser status
+```
+
+For a browser OpenClaw launched locally, check the applied `headlessUserAgent` mode in the status output. To restore the default, set `browser.headlessUserAgent` to `native` and restart the browser. A profile can override this setting. See [Profile behavior](/tools/browser/configuration#profile-behavior) for precedence, startup cost, and limitations.
+
 ## Profiles
 
 | Profile          | Browser                                                                     |

@@ -179,6 +179,23 @@ async function waitForChromeProcessExit(proc: ChildProcess, timeoutMs: number): 
   });
 }
 
+async function drainChromeStderr(proc: ChildProcess, signal?: AbortSignal) {
+  if (proc.stderr && !proc.stderr.destroyed && !proc.stderr.readableEnded) {
+    const drain = new AbortController();
+    const timer = setTimeout(() => drain.abort(), CHROME_LAUNCH_READY_POLL_MS);
+    try {
+      await once(proc.stderr, "close", {
+        signal: signal ? AbortSignal.any([signal, drain.signal]) : drain.signal,
+      });
+    } catch {
+      signal?.throwIfAborted();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  signal?.throwIfAborted();
+}
+
 async function signalChromeProcess(
   proc: ChildProcess,
   signal: NodeJS.Signals,
@@ -349,6 +366,7 @@ export type RunningChrome = {
   proc: ChildProcess;
   headless?: boolean;
   headlessSource?: ManagedBrowserHeadlessSource;
+  headlessUserAgent?: "native" | "chrome";
   graphicsDiagnostics?: BrowserGraphicsDiagnostics;
   graphicsDiagnosticsPending?: Promise<BrowserGraphicsDiagnostics>;
 };
@@ -589,14 +607,20 @@ async function launchOpenClawChromeLocked(
   const localStatePath = path.join(userDataDir, "Local State");
   const preferencesPath = path.join(userDataDir, "Default", "Preferences");
   const profileIsNew = !(await canAccess(localStatePath));
+  const needsUserAgentProbe =
+    headlessMode.headless &&
+    profile.headlessUserAgent === "chrome" &&
+    !resolved.extraArgs.some((arg) => arg === "--user-agent" || arg.startsWith("--user-agent="));
   const needsBootstrap =
-    !headlessMode.headless && (profileIsNew || !(await canAccess(preferencesPath)));
+    needsUserAgentProbe ||
+    (!headlessMode.headless && (profileIsNew || !(await canAccess(preferencesPath))));
+  let headlessUserAgent: string | undefined;
   const useMockKeychain =
     process.platform === "darwin" &&
     ((await prepareProfileFilesystem({ type: "mock-keychain", userDataDir })).mockKeychain ||
       profileIsNew);
 
-  const spawnOnce = async (onStderr?: (chunk: Buffer | string) => void) => {
+  const spawnOnce = async (onStderr?: (chunk: Buffer | string) => void, userAgentProbe = false) => {
     signal?.throwIfAborted();
     const platform = headlessOptions.platform ?? process.platform;
     const spawnHeadlessMode = resolveManagedBrowserHeadlessMode(resolved, profile, headlessOptions);
@@ -631,6 +655,11 @@ async function launchOpenClawChromeLocked(
     }
     if (resolved.extraArgs.length > 0) {
       args.push(...resolved.extraArgs);
+    }
+    if (userAgentProbe) {
+      args.push("--no-startup-window");
+    } else if (spawnHeadlessMode.headless && headlessUserAgent) {
+      args.push(`--user-agent=${headlessUserAgent}`);
     }
     const preparedSpawn = prepareOomScoreAdjustedSpawn(exe.path, args, {
       env: buildChromeLaunchEnv(),
@@ -673,7 +702,11 @@ async function launchOpenClawChromeLocked(
     }
   };
 
-  const runningForProcess = (proc: ChildProcess, pid: number): RunningChrome => ({
+  const runningForProcess = (
+    proc: ChildProcess,
+    pid: number,
+    userAgentMode: "native" | "chrome" = headlessUserAgent ? "chrome" : "native",
+  ): RunningChrome => ({
     pid,
     exe,
     userDataDir,
@@ -681,23 +714,65 @@ async function launchOpenClawChromeLocked(
     proc,
     headless: headlessMode.headless,
     headlessSource: headlessMode.source,
+    headlessUserAgent: userAgentMode,
   });
 
   if (needsBootstrap) {
-    const { pid: bootstrapPid, proc: bootstrap, releaseAbort } = await spawnOnce();
+    const probeDiagnostics = needsUserAgentProbe
+      ? createChromeLaunchStderrDiagnostics()
+      : undefined;
+    const {
+      pid: bootstrapPid,
+      proc: bootstrap,
+      releaseAbort,
+    } = await spawnOnce(probeDiagnostics?.append, needsUserAgentProbe);
     let bootstrapError: Error | undefined;
     try {
-      const deadline = performance.now() + CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS;
+      const deadline =
+        performance.now() +
+        (needsUserAgentProbe ? resolved.localLaunchTimeoutMs : CHROME_BOOTSTRAP_PREFS_TIMEOUT_MS);
       while (performance.now() < deadline) {
         signal?.throwIfAborted();
-        if ((await canAccess(localStatePath)) && (await canAccess(preferencesPath))) {
+        if (probeDiagnostics) {
+          if (bootstrap.exitCode != null || bootstrap.signalCode != null) {
+            break;
+          }
+          const version = await fetchChromeVersion(
+            profile.cdpUrl,
+            MANAGED_CDP_READY_HTTP_TIMEOUT_MS,
+            undefined,
+            signal,
+          );
+          const nativeUserAgent = normalizeOptionalString(version?.["User-Agent"]);
+          if (nativeUserAgent) {
+            headlessUserAgent = nativeUserAgent.replace(/\bHeadlessChrome\//g, "Chrome/");
+            break;
+          }
+        } else if ((await canAccess(localStatePath)) && (await canAccess(preferencesPath))) {
           break;
         }
         await waitForManagedLaunchPoll(CHROME_BOOTSTRAP_PREFS_POLL_MS, signal);
       }
+      if (probeDiagnostics && !headlessUserAgent) {
+        const exited = bootstrap.exitCode != null || bootstrap.signalCode != null;
+        if (exited) {
+          await drainChromeStderr(bootstrap, signal);
+        }
+        const reason = exited
+          ? `Managed Chrome exited while discovering its native user-agent (code ${bootstrap.exitCode}, signal ${bootstrap.signalCode}).`
+          : "Could not discover Chrome's native user-agent before the launch timeout.";
+        throw new Error(
+          `${reason} Check the browser executable and browser.extraArgs, then retry or set browser.profiles.${profile.name}.headlessUserAgent to native.${probeDiagnostics.hint()}`,
+        );
+      }
     } catch (err) {
       bootstrapError =
         err instanceof Error ? err : new Error("Managed Chrome bootstrap failed.", { cause: err });
+    } finally {
+      if (probeDiagnostics) {
+        bootstrap.stderr?.off("data", probeDiagnostics.append);
+        probeDiagnostics.clear();
+      }
     }
     let exited = await signalChromeProcess(bootstrap, "SIGTERM", CHROME_BOOTSTRAP_EXIT_TIMEOUT_MS);
     if (!exited) {
@@ -707,7 +782,7 @@ async function launchOpenClawChromeLocked(
     if (!exited) {
       throw new ManagedChromeCleanupError(
         `Managed Chrome bootstrap ${bootstrapPid} survived cleanup.`,
-        runningForProcess(bootstrap, bootstrapPid),
+        runningForProcess(bootstrap, bootstrapPid, "native"),
       );
     }
     if (bootstrapError) {
@@ -826,20 +901,7 @@ async function launchOpenClawChromeLocked(
       if (!launchHttpReachable) {
         signal?.throwIfAborted();
         if (hasExited()) {
-          if (proc.stderr && !proc.stderr.destroyed && !proc.stderr.readableEnded) {
-            const drain = new AbortController();
-            const timer = setTimeout(() => drain.abort(), CHROME_LAUNCH_READY_POLL_MS);
-            try {
-              await once(proc.stderr, "close", {
-                signal: signal ? AbortSignal.any([signal, drain.signal]) : drain.signal,
-              });
-            } catch {
-              signal?.throwIfAborted();
-            } finally {
-              clearTimeout(timer);
-            }
-          }
-          signal?.throwIfAborted();
+          await drainChromeStderr(proc, signal);
           finalDiagnostic = null;
           diagnosticErrorText = `Chrome process exited before CDP became ready (code ${spawned.proc.exitCode}, signal ${spawned.proc.signalCode}).`;
         }

@@ -105,6 +105,7 @@ export type BrowserStatus = {
   color: string;
   headless: boolean;
   headlessSource?: ManagedBrowserHeadlessSource;
+  headlessUserAgent?: "native" | "chrome";
   noSandbox?: boolean;
   executablePath?: string | null;
   attachOnly: boolean;
