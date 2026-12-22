@@ -23,7 +23,7 @@ import { legacyPackageFingerprint } from "./package-update-legacy.test-support.j
 vi.mock("./package-update-activation-paths.js", async (original) => ({
   ...(await original<typeof import("./package-update-activation-paths.js")>()),
   LEGACY_PACKAGE_RECOVERY_HELPER:
-    "12de0cc399fbbb4d93ab30ac67817b0a48ab73682df7477e944f9186d8e22c1e",
+    "7c58d33187fbf667b8eccee5bff4ac3fb464c079a66e88b182b3bd7276fb8655",
 }));
 
 const fixtures = createPackageActivationLifetimeFixture();
