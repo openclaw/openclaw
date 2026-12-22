@@ -1203,20 +1203,35 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-11-26T00:00:00Z"));
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
-    const payload = await rejectedPayload(
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(
       new FailoverError(periodicLimitMessage, {
         reason: "rate_limit",
         provider: "anthropic",
         model: "claude-opus-4-1",
         rawError: periodicLimitMessage,
       }),
-      4,
+    );
+    const payload = finalPayload(
+      await executeTestTurn({
+        sessionCtx: createNonDirectFailureSessionCtx(
+          expectDefined(NON_DIRECT_FAILURE_SURFACE_CASES[4], "failure surface"),
+        ),
+        followupRun: createFollowupRun({
+          config: {
+            ui: { prefs: { locale: "en" } },
+            agents: { defaults: { userTimezone: "UTC" } },
+          },
+        }),
+      }),
     );
     expect(payload.isError).toBe(true);
     expect(payload.text).not.toBe(SILENT_REPLY_TOKEN);
-    expect(payload.text).toContain("weekly limit");
-    expect(payload.text).toContain("resets 6pm");
+    expect(payload.text).toContain("retry in 18 hours");
+    expect(payload.text).toContain("Nov 26, 2026");
+    expect(payload.text).toContain("6:00 PM UTC");
     expect(payload.text).not.toContain("few minutes");
   });
 
@@ -1355,8 +1370,10 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it.each(["assistant_output_started"] as const)(
-    "does not replay a CLI timeout after %s",
+    "keeps CLI timeout guidance without replay after %s with a pending command",
     async (phase) => {
+      const outcome = await import("./agent-runner-execution-outcome.js");
+      using _ = vi.spyOn(outcome, "suppressPendingExecFailureNotice").mockReturnValue(true);
       state.runEmbeddedAgentMock.mockImplementationOnce(async (params: EmbeddedAgentParams) => {
         params.onExecutionPhase?.({ phase });
         throw createCliTimeoutError(
@@ -1366,7 +1383,7 @@ describe("executeAgentTurn: provider failures", () => {
             timeoutSeconds: 600,
             observedActivity: true,
             activeToolCount: 0,
-            backgroundTaskCount: 0,
+            backgroundTaskCount: 1,
           },
           "cli_overall_timeout",
         );
@@ -1378,6 +1395,7 @@ describe("executeAgentTurn: provider failures", () => {
       const payload = finalPayload(result);
       expect(payload.text).toContain("task took too long");
       expect(payload.text).toContain("Check its results before trying again");
+      expect(payload.text).toContain("task time limit");
     },
   );
 

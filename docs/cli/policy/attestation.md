@@ -8,25 +8,27 @@ title: "Accept and watch policy state"
 sidebarTitle: "Attestation"
 ---
 
-Recording a clean check as durable audit evidence, and detecting drift. Part of the [`openclaw policy`](/cli/policy) reference.
+Record a clean policy check, and detect later changes. Part of the [`openclaw policy`](/cli/policy) reference.
 
 ## Accept policy state
 
-Example JSON output:
+1. Review `policy.jsonc`.
+2. Run `openclaw policy check --json`.
+3. If it is clean, save `attestation.policy.hash` as `expectedHash` and `attestation.attestationHash` as `expectedAttestationHash` in the [plugin settings](/cli/policy/running-checks#configure-policy).
+4. Run `openclaw doctor --lint` in CI or before a release.
+
+After you change policy rules, update both hashes from a clean check. If only the workspace changes,
+usually only `expectedAttestationHash` changes. An OpenClaw upgrade that adds evidence can also change it.
+
+Shortened `--json` output:
 
 ```json
 {
   "ok": true,
   "attestation": {
     "checkedAt": "2026-05-10T20:00:00.000Z",
-    "policy": {
-      "path": "policy.jsonc",
-      "hash": "sha256:..."
-    },
-    "workspace": {
-      "scope": "policy",
-      "hash": "sha256:..."
-    },
+    "policy": { "path": "policy.jsonc", "hash": "sha256:..." },
+    "workspace": { "scope": "policy", "hash": "sha256:..." },
     "findingsHash": "sha256:...",
     "attestationHash": "sha256:..."
   },
@@ -38,102 +40,6 @@ Example JSON output:
         "source": "oc://openclaw.config/channels/telegram",
         "enabled": false
       }
-    ],
-    "mcpServers": [
-      {
-        "id": "docs",
-        "transport": "stdio",
-        "source": "oc://openclaw.config/mcp/servers/docs",
-        "command": "npx"
-      }
-    ],
-    "modelProviders": [
-      {
-        "id": "openai",
-        "source": "oc://openclaw.config/models/providers/openai"
-      }
-    ],
-    "modelRefs": [
-      {
-        "ref": "openai/gpt-6-astra",
-        "provider": "openai",
-        "model": "gpt-6-astra",
-        "source": "oc://openclaw.config/agents/defaults/model"
-      }
-    ],
-    "network": [
-      {
-        "id": "browser-private-network",
-        "source": "oc://openclaw.config/browser/ssrfPolicy/dangerouslyAllowPrivateNetwork",
-        "value": false
-      }
-    ],
-    "gatewayExposure": [
-      {
-        "id": "gateway-bind",
-        "kind": "bind",
-        "source": "oc://openclaw.config/gateway/bind",
-        "value": "loopback",
-        "nonLoopback": false,
-        "explicit": true
-      }
-    ],
-    "agentWorkspace": [
-      {
-        "id": "agents-defaults-workspace-access",
-        "kind": "workspaceAccess",
-        "source": "oc://openclaw.config/agents/defaults/sandbox/workspaceAccess",
-        "scope": "defaults",
-        "value": "ro",
-        "sandboxMode": "all",
-        "sandboxModeSource": "oc://openclaw.config/agents/defaults/sandbox/mode",
-        "sandboxEnabled": true,
-        "explicit": true
-      },
-      {
-        "id": "agents-defaults-tool-exec",
-        "kind": "toolDeny",
-        "source": "oc://openclaw.config/tools/deny",
-        "scope": "defaults",
-        "tool": "exec",
-        "denied": true,
-        "explicit": true
-      }
-    ],
-    "secrets": [
-      {
-        "id": "vault",
-        "kind": "provider",
-        "source": "oc://openclaw.config/secrets/providers/vault",
-        "providerSource": "env"
-      },
-      {
-        "id": "oc://openclaw.config/models/providers/openai/apiKey",
-        "kind": "input",
-        "source": "oc://openclaw.config/models/providers/openai/apiKey",
-        "provenance": "secretRef",
-        "refSource": "env",
-        "refProvider": "vault"
-      }
-    ],
-    "authProfiles": [
-      {
-        "id": "github",
-        "source": "oc://openclaw.config/auth/profiles/github",
-        "validMetadata": true,
-        "provider": "github",
-        "mode": "token"
-      }
-    ],
-    "tools": [
-      {
-        "id": "deploy",
-        "source": "oc://AGENTS.md/tools/deploy",
-        "line": 12,
-        "risk": "critical",
-        "sensitivity": "restricted",
-        "capabilities": ["IRREVERSIBLE_EXTERNAL"]
-      }
     ]
   },
   "checksRun": 30,
@@ -142,52 +48,34 @@ Example JSON output:
 }
 ```
 
-`attestation.policy.hash` identifies the authored rule artifact. `evidence`
-records the observed OpenClaw state used by the checks, and
-`workspace.hash` identifies that evidence payload. `findingsHash` identifies
-the exact finding set. `checkedAt` records when the check ran.
-`attestationHash` identifies the stable claim (policy hash, evidence hash,
-findings hash, and clean/dirty state) and deliberately excludes `checkedAt`,
-so the same policy state always produces the same attestation hash. Together
-these four values form the audit tuple for one policy check.
+| Field             | Identifies                                                                                    |
+| ----------------- | --------------------------------------------------------------------------------------------- |
+| `policy.hash`     | The policy file.                                                                              |
+| `workspace.hash`  | The settings that were checked (`evidence`).                                                  |
+| `findingsHash`    | The findings.                                                                                 |
+| `attestationHash` | All of the above, and whether the check was clean. The same state always gives the same hash. |
+| `checkedAt`       | When the check ran. Not part of any hash.                                                     |
 
-If a gateway or supervisor uses policy to block, approve, or annotate a
-runtime action, it should record the attestation hash from the last clean
-check. `checkedAt` stays in JSON output for audit logs but is not part of the
-stable hash.
+`evidence` can also contain `mcpServers`, `modelProviders`, `modelRefs`, `network`, `gatewayExposure`,
+`agentWorkspace`, `toolPosture`, `secrets`, `authProfiles`, and `tools`. It never contains secret values.
 
-Lifecycle for accepting policy state:
+If another system uses policy to approve an action, have it record the `attestationHash` of the last clean
+check.
 
-1. Author or review `policy.jsonc`.
-2. Run `openclaw policy check --json`.
-3. If clean, record `attestation.policy.hash` as `expectedHash`.
-4. Record `attestation.attestationHash` as `expectedAttestationHash`.
-5. Re-run `openclaw doctor --lint` in CI or release gates.
-
-If policy rules change intentionally, update both accepted hashes from a
-clean check. If only workspace settings change (policy stays the same),
-typically only `expectedAttestationHash` changes.
-
-Enabling or upgrading `agents.workspace` rules adds `agentWorkspace` evidence
-to the workspace hash and attestation hash; review the new evidence and
-refresh accepted attestation hashes after enabling. Enabling or upgrading
-tool posture rules adds `toolPosture` evidence the same way.
-
-`openclaw policy watch` re-runs the check and reports when current evidence no
-longer matches `expectedAttestationHash`:
+## Watch for drift
 
 ```bash
 openclaw policy watch --json
 openclaw policy watch --agent ops --json
+openclaw policy watch --once
 ```
 
-Use `--once` in CI or scripts that need a single drift evaluation. Without
-`--once`, it polls every two seconds by default; use `--interval-ms` to change
-the interval. Intervals larger than 2,147,000,000 ms are capped at that value to
-avoid timer overflow.
+`policy watch` repeats the check and reports when the result no longer matches `expectedAttestationHash`.
 
-`SIGINT` and `SIGTERM` cancel the polling wait promptly. If an evaluation is
-already running, watch waits for it to settle without printing another report,
-then exits with status `130` or `143`, respectively.
-When the output pipe closes (for example `| head -n 1`), watch stops the same
-way and exits with status `0`.
+| Flag                 | Effect                                     |
+| -------------------- | ------------------------------------------ |
+| `--once`             | Check once and exit. Use this in CI.       |
+| `--interval-ms <ms>` | Time between checks (default two seconds). |
+
+It exits with `130` on `SIGINT`, `143` on `SIGTERM`, and `0` when the output pipe closes. See
+[Exit codes](/cli/policy/findings#exit-codes) for the rest.

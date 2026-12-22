@@ -19,6 +19,7 @@ import {
   RowVisibilityReason,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import {
   createSidebarRenameScope,
   SidebarRenameScope,
@@ -136,8 +137,8 @@ function SessionSection(params: {
   const collapsedRunningDot = createMemo(
     () =>
       collapsed() &&
-      section().work &&
-      section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.ActiveRun)),
+      (section().work || section().id === "ungrouped") &&
+      (section().hiddenRunning ?? section().rows.some(showsSessionActivity)),
   );
   const collapsedAttentionDot = createMemo(
     () =>
@@ -326,6 +327,14 @@ function SessionSection(params: {
                   class="sidebar-session-group-toggle"
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
+                  aria-description={
+                    [
+                      collapsedRunningDot() && t("sessionsView.activeRun"),
+                      collapsedAttentionDot() && t("sessionsView.attentionRequired"),
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || undefined
+                  }
                   title={section().project?.path ?? undefined}
                   onClick={toggle}
                 >
@@ -449,8 +458,9 @@ function SessionSection(params: {
           </For>
           <Show
             when={
-              section().visibleRowCount < section().totalRowCount ||
-              section().visibleRowCount > section().collapsedVisibleRowCount
+              section().id !== "work" &&
+              (section().visibleRowCount < section().totalRowCount ||
+                section().visibleRowCount > section().collapsedVisibleRowCount)
             }
           >
             <SidebarViewBoundary fallback={false}>
