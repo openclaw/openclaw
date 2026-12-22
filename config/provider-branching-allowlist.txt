@@ -52,7 +52,7 @@ packages/ai/src/transports/openai-responses-params-internal.ts	6
 packages/ai/src/transports/openai-responses-payload-policy.ts	32
 packages/ai/src/transports/openai-responses-reasoning-state.ts	2
 packages/ai/src/transports/openai-responses-reasoning-update.ts	4
-packages/ai/src/transports/openai-responses-replay-internal.ts	7
+packages/ai/src/transports/openai-responses-replay-internal.ts	6
 packages/ai/src/transports/openai-responses-replay-messages-internal.ts	8
 packages/ai/src/transports/openai-responses-replay.ts	1
 packages/ai/src/transports/openai-responses-retained-bytes.ts	1
