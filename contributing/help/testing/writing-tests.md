@@ -8,6 +8,9 @@ read_when:
 
 ## Prove behavior at the owning boundary
 
+For a fix, see [which regression to keep](../../../.agents/skills/openclaw-testing/SKILL.md#what-to-keep)
+before adding a test.
+
 Exercise the public interface with fixed external I/O and independent expected
 values. Prefer focused integration tests through the production owner. Test a
 unit in isolation when it has an independent contract. If the caller can still
