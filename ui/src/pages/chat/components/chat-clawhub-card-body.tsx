@@ -318,10 +318,12 @@ export function ChatClawHubCardBody(
     // Synchronous admission precedes the config queue and Solid's next flush.
     attempt = "pending";
     notify();
+    // Bind the target to this click, never to a reusable catalog action or retry receipt.
+    const { sessionKey, agentId } = props;
     const outcome = await installPluginFromChatCard(
       context,
       scope.client,
-      result.install,
+      sessionKey ? { ...result.install, sessionKey, agentId } : result.install,
       result.id,
     );
     if (!connection.isCurrent(scope) || result.id !== props.recommendation?.id) {
@@ -329,7 +331,7 @@ export function ChatClawHubCardBody(
     }
     attempt = outcome === "pending" ? undefined : outcome;
     notify();
-    if (outcome === "review") {
+    if (outcome === "review" && sessionKey === props.sessionKey && agentId === props.agentId) {
       props.onOpenListing();
     } else if (outcome === "installed") {
       load(true);

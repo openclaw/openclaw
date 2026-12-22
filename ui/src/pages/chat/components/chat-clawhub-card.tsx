@@ -10,6 +10,7 @@ import "../../../styles/chat/clawhub-card.css";
 export type ChatClawHubCardProps = {
   recommendation?: ClawHubRecommendation;
   agentId?: string;
+  sessionKey?: string;
 };
 
 const CardBody = lazy(() => import("./chat-clawhub-card-body.tsx"), {

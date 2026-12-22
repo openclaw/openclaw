@@ -17,7 +17,11 @@ import {
   ControlUiLinkReaderMetadataSchema,
   ControlUiLinkReaderDescriptorSchema,
 } from "./control-ui-link-reader.js";
-import { PluginCatalogInstallActionSchema } from "./plugin-catalog-install.js";
+import {
+  PluginCatalogInstallActionSchema,
+  PluginCapabilityAcknowledgmentSchema,
+  PluginInstallOptions,
+} from "./plugin-catalog-install.js";
 import { PluginSdkDeprecationNoticeSchema } from "./plugin-compatibility.js";
 import { PluginCredentialDescriptorSchema } from "./plugin-credentials.js";
 import {
@@ -347,10 +351,6 @@ export const CapabilityConsentErrorDetailsSchema = closedObject({
   acceptedAt: Type.Optional(NonEmptyString),
 });
 
-const PluginCapabilityAcknowledgmentSchema = closedObject({
-  reviewToken: NonEmptyString,
-});
-
 /** Request payload for searching installable ClawHub plugin families. */
 export const PluginsSearchParamsSchema = closedObject({
   query: NonEmptyString,
@@ -620,14 +620,6 @@ export const PluginsInspectResultSchema = closedObject({
   /** Exact installed-version ClawHub metadata when a canonical package match exists. */
   catalog: Type.Optional(PluginsCatalogGetResultSchema),
 });
-
-const PluginInstallOptions = {
-  /** False preserves existing enablement policy while installing the source. */
-  enable: Type.Optional(Type.Boolean()),
-  mode: Type.Optional(stringLiteralUnion(["install", "update"])),
-  acknowledgeInstallPolicyWarning: Type.Optional(Type.Literal(true)),
-  acknowledgeCapabilities: Type.Optional(PluginCapabilityAcknowledgmentSchema),
-};
 
 /** Source intent only; install provenance and capability review remain host-owned. */
 export const PluginsInstallParamsSchema = Type.Union([

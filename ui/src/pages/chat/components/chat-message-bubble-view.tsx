@@ -393,7 +393,13 @@ function BubbleContents(props: ContentProps) {
       <Show when={props.state().sourceRole === "assistant"}>
         <ChatTemplatePluginCards notices={props.state().templatePluginCards} />
         <For each={props.state().clawHubCards} keyed={(card) => card.id}>
-          {(card) => <ChatClawHubCard recommendation={card()} agentId={props.options.agentId} />}
+          {(card) => (
+            <ChatClawHubCard
+              recommendation={card()}
+              agentId={props.options.agentId}
+              sessionKey={props.options.sessionKey}
+            />
+          )}
         </For>
       </Show>
       <PairingQrNotices count={props.state().expiredPairingQrCount} />

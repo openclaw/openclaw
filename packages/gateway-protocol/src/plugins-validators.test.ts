@@ -7,6 +7,7 @@ import {
   PluginsInspectResultSchema,
 } from "./schema/plugins.js";
 import { validation } from "./schema/protocol-validation.test-support.js";
+import { CHAT_SEND_SESSION_KEY_MAX_LENGTH } from "./session-limits.js";
 
 const install = validation(p.validatePluginsInstallParams);
 const reload = validation(p.validatePluginsReloadParams);
@@ -151,10 +152,13 @@ describe("plugin lifecycle protocol validators", () => {
       acknowledgeCapabilities: consent,
     };
     install.accepts(
-      { ...clawhub, version: "2.1.0", ...acknowledgments },
-      { ...official, ...acknowledgments },
+      { ...clawhub, version: "2.1.0", sessionKey: "agent:main:chat", ...acknowledgments },
+      { ...official, sessionKey: "global", agentId: "research", ...acknowledgments },
     );
     install.rejects(
+      { ...clawhub, sessionKey: "" },
+      { ...official, sessionKey: "global", agentId: "" },
+      { ...clawhub, sessionKey: "a".repeat(CHAT_SEND_SESSION_KEY_MAX_LENGTH + 1) },
       { ...official, acknowledgeInstallPolicyWarning: false },
       { ...official, packageName: "memory-plus" },
       { ...clawhub, acknowledgeCapabilities: true },

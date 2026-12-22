@@ -13,6 +13,7 @@ import type {
   PluginsInstallResult,
   PluginsUninstallResult,
 } from "../../../packages/gateway-protocol/src/schema/plugins.js";
+import { formatErrorMessage } from "../../infra/errors.js";
 import { withInstallActivity } from "../../infra/install-progress.js";
 import { pluginCatalogId } from "../../plugins/catalog-discovery.js";
 import { pluginInstallRequiresLocalHost } from "../../plugins/install-source-plan.js";
@@ -53,16 +54,17 @@ function lifecycleHandler<T>(
     client: Parameters<GatewayRequestHandler>[0]["client"],
   ) => Promise<PluginLifecycleResult>,
 ): GatewayRequestHandler {
-  return async ({
-    req,
-    params,
-    respond,
-    context,
-    signal,
-    sessionMutationCommitGuard,
-    client,
-    hasCurrentClientAuthority,
-  }) => {
+  return async (invocation) => {
+    const {
+      req,
+      params,
+      respond,
+      context,
+      signal,
+      sessionMutationCommitGuard,
+      client,
+      hasCurrentClientAuthority,
+    } = invocation;
     if (!assertValidParams(params, validate, method, respond)) {
       return;
     }
@@ -104,8 +106,10 @@ function lifecycleHandler<T>(
         ? (change) => withInstallActivity(logger, "runtime", () => applyRuntime(change))
         : applyRuntime;
       beforePersistentApply();
+      let newlyInstalled: readonly string[] | undefined;
       captured = capturePluginRuntimeApplications((change) => {
         beforePersistentApply();
+        newlyInstalled = change.newInstall ? change.pluginIds : undefined;
         return applyCapturedRuntime({
           ...change,
           assertInvokerOwned: () => {
@@ -146,6 +150,25 @@ function lifecycleHandler<T>(
         },
         undefined,
       );
+      const target = invocation.sessionMutationAuthorization?.admittedTarget;
+      if (
+        method === "plugins.install" &&
+        target &&
+        plugin?.enabled &&
+        newlyInstalled?.includes(plugin.id) &&
+        captured.application?.selectedEntries?.[plugin.id] &&
+        !restartRequired
+      ) {
+        // The install receipt is final, even when loading the chat runtime fails.
+        try {
+          const { continueChatAfterPluginInstall } = await import("./plugins-install-chat.js");
+          await continueChatAfterPluginInstall(invocation, target, plugin);
+        } catch (error) {
+          context.logGateway.warn(
+            `Could not start post-install chat: ${formatErrorMessage(error)}`,
+          );
+        }
+      }
     } catch (error) {
       respond(
         false,

@@ -1,7 +1,9 @@
 import { writeFile } from "node:fs/promises";
 import { afterAll, beforeAll, expect, it } from "vitest";
+import { agentRoster } from "../../../e2e/agent-roster.test-support.ts";
 import { createControlUiE2eArtifactDir } from "../../../test-helpers/control-ui-e2e-artifacts.ts";
 import { takeControlUiScreenshotFrame } from "../../../test-helpers/control-ui-e2e-screenshot.ts";
+import { controlUiSessionUrl } from "../../../test-helpers/control-ui-e2e.ts";
 import {
   calendarPlugin,
   captureScreenshot,
@@ -26,6 +28,7 @@ describeControlUiE2e("Chat plugin installation status", () => {
   it("updates mounted recommendations without navigation or reconnect", async () => {
     const context = await newContext(mobileViewport);
     const page = await context.newPage();
+    const sessionKey = "agent:research:main";
     const recommendations = ["calendar", "travel-themes"].map((id) => ({
       type: "clawhub",
       kind: "plugin",
@@ -48,17 +51,20 @@ describeControlUiE2e("Chat plugin installation status", () => {
       })),
     });
     const gateway = await installMockGateway(page, {
+      sessionKey,
+      sessionScope: "global",
       featureMethods: pluginMethods,
       historyMessages: [
         { role: "assistant", content: recommendations, timestamp: 1_780_000_000_000 },
       ],
       methodResponses: {
         ...pluginMethodResponses(),
+        "agents.list": agentRoster({ main: "Main", research: "Research" }, "main", "global"),
         "plugins.catalog.get": details(false),
       },
     });
     try {
-      await page.goto(server.baseUrl + "chat");
+      await page.goto(controlUiSessionUrl(server.baseUrl, sessionKey));
       const cards = page.locator("openclaw-chat-clawhub-card");
       await expect.poll(() => cards.locator(".chat-clawhub-card__install").count()).toBe(2);
       const mounted = await cards.first().elementHandle();
@@ -83,7 +89,12 @@ describeControlUiE2e("Chat plugin installation status", () => {
       await gateway.deferNext("plugins.install");
       await cards.first().getByRole("button", { name: "Install", exact: true }).click();
       const install = await gateway.waitForRequest("plugins.install");
-      expect(install.params).toEqual({ source: "clawhub", packageName: "@openclaw/calendar" });
+      expect(install.params).toEqual({
+        source: "clawhub",
+        packageName: "@openclaw/calendar",
+        sessionKey,
+        agentId: "research",
+      });
       await cards.first().getByRole("button", { name: "Installing…", exact: true }).waitFor();
       await gateway.setMethodResponse("plugins.catalog.get", details(true));
       await gateway.resolveDeferred("plugins.install", {

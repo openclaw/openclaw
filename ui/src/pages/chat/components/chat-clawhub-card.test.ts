@@ -2,6 +2,7 @@
 
 import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { retainGatewayResponsePayload } from "../../../../../packages/gateway-client/src/protocol-request.js";
 import type { ClawHubRecommendation } from "../../../../../src/shared/clawhub-recommendations.js";
 import { createDeferred as deferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../../api/gateway-connect-errors.ts";
@@ -81,11 +82,13 @@ function mount(
   handler: (method: string, params: unknown) => Promise<unknown>,
   initialRecommendation: ClawHubRecommendation = recommendation,
   agentId = "main",
+  sessionKey?: string,
 ) {
   const { client, request } = createClient(handler);
   const harness = createGateway(client);
   const context = createContext(harness.gateway);
   const provider = createSolidApplicationContextProvider(context);
+  const [currentSession, setSession] = createSignal(sessionKey);
   const [currentRecommendation, setRecommendation] = createSignal(initialRecommendation);
   const mounted = mountSolid(
     () =>
@@ -94,11 +97,23 @@ function mount(
           return currentRecommendation();
         },
         agentId,
+        get sessionKey() {
+          return currentSession();
+        },
       }),
     { wrapper: provider.wrapper },
   );
   const card = mounted.container.querySelector<HTMLElement>("openclaw-chat-clawhub-card")!;
-  return { card, context, request, harness, client, unmount: mounted.unmount, setRecommendation };
+  return {
+    card,
+    context,
+    request,
+    harness,
+    client,
+    unmount: mounted.unmount,
+    setSession,
+    setRecommendation,
+  };
 }
 
 describe("ClawHub chat recommendations", () => {
@@ -239,18 +254,23 @@ describe("ClawHub chat recommendations", () => {
   it("installs an official plugin from the card and leaves policy review to the plugin page", async () => {
     let installed = false;
     const notify = vi.spyOn(toast, "showToast").mockReturnValue(true);
-    const { card, context, request } = mount(async (method) => {
-      if (method === "plugins.install") {
-        installed = true;
-        return {
-          ok: true,
-          plugin: { id: "whatsapp" },
-          restartRequired: false,
-          warnings: ["Link a phone to finish setup."],
-        };
-      }
-      return detail(installed, { author: "@openclaw" });
-    });
+    const { card, context, request } = mount(
+      async (method) => {
+        if (method === "plugins.install") {
+          installed = true;
+          return {
+            ok: true,
+            plugin: { id: "whatsapp" },
+            restartRequired: false,
+            warnings: ["Link a phone to finish setup."],
+          };
+        }
+        return detail(installed, { author: "@openclaw" });
+      },
+      recommendation,
+      "research",
+      "global",
+    );
     await vi.waitFor(() => expect(part(card, "install")?.textContent?.trim()).toBe("Install"));
     expectPublisher(card, recommendation.name);
     await vi.waitFor(() => expect(part(card, "icon svg")).not.toBeNull());
@@ -269,7 +289,15 @@ describe("ClawHub chat recommendations", () => {
     part(card, "install")!.click();
     await vi.waitFor(() => expect(part(card, "installed")?.textContent).toContain("Installed"));
     expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toEqual([
-      ["plugins.install", { source: "clawhub", packageName: "@openclaw/whatsapp" }],
+      [
+        "plugins.install",
+        {
+          source: "clawhub",
+          packageName: "@openclaw/whatsapp",
+          sessionKey: "global",
+          agentId: "research",
+        },
+      ],
     ]);
     expect(context.navigate).not.toHaveBeenCalled();
     expect(notify).toHaveBeenCalledExactlyOnceWith(
@@ -304,6 +332,52 @@ describe("ClawHub chat recommendations", () => {
         pathname: `/plugins/${recommendation.id}`,
         search: "",
       }),
+    );
+  });
+
+  it("rebuilds an explicit retry without reusing chat or consent fields", async () => {
+    vi.spyOn(toast, "showToast").mockReturnValue(true);
+    const { card, request, setSession } = mount(
+      async (method) => {
+        if (method === "plugins.install") {
+          const error = new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
+          retainGatewayResponsePayload(error, undefined);
+          throw error;
+        }
+        const result = detail(false);
+        Object.assign(result.plugin.local, {
+          install: {
+            source: "official",
+            pluginId: "whatsapp",
+            acknowledgeInstallPolicyWarning: true,
+            acknowledgeCapabilities: { reviewToken: "stale" },
+            sessionKey: "stale",
+            agentId: "stale",
+          },
+        });
+        return result;
+      },
+      recommendation,
+      "research",
+      "global",
+    );
+    await waitForSolid(() => expect(part(card, "install")).not.toBeNull());
+    part(card, "install")!.click();
+    await waitForSolid(() =>
+      expect(part(card, "install")?.textContent?.trim()).toBe("Retry install"),
+    );
+    setSession(undefined);
+    await Promise.resolve();
+    part(card, "install")!.click();
+    part(card, "install")!.click();
+    await waitForSolid(() =>
+      expect(request.mock.calls.filter(([method]) => method === "plugins.install")).toEqual([
+        [
+          "plugins.install",
+          { source: "official", pluginId: "whatsapp", sessionKey: "global", agentId: "research" },
+        ],
+        ["plugins.install", { source: "official", pluginId: "whatsapp" }],
+      ]),
     );
   });
 
