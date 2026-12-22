@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isPathInside } from "@openclaw/fs-safe/path";
 import type { SessionEntry } from "../config/sessions/types.js";
-import { isSessionWorkStartInvalidatedError } from "../config/sessions/work-start-error.js";
 import { isMissingPathError } from "../infra/errno.js";
 import { resolveUserPath } from "../utils.js";
 import { CronSessionLifecycleClaimError } from "./run-authority.js";
@@ -80,11 +79,6 @@ export async function prepareCronSessionWorktree(params: {
     assertCurrent: params.assertCurrent,
     turn: true,
     restore: { signal: params.signal },
-  }).catch((error: unknown) => {
-    if (isSessionWorkStartInvalidatedError(error)) {
-      throw new CronSessionLifecycleClaimError(params.sessionKey, error.message);
-    }
-    throw error;
   });
   const notice = prepared?.recreated ? WORKTREE_RECREATED_NOTICE : undefined;
   await validateWorktree();

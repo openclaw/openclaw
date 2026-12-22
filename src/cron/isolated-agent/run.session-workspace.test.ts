@@ -248,11 +248,7 @@ it("reports why a removed worktree could not be restored", async () => {
   worktrees.resolve.mockRejectedValue(
     new SessionWorkStartInvalidatedError("The worktree snapshot is invalid."),
   );
-  expect(await run()).toMatchObject({
-    status: "error",
-    admissionDisposition: "session-conflict",
-    error: "The worktree snapshot is invalid.",
-  });
+  await expect(run()).rejects.toThrow("The worktree snapshot is invalid.");
   expect(worktrees.acquire).not.toHaveBeenCalled();
   expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
 });

@@ -292,6 +292,11 @@ it.each(["snapshot", "fresh", "first-message", "protected-projection", "incognit
         idempotencyKey: randomUUID(),
       });
       expect(await failed.promise).toContain("worktree was removed");
+      await vi.waitFor(async () =>
+        expect(JSON.stringify(await client.request("chat.history", { sessionKey }))).toContain(
+          "worktree was removed and could not be restored.",
+        ),
+      );
       const { messages } = await client.request<{ messages: Array<{ role: string }> }>(
         "chat.history",
         { sessionKey },
