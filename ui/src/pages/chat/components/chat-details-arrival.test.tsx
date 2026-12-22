@@ -646,7 +646,19 @@ it("does not resume edited, independently re-paused, or newly restricted jobs", 
   expect(
     request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
   ).toEqual([{ id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
+  expect(view.getByRole("alert").textContent).toMatch(/resume/);
+  const restricted = jobs.find((job) => job.id === "restricted")!;
+  restricted.canManage = true;
+  request.mockClear();
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([
+    { id: "restricted", expectedConfigRevision: "after-pause", patch: { enabled: true } },
+  ]);
   expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  expect(view.queryByRole("alert")).toBeNull();
 });
 
 it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
@@ -673,7 +685,8 @@ it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
       if (change === "denial") {
         throw new GatewayProtocolRequestError({ code: "FORBIDDEN" });
       }
-      mine.enabled = false;
+      mine.enabled = isRecord(params) && isRecord(params.patch) && params.patch.enabled === true;
+      mine.configRevision = mine.enabled ? "resumed" : "paused";
       return mine;
     });
     const { gateway, publish, publishEvent } = automationGateway(request, [
@@ -715,6 +728,12 @@ it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(
     expect(view.queryByRole("button", { name: /Pause all/ }) !== null).toBe(
       change !== "access loss" && change !== "inventory refresh",
     );
+    if (change === "sharing") {
+      view.getByRole("button", { name: /Resume/ }).click();
+      await advance();
+      expect(mine.enabled).toBe(true);
+      expect(view.queryByRole("alert")).toBeNull();
+    }
   },
 );
 

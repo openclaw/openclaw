@@ -18,6 +18,7 @@ import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
 
 type BatchAction = "pause" | "resume";
+type PendingBatch = { action: BatchAction; interrupted?: "access" | "cleared" };
 type PauseReceipt = { configRevision: string; updatedAtMs: number };
 const pauseHistory = new WeakMap<
   ReturnType<typeof gatewayPresentationScope>,
@@ -101,9 +102,8 @@ export function createSessionAutomationInventory(
   let readAccess = false;
   const readOnlyJobs = new Map<string, number>();
   let pausedTogether: ReturnType<typeof sessionPauses> | undefined;
-  let pendingAction: BatchAction | undefined;
+  let pendingBatch: PendingBatch | undefined;
   let failedAction: BatchAction | undefined;
-  let interrupted = false;
   let refreshRequired = false;
   let dirty = true;
   let retryPending = false;
@@ -178,8 +178,8 @@ export function createSessionAutomationInventory(
             JSON.stringify([source?.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]),
           )
         : undefined;
-    failedAction = retain ? (pendingAction ?? failedAction) : undefined;
-    pendingAction = undefined;
+    failedAction = retain ? (pendingBatch?.action ?? failedAction) : undefined;
+    pendingBatch = undefined;
     refreshRequired = Boolean(failedAction);
     if (retain && readAccess) {
       next.cronJobs = cron.cronJobs;
@@ -207,7 +207,7 @@ export function createSessionAutomationInventory(
   } = {}) {
     const current = cron;
     if (
-      (pendingAction && !refresh) ||
+      (pendingBatch && !refresh) ||
       !readAccess ||
       !visible(isPresented) ||
       !current.connected ||
@@ -301,16 +301,17 @@ export function createSessionAutomationInventory(
       !current.canRefresh?.() ||
       current.cronLoading ||
       current.cronJobsLoadingMore ||
-      pendingAction
+      pendingBatch
     ) {
       return;
     }
     const { hello, selfUser } = source.snapshot;
     const batch = pausedTogether;
+    const operation: PendingBatch = { action };
     const resume = action === "resume";
     const isCurrent = () =>
       active &&
-      !interrupted &&
+      !operation.interrupted &&
       source.snapshot.selfUser?.id === selfUser?.id &&
       cron === current &&
       binding() === loadedBinding &&
@@ -320,8 +321,7 @@ export function createSessionAutomationInventory(
     if (!resume) {
       readOnlyJobs.clear();
     }
-    interrupted = false;
-    pendingAction = action;
+    pendingBatch = operation;
     failedAction = undefined;
     publish();
     let failed = false;
@@ -345,12 +345,17 @@ export function createSessionAutomationInventory(
             job.enabled ||
             job.state.autoDisabled ||
             job.updatedAtMs !== paused.updatedAtMs ||
-            job.configRevision !== paused.configRevision ||
+            job.configRevision !== paused.configRevision
+          ) {
+            batch.forget(job.id);
+            continue;
+          }
+          if (
             !canManageCronJob(source, job) ||
             !canExecuteCronJob(source, job) ||
             job.reauthorizationRequired
           ) {
-            batch.forget(job.id);
+            failed = true;
             continue;
           }
         } else {
@@ -368,7 +373,7 @@ export function createSessionAutomationInventory(
             failed = true;
           } else if (resume) {
             batch.forget(job.id);
-          } else if (saved.configRevision && !interrupted) {
+          } else if (saved.configRevision && operation.interrupted !== "cleared") {
             batch.remember(job.id, {
               configRevision: saved.configRevision,
               updatedAtMs: saved.updatedAtMs,
@@ -391,7 +396,7 @@ export function createSessionAutomationInventory(
     refreshRequired = true;
     await load({ refresh: true });
     if (active && current === cron) {
-      pendingAction = undefined;
+      pendingBatch = undefined;
       failedAction = (failed || current.cronJobsError) && hasTargets(action) ? action : undefined;
       publish();
     }
@@ -451,8 +456,11 @@ export function createSessionAutomationInventory(
                 ) {
                   return;
                 }
-                interrupted = Boolean(pendingAction);
-                if (reason === "archive" || reason === "delete" || reason === "reset") {
+                const cleared = reason === "archive" || reason === "delete" || reason === "reset";
+                if (pendingBatch && pendingBatch.interrupted !== "cleared") {
+                  pendingBatch.interrupted = cleared ? "cleared" : "access";
+                }
+                if (cleared) {
                   pausedTogether?.clear();
                 }
                 readOnlyJobs.clear();
@@ -523,7 +531,7 @@ export function createSessionAutomationInventory(
     canChange,
     pendingAction: () => {
       revision();
-      return pendingAction;
+      return pendingBatch?.action;
     },
     failedAction: () => {
       revision();
