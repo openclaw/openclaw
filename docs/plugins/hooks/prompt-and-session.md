@@ -536,7 +536,7 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 - `runtime` is `"embedded"` or `"cli"`.
 - `requestKind` is `"turn"` for an agent turn (including steered CLI input),
   `"compaction"` for an embedded compaction request, or `"side_question"` for a side
-  question or session fork. More kinds may be added; treat an unknown kind like `"turn"`.
+  question or session fork. OpenClaw uses `"background"` for background completions such as spoken-reply summaries, PDF text, exec auto-review, and plugin `llm.complete`. More kinds may be added; treat an unknown kind like `"turn"`.
 - On embedded runs, `payload` is the provider-specific request body. Return
   `{ payload }` to replace it, or return nothing to send it unchanged. Handlers
   run in priority order and each one sees the previous replacement.
@@ -588,10 +588,10 @@ The event is `{ runtime, requestKind, payload, provider, model, messages, contex
 
 The hook context carries the usual agent fields (`agentId`, `sessionKey`,
 `sessionId`, `runId`, channel and sender fields when known) plus
-`modelProviderId` and `modelId`.
+`modelProviderId` and `modelId`. Background calls supply the provider and model IDs and, when known, `agentId`, but no session or sender context. Initialize handlers in `register`: background instances may run without services. Background calls made from a handler skip screening to avoid recursion. Starting another agent run invokes the hook again.
 
 A thrown error or a timeout (10 seconds by default) fails the model request;
-the original payload is never sent. On CLI runs the CLI is not started for that
+the original payload is never sent. For background requests this stops processing without trying another model. On CLI runs the CLI is not started for that
 turn, and a steered input is refused. A scanner that wants outage passthrough
 must catch its own failures and return nothing. If the turn is aborted while a
 handler runs, the request is not sent.
@@ -629,11 +629,11 @@ when it is written with `tool_result_persist` or `before_message_write`, and use
 as the last gate on what leaves.
 
 Scope: embedded agent attempts, embedded compaction, side questions and session forks,
-and CLI-backed agent turns. External harnesses such as Codex (including their side
+background completions sent by OpenClaw, and CLI-backed agent turns. External harnesses such as Codex (including their side
 questions), turns that run on cloud workers, compaction a CLI runtime runs itself,
-isolated completions, other control operations, tool results a CLI reads inside its own
+embeddings, decision model evaluations, other control operations, tool results a CLI reads inside its own
 loop, custom provider transports that bypass both `onPayload` and host encoding, and
-provider-hosted tool results that never return to the client are not intercepted.
+provider-hosted tool results that never return to the client are not intercepted. If a masked request fails, a fallback on an excluded route can receive the original text.
 
 ### Session extensions and next-turn injections
 

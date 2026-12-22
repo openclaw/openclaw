@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { FailoverError } from "../agents/failover-error.js";
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import "../agents/model-fallback-runner.js";
 import { runWithAsyncWorkResources } from "../shared/async-work-resources.js";
 import { createTranscriptSummaryUpdates, persistTranscriptSummary } from "./capture-summary.js";
@@ -110,6 +111,12 @@ describe("model-backed transcript summaries", () => {
       "utility-test-model",
       "primary-test-model",
     ]);
+  });
+
+  it("does not try the primary after a policy blocks the transcript", async () => {
+    runIsolatedCompletion.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+    await expect(summarizeTranscriptsWithModel(params)).resolves.toBeUndefined();
+    expect(runIsolatedCompletion).toHaveBeenCalledTimes(1);
   });
 
   it.each(["utility backup", "primary", "exhausted"] as const)(
