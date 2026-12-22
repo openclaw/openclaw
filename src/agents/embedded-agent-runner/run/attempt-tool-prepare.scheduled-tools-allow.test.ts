@@ -78,7 +78,19 @@ const sessionKey = "agent:main:telegram:direct:owner";
 // Names, a group, a glob, and `message`, which the allowlist adds over the coding profile.
 const toolsAllow = ["read", "group:web", "sessions_*", "message"];
 
-async function prepareTools(
+// Listing and explicit dispatch checks should not also run every tool implementation.
+const prepareTools = prepareToolRun.bind(undefined, false);
+
+async function prepareAndProbeTools(...args: Parameters<typeof prepareTools>) {
+  const run = await prepareToolRun(true, ...args);
+  if (!run.probes) {
+    throw new Error("Expected tool call probes");
+  }
+  return { ...run, ...run.probes };
+}
+
+async function prepareToolRun(
+  probeCalls: boolean,
   overrides: Partial<EmbeddedRunAttemptInternalParams>,
   config: OpenClawConfig = baseConfig,
   // Calls this tool through a catalog rewrap of its hook layer, as dispatch_action does.
@@ -145,20 +157,11 @@ async function prepareTools(
   const dispatched = target
     ? await rewrapToolWithBeforeToolCallHook(target).execute("dispatch", { command: "true" })
     : undefined;
-  // Execute every listed tool through the direct, preparer and dispatch paths.
-  const refusals = await Promise.all(
-    tools.map(async (tool) => [tool.name, await refusedVia(tool)] as const),
-  );
   return {
     dispatched,
     emptyAllowlistError: catalog.emptyExplicitToolAllowlistError?.message,
     listed: tools.map((tool) => tool.name).toSorted(),
-    callable: (
-      await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
-    )
-      .flat()
-      .toSorted(),
-    refusals,
+    probes: probeCalls ? await probeToolCalls(tools) : undefined,
     inherited: result.inheritedToolAllowlist
       ? [...result.inheritedToolAllowlist].toSorted()
       : undefined,
@@ -168,6 +171,21 @@ async function prepareTools(
           .toSorted()
       : undefined,
     tools,
+  };
+}
+
+async function probeToolCalls(tools: AnyAgentTool[]) {
+  // Execute every listed tool through the direct, preparer and dispatch paths.
+  const refusals = await Promise.all(
+    tools.map(async (tool) => [tool.name, await refusedVia(tool)] as const),
+  );
+  return {
+    callable: (
+      await Promise.all(tools.map(async (tool) => ((await executes(tool)) ? [tool.name] : [])))
+    )
+      .flat()
+      .toSorted(),
+    refusals,
   };
 }
 
@@ -430,7 +448,7 @@ const expectedCallable: Record<(typeof refusalCases)[number]["name"], readonly s
 };
 
 it.each(refusalCases)("allows exactly the calls main allowed: $name", async (c) => {
-  const run = await prepareTools(c.overrides as never, c.config);
+  const run = await prepareAndProbeTools(c.overrides as never, c.config);
   expect(run.callable).toEqual(expectedCallable[c.name]);
   // Direct calls, the preparer the agent loop prefers, and dispatch_action agree.
   for (const [name, refused] of run.refusals) {
@@ -480,7 +498,10 @@ it("keeps today's verdict for an allowlist naming an owner-only tool on a non-ow
 });
 
 it("refuses what a sender allow policy removed", async () => {
-  const allow = await prepareTools(guestGroup, withSenderPolicy({ allow: ["read", "sessions_*"] }));
+  const allow = await prepareAndProbeTools(
+    guestGroup,
+    withSenderPolicy({ allow: ["read", "sessions_*"] }),
+  );
   expect(allow.callable).toEqual([
     "dispatch_action",
     "read",
@@ -497,7 +518,7 @@ it("refuses what a sender allow policy removed", async () => {
 });
 
 it("never delegates or captures a tool the guest sender is refused", async () => {
-  const run = await prepareTools(
+  const run = await prepareAndProbeTools(
     { ...guestGroup, trigger: "user" },
     withSenderPolicy({ deny: ["exec", "world__calendar_list"] }),
   );
@@ -546,7 +567,7 @@ it("decides the computer schema from session facts, whatever the run allowlist n
 it("builds a registration-denied tool for the owner's list and refuses it for the guest", async () => {
   // progress_card registration reads the plugin denylist; a guest deny must not drop it.
   const config = withSenderPolicy({ deny: ["progress_card"] });
-  const guest = await prepareTools(guestGroup, config);
+  const guest = await prepareAndProbeTools(guestGroup, config);
   const owner = await prepareTools(
     { ...guestGroup, senderId: "owner", senderIsOwner: true },
     config,
@@ -557,12 +578,12 @@ it("builds a registration-denied tool for the owner's list and refuses it for th
 });
 
 it("narrows an isolated cron session to its allowlist and keeps a shared session's list fixed", async () => {
-  const isolated = await prepareTools({
+  const isolated = await prepareAndProbeTools({
     ...scheduled,
     runId: "iso",
     sessionKey: "agent:main:cron:nightly:run:r1",
   });
-  const shared = await prepareTools({ ...scheduled, runId: "shared" });
+  const shared = await prepareAndProbeTools({ ...scheduled, runId: "shared" });
   // One run per isolated session: nothing to share, so it sends main's narrowed list.
   expect(isolated.listed).not.toContain("exec");
   expect(isolated.listed).toEqual(isolated.callable);
