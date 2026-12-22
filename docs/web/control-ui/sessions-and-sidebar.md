@@ -268,10 +268,10 @@ opens a submenu, Left closes it (reversed in RTL), Up/Down move, Enter selects, 
 Escape closes the picker and then the popover.
 
 **Zones.** With **Custom groups**, the list has **Pinned**, custom groups (the
-session `category`), **Other** (ungrouped chats), **Groups** (group and room
-conversations), and **Coding** (worktree or exec-node sessions, which show a
-`repo · branch` line and the node host, ACP harness sessions, and external CLI
-catalogs). Coding starts collapsed. **Project** buckets by repository or workspace
+session `category`), **Other** (ungrouped chats), and **Groups** (group and room
+conversations). Worktree, repository, exec-node, and ACP chats stay in **Other**
+unless you pin them or assign a group. Branch and host details stay on the row.
+External CLI catalogs have their own sections. **Project** buckets by repository or workspace
 checkout, **Person** by owner, and **None** shows one flat list. The main session is represented by Home.
 
 Custom group names, order, and New Session defaults are stored in the Gateway

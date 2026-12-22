@@ -95,7 +95,6 @@ export function snapshotSessions(
         hasAutomation: row.hasAutomation || undefined,
         status: row.status !== "done" ? row.status : undefined,
         workSession: row.workSession || undefined,
-        acpSession: row.acpSession || undefined,
         workspaceKind: row.workspaceKind,
         attention: snapshotAttention(
           privateChildren ? (row.ownAttention ?? { kind: "none" }) : row.attention,

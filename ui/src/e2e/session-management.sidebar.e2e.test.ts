@@ -1017,13 +1017,9 @@ suite.define(() => {
       await expect
         .poll(async () => (await gateway.getRequests("sessions.list", rosterMatch)).length)
         .toBeGreaterThan(listRequests);
-      const codingToggle = page.locator(
-        '[data-session-section="work"] .sidebar-session-group-toggle',
+      const namesLocator = page.locator(
+        '[data-session-section="ungrouped"] .sidebar-recent-session__name',
       );
-      await codingToggle.waitFor({ state: "visible" });
-      await expect.poll(() => codingToggle.getAttribute("aria-expanded")).toBe("false");
-      await codingToggle.click();
-      const namesLocator = page.locator(".sidebar-recent-session__name");
       await expect
         .poll(() => trimmedTextContents(namesLocator))
         .toContain("clawdbot · wt-1 · …0357");
@@ -1094,7 +1090,10 @@ suite.define(() => {
     });
     try {
       await page.goto(`${suite.server.baseUrl}chat`);
-      await page.locator('[data-session-section="work"] .sidebar-session-group-toggle').click();
+      await page
+        .locator('[data-session-section="ungrouped"] [data-session-key="agent:main:work-0"]')
+        .waitFor();
+      expect(await page.locator('[data-session-section="work"]').count()).toBe(0);
       const loadMore = page
         .locator('[data-session-section="ungrouped"]')
         .getByRole("button", { name: "Show more" });

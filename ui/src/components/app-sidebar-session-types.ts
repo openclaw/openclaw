@@ -172,7 +172,6 @@ export type SidebarRecentSession = Readonly<{
   channelSession?: boolean;
   channelPresentation?: SessionChannelPresentation;
   workSession?: boolean;
-  acpSession?: boolean;
   worktreeId?: string;
   workspaceKind?: "worktree" | "checkout";
   execNode?: string;
@@ -478,14 +477,11 @@ export function loadStoredSidebarSessionSortMode(): SidebarSessionSortMode {
     : DEFAULT_SIDEBAR_SESSION_SORT_MODE;
 }
 
-function loadStoredSidebarStringSet(
-  key: string,
-  fallback: readonly string[] = [],
-): ReadonlySet<string> {
+function loadStoredSidebarStringSet(key: string): ReadonlySet<string> {
   try {
     const raw = getSafeLocalStorage()?.getItem(key);
     if (raw == null) {
-      return new Set(fallback);
+      return new Set();
     }
     const parsed: unknown = JSON.parse(raw);
     return new Set(
@@ -494,12 +490,12 @@ function loadStoredSidebarStringSet(
         : [],
     );
   } catch {
-    return new Set(fallback);
+    return new Set();
   }
 }
 
 export function loadStoredCollapsedSessionSections(): ReadonlySet<string> {
-  return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY, ["work"]);
+  return loadStoredSidebarStringSet(SIDEBAR_SESSION_COLLAPSED_SECTIONS_STORAGE_KEY);
 }
 
 export function loadStoredHiddenSessionCatalogIds(): ReadonlySet<string> {

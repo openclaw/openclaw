@@ -87,16 +87,15 @@ suite.define(() => {
           "category:infra",
           "category:fixes",
           "ungrouped",
-          "work",
         ]);
         await page
           .locator('[data-session-section="category:infra"] .sidebar-recent-sessions__head')
           .hover();
-        const codingSection = page.locator('[data-session-section="work"]');
-        const codingStatus = codingSection.locator(".sidebar-session-group-status");
-        await codingStatus.locator(".sidebar-session-group-running").waitFor();
-        await codingStatus.locator(".sidebar-session-group-attention").waitFor();
-        const indicators = await codingStatus.locator(":scope > span").evaluateAll((elements) =>
+        const otherSection = page.locator('[data-session-section="ungrouped"]');
+        const otherStatus = otherSection.locator(".sidebar-session-group-status");
+        await otherStatus.locator(".sidebar-session-group-running").waitFor();
+        await otherStatus.locator(".sidebar-session-group-attention").waitFor();
+        const indicators = await otherStatus.locator(":scope > span").evaluateAll((elements) =>
           elements.map((element) => {
             const box = element.getBoundingClientRect();
             return { left: box.left, right: box.right, centerY: box.y + box.height / 2 };
@@ -108,11 +107,11 @@ suite.define(() => {
         for (let index = 1; index < ordered.length; index++) {
           expect(ordered[index]!.left).toBeGreaterThanOrEqual(ordered[index - 1]!.right);
         }
-        const codingToggle = codingSection.locator(".sidebar-session-group-toggle");
+        const otherToggle = otherSection.locator(".sidebar-session-group-toggle");
         for (const indicator of ["running", "attention"]) {
-          await codingStatus.locator(`.sidebar-session-group-${indicator}`).click();
-          await expect.poll(() => codingToggle.getAttribute("aria-expanded")).toBe("true");
-          await codingToggle.click();
+          await otherStatus.locator(`.sidebar-session-group-${indicator}`).click();
+          await expect.poll(() => otherToggle.getAttribute("aria-expanded")).toBe("true");
+          await otherToggle.click();
         }
       },
     );

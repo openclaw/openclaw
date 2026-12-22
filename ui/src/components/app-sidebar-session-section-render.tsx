@@ -109,9 +109,7 @@ function SessionSection(params: {
             ? sectionValue.project.name
             : sectionValue.groups
               ? t("chat.sidebar.groups")
-              : sectionValue.work
-                ? t("chat.sidebar.coding")
-                : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
+              : (sectionValue.projectCategory ?? groupValue ?? t("chat.sidebar.otherSessions"));
   });
   const zone = createMemo(() => {
     const personOwnerValue = personOwner();
@@ -125,18 +123,16 @@ function SessionSection(params: {
           ? "project"
           : sectionValue.groups
             ? "groups"
-            : sectionValue.work
-              ? "coding"
-              : groupValue
-                ? "category"
-                : sectionValue.projectCategory
-                  ? "project-category"
-                  : "threads";
+            : groupValue
+              ? "category"
+              : sectionValue.projectCategory
+                ? "project-category"
+                : "threads";
   });
   const collapsedRunningDot = createMemo(
     () =>
       collapsed() &&
-      section().work &&
+      section().id === "ungrouped" &&
       section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.ActiveRun)),
   );
   const collapsedAttentionDot = createMemo(

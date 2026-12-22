@@ -25,8 +25,8 @@ background work reports back to it, and activity elsewhere flows up to it.
 In the web app, the main session is the **Home** page — the first entry in the
 sidebar. The identity row at the top is your agent (click it for the agent
 menu); Home is where you talk to it. Sessions that fork off the main
-conversation appear under **Threads**, group chats under **Groups**, and
-coding/CLI sessions under **Coding**.
+conversation appear under **Other** with ungrouped chats, including coding
+chats, when you use **Custom groups**. Group chats appear under **Groups**.
 
 **New Session** opens an independent chat, not a child of Home. Home can still
 receive the one-time creation notice below; it does not automatically watch the

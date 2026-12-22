@@ -97,8 +97,8 @@ describe("sidebar session preferences", () => {
     expect(loadStoredSidebarSessionSortMode()).toBe(expected);
   });
 
-  it("defaults Coding to compact while Online remains expanded", () => {
-    expect([...loadStoredCollapsedSessionSections()]).toEqual(["work"]);
+  it("starts with session sections expanded", () => {
+    expect([...loadStoredCollapsedSessionSections()]).toEqual([]);
   });
 
   it("defaults to hiding previews and round-trips the stored choice", () => {

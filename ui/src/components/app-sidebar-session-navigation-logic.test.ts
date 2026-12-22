@@ -745,7 +745,7 @@ describe("sidebar navigation lineage ownership", () => {
   });
 });
 
-it("keeps a prepared worktree session in Coding before canonical metadata arrives", () => {
+it("keeps prepared worktree metadata before canonical metadata arrives", () => {
   expect(projectSidebarSession({}, undefined, { preparedWorkSession: true }).workSession).toBe(
     true,
   );

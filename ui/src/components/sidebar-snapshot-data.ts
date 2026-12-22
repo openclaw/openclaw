@@ -47,7 +47,6 @@ const state = json.object({
   ownAttention: json.optional(attention),
   subagentSummary: json.optional(json.object(childrenState)),
   workSession: optionalBoolean,
-  acpSession: optionalBoolean,
   workspaceKind: json.optional(json.enumeration(["worktree", "checkout"])),
   pullRequest: json.optional(
     json.object({
@@ -94,7 +93,7 @@ const session: json.SnapshotReader<SidebarSnapshotSession> = json.refine(
 const sectionId = json.checked(
   (value): value is SidebarSessionSection<unknown>["id"] =>
     typeof value === "string" &&
-    /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$|work$)/.test(value),
+    /^(agent:|category:|person:|project:|catalog:|pinned$|ungrouped$|groups$)/.test(value),
 );
 const sidebarSnapshotSchema = json.object({
   routingDefaults: json.object({
@@ -129,7 +128,6 @@ const sidebarSnapshotSchema = json.object({
       ),
       project: json.optional(json.object({ name: text, path: text })),
       groups: optionalBoolean,
-      work: optionalBoolean,
       rows: json.array(session),
       totalRowCount: json.number,
       visibleRowCount: json.number,

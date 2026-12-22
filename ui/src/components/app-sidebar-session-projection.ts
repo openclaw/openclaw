@@ -640,8 +640,7 @@ export class SidebarSessionProjection {
           section.id !== "pinned" &&
           (section.rows.length > 0 ||
             (section.id === "ungrouped" && input.draggingPinToOther) ||
-            (section.id !== "work" &&
-              (section.id !== "ungrouped" || input.showEmptyOther) &&
+            ((section.id !== "ungrouped" || input.showEmptyOther) &&
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
     const required = (row: SidebarRecentSession) =>
