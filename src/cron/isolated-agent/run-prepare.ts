@@ -359,6 +359,7 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         sessionPreparationEffect,
         isFastTestEnv: params.isFastTestEnv,
         childParent: input.occurrence.childParent,
+        admitRequester: () => input.occurrence.admitRequester({ agentId, operatorAuthority }),
       });
       workspaceLease = selectedWorkspace.lease;
       const workspaceDir = selectedWorkspace.workspaceDir;

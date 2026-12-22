@@ -35,6 +35,7 @@ export async function prepareCronSessionWorkspace(params: {
   sessionPreparationEffect: SessionEffectRef;
   isFastTestEnv: boolean;
   childParent?: ScheduledOccurrence["childParent"];
+  admitRequester: () => Promise<void>;
 }) {
   const { sessionKey } = params;
   const abortSignal = params.input.abortSignal ?? params.input.signal;
@@ -58,6 +59,7 @@ export async function prepareCronSessionWorkspace(params: {
     defaultWorkspaceDir: params.defaultWorkspaceDir,
     parentBinding: params.childParent?.binding,
     assertCurrent,
+    admitRequester: params.admitRequester,
     signal: abortSignal,
   });
   try {
@@ -98,6 +100,7 @@ async function resolveCronSessionWorkspace(params: {
   defaultWorkspaceDir: string;
   parentBinding?: CronParentWorkspaceBinding;
   assertCurrent: () => void;
+  admitRequester: () => Promise<void>;
   signal?: AbortSignal;
 }): Promise<
   {
@@ -134,6 +137,9 @@ async function resolveCronSessionWorkspace(params: {
     entry.worktree ? dir : await fs.realpath(resolveUserPath(dir));
   const workspaceDir = override ? await resolve(override) : params.defaultWorkspaceDir;
   const cwd = requestedCwd ? await resolve(requestedCwd) : undefined;
+  if (entry.worktree) {
+    await params.admitRequester();
+  }
   params.assertCurrent();
   const selected = await prepareCronSessionWorktree({
     sessionKey: bindingKey,

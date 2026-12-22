@@ -268,6 +268,12 @@ describe("admitScheduledOccurrence", () => {
           trigger: "cron",
         });
         try {
+          const admitted = occurrence.admitRequester({ agentId: "main" });
+          if (expected.status === "fail") {
+            await expect(admitted).rejects.toThrow('agent "main"');
+          } else {
+            await expect(admitted).resolves.toBeUndefined();
+          }
           expect((await occurrence.mint({ ...RUN, cfg: roles })).result).toMatchObject(expected);
         } finally {
           occurrence.release();

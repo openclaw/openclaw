@@ -235,24 +235,28 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
+  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) =>
+    !operatorSourceRequester &&
+    !run.operatorAuthority &&
+    (requester?.kind === "channel" || requester?.kind === "profile")
+      ? await admitScheduledRequesterGrant(
+          await captureRuntimeConfigAsyncReader()(),
+          run.agentId,
+          requester,
+        )
+      : undefined;
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
+    async admitRequester(run) {
+      await admitRequester(run);
+    },
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
-        const requesterAdmission =
-          !operatorSourceRequester &&
-          !run.operatorAuthority &&
-          (requester?.kind === "channel" || requester?.kind === "profile")
-            ? await admitScheduledRequesterGrant(
-                await captureRuntimeConfigAsyncReader()(),
-                run.agentId,
-                requester,
-              )
-            : undefined;
+        const requesterAdmission = await admitRequester(run);
         if (
           requesterAdmission?.ceiling &&
           (job.payload.kind === "script" || job.trigger !== undefined)

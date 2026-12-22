@@ -88,6 +88,7 @@ function run(
   key = sessionKey,
   workspace?: string,
   parent?: ReturnType<typeof bindSession>["entry"],
+  occurrence = TEST_SCHEDULED_OCCURRENCE,
 ) {
   return runCronIsolatedAgentTurn(
     makeIsolatedAgentParamsFixture({
@@ -98,14 +99,12 @@ function run(
         skills: { load: { watch: false } },
         ...(workspace ? { agents: { entries: { default: { workspace } } } } : {}),
       },
-      ...(parent
-        ? {
-            occurrence: {
-              ...TEST_SCHEDULED_OCCURRENCE,
-              childParent: { binding: { sessionKey, entry: parent }, assertCurrent() {} },
-            },
-          }
-        : {}),
+      occurrence: {
+        ...occurrence,
+        ...(parent
+          ? { childParent: { binding: { sessionKey, entry: parent }, assertCurrent() {} } }
+          : {}),
+      },
       job: makeIsolatedAgentJobFixture({
         sessionTarget,
         delivery: { mode: "none" },
@@ -189,6 +188,32 @@ it("keeps an unbound node workspace off the same-named Gateway catalog", async (
   expect(names).not.toContain("gateway-stale");
   expect(request.workspaceDir).toBe(agent);
 });
+
+it.each([false, true])(
+  "refuses a requester without access before restoring the worktree (child: %s)",
+  async (child) => {
+    const { entry } = bindSession();
+    if (child) {
+      harness.resolveCronSessionMock.mockReturnValue(harness.makeCronSession());
+      harness.loadSessionEntryMock.mockReturnValue(undefined);
+    }
+    const pending = run(
+      child ? "isolated" : undefined,
+      undefined,
+      undefined,
+      child ? entry : undefined,
+      {
+        ...TEST_SCHEDULED_OCCURRENCE,
+        admitRequester: async () => {
+          throw new Error("requester access ended");
+        },
+      },
+    );
+    await expect(pending).rejects.toThrow("requester access ended");
+    expect(worktrees.resolve).not.toHaveBeenCalled();
+    expect(harness.runEmbeddedAgentMock).not.toHaveBeenCalled();
+  },
+);
 
 it("rejects a mismatched target before workspace preparation", async () => {
   bindSession(false);

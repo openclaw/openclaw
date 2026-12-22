@@ -910,6 +910,12 @@ async function resolveReplyFromConfig(
       if (ownershipError) {
         throw new Error(ownershipError);
       }
+      if (worktreeEntry.worktree) {
+        await scheduledAutomation.occurrence.admitRequester({
+          agentId,
+          operatorAuthority: preparedReplyOpts?.operatorAuthority,
+        });
+      }
     }
     if (sessionKey && worktreeEntry.worktree) {
       const { resolveSessionWorktree, WORKTREE_RECREATED_NOTICE } =
