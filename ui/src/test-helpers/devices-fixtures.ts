@@ -53,7 +53,6 @@ export function createDevicesViewProps(overrides: Partial<DevicesProps> = {}): D
     inventoryScope: {},
     onReloadInventory: () => undefined,
     presence: [],
-    gatewayVersion: null,
     basePath: "",
     devicesList: {
       pending: [],
