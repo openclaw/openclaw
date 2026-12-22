@@ -1178,13 +1178,19 @@ facades remain explicitly guarded compatibility paths, not physical SQL retireme
 Reply-initialization cohorts reuse those entry facts only when the selected entry
 and its parent are both covered. Cold-archive absence requires a complete actor
 snapshot; entry-only facts do not prove it. Archive/restore receipts invalidate
-that snapshot. Lifecycle planning and commit reuse the current actor entry for
-single-entry changes, while retaining the lost-update comparison and uncovered
-count, archive, and maintenance reads. Pending-input history can skip its worker
-request only when the complete actor snapshot proves no unconsumed inputs for
-the requested current window. Staging, consumption, replacement, and unknown
-writes update or invalidate these facts through existing owner receipts; restart
-and eviction return to the canonical readers.
+that snapshot.
+
+Lifecycle planning can reuse the actor entry for a single session. Before writing,
+the worker compares the plan with the stored row inside the transaction. If they
+differ, the worker rolls back and retires that session's cached write token so
+the next attempt reads the newer entry. Count, archive, and maintenance reads
+keep their existing coverage rules.
+
+Pending-input history can skip its worker request only when the complete actor
+snapshot proves no unconsumed inputs for the requested current window. Staging,
+consumption, replacement, and unknown writes update or invalidate these facts
+through existing owner receipts. Restart and eviction return to the canonical
+readers.
 
 ## Session and ancillary worker operations
 
