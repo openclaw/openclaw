@@ -212,6 +212,7 @@ const fixtures: ParityFixture[] = [
     ],
     [...thinkingEvents("thought"), ...textEvents("I cannot help with that.", 1)],
     [thinkingBlock("thought"), textBlock("I cannot help with that.")],
+    { providerRefusal: { provider: "openai", category: "refusal" } },
   ),
   parityFixture(
     "streamed refusal uses the text delta lifecycle",
@@ -250,6 +251,25 @@ const fixtures: ParityFixture[] = [
     ],
     textEvents("I cannot help.", 0, ["I cannot", " help."]),
     [textBlock("I cannot help.")],
+    { providerRefusal: { provider: "openai", category: "refusal" } },
+  ),
+  parityFixture(
+    "streamed refusal whose done item omits content",
+    [
+      outputItem("added", startedMessage("msg_refusal"), 0),
+      {
+        type: "response.refusal.delta",
+        output_index: 0,
+        item_id: "msg_refusal",
+        content_index: 0,
+        delta: "I cannot help.",
+      },
+      outputItem("done", { ...message("msg_refusal", ""), content: null }, 0),
+      completed("resp"),
+    ],
+    textEvents("I cannot help.", 0, ["I cannot help."]),
+    [textBlock("I cannot help.")],
+    { providerRefusal: { provider: "openai", category: "refusal" } },
   ),
   parityFixture(
     "terminal null message after streamed reasoning is ignored",
@@ -340,6 +360,58 @@ describe("Responses stream processor parity fixtures", () => {
       }
     },
   );
+
+  it.each([
+    [
+      "a refusal delta without an item-done event",
+      {
+        type: "response.refusal.delta",
+        output_index: 0,
+        item_id: "msg_refusal",
+        content_index: 0,
+        delta: "I cannot help.",
+      },
+      [],
+    ],
+    [
+      "a populated refusal part whose done item omits content",
+      {
+        type: "response.content_part.added",
+        output_index: 0,
+        item_id: "msg_refusal",
+        content_index: 0,
+        part: { type: "refusal", refusal: "I cannot help." },
+      },
+      [outputItem("done", { ...message("msg_refusal", ""), content: null }, 0)],
+    ],
+    [
+      "a refusal on the added item whose done item omits content",
+      outputItem(
+        "added",
+        {
+          ...startedMessage("msg_refusal"),
+          content: [{ type: "refusal", refusal: "I cannot help." }],
+        },
+        0,
+      ),
+      [outputItem("done", { ...message("msg_refusal", ""), content: null }, 0)],
+    ],
+  ])("marks %s as a provider refusal", async (name, part, done) => {
+    const result = await runFixture([
+      ...(name.startsWith("a refusal on the added item")
+        ? []
+        : [outputItem("added", startedMessage("msg_refusal"), 0)]),
+      part,
+      ...done,
+      completed("resp"),
+    ]);
+    expect(result).toMatchObject({
+      content: [textBlock("I cannot help.")],
+      stopReason: "stop",
+      providerRefusal: { provider: "openai", category: "refusal" },
+      error: null,
+    });
+  });
 
   it.each(fixtures)("$name", async (fixture) => {
     expect(await runFixture(fixture.events)).toEqual(fixture.canonical);

@@ -1,6 +1,7 @@
 import type { AssistantMessageEvent } from "@openclaw/llm-core";
 import { expect, it } from "vitest";
 import { makeOpenAIProviderModel } from "../providers/openai-provider.test-support.js";
+import { isResponsesOutputLimitToolCallError } from "../providers/openai-responses-terminal-usage.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { processResponsesStream } from "./openai-responses-stream-internal.js";
 import {
@@ -11,6 +12,7 @@ import {
   tool as responseTool,
   toolCall,
 } from "./openai-responses-stream-parity.test-helpers.js";
+import { failTransportStream } from "./transport-stream-shared.js";
 
 const tool = (slot: number, overrides: Record<string, unknown> = {}) => ({
   ...responseTool(String(slot), JSON.stringify({ slot }), "completed"),
@@ -190,6 +192,126 @@ it.each([
   const result = await runFixture(events);
   expect(result.error).toEqual(error);
   expect(result.events.filter((event) => event.type === "toolcall_end")).toEqual([]);
+});
+
+it.each([
+  ["with", { provider: "openai", category: "refusal" }],
+  ["without", undefined],
+] as const)(
+  "records a refusal %s a refusal part before an output-limited incomplete call fails",
+  async (variant, providerRefusal) => {
+    const refusal = {
+      type: "message",
+      id: "msg_refusal",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "refusal", refusal: "I cannot help." }],
+    };
+    const result = await runFixture([
+      added(0),
+      {
+        type: "response.incomplete",
+        response: {
+          id: "resp",
+          status: "incomplete",
+          output: [tool(0), ...(variant === "with" ? [refusal] : [])],
+          incomplete_details: { reason: "max_output_tokens" },
+        },
+      },
+    ]);
+    expect(result.error).toBe("Responses stream completed with unresolved tool calls");
+    expect(result.providerRefusal).toEqual(providerRefusal);
+  },
+);
+
+it.each([
+  ["refusal item", false],
+  ["refusal completion event", false],
+  ["plain answer", true],
+] as const)(
+  "keeps %s evidence after a rejected incomplete call when the terminal omits it",
+  async (kind, recoverable) => {
+    const model = makeOpenAIProviderModel("openai-responses");
+    const output = createAssistantOutput(model);
+    const refusal = { type: "refusal", refusal: "I cannot help." };
+    const part =
+      kind === "plain answer"
+        ? { type: "output_text", text: "Partial answer.", annotations: [] }
+        : refusal;
+    let error: unknown;
+    try {
+      await processResponsesStream(
+        (async function* () {
+          yield added(0);
+          yield done(0, { status: "incomplete" });
+          yield kind === "refusal completion event"
+            ? {
+                type: "response.refusal.done",
+                output_index: 1,
+                item_id: "msg_1",
+                content_index: 0,
+                refusal: refusal.refusal,
+              }
+            : outputItem(
+                "done",
+                {
+                  type: "message",
+                  id: "msg_1",
+                  role: "assistant",
+                  status: "completed",
+                  content: [part],
+                },
+                1,
+              );
+          yield {
+            type: "response.incomplete",
+            response: {
+              id: "resp",
+              status: "incomplete",
+              output: [tool(0, { status: "incomplete" })],
+              incomplete_details: { reason: "max_output_tokens" },
+            },
+          };
+        })(),
+        output,
+        { push: () => undefined },
+        model,
+      );
+    } catch (cause) {
+      error = cause;
+    }
+    failTransportStream({ stream: { push: () => undefined, end: () => undefined }, output, error });
+
+    expect(error).toBeDefined();
+    expect(output.diagnostics?.some(({ type }) => type === "provider_refusal")).toBe(!recoverable);
+    expect(isResponsesOutputLimitToolCallError(output)).toBe(recoverable);
+  },
+);
+
+it("keeps the tool rejection when a drained content-part event has no part", async () => {
+  const result = await runFixture([
+    added(0),
+    done(0, { status: "incomplete" }),
+    {
+      type: "response.content_part.done",
+      output_index: 1,
+      item_id: "msg_1",
+      content_index: 0,
+      part: null,
+    },
+    {
+      type: "response.incomplete",
+      response: {
+        id: "resp",
+        status: "incomplete",
+        output: [tool(0, { status: "incomplete" })],
+        incomplete_details: { reason: "max_output_tokens" },
+      },
+    },
+  ]);
+  expect(result.error).not.toBeNull();
+  expect(result.error).not.toMatch(/Cannot read|TypeError/);
+  expect(result.providerRefusal).toBeUndefined();
 });
 
 it("completes an unindexed call exactly once when its item-done event is missing", async () => {

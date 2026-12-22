@@ -40,6 +40,7 @@ import { normalizeResponsesFailedEvent, ResponsesStreamFailure } from "./openai-
 import { encodeTextSignatureV1 } from "./openai-responses-replay-internal.js";
 import { normalizeOpenAIResponsesReasoningReplayItem } from "./openai-responses-replay.js";
 import { adaptResponsesStreamEvent } from "./openai-responses-stream-observer-internal.js";
+import { createResponsesRefusalTracker } from "./openai-responses-stream-refusal-internal.js";
 import {
   appendResponsesPendingTextDelta,
   createResponsesOutputTracker,
@@ -96,6 +97,7 @@ export async function processResponsesStream<TApi extends Api>(
   const stream = outputs.trackStream(sink);
   let terminalResponse: CompletedResponse | null | undefined;
   let rejectedToolCall: { error: unknown } | undefined;
+  const observeRefusal = createResponsesRefusalTracker(output, model.provider);
   let lastTextBlock: TextBlockReference | null = null;
   const blocks = output.content;
   const compactionTracker = createCompactionTracker(output, model, options);
@@ -311,6 +313,7 @@ export async function processResponsesStream<TApi extends Api>(
         outputs.observeEvent(event, outputSlots),
         RESPONSES_BOOKKEEPING_TIMEOUT_MS,
       );
+      observeRefusal(event);
       if (
         event.type === "response.output_item.done" &&
         event.item.type === "function_call" &&
