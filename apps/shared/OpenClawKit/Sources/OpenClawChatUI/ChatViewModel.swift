@@ -39,7 +39,6 @@ public final class OpenClawChatViewModel {
     let sourcePreviewState = ChatSourcePreviewState()
     var reactionState = ChatMessageReactionState()
     public let statusStrip = OpenClawChatStatusStrip()
-    var worktreeRestorePhase = ChatWorktreeRestorePhase.idle
 
     public var input: String = "" {
         didSet {

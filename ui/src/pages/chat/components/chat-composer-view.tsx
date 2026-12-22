@@ -61,9 +61,6 @@ type ChatComposerViewContext = ReturnType<typeof createChatComposerContext>;
 const McpAppCatalog = lazy(() => import("../../../components/mcp-app-catalog.tsx"), {
   export: "McpAppCatalog",
 });
-const WorktreeRestoreNotice = lazy(() => import("./chat-worktree-restore-notice.tsx"), {
-  export: "ChatWorktreeRestoreNotice",
-});
 const SlashMenu = lazy(() => import("./chat-composer-slash-menu.tsx"), { export: "SlashMenu" });
 const SkillMenu = lazy(() => import("./chat-composer-skill-menu.tsx"), { export: "SkillMenu" });
 const HumanMentionMenuView = lazy(() => import("./chat-composer-mention-menu.tsx"), {
@@ -88,7 +85,6 @@ export function renderChatComposerView(
   state: ChatComposerState,
 ) {
   const footerControl = createFooterControlRef();
-  let restoreFocusFor: string | undefined;
   const ComposerTextarea = (view: ComposerTextareaProps) =>
     renderComposerTextarea(context, props, state, view);
   const inputHandle = createChatAttachmentInputHandle();
@@ -186,15 +182,13 @@ export function renderChatComposerView(
         isGatewayMethodAdvertised(gateway.read().snapshot, "mcp.app.discover") === true),
   );
   const memberWelcome = createMemberWelcomeSlot(() => application);
-  const removedWorkspace = createMemo(() =>
-    props.selectedSession?.worktreeState && props.selectedSession.worktreeState !== "ready"
-      ? props.selectedSession.worktree?.id
-      : undefined,
+  const workspaceUnavailable = createMemo(
+    () => props.selectedSession?.worktreeState === "unavailable",
   );
   const showComposerInput = createMemo(
     () =>
       !memberWelcome.active() &&
-      !removedWorkspace() &&
+      !workspaceUnavailable() &&
       props.disabledBanner?.kind !== "composer-replacement",
   );
   const disabledReasonId = () => paneDomId(props.paneId, "disabled-reason");
@@ -627,8 +621,6 @@ export function renderChatComposerView(
               >
                 <Show when={context().draftKey} keyed>
                   {(scopeKey) => {
-                    state.restoreComposerFocus ||= restoreFocusFor === scopeKey;
-                    restoreFocusFor = undefined;
                     return (
                       <ComposerTextarea
                         scopeKey={scopeKey}
@@ -782,15 +774,13 @@ export function renderChatComposerView(
       ) : memberWelcome.active() ? (
         memberWelcome.step()
       ) : (
-        <Show when={removedWorkspace()} keyed fallback={disabledBanner}>
-          <ChatLazyBoundary>
-            <WorktreeRestoreNotice
-              {...props}
-              onRestore={() => {
-                restoreFocusFor = context().draftKey;
-              }}
-            />
-          </ChatLazyBoundary>
+        <Show when={workspaceUnavailable()} fallback={disabledBanner}>
+          <div
+            class="agent-chat__workspace-removed agent-chat__disabled-banner agent-chat__disabled-banner--replacement callout"
+            role="status"
+          >
+            <div class="callout__content">{t("chat.composer.workspaceUnavailableDetail")}</div>
+          </div>
         </Show>
       )}
     </div>

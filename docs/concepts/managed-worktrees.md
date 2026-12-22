@@ -267,14 +267,14 @@ To move a conversation from a managed worktree back to its original folder, call
 
 ### Restore a removed workspace
 
-A conversation whose worktree was removed shows a restore prompt instead of the composer:
+Send a message. OpenClaw restores the conversation's workspace, then answers that message. This works in the Control UI, the apps, connected channels, the CLI, and automations that use the conversation (`--session session:<key>`). The first reply waits for the checkout, for up to five minutes.
 
-- **Restore workspace** recovers the snapshot, including uncommitted work. An invalid snapshot reports an error.
-- **Restore fresh checkout** appears when there is no snapshot. It recreates the branch, or the base.
+- With a snapshot, the workspace returns with its uncommitted work.
+- Without a snapshot, OpenClaw recreates the branch, or the base if the branch is gone. The agent is told that uncommitted files may be missing.
+- If the snapshot is invalid, or another checkout uses the branch or folder, the reply gives the reason. OpenClaw does not replace the workspace. Fix the cause, then send another message.
+- If the worktree storage is offline, reconnect it, then send another message. OpenClaw does not create a second checkout.
 
-Administrators and the person who started the conversation can restore it (`worktrees.restore`, five-minute limit). Administrators can also use **Settings > Worktrees**. If neither option works, ask an administrator or start a new conversation. Sending a prompt never restores a workspace.
-
-An automation that uses the conversation (`--session session:<key>`) fails with "Bound automation worktree is missing, retired, or mismatched." until you restore it. If archiving paused it, [turn it on again](/automation/cron-jobs/troubleshooting).
+Opening a conversation or viewing its changes does not restore the workspace. Administrators can also restore one in **Settings > Worktrees**, and the person who started the conversation can call `worktrees.restore`. If archiving paused an automation, [turn it on again](/automation/cron-jobs/troubleshooting).
 
 ## Troubleshoot creation
 
