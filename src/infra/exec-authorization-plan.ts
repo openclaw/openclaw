@@ -422,6 +422,21 @@ function shellWrapperRiskForStep(
   return risk ?? null;
 }
 
+function canBindPipelineGroups(groups: readonly ExecAuthorizationGroup[]): boolean {
+  const pipelines = groups.filter((group) => group.candidates.length > 1);
+  return (
+    pipelines.length > 0 &&
+    pipelines.every(({ candidates }) =>
+      candidates
+        .slice(1)
+        .every(
+          ({ sourceSegment }) =>
+            !resolveExecWrapperTrustPlan(sourceSegment.argv).shellWrapperExecutable,
+        ),
+    )
+  );
+}
+
 async function wrapperPayloadPlan(params: {
   context: PlanningContext;
   allowNestedPayload: boolean;
@@ -457,17 +472,18 @@ async function wrapperPayloadPlan(params: {
     (params.topLevelSteps.length === 1 &&
       canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
   const child = nestedStepsForWrapper[0];
-  if (wrapper.step.assignment || (reusable && !carriedSteps && child?.step.assignmentContext)) {
-    const verified =
-      params.topLevelSteps.length === 1 &&
-      !carriedSteps &&
-      params.nestedSteps.length === nestedStepsForWrapper.length &&
-      wrapper.segment.inspection?.length === nestedStepsForWrapper.length &&
-      nestedStepsForWrapper.every(
-        ({ step, segment }) =>
-          step.assignmentContext && !segment.shellBinding && !hasCommandPrelude(step),
-      );
-    if (!child || (wrapper.step.assignment && !verified)) {
+  const inspectAssignment = !carriedSteps && child?.step.assignmentContext;
+  const verified =
+    inspectAssignment &&
+    params.topLevelSteps.length === 1 &&
+    params.nestedSteps.length === nestedStepsForWrapper.length &&
+    wrapper.segment.inspection?.length === nestedStepsForWrapper.length &&
+    nestedStepsForWrapper.every(
+      ({ step, segment }) =>
+        step.assignmentContext && !segment.shellBinding && !hasCommandPrelude(step),
+    );
+  if (wrapper.step.assignment) {
+    if (!verified) {
       return null;
     }
     if (!reusable || wrapper.step.assignment === "effect") {
@@ -476,13 +492,6 @@ async function wrapperPayloadPlan(params: {
       }
       return null;
     }
-    child.segment.inspection = [
-      {
-        ...wrapper.segment,
-        inspection: undefined,
-        shellBinding: verified && !params.hasPipeline ? "parsed" : "unverified",
-      },
-    ];
   } else if (!reusable) {
     return null;
   }
@@ -501,6 +510,16 @@ async function wrapperPayloadPlan(params: {
     transport,
     risks: params.risks,
   });
+  if (child && inspectAssignment) {
+    const bindable = verified && (!params.hasPipeline || canBindPipelineGroups(groups));
+    child.segment.inspection = [
+      {
+        ...wrapper.segment,
+        inspection: undefined,
+        shellBinding: bindable ? "parsed" : "unverified",
+      },
+    ];
+  }
   return groups.length > 0 ? groups : null;
 }
 

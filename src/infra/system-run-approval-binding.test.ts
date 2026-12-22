@@ -347,6 +347,39 @@ describe("mutable file operand binding", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "rechecks a grouped script writer and refuses a shell reading the pipe",
+    async () => {
+      await withTempDir("approval-pipe-", async (cwd) => {
+        const file = path.join(cwd, "task.sh");
+        await fsp.writeFile(file, "true\n");
+        const prepare = async (text: string) => {
+          const plan = await planShellAuthorization({ command: text, cwd });
+          expect(plan.ok).toBe(true);
+          const segments = plan.groups.flatMap(({ candidates }) =>
+            candidates.map((candidate) => candidate.sourceSegment),
+          );
+          return prepareSystemRunMutableFileBinding({
+            command: { kind: "segments", segments },
+            cwd,
+          });
+        };
+        for (const payload of ["cat task.sh | sh", "cat task.sh |& env sh"]) {
+          expect((await prepare("bash -c 'RANDOM=2; " + payload + "'")).ok).toBe(false);
+        }
+        const text = "bash -c 'RANDOM=2; sh task.sh | cat'";
+        expect(
+          (await prepareSystemRunMutableFileBinding({ command: { kind: "shell", text }, cwd })).ok,
+        ).toBe(false);
+        const binding = expectOk(await prepare(text)).binding;
+        expect(scriptPaths(binding)).toEqual([file]);
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "binds the executable that runs an ordinary assignment wrapper",
     async () => {
       await withTempDir("approval-outer-", async (rawCwd) => {
