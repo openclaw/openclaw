@@ -49,11 +49,11 @@ openclaw-chat-summary-automations {
     }
   }
 
-  .chat-summary__automation-pause-all {
+  summary > button {
     margin-inline-start: auto;
   }
 
-  .chat-summary__automation-pause-all + .chat-summary__automation-pause-all {
+  summary button + button {
     margin-inline-start: 12px;
   }
 

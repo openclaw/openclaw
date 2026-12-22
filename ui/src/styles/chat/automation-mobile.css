@@ -44,9 +44,6 @@
   flex: none;
   width: 16px;
   height: 16px;
-}
-
-.session-automation-mobile__list-row > svg:last-child {
   color: var(--muted);
 }
 
