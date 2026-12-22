@@ -284,13 +284,17 @@ export function installEmbeddedAttemptStreamGuards(
     toolCallIdMode: transcriptPolicy.toolCallIdMode,
     isOpenAIResponsesApi,
   };
+  const replayToolCallIdMode = shouldApplyReplayToolCallIdSanitizer(
+    replayToolCallIdSanitizerDecision,
+  )
+    ? replayToolCallIdSanitizerDecision.toolCallIdMode
+    : undefined;
   let normalizeToolCallIds: Parameters<typeof wrapStreamFnWithMessageTransform>[1] | undefined;
-  if (shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)) {
-    const mode = replayToolCallIdSanitizerDecision.toolCallIdMode;
+  if (replayToolCallIdMode) {
     normalizeToolCallIds = (messages, model) =>
       sanitizeReplayToolCallIdsForStream({
         messages,
-        mode,
+        mode: replayToolCallIdMode,
         allowedToolNames: replayAllowedToolNames,
         preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
         duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
@@ -337,10 +341,15 @@ export function installEmbeddedAttemptStreamGuards(
       lastReplyScrubbedEndingToolName = value;
     },
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, {
-    // Unknown-tool recovery stays active even when configurable loop detection is disabled.
-    unknownToolThreshold: 10,
-  });
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    {
+      // Unknown-tool recovery stays active even when configurable loop detection is disabled.
+      unknownToolThreshold: 10,
+    },
+    replayToolCallIdMode,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({

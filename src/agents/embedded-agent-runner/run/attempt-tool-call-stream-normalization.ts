@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { stripCompactionReplayCheckpointInPlace } from "@openclaw/ai/transports";
 import { mapAssistantMessageStream } from "../../../llm/utils/stream-wrapper.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { replayToolCallIdBase, type ToolCallIdMode } from "../../tool-call-id.js";
 import { normalizeToolPolicyName } from "../../tool-policy.js";
 import { isRunnerToolCallBlock } from "./attempt-tool-call-block-type.js";
 import { resolveToolCallName } from "./attempt-tool-call-name-resolution.js";
@@ -37,7 +38,10 @@ export function wrapStreamFnTrimToolCallNames(
   baseFn: StreamFn,
   allowedToolNames?: Set<string>,
   guardOptions?: { unknownToolThreshold?: number },
+  replayToolCallIdMode?: ToolCallIdMode,
 ): StreamFn {
+  const replayId = (id: string) =>
+    replayToolCallIdMode ? replayToolCallIdBase(id, replayToolCallIdMode) : id;
   const unknownToolGuardState: UnknownToolLoopGuardState = {
     count: 0,
     countedMessages: new WeakSet<object>(),
@@ -51,7 +55,7 @@ export function wrapStreamFnTrimToolCallNames(
       }
       for (const block of message.content) {
         if (isRunnerToolCallBlock(block) && typeof block.id === "string" && block.id.trim()) {
-          seenToolCallIds.add(block.id.trim());
+          seenToolCallIds.add(replayId(block.id.trim()));
         }
       }
     }
@@ -96,7 +100,7 @@ export function wrapStreamFnTrimToolCallNames(
           }
           const trimmedId = rawId?.trim();
           if (trimmedId) {
-            usedIds.add(trimmedId);
+            usedIds.add(replayId(trimmedId));
           }
 
           const rawBlockName = block.name;
@@ -135,27 +139,32 @@ export function wrapStreamFnTrimToolCallNames(
             continue;
           }
           const trimmedId = typeof block.id === "string" ? block.id.trim() : "";
-          if (trimmedId && !earlierToolCallIds.has(trimmedId) && !assignedIds.has(trimmedId)) {
+          const trimmedReplayId = trimmedId && replayId(trimmedId);
+          if (
+            trimmedReplayId &&
+            !earlierToolCallIds.has(trimmedReplayId) &&
+            !assignedIds.has(trimmedReplayId)
+          ) {
             if (block.id !== trimmedId) {
               block.id = trimmedId;
             }
-            assignedIds.add(trimmedId);
+            assignedIds.add(trimmedReplayId);
             continue;
           }
 
           let fallbackId = fallbackIdByContentIndex[contentIndex];
           while (
             !fallbackId ||
-            earlierToolCallIds.has(fallbackId) ||
-            usedIds.has(fallbackId) ||
-            assignedIds.has(fallbackId)
+            earlierToolCallIds.has(replayId(fallbackId)) ||
+            usedIds.has(replayId(fallbackId)) ||
+            assignedIds.has(replayId(fallbackId))
           ) {
             fallbackId = `call_${randomUUID().replace(/-/g, "").slice(0, 24)}`;
           }
           fallbackIdByContentIndex[contentIndex] = fallbackId;
           block.id = fallbackId;
-          usedIds.add(fallbackId);
-          assignedIds.add(fallbackId);
+          usedIds.add(replayId(fallbackId));
+          assignedIds.add(replayId(fallbackId));
         }
         for (const id of assignedIds) {
           seenToolCallIds.add(id);
