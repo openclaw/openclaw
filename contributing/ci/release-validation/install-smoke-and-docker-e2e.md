@@ -79,9 +79,7 @@ current attempt number.
 
 ### Docker candidate preparation
 
-`QA Lab Docker Suites` calls `Prepare Docker Candidate` before it plans any lane. `Full Release Candidate` calls the same workflow to prepare one candidate for a release.
-
-Preparation asks `scripts/test-docker-all.mjs --plan-json` which package, image kind, live image, lane, and credential coverage is required. `scripts/docker-e2e.mjs` then converts that plan into GitHub outputs and summaries. Preparation either packs OpenClaw through `scripts/package-openclaw-for-docker.mjs` or downloads the package artifact named by the caller's `candidate_artifact_json`, then validates the tarball inventory. It builds the bare and functional images, packs the exact image bytes into an immutable workflow artifact, and returns a candidate document with the package, prerelease plugin registry, and image identities. Each consumer verifies and loads that artifact. No step pushes images to a registry.
+`QA Lab Docker Suites` and `Full Release Candidate` both call `Prepare Docker Candidate`. It plans the package, images and credentials with `scripts/test-docker-all.mjs --plan-json`, packs OpenClaw or downloads the caller's package artifact, builds the bare and functional images, and uploads their exact bytes with a candidate document listing every digest. Consumers verify and load that artifact; nothing is pushed to a registry.
 
 ### Release-path chunks
 

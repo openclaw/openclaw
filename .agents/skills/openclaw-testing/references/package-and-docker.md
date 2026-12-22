@@ -48,15 +48,12 @@ built output. Remove temporary probe config and verify cleanup.
 For new or changed Docker lanes, use
 [`$openclaw-docker-e2e-authoring`](../../openclaw-docker-e2e-authoring/SKILL.md).
 
-Prefer the prepared GitHub workflow for Docker/release proof. Select
-`docker_lanes` in `openclaw-qa-docker-suites.yml` and disable unrelated
-release-path suites where the selected lane permits.
-Live, repository E2E, and OpenShell suites are QA Lab scenarios in `qa/scenarios`
-that run `test/e2e/qa-lab/runtime/live-suite.ts`. Dispatch them with
-`openclaw-qa-live-suites.yml`; its `scenarios` input takes a list of scenario ids,
-for example `live-models-openai-docker` for one provider's models. Verify logs
-show the selected providers/models. For native live shards,
-`node scripts/test-live-shard.mjs <shard> --list` shows exact files.
+Prefer GitHub workflows for Docker and release proof: `docker_lanes` on
+`openclaw-qa-docker-suites.yml` for Docker lanes, and the `scenarios` input on
+`openclaw-qa-live-suites.yml` for live, repository E2E and OpenShell scenarios,
+such as `live-models-openai-docker`. Check that logs show the expected providers
+and models. `node scripts/test-live-shard.mjs <shard> --list` lists a native
+shard's files.
 
 Inspect the scheduler before allocating expensive proof:
 

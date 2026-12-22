@@ -9,7 +9,7 @@ read_when:
 
 ## Release profiles
 
-QA Lab’s `extensions/qa-lab/src/release-profiles.ts` selects release coverage. The beta and stable profiles include the matching `taxonomy.yaml` evidence partition. Canonical extended-stable branches use stable across both phases. The live, repository, and Docker partitions use dedicated runners; they are not duplicated inside taxonomy shards. `full` is an explicit provider sweep, not a substitute for stable profile evidence. The
+`extensions/qa-lab/src/release-profiles.ts` selects release coverage. Beta and stable include their `taxonomy.yaml` partition, and extended-stable uses stable. `full` is a wider provider sweep, not a replacement for stable evidence. The
 bounded standard beta gate described in [Extended-stable and changelog-only
 validation](extended-stable.md) also selects npm-focused CI and
 defers performance and Telegram confidence. Plugin Prerelease, install smoke,
