@@ -337,12 +337,14 @@ export function needsHostNode(command: string): boolean {
 
 export async function resolveManagedCodexInterpreter(
   commands: readonly string[],
-  deadline?: number,
+  timeoutMs?: number,
 ) {
   if (!commands.some(needsHostNode)) {
     return {};
   }
-  const managedNodePath = await resolveNodeRuntimeExecutableAsync({ deadline });
+  const managedNodePath = await resolveNodeRuntimeExecutableAsync({
+    deadline: timeoutMs === undefined ? undefined : Date.now() + timeoutMs,
+  });
   return managedNodePath ? { managedNodePath } : {};
 }
 

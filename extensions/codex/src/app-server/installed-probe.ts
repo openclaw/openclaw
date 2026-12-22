@@ -103,7 +103,10 @@ export async function probeCodexAppServerHandshake(
     path.join(resolvePreferredOpenClawTmpDir(), "openclaw-codex-probe-"),
   );
   try {
-    const interpreter = await resolveManagedCodexInterpreter([command], deadline);
+    const interpreter = await resolveManagedCodexInterpreter(
+      [command],
+      deadline - performance.now(),
+    );
     const remainingMs = deadline - performance.now();
     if (remainingMs <= 0) {
       throw new Error("selection probe timed out before initialize");

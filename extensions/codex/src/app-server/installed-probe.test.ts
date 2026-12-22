@@ -62,16 +62,15 @@ it.skipIf(originalPlatform === "win32")(
   async () => {
     await withTempDir("openclaw-installed-probe-", async (root) => {
       vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
-      const node = path.join(root, "node");
+      const launcher = path.join(root, "codex.js");
       await writeFile(
-        node,
-        '#!/bin/sh\nread request\necho \'{"id":1,"result":{"userAgent":"codex-cli/0.162.1"}}\'\n',
-        { mode: 0o755 },
+        launcher,
+        `process.stdin.once("data", () => {
+  const userAgent = process.versions.bun || process.env.BUN_BE_BUN ? "wrong-runtime" : "codex-cli/0.162.1";
+  console.log(JSON.stringify({ id: 1, result: { userAgent } }));
+});`,
       );
-      vi.spyOn(processRuntime, "resolveNodeRuntimeExecutableAsync").mockResolvedValue(node);
-      await expect(probeCodexAppServerHandshake(path.join(root, "codex.js"))).resolves.toBe(
-        "0.162.1",
-      );
+      await expect(probeCodexAppServerHandshake(launcher)).resolves.toBe("0.162.1");
     });
   },
 );
