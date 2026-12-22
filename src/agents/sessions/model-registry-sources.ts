@@ -282,7 +282,7 @@ export function readGeneratedPluginModelCatalogProviders<
           delete metadata.family;
         }
         const { inference: discoveredInference, ...discovered } = model;
-        const audioDenied = samePhysicalRoute && discoveredInference?.audioInput === false;
+        const audioDenied = discoveredInference?.audioInput === false;
         const inference =
           discoveredInference?.chat === false
             ? discoveredInference
@@ -290,12 +290,13 @@ export function readGeneratedPluginModelCatalogProviders<
               ? { ...row.inference, chat: row.inference?.chat ?? true, audioInput: false }
               : row.inference;
         const routeApi = model.api ?? provider.api;
-        let input = metadata.input;
-        if (samePhysicalRoute && input) {
+        let input = samePhysicalRoute ? metadata.input : (discovered.input ?? metadata.input);
+        if (input) {
           if (audioDenied && input.includes("audio")) {
             const filtered = input.filter((modality) => modality !== "audio");
             input = filtered.length > 0 ? filtered : ["text"];
           } else if (
+            samePhysicalRoute &&
             !audioDenied &&
             discoveredInference?.chat !== false &&
             routeApi !== "anthropic-messages" &&
@@ -303,6 +304,9 @@ export function readGeneratedPluginModelCatalogProviders<
             !input.includes("audio")
           ) {
             input = [...input, "audio"];
+          } else if (!samePhysicalRoute && !discovered.input && input.includes("audio")) {
+            const filtered = input.filter((modality) => modality !== "audio");
+            input = filtered.length > 0 ? filtered : ["text"];
           }
         }
         return {

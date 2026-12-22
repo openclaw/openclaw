@@ -811,18 +811,22 @@ export function buildOpenAICompatibleLiveModels(
         unknownModelChatEvidence,
         metadataPolicy,
       );
-      return model ? { model, chat: readLiveModelChatCapability(row) } : undefined;
+      return model ? { row, model, chat: readLiveModelChatCapability(row) } : undefined;
     })
-    .filter((entry): entry is { model: ModelDefinitionConfig; chat: boolean | undefined } =>
-      Boolean(entry),
+    .filter(
+      (entry): entry is { row: unknown; model: ModelDefinitionConfig; chat: boolean | undefined } =>
+        Boolean(entry),
     );
   const eligibleCapabilities =
     metadataPolicy === "account"
       ? undefined
-      : collectEligibleLiveModelCapabilities(rows, (row) => {
-          const record = asOptionalRecord(row);
-          return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
-        });
+      : collectEligibleLiveModelCapabilities(
+          projected.map(({ row }) => row),
+          (row) => {
+            const record = asOptionalRecord(row);
+            return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+          },
+        );
   const byId = new Map<string, { model: ModelDefinitionConfig; chat: boolean | undefined }>();
   for (const entry of projected) {
     const previous = byId.get(entry.model.id);

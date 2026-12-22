@@ -336,6 +336,47 @@ describe("live model catalog primitive fields", () => {
       }
     }
 
+    const acceptedAudio = {
+      id: "gated/audio-model",
+      endpoint: "chat",
+      input_modalities: ["text", "audio"],
+    };
+    const rejectedText = {
+      id: "gated/audio-model",
+      endpoint: "unsupported",
+      input_modalities: ["text"],
+    };
+    for (const rows of [
+      [acceptedAudio, rejectedText],
+      [rejectedText, acceptedAudio],
+    ]) {
+      const [model] = buildOpenAICompatibleLiveModels(
+        rows,
+        { api: "openai-completions", baseUrl: "https://api.example.com/v1", models: [] },
+        ({ record }) => record.endpoint === "chat",
+      );
+      expect(model?.input).toEqual(["text", "audio"]);
+      expect(model?.inference?.audioInput).toBeUndefined();
+    }
+
+    const acceptedUnspecified = { id: "gated/text-model", endpoint: "chat" };
+    const rejectedAudio = {
+      id: "gated/text-model",
+      endpoint: "unsupported",
+      input_modalities: ["text", "audio"],
+    };
+    for (const rows of [
+      [acceptedUnspecified, rejectedAudio],
+      [rejectedAudio, acceptedUnspecified],
+    ]) {
+      const [model] = buildOpenAICompatibleLiveModels(
+        rows,
+        { api: "openai-completions", baseUrl: "https://api.example.com/v1", models: [] },
+        ({ record }) => record.endpoint === "chat",
+      );
+      expect(model?.input).toEqual(["text"]);
+    }
+
     const ordinaryDenied = {
       id: "opencode/unknown-dup",
       capabilities: { audio_input: { supported: false } },

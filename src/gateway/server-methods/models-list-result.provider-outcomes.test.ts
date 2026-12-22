@@ -1078,6 +1078,89 @@ it("preserves same-route live audio additions and denials over manifest catalog 
   expect(byId.get(addedId)?.input).toEqual(["text", "image", "audio"]);
   expect(byId.get(deniedId)?.input).toEqual(["text", "image"]);
   expect(byId.get(deniedId)?.inference).toMatchObject({ chat: true, audioInput: false });
+
+  const differentRouteBase = "https://router.example/inference/google/v1beta";
+  const crossRouteRegistry = ModelRegistry.fromCapturedSources(
+    AuthStorage.inMemory(),
+    "/unused/models.json",
+    {
+      modelsJsonContents: null,
+      pluginMetadataSnapshot: metadata,
+      pluginCatalogs: [
+        {
+          pluginId: provider,
+          contents: JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: {
+              clawrouter: {
+                api: "google-generative-ai",
+                baseUrl: differentRouteBase,
+                models: [
+                  { id: addedId, input: ["text", "image", "audio"] },
+                  {
+                    id: deniedId,
+                    input: ["text", "image"],
+                    inference: { chat: true, audioInput: false },
+                  },
+                ],
+              },
+            },
+          }),
+        },
+      ],
+    },
+  );
+  const crossRouteSnapshot = await buildPreparedModelCatalogSnapshot({
+    config: {},
+    agentDir: "/unused",
+    authCredentials: {},
+    models: crossRouteRegistry.getAll(),
+    metadataSnapshot: metadata,
+    includeProviderPluginAugmentation: false,
+    providerOutcomes: [{ provider, status: "ready" }],
+  });
+  const crossVariants = crossRouteSnapshot.routeVariants.filter(
+    (entry) => entry.baseUrl === differentRouteBase,
+  );
+  const crossById = new Map(crossVariants.map((entry) => [entry.id, entry]));
+  expect(crossById.get(addedId)?.input).toEqual(["text", "image", "audio"]);
+  expect(crossById.get(deniedId)?.input).toEqual(["text", "image"]);
+  expect(crossById.get(deniedId)?.inference).toMatchObject({ chat: true, audioInput: false });
+
+  const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider,
+        id: deniedId,
+        api: "google-generative-ai",
+        baseUrl: differentRouteBase,
+        input: ["text", "image"],
+      },
+      {
+        models: {
+          providers: {
+            clawrouter: {
+              api: "google-generative-ai",
+              baseUrl: differentRouteBase,
+              models: [
+                {
+                  id: deniedId,
+                  name: "Live Audio Denied",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 128_000,
+                  maxTokens: 8192,
+                },
+              ],
+            },
+          },
+        },
+      },
+      crossRouteSnapshot,
+    ),
+  ).toBeUndefined();
 });
 
 it("resolves attempt audio denial from the matching physical route variant even with configured text/image inputs", async () => {
