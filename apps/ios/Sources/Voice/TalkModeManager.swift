@@ -275,6 +275,10 @@ final class TalkModeManager {
         self.isPushToTalkActive && self.activePushToTalk?.transcriptionOnly == false
     }
 
+    var showsChatTalkBar: Bool {
+        self.isEnabled || self.isGatewayPushToTalkRecording
+    }
+
     private var chimeLifecycle = TalkChimeLifecycle()
     private let chimePlayer = TalkChimePlayer()
     private let chimePlaybackOverride: (@MainActor (TalkChimeLifecycle.Cue) async -> Void)?

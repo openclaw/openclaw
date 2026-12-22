@@ -3439,8 +3439,18 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(control.isEnabled)
         #expect(control.phase == .listening)
         #expect(control.toggleMicrophone == nil)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Listening"))
+        #expect(control.endAccessibilityLabel == String(localized: "Cancel recording"))
+        #expect(control.cameraFacing == nil)
+        #expect(control.flipCamera == nil)
         #expect(await appModel.handleInvoke(talkRequest(id: "stop", command: .pttStop)).ok)
-        #expect(!ChatProTab.talkControl(appModel: appModel).isEnabled)
+        let stopped = ChatProTab.talkControl(appModel: appModel)
+        #expect(!stopped.isEnabled)
+        #expect(ChatProTab.voiceAccessibilityStatus(appModel: appModel) == String(localized: "Voice off"))
+        #expect(stopped.endAccessibilityLabel == nil)
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            #expect(stopped.flipCamera != nil)
+        }
 
         #expect(await appModel.handleInvoke(talkRequest(id: "start-cancel", command: .pttStart)).ok)
         #expect(ChatProTab.talkControl(appModel: appModel).isEnabled)
