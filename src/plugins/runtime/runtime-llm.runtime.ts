@@ -300,6 +300,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
             text: result.text,
             provider: result.provider,
             model: result.model,
+            stopReason: result.stopReason,
             agentId,
             execution: { mode: params.execution.mode, owner: result.owner },
             audit,

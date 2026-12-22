@@ -286,9 +286,9 @@ async function handleMemoryProviderRequest(options: GatewayRequestHandlerOptions
     respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, formatErrorMessage(error)));
   } finally {
     try {
-      await provider?.close();
-    } finally {
       admitted.close();
+    } finally {
+      await provider?.close();
     }
   }
 }

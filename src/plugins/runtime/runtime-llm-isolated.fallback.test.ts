@@ -93,9 +93,12 @@ it("keeps a healthy isolated primary first despite a shared transport limit", as
   expect(harness).not.toHaveBeenCalled();
 });
 
-it("uses the remaining isolated budget on the authorized backup after a CLI weekly limit", async () => {
+it("preserves a length-limited backup and remaining isolated budget after a CLI weekly limit", async () => {
   using clock = vi.spyOn(performance, "now");
   clock.mockReturnValue(0);
+  const reply = isolatedReply("backup report");
+  reply.assistant.stopReason = "length";
+  harness.mockResolvedValueOnce(reply);
   mocks.runCliAgent.mockImplementationOnce(async () => {
     clock.mockReturnValue(400);
     throw weeklyLimit();
@@ -108,6 +111,7 @@ it("uses the remaining isolated budget on the authorized backup after a CLI week
     text: "backup report",
     provider: "openai",
     model: "gpt-test",
+    stopReason: "length",
     execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "openclaw" } },
   });
   expect(harness).toHaveBeenCalledExactlyOnceWith(
