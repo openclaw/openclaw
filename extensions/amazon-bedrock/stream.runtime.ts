@@ -85,6 +85,7 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  isBedrockOpenAiGptModel,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -815,7 +816,7 @@ function convertMessages(
               break;
             case "thinking": {
               if (c.redacted) {
-                if (!isAnthropicClaudeModel(model)) {
+                if (!isAnthropicClaudeModel(model) && !isBedrockOpenAiGptModel(model)) {
                   continue;
                 }
                 if (!c.thinkingSignature) {
