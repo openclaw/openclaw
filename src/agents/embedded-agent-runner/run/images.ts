@@ -298,10 +298,11 @@ export async function detectAndLoadPromptImages(
   );
   const mediaImageLayout =
     (message ? readPersistedMediaImageLayout(message) : undefined) ?? params.mediaImageLayout;
-  const suppressed = new Set([
-    ...(mediaImageLayout?.suppressedFactIndexes ?? []),
-    ...media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
-  ]);
+  const omittedFactIndexes = new Set(mediaImageLayout?.suppressedFactIndexes ?? []);
+  const hydrationSuppressedFactIndexes = new Set(
+    media.flatMap((fact, index) => (fact.hydrationSuppressed === true ? [index] : [])),
+  );
+  const suppressed = new Set([...omittedFactIndexes, ...hydrationSuppressedFactIndexes]);
   const imageFactIndexes = media.flatMap((fact, factIndex) =>
     isImageMediaFact(fact) && !suppressed.has(factIndex) ? [factIndex] : [],
   );
@@ -334,9 +335,15 @@ export async function detectAndLoadPromptImages(
           : ("offloaded" as const),
     }));
   })();
+  // Hydration suppression only blocks reloading a fact from its source; inline
+  // slots keep replaying already-persisted image blocks. Explicit layout
+  // omissions drop the slot entirely.
   const slots = mediaImageLayout?.slots.length
     ? mediaImageLayout.slots.filter(
-        (slot) => slot.factIndex === undefined || !suppressed.has(slot.factIndex),
+        (slot) =>
+          slot.factIndex === undefined ||
+          (!omittedFactIndexes.has(slot.factIndex) &&
+            !(slot.kind === "offloaded" && hydrationSuppressedFactIndexes.has(slot.factIndex))),
       )
     : inferredSlots;
   const layoutInlineIndexes = (mediaImageLayout?.slots ?? slots).flatMap((slot) =>
@@ -353,7 +360,7 @@ export async function detectAndLoadPromptImages(
       image,
       factIndex: existingIndexes?.[index] ?? null,
     }))
-    .filter((entry) => entry.factIndex === null || !suppressed.has(entry.factIndex));
+    .filter((entry) => entry.factIndex === null || !omittedFactIndexes.has(entry.factIndex));
   const takeExisting = (
     factIndex: number | undefined,
     allowUnowned: boolean,
