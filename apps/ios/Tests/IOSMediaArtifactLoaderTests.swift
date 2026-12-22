@@ -496,6 +496,68 @@ struct IOSMediaArtifactLoaderTests {
         return (data, response)
     }
 
+    @MainActor
+    private final class SourceOwner {
+        var count = 0
+        var route: String?
+        let config = IOSMediaArtifactLoaderTests.config()
+
+        init(_ route: String) {
+            self.route = route
+        }
+
+        func connection() -> IOSMediaArtifactLoader.Connection? {
+            self.count += 1
+            guard let route else { return nil }
+            return IOSMediaArtifactLoader.Connection(config: self.config, gatewayID: route, customHeaders: [:])
+        }
+    }
+
+    @Test @MainActor
+    func `overlapping source reads share only a pending lookup for their own connection`() async {
+        let first = SourceOwner("first")
+        let second = SourceOwner("second")
+        let a = IOSSourceConnectionReads { first.connection() }
+        let b = IOSSourceConnectionReads { second.connection() }
+        let requests = (0..<17).map { _ in
+            (Task.immediate { @MainActor in await a.current() }, Task.immediate { @MainActor in await b.current() })
+        }
+        for (one, two) in requests {
+            let lhs = await one.value
+            let rhs = await two.value
+            #expect(lhs?.gatewayID == "first")
+            #expect(rhs?.gatewayID == "second")
+        }
+        #expect(first.count == 1)
+        #expect(second.count == 1)
+        let count = first.count
+        first.route = nil
+        let absent = await a.current()
+        #expect(absent == nil)
+        first.route = "changed"
+        let replaced = await a.current()
+        #expect(replaced?.gatewayID == "changed")
+        #expect(first.count == count + 2)
+    }
+
+    @Test @MainActor
+    func `pending source requests do not retain a revoked connection or cancel a sibling`() async {
+        let owner = SourceOwner("original")
+        let reads = IOSSourceConnectionReads { owner.connection() }
+        let first = Task.immediate { @MainActor in await reads.current() }
+        owner.route = nil
+        let revoked = await first.value
+        #expect(revoked == nil)
+        owner.route = "restored"
+        let leaving = Task.immediate { @MainActor in await reads.current() }
+        let active = Task.immediate { @MainActor in await reads.current() }
+        leaving.cancel()
+        let current = await active.value
+        _ = await leaving.value
+        #expect(current?.gatewayID == "restored")
+        #expect(owner.count == 2)
+    }
+
     fileprivate static func config(
         url: URL = URL(string: "ws://127.0.0.1:18789")!,
         tls: GatewayTLSParams? = nil) -> GatewayConnectConfig
