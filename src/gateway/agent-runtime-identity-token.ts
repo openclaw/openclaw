@@ -137,6 +137,7 @@ const stringListSchema = z
 const spawnModelAutoSelectionSchema = z.object({
   model: normalizedRequiredStringSchema,
   hasFallbackOrigin: z.boolean(),
+  authProfileOverrideSource: z.literal("auto").optional(),
 });
 const sessionSpawnContextSchema = z
   .object({
