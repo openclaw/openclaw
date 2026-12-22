@@ -205,6 +205,25 @@ describe("app-tool-stream fallback lifecycle handling", () => {
     },
   );
 
+  it("uses the completed transition's classification, not its error text, without a step", () => {
+    const host = createTimedHost({ chatRunId: "run-1" });
+    emitEvent(host, "run-1", 1, "lifecycle", {
+      phase: "model",
+      provider: fallback.activeProvider,
+      model: fallback.activeModel,
+      contextHandoff: { previousModel: "fixture/a", omitted: 1 },
+    });
+    const attempt = { provider: "fixture", model: "a", error: "HTTP 429: provider detail" };
+    emitEvent(host, "run-1", 2, "lifecycle", {
+      ...fallback,
+      reasonSummary: attempt.error,
+      attemptSummaries: [attempt.error],
+      attempts: [{ ...attempt, reason: "rate_limit" }],
+    });
+    expect(host.chatContextHandoff?.reason).toBe("rate_limit");
+    expect(host.fallbackStatus).toBeNull();
+  });
+
   it("keeps the running backup model until the call advances, even without a fallback step", () => {
     const host = createTimedHost({ chatRunId: "run-1" });
     emitEvent(host, "run-1", 1, "lifecycle", fallback);

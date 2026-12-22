@@ -246,10 +246,10 @@ export function buildChatItems(
   };
   let turnStart: number | undefined;
   let transitions: Transition[] = [];
-  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const fallbackDescription = (reason?: string) =>
     reason ? t("chat.composer.fallbackReason", { reason: reason.replace(/_/g, " ") }) : undefined;
   let live = props.liveContextHandoff;
+  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
   const handoffs = new Map<
     string,
     ContextHandoffFact & { detail?: string; metric?: string; reason?: string }

@@ -1,3 +1,4 @@
+import { asNullableObjectRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeNullableString as toTrimmedString,
   normalizeLowercaseStringOrEmpty,
@@ -193,7 +194,7 @@ function applyHandoffCause(host: ToolStreamHost, runId: string, route: string, v
 function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventPayload) {
   const data = payload.data ?? {};
   const phase = payload.stream === "fallback" ? "fallback" : toTrimmedString(data.phase);
-  if (payload.stream === "lifecycle" && phase !== "fallback" && phase !== "fallback_cleared") {
+  if (phase !== "fallback" && phase !== "fallback_cleared") {
     return;
   }
 
@@ -207,10 +208,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   const active =
     resolveModelLabel(data.activeProvider, data.activeModel) ??
     resolveModelLabel(data.toProvider, data.toModel);
-  if (!selected || !active) {
-    return;
-  }
-  if (phase === "fallback" && selected === active) {
+  if (!selected || !active || (phase === "fallback" && selected === active)) {
     return;
   }
 
@@ -220,9 +218,7 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
     host.fallbackClearTimer = null;
   }
   if (phase === "fallback" && !completed) {
-    if (host.fallbackStatus) {
-      host.fallbackStatus = null;
-    }
+    host.fallbackStatus = null;
     reconcileChatRunStartup(host, {
       state: "status",
       phase: "fallback",
@@ -241,19 +237,21 @@ function handleLifecycleFallbackEvent(host: ToolStreamHost, payload: AgentEventP
   }
 
   if (completed) {
+    if (Array.isArray(data.attempts)) {
+      applyHandoffCause(host, payload.runId, active, readRecord(data.attempts.at(-1))?.reason);
+    }
     return;
   }
 
   const previous = resolveModelLabel(data.previousActiveProvider, data.previousActiveModel);
   const rawReason = toTrimmedString(data.reasonSummary) ?? toTrimmedString(data.reason);
-  const reason = rawReason ? formatUiError(rawReason) : null;
   host.fallbackStatus = {
     requestedFastMode: readRequestedFastMode(data.requestedFastMode),
     phase: "cleared",
     selected,
     active: selected,
     previous: previous ?? (active !== selected ? active : undefined),
-    reason: reason ?? undefined,
+    reason: rawReason ? formatUiError(rawReason) : undefined,
     attempts: [],
     occurredAt: Date.now(),
   };
