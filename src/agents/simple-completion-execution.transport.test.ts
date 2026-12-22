@@ -15,6 +15,7 @@ import {
 } from "../plugins/hook-runner-global.js";
 import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import "./ai-transport-runtime-host.js";
+import { hasModelFallbackStop } from "./failover-error.js";
 import { runHostPreparedIsolatedCompletion } from "./host-prepared-isolated-completion.js";
 import { completeWithPreparedSimpleCompletionModel } from "./simple-completion-execution.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
@@ -288,8 +289,8 @@ it.each(["mask", "block", "nested"] as const)(
       ]),
     );
     try {
-      const result = await complete("call ORCHID");
-      expect(result.stopReason).toBe(mode === "block" ? "error" : "stop");
+      const result = await complete("call ORCHID").catch((error: unknown) => error);
+      expect(hasModelFallbackStop(result)).toBe(mode === "block");
       expect(screened).toEqual([["background", "family"]]);
       expect(sent.map((body) => JSON.parse(body).messages.at(-1).content)).toEqual(
         mode === "block" ? [] : mode === "nested" ? ["classify", "call MASKED"] : ["call MASKED"],

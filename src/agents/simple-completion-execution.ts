@@ -131,23 +131,16 @@ async function completePreparedModel(params: PreparedCompletionParams): Promise<
   if (strictReasoningTags) {
     reasoningTagTextPolicy.markStrict(completionOptions);
   }
-  let complete: (...args: Parameters<StreamFn>) => AssistantMessage | Promise<AssistantMessage> = (
-    model,
-    context,
-    requestOptions,
-  ) => completeSimple(model, context, requestOptions, params.assertCurrent);
+  let complete = (...[model, context, requestOptions]: Parameters<StreamFn>) =>
+    completeSimple(model, context, requestOptions, params.assertCurrent);
   if (ensureGlobalHookRunner().hasHooks("before_model_request") && !isInsideModelRequestPolicy()) {
-    const { wrapStreamFnWithModelRequestGate } =
+    const { gateBackgroundCompletion } =
       await import("./embedded-agent-runner/model-request-hook.js");
-    complete = wrapStreamFnWithModelRequestGate(
-      complete,
-      {
-        agentId: params.agentId,
-        modelProviderId: params.model.provider,
-        modelId: params.model.id,
-      },
-      "background",
-    );
+    complete = gateBackgroundCompletion(complete, {
+      agentId: params.agentId,
+      modelProviderId: params.model.provider,
+      modelId: params.model.id,
+    });
   }
   if (
     !isDiagnosticsTimelineEnabled({ config: params.cfg }) &&

@@ -417,7 +417,8 @@ A `"background"` request carries only `agentId` (when known), `modelProviderId`,
 `modelId`. Model calls a handler makes itself are not screened again.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
-original payload is never sent. On CLI runs the turn does not start, or the steered
+original payload is never sent. For a `"background"` request, OpenClaw also stops
+there and does not try a fallback model. On CLI runs the turn does not start, or the steered
 input is refused. A scanner that should pass traffic through during an outage must catch
 its own failures and return nothing.
 

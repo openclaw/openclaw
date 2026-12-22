@@ -8,6 +8,7 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import type { PluginHookModelRequestKind } from "../../plugins/hook-model.types.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import type { PluginHookAgentContext } from "../../plugins/hook-types.js";
+import { AgentHarnessModelRequestPolicyError } from "../harness/errors.js";
 import type { StreamFn } from "../runtime/index.js";
 import {
   checkpointSummaryRequest,
@@ -111,11 +112,11 @@ function createModelRequestTransformer(
   };
 }
 
-export function wrapStreamFnWithModelRequestGate<T>(
-  streamFn: (...args: Parameters<StreamFn>) => T | Promise<T>,
+export function wrapStreamFnWithModelRequestGate(
+  streamFn: StreamFn,
   hookContext: PluginHookAgentContext,
   requestKind: PluginHookModelRequestKind,
-): (...args: Parameters<StreamFn>) => T | Promise<T> {
+): StreamFn {
   if (!getGlobalHookRunner()?.hasHooks("before_model_request")) {
     return streamFn;
   }
@@ -125,6 +126,37 @@ export function wrapStreamFnWithModelRequestGate<T>(
     effectiveContextTokenBudget: hookContext.contextTokenBudget ?? 0,
     transformPayload: createModelRequestTransformer(hookContext, requestKind),
   });
+}
+
+export function gateBackgroundCompletion<T>(
+  complete: (...args: Parameters<StreamFn>) => Promise<T>,
+  hookContext: PluginHookAgentContext,
+): typeof complete {
+  const transform = createModelRequestTransformer(hookContext, "background");
+  let refusal: AgentHarnessModelRequestPolicyError | undefined;
+  const gated = wrapStreamFnWithProviderPromptState({
+    streamFn: complete,
+    state: {},
+    effectiveContextTokenBudget: 0,
+    transformPayload: async (payload, model, context) => {
+      refusal = undefined;
+      try {
+        return await transform(payload, model, context);
+      } catch (cause) {
+        refusal = new AgentHarnessModelRequestPolicyError({ cause });
+        throw refusal;
+      }
+    },
+  });
+  return async (...args) => {
+    const result = await gated(...args).catch((error: unknown) => {
+      throw refusal ?? error;
+    });
+    if (refusal) {
+      throw refusal;
+    }
+    return result;
+  };
 }
 
 export function createAttemptModelRequestTransformer(
