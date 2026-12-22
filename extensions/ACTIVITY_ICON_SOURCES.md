@@ -67,6 +67,7 @@ The following defaults reuse the corresponding files in [`ui/public/provider-ico
 | `qwen`                  | `ProviderIcon-alibaba.svg`      |
 | `requesty`              | `ProviderIcon-requesty.svg`     |
 | `runway`                | `ProviderIcon-runway.svg`       |
+| `stencil`               | `ProviderIcon-stencil.svg`      |
 | `stepfun`               | `ProviderIcon-stepfun.svg`      |
 | `synthetic`             | `ProviderIcon-synthetic.svg`    |
 | `tencent`               | `ProviderIcon-tencent.svg`      |

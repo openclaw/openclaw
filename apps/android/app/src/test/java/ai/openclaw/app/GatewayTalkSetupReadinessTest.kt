@@ -5,6 +5,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -115,6 +116,29 @@ class GatewayTalkSetupReadinessTest {
       assertTrue(group, if (requiresSetup) state is GatewayTalkSetupState.NeedsSetup else state is GatewayTalkSetupState.Unverified)
       if (description != null) assertEquals(description, gatewayTalkSetupDescription(state))
     }
+  }
+
+  @Test
+  fun videoCallRequiresExplicitOpenAiLive12WebRtcConfiguration() {
+    val cases =
+      listOf(
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc","mode":"realtime"}""" to true,
+        """{"provider":"openai","providers":{"openai":{"model":"gpt-live-1.2"}},"transport":"webrtc"}""" to true,
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"gateway-relay"}""" to false,
+        """{"provider":"openai","model":"gpt-live-1.2"}""" to false,
+        """{"provider":"openai","model":"gpt-realtime","transport":"webrtc"}""" to false,
+        """{"provider":"other","model":"gpt-live-1.2","transport":"webrtc"}""" to false,
+        """{"provider":"openai","model":"gpt-live-1.2","transport":"webrtc","mode":"stt-tts"}""" to false,
+      )
+    for ((realtime, expected) in cases) {
+      val readiness = talkSetupReadinessFromGateway(unconfiguredRealtimeCatalog(), json("""{"talk":{"realtime":$realtime}}"""))
+      assertTrue(readiness.talkRouteKnown)
+      assertEquals(realtime, expected, readiness.webRtcCallConfigured)
+    }
+    val unavailable = talkSetupReadinessFromGateway(null, null)
+    assertNull(unavailable.webRtcCallConfigured)
+    assertFalse(unavailable.launch.requiresSetup)
+    assertFalse(GatewayTalkSetupReadiness.unverified().talkRouteKnown)
   }
 
   @Test

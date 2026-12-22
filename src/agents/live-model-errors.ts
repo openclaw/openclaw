@@ -22,6 +22,7 @@ export function isModelNotFoundErrorMessage(raw: string): boolean {
     (/\b404\b/.test(msg) && /not(?:[_\-\s])?found/i.test(msg)) ||
     /not_found_error/i.test(msg) ||
     /\bnot supported model\b/i.test(msg) ||
+    /\brequires usage credits\. switch to another model\b/i.test(msg) ||
     /\bmodel\b[^.]{0,120}?\bis not supported when using\b[^.]{0,80}?\bwith a ChatGPT account\b/i.test(
       msg,
     ) ||

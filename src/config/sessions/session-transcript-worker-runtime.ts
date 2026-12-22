@@ -181,6 +181,7 @@ export function retainSessionHistoryWorkerDatabase(
         timeoutMs = 60_000,
         pointRead,
         diagnosticOperation,
+        onReadTiming,
       }: SessionHistoryWorkerRequestOptions = {},
     ) => {
       let retirement: Promise<void> | undefined;
@@ -390,6 +391,9 @@ export function retainSessionHistoryWorkerDatabase(
               readAdmissionOptions,
             );
           });
+          if (reply.readAt) {
+            onReadTiming?.(reply.readAt);
+          }
           await retirement;
           creationClaim?.assertCurrent();
           const received =
@@ -509,6 +513,7 @@ export async function runProcessHeldHistoryTask(
           return { kind: "cli-process-history", request };
         },
         {
+          diagnosticOperation: "cli-process-history",
           timeoutMs: 60_000,
           onRequest,
           signal,

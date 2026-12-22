@@ -74,6 +74,7 @@ const PROVIDER_ICON_NAMES = new Set([
   "requesty",
   "runway",
   "sakana",
+  "stencil",
   "stepfun",
   "synthetic",
   "t3chat",

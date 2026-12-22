@@ -72,7 +72,7 @@ import {
 import { supportsModelTools } from "./transport-utils.js";
 
 const OPENAI_COMPLETIONS_INPUT_TOKEN_SAFETY_MARGIN = 1.25;
-const OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE = 8_000;
+const OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE = 8_000;
 const OPENAI_COMPLETIONS_VIDEO_CHAR_ESTIMATE = 96_000;
 const MIN_USEFUL_OUTPUT_TOKENS = 16;
 
@@ -132,8 +132,12 @@ function estimateOpenAICompletionsContentChars(value: unknown): number {
       continue;
     }
     const record = block as Record<string, unknown>;
-    if (record.type === "image_url" || record.type === "input_image") {
-      adjustedChars += OPENAI_COMPLETIONS_IMAGE_CHAR_ESTIMATE;
+    if (
+      record.type === "image_url" ||
+      record.type === "input_image" ||
+      record.type === "input_audio"
+    ) {
+      adjustedChars += OPENAI_COMPLETIONS_IMAGE_OR_AUDIO_CHAR_ESTIMATE;
       continue;
     }
     if (record.type === "video_url" || record.type === "input_video") {
@@ -375,7 +379,10 @@ export function buildOpenAICompletionsRequest(
   const managedCompat = resolvedPolicy.mode === "managed" ? resolvedPolicy.compat : undefined;
   const endpointDetection = detectOpenAICompletionsCompat(model);
   const compatDetection = policy.mode === "managed" ? endpointDetection : undefined;
-  const { endpointClass } = endpointDetection.capabilities;
+  const {
+    capabilities: { endpointClass },
+    route,
+  } = endpointDetection;
   const cacheRetention =
     policy.mode === "direct"
       ? policy.cacheRetention
@@ -383,12 +390,9 @@ export function buildOpenAICompletionsRequest(
   const cacheControl = resolveCompletionsCacheControl(
     compat,
     cacheRetention,
-    endpointClass === "openrouter" ||
-      (endpointClass === "default" && model.provider === "openrouter"),
+    route.openRouterCache,
   );
-  const markTools =
-    endpointClass !== "modelstudio-native" &&
-    !(endpointClass === "default" && ["modelstudio", "dashscope", "qwen"].includes(model.provider));
+  const { markTools } = route;
   const cacheOptOutIndexes = new Set<number>();
   const supportsTools = policy.mode === "direct" ? !policy.noTools : supportsModelTools(model);
   const converted =
@@ -402,7 +406,7 @@ export function buildOpenAICompletionsRequest(
   };
   const convertedMessages = convertMessages(providerModel, context, compat, {
     cacheOptOutIndexes,
-    replayMistralThinking: endpointClass === "mistral-public",
+    replayMistralThinking: route.replayMistralThinking,
     googleEndpoint: endpointClass === "google-generative-ai" || endpointClass === "google-vertex",
     supportsTools,
     strictMessageKeys: managedCompat?.strictMessageKeys,

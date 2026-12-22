@@ -553,8 +553,12 @@ it("keeps profile intent while the selected model excludes high on the wire", as
 });
 
 it.each([
-  ["opus", "openclaw/anthropic-opus-5-5", "medium"],
-  ["sonnet", "openclaw/anthropic-sonnet-5-5", "high"],
+  ["claude-opus-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["claude-sonnet-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["opus", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["sonnet", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["claude-opus-5-5", "openclaw/anthropic-opus-5-5", "medium"],
+  ["claude-sonnet-5-5", "openclaw/anthropic-sonnet-5-5", "high"],
   ["claude-haiku-5-5", "openclaw/anthropic-haiku-5-5", "medium"],
 ] as const)("retains the separate %s leaf and prepared default", (id, expectedProfile, level) => {
   const candidate = model(id);

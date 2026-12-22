@@ -514,6 +514,7 @@ export function present(
   const active = options.active ?? live !== undefined;
   const row = rowProjection.presentSessionRow(record.materialized, {
     now,
+    active,
     subagentRuns: options.subagentRuns ?? context.subagentRuns.atTime(now),
     projectedAgentRuns: context.projectedAgentRuns,
     projectedSubagentActivity: context.projectedSubagentActivity,
@@ -555,7 +556,7 @@ export function isPrivateSourceCurrent(source: NonNullable<Row["privateSource"]>
   }
 }
 
-export function isCurrentGeneration(row: Row, current: Row | undefined): boolean {
+export function isCurrentGeneration(row: Row | SelectionRow, current: Row | undefined): boolean {
   return (
     current?.generation === row.generation &&
     ((current.entry?.sessionId === row.entry?.sessionId &&

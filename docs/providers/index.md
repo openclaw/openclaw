@@ -9,7 +9,7 @@ title: "Provider directory"
 OpenClaw can use many LLM providers. Pick a provider, authenticate, then set the
 default model as `provider/model`.
 
-Looking for chat channel docs (WhatsApp/Telegram/Discord/Slack/Mattermost (plugin)/etc.)? See [Channels](/channels).
+Looking for chat channels such as WhatsApp, Telegram, Discord, or Slack? See [Channels](/channels).
 
 ## Quick start
 
@@ -76,6 +76,7 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 - [Ollama (cloud + local models)](/providers/ollama)
 - [Ollama Cloud](/providers/ollama-cloud)
 - [oMLX (local Apple Silicon models)](/providers/omlx)
+- [omp pass](/providers/stencil)
 - [OpenAI (API + Codex)](/providers/openai)
 - [OpenCode](/providers/opencode)
 - [OpenCode Go](/providers/opencode-go)
@@ -125,5 +126,4 @@ Hosted providers with an OpenAI-compatible API share one setup flow: see
 
 - [Claude Max API Proxy](/providers/claude-max-api-proxy) - Community proxy for Claude subscription credentials (verify Anthropic policy/terms before use)
 
-For the full provider catalog (xAI, Groq, Mistral, etc.) and advanced configuration,
-see [Model providers](/concepts/model-providers).
+For advanced configuration, see [Model providers](/concepts/model-providers).

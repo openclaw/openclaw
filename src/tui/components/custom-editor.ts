@@ -1,7 +1,16 @@
-import { Editor, getKeybindings, isKeyRelease, Key, matchesKey } from "@earendil-works/pi-tui";
+import {
+  type AutocompleteItem,
+  Editor,
+  getKeybindings,
+  isKeyRelease,
+  Key,
+  matchesKey,
+} from "@earendil-works/pi-tui";
+import { isTuiEmojiCompletion } from "../tui-autocomplete.js";
 import { createTuiEmojiResolver, resolveTuiClosingEmojiShortcode } from "../tui-emoji.js";
 
 const BRACKETED_PASTE_START = "\u001b[200~";
+const BRACKETED_PASTE_END = "\u001b[201~";
 const KITTY_CSI_U_SUFFIX_REGEX = /^(\d+)(?::(\d*))?(?::(\d+))?(?:;(\d+))?(?::(\d+))?u$/u;
 const MODIFY_OTHER_KEYS_COLON_SUFFIX_REGEX = /^27;(\d+);58~$/u;
 const KITTY_MODIFIERS = {
@@ -33,6 +42,9 @@ type EditorRuntimeInternals = {
   pushUndoSnapshot?: () => void;
   setCursorCol?: (col: number) => void;
   cancelAutocomplete?: () => void;
+  autocompleteList?: { getSelectedItem: () => AutocompleteItem | null };
+  renderedAutocompleteHeight?: number;
+  isOnFirstVisualLine?: () => boolean;
 };
 
 function isEditorRuntimeState(value: unknown): value is EditorRuntimeState {
@@ -125,13 +137,27 @@ export class CustomEditor extends Editor {
   onCtrlO?: () => void;
   onCtrlP?: () => void;
   onCtrlT?: () => void;
+  onPasteImage?: () => void;
+  onBracketedPaste?: (content: string) => boolean;
+  onBackspaceEmpty?: () => boolean;
+  onRecallQueued?: () => boolean;
+  onSendNow?: () => boolean;
   shouldSubmitAutocomplete?: (text: string) => boolean;
   emojiShortcodesEnabled = true;
 
+  private pendingCtrlX = false;
   private readonly emojiResolver = createTuiEmojiResolver();
 
   private editorInternals(): EditorRuntimeInternals | undefined {
     return isEditorRuntimeInternals(this) ? this : undefined;
+  }
+
+  renderedEmojiSuggestionRows(): number {
+    const internals = this.editorInternals();
+    const selected = internals?.autocompleteList?.getSelectedItem();
+    return selected && isTuiEmojiCompletion(selected)
+      ? (internals?.renderedAutocompleteHeight ?? 0)
+      : 0;
   }
 
   private replaceShortcodeBeforeCursor(tokenLength: number, emoji: string): void {
@@ -201,7 +227,49 @@ export class CustomEditor extends Editor {
       return;
     }
 
+    if (this.pendingCtrlX) {
+      this.pendingCtrlX = false;
+      if (matchesKey(data, Key.ctrl("s")) && this.onSendNow) {
+        this.onSendNow();
+        return;
+      }
+    }
+
     const internals = this.editorInternals();
+    if (
+      this.onBracketedPaste &&
+      data.startsWith(BRACKETED_PASTE_START) &&
+      data.endsWith(BRACKETED_PASTE_END)
+    ) {
+      const content = data.slice(BRACKETED_PASTE_START.length, -BRACKETED_PASTE_END.length);
+      if (this.onBracketedPaste(content)) {
+        if (internals && internals.jumpMode != null) {
+          internals.jumpMode = null;
+        }
+        return;
+      }
+    }
+
+    if (this.onPasteImage && (matchesKey(data, Key.ctrl("v")) || matchesKey(data, Key.alt("v")))) {
+      if (internals && internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
+      this.onPasteImage();
+      return;
+    }
+
+    if (
+      this.onBackspaceEmpty &&
+      matchesKey(data, Key.backspace) &&
+      this.getText().length === 0 &&
+      !this.isShowingAutocomplete() &&
+      this.onBackspaceEmpty()
+    ) {
+      if (internals && internals.jumpMode != null) {
+        internals.jumpMode = null;
+      }
+      return;
+    }
     for (const [key, property] of SHORTCUT_HANDLERS) {
       const handler = this[property];
       if (matchesKey(data, key) && handler) {
@@ -234,6 +302,16 @@ export class CustomEditor extends Editor {
       return;
     }
 
+    if (this.onSendNow && !this.isShowingAutocomplete()) {
+      if (matchesKey(data, Key.ctrl("x"))) {
+        this.pendingCtrlX = true;
+        return;
+      }
+      if (matchesKey(data, Key.ctrl("enter")) && this.onSendNow()) {
+        return;
+      }
+    }
+
     const altGrPrintable = decodeAltGrPrintable(data);
     if (altGrPrintable !== undefined) {
       if (this.tryCompleteClosingEmojiShortcode(altGrPrintable)) {
@@ -248,6 +326,17 @@ export class CustomEditor extends Editor {
     }
 
     const keybindings = getKeybindings();
+    if (
+      this.onRecallQueued &&
+      !this.isShowingAutocomplete() &&
+      keybindings.matches(data, "tui.editor.cursorUp") &&
+      this.getCursor().line === 0 &&
+      internals?.isOnFirstVisualLine?.() !== false &&
+      this.onRecallQueued()
+    ) {
+      return;
+    }
+
     if (
       this.isShowingAutocomplete() &&
       keybindings.matches(data, "tui.select.confirm") &&

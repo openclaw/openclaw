@@ -85,7 +85,6 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
       case "held":
         return t("chat.queue.states.needsReview");
       case "waiting-model":
-        return t("chat.queue.states.applyingSettings");
       case "submitting":
       case "waiting-idle":
       case "sending":
@@ -100,12 +99,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
     return state satisfies never;
   };
   return (
-    <Show
-      when={
-        (slow() || needsReview() || reconnecting() || props.status?.state === "waiting-model") &&
-        props.status
-      }
-    >
+    <Show when={(slow() || needsReview() || reconnecting()) && props.status}>
       {(status) => (
         <span
           class="chat-send-status"
@@ -113,9 +107,7 @@ export function ChatSendStatus(props: { status: SendStatus; actions: ChatSendSta
           data-send-state={status().state}
         >
           <span class="chat-send-status__part">
-            <span role="status" aria-live={status().state === "waiting-model" ? "off" : undefined}>
-              {label(status().state)}
-            </span>
+            <span role="status">{label(status().state)}</span>
           </span>
           <SendStatusAction
             kind="retry"

@@ -29,7 +29,7 @@ function priceUsage(
   return calculateCost({ ...model, compat: undefined }, usage);
 }
 
-describe("Anthropic Sonnet 5.5 usage pricing", () => {
+describe("Anthropic Sonnet usage pricing", () => {
   it.each([
     {
       input: 1_513,
@@ -55,6 +55,7 @@ describe("Anthropic Sonnet 5.5 usage pricing", () => {
 
   it.each([
     "sonnet",
+    "claude-sonnet-5-6",
     "sonnet-5.5",
     "sonnet-5-5",
     "claude-sonnet-5.5",

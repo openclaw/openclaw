@@ -1,5 +1,5 @@
 ---
-summary: "End-to-end architecture of OpenClaw memory: tiers, provenance, recall lanes, the user model, and standing intents"
+summary: "How OpenClaw memory works end to end: what is stored where, when it is recalled, and what is trusted"
 title: "Memory architecture"
 sidebarTitle: "Memory architecture"
 read_when:
@@ -8,298 +8,150 @@ read_when:
   - You are deciding which memory surface a new feature or plugin should write to
 ---
 
-Memory Core, OpenClaw's default memory plugin, uses plain files and one SQLite
-index, organized into tiers with different trust levels, write rules, and injection behavior. This
-page explains the whole system: what gets written where, how content earns its
-way into long-term memory, how recall works on every turn, and how the system
-defends itself against junk and poisoning.
+This page describes Memory Core, the default memory plugin. It keeps memory in plain
+files in the agent workspace and indexes them for search. Other memory plugins can work
+differently.
 
-Other selected memory plugins can own their storage and save pre-compaction
-context through their tools. Their flush receives the source turn's memory
-audience and sandbox state; the file pipeline below describes
-Memory Core. See [Automatic memory flush](/concepts/memory#automatic-memory-flush).
-
-If you want task-oriented guides instead, start with
-[Memory overview](/concepts/memory),
-[Active memory](/concepts/active-memory),
-[User model](/concepts/user-model), and
+For tasks, start with [Memory overview](/concepts/memory),
+[Active memory](/concepts/active-memory), [User model](/concepts/user-model), or
 [Standing intents](/concepts/standing-intents).
 
-## Design principles
+<a id="design-principles" />
 
-Five rules shape everything below:
-
-1. **No hidden state.** The model only remembers what is written to files in
-   the agent workspace. Every memory surface is inspectable and editable with
-   a text editor.
-2. **Writing is the hard part.** Retrieval over notes files is competitive
-   with far heavier designs; what degrades memory systems is unreliable
-   write-time curation. Long-horizon evaluations consistently show that what
-   was written matters more than how it is indexed (LongMemEval,
-   arXiv:2410.10813).
-3. **Workspace access and session provenance have different jobs.** Workspace
-   permissions control who can edit memory files. Session ingestion records
-   provenance. Content-level scanning cannot
-   reliably detect poisoned facts, and workspace files do not have an additional
-   automatic quarantine gate.
-4. **Fixed checks, model judgment inside them.** Scoring, thresholds,
-   eligibility, matching, and lifecycle use fixed code rules. The language
-   model is used where language judgment is genuinely needed, always inside
-   bounds that fixed code rules enforce.
-5. **Failures never block replies.** Every memory step in the reply path has
-   a timeout, a fallback, or both. A memory subsystem that is down degrades
-   recall quality; it never eats a turn.
+- You can read and edit memory files with any text editor.
+- If memory is slow or fails, the agent still replies, but may recall less.
 
 ## The tier model
 
-| Tier         | Surface                                                 | Written by                                          | Injected                            |
-| ------------ | ------------------------------------------------------- | --------------------------------------------------- | ----------------------------------- |
-| Instructions | `AGENTS.md` and workspace instruction files             | Human only                                          | Always, at session start            |
-| Curated core | `MEMORY.md`, `USER.md`                                  | Authorized workspace edits                          | At eligible session start; budgeted |
-| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts | Agent during work; memory flush; transcript capture | On recall; not at session start     |
-| Prospective  | Standing intents (SQLite) and cron jobs                 | `intent` tool; scheduled tasks                      | Only when a trigger fires           |
+| Tier         | Where                                                                                 | Written by                                             | When the agent sees it                                |
+| ------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------- |
+| Instructions | `AGENTS.md` and other instruction files                                               | You                                                    | At session start                                      |
+| Curated core | `MEMORY.md`, `USER.md`                                                                | Anyone who can edit the workspace, including the agent | At the start of eligible sessions, within size limits |
+| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts                               | The agent while it works                               | When it searches                                      |
+| Prospective  | [Standing intents](/concepts/standing-intents) and [cron jobs](/automation/cron-jobs) | The `intent` tool, scheduled tasks                     | When a trigger or schedule fires                      |
 
-The boundary that matters most is between the **curated core** and the
-**episodic** tier. Curated files are small, normally in context for eligible
-sessions, and can be edited through ordinary workspace access. Episodic
-files are large, append-friendly, and retrieved through search tools or
-Active Memory rather than loaded at session start. With
-`memory.search.rememberAcrossConversations` enabled and Active Memory on,
-relevant excerpts from the same agent's other recognized private conversations
-can inform reply context before generation. See
-[Remember across conversations](/concepts/active-memory/enabling#remember-across-conversations)
-for eligibility and privacy boundaries. Search does not promote results into curated files.
+Keep `MEMORY.md` and `USER.md` small, because they use space in every eligible session.
+Put details in daily notes. Search never copies results into the curated files.
+
+An agent can also recall its other private conversations. See
+[Remember across conversations](/concepts/active-memory/enabling#remember-across-conversations).
+
+<a id="the-write-path" />
+
+The agent writes daily notes and `MEMORY.md` during work, or in the
+[automatic memory flush](/concepts/memory#automatic-memory-flush) before compaction.
 
 ## Provenance: every memory knows where it came from
 
-Every entry in the memory index carries provenance metadata stored as SQLite
-columns the model cannot write through prose:
+OpenClaw records where each indexed memory came from:
 
-- **Origin class** is a closed set: `owner` (typed by the owner in a trusted
-  channel), `agent` (derived by the agent from owner content), `untrusted`
-  (derived from external content such as web pages, tool output, or non-owner
-  participants in group chats), and `system` (runtime instructions such as heartbeat
-  prompts and cron preambles).
-- **Session kind** records whether the source session was interactive, cron,
-  heartbeat, or a sub-agent run.
-- **Observed timestamp and supersession key** date each fact and identify its
-  lineage so newer observations can supersede older ones instead of
-  accumulating beside them.
+| Origin      | Meaning                                                                                        |
+| ----------- | ---------------------------------------------------------------------------------------------- |
+| `owner`     | You typed it in a trusted channel                                                              |
+| `agent`     | The agent derived it from your content                                                         |
+| `untrusted` | It came from web pages, tool output, or other people in a group chat, or its source is unknown |
+| `system`    | Runtime instructions such as heartbeat and cron prompts                                        |
 
-Classification is conservative: content whose provenance cannot be determined
-is treated as `untrusted` if externally derived and `system` if it contains runtime instructions.
-It is never defaulted to `owner`.
+Text in a memory cannot change its origin. A note that claims to be from you does not
+become `owner` content.
 
-`openclaw memory forget` uses stored origins to remove tracked entries derived from selected sessions. See [Memory provenance and deletion](/concepts/memory-provenance) for retained-data boundaries.
+To remove memories that came from certain sessions, use `openclaw memory forget`. See
+[Memory provenance and deletion](/concepts/memory-provenance).
 
 ## Trust boundaries and limits
 
-Anyone with workspace write access can edit the files that supply memory. OpenClaw classifies session content by sender.
+<a id="the-security-model" />
 
-Content origin also propagates within a turn. A tool result or execution error
-with a network marker taints the rest of the turn. Subsequent assistant messages
-carry the taint, and memory classification treats them as `untrusted` even in
-an owner turn. A local file read adds no taint of its own.
+<Warning>
+Anyone who can edit the workspace can change what the agent remembers, and `MEMORY.md` and
+`USER.md` are not checked for planted instructions. Limit who can write there. If you
+upgraded from a version with memory quarantine, see
+[Upgrading from memory quarantine](/concepts/memory-provenance#upgrading-from-memory-quarantine).
+</Warning>
 
-A new user turn starts with fresh provenance. A follow-up that steers an active
-run keeps that run's taint.
-
-## The write path
-
-The agent can write daily notes and update `MEMORY.md` during work or an [automatic memory flush](/concepts/memory#automatic-memory-flush). Search indexes those files. Retrieval does not schedule a rewrite or copy retrieved passages into durable memory.
+When a tool returns content from the network, everything the agent writes in the rest of
+that turn counts as `untrusted`, even if you started the turn. Reading a local file does
+not cause this. Your next message starts fresh, but a message that steers a running turn
+does not.
 
 ## Recall: two lanes
 
-Recall is split by cost. The default lane is rule-based and adds no
-latency; the escalation lane runs a real sub-agent and is reserved for turns
-that need it.
-
 ### Lane 1: always on, zero model calls
 
-Three mechanisms run on eligible turns with no model involvement:
+These add no model calls:
 
-- **Bootstrap injection.** Eligible sessions load `MEMORY.md` and `USER.md` within their context budgets.
-- **Ranked search.** `memory_search` scores hybrid relevance multiplied by
-  an exponential recency decay (30-day half-life) and an importance
-  multiplier. Importance (1 to 10) is assigned once at write time by
-  writers that already have a model in the loop; entries without it rank
-  neutrally. Retrieval ranked by recency, importance, and relevance needs
-  no query-time model call when importance is scored at write time — the
-  design result established by Generative Agents (arXiv:2304.03442).
-- **Trigger injection.** Writers can attach short trigger phrases to
-  entries describing when they are relevant. Each inbound message runs a
-  fast lexical and vector prefilter against those triggers; entries that
-  match strongly (score at or above 0.65) are injected as a compact hidden
-  context block, at most three per turn.
+- **Session start.** Eligible sessions load `MEMORY.md` and `USER.md`.
+- **Search.** `memory_search` ranks results by relevance, age (a memory loses half its
+  weight in 30 days), and importance.
+- **Triggers.** A memory can list phrases that bring it up. When your message matches
+  strongly, the memory is added as hidden context, at most three per turn.
 
-Writers store both signals as trailing comments on the same `MEMORY.md` or
-`USER.md` entry line:
+Only `MEMORY.md` and `USER.md` entries can be added by triggers. Daily notes and
+transcripts never are, so unchecked content does not enter ordinary turns.
+
+Set triggers and importance in comments at the end of an entry:
 
 ```markdown
 - Keep the gateway on loopback. <!-- trigger: gateway setup, network safety --> <!-- importance: 9 -->
 ```
 
-Trigger phrases are comma- or semicolon-separated. A trigger word matches a
-whole word of the message; a word containing CJK (Han, Hiragana, Katakana,
-or Hangul) matches anywhere in the message, because Chinese and Japanese do
-not separate words with spaces and Korean attaches particles to words.
-One-character words are ignored. Importance is an integer from 1 to 10. When
-either annotation is absent, the index keeps its column `NULL`, so older
-entries remain neutral and never become trigger candidates until a writer
-adds metadata.
-
-Auto-injection is restricted to the curated tier. Entries from `MEMORY.md`
-and `USER.md` qualify; daily notes and transcripts never auto-inject,
-regardless of match strength. They remain reachable only through the
-explicit search tools or the escalation lane. This restriction is a
-security property, not a tuning choice: it keeps unvetted content out of
-the prompt on ordinary turns.
+- Separate trigger phrases with commas or semicolons.
+- Trigger words match whole words. Chinese, Japanese, and Korean words match anywhere.
+  One-character words are ignored.
+- Importance is a whole number from 1 to 10. Entries without it rank as neutral. Entries
+  without a trigger are found only by search.
 
 ### Lane 2: escalation
 
-The blocking recall sub-agent from [Active memory](/concepts/active-memory)
-is the deep lane: a real agent turn that can search and read across
-conversation history, including cross-conversation transcript recall where
-`rememberAcrossConversations` allows it. By default it runs only when two
-fixed conditions hold:
-
-1. The message shows recall intent: explicit references to the past,
-   temporal phrasing, or direct questions about prior decisions or
-   conversations.
-2. Lane 1 produced no strong hit.
-
-Temporal and multi-hop questions are exactly where flat retrieval is
-weakest (LongMemEval, arXiv:2410.10813), so the expensive lane spends its
-latency where it plausibly buys recall quality. `mode: "always"` restores
-unconditional pre-reply recall; `mode: "off"` disables the lane.
+[Active memory](/concepts/active-memory) runs a deeper search before the reply. By default
+it runs only when your message asks about the past and lane 1 found no strong match. Set
+`mode: "always"` to run it on every eligible turn, or `mode: "off"` to turn it off.
 
 ## Project-scoped memory
 
-Repository work adds a second retrieval boundary alongside provenance. When a
-turn runs inside a Git repository with `memory-core` selected, memory written by
-that work carries a trailing project annotation:
+When the agent works in a Git repository, the memories it writes are tagged with that
+project:
 
 ```markdown
 - Use the release helper for package validation. <!-- project: github.com/openclaw/openclaw -->
 ```
 
-The identity comes from the normalized `origin` remote, so ordinary clones and
-linked worktrees of the same repository converge on one key. Forks intentionally
-remain separate because their remotes name different repositories. A repository
-without an `origin` uses its absolute root path instead. The resolved identity is
-cached for the process lifetime; semicolons are escaped so one key cannot become
-multiple list entries, and recall never starts Git once per message.
+The tag comes from the `origin` remote, so clones and worktrees of one repository share it.
+Forks have their own tag. A repository without an `origin` uses its folder path.
 
-Project scope changes ranking and automatic injection without partitioning the
-files. Each session keeps up to four recently active repository keys in
-most-recent-first order. Preparing a repository moves its key to the front and
-evicts the least-recent key beyond that cap. This set is ephemeral runtime
-state: it is not persisted or restored, so a new session or process starts with
-an empty set. The current repository identity remains a separate prepared fact
-used for write annotations; new repository-specific memories receive only that
-current key, not the whole active set. OpenClaw passes that key to memory prompt
-sections as `projectKey`, and `memory-core` owns the instruction that asks the
-agent to add the annotation. Other memory providers receive the same key but get
-no annotation instruction from core, so they can store project scope in their
-own format. Ranked search boosts entries from any
-repository in the active set, mildly demotes entries from another repository,
-and leaves untagged memory neutral. Trigger injection is stricter: a tagged
-entry is eligible only while every project key on that entry is in the active
-set. Each full turn also gets a compact, separately budgeted project-memory
-block built from curated entries for the active repositories. All retained keys
-have the same boost; recency only controls promotion and eviction. `USER.md` and
-standing intents remain user-level and are never project-scoped.
-
-This matters most for a many-repository worker: a build workaround learned in
-one codebase should not silently steer work in another. In one continuous
-repository session, the annotation is mostly invisible; ranking and bootstrap
-refresh preserve the same learned context across compaction. A
-session that moves to another repository keeps both repositories active until
-recency eviction, while a sub-agent derives its own active set rather than
-inheriting its parent's. A session that starts outside a repository retains the
-previous global behavior; leaving a repository does not clear keys already
-active in that session.
-
-The boundary follows the same research result as the rest of recall: selective,
-query-relevant context outperforms indiscriminate history as sessions and
-corpora grow (LongMemEval, arXiv:2410.10813). Project identity is therefore a
-rule-based eligibility and ranking signal, not another model judgment or a
-new configuration surface.
+- Search ranks memories from the current project higher and from other projects lower.
+  Untagged memories are neutral.
+- Triggers add a tagged memory only while you work in its project.
+- A session remembers up to four recent projects. A new session starts with none, and
+  sub-agents have their own.
+- `USER.md` and standing intents apply to every project.
 
 ## The user model
 
-`USER.md` is a separate curated file for the user model: stable
-preferences, communication style, relationships, active projects. It exists
-apart from `MEMORY.md` because preference adherence and fact recall fail
-differently. Benchmarks show that models stop applying a preference that is
-merely present in context after a handful of turns, while restating the
-relevant directive near the query restores adherence better than heavier
-retrieval or self-critique machinery (PrefEval, ICLR 2025).
-
-The format contract follows from that evidence:
-
-- Entries are imperative directives: "Always", "Never", "Prefer" — not
-  observations about what the user once said.
-- Each entry carries status metadata: date observed, active or superseded.
-- Updates supersede in place. A changed preference rewrites the directive;
-  it never appends a contradicting one, because append-only preference
-  history reliably causes models to answer from the stale value.
-
-See [User model](/concepts/user-model) for the full contract.
+`USER.md` holds stable preferences and facts about you. Write each entry as an instruction
+that starts with "Always", "Never", or "Prefer". When a preference changes, replace the old
+entry; two conflicting entries can make the agent follow the old one. See
+[User model](/concepts/user-model).
 
 ## Standing intents: prospective memory
 
-Remembering to act is a different faculty from remembering facts, and
-storing intentions as prose in a memory file is the least reliable design
-available: prospective recall degrades sharply with context length even
-while retrospective recall stays near perfect, and models cannot be trusted
-to re-infer cancellation (TriggerBench, arXiv:2606.23459; ProEvent-class
-event benchmarks). OpenClaw therefore compiles intentions out of the model:
+- "Remind me Friday" becomes a [cron job](/automation/cron-jobs).
+- "When the release comes up, mention the changelog" becomes a standing intent. It is added
+  as hidden context when a message matches.
 
-- **Time-based intents** ("remind me Friday") become cron jobs via
-  [scheduled tasks](/automation/cron-jobs) at the moment they are uttered.
-- **Event-based intents** ("when the release comes up, mention the
-  changelog") go into a per-agent SQLite table via the `intent` tool, with
-  machine-checkable trigger fields: keywords, an optional trigger
-  embedding, channel and sender scope, expiry, fire budget, cooldown.
-  Every inbound message runs a rule-based prefilter against armed
-  intents; a hit injects the intent as hidden context for the reply. No
-  model call happens in the matching path.
-- **Aspirations** that cannot be compiled stay in Markdown, tagged with
-  review dates for manual follow-up.
-
-Lifecycle is explicit state — pending, armed, fired, done, cancelled,
-expired — and anti-nagging is structural: default cooldown of 24 hours, a
-default budget of 3 fires, expiry after 90 days, and at most 3 intents
-injected per turn. See [Standing intents](/concepts/standing-intents).
-
-## The security model
-
-Memory is the persistence layer an injection attack wants: plant an
-instruction once, have it re-injected forever. Memory poisoning is a
-recognized attack class (OWASP Agentic Applications ASI06; memory injection
-research such as MINJA, arXiv:2503.03704), and detection-based defenses
-measure poorly. OpenClaw defends structurally:
-
-- **Unforgeable provenance.** Origin labels live in SQLite columns written
-  by classification code, never parsed out of memory text. Prose claiming
-  to be from the owner does not make it owner content.
-- **Workspace access.** Restrict who can edit files that load at session start. See [Upgrading from memory quarantine](/concepts/memory-provenance#upgrading-from-memory-quarantine).
+By default, an intent fires at most 3 times, at least 24 hours apart, and expires after 90
+days. At most 3 are added per turn. See [Standing intents](/concepts/standing-intents).
 
 ## Configuration map
 
-Memory architecture is mostly convention over configuration; these are the
-knobs that exist:
-
-| Concern | Where | Reference |
-| ------- | ----- | --------- |
-
-| Session admission exclusions | `plugins.entries.memory-core.config.memoryPolicy` | [Provenance & deletion](/concepts/memory-provenance) |
-| Search providers, hybrid tuning | `memory.search` | [Memory config](/reference/memory-config) |
-| Escalation lane mode, scope | `plugins.entries.active-memory` | [Active memory](/concepts/active-memory) |
-| Cross-conversation recall | `agents.entries.<id>.memory.search.rememberAcrossConversations` | [Active memory](/concepts/active-memory) |
-| Flush behavior | `agents.defaults.compaction.memoryFlush` | [Memory overview](/concepts/memory) |
-| Memory plugin selection | `plugins.slots.memory` | [Builtin](/concepts/memory-builtin), [Plugins](/tools/plugin) |
+| To change                      | Set                                                             | Reference                                                     |
+| ------------------------------ | --------------------------------------------------------------- | ------------------------------------------------------------- |
+| Which sessions are left out    | `plugins.entries.memory-core.config.memoryPolicy`               | [Provenance and deletion](/concepts/memory-provenance)        |
+| Search providers and ranking   | `memory.search`                                                 | [Memory config](/reference/memory-config)                     |
+| When active memory runs        | `plugins.entries.active-memory`                                 | [Active memory](/concepts/active-memory)                      |
+| Recall across conversations    | `agents.entries.<id>.memory.search.rememberAcrossConversations` | [Active memory](/concepts/active-memory/enabling)             |
+| Memory flush before compaction | `agents.defaults.compaction.memoryFlush`                        | [Compaction](/concepts/compaction#memory-flush)               |
+| The memory plugin              | `plugins.slots.memory`                                          | [Builtin](/concepts/memory-builtin), [Plugins](/tools/plugin) |
 
 ## Related
 
