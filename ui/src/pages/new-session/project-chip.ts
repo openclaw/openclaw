@@ -2,10 +2,11 @@ import type {
   ProjectRecord,
   ProjectRecent,
 } from "../../../../packages/gateway-protocol/src/index.js";
-import { foldSearchCase } from "../../../../src/shared/search-case.js";
 import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { pathDisplayName } from "../../lib/path-display.ts";
+import { projectSearch } from "../../lib/project-search.ts";
+import { isAbsolutePath } from "./path.ts";
 
 registerNewSessionSetupEnglish();
 
@@ -15,6 +16,10 @@ export function projectCloneInput(value: string): string | null {
     return null;
   }
   return /^(?:https:\/\/|ssh:\/\/git@|git@[^:]+:)/iu.test(trimmed) ? trimmed : null;
+}
+
+export function isRemoteProjectQuery(query: string) {
+  return query.length >= 2 && !isAbsolutePath(query) && !projectCloneInput(query);
 }
 
 export type DraftRemoteProject = Readonly<{
@@ -36,11 +41,15 @@ export function resolveProjectChip(params: {
   label: string;
   recents: readonly Exclude<ProjectRecent, { kind: "project" }>[];
   showWorkspace: boolean;
+  search: ReturnType<typeof projectSearch>;
 }> {
   const folder = params.folder.trim();
   const selectedProject = params.selectedProject;
-  const normalizedQuery = foldSearchCase(params.projectQuery.trim()).normalize("NFC");
-  const recentLimit = params.workspace ? 4 : 5;
+  const query = params.projectQuery.trim();
+  const search = projectSearch(query);
+  const recents = params.recents
+    .filter((recent) => recent.kind !== "project")
+    .filter((recent) => recent.kind !== "folder" || recent.folder !== params.workspace);
   return {
     label: params.freshWorkspace
       ? t("newSession.newWorkspace")
@@ -51,11 +60,12 @@ export function resolveProjectChip(params: {
           : folder
             ? pathDisplayName(folder)
             : pathDisplayName(params.workspace) || t("newSession.folderPlaceholder"),
-    recents: normalizedQuery
-      ? []
-      : params.recents.filter((recent) => recent.kind !== "project").slice(0, recentLimit),
-    showWorkspace:
-      !normalizedQuery ||
-      foldSearchCase(pathDisplayName(params.workspace)).normalize("NFC").includes(normalizedQuery),
+    search,
+    recents: query
+      ? recents.filter((recent) =>
+          search.matches(recent.displayName, recent.kind === "folder" ? recent.folder : recent.url),
+        )
+      : recents.slice(0, params.workspace ? 4 : 5),
+    showWorkspace: search.matches(params.workspace),
   };
 }

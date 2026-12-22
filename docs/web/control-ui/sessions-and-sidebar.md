@@ -560,17 +560,17 @@ expired Incognito link offers **New Incognito session**.
 
 <a id="register-an-existing-repository" />
 
-**Projects.** The picker lists agent workspaces and repositories registered with
-`projects.register`. Checkout paths and origin URLs require `operator.write`.
-Connections without `operator.write` see public GitHub projects and projects their
-role grants; a project reached only through a
-[role grant](/gateway/operator-scopes#project-grants) always opens in a new
-Worktree. If a checkout moved, re-register it.
+**Projects.** Search registered projects, agent workspaces and recent folders by
+name, repository or path. Sort each group by recent use or name. Absolute paths
+stay local. Checkout paths and origin URLs require `operator.write`. Without it,
+you see public GitHub projects and projects shared with your role.
+[Role-only grants](/gateway/operator-scopes#project-grants) always open a new
+worktree. Re-register moved checkouts.
 
 <a id="projects-tab" />
 
-**Projects tab.** The Sessions page **Projects** tab lists visible projects with
-their type, checkout location, and shared roles. Admins use **Register project** to
+**Projects tab.** **Sessions → Projects** shows each project's type, checkout
+location and shared roles. Admins use **Register project** to
 **Browse folders on this computer** or **Clone from GitHub**, and can rename or
 remove projects. The Gateway refuses to delete a clone while a session or worktree
 uses it. **Shared with roles** toggles the project ID in each role's

@@ -81,14 +81,11 @@ describe("What chip state", () => {
       folder: `/work/folder-${index}`,
       displayName: `folder-${index}`,
     }));
-    const state = resolveProjectChip({
-      folder: "",
-      workspace,
-      selectedRemoteProject: null,
-      recents,
-      projectQuery: "",
-    });
+    const params = { folder: "", workspace, selectedRemoteProject: null, recents };
+    const state = resolveProjectChip({ ...params, projectQuery: "" });
     expect(state.recents).toEqual(recents.slice(0, expected));
+    const filtered = resolveProjectChip({ ...params, projectQuery: "FOLDER-7" });
+    expect(filtered.recents).toEqual([recents[7]]);
   });
 
   it.each([

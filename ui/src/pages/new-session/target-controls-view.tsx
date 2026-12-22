@@ -145,15 +145,14 @@ export function NewSessionPlaceControls(props: {
     const nativeTerminal = catalog.isTarget(data);
     const cloudProfiles = nativeTerminal ? [] : gateway.cloudProfiles;
     const workspacePath = place.workspacePath();
-    const recents =
-      nativeTerminal || browser.projectQuery.trim()
-        ? []
-        : browser.resolveProjectRecents({
-            sessions: context?.sessions.state.result?.sessions ?? [],
-            workspace: workspacePath,
-            workspaceRoots: place.knownWorkspaceRoots(),
-            isAdmin: place.isAdmin(),
-          });
+    const recents = nativeTerminal
+      ? []
+      : browser.resolveProjectRecents({
+          sessions: context?.sessions.state.result?.sessions ?? [],
+          workspace: workspacePath,
+          workspaceRoots: place.knownWorkspaceRoots(),
+          isAdmin: place.isAdmin(),
+        });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
     const agentRoster = context?.agents.state;
     const projectLabelPending = Boolean(

@@ -198,6 +198,10 @@ const enNewSessionSetup = {
     projectsAdminHint: "Admins can register projects from Browse folders",
     projectSearchPlaceholder: "Search projects or paste a Git URL",
     searchProjects: "Search projects",
+    sortProjects: "Sort projects and folders",
+    sortRecent: "Recent first",
+    sortName: "Name A–Z",
+    sortNameReverse: "Name Z–A",
     githubProjects: "GitHub",
     githubTokenHint:
       "No GitHub account is configured for the web app or Gateway. Only public GitHub results are shown.",

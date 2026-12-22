@@ -19,7 +19,7 @@ import { projectsForGateway, type ProjectCatalog } from "../../lib/projects.ts";
 import type { DraftGatewayState } from "./draft-gateway-state.ts";
 import { isAbsolutePath, isKnownWorkspacePath } from "./path.ts";
 import { PICKER_INPUT_DEBOUNCE_MS, PlaceBrowserState } from "./place-browser-state.ts";
-import { projectCloneInput, type DraftRemoteProject } from "./project-chip.ts";
+import { isRemoteProjectQuery, type DraftRemoteProject } from "./project-chip.ts";
 
 type ProjectSearchOutcome = { result: ProjectsSearchRemoteResult } | { error: unknown } | null;
 
@@ -179,7 +179,7 @@ export class DraftPlaceBrowser {
     this.#finishProjectSearch = undefined;
     this.#projectSearchReadValue = null;
     const [client, advertised, query] = args;
-    if (!client || !advertised || query.length < 2 || projectCloneInput(query)) {
+    if (!client || !advertised || !query) {
       return;
     }
     const completion = Promise.withResolvers<ProjectSearchOutcome>();
@@ -416,8 +416,7 @@ export class DraftPlaceBrowser {
     const normalized = query.trim();
     const context = this.read().context;
     if (
-      normalized.length < 2 ||
-      projectCloneInput(normalized) ||
+      !isRemoteProjectQuery(normalized) ||
       !this.gateway.connected ||
       !this.gateway.client ||
       !context ||

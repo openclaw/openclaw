@@ -270,6 +270,40 @@ it("keeps search visible across reopening, routes row typing to it, and matches 
   view.unmount();
 });
 
+it("sorts without dropping the search or changing the selected project", async () => {
+  const fixture = createRepositoryFixture();
+  const projects = ["Alpha", "Bravo", "Charlie"].map((displayName) => ({
+    id: displayName.toLowerCase(),
+    displayName,
+    source: "registered" as const,
+  }));
+  fixture.request.mockResolvedValue({
+    projects,
+    recents: [{ kind: "project", projectId: "bravo", displayName: "Bravo" }],
+  });
+  prepareCatalog(fixture, true);
+  fixture.browser.selectProject({ kind: "local", project: projects[0]! });
+  const view = mountCatalog(fixture);
+  const rows = () =>
+    Array.from(view.container.querySelectorAll('[data-value^="project:"]'), (row) =>
+      row.textContent?.trim(),
+    );
+  await waitForSolid(() => expect(rows()).toEqual(["Bravo", "Alpha", "Charlie"]));
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "l";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  const order = view.getByRole<HTMLSelectElement>("combobox", {
+    name: "Sort projects and folders",
+  });
+  for (const value of ["reverse", "name"]) {
+    order.value = value;
+    order.dispatchEvent(new Event("change", { bubbles: true }));
+    flush();
+    expect(rows()).toEqual(value === "reverse" ? ["Charlie", "Alpha"] : ["Alpha", "Charlie"]);
+    expect(fixture.browser.projectId).toBe("alpha");
+  }
+});
+
 it("distinguishes saved checkouts of the same repository when selecting a project", async () => {
   const fixture = createRepositoryFixture();
   const { browser, request } = fixture;
@@ -286,6 +320,11 @@ it("distinguishes saved checkouts of the same repository when selecting a projec
   await waitForSolid(() =>
     expect(view.getByText("acme/atlas · /checkouts/primary/atlas")).not.toBeNull(),
   );
+  const input = view.getByRole<HTMLInputElement>("searchbox");
+  input.value = "/checkouts/release";
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+  flush();
+  expect(view.queryByText(/primary\/atlas/)).toBeNull();
   view.getByRole("button", { name: /release\/atlas/ }).click();
   expect(browser.projectId).toBe("release");
 });

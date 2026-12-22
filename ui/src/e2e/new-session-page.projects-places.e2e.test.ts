@@ -357,6 +357,10 @@ suite.define(() => {
       .locator('[data-value^="recent:"]')
       .evaluateAll((items) => items.map((item) => item.getAttribute("data-value")));
     expect(recentValues).toEqual(["recent:/a/openclaw", "recent:/b/openclaw"]);
+    const search = page.locator(".new-session-page__project-popover").getByRole("searchbox");
+    await search.fill("/B/open");
+    await pollLocatorText(second).toContain("/b/openclaw");
+    expect(await first.count()).toBe(0);
     await second.click();
     await page.locator(".new-session-page__message").fill("continue in work checkout");
     await page.getByRole("button", { name: "Start session" }).click();
