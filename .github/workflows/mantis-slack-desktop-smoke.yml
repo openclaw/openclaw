@@ -67,7 +67,7 @@ concurrency:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-  NODE_VERSION: "24.22.1"
+  NODE_VERSION: "24.24.0"
   OPENCLAW_BUILD_PRIVATE_QA: "1"
   OPENCLAW_ENABLE_PRIVATE_QA_CLI: "1"
 
@@ -114,6 +114,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+          filter: tree:0
+          sparse-checkout: /.github/actions/mantis-validate-trusted-ref/action.yml
+          sparse-checkout-cone-mode: false
 
       - name: Validate ref is trusted
         id: validate

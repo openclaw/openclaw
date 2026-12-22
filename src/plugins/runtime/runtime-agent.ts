@@ -49,8 +49,12 @@ import {
   updateSessionStoreEntry,
   upsertSessionEntry,
 } from "../../plugin-sdk/session-store-runtime.js";
-import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
-import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import {
+  GatewayDrainingError,
+  captureGatewayRootWorkAdmissionContinuationScope,
+  runWithGatewayDetachedWorkContinuation,
+  tryBeginGatewayIndependentRootWorkAdmission,
+} from "../../process/gateway-work-admission.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -63,6 +67,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -124,6 +129,7 @@ async function runWithSessionWorkAdmission<T>(
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const params = { ...input };
+  const { withSessionTurn } = await import("../../sessions/session-controller.admission.js");
   const memory = captureMemoryExactSessionReader(params, () => params.signal?.throwIfAborted());
   if (memory) {
     return admit(memory.read(params.sessionKey, "list"), () =>
@@ -160,7 +166,10 @@ async function runWithSessionWorkAdmission<T>(
             owner.assertCurrent();
             const current = retained?.readCurrent();
             if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
+              throw session.createSessionWorkStartChangedError(
+                params.sessionKey,
+                "session state changed",
+              );
             }
             return current ? current.entry : initialEntry;
           });
@@ -197,6 +206,7 @@ async function runWithSessionWorkAdmission<T>(
         const interruption = new AbortController();
         const signal = AbortSignal.any([turnSignal, interruption.signal]);
         const effect = await beginSessionEffect({
+          producer: "plugin-agent",
           target,
           operation,
           agentId,
@@ -208,11 +218,13 @@ async function runWithSessionWorkAdmission<T>(
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
             if (memory) {
-              const changed = initialEntry
-                ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
-                : Boolean(currentEntry);
-              if (changed) {
-                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              const change = initialEntry
+                ? !currentEntry
+                  ? "session removed"
+                  : currentEntry.sessionId !== initialEntry.sessionId && "session replaced"
+                : currentEntry && "session created";
+              if (change) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey, change);
               }
             }
             const startError = session.resolveSessionWorkStartError(
@@ -225,7 +237,6 @@ async function runWithSessionWorkAdmission<T>(
           },
         });
         try {
-          // Nested mutations exclude this callback's own retained effect from drain.
           return await effect.run(async () => await run(signal));
         } finally {
           effect.release();
@@ -250,7 +261,6 @@ function bindDiscordVoiceRead(
     runId,
     sessionKey,
     sessionId,
-    expiresWithRun: true,
     channelReadSource: {
       requesterAccountId: accountId,
       requesterSenderId: senderId,
@@ -263,15 +273,10 @@ function bindDiscordVoiceRead(
   };
 }
 
-/**
- * `config` is the host-owned facade: the path-loaded runtime has its own module graph,
- * so config reads for new members go through the host instead of this graph's snapshot.
- */
 export function createRuntimeAgent(
   config: PluginRuntime["config"] = createRuntimeConfig(),
 ): PluginRuntime["agent"] {
   const agentRuntime = {
-    // Deprecated compatibility values; core never selects them.
     defaults: { model: "gpt-6-astra", provider: DEFAULT_PROVIDER },
     resolveAgentDir,
     resolveAgentWorkspaceDir,
@@ -350,7 +355,6 @@ export function createRuntimeAgent(
               compatibility: "The host ignores the claim and decides owner from the sender.",
             });
           }
-          // Like runEmbeddedAgent, a bridge consult may outlive the request that opened it.
           return await runWithGatewayDetachedWorkContinuation(
             async () => {
               const cfg = channelTurn ? config.current({ clone: true }) : undefined;
@@ -358,17 +362,24 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                   ...read?.command,
+                  toolPolicyCeilingOrigin,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,
                         senderId: opts.runContext?.senderId,
                       }).grant.owner
                     : opts.senderIsOwner === true,
-                  // The plugin-scoped wrapper admitted these bindings for the caller's own tools.
                   toolBindings: opts.toolBindings,
                 },
                 runtime,
@@ -400,7 +411,7 @@ export function createRuntimeAgent(
           }),
     ),
   );
-  defineCachedValue(agentRuntime, "session", () => ({
+  defineCachedValue(agentRuntime, "session", (): RuntimeSession => ({
     resolveStorePath: resolveSessionStorePathCore,
     createSessionEntry: createRuntimeSessionEntry,
     getSessionEntry,
@@ -419,7 +430,20 @@ export function createRuntimeAgent(
     patchSessionEntry,
     prepareSessionEntryPatch,
     upsertSessionEntry,
-    runWithWorkAdmission: runWithSessionWorkAdmission,
+    runWithWorkAdmission: async (params, run) => {
+      const admission =
+        captureGatewayRootWorkAdmissionContinuationScope() ??
+        tryBeginGatewayIndependentRootWorkAdmission(
+          `plugin:${getPluginRuntimeGatewayRequestScope()?.pluginId ?? "unknown"}:session-work`,
+          { detachedWork: true },
+        );
+      if (!admission) {
+        throw new GatewayDrainingError();
+      }
+      return admission
+        .run(() => runWithSessionWorkAdmission(params, run))
+        .finally(admission.release);
+    },
     updateSessionStoreEntry,
   }));
 

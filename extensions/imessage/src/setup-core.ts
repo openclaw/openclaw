@@ -1,3 +1,8 @@
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  resolveAccountKey,
+} from "openclaw/plugin-sdk/account-resolution";
 import { parseAllowFromEntries } from "openclaw/plugin-sdk/allow-from";
 import { createChannelDmPolicy } from "openclaw/plugin-sdk/channel-dm-policy";
 import {
@@ -100,7 +105,7 @@ export const imessageDmPolicy = createChannelDmPolicy({
         "- +15555550123",
         "- user@example.com",
         "Multiple entries: comma-separated.",
-        `Docs: ${formatDocsLink("/imessage", "imessage")}`,
+        `Docs: ${formatDocsLink("/channels/imessage", "imessage")}`,
       ],
       message: "iMessage allowFrom (sender handle)",
       placeholder: "+15555550123, user@example.com",
@@ -148,15 +153,40 @@ export const imessageCompletionNote = {
     "Give OpenClaw Full Disk Access to the Messages database.",
     "Grant Automation permission for Messages when prompted.",
     "List chats with: imsg chats --limit 20",
-    `Docs: ${formatDocsLink("/imessage", "imessage")}`,
+    `Docs: ${formatDocsLink("/channels/imessage", "imessage")}`,
   ],
 };
 
+const baseSetup = createPatchedAccountSetupAdapter({
+  channelKey: channel,
+  buildPatch: buildIMessageSetupPatch,
+});
+
 const imessageSetupAdapter: ChannelSetupAdapter = {
-  ...createPatchedAccountSetupAdapter({
-    channelKey: channel,
-    buildPatch: (input) => buildIMessageSetupPatch(input as IMessageSetupInput),
-  }),
+  ...baseSetup,
+  applyAccountConfig: (params) => {
+    const { cfg, accountId, input } = params;
+    const section = cfg.channels?.imessage;
+    const accounts = section?.accounts;
+    const key =
+      normalizeAccountId(accountId) === DEFAULT_ACCOUNT_ID
+        ? resolveAccountKey(accounts, DEFAULT_ACCOUNT_ID)
+        : undefined;
+    if (!accounts || !key) {
+      return baseSetup.applyAccountConfig(params);
+    }
+    const name = input.name?.trim();
+    const account = {
+      ...accounts[key],
+      ...buildIMessageSetupPatch(input),
+      ...(name ? { name } : {}),
+    };
+    const imessage = { ...section, enabled: true, accounts: { ...accounts, [key]: account } };
+    if (name) {
+      delete imessage.name;
+    }
+    return { ...cfg, channels: { ...cfg.channels, imessage } };
+  },
   singleAccountKeysToMove: ["cliPath", "dbPath", "service", "region"],
 };
 

@@ -1,6 +1,5 @@
 import OpenClawChatUI
 
-/// Memoizes only display matches. Approving or rejecting a request still goes through the inbox owner.
 @MainActor
 final class SessionListApprovalIndex {
     struct Target: Hashable {
@@ -13,13 +12,58 @@ final class SessionListApprovalIndex {
         }
     }
 
-    struct Snapshot {
-        var requests: [OpenClawChatAttentionRequest] = []
-        var matches: [Target: Int] = [:]
+    @MainActor
+    final class Snapshot {
+        let requests: [OpenClawChatAttentionRequest]
+        let matches: [Target: Int]
+        private let mainSessionKey: String
+        private let defaultAgentID: String?
+        private let routingContract: String?
+        private var previousTargets: Set<Target>?
+        private var hasUncoveredApproval = false
+
+        init(
+            requests: [OpenClawChatAttentionRequest] = [],
+            matches: [Target: Int] = [:],
+            mainSessionKey: String = "",
+            defaultAgentID: String? = nil,
+            routingContract: String? = nil)
+        {
+            self.requests = requests
+            self.matches = matches
+            self.mainSessionKey = mainSessionKey
+            self.defaultAgentID = defaultAgentID
+            self.routingContract = routingContract
+        }
 
         subscript(_ session: OpenClawChatSessionEntry) -> OpenClawChatAttentionRequest? {
-            guard !self.matches.isEmpty, let i = self.matches[Target(session)] else { return nil }
+            guard let i = self.matches[Target(session)] else { return nil }
             return self.requests[i]
+        }
+
+        func hasApprovalOutsideNeedsYou(in section: SessionListSection?) -> Bool {
+            let targets = Set(section?.sessions.map(Target.init) ?? [])
+            if targets == self.previousTargets { return self.hasUncoveredApproval }
+            let firstMatches = targets.compactMap { target -> (Target, Int)? in
+                guard let i = self.matches[target] else { return nil }
+                return (target, i)
+            }
+            let covered = Set(firstMatches.map(\.1))
+            let uncovered = self.requests.enumerated().contains { i, request in
+                guard let source = request.sessionKey, !covered.contains(i) else { return false }
+                return !firstMatches.contains { target, first in
+                    first < i && ChatSessionSidebarModel.attentionSourceMatchesSession(
+                        source: source,
+                        sourceAgentID: request.agentID,
+                        sessionKey: target.key,
+                        mainSessionKey: self.mainSessionKey,
+                        agentID: target.agentID ?? self.defaultAgentID,
+                        sessionRoutingContract: self.routingContract)
+                }
+            }
+            self.previousTargets = targets
+            self.hasUncoveredApproval = uncovered
+            return uncovered
         }
     }
 
@@ -32,7 +76,7 @@ final class SessionListApprovalIndex {
     }
 
     private var previous: Inputs?
-    private var matches: [Target: Int] = [:]
+    private var snapshot = Snapshot()
 
     func resolve(
         _ requests: [OpenClawChatAttentionRequest],
@@ -43,8 +87,8 @@ final class SessionListApprovalIndex {
     {
         guard !requests.isEmpty else {
             self.previous = nil
-            if !self.matches.isEmpty { self.matches = [:] }
-            return Snapshot()
+            if !self.snapshot.requests.isEmpty { self.snapshot = Snapshot() }
+            return self.snapshot
         }
         let inputs = Inputs(
             requests: requests,
@@ -53,9 +97,9 @@ final class SessionListApprovalIndex {
             defaultAgentID: defaultAgentID,
             routingContract: routingContract)
         if inputs != self.previous {
-            self.matches = [:]
+            var matches: [Target: Int] = [:]
             for target in inputs.targets {
-                self.matches[target] = requests.firstIndex { request in
+                matches[target] = requests.firstIndex { request in
                     guard let source = request.sessionKey else { return false }
                     return ChatSessionSidebarModel.attentionSourceMatchesSession(
                         source: source,
@@ -66,8 +110,14 @@ final class SessionListApprovalIndex {
                         sessionRoutingContract: routingContract)
                 }
             }
+            self.snapshot = Snapshot(
+                requests: requests,
+                matches: matches,
+                mainSessionKey: mainSessionKey,
+                defaultAgentID: defaultAgentID,
+                routingContract: routingContract)
             self.previous = inputs
         }
-        return Snapshot(requests: requests, matches: self.matches)
+        return self.snapshot
     }
 }

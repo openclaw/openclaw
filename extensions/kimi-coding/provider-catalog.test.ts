@@ -42,7 +42,7 @@ it("builds the bundled Kimi coding defaults", () => {
         max: "max",
       },
       cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 0 },
-      compat: { codeMode: "preferred" },
+      compat: { codeMode: "preferred", defaultThinkingLevel: "high" },
     });
   }
   expect(provider.models.map((m) => [m.id, m.name, m.contextWindow, m.maxTokens])).toEqual([
@@ -50,6 +50,7 @@ it("builds the bundled Kimi coding defaults", () => {
     ["k3-256k", "Kimi K3 (256k)", 262_144, 131_072],
     ["k3.1-pro", "Kimi K3.1 Pro", 1_048_576, 131_072],
     ["k3.1-pro-highspeed", "Kimi K3.1 Pro Highspeed", 1_048_576, 131_072],
+    ["k3.2-flash", "Kimi K3.2 Flash", 1_048_576, 131_072],
     ["kimi-for-coding", "Kimi Code", 262_144, 32_768],
     ["kimi-for-coding-highspeed", "Kimi K2.7 Code HighSpeed", 262_144, 32_768],
   ]);
@@ -59,7 +60,38 @@ it("builds the bundled Kimi coding defaults", () => {
     undefined,
     undefined,
     undefined,
+    undefined,
   ]);
+});
+
+it("uses the captured K3 default only for its exact row without mutating the manifest", () => {
+  const defaults = {
+    models: [
+      { id: "k3[1m]", compat: { defaultThinkingLevel: "max" } },
+      { id: "k3", compat: { defaultThinkingLevel: "low" } },
+      { id: "k3-preview", compat: { defaultThinkingLevel: "off" } },
+    ],
+  } as const;
+  const originalDefaults = structuredClone(defaults);
+  const originalManifest = structuredClone(manifest);
+  const provider = buildKimiCodingProvider(defaults);
+  const standalone = buildKimiCodingProvider();
+  const [k3, ...siblings] = provider.models;
+  expect(k3).toMatchObject({
+    id: "k3",
+    compat: { codeMode: "preferred", defaultThinkingLevel: "low" },
+  });
+  expect(siblings).toStrictEqual(standalone.models.slice(1));
+  expect(k3).toStrictEqual({
+    ...standalone.models[0],
+    compat: { ...standalone.models[0]?.compat, defaultThinkingLevel: "low" },
+  });
+  expect(standalone.models[0]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(Object.getOwnPropertySymbols(standalone.models[0]?.compat ?? {})).toEqual([]);
+  expect(catalog.models[0]?.compat?.defaultThinkingLevel).toBe("high");
+  expect(Object.getOwnPropertySymbols(catalog.models[0]?.compat ?? {})).toEqual([]);
+  expect(defaults).toStrictEqual(originalDefaults);
+  expect(manifest).toStrictEqual(originalManifest);
 });
 
 it("keeps the K3 policy for IDs without a Kimi Code row", () => {

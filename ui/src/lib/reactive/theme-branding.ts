@@ -2,7 +2,6 @@ import { currentThemeBranding, subscribeThemeBranding } from "../../app/theme-br
 import { createDetachedRoot } from "./detached-root.ts";
 import { projectSource } from "./projection.ts";
 
-// The branding module owns one publication stream, shared across every rendered surface.
 export const themeBrandingProjection = createDetachedRoot(() => {
   const shared = projectSource(null, {
     read: currentThemeBranding,

@@ -190,7 +190,6 @@ suite.define(() => {
       });
       await publish([held, retargeted]);
       await row(retargeted.name).waitFor();
-      // The authorized replacement omits J; its private new-target event never reaches this reader.
       await publish([held]);
       await row(retargeted.name).waitFor({ state: "detached" });
       await row(held.name).waitFor();

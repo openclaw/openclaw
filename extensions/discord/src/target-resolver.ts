@@ -6,10 +6,6 @@ import { listDiscordDirectoryPeersLive } from "./directory-live.js";
 import { allowFromContainsDiscordUserId } from "./normalize.js";
 import { parseDiscordTarget, type DiscordTargetParseOptions } from "./target-parsing.js";
 
-/**
- * Resolve a Discord username to user ID using the directory lookup.
- * This enables sending DMs by username instead of requiring explicit user IDs.
- */
 export async function resolveDiscordTarget(
   raw: string,
   options: DirectoryConfigParams,
@@ -39,9 +35,7 @@ export async function resolveDiscordTarget(
   let directParse: MessagingTarget | undefined;
   try {
     directParse = parseDiscordTarget(trimmed, parseOptions);
-  } catch {
-    // Ambiguous numeric targets can still resolve through the directory.
-  }
+  } catch {}
   if (directParse && directParse.kind !== "channel" && !likelyUsername) {
     return directParse;
   }
@@ -68,9 +62,7 @@ export async function resolveDiscordTarget(
       });
       return buildMessagingTarget("user", userId, trimmed);
     }
-  } catch {
-    // Preserve legacy fallback behavior for channel names and direct ids.
-  }
+  } catch {}
 
   return parseDiscordTarget(trimmed, parseOptions);
 }

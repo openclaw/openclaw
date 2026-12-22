@@ -1,4 +1,3 @@
-/** Public installed-plugin-index API for load, refresh, policy hash, and invalidation checks. */
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../config/runtime-config-capture-state.js";
 import type { OpenClawConfig } from "../config/types.js";
@@ -100,8 +99,6 @@ function buildInstalledPluginIndex(
           diagnostics: [...baseDiscovery.diagnostics, ...params.diagnostics],
         }
       : baseDiscovery;
-  // Captured configs and discovery belong to one immutable operation generation.
-  // Workspace-local candidates stay in the key; empty workspaces share physical inventory.
   const config = params.config;
   const cache =
     config &&
@@ -142,7 +139,6 @@ function buildInstalledPluginIndex(
     });
     const sourceFacts = getInstalledPluginIndexFacts(cached.index);
     const facts = getInstalledPluginIndexFacts(index);
-    // Workspace and capture time do not change the inventory fingerprint.
     if (facts && sourceFacts?.fingerprint) {
       facts.fingerprint = sourceFacts.fingerprint;
     }
@@ -193,7 +189,6 @@ function buildInstalledPluginIndex(
     if (!entries) {
       cache.set(config, (entries = new Map()));
     }
-    // Parsing retains passthrough install-record values; own them before freezing.
     index = freezeTrustedJsonSnapshot(structuredClone(index));
     entries.set(key, { index, manifestRegistry: registry });
     pruneMapToMaxSize(entries, 64);
@@ -205,10 +200,6 @@ function buildInstalledPluginIndex(
   };
 }
 
-/**
- * Activation is the only config-owned index fact. A policy change re-projects the
- * same disk inventory in memory; only install, uninstall or source changes rescan.
- */
 export function projectInstalledPluginIndexPolicy(params: {
   plugins: readonly InstalledPluginIndexInventoryRecord[];
   config?: OpenClawConfig;
@@ -252,7 +243,6 @@ export function loadInstalledPluginIndexWithDiscovery(
   return buildInstalledPluginIndex(params);
 }
 
-/** True when a persisted index cannot represent the requested workspace discovery scope. */
 export function hasInstalledPluginIndexWorkspaceScopeMismatch(
   index: InstalledPluginIndex,
   workspaceDir: string | undefined,
@@ -293,7 +283,6 @@ function isInstalledBundledProvider(record: InstalledPluginIndexInventoryRecord)
   });
 }
 
-/** Prepare live policy for one synchronous operation, never across config/root changes. */
 export function createInstalledPluginEnabledPredicate(
   plugins: readonly InstalledPluginIndexRecord[],
   config?: OpenClawConfig,
@@ -305,7 +294,6 @@ export function createInstalledPluginEnabledPredicate(
   return (pluginId) => {
     if (!records) {
       records = new Map();
-      // Inventory is fixed for this operation; retain the first duplicate like find().
       for (const entry of plugins) {
         if (!records.has(entry.pluginId)) {
           records.set(entry.pluginId, entry);
@@ -325,7 +313,6 @@ export function createInstalledPluginEnabledPredicate(
           pluginIds: plugins.filter(isInstalledBundledProvider).map((entry) => entry.pluginId),
           activation: "defaults",
         });
-        // Provider compat may extend an allowlist; non-provider owners must retain the original.
         bundledSource =
           bundledConfig === config
             ? (source ??= createPluginActivationSource({ config }))

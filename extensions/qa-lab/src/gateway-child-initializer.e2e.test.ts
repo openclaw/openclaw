@@ -29,7 +29,6 @@ it(
     const prepared = await prepareQaGatewayChild(
       {
         repoRoot,
-        // Current-repository startup must not depend on QA initialization or repair.
         useRepoCli: true,
         transportBaseUrl: "http://127.0.0.1:43123",
         providerBaseUrl: "http://127.0.0.1:44080/v1",
@@ -56,7 +55,6 @@ it(
       },
       lifetime,
     );
-    // Prepare once: subsequent launches use the same config and persisted stores.
     const launch = await prepared.prepareAttempt();
     const sourceUrl = (relativePath: string) =>
       pathToFileURL(path.join(repoRoot, relativePath)).href;
@@ -84,8 +82,6 @@ it(
       "invalid",
     ] as const) {
       if (phase === "populated" || phase === "invalid") {
-        // Offline fixture imports revoke canonical proof through its owner. Never
-        // fabricate a successful validation receipt or retain a second writer.
         await runFixtureScript(`
         const { openOpenClawAgentDatabase } = await import(${JSON.stringify(sourceUrl("src/state/openclaw-agent-db.ts"))});
         const { markCanonicalSessionValidationPending } = await import(${JSON.stringify(sourceUrl("src/config/sessions/session-canonical-key.ts"))});
@@ -122,7 +118,6 @@ it(
         timeoutMs: 120_000,
       };
       if (phase === "invalid") {
-        // Refuse the actual invalid row, not a timeout or an unrelated setup error.
         await expect(waitForGatewayReady(health)).rejects.toThrow(
           /SESSION_CANONICAL_KEY_MIGRATION_REQUIRED|invalid persisted session row requires repair/,
         );
@@ -148,8 +143,6 @@ it(
         continue;
       }
       const snapshotPath = path.join(prepared.tempRoot, "startup-state.json");
-      // This read-only owner snapshot also checks schema, plugin, workspace, auth,
-      // credential and migration readiness; reading cannot make startup pass.
       await runFixtureScript(
         `const fs = await import("node:fs/promises");
          await fs.writeFile(${JSON.stringify(snapshotPath)}, JSON.stringify(await runtime.snapshotQaStartupState(process.env)));`,
@@ -163,7 +156,6 @@ it(
             {
               agentId: "qa",
               canonicalEntries: phase.startsWith("fresh") ? 0 : 1,
-              // Empty stores need no receipt; populated imports must be certified.
               ...(phase.startsWith("populated") ? { canonicalReceipt: true } : {}),
             },
           ],

@@ -90,7 +90,61 @@ function credentialSource(
     : "missing";
 }
 
-async function prepareWebSearchStatus(
+export function planInstalledWebSearch(
+  status: WebSearchStatusResult,
+  pluginId: string,
+): { select?: string; guidance: string } | undefined {
+  const entries = status.providers.filter(
+    (entry) => entry.pluginId === pluginId && entry.available,
+  );
+  if (!entries.length) {
+    return undefined;
+  }
+  const { route, provider } = status;
+  if (!status.enabled) {
+    return {
+      guidance: "Web search is disabled. Leave it off and ask before enabling it with this plugin.",
+    };
+  }
+  if (route.kind === "disabled") {
+    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+  }
+  const ready = entries.filter((entry) => entry.configured);
+  const next = ready[0];
+  if (!next) {
+    return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
+  }
+  if (route.kind === "managed" && ready.some((entry) => entry.id === route.provider)) {
+    return { guidance: `Web search already uses ${route.label}. No switch is needed.` };
+  }
+  const current =
+    provider ||
+    (route.kind === "native"
+      ? `${route.provider} native search`
+      : route.kind !== "unavailable"
+        ? route.label
+        : undefined);
+  const unchanged = current ? `Web search is still set to ${current}. ` : "";
+  if (ready.length > 1) {
+    return {
+      guidance: `${unchanged}Ask the user to choose a web search provider: ${ready.map((entry) => entry.id).join(", ")}.`,
+    };
+  }
+  if (current) {
+    return {
+      guidance: `${unchanged}Ask whether to switch the default to ${next.label} (${next.id}). Do not change it without confirmation.`,
+    };
+  }
+  if (status.model.runtime === "unknown" || route.kind !== "unavailable") {
+    return {
+      guidance:
+        "The current web search route is not ready to inspect. Do not claim the default changed.",
+    };
+  }
+  return { select: next.id, guidance: `Web search now defaults to ${next.label} (${next.id}).` };
+}
+
+export async function prepareWebSearchStatus(
   context: GatewayRequestContext,
   request: WebSearchStatusParams,
   requesterProfileId?: string,
@@ -100,7 +154,6 @@ async function prepareWebSearchStatus(
   if (!scope.ok) {
     return { error: scope.error };
   }
-  // Missing publication is unavailable auth, never permission to reopen storage on a request.
   const authStore = getPreparedRuntimeAuthProfileStoreSnapshot(scope.agentDir) ?? {
     version: AUTH_STORE_VERSION,
     profiles: {},
@@ -109,7 +162,6 @@ async function prepareWebSearchStatus(
   const modelProvider = request.modelProvider?.trim() || defaultModel?.provider;
   const modelId = request.modelId?.trim() || defaultModel?.model;
   if (!modelProvider || !modelId) {
-    // Search routing depends on the model's runtime; without one there is nothing to report.
     return { error: errorShape(ErrorCodes.INVALID_REQUEST, NO_MODEL_CONFIGURED_MESSAGE) };
   }
   const modelRef = { provider: modelProvider, model: modelId };
@@ -174,25 +226,6 @@ async function prepareWebSearchStatus(
     authStore,
   });
   const selected = providers.find((entry) => entry.id === selectedId && entry.available);
-  // Auth-profile search shares model-auth health, so a dead sign-in is reported where search is.
-  // Expired OAuth may still refresh on use; only a failed test or search proves it is dead.
-  let selectedAuthIssue: string | undefined;
-  if (selected?.credentialSource === "auth-profile") {
-    const selectedProvider = entries.get(selected.id);
-    if (selectedProvider?.authProviderId) {
-      const health = buildAuthHealthSummary({
-        store: authStore,
-        cfg: config,
-        providers: [selectedProvider.authProviderId],
-      }).providers[0];
-      if (health?.status === "expired" || health?.status === "missing") {
-        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
-          surface: "chat",
-        });
-        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or the OpenClaw app, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
-      }
-    }
-  }
   const status: WebSearchStatusResult = {
     enabled,
     provider,
@@ -223,12 +256,28 @@ async function prepareWebSearchStatus(
     };
     return { status, config, agentDir: scope.agentDir };
   }
-  // A named provider probe verifies that service, independently of a harness's native tools.
   if (provider && selected) {
     status.testProvider = { id: selected.id, label: selected.label };
   }
-  // Use published catalog/auth facts, without starting provider discovery on a Settings read.
   const catalog = await readPreparedCatalog(context, scope.agentId);
+  let selectedAuthIssue: string | undefined;
+  if (selected?.credentialSource === "auth-profile") {
+    const selectedProvider = entries.get(selected.id);
+    if (selectedProvider?.authProviderId) {
+      const health = buildAuthHealthSummary({
+        store: authStore,
+        cfg: config,
+        oauthRefreshConfigured: catalog?.oauthRefreshConfigured,
+        providers: [selectedProvider.authProviderId],
+      }).providers[0];
+      if (health?.status === "expired" || health?.status === "missing") {
+        const chatLogin = buildOAuthRefreshFailureLoginCommand(health.provider, {
+          surface: "chat",
+        });
+        selectedAuthIssue = `The ${health.provider} sign-in this provider uses is ${health.status}. If a test search fails, send \`${chatLogin}\` from a private chat or the OpenClaw app, or run \`${buildOAuthRefreshFailureLoginCommand(health.provider)}\`.`;
+      }
+    }
+  }
   if (catalog) {
     const entry = findModelCatalogEntry(catalog.entries, {
       provider: modelRef.provider,
@@ -365,7 +414,6 @@ function hasSearchAuthority(
   );
 }
 
-// Provider diagnostics may contain reflected credentials or request headers.
 function searchTestError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   if (/401|403|auth|credential|api.?key|secret/i.test(message)) {

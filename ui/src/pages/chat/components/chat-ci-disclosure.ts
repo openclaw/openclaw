@@ -9,11 +9,9 @@ export type ChatCiDisclosureProps = {
   pullRequest?: ControlUiSessionPullRequest;
   sessionKey: string;
   presented: boolean;
-  /** An enclosing page owns visibility instead of a details disclosure. */
   inline?: boolean;
 };
 
-/** The disclosure owns visibility; the two CI projections own their request fences. */
 export function createCiDisclosure(
   host: HTMLElement & Pick<ChatCiDisclosureProps, "presented" | "inline">,
   onVisibility: () => void,

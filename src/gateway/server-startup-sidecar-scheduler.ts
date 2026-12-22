@@ -27,7 +27,6 @@ export function schedulePostReadySidecarTask(params: {
   shouldRun?: () => boolean;
 }): GatewayPostReadySidecarHandle {
   const abortController = new AbortController();
-  // Closing retires producers before received work permits sidecar teardown.
   const isStopped = () => abortController.signal.aborted || params.shouldRun?.() === false;
   const handle = setImmediate(() => {
     void (async () => {
@@ -35,7 +34,6 @@ export function schedulePostReadySidecarTask(params: {
       if (isStopped()) {
         return;
       }
-      // Suspension can defer admission, so eligibility must be checked again inside it.
       await runWithGatewayIndependentRootWorkAdmission(async () => {
         if (isStopped()) {
           return;
@@ -51,8 +49,6 @@ export function schedulePostReadySidecarTask(params: {
   return {
     name: params.name,
     stop: async () => {
-      // Sidecars get both a synchronous stopped predicate and an AbortSignal so
-      // lazy imports and long-running watchers can cooperate with shutdown.
       abortController.abort();
       clearImmediate(handle);
       await params.stop?.();

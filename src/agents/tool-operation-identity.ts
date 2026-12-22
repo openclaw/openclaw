@@ -2,8 +2,13 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 const operationSet = Symbol.for("openclaw.toolPolicyOperations");
-type Named = { name: string; [operationSet]?: symbol };
-// The marker survives spreads and plugin views; adapters never supply policy callbacks.
+const operationResolver = Symbol.for("openclaw.toolPolicyOperationResolver");
+type ToolOperationResolver = (input: unknown) => string | undefined;
+type Named = {
+  name: string;
+  [operationSet]?: symbol;
+  [operationResolver]?: ToolOperationResolver;
+};
 const sets = resolveGlobalSingleton(
   Symbol.for("openclaw.toolPolicyOperationSets"),
   () => new WeakMap<symbol, readonly string[]>(),
@@ -12,7 +17,6 @@ export function boundToolOperations(tool: Named): readonly string[] | undefined 
   const marker = tool[operationSet];
   return marker && sets.get(marker);
 }
-/** Return policy identities when capturing or expanding a grant, never a presentation alias. */
 export function toolPolicyNames(tool: Named): readonly string[] {
   return boundToolOperations(tool) ?? [tool.name];
 }
@@ -27,17 +31,31 @@ export function bindToolPolicyNames<T extends object>(tool: T, names: readonly s
   return tool;
 }
 export function copyToolPolicyNames(source: Named, target: object): void {
-  const marker = source[operationSet];
-  if (marker) {
-    Object.defineProperty(target, operationSet, {
-      value: marker,
-      enumerable: true,
-      configurable: true,
-    });
+  for (const key of [operationSet, operationResolver] as const) {
+    const value = source[key];
+    if (value) {
+      Object.defineProperty(target, key, { value, enumerable: true, configurable: true });
+    }
   }
 }
+export function bindToolOperationResolver<T extends object>(
+  tool: T,
+  resolve: ToolOperationResolver,
+): T {
+  Object.defineProperty(tool, operationResolver, {
+    value: resolve,
+    enumerable: true,
+    configurable: true,
+  });
+  return tool;
+}
+export function clearToolOperationResolver(tool: object): void {
+  Reflect.deleteProperty(tool, operationResolver);
+}
+export function readToolOperationResolver(tool: Named): ToolOperationResolver | undefined {
+  return tool[operationResolver];
+}
 
-/** Action-dispatched tools use Gateway action policy rather than whole-operation grants. */
 export function hasToolActionSelector(schema: unknown): boolean {
   if (!isRecord(schema)) {
     return false;

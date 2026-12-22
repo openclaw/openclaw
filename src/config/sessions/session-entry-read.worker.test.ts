@@ -130,7 +130,6 @@ it("hydrates only requested snapshots while retaining exact-read lifecycle and a
           includeMembers: true,
           includeParticipantRecords: true,
         });
-      // Admit the physical file before measuring the requested row payload.
       expect(read().entries[0]?.entry).toMatchObject(entry);
       const payloads = trackSqliteStatementExecutions(
         requireNativeSqliteDatabase(reader.db),
@@ -334,7 +333,6 @@ it.each([false, true])("reads row metadata (continuation: %s)", (useContinuation
         }
         concurrentCommit.mockImplementationOnce((...args) => {
           const readRow = prepareRows(...args);
-          // Commit after entry acquisition; the remaining facts must retain its original snapshot.
           runSqliteImmediateTransactionSync(peer, () => {
             peer
               .prepare(
@@ -708,6 +706,64 @@ it("returns only matching session summaries from the worker across key namespace
     ).resolves.toEqual(full.filter(({ sessionKey }) => sessionKey === keys[4]));
   }));
 
+it(
+  "discovers restart markers in a large session store within the transcript worker limit",
+  () =>
+    withDatabase(async (database, env) => {
+      const expected: string[] = [];
+      const history = "synthetic transcript ".repeat(8_192);
+      const checkpoints = '{"id":"checkpoint","entries":[]},'.repeat(24_000).slice(0, -1);
+      runOpenClawAgentWriteTransaction(
+        (writer) => {
+          const saveMetadata = writer.db.prepare(
+            "UPDATE session_nodes SET entry_json = ? WHERE session_key = ?",
+          );
+          for (let index = 0; index < 260; index++) {
+            const sessionId = `restart-fixture-${String(index).padStart(3, "0")}`;
+            const sessionKey = `agent:main:${sessionId}`;
+            const entry = { sessionId, updatedAt: 1 };
+            writeSessionEntry(writer, sessionKey, entry);
+            const marker = index >= 16 && index % 4 === 0 ? ',"resumeAfterRestart":{}' : "";
+            saveMetadata.run(
+              `${JSON.stringify(entry).slice(0, -1)}${marker},"compactionCheckpoints":[${checkpoints}]}`,
+              sessionKey,
+            );
+            if (marker) {
+              expected.push(sessionKey);
+              appendTranscriptEventsInTransaction(
+                writer,
+                resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+                [
+                  { type: "session", version: 3, id: sessionId },
+                  ...Array.from({ length: 12 }, (_, event) => ({
+                    type: "message" as const,
+                    id: `m${event}`,
+                    parentId: event ? `m${event - 1}` : null,
+                    message: { role: "user" as const, content: history },
+                  })),
+                ],
+              );
+            }
+          }
+        },
+        { agentId: "main", env },
+      );
+      await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+      const summaries = await readSessionEntrySummariesInWorker({
+        agentId: "main",
+        storePath: database.path,
+        env,
+        restartRecovery: {
+          sessionKeys: [],
+          select: ({ entry }) => Boolean(entry.resumeAfterRestart),
+          signal: new AbortController().signal,
+        },
+      });
+      expect(summaries.map(({ sessionKey }) => sessionKey)).toEqual(expected);
+    }),
+  30_000,
+);
+
 it("reads retained headers and entries from one committed sharing snapshot", () =>
   withDatabase(async (database, env) => {
     const sessionKey = "agent:main:retained-snapshot";
@@ -773,7 +829,6 @@ it("settles header-only history without a bounded transcript read", () =>
         { agentId: "main", env },
       );
     }
-    // Rows written before the cache existed carry no row transcript facts.
     database.db.exec("UPDATE session_windows SET row_transcript_json = NULL");
     const target = { agentId: database.agentId, path: database.path };
     await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
@@ -790,6 +845,53 @@ it("settles header-only history without a bounded transcript read", () =>
       ["agent:main:messaged", true],
     ]);
     expect(derive.mock.calls.map(([, params]) => params.sessionId)).toEqual(["messaged"]);
+
+    for (const { sessionKey, sessionId } of sessions) {
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          transcriptBackfillWorker.backfillSessionRowTranscriptFieldsInDatabase(writer, {
+            agentId: "main",
+            storePath: database.path,
+            sessionKey,
+            sessionId,
+          }),
+        { agentId: "main", env },
+      );
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    derive.mockClear();
+    const stored = readSessionRowDatabaseFacts({
+      kind: "session-row-facts",
+      database: target,
+      env,
+      sessionKeys: sessions.map((session) => session.sessionKey),
+      transcript: true,
+    });
+    expect(stored.rows.map((row) => [row.sessionKey, row.transcriptHasMessages])).toEqual([
+      ["agent:main:header-only", false],
+      ["agent:main:messaged", true],
+    ]);
+    expect(derive).not.toHaveBeenCalled();
+
+    {
+      using peer = openNodeSqliteDatabase(database.path);
+      peer.exec(
+        "UPDATE session_windows SET row_transcript_updated_at = row_transcript_updated_at - 1",
+      );
+    }
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    derive.mockClear();
+    const stale = readSessionRowDatabaseFacts({
+      kind: "session-row-facts",
+      database: target,
+      env,
+      sessionKeys: sessions.map((session) => session.sessionKey),
+    });
+    expect(stale.rows.map((row) => [row.sessionKey, row.transcriptHasMessages])).toEqual([
+      ["agent:main:header-only", false],
+      ["agent:main:messaged", undefined],
+    ]);
+    expect(derive).not.toHaveBeenCalled();
   }));
 
 it.each(["unsettled marker", "missing window"] as const)(
@@ -874,14 +976,12 @@ it("keeps durable delivery generations live only through same-generation writes"
       );
       try {
         authority.assertCurrent();
-        // Native writers can share a handle with raw SDK writes; one final row read certifies it.
         expect(queries.counts.all).toBe(1);
         authority.assertCurrent();
         expect(queries.counts.all).toBe(1);
       } finally {
         queries.restore();
       }
-      // A revisionless descriptor links the chat by key: each store resolves its own entry.
       const otherStore = await prepareChatDeliveryLease(
         chatRef({
           ...descriptor,
@@ -893,7 +993,6 @@ it("keeps durable delivery generations live only through same-generation writes"
       authority.assertCurrent();
       replaceSessionEntrySync(scope, { ...entry, lifecycleRevision: "reset-generation" });
       expect(authority.assertCurrent).toThrow(revoked);
-      // A revisionless descriptor is key-linked, so a fresh lease follows the reset chat.
       (await prepareChatDeliveryLease(chatRef(descriptor))).release();
       const replay = await prepareChatDeliveryLease(
         chatRef({

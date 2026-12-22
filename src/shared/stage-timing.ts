@@ -1,8 +1,6 @@
-/** One recorded duration and its elapsed time relative to tracker creation. */
 export type StageTiming = { name: string; durationMs: number; elapsedMs: number };
 export type StageTimingSummary = { totalMs: number; stages: StageTiming[] };
 
-/** Records checkpoints and explicit spans without owning logging policy. */
 export function createStageTimingTracker(now: () => number = () => Date.now()) {
   const startedAt = now();
   let previousAt = startedAt;
@@ -43,7 +41,6 @@ export function createStageTimingTracker(now: () => number = () => Date.now()) {
   };
 }
 
-/** Formats timing entries without choosing the caller's prefix or field label. */
 export function formatStageTimings(stages: readonly StageTiming[]): string {
   return stages.length > 0
     ? stages.map((stage) => `${stage.name}:${stage.durationMs}ms@${stage.elapsedMs}ms`).join(",")

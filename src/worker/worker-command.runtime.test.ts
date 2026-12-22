@@ -233,10 +233,7 @@ function gatedCommandHarness(mode: "standalone" | "managed") {
   return { input, output, managed: true };
 }
 
-function waitForRuntimeAbort(
-  result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed,
-  onAbort = () => {},
-) {
+function waitForRuntimeAbort(result: Awaited<ReturnType<typeof runWorkerDescriptor>> = completed) {
   const started = createDeferred<AbortSignal>();
   vi.mocked(runWorkerDescriptor).mockImplementationOnce(async (_launch, options) => {
     const signal = options?.signal;
@@ -245,7 +242,6 @@ function waitForRuntimeAbort(
     }
     started.resolve(signal);
     await aborted(signal);
-    onAbort();
     return result;
   });
   return started.promise;
@@ -724,7 +720,6 @@ describe("worker command lifetime gate", () => {
       const running = runWorkerCommand({ ...harness, managed: mode === "managed" });
       const outcome = expect(running).rejects.toThrow("exceeds the protocol payload limit");
       if (mode === "managed") {
-        // Raw input independently verifies the receiver, including serializer-rejected bytes.
         const bytes = Buffer.from(encoded);
         const split = bytes.indexOf(Buffer.from("漢")) + 1;
         harness.input.write(bytes.subarray(0, split));

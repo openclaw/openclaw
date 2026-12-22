@@ -1,19 +1,20 @@
 import { registerControlUiReloadGuard } from "../../app/document-reload-guard.ts";
 import { t } from "../../i18n/index.ts";
-import type { ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
+import type { ChatGoalDraftMode, ChatQueueItem, HumanMention } from "../../lib/chat/chat-types.ts";
 import { createComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
 import { parseStoredChatOutboxScope } from "../../lib/chat/outbox-store.ts";
-import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
-import { releaseDisplacedChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { disposeSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { subscribeChatOutboxQueue } from "./chat-outbox-queue.ts";
+import { loadPrivateDraftReview } from "./chat-outbox-reload-recovery.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { stopChatRealtimeTalk } from "./chat-realtime.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { activeChatRunStartupStatus } from "./chat-run-startup.ts";
 import { isChatRunWorking } from "./chat-run-working.ts";
+import { snapshotChatAttachments } from "./chat-send-composer.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { invalidateImageLightbox } from "./chat-state-page.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
@@ -24,14 +25,15 @@ import {
   clearSessionWorkspacePreviews,
   clearWorkspaceTimer,
 } from "./components/chat-session-workspace-state.ts";
-import { reviewPrivateComposerDraft } from "./components/private-composer-recovery-dialog.tsx";
-import { markChatComposerEdit } from "./composer-draft-storage.ts";
+import { draftMetadata, markChatComposerEdit } from "./composer-draft-storage.ts";
+import { goalEditDrafts } from "./composer-draft.ts";
 import {
   captureChatComposerOwner,
   isChatComposerOwnerCurrent,
   isIncognitoComposerScope,
 } from "./composer-persistence-state.ts";
 import { ChatComposerPersistence } from "./composer-persistence.ts";
+import { activeChatInputRecall, chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit, subscribeQueuedMessageEdit } from "./queued-message-edit.ts";
 import {
   type AfterCommitEffect,
@@ -107,6 +109,45 @@ export function createChatState<TState extends ChatPageHost>(
     composerPersistence,
     composerDraft,
 
+    setGoalDraftMode(this: void, mode: ChatGoalDraftMode | null) {
+      const state = stateValue;
+      if (!state) {
+        return;
+      }
+      const current = state.chatGoalDraftMode;
+      if (mode?.action === "edit") {
+        const recall = activeChatInputRecall(state);
+        const edit = recall ? { ...mode, previousDraft: recall.draft } : mode;
+        goalEditDrafts.set(edit, {
+          ...mode.previousDraft,
+          chatAttachments: snapshotChatAttachments(state.chatAttachments),
+          ...(recall ? { chatInputRecall: { ...recall, pending: undefined } } : {}),
+        });
+        state.chatGoalDraftMode = edit;
+        state.chatMentions = emptyMentions;
+        state.chatInputRecall = undefined;
+      } else {
+        state.chatGoalDraftMode = mode;
+        if (current?.action === "edit") {
+          const snapshot = goalEditDrafts.get(current);
+          const draft = snapshot ?? current.previousDraft;
+          state.chatMessage = draft.chatMessage;
+          state.chatMentions = draft.chatMentions;
+          state.chatInputRecall = snapshot?.chatInputRecall;
+          if (snapshot) {
+            const originalIds = new Set(snapshot.chatAttachments.map(({ id }) => id));
+            state.chatAttachments = [
+              ...snapshot.chatAttachments,
+              ...state.chatAttachments.filter(({ id }) => !originalIds.has(id)),
+            ];
+            goalEditDrafts.delete(current);
+          }
+        }
+      }
+      composerPersistence.schedule();
+      publishComposerDraft();
+    },
+
     get disposed() {
       return disposed;
     },
@@ -121,8 +162,6 @@ export function createChatState<TState extends ChatPageHost>(
       }
       cancelRenderLifecycleScope();
       attachmentReadsValue.abortReads();
-      // Flush while stateValue still points at the active session. Composer
-      // persistence is owned here so teardown order cannot lose it.
       composerPersistence.stop();
       stopChatEffects();
       stateValue = undefined;
@@ -166,7 +205,6 @@ export function createChatState<TState extends ChatPageHost>(
     attachmentInputProps(state: TState) {
       const reads = attachmentReadsValue;
       const readSignal = reads.readSignal;
-      // File transfers compare destination callbacks before the next Solid frame commits.
       if (
         attachmentDestination?.state !== state ||
         attachmentDestination.reads !== reads ||
@@ -221,13 +259,11 @@ export function createChatState<TState extends ChatPageHost>(
       previousChatStream = state.chatStream;
       const presentation = chatRunPresentation(state);
       const releaseScroll = presentation.subscribe(() => {
-        // Geometry commits follow a growing tail; locked readers also need same-height arrivals.
         if (state.chatFollowLocked) {
           captureRenderLifecycleChanges();
           schedulePendingScroll(false);
         }
       });
-      // Continuing text leaves composer persistence and pane activity unchanged.
       const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
@@ -236,8 +272,6 @@ export function createChatState<TState extends ChatPageHost>(
           return;
         }
         previousCaptions = captions;
-        // Row ResizeObserver owns geometric follow; same-height captions still
-        // announce new content to a reader who has left the end.
         if (captions.length > 0 && state.chatFollowLocked) {
           state.chatNewMessagesBelow = true;
         }
@@ -247,12 +281,8 @@ export function createChatState<TState extends ChatPageHost>(
         releaseStateEffects();
         releaseCaptions();
       };
-      // Queue transitions synchronously update pane retention and shell activity,
-      // independently of whether the pane's projected frame is currently observed.
       cleanups.push(subscribeChatOutboxQueue(state, () => onStateChange?.()));
-      // Edit custody controls pane retention even while its frame is parked.
       cleanups.push(subscribeQueuedMessageEdit(state, () => onStateChange?.()));
-      // Each discarded item has its own completion callback, not a latest-value presentation.
       cleanups.push(
         chatOutboxOwner(state).subscribe(state, (item) => {
           if (stateValue === state) {
@@ -260,20 +290,12 @@ export function createChatState<TState extends ChatPageHost>(
           }
         }),
       );
-      // Retained and hidden panes still own corrections; transport availability
-      // must not release their reload protection before Save or Cancel does.
       cleanups.push(
         registerControlUiReloadGuard(
-          () => stateValue !== state || (!state.chatQueuedEdit && !hasPrivateDraft(state)),
+          () => stateValue !== state || (!state.chatQueuedEdit && !privateDraftSource(state)),
           () => {
-            if (!state.chatQueuedEdit && hasPrivateDraft(state)) {
-              showToast({
-                severity: "error",
-                actionPrimary: true,
-                message: t("chat.privateDraftReload.blocked"),
-                actionLabel: t("chat.privateDraftReload.review"),
-                onAction: () => void reviewPrivateDraft(state),
-              });
+            if (!state.chatQueuedEdit && privateDraftSource(state)) {
+              offerPrivateDraftReview(state, "chat.privateDraftReload.blocked");
               return;
             }
             const edit = state.chatQueuedEdit;
@@ -306,6 +328,14 @@ export function createChatState<TState extends ChatPageHost>(
       const navigateInputHistory = state.handleChatInputHistoryKey;
       state.handleChatInputHistoryKey = (input) => {
         const handled = navigateInputHistory(input);
+        if (handled instanceof Promise) {
+          void handled.then((recalled) => {
+            if (recalled) {
+              publishComposerDraft();
+            }
+          });
+          return handled;
+        }
         if (handled) {
           publishComposerDraft();
         }
@@ -337,7 +367,6 @@ export function createChatState<TState extends ChatPageHost>(
       }
     },
 
-    // Every owner-driven frame captures transcript changes before its DOM commit.
     captureRenderChanges: captureRenderLifecycleChanges,
   };
   return api;
@@ -369,26 +398,27 @@ export function createChatState<TState extends ChatPageHost>(
   }
 
   function publishComposerDraft() {
+    abortStalePrivateDraftReview();
     publishedDraft = composerDraft.read();
     publishedAttachmentReads = attachmentReadsValue;
     composerDraft.publish();
   }
 
-  function hasPrivateComposerInput(state: TState): boolean {
-    return (
-      isIncognitoComposerScope(state, resolveUiConversationIdentity(state, state.sessionKey)) &&
-      Boolean(
-        state.chatMessage ||
+  function privateDraftSource(state: TState, draft = chatDraftForPersistence(state)) {
+    if (
+      isIncognitoComposerScope(
+        state,
+        resolveStoredUiConversationIdentity(state, state.sessionKey),
+      ) &&
+      (draft.chatMessage ||
         state.chatAttachments.length ||
         state.chatGoalDraftMode ||
         state.chatReplyTarget ||
-        state.chatMentions?.length ||
-        attachmentReadsValue.pendingReads,
-      )
-    );
-  }
-
-  function privateFallback(state: TState) {
+        draft.chatMentions?.length ||
+        attachmentReadsValue.pendingReads)
+    ) {
+      return true;
+    }
     return Object.entries(state.chatComposerFallbackByScope).find(([key, fallback]) => {
       const scope = parseStoredChatOutboxScope(key);
       return (
@@ -404,105 +434,90 @@ export function createChatState<TState extends ChatPageHost>(
     });
   }
 
-  function hasPrivateDraft(state: TState): boolean {
-    return hasPrivateComposerInput(state) || Boolean(privateFallback(state));
+  function offerPrivateDraftReview(
+    state: TState,
+    message: "chat.privateDraftReload.blocked" | "chat.privateDraftReload.changed",
+  ) {
+    showToast({
+      severity: "error",
+      actionPrimary: true,
+      message: t(message),
+      actionLabel: t("chat.privateDraftReload.review"),
+      onAction: () => void reviewPrivateDraft(state),
+    });
   }
 
   async function reviewPrivateDraft(state: TState): Promise<void> {
-    if (stateValue !== state || privateDraftReview || !hasPrivateDraft(state)) {
+    if (stateValue !== state || privateDraftReview) {
+      return;
+    }
+    const draft = chatDraftForPersistence(state);
+    const source = privateDraftSource(state, draft);
+    if (!source) {
       return;
     }
     const owner = captureChatComposerOwner(state);
-    const fallback = hasPrivateComposerInput(state) ? undefined : privateFallback(state);
-    const { sessionKey, connectionEpoch } = state;
-    const chatMessage = fallback?.[1].message ?? state.chatMessage;
-    const chatMentions = fallback ? fallback[1].mentions : state.chatMentions;
-    const chatGoalDraftMode = fallback ? fallback[1].goalMode : state.chatGoalDraftMode;
-    const chatReplyTarget = fallback ? fallback[1].replyTarget : state.chatReplyTarget;
+    const fallback = source === true ? undefined : source;
+    const { sessionKey, connectionEpoch, chatGoalDraftMode, chatReplyTarget } = state;
+    const hasGoal = Boolean(fallback ? fallback[1].goalMode : chatGoalDraftMode);
+    const chatMessage = fallback?.[1].message ?? draft.chatMessage;
+    const mentionsMetadata = draftMetadata(draft.chatMentions);
     const attachments = [...(fallback?.[1].attachments ?? state.chatAttachments)];
     const reads = attachmentReadsValue;
     const pendingReads = fallback ? 0 : reads.pendingReads;
     const retryReload = state.captureComposerRecoveryReload?.();
-    const review = {
-      controller: new AbortController(),
-      isCurrent: () =>
-        stateValue === state &&
-        state.client === owner.client &&
+    const sameSession = () =>
+      stateValue === state && state.client === owner.client && state.sessionKey === sessionKey;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const isCurrent = () => {
+      const current = chatDraftForPersistence(state);
+      return (
+        !signal.aborted &&
+        sameSession() &&
         isChatComposerOwnerCurrent(state, owner) &&
-        state.sessionKey === sessionKey &&
         state.connectionEpoch === connectionEpoch &&
         (fallback
           ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
-          : state.chatMessage === chatMessage &&
-            state.chatMentions === chatMentions &&
+          : current.chatMessage === chatMessage &&
+            draftMetadata(current.chatMentions) === mentionsMetadata &&
             state.chatGoalDraftMode === chatGoalDraftMode &&
             state.chatReplyTarget === chatReplyTarget &&
             attachmentReadsValue === reads &&
             reads.pendingReads === pendingReads &&
             state.chatAttachments.length === attachments.length &&
-            attachments.every((attachment, index) => state.chatAttachments[index] === attachment)),
+            attachments.every((attachment, index) => state.chatAttachments[index] === attachment))
+      );
     };
+    const review = { controller, isCurrent };
     privateDraftReview = review;
     try {
-      if (!review.isCurrent() || review.controller.signal.aborted) {
-        return;
-      }
-      const discard = await reviewPrivateComposerDraft({
-        text: chatMessage,
-        attachments,
-        hasGoal: Boolean(chatGoalDraftMode),
-        pendingReads,
-        isCurrent: review.isCurrent,
-        signal: review.controller.signal,
-      });
-      if (!discard || !review.isCurrent()) {
-        return;
-      }
-      // Discard only this captured composer. Other panes and queued edits still
-      // participate in the normal reload guard after the local draft retires.
-      if (fallback) {
-        const next = { ...state.chatComposerFallbackByScope };
-        delete next[fallback[0]];
-        state.chatComposerFallbackByScope = next;
-      } else {
-        reads.abortReads();
-        state.chatAttachments = [];
-        state.chatGoalDraftMode = null;
-        state.chatReplyTarget = null;
-        state.handleChatDraftChange("", []);
-      }
-      const retained = state.captureComposerRecoveryOwner?.()?.retainedAttachmentIds(attachments);
-      releaseDisplacedChatAttachmentPayloads(
-        attachments.filter((attachment) => !retained?.has(attachment.id)),
-        [
-          state.chatAttachments,
-          ...Object.values(state.chatComposerFallbackByScope).map((item) => item.attachments),
-        ],
+      const { recoverPrivateDraft } = await loadPrivateDraftReview();
+      await recoverPrivateDraft(
+        state,
+        fallback,
+        reads,
+        {
+          text: chatMessage,
+          attachments,
+          hasGoal,
+          pendingReads,
+          isCurrent,
+          signal,
+        },
+        publishStateEffects,
+        retryReload,
       );
-      publishStateEffects();
-      await retryReload?.();
     } catch {
-      if (review.isCurrent()) {
+      if (isCurrent()) {
         showToast({ severity: "error", message: t("chat.privateDraftReload.unavailable") });
       }
     } finally {
       if (privateDraftReview === review) {
         privateDraftReview = undefined;
       }
-      if (
-        !review.isCurrent() &&
-        stateValue === state &&
-        state.client === owner.client &&
-        state.sessionKey === sessionKey &&
-        hasPrivateDraft(state)
-      ) {
-        showToast({
-          severity: "error",
-          actionPrimary: true,
-          message: t("chat.privateDraftReload.changed"),
-          actionLabel: t("chat.privateDraftReload.review"),
-          onAction: () => void reviewPrivateDraft(state),
-        });
+      if (!isCurrent() && sameSession() && privateDraftSource(state)) {
+        offerPrivateDraftReview(state, "chat.privateDraftReload.changed");
       }
     }
   }
@@ -511,12 +526,15 @@ export function createChatState<TState extends ChatPageHost>(
     return !disposed && renderLifecycleScope === scope;
   }
 
-  function publishStateEffects(): void {
+  function abortStalePrivateDraftReview(): void {
     if (privateDraftReview && !privateDraftReview.isCurrent()) {
       privateDraftReview.controller.abort();
     }
+  }
+
+  function publishStateEffects(): void {
+    abortStalePrivateDraftReview();
     composerPersistence.persistChangedState();
-    // Stream publications preserve the independent composer snapshot unless its input changed.
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
@@ -615,7 +633,6 @@ export function createChatState<TState extends ChatPageHost>(
     const messagesChanged = sources.some(
       (source, index) => previousTranscriptSources[index] !== source,
     );
-    // This owner captures scrolling, not a dependency of the pane's rendering computation.
     const stream = chatRunPresentation<ChatPageHost>(state).values.chatStream ?? null;
     const streamChanged = previousChatStream !== stream;
     const loadingChanged = previousChatLoading !== state.chatLoading;
@@ -629,8 +646,6 @@ export function createChatState<TState extends ChatPageHost>(
       return;
     }
     if (!messagesChanged && !loadingChanged && !streamStarted && !streamEnded) {
-      // Row ResizeObserver owns end-follow when text actually changes its height.
-      // Same-height arrivals still light the affordance for a departed reader.
       if (state.chatFollowLocked) {
         state.chatNewMessagesBelow = true;
       }

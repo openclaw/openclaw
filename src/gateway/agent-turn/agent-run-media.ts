@@ -5,7 +5,6 @@ import { resolveChatSendCallerContext } from "../server-methods/gateway-client-i
 import { dispatchAgentRunFromGateway } from "./agent-run-dispatch.js";
 import type { StartAgentRunExecutionParams } from "./agent-run-execution-types.js";
 
-/** Prepare input and assistant media while dispatch retains the run's authority. */
 export function dispatchAgentRunWithMedia(
   dispatch: Parameters<typeof dispatchAgentRunFromGateway>[0],
   params: Pick<
@@ -27,7 +26,6 @@ export function dispatchAgentRunWithMedia(
     ? resolveChatSendCallerContext(params.client)
     : undefined;
   const runContext = ingressOpts.runContext;
-  // Preserve the dispatch object's execution-identity binding.
   dispatch.loadMedia = async () => {
     const cfg = dispatch.commandRuntimeContext?.config ?? params.cfg;
     if (params.prepared.imageUnderstandingModel) {
@@ -60,8 +58,18 @@ export function dispatchAgentRunWithMedia(
     const { createAssistantCommentaryMediaCustody } =
       await import("../server-methods/chat-send-commentary-media.js");
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
+    const worker = params.client?.internal?.agentToolCaller?.workerMessageOwner;
     const mediaParams = {
       options: ingressOpts,
+      // Media is set up before admission. The run owns its ceiling by the time it produces output.
+      get workerPermissions() {
+        return worker
+          ? {
+              permissionMode:
+                admittedRunEntry?.adapter.permissionCeiling ?? params.sessionEntry?.permissionMode,
+            }
+          : undefined;
+      },
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,

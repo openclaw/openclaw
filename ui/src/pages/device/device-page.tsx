@@ -44,7 +44,6 @@ import "./device.css";
 registerEnglishCatalog(registerAppsEnglish);
 registerEnglishCatalog(registerSettingsEnglish);
 
-/** A device setting's ID is `device.` followed by the native key it names. */
 function nativeSettingKey<Key extends SettingKey>(setting: `device.${Key}`): Key {
   // SAFETY: the template type guarantees the rest of the ID is the native key.
   return setting.slice("device.".length) as Key;
@@ -77,7 +76,6 @@ export function DevicePage() {
   });
   const presentGatewayHosting = action(function* (pending: Promise<void>) {
     setGatewayHostingPending(true);
-    // The completion reader owns failures; this action only owns saving.
     yield pending.catch(() => undefined);
     finishGatewayHosting = undefined;
   });
@@ -205,10 +203,7 @@ export function DevicePage() {
                   fallback={(error) => (
                     <>
                       <br />
-                      <span role="alert">
-                        {t("configPage.deviceSettings.keepGatewayRunningFailed")}{" "}
-                        {formatUiError(error())}
-                      </span>
+                      <span role="alert">{formatUiError(error())}</span>
                     </>
                   )}
                 >
@@ -225,13 +220,11 @@ export function DevicePage() {
               return;
             }
             const pending = Promise.withResolvers<void>();
-            // Navigation releases presentation without cancelling the native write.
             finishGatewayHosting = () => pending.resolve();
             void capability.set("app.keepGatewayRunning", value, (error) => {
               return error ? pending.reject(error) : pending.resolve();
             });
             void setGatewayHostingCompletion(pending.promise);
-            // Publish the new feedback receipt before joining the saving action.
             void Promise.resolve().then(() => presentGatewayHosting(pending.promise));
           }}
         />

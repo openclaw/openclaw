@@ -30,6 +30,7 @@ import {
   resolveAuthProfileDatabaseOwnerId,
   resolveAuthProfileDatabasePath,
 } from "./auth-profiles/sqlite.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { removePersistedPluginModelCatalogCredentials } from "./plugin-model-catalog-credentials.js";
 import * as pluginModelCatalogExecution from "./plugin-model-catalog-execution.js";
 import {
@@ -282,15 +283,13 @@ describe("SQLite-backed plugin model catalogs", () => {
     const removedKey = "synthetic-uncommitted-credential";
     await replaceCatalogs({ zai: catalogContents("zai") });
     const databasePath = resolveAuthProfileDatabasePath(agentDir);
-    const started = createDeferredCore();
-    const finish = createDeferredCore();
+    const gate = createEnteredGate();
     const waiting = createDeferredCore();
     const publishing = pluginModelCatalogExecution.withPluginModelCatalogWorker(
       { agentId: resolveAuthProfileDatabaseOwnerId(agentDir), path: databasePath },
       false,
       async (scope) => {
-        started.resolve();
-        await finish.promise;
+        await gate.hold();
         await scope.execute({
           type: "catalog.replace",
           input: {
@@ -300,7 +299,7 @@ describe("SQLite-backed plugin model catalogs", () => {
         });
       },
     );
-    await started.promise;
+    await gate.entered;
     const admission = writeAdmissions.runOpenClawAgentWriteAdmissions;
     const locking = vi
       .spyOn(writeAdmissions, "runOpenClawAgentWriteAdmissions")
@@ -319,12 +318,12 @@ describe("SQLite-backed plugin model catalogs", () => {
           removing.then(() => "completed"),
         ]),
       ).toBe("waiting");
-      finish.resolve();
+      gate.release();
       await publishing;
       await removing;
       expectCatalogs({ zai: catalogContents("zai") });
     } finally {
-      finish.resolve();
+      gate.release();
       await Promise.allSettled([publishing, removing]);
       locking.mockRestore();
     }
@@ -634,7 +633,6 @@ describe("SQLite-backed plugin model catalogs", () => {
 
     expectMigration([0, "Legacy provider catalog was claimed before its migration was committed"], {
       beforeLegacyCatalogClaim: (pathname) => {
-        // Doctor's claim hook is synchronous; model the other process's committed refresh.
         withDatabase((database) => updateCatalog(database, refreshed));
         unlinkSync(pathname);
       },
@@ -762,7 +760,6 @@ describe("SQLite-backed plugin model catalogs", () => {
     const unchanged = readCatalogCacheRow("zai");
     const refreshed = catalogContents("fresh");
     const next: Record<string, string> = { zai, ...catalogRows("new") };
-    // Exercise both row and payload batch boundaries without changing JSON semantics.
     next["new-35"] += " ".repeat(1024 * 1024);
     expect(await replaceCatalogs(next)).toMatchObject({ changed: true });
     expect(readCatalogCacheRow("zai")).toEqual(unchanged);

@@ -1,16 +1,3 @@
-/**
- * Measure the real sandbox -> workspace projection -> state-owner assertion cascade.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/workspace-assertion-measure.mjs
- *   [--source-dir <baseline-source-root>] [--iterations 2000]
- *
- * The optional root supplies exact context/store/projection source snapshots; all
- * other modules retain their canonical identity. Run alternating base/candidate.
- * One real retained session/projection among 2k sessions and 62k admitted paths
- * exercises shared authority (no session scan). Use --iterations 10000 for the fs-safe mutation pass, which
- * disables fsync to measure mutation authority rather than storage durability.
- * CPU, sampled allocation and filesystem work counts run separately. No Gateway,
- * provider, container, Git checkout or operator state is used. State is removed.
- */
 import assert from "node:assert/strict";
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";

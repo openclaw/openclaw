@@ -4,7 +4,6 @@ import { createTestPluginRegistry } from "../plugins/registry-runtime.test-helpe
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import type { createRequesterPolicyFixture } from "./github-publication-requester.test-support.js";
 
-// Shared synthetic credential provider; native context/profile authority remains authoritative.
 export function registerPublicationCredentialFixture(
   f: Pick<Awaited<ReturnType<typeof createRequesterPolicyFixture>>, "config">,
   events: string[],

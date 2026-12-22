@@ -1,5 +1,5 @@
 import { jsonResult, readStringParam } from "openclaw/plugin-sdk/core";
-import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
+import type { AnyAgentTool, OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { Type } from "typebox";
 import { redactClaimToken, redactDispatchResult } from "./card-redaction.js";
@@ -9,6 +9,7 @@ import {
   requireReadableSessionReferences,
   type SessionReferenceGateway,
 } from "./sessions-board-references.js";
+import { resolveSessionsBoardToolReader } from "./sessions-board-visibility.js";
 import type { WorkboardStore } from "./store.js";
 import {
   cardIdField,
@@ -31,7 +32,6 @@ const OptionalOperatorNoteField = Type.Optional(
   Type.String({ description: "Optional operator note." }),
 );
 
-// Schemas are module-owned; each factory call binds fresh execution and claim authority.
 const toolSchemas = {
   boards: strictObject({}),
   board_create: strictObject({
@@ -190,8 +190,11 @@ export function createWorkboardOrchestrationTools(params: {
   ownerId: string;
   runId: string | undefined;
   gateway?: SessionReferenceGateway;
+  context?: OpenClawPluginToolContext;
 }): AnyAgentTool[] {
   const { store, ownerId, gateway } = params;
+  const sessionReader = () =>
+    params.context ? resolveSessionsBoardToolReader(params.context) : undefined;
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
     createWorkboardCardMutations(store, ownerId, params.runId);
   return [
@@ -202,7 +205,11 @@ export function createWorkboardOrchestrationTools(params: {
       parameters: toolSchemas.boards,
       execute: async () =>
         jsonResult({
-          boards: await presentWorkboardBoards(gateway, (await store.listBoards()).boards),
+          boards: await presentWorkboardBoards(
+            gateway,
+            (await store.listBoards()).boards,
+            await sessionReader(),
+          ),
         }),
     },
     {
@@ -211,15 +218,18 @@ export function createWorkboardOrchestrationTools(params: {
       description:
         "Create or update a Workboard board with persisted SQLite metadata. Choose kind sessions and optionally set scope on creation to track matching sessions. Card tools do not apply to Sessions boards. Board kind cannot change after creation. Use workboard_sessions_board_update to edit an existing scope.",
       parameters: toolSchemas.board_create,
-      execute: async (_toolCallId, rawParams) =>
-        jsonResult({
+      execute: async (_toolCallId, rawParams) => {
+        const canRead = await sessionReader();
+        return jsonResult({
           board: await presentWorkboardBoard(
             gateway,
             await store.upsertBoard(asNonArrayRecord(rawParams), (keys) =>
-              requireReadableSessionReferences(gateway, keys),
+              requireReadableSessionReferences(gateway, keys, canRead),
             ),
+            canRead,
           ),
-        }),
+        });
+      },
     },
     {
       name: "workboard_board_archive",
@@ -232,6 +242,7 @@ export function createWorkboardOrchestrationTools(params: {
           board: await presentWorkboardBoard(
             gateway,
             await store.archiveBoard(record.id, record.archived),
+            await sessionReader(),
           ),
         });
       },

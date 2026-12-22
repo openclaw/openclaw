@@ -8,6 +8,7 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import { runNodeScript } from "../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import recordedProfile from "./diagnostic-heap-profile.fixture.json" with { type: "json" };
 import type { SamplingProfile } from "./diagnostic-heap-profile.js";
 import { diagnosticProfileEntrypoints } from "./diagnostic-profile-runtime.test-support.js";
@@ -97,10 +98,7 @@ beforeEach(() => {
     method === "HeapProfiler.stopSampling" ? { profile: profile() } : {},
   );
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it("reports an unavailable inspector method as unsupported heap sampling", async () => {
   native.post.mockRejectedValue(
@@ -114,8 +112,6 @@ it("reports an unavailable inspector method as unsupported heap sampling", async
 describe("diagnostic heap profile owner", () => {
   it("preserves the sanitized bytes of a recorded synthetic native profile", async () => {
     const { sanitizeDiagnosticHeapProfile } = await import("./diagnostic-heap-profile.js");
-    // Recorded on Node 26; only the fixture installation path was normalized.
-    // Expected bytes came from the synchronous sanitizer before this change.
     const split = vi.spyOn(String.prototype, "split");
     const result = await sanitizeDiagnosticHeapProfile(
       recordedProfile.raw,
@@ -333,25 +329,25 @@ describe("diagnostic heap profile owner", () => {
   it.each<
     [DiagnosticsHeapProfileParams, number, number, "collected-samples" | "maximum-duration" | null]
   >([
-    [{ durationMs: 900_000, samplingIntervalBytes: 1 }, 900_000, 4096, null],
+    [{ durationMs: 7_200_000, samplingIntervalBytes: 1 }, 7_200_000, 4096, null],
     [
       {
-        durationMs: 1_000_000,
+        durationMs: 7_200_001,
         includeObjectsCollectedByMajorGC: false,
         includeObjectsCollectedByMinorGC: false,
       },
-      900_000,
+      7_200_000,
       32768,
       "maximum-duration",
     ],
     [
-      { durationMs: 900_000, includeObjectsCollectedByMajorGC: true },
+      { durationMs: 7_200_000, includeObjectsCollectedByMajorGC: true },
       30_000,
       32768,
       "collected-samples",
     ],
     [
-      { durationMs: 900_000, includeObjectsCollectedByMinorGC: true },
+      { durationMs: 7_200_000, includeObjectsCollectedByMinorGC: true },
       30_000,
       32768,
       "collected-samples",
@@ -390,12 +386,12 @@ describe("diagnostic heap profile owner", () => {
 
   it.each([
     [{ includeCollected: true }, true, true, 30_000],
-    [{ includeCollected: false }, false, false, 900_000],
+    [{ includeCollected: false }, false, false, 7_200_000],
     [{ includeCollected: true, includeObjectsCollectedByMinorGC: false }, true, false, 30_000],
   ] as const)(
     "supports collected-allocation shorthand %j",
     async (params, major, minor, duration) => {
-      expect(await capture({ ...params, durationMs: 900_000 })).toMatchObject({
+      expect(await capture({ ...params, durationMs: 7_200_000 })).toMatchObject({
         status: "complete",
         result: {
           includeObjectsCollectedByMajorGC: major,
@@ -417,9 +413,9 @@ describe("diagnostic heap profile owner", () => {
         signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
       });
     });
-    const active = capture({ durationMs: 900_000 }, controller.signal);
+    const active = capture({ durationMs: 7_200_000 }, controller.signal);
     await waiting.promise;
-    expect(native.wait).toHaveBeenCalledWith(900_000, undefined, { signal: controller.signal });
+    expect(native.wait).toHaveBeenCalledWith(7_200_000, undefined, { signal: controller.signal });
     expect(await capture()).toMatchObject({ status: "unavailable", reason: "busy" });
     const { captureDiagnosticCpuProfile } = await import("./diagnostic-cpu-profile.js");
     expect(
@@ -595,7 +591,6 @@ describe("diagnostic heap profile owner", () => {
     "retains allocation listeners and outer callers beyond recursive=%s dependency stacks",
     async (recursive) => {
       const value = profile();
-      // Zero-byte siblings force the public capture into its bounded summary path.
       value.head.children = Array.from({ length: 9000 }, (_, index) => ({
         id: index + 2,
         selfSize: 0,

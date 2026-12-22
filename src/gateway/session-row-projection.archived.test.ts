@@ -111,6 +111,34 @@ it("shares worker admissions across interleaved agents in a cold archive walk", 
   }, true);
 });
 
+it("skips transcript reads for cold archived rows during materialization", async () => {
+  await withSessionRowProjectionState(async (create) => {
+    const live = ["agent:main:live-0", "agent:main:live-1"];
+    const archived = ["agent:main:old-0", "agent:main:old-1", "agent:main:old-2"];
+    for (const [index, key] of [...live, ...archived].entries()) {
+      writeRow(key, {
+        updatedAt: index + 1,
+        ...(archived.includes(key) ? { archivedAt: 1 } : {}),
+      });
+    }
+    const transcriptKeys: string[] = [];
+    const plainKeys: string[] = [];
+    watchRowFacts((owner) => (input) => {
+      (input.transcript ? transcriptKeys : plainKeys).push(...input.sessionKeys);
+      return owner.readRowFacts(input);
+    });
+    const projection = await create({ cfg, modelCatalog: [] });
+    await projection.ensureMaterialized();
+
+    expect(transcriptKeys.toSorted()).toEqual(live.toSorted());
+    expect(plainKeys.toSorted()).toEqual(archived.toSorted());
+    transcriptKeys.length = 0;
+    const page = await listRows(projection, { archived: true, limit: 1 });
+    expect(page.sessions.map((row) => row.key)).toEqual(["agent:main:old-2"]);
+    expect(transcriptKeys).toEqual(["agent:main:old-2"]);
+  });
+});
+
 it("keeps archived rows cold at hydration and across broad refreshes", async () => {
   await withSessionRowProjectionState(async (create, _, cleanup) => {
     const live = 3;
@@ -216,7 +244,6 @@ it("reindexes cold lineage when a literal parent appears and disappears", async 
         do {
           await projection.prepareMembership();
         } while (projection.needsMembershipPreparation());
-        // Query the parent index first: describing the child would hide a stale cold edge.
         const selected = projection.selectEntries({
           parentSessionKey: literal ? parent : "global",
         });
@@ -350,7 +377,6 @@ it.each(["catalog", "archive"] as const)(
         ...entry,
         ...(change === "catalog" ? { archivedAt: 1 } : {}),
       });
-      // Saved history without cached display facts: the page's exact read owns them.
       for (const sessionId of change === "catalog" ? ["live", "archived"] : ["archived"]) {
         const scope = { agentId: "main", sessionKey: `agent:main:${sessionId}`, sessionId };
         await appendProjectionMessages(scope, { role: "assistant", content: "Saved history" });
@@ -502,7 +528,6 @@ it.each(["native", "worker"] as const)(
           return;
         }
         const row = projection.capture(query);
-        // Snapshot before any asynchronous refill can repair a partial publication.
         observed.push(structuredClone({ entry: row?.entry, storedEntry: row?.storedEntry }));
       });
       const updated = { ...original, label: "Updated label", updatedAt: 2 };
@@ -550,7 +575,6 @@ it.each(["native", "worker"] as const)(
           facts: { kind: "unchanged" },
         });
         expectPublished();
-        // Participant persistence already published its compact facts before this notice.
         emitSessionLifecycleEvent({
           agentId: scope.agentId,
           sessionKey: scope.sessionKey,
@@ -558,7 +582,6 @@ it.each(["native", "worker"] as const)(
           scope: "session-entry",
         });
         expectPublished();
-        // Unknown storage changes still revoke compact facts until an exact refresh.
         sessionChanges.emit({ ...scope, storePath: warm!.storeTarget.storePath });
         expect(projection.sharingTarget(query)).toBeNull();
         expect(projection.capture(query)?.publishedSource).toBeUndefined();
@@ -629,7 +652,6 @@ it("accepts alias publications while another physical store keeps its own row", 
       { agentId: query.agentId, sessionKey: query.key, storePath: alias },
       { ...entry, updatedAt: 3, label: "Alias publication" },
     );
-    // Observe the committed postimage before any asynchronous row refill.
     expect(projection.capture(query)?.entry?.label).toBe("Alias publication");
     expect(projection.capture(query)?.publishedSource?.canonicalPath).toBe(query.storePath);
     expect(projection.describe({ ...query, storePath: otherPath })?.entry.lifecycleRevision).toBe(
@@ -858,7 +880,6 @@ it("retains compaction display facts until a branch change requires a new tail",
     await withinTest(changedBranch, signal);
     expect(displayRow()).toMatchObject({ lastMessagePreview: "Keep this request" });
     expect(displayRow()?.lastAssistantMessage).toBeUndefined();
-    // The branch change reaches the row through its exact read, not a background backfill.
     expect(reads).toContain(scope.sessionKey);
     expect(backfill).not.toHaveBeenCalled();
   });

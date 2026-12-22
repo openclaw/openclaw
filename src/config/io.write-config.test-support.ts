@@ -7,7 +7,6 @@ export function createConfigWriteHomeFixture(makeHome: (prefix: string) => Promi
     const home = await makeHome("case");
     return withEnvAsync(
       createPathResolutionEnv(home, {
-        // Env-only state readers and global write metadata must share the injected IO home.
         OPENCLAW_CONFIG_PATH: undefined,
         OPENCLAW_DEFER_SHELL_ENV_FALLBACK: undefined,
         OPENCLAW_LOAD_SHELL_ENV: undefined,

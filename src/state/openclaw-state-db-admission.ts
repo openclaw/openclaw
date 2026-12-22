@@ -28,7 +28,6 @@ function getStateSchemaFacts(database: EngineConnection) {
     : getAdmittedSqliteSchemaFacts(database);
 }
 
-/** PostgreSQL admits the current schema; SQLite may still expose a pre-feature version. */
 export function isStateSchemaVersionAtLeast(database: EngineConnection, version: number): boolean {
   return (
     isPostgresSqlConnection(database) ||
@@ -73,7 +72,6 @@ type StateSchemaAdmission<Value> = {
   admissionId: string;
 };
 
-/** Row-backed metadata is valid only for its admitted schema, even if replacement DDL has the same shape. */
 export function createStateSchemaAdmission<Value>(
   name: string,
   read: SqliteDatabaseAdmissionKey<Value>["read"],
@@ -193,7 +191,6 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
     !isPostgresSqlConnection(database) &&
     currentSchema?.admissionId !== schema.admissionId
   ) {
-    // An unknown or historical snapshot cannot borrow the current catalog's marker.
     return undefined;
   }
   const facts = history ?? getSqliteDatabaseAdmission(database, versionKey);
@@ -206,13 +203,12 @@ export function getStateSchemaVersionAdmission(database: EngineConnection) {
   return facts;
 }
 
-/** A cold snapshot may discover historical facts without replacing a newer publication. */
 export function rememberStateSchemaVersionAdmission(
   database: EngineConnection,
   facts: StateSchemaVersionFacts,
 ): void {
   const schema = getStateSchemaFacts(database);
-  if (!schema) {
+  if (!schema || ("userVersion" in schema && schema.userVersion !== facts.userVersion)) {
     return;
   }
   rememberConnectionVersion(database, { schema, facts });
@@ -238,11 +234,6 @@ export function publishStateSchemaVersionAdmission(
   }
 }
 
-/**
- * A peer process (the Gateway's update-run watcher) may publish the deferred
- * 2026.9.2 schema version after this connection admitted its floor. Adopt it
- * only when the header and metadata both read current inside this connection.
- */
 export function adoptPeerPublishedStateSchemaVersion(
   database: DatabaseSync,
   metadata: { schema_version?: unknown } | undefined,
@@ -260,12 +251,10 @@ export function adoptPeerPublishedStateSchemaVersion(
   return true;
 }
 
-/** Runtime shape and integrity are physical-file facts, independent of live write authority. */
 export function getStateRuntimeSchemaAdmission(database: EngineConnection) {
   return runtimeAdmission.get(database);
 }
 
-/** Read the owner's published readiness without opening or checking the pathname again. */
 export function isStateRuntimeSchemaReadyAtPath(pathname: string): boolean {
   return runtimeAdmission.peek(pathname)?.startupReady === true;
 }

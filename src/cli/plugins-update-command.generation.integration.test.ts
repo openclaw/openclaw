@@ -124,7 +124,6 @@ function withInstalledPlugin(
 
 it("publishes the replacement Doctor config when a ClawHub update reuses the installed path", async () => {
   await withInstalledPlugin("clawhub", async ({ state, config, previous, root }) => {
-    // Load the old contract before replacement to exercise generation invalidation.
     expect(
       await readPluginDoctorContracts({
         config,
@@ -181,7 +180,6 @@ it.each([
 
 it("persists a missing-payload same-version reinstall and reports a plugin change", async () => {
   await withInstalledPlugin("npm", async ({ state, config, previous, root }) => {
-    // Consent has separate staged-artifact coverage; keep this record identity unchanged.
     vi.spyOn(UpdateConsent, "preparePluginUpdateCapabilityConsent").mockReturnValue({
       onPluginArtifactAccept: async () => {},
       onBeforePluginArtifactCommit: async () => {},

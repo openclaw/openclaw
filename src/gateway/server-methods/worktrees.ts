@@ -30,7 +30,10 @@ import {
 import { captureWorktreeRunEndContext } from "../../agents/worktrees/run-end-lifecycle.js";
 import { managedWorktrees, WorktreeSnapshotError } from "../../agents/worktrees/service.js";
 import type { SessionWorktreeRecoveryTarget } from "../../agents/worktrees/session-recovery.js";
-import type { ManagedWorktreeRecord } from "../../agents/worktrees/types.js";
+import type {
+  ManagedWorktreeRecord,
+  ManagedWorktreeRunEndCleanup,
+} from "../../agents/worktrees/types.js";
 import {
   captureSessionActorStorageOwner,
   readCapturedSessionActorEntry,
@@ -44,7 +47,14 @@ import { ADMIN_SCOPE } from "../operator-scopes.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
 import { resolveSessionMutationAuthorizationAsync } from "../session-sharing-authorization-async.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "../session-utils-store-worker.js";
-import { requestGatewayWorktreeMaintenance } from "../worktree-maintenance.js";
+import {
+  resolveAuthorizedWorktreeRepository,
+  resolveWriteScopedWorktreeRepository,
+} from "../worktree-authorization.js";
+import {
+  requestGatewayWorktreeMaintenance,
+  WorktreeCleanupRetryConflictError,
+} from "../worktree-maintenance.js";
 import {
   captureLocalStateMutationGuard,
   localStateOwnerChangedError,
@@ -56,7 +66,6 @@ import type {
   GatewayRequestHandlers,
 } from "./types.js";
 import type { Validator } from "./validation.js";
-import { resolveWorkspacePathContainment } from "./workspace-path-containment.js";
 
 function publicWorktreeRecord(
   { gcRetry: _gcRetry, ...record }: ManagedWorktreeRecord,
@@ -68,8 +77,11 @@ function publicWorktreeRecord(
   return record;
 }
 
-function invalidParams(respond: Parameters<GatewayRequestHandlers[string]>[0]["respond"]): void {
-  respondError(respond, ErrorCodes.INVALID_REQUEST, "invalid worktrees parameters", {
+function invalidParams(
+  respond: Parameters<GatewayRequestHandlers[string]>[0]["respond"],
+  message = "invalid worktrees parameters",
+): void {
+  respondError(respond, ErrorCodes.INVALID_REQUEST, message, {
     details: { mutationAccepted: false },
   });
 }
@@ -106,21 +118,6 @@ function captureWorktreeMutationGuard(
   }
 }
 
-/** Repository roots a write-scoped client may name; other host paths need operator.admin. */
-async function resolveWriteScopedRepoRoot(
-  repoRoot: string,
-  cfg: OpenClawConfig,
-): Promise<string | undefined> {
-  const containment = await resolveWorkspacePathContainment(repoRoot, cfg);
-  // A stored project row authorizes its canonical repo root for write-scoped clients.
-  return containment?.path ?? (await resolveRecordedProjectByRoot(repoRoot))?.repoRoot;
-}
-
-/**
- * Admits a live managed worktree as a source checkout for a write-scoped client that could
- * create one from the same repository. Session-owned worktrees stay with their conversation,
- * so naming a path never borrows another chat's work.
- */
 export async function resolveWriteScopedManagedWorktree(
   requestedPath: string,
   cfg: OpenClawConfig,
@@ -134,7 +131,9 @@ export async function resolveWriteScopedManagedWorktree(
   if (!record || record.ownerKind === "session") {
     return undefined;
   }
-  return (await resolveWriteScopedRepoRoot(record.repoRoot, cfg)) ? record.path : undefined;
+  return (await resolveWriteScopedWorktreeRepository(record.repoRoot, cfg))
+    ? record.path
+    : undefined;
 }
 
 async function resolveAuthorizedRepoRoot(
@@ -142,19 +141,14 @@ async function resolveAuthorizedRepoRoot(
   opts: Parameters<GatewayRequestHandlers[string]>[0],
 ): Promise<string | undefined> {
   const scopes = Array.isArray(opts.client?.connect.scopes) ? opts.client.connect.scopes : [];
-  if (scopes.includes(ADMIN_SCOPE)) {
-    return repoRoot;
-  }
-  const authorizedRoot = await resolveWriteScopedRepoRoot(
+  const authorizedRoot = await resolveAuthorizedWorktreeRepository(
     repoRoot,
     opts.context.getRuntimeConfig(),
+    scopes,
   );
   if (authorizedRoot) {
     return authorizedRoot;
   }
-  // Shared structured missing-scope contract (same shape as fs.listDir and
-  // sessions.groups.update) so clients can distinguish an authorization denial
-  // from a repository inspection failure instead of parsing prose.
   opts.respond(
     false,
     undefined,
@@ -302,7 +296,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       ...(params.profiles?.length ? { profiles: params.profiles } : {}),
       ...(commitGuard ? { commitGuard, signal: opts.signal } : {}),
       ownerKind: "manual",
-      // Repository hooks and .openclaw/worktree-setup.sh execute repo code.
       runSetupScript: scopes.includes(ADMIN_SCOPE),
     });
     commitGuard?.();
@@ -315,6 +308,17 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       (params.ifLossless && params.retryPreserved)
     ) {
       invalidParams(respond);
+      return;
+    }
+    if (params.ownerCleanup && !params.ifLossless) {
+      invalidParams(respond, "ownerCleanup requires ifLossless: true");
+      return;
+    }
+    if (
+      params.ownerCleanup &&
+      params.ownerCleanup.terminalBefore > Date.now() - 24 * 60 * 60 * 1000
+    ) {
+      invalidParams(respond, "ownerCleanup.terminalBefore must be at least 24 hours in the past");
       return;
     }
     const commitGuard = captureWorktreeMutationGuard(params.expectedOwnerId, opts);
@@ -330,7 +334,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         recorded = true;
       },
     };
-    // Error replies that disclose a recorded removal need the same owner check as success.
     const respondCurrent: typeof respond = (...args) => {
       try {
         commitGuard?.();
@@ -343,11 +346,24 @@ export const worktreesHandlers: GatewayRequestHandlers = {
     let payload: Parameters<typeof respond>[1];
     try {
       if (params.ifLossless) {
-        const removed = await managedWorktrees.removeIfLossless(id, guard);
-        readingCleanupStatus = true;
-        const cleanup = (await managedWorktrees.listRegistryRecords()).find(
-          (record) => record.id === id,
-        )?.runEndCleanup;
+        let cleanup: ManagedWorktreeRunEndCleanup | undefined;
+        const removed = await managedWorktrees.removeIfLossless(
+          id,
+          params.ownerCleanup
+            ? {
+                ...guard,
+                ownerCleanup: params.ownerCleanup,
+                onCleanup: (outcome) => {
+                  cleanup = outcome;
+                },
+              }
+            : guard,
+        );
+        if (!params.ownerCleanup) {
+          readingCleanupStatus = true;
+          cleanup = (await readRegistryWorktree(captureWorktreeRunEndContext(process.env), id))
+            ?.runEndCleanup;
+        }
         payload = { removed, ...(cleanup ? { cleanup } : {}) };
       } else {
         const result = await managedWorktrees.remove({
@@ -368,12 +384,12 @@ export const worktreesHandlers: GatewayRequestHandlers = {
             };
       }
     } catch (error) {
-      // Snapshot failures are a structured outcome: clients decide whether
-      // to retry with force instead of sniffing error strings.
       if (error instanceof WorktreeSnapshotError && !params.expectedOwnerId) {
         respond(true, { removed: false, snapshotError: error.snapshotError }, undefined);
         return;
       }
+      const { UnstagedWorkspacePathError } =
+        await import("../worker-environments/local-workspace-checkpoint.js");
       const context = readingCleanupStatus
         ? "Cleanup status could not be read."
         : "Finalization reported an error.";
@@ -383,7 +399,9 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       respondError(recorded ? respondCurrent : respond, ErrorCodes.UNAVAILABLE, message, {
         ...(error instanceof WorktreeSnapshotError
           ? { details: { snapshotError: error.snapshotError } }
-          : {}),
+          : !recorded && error instanceof UnstagedWorkspacePathError
+            ? { details: { code: "WORKSPACE_STAGE_CURRENT_PATH_UNSAFE" } }
+            : {}),
         retryable: false,
       });
       return;
@@ -410,7 +428,6 @@ export const worktreesHandlers: GatewayRequestHandlers = {
         ? await resolveMissingSessionWorktreeRecoveryTarget(opts, id, requestedSessionKey)
         : undefined;
     if (nonAdminClient) {
-      // Admission lets operator.sessions.write through; only the owning session's writer restores.
       const ownerSessionKey =
         existingRecord?.ownerKind === "session"
           ? existingRecord.ownerId
@@ -516,10 +533,22 @@ export const worktreesHandlers: GatewayRequestHandlers = {
       return;
     }
     commitGuard?.();
-    const receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
-      jobId: params.jobId,
-      retryDeferred: params.retryDeferred,
-    });
+    let receipt;
+    try {
+      receipt = requestGatewayWorktreeMaintenance(context.getRuntimeConfig, {
+        jobId: params.jobId,
+        retryDeferred: params.retryDeferred,
+      });
+    } catch (error) {
+      if (!(error instanceof WorktreeCleanupRetryConflictError)) {
+        throw error;
+      }
+      respondError(respond, ErrorCodes.UNAVAILABLE, error.message, {
+        details: { mutationAccepted: false },
+        retryable: false,
+      });
+      return;
+    }
     respond(true, receipt, undefined);
   }),
   "worktrees.recoverFile": worktreeHandler(

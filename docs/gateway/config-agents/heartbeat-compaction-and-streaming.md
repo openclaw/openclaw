@@ -67,11 +67,11 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
     defaults: {
       compaction: {
         enabled: true, // compact before a request that would not fit (default: true)
-        idle: false, // summarize idle large sessions while warm, apply on a cold return (default: false)
+        idle: true, // summarize idle large sessions while warm, apply on a cold return (default: true)
         keepRecentTokens: 20000,
         timeoutSeconds: 180,
         postIndexSync: "async", // off | async | await
-        maxActiveTranscriptBytes: "20mb", // Codex fresh-thread seed limit
+        maxActiveTranscriptBytes: "20mb", // fresh-thread seed and model-switch history limit
         notifyUser: true, // start/complete and memory-flush notices (default: false)
         memoryFlush: {
           enabled: true,
@@ -87,11 +87,11 @@ inherited credentials and `agents.defaults.sessionStore.agentId` for retired
 Compaction replaces older history with one checkpoint that has fixed sections, a stated budget, and the user's own messages quoted verbatim. It runs on the session's own model. See [Compaction](/concepts/compaction).
 
 - `enabled`: when `false`, disables compaction before model requests. Overflow-recovery compaction and manual `/compact` remain available. Default: `true`.
-- `idle`: when `true`, keep-warm precomputes a summary while an idle session's prompt cache is still warm, and the session compacts with it only if it returns after the cache expired. It applies to sessions of at least 150,000 prompt tokens, after two keep-warm prewarms. `promptCacheKeepWarm: false`, `enabled: false` or a context engine that owns compaction turn it off; turning `idle` off discards a summary already held. Idle compaction skips the pre-compaction memory flush. In the Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**. Default: `false`. See [Idle summary](/reference/prompt-caching#idle-summary).
+- `idle`: when `true` (the default), keep-warm precomputes a summary while an idle session's prompt cache is still warm, and the session compacts with it only if it returns after the cache expired. It applies to sessions of at least 150,000 prompt tokens, after two keep-warm prewarms. `promptCacheKeepWarm: false`, `enabled: false` or a context engine that owns compaction turn it off; turning `idle` off discards a summary already held. The held summary is stored on the session row, so it survives a Gateway restart. Without an applicable summary, a cold return of such a session gets a bounded context handoff view instead of the whole history when the view cuts it by at least 15%, and once its latest prompt is again at least 150,000 tokens, its next idle summary is written from that view; `idle: false` turns that off too. The pre-compaction memory flush runs right after the summary, while the cache is still warm. In the Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**. Default: `true`. See [Idle summary](/reference/prompt-caching#idle-summary).
 - `keepRecentTokens`: how much of the most recent conversation stays verbatim after the checkpoint. Default: `20000`.
 - `timeoutSeconds`: how long a built-in compaction model request may go without progress. Each request start and each streamed output token refreshes the window, so a slow request that keeps streaming finishes while a silent one is aborted after one window. The complete compaction stops after 10 windows even if it keeps streaming. Plugin-owned compaction keeps one window unless the engine explicitly declares `"onProgress"` in `info.acceptedHostParams` and reports progress through the supplied callback. Default: `180`.
 - `postIndexSync`: post-compaction session-memory reindex mode. Default: `"async"`. Use `"await"` for strongest freshness, `"async"` for lower compaction latency, or `"off"` only when session-memory sync is handled elsewhere.
-- `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. Bounds history seeds for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness-runtime/compaction). Unset or `0` disables it.
+- `maxActiveTranscriptBytes`: optional positive bytes or a size string such as `"20mb"`. Bounds history seeds for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness/compaction), and narrows the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). Unset or `0` disables it.
 - `notifyUser`: when `true`, sends brief notices when compaction starts and completes, and when a pre-compaction memory flush is exhausted so the reply continues in a degraded state. Default: `false`. A degraded-checkpoint warning is always shown, regardless of this setting.
 - `memoryFlush`: silent agentic turn before compaction to store durable memories. It uses the active session model and its normal fallback chain. `enabled` defaults to `true`; `softThresholdTokens` (default `4000`) runs the flush when context is that many tokens from the compaction threshold; `forceFlushTranscriptBytes` (default `"2mb"`, `0` disables) forces it when the model-visible history reaches that size even if token counters are stale. File-arm providers require writable workspace access; tools-arm providers do not.
 
@@ -147,7 +147,8 @@ See [Session Pruning](/concepts/session-pruning) for behavior details.
 
 Keeps the prompt cache of an idle interactive session warm. Shortly before the
 provider's known cache lifetime ends, the Gateway sends one read-only prewarm
-request that reads the session's cached prefix and generates no output, so the
+request that reads the session's cached prefix and generates no output (one
+token on Chat Completions routes), so the
 next turn reads the cache instead of rewriting the whole prompt. On by default.
 
 ```json5

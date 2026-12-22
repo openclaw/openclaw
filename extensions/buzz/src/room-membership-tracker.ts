@@ -160,7 +160,6 @@ export async function createBuzzRoomMembershipTracker(params: {
       if (state.generation !== generation || !refreshed) {
         continue;
       }
-      // A live roster may have advanced while this query was in flight.
       const current = memberships.get(channelId);
       if (current && isNewerBuzzRevision(current, refreshed)) {
         refreshed = current;
@@ -237,14 +236,11 @@ export async function createBuzzRoomMembershipTracker(params: {
     }
     const restoring = restoringRooms.get(channelId);
     if (restoring?.historical) {
-      // The post-EOSE snapshot reconciles history without treating reverse-order changes as current.
       return undefined;
     }
     if (restoring) {
       restoring.generation += 1;
     }
-    // System events invalidate membership; the relay-signed roster decides the
-    // final state. Removals deny immediately, while joins wait for confirmation.
     const expected = change.type === "member_joined" ? "present" : "absent";
     const pending = pendingMemberships.get(channelId) ?? new Map<string, ExpectedMembership>();
     pending.set(change.targetPublicKey, expected);
@@ -267,7 +263,6 @@ export async function createBuzzRoomMembershipTracker(params: {
     const channelId = event.tags.find((tag) => tag[0] === "h")?.[1];
     const restoring = channelId ? restoringRooms.get(channelId) : undefined;
     if (restoring && isBuzzInboundMessageKind(event.kind)) {
-      // Re-query this bounded range after roster reconciliation; do not commit it to replay yet.
       restoring.until = Math.max(restoring.until ?? event.created_at, event.created_at);
       return;
     }
@@ -339,7 +334,6 @@ export async function createBuzzRoomMembershipTracker(params: {
         params.relay.close();
       }, MEMBERSHIP_READY_TIMEOUT_MS);
       params.signal?.addEventListener("abort", onAbort, { once: true });
-      // System changes precede message history so revoked senders cannot enter the queue.
       const filters: Filter[] = [
         {
           kinds: [BUZZ_ROOM_SYSTEM_KIND, BUZZ_ROOM_METADATA_EDIT_KIND],
@@ -402,7 +396,6 @@ export async function createBuzzRoomMembershipTracker(params: {
               }
             },
           },
-          // Buzz routes on #h while signed rosters retain #d for client validation.
           filters.map((filter) => Object.assign({}, filter, { "#h": [channelId] })),
         );
       } catch (error) {
@@ -411,7 +404,6 @@ export async function createBuzzRoomMembershipTracker(params: {
     });
   };
 
-  // Initial readiness has a fixed denominator; later grants own their own EOSE waiter.
   const initialSubscriptions: Promise<void>[] = [];
   try {
     for (const channelId of initialRoomIds) {
@@ -525,8 +517,6 @@ export async function createBuzzRoomMembershipTracker(params: {
                       return historyPage.overLimit ? "timestamp-over-limit" : "complete";
                     }
 
-                    // NIP-01 has only a second-resolution time cursor. Split an overfull range
-                    // until every query fits; only a single overfull second is irreducible.
                     const midpoint = Math.floor((range.since + range.until) / 2);
                     const newer = await drainBuzzRoomHistoryRange({
                       ...range,
@@ -619,7 +609,6 @@ export async function createBuzzRoomMembershipTracker(params: {
                 ) {
                   throw error;
                 }
-                // Reservation and query permits have settled before this room waits.
                 await sleepWithAbort(error.retryAfterMs, params.signal);
               }
             }
@@ -661,13 +650,11 @@ export async function createBuzzRoomMembershipTracker(params: {
       }
       replaceMembership(refreshed);
       params.signal?.throwIfAborted();
-      // Once subscribed, even a pre-EOSE downgrade must revoke the account generation.
       skippedRooms.delete(channelId);
       const restoring: RestoringRoom = { historical: true, generation: 0 };
       restoringRooms.set(channelId, restoring);
       await subscribeRoom(channelId);
       while (!params.signal?.aborted) {
-        // Live invalidations keep their existing bounded refresh and immediate sender denial.
         const refresh = refreshes.get(channelId);
         if (refresh) {
           await refresh.promise;

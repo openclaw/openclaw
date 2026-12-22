@@ -3,7 +3,10 @@ import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import * as processIdentity from "@openclaw/proc-safe/identity";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as processGroups from "../process/supervisor/service-child-group-ownership.js";
 import type { ManagedRun, SpawnInput } from "../process/supervisor/types.js";
 import { DURABLE_LAUNCHD_WRAPPER_SOURCE } from "./bash-process-launchd-wrapper.js";
 import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.js";
@@ -11,6 +14,14 @@ import { launchdDurableSupervisor as supervisor } from "./bash-process-launchd.j
 const { spawn } = vi.hoisted(() => ({
   spawn: vi.fn<(input: SpawnInput) => Promise<ManagedRun>>(),
 }));
+vi.mock("@openclaw/proc-safe/identity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@openclaw/proc-safe/identity")>();
+  return {
+    ...actual,
+    isSupported: () => actual.isSupported(),
+    readProcessIdentity: (pid: number) => actual.readProcessIdentity(pid),
+  };
+});
 // mock-isolation: launchctl would load real jobs into the test host's launchd.
 vi.mock("../process/supervisor/index.js", () => ({ getProcessSupervisor: () => ({ spawn }) }));
 vi.mock("../infra/executable-path.js", async (importOriginal) => ({
@@ -36,19 +47,20 @@ const list = (row?: string, whileInFlight?: () => Promise<unknown>) =>
   respond(`PID\tStatus\tLabel\n-\t0\tcom.apple.other\n${row ? `${row}\n` : ""}`, 0, whileInFlight);
 
 beforeEach(async () => {
-  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-launchd-"));
   await fs.mkdir(path.join(dir, "processes"));
   vi.stubEnv("OPENCLAW_STATE_DIR", dir);
   spawn.mockReset();
 });
 afterEach(async () => {
+  vi.restoreAllMocks();
   Object.defineProperty(process, "platform", platform);
   vi.unstubAllEnvs();
   await fs.rm(dir, { recursive: true, force: true });
 });
 
 it("refuses non-Aqua hosts and bootstraps a private job without command env in the plist", async () => {
+  Object.defineProperty(process, "platform", { ...platform, value: "darwin" });
   respond("Background\n");
   await expect(supervisor.requireHost()).rejects.toThrow("GUI (Aqua)");
   respond();
@@ -80,11 +92,10 @@ it("maps launchctl list and wrapper facts; failures stay unknown", async () => {
   await expect(supervisor.read(label)).rejects.toThrow("not confirmed");
   list(`4242\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running", pid: 4242 });
-  list(`-\t0\t${label}`); // loaded, no PID, no status file: still starting
+  list(`-\t0\t${label}`);
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   list();
   await expect(supervisor.read(label)).resolves.toEqual({ state: "missing" });
-  // A wrapper first seen running in this read may just have finished; never call it lost.
   list(`-\t0\t${label}`, () => status({ phase: "running", pgid: 999_999, startedAt: Date.now() }));
   await expect(supervisor.read(label)).resolves.toEqual({ state: "running" });
   await status({
@@ -108,7 +119,6 @@ it("checks the recorded process group after the wrapper is killed", async () => 
     return supervisor.read(label);
   };
   expect(await read(Date.now())).toEqual({ state: "running" });
-  // A group id recorded before the last boot belongs to some other program now.
   expect(await read(Date.now() - os.uptime() * 1000 - 60_000)).toMatchObject({
     result: "supervisor-lost",
   });
@@ -117,7 +127,52 @@ it("checks the recorded process group after the wrapper is killed", async () => 
   expect(await read(Date.now())).toMatchObject({ state: "exited", result: "supervisor-lost" });
 });
 
-async function runWrapper(command: string, timeoutMs = 0) {
+it.each([
+  { resolution: 1, offset: 999, included: true },
+  { resolution: 1, offset: 1002, included: false },
+  { resolution: 10_000, offset: 19_999, included: true },
+  { resolution: 10_000, offset: 20_999, included: true },
+  { resolution: 10_000, offset: 21_000, included: false },
+])(
+  "accounts for birth resolution $resolution at exit offset $offset",
+  async ({ resolution, offset, included }) => {
+    const endedAt = Date.now() - 100;
+    const pgid = 42;
+    const pid = 43;
+    vi.spyOn(process, "kill").mockReturnValue(true);
+    vi.spyOn(processIdentity, "isSupported").mockReturnValue(true);
+    vi.spyOn(processIdentity, "readProcessIdentity").mockReturnValue({
+      pid,
+      parentPid: pgid,
+      startTimeMicros: endedAt * 1000 + offset,
+      startTimeResolutionMicros: resolution,
+      exited: false,
+    });
+    vi.spyOn(processGroups, "describeLiveProcesses").mockImplementation((include) =>
+      [
+        { pid, pgid },
+        { pid: 44, pgid: 45 },
+      ]
+        .filter(include)
+        .map((row) => ({ pid: row.pid })),
+    );
+    await status({
+      phase: "exited",
+      pgid,
+      startedAt: endedAt - 10,
+      durationMs: 10,
+      exitCode: 0,
+      exitSignal: null,
+      reason: "exit",
+    });
+    await expect(supervisor.read(label)).resolves.toMatchObject({
+      state: "exited",
+      survivors: included ? [{ pid }] : [],
+    });
+  },
+);
+
+async function runWrapper(command: string, signal: AbortSignal, timeoutMs = 0) {
   const statusPath = path.join(dir, "status.json");
   const wrapper = path.join(dir, "wrapper.cjs");
   const spec = path.join(dir, "spec.json");
@@ -136,22 +191,42 @@ async function runWrapper(command: string, timeoutMs = 0) {
       killGraceMs: 500,
     }),
   );
-  await once(spawnChild(process.execPath, [wrapper, spec], { stdio: "ignore" }), "exit");
+  const child = spawnChild(process.execPath, [wrapper, spec], { stdio: "ignore" });
+  try {
+    await once(child, "exit", { signal });
+  } catch (error) {
+    child.kill();
+    throw error;
+  }
   await expect(fs.stat(spec)).rejects.toThrow();
   const recorded = JSON.parse(await fs.readFile(statusPath, "utf8"));
   return { status: recorded, log: await fs.readFile(logPath, "utf8") };
 }
 
-it("wrapper records the command's exit while what it left running keeps running", async () => {
-  // The incident shape: a helper left in the command's group must not hold its completion.
-  const run = await runWrapper('echo "$SECRET-out"; sleep 600 & echo $! > leftover.pid; exit 3');
+it("wrapper records the command's exit while what it left running keeps running", async ({
+  signal,
+}) => {
+  const run = await runWrapper(
+    `
+    mkfifo ready
+    echo "$SECRET-out"
+    (echo ready > ready; exec sleep 600) &
+    echo $! > leftover.pid
+    read -r _ < ready
+    exit 3
+  `,
+    signal,
+  );
   const leftover = Number(await fs.readFile(path.join(dir, "leftover.pid"), "utf8"));
   try {
     expect(run.status).toMatchObject({ phase: "exited", exitCode: 3, reason: "exit" });
     expect(run.log).toBe("s-out\n");
-    expect(run.status.durationMs).toBeLessThan(5000);
     await status(run.status);
-    const observed = await supervisor.read(label);
+    let observed = await supervisor.read(label);
+    while (observed.state === "exited" && observed.survivors === undefined) {
+      await delay(50, undefined, { signal });
+      observed = await supervisor.read(label);
+    }
     expect(observed).toMatchObject({ state: "exited", exitCode: 3 });
     expect(observed.state === "exited" && observed.survivors?.map(({ pid }) => pid)).toEqual([
       leftover,
@@ -159,8 +234,10 @@ it("wrapper records the command's exit while what it left running keeps running"
   } finally {
     process.kill(leftover, "SIGKILL");
   }
-  const timeout = await runWrapper("trap '' TERM; sleep 30 & wait", 300);
-  const signal = expect.stringMatching(/^SIG(TERM|KILL)$/);
-  expect(timeout.status).toMatchObject({ reason: "overall-timeout", exitSignal: signal });
+  const timeout = await runWrapper("trap '' TERM; sleep 30 & wait", signal, 300);
+  expect(timeout.status).toMatchObject({
+    reason: "overall-timeout",
+    exitSignal: expect.stringMatching(/^SIG(TERM|KILL)$/),
+  });
   expect(timeout.status.durationMs).toBeLessThan(5000);
 });

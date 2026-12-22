@@ -242,7 +242,6 @@ it.each([
               patch = await input.afterCreate!(context);
             } finally {
               if (failure === "import") {
-                // The import fault must not alter schema admission during rollback.
                 openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
                   "DROP TRIGGER reject_import",
                 );
@@ -339,7 +338,6 @@ it.each([
       });
 
       if (failure === "import") {
-        // Allow the child header so the callback captures identity before imported messages fail.
         openOpenClawAgentDatabase({ agentId: "main" }).db.exec(
           "CREATE TRIGGER reject_import BEFORE INSERT ON transcript_events WHEN NEW.navigation_type = 'message' BEGIN SELECT RAISE(ABORT, 'injected import failure'); END",
         );

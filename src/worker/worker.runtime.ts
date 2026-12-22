@@ -9,6 +9,10 @@ import { WORKER_GATEWAY_TOOLS_PROTOCOL_FEATURE } from "../../packages/gateway-pr
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
+import {
+  WORKER_TURN_STEER_PROTOCOL_FEATURE,
+  WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE,
+} from "../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { waitForExecScope } from "../agents/bash-process-registry.js";
 import type { ComputerContextEpoch } from "../agents/tools/computer-tool.js";
 import { withExecRequestTurn } from "../infra/exec-request-context.js";
@@ -18,6 +22,7 @@ import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { supportsNodeWorkerProcessOwner } from "../process/supervisor/service-child-protocol.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import type { WorkerBrowserRuntime } from "./browser-runtime.js";
+import { createWorkerTurnSteeringSource } from "./embedded-agent-steering.js";
 import { prepareWorkerGitHubEnvironment } from "./github-binding.runtime.js";
 import { buildWorkerConnectParams, type WorkerLaunchDescriptor } from "./launch-descriptor.js";
 import {
@@ -31,7 +36,7 @@ import { createWorkerConnection, type WorkerConnectionState } from "./worker-con
 import { createWorkerExecApprovalTransport } from "./worker-exec-approval.js";
 import type { WorkerLocalMcpCall } from "./worker-local-mcp.js";
 import { WorkerNodeLostError } from "./worker-node-loss.js";
-import type { WorkerRuntimeResult } from "./worker-process-protocol.js";
+import type { WorkerRuntimeResult, WorkerTurnTerminalEvidence } from "./worker-process-protocol.js";
 import { WorkerInferenceProxyClient } from "./worker-rpc-inference-client.js";
 import { WorkerLiveEventClient } from "./worker-rpc-live-event-client.js";
 import { WorkerTranscriptCommitClient } from "./worker-rpc-transcript-client.js";
@@ -62,10 +67,7 @@ async function assertWorkerDirectory(pathname: string, label: string): Promise<s
   return resolved;
 }
 
-/** Holds process-local state until every command owned by this environment has exited. */
 export async function createWorkerRuntimeEnvironment(sessionId: string) {
-  // The dedicated node supplies this process-local transport outside the descriptor.
-  // Register again in the worker process before any turn can emit diagnostics.
   if (process.env.IDENTITY_HEADER) {
     registerSecretValueForRedaction(process.env.IDENTITY_HEADER);
   }
@@ -74,8 +76,6 @@ export async function createWorkerRuntimeEnvironment(sessionId: string) {
   const previousStateDir = process.env.OPENCLAW_STATE_DIR;
   const previousConfigPath = process.env.OPENCLAW_CONFIG_PATH;
   const scopeKey = `worker:${sessionId}`;
-  // Portable POSIX workers need command owners that survive worker loss.
-  // Native PTY and external backends retain their transport cleanup contracts.
   const cleanupScope = getProcessSupervisor().acquireScopeCleanup(scopeKey, {
     processTree:
       typeof WORKER_DEPLOY_BUILD === "boolean" &&
@@ -91,21 +91,16 @@ export async function createWorkerRuntimeEnvironment(sessionId: string) {
     stateDir,
     close: () =>
       (closing ??= (async () => {
-        // Even uncertain process cleanup must join the known finalizers before
-        // reporting failure; those callbacks still own this environment's state.
         const settled = await Promise.allSettled([cleanupScope(), waitForExecScope(scopeKey)]);
         const failed = settled.find((result) => result.status === "rejected");
         if (failed?.status === "rejected") {
           throw failed.reason;
         }
-        // Exec finalizers can open state; release its handle before Windows removes the file.
         const { closeOpenClawStateDatabaseByPathAsync } =
           await import("../state/openclaw-state-db-cache.js");
         await closeOpenClawStateDatabaseByPathAsync(
           resolveOpenClawStateSqlitePath({ OPENCLAW_STATE_DIR: stateDir }),
         );
-        // Process completion writes its task outcome into this environment's state.
-        // Restore the ambient directory only after those callbacks have settled.
         if (previousStateDir === undefined) {
           delete process.env.OPENCLAW_STATE_DIR;
         } else {
@@ -132,7 +127,6 @@ export async function loadWorkerTurnRuntime() {
   try {
     return await Promise.all(imports);
   } finally {
-    // Module evaluation must finish before the caller restores the worker environment.
     await Promise.allSettled(imports);
   }
 }
@@ -144,12 +138,11 @@ export async function runWorkerDescriptor(
     onConnectionFailure?: (cause: string | undefined) => void;
     browserRuntime?: WorkerBrowserRuntime;
     localMcp?: WorkerLocalMcpCall;
-    /** Supplied by the managed process owner, which closes state after its final turn. */
     environmentStateDir?: string;
     nativeInference?: NativeInferenceStartup;
     nodeExecution?: NodeExecutionContext;
-    /** Managed device folders retain the node-approved canonical target across startup. */
     assertWorkspaceCurrent?: () => void;
+    terminalEvidence?: boolean;
   } = {},
 ): Promise<WorkerRuntimeResult> {
   if (
@@ -191,6 +184,7 @@ export async function runWorkerDescriptor(
   let nativeRuntime: NativeRuntime | undefined;
   let turnStarted = false;
   let resultFenceAcked = false;
+  let terminalEvidence: WorkerTurnTerminalEvidence = {};
   let forcedStopTimer: NodeJS.Timeout | undefined;
   let githubGeneration: number | undefined;
   let githubRefresh: Awaited<ReturnType<typeof prepareWorkerGitHubEnvironment>>;
@@ -217,7 +211,6 @@ export async function runWorkerDescriptor(
       try {
         await githubRefresh.refresh(result.github, assertRefreshCurrent);
       } catch (error) {
-        // Terminal retirement stops credential publication without failing accepted work.
         assertCurrent();
         if (error === retired) {
           return;
@@ -280,11 +273,6 @@ export async function runWorkerDescriptor(
   let githubPreparation: Promise<typeof githubRefresh> | undefined;
   let wasAdmitted = false;
   const unsubscribeState = connection.onStateChange((state) => {
-    if (state.kind === "admitting" && !turnRuntime) {
-      // Queue hello first; rejected admission still joins these imports before cleanup.
-      turnRuntime = Promise.resolve().then(loadWorkerTurnRuntime);
-      void turnRuntime.catch(() => {});
-    }
     if (state.kind === "ready") {
       wasAdmitted = true;
     } else if (state.kind === "fenced") {
@@ -296,16 +284,11 @@ export async function runWorkerDescriptor(
           : state.error,
       );
     } else if (wasAdmitted && descriptor.assignment.inference === "runtime-local") {
-      // Startup may retry before admission. Once admitted, any transport loss
-      // ends local provider authority, even while runtime setup is still awaited.
-      // Reconnection may settle the failed turn; it cannot revive its producer.
       abortController.abort(new WorkerNodeLostError());
     }
   });
 
   try {
-    // Launch the fetch before turn imports can contend with its local setup.
-    // The Gateway-authorized assignment already owns this binding before hello.
     options.assertWorkspaceCurrent?.();
     if (descriptor.assignment.github) {
       githubPreparation = prepareWorkerGitHubEnvironment({
@@ -330,8 +313,6 @@ export async function runWorkerDescriptor(
         return {
           status: "not-started",
           reason: "admission-deadline",
-          // The deadline error message already carries the formatted, redacted
-          // last-failure diagnosis (see WorkerConnection.failAdmissionDeadline).
           errorText: error.message,
         };
       }
@@ -396,6 +377,16 @@ export async function runWorkerDescriptor(
         inference: _inference,
         ...assignment
       } = descriptor.assignment;
+      const steering = hello.protocolFeatures.includes(WORKER_TURN_STEER_PROTOCOL_FEATURE)
+        ? createWorkerTurnSteeringSource({
+            runId: descriptor.assignment.runId,
+            runEpoch: descriptor.admission.ownerEpoch,
+            onFrame: (listener) => connection.onTurnSteer(listener),
+            ...(hello.protocolFeatures.includes(WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE)
+              ? { sendReceipt: (receipt) => connection.rpc.sendTurnSteerReceipt(receipt) }
+              : {}),
+          })
+        : undefined;
       const runTurn = (nativeInference?: NativeRuntimeResolved) => {
         options.assertWorkspaceCurrent?.();
         return withExecRequestTurn(
@@ -425,8 +416,6 @@ export async function runWorkerDescriptor(
                 allowedToolNames: toolAuthority.allowedToolNames,
                 toolSurface,
                 execAuthority: toolAuthority.exec,
-                // A turn with its own GitHub identity must never fall back to the node's Git helper,
-                // including when the worker cannot create a private identity profile.
                 nodeExecution:
                   descriptor.assignment.github && options.nodeExecution?.gitConfigFile
                     ? { ...options.nodeExecution, gitConfigFile: undefined }
@@ -454,6 +443,9 @@ export async function runWorkerDescriptor(
                         });
                       }
                     : undefined,
+                onTerminalEvidence: (evidence) => {
+                  terminalEvidence = evidence;
+                },
                 admitTurn: hello.protocolFeatures.includes(WORKER_TURN_ADMISSION_PROTOCOL_FEATURE)
                   ? async (event, onWritten) => {
                       logWorkerStartupPhase("turn-admit-sent");
@@ -461,8 +453,6 @@ export async function runWorkerDescriptor(
                         "turn-admission",
                         { ...event, runEpoch: descriptor.admission.ownerEpoch },
                         undefined,
-                        // Hooks run sequentially with their own Gateway-enforced deadlines (15 s each),
-                        // so several plugins can exceed the 30 s RPC default; the Gateway always answers.
                         WORKER_TURN_ADMISSION_TIMEOUT_MS,
                         onWritten,
                       );
@@ -473,14 +463,19 @@ export async function runWorkerDescriptor(
                         return false;
                       }
                       transcript.admitInput(response.payload.baseLeafId);
-                      return true;
+                      return response.payload.replyExpectation
+                        ? { replyExpectation: response.payload.replyExpectation }
+                        : {};
                     }
                   : undefined,
+                steering,
                 transcript,
                 live: {
                   enqueuePreview: (event) =>
                     live.enqueuePreview(descriptor.assignment.runId, event),
                   emitTerminal: async (event) => {
+                    // Receipts after the terminal reach a closed owner; stop before it is sent.
+                    steering?.end();
                     await live.emitTerminal(descriptor.assignment.runId, event);
                     resultFenceAcked = true;
                     githubGeneration = undefined;
@@ -542,12 +537,27 @@ export async function runWorkerDescriptor(
       }
       const nodeLost = abortController.signal.reason instanceof WorkerNodeLostError;
       if (nodeLost || (resultFenceAcked && connection.state.kind === "ready")) {
-        return {
-          status: "failed",
-          reason: nodeLost ? "node-lost" : "turn-failed",
+        const transcriptResult = {
           transcriptLeafId: transcript.baseLeafId,
           transcriptNextSeq: transcript.nextSeq,
         };
+        return nodeLost
+          ? { status: "failed", reason: "node-lost", ...transcriptResult }
+          : {
+              status: "failed",
+              reason: "turn-failed",
+              ...transcriptResult,
+              ...(options.terminalEvidence && !options.signal?.aborted
+                ? {
+                    ...(terminalEvidence.toolFailure
+                      ? { toolFailure: terminalEvidence.toolFailure }
+                      : {}),
+                    ...(terminalEvidence.missingAnswer
+                      ? { missingAnswer: terminalEvidence.missingAnswer }
+                      : {}),
+                  }
+                : {}),
+            };
       }
       throw toWorkerRuntimeError(error, "worker session failed");
     }
@@ -562,6 +572,12 @@ export async function runWorkerDescriptor(
       status: "completed",
       transcriptLeafId: transcript.baseLeafId,
       transcriptNextSeq: transcript.nextSeq,
+      ...(options.terminalEvidence && terminalEvidence.cutoffOutcome
+        ? { cutoffOutcome: terminalEvidence.cutoffOutcome }
+        : {}),
+      ...(options.terminalEvidence && terminalEvidence.toolFailure
+        ? { toolFailure: terminalEvidence.toolFailure }
+        : {}),
     };
   } finally {
     if (!turnStarted) {
@@ -576,8 +592,6 @@ export async function runWorkerDescriptor(
     nativeRuntime?.close();
     inference.dispose();
     live.dispose();
-    // The environment/command owner removes profiles after admitted background
-    // commands settle; stop joins credential writes before handing cleanup back.
     await connection.stop();
     await Promise.allSettled([
       turnRuntime,

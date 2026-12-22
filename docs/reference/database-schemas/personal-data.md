@@ -17,6 +17,8 @@ Local shared and personal publication records use the first-use `github_publicat
 
 The companion table leaves both existing local request-table definitions and their receipt digests unchanged. State schema 18 adds `requester_authority_json` to this companion and to repository publication receipts so shared requests retain their original requesting authority. Historical rows stay unbound; terminal receipts remain readable. These optional tables require a version bump because shipped schema validators reject additional columns even when nullable. See [state schema 18](/reference/database-schemas/state-schema-history#state-schema-18) for migration and rollback.
 
+Some publication columns are retained but no longer drive behavior. Current builds write `NULL` to `source_index_tree` in the shared and repository request tables, and write `NULL` to `last_effect` and `effect_state` in the repository and personal tables without reading them. The personal table's required `source_index_tree` stores the accepted workspace tree so its receipt digest stays valid. Existing values are left in place. Dropping these columns needs a table rebuild that shipped schema validators reject, so the drop waits for a later reader floor.
+
 Older builds ignore both the personal request table and identity-scoped credential rows instead of executing a personal request as System. Re-upgrade still enforces original authorization expiry. Unfinished personal publication requires fresh confirmation by the same authenticated owner after a Gateway restart; remote-result reconciliation reuses the original request markers.
 
 Disconnect removes usable local credentials and retains a secret-free disconnected selection to fence stale work. Profile merges preserve target state, including an explicit disconnection; a source connection transfers only when the target has no state, with new selection authority. Credentials stranded by a profile merge performed on an older build require reconnect, not runtime adoption through aliases.
@@ -66,19 +68,40 @@ IDs and imported content, never the text or Gateway ID. A nullable content hash
 records the older app's ID-only recent-message suppression policy; it is not
 proof of a matching body or successful execution.
 
-Old Watch UserDefaults are decoded and reconciled in one SQLite transaction
-whenever the phone prepares its journal. Imported rows and their hash receipts
-commit together before cleanup checks that both source blobs are unchanged.
-This also recovers messages written by an older app after downgrade. Unprovable
-queued text becomes **Needs review**, never an automatic send. Conflicting IDs
-or unseen messages associated with a previously forgotten Gateway preserve the
-source and surface a recovery error instead of discarding or retargeting text.
+The iPhone reconciles a snapshot of both Watch preference blobs in one SQLite
+transaction. Ordinary
+unsent text becomes a **Needs review** row. Disputed text and unseen text from a
+forgotten connection get separate local UUIDs. These rows have no command,
+Gateway ID, route generation or expiry. Their `legacyRecovery` kind carries the
+Gateway ID hash when known, so a pending Forget can finish without deleting them.
 
-Imported text remains until explicit discard or Gateway Forget. Its hash-only
-receipt has no timed expiry and survives both actions, so an identical old
-snapshot cannot resurrect deleted text. This storage grows per legacy ID and is
-removed only by a full onboarding reset, which clears the old UserDefaults
-before deleting client state. New commands and their reply replay instead have
+Each distinct recovered body has a `held:<ID hash>:<content hash>` receipt
+that survives Discard and Forget. At the first dispute, a saved legacy original
+moves to a local UUID. Its former ID holds a text-free tombstone with no expiry,
+linked to the original. Released readers keep that reservation past their
+48-hour duplicate window. Replaying a matching body and recent ID leaves the
+original intact. Discard or Forget removes the original and reservation together.
+If an older reader discards the original, the current journal clears its orphaned
+reservation on the next import.
+
+After committing the snapshot, the iPhone rechecks both preference blobs,
+clears the executable queue and old reply links, and retains the August reader’s
+recent IDs. v2026.12.7 clears both blobs on import, so a subsequent downgrade to
+v2026.8.2 loses those IDs.
+
+Forget imports the queue and stages removal before clearing Access. A failed
+Access cleanup cancels the stage. Bootstrap pairing keeps its preparation in
+memory. The Watch keeps new commands for retry during preparation. Previously
+admitted commands can still receive their saved receipts. If the app stops
+before commit, queued work and drafts survive even when the connection has
+yet to be registered. The commit records the removal,
+clears the old route, and preserves the disputed original and its reserved ID
+in one SQLite transaction. If an erasure encounters a late legacy queue, the
+iPhone requests import immediately and retries cleanup after import commits.
+This also runs on startup without a paired Watch or a Gateway connection.
+Full onboarding reset clears both preference keys and the client databases.
+
+New commands and their reply replay instead have
 an immutable 48-hour deadline. Dismiss hides a completed card without changing
 its receipt, acknowledgment state or deadline; active deliveries cannot be
 discarded or dismissed.
