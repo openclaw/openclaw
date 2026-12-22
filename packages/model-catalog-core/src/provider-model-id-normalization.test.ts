@@ -46,16 +46,17 @@ it.each([staticId, configuredId])("strips the native Anthropic prefix through %s
 
 it("resolves Anthropic aliases while keeping version pins", () => {
   for (const [alias, model] of Object.entries({
-    opus: "claude-opus-5-5",
+    opus: "claude-opus-5-6",
     "opus-5.5": "claude-opus-5-5",
     "opus-5.6": "claude-opus-5-6",
     "anthropic/opus-5-6": "claude-opus-5-6",
     "sonnet-5.6": "claude-sonnet-5-6",
     "sonnet-5-6": "claude-sonnet-5-6",
-    "anthropic/opus": "claude-opus-5-5",
+    "anthropic/opus": "claude-opus-5-6",
     "claude-opus-5": "claude-opus-5",
     "opus-5": "claude-opus-5",
-    sonnet: "claude-sonnet-5-5",
+    sonnet: "claude-sonnet-5-6",
+    "sonnet-5.5": "claude-sonnet-5-5",
     fable: "claude-fable-5-1",
     haiku: "claude-haiku-5-5",
     "opus-4.7": "claude-opus-4-7",

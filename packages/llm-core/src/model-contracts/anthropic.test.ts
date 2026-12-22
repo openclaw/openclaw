@@ -67,6 +67,8 @@ it.each([
 });
 
 it.each([
+  "opus",
+  "anthropic/sonnet",
   "opus-5.6",
   "sonnet-5-6",
   "global.anthropic.claude-opus-5-6",
@@ -84,6 +86,7 @@ it.each([
     expect(profile?.defaultLevel).toBe("medium");
     expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
     expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
+    expect(claude.supportsClaudeFastMode(ref)).toBe(false);
     expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
