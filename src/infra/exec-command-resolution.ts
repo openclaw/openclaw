@@ -8,6 +8,7 @@ import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
+  extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
 } from "./exec-wrapper-resolution.js";
@@ -182,15 +183,20 @@ export async function resolveExternalLaunchers(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   shellCommand: boolean;
-  transportArgv?: string[];
+  transport?: { argv: string[]; command: string };
   wrapperArgv?: string[];
 }) {
   const launchers: ShellLauncher[] = [];
   let blocksScript = params.wrapperArgv !== undefined;
   const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
     const plan = resolveExecWrapperTrustPlan(argv);
-    blocksScript ||=
-      plan.policyBlocked || (position === "outer" && plan.shellInlineCommand === null);
+    blocksScript ||= plan.policyBlocked;
+    if (position === "outer" && plan.shellInlineCommand === null) {
+      blocksScript ||=
+        argv.length !== 3 ||
+        argv[0] !== "/bin/sh" ||
+        extractBindableShellWrapperInlineCommand(argv, params.transport?.command) === null;
+    }
     const lookup = {
       cwd: params.cwd,
       env: params.env,
@@ -211,8 +217,8 @@ export async function resolveExternalLaunchers(params: {
       launchers.push(await resolveExternalLauncher(plan.argv, lookup));
     }
   };
-  if (params.transportArgv) {
-    await collect(params.transportArgv, "outer");
+  if (params.transport) {
+    await collect(params.transport.argv, "outer");
   }
   if (params.wrapperArgv) {
     await collect(params.wrapperArgv, "wrapper");

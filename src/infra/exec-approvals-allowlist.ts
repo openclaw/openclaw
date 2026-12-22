@@ -764,7 +764,9 @@ async function evaluateAuthorizationPlan(params: {
         cwd: context.cwd,
         env: context.env,
         shellCommand: true,
-        transportArgv: context.transportArgv,
+        transport: context.transportArgv
+          ? { argv: context.transportArgv, command: params.plan.originalCommand }
+          : undefined,
         wrapperArgv: segment.wrapperArgv,
       });
       if (!hasLiteralShellWords(segment)) {

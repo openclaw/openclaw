@@ -81,13 +81,13 @@ function scanWrapperInvocation(
   let idx = 1;
   let expectsOptionValue = false;
   while (idx < argv.length) {
-    const token = argv[idx]?.trim() ?? "";
+    const token = argv[idx] ?? "";
     if (expectsOptionValue) {
       expectsOptionValue = false;
       idx += 1;
       continue;
     }
-    if (!token) {
+    if (!token || token !== token.trim()) {
       return null;
     }
     if (params.separators?.has(token)) {

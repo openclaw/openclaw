@@ -28,6 +28,7 @@ import { createExecApprovalPolicySnapshot, loadExecApprovals } from "../infra/ex
 import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import * as commandResolution from "../infra/exec-command-resolution.js";
 import { requestExecHostViaSocket, type ExecHostResponse } from "../infra/exec-host.js";
+import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import {
   closeOpenClawStateDatabaseForTest,
@@ -1241,6 +1242,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["/bin/bash", "-c", "exec -a -sh /bin/sh - -x report"],
         ["/bin/sh", "-c", "sh - -x[1] report"],
         ["/bin/sh", "-c", "sh - -x -x[1]"],
+        ["/bin/sh", "-c", "/usr/bin/nice ' -n/tool' /bin/sh - -x report"],
+        ["/bin/sh", "-c", "/usr/bin/nice ' --' /bin/sh - -x report"],
       ]) {
         const result = await invoke(command);
         expect(result.runCommand).not.toHaveBeenCalled();
@@ -1251,11 +1254,62 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         ["/bin/sh", "-", "-x[1]", "report"],
         ["/bin/sh", "-c", "sh - '-x[1]' report"],
         ["/bin/sh", "-c", "sh - -x '-x[1]'"],
+        ["/bin/sh", "-c", "/usr/bin/nice -n 1 /bin/sh - -x report"],
       ]) {
         const result = await invoke(command);
         expectOk(result.sendInvokeResult);
         expect(result.runCommand).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "replays a script grant only through a bound Linux node shell command",
+    async () => {
+      const cwd = fixtureDir("node-shell-script-");
+      const pattern = executable(cwd, "job.sh");
+      const argPattern = commandResolution.buildCwdBoundHashedArgPattern([pattern, "report"], cwd);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+      );
+      const text = "/bin/sh ./job.sh report";
+      const command = buildNodeShellCommand(text, "linux");
+      const request = { security: "allowlist", ask: "off", cwd, command } as const;
+      expect((await runLocal(request)).runCommand).not.toHaveBeenCalled();
+      const mismatch = await runLocal({ ...request, rawCommand: text + " more" });
+      expect(mismatch.runCommand).not.toHaveBeenCalled();
+      const bound = { ...request, rawCommand: text };
+      const startup = await runLocal({ ...bound, command: ["/bin/bash", "-lc", text] });
+      expect(startup.runCommand).not.toHaveBeenCalled();
+      const replay = await runLocal(bound);
+      expectOk(replay.sendInvokeResult);
+      expect(runArgv(replay.runCommand)).toEqual(command);
+
+      const launcher = executable(cwd, "nice");
+      const allowlist = [{ pattern, argPattern }, { pattern: launcher }];
+      approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
+      const rawCommand = `./nice ${text}`;
+      const wrapped = {
+        ...request,
+        rawCommand,
+        command: buildNodeShellCommand(rawCommand, "linux"),
+      };
+      const changed = await runLocal({
+        ...wrapped,
+        commitExecAuthorization: async (input) => {
+          const assertCurrent = await commitExecAuthorizationLocked(input);
+          fs.writeFileSync(launcher, "# changed");
+          return assertCurrent;
+        },
+      });
+      expect(changed.runCommand).not.toHaveBeenCalled();
+      expectError(
+        changed.sendInvokeResult,
+        "SYSTEM_RUN_DENIED: approval script operand changed before execution",
+        true,
+      );
+      fs.writeFileSync(launcher, "");
+      expectOk((await runLocal(wrapped)).sendInvokeResult);
     },
   );
 
