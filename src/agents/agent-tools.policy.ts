@@ -491,6 +491,7 @@ export function resolveGroupToolPolicy(params: {
   groupId?: string | null;
   /** Host-admitted origin; never pass a raw tool argument here. */
   admittedRequesterGroupId?: string;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -560,6 +561,9 @@ export function resolveGroupToolPolicy(params: {
     const toolsConfig = plugin?.groups?.resolveToolPolicy?.({
       cfg: params.config,
       groupId,
+      ...(channel === "discord" && !trustedGroup.dropped
+        ? { groupParentId: params.groupParentId }
+        : {}),
       groupChannel: trustedGroup.dropped ? null : params.groupChannel,
       groupSpace: trustedGroup.dropped ? null : params.groupSpace,
       accountId,

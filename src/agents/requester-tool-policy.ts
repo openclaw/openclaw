@@ -93,6 +93,7 @@ type RequesterToolPolicyParams = {
   spawnedBy?: string | null;
   messageProvider?: string | null;
   groupId?: string | null;
+  groupParentId?: string | null;
   groupChannel?: string | null;
   groupSpace?: string | null;
   accountId?: string | null;
@@ -318,6 +319,7 @@ export function resolveRequesterConversationToolPolicy(
           spawnedBy: params.requesterOrigin ? undefined : params.spawnedBy,
           messageProvider: requester.messageProvider ?? undefined,
           groupId: requester.groupId,
+          groupParentId: requester.groupParentId,
           groupChannel: requester.groupChannel,
           groupSpace: requester.groupSpace,
           accountId: requester.accountId,
