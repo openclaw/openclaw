@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
+import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -9,10 +10,17 @@ import { createTestSessionCapability } from "../../lib/sessions/session-capabili
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { handleChatGatewayEvent } from "./chat-gateway.ts";
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
+import { resetChatViewState } from "./chat-view-state.test-support.ts";
+import { getComposerTextarea, renderChatInto, renderChatView } from "./chat-view.test-helpers.ts";
+import {
+  installTranscriptDomMocks,
+  resetTranscriptTestDom,
+} from "./components/chat-transcript.test-support.ts";
 import { handleAbortChat, hasDirectSessionRun, replayPendingChatAbort } from "./run-lifecycle.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
@@ -129,7 +137,10 @@ describe("chat pane Stop intent", () => {
     state.currentSessionId = session.sessionId;
     const runId = "original-run";
     const target = { sessionKey: session.key, sessionId: session.sessionId, runId };
-    const backgroundRuns = [{ runId, label: "Count boxes" }];
+    const backgroundRuns = [
+      { runId: "other-run", label: "North inventory", canStop: false },
+      { runId, label: "South inventory" },
+    ];
     request.mockImplementation(async (method) => {
       if (method === "chat.background") {
         return { moved: true, runs: backgroundRuns };
@@ -155,12 +166,32 @@ describe("chat pane Stop intent", () => {
       phase: "starting_model",
       canMoveToBackground: true,
     });
-    await callbacks().onRunInBackground?.();
+    installTranscriptDomMocks();
+    onTestFinished(() => {
+      resetChatViewState();
+      resetTranscriptTestDom();
+    });
+    const props = () => ({
+      ...callbacks(),
+      sessionKey: session.key,
+      draft: state.chatMessage,
+    });
+    const view = renderChatView(props());
+    const draft = getComposerTextarea(view);
+    const move = await waitForSolid(() =>
+      expectDefined(
+        Array.from(view.querySelectorAll("button")).find(
+          (button) => button.textContent?.trim() === "Run in background",
+        ),
+        "Move a running reply",
+      ),
+    );
+    expect(move.closest(".chat-footer__context")).not.toBeNull();
+    move.click();
+    await waitForSolid(() => expect(state.chatRunId).toBeNull());
     expect(request).toHaveBeenCalledWith("chat.background", target);
-    expect(state.chatRunId).toBeNull();
     expect(hasDirectSessionRun(state)).toBe(false);
     expect(state.chatMessage).toBe("keep this draft");
-    expect(callbacks().backgroundRuns).toEqual(backgroundRuns);
     state.chatRunId = "later-run";
     state.chatStream = "Answer in progress";
     await state.handleSendChat("/stop");
@@ -170,9 +201,20 @@ describe("chat pane Stop intent", () => {
       userInitiated: true,
     });
     expect(request).not.toHaveBeenCalledWith("sessions.abort", expect.anything());
-    await callbacks().onStopBackground?.(runId);
+    renderChatInto(view, props());
+    const stop = await waitForSolid(() =>
+      expectDefined(
+        view.querySelector<HTMLButtonElement>('button[aria-label="Stop South inventory"]'),
+        "Stop the second request",
+      ),
+    );
+    expect(view.textContent).toContain("North inventory");
+    expect(view.querySelector('button[aria-label="Stop North inventory"]')).toBeNull();
+    expect(getComposerTextarea(view)).toBe(draft);
+    expect(draft.value).toBe("keep this draft");
+    stop.click();
+    await waitForSolid(() => expect(callbacks().backgroundRequests).toBeUndefined());
     expect(request).toHaveBeenCalledWith("chat.abort", { ...target, userInitiated: true });
-    expect(callbacks().backgroundRuns).toBeUndefined();
     expect(state.chatRunId).toBe("later-run");
     expect(state.chatStream).toBe("Answer in progress");
   });

@@ -5,11 +5,6 @@ import { en } from "./en.ts";
 
 const enChatSession = {
   chat: {
-    background: {
-      action: "Run in background",
-      request: "Request {number}",
-      unavailable: "This request can’t run in the background right now.",
-    },
     settingErrors: {
       model: "Couldn’t change the model. Try again. {error}",
       thinking: "Couldn’t change effort. Try again. {error}",

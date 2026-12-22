@@ -64,9 +64,7 @@ type SessionActionCallbacks = Pick<
   | "onForkMessage"
   | "onRewindMessage"
   | "onQueueCopy"
-  | "backgroundRuns"
-  | "onRunInBackground"
-  | "onStopBackground"
+  | "backgroundRequests"
 >;
 
 type PendingPermissionChange = {
@@ -584,7 +582,10 @@ export function createChatPaneSessionActionCallbacks(params: {
   const agentId = scopedAgentParamsForSession(state, sessionKey).agentId;
   const runId = state.chatRunId ?? null;
   const backgroundRuns = chatBackgroundRuns(state);
-  const background = backgroundRuns?.find((run) => run.canStop !== false);
+  const moveRunId =
+    runId && state.chatBackgroundReadyRunId === runId && !selectedSession?.archived
+      ? runId
+      : undefined;
   const activeRunIds = runId ? undefined : selectedSession?.activeRunIds?.slice();
   const ownsActionTarget = () => {
     const currentSession = selectedChatSessionRow(state);
@@ -644,41 +645,20 @@ export function createChatPaneSessionActionCallbacks(params: {
     params.onDenied(current.reason);
     return false;
   };
-  const canRequest = (method: "chat.background" | "chat.abort", id: string) =>
-    !params.sessionParticipationBlocked &&
-    readSessionMethodAccess(params.getSnapshot(), {
-      method,
-      requiredScope: "operator.write",
-      sessionScope: true,
-      session: selectedChatSessionRow(state),
-      params: { sessionKey, sessionId, runId: id, agentId },
-    }).allowed;
-  const request = async (method: "chat.background" | "chat.abort", id: string) => {
-    const { requestBackgroundAction } = await import("./components/chat-background-requests.tsx");
-    await requestBackgroundAction({
-      state,
-      method,
-      runId: id,
-      sessionId,
-      agentId,
-      ownsActionTarget,
-      canRequest,
-      onDenied: params.onDenied,
-    });
-  };
   return {
-    backgroundRuns,
-    onRunInBackground:
-      runId &&
-      sessionId &&
-      state.chatBackgroundReadyRunId === runId &&
-      !selectedSession?.archived &&
-      canRequest("chat.background", runId)
-        ? () => request("chat.background", runId)
-        : undefined,
-    onStopBackground:
-      sessionId && background && canRequest("chat.abort", background.runId)
-        ? (id) => request("chat.abort", id)
+    backgroundRequests:
+      moveRunId || backgroundRuns?.length
+        ? {
+            runs: backgroundRuns,
+            moveRunId,
+            state,
+            sessionId,
+            agentId,
+            ownsActionTarget,
+            getSnapshot: params.getSnapshot,
+            onDenied: params.onDenied,
+            participationBlocked: params.sessionParticipationBlocked,
+          }
         : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {

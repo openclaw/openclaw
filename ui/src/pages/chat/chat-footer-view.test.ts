@@ -161,45 +161,6 @@ it("leaves ordinary turn history and the draft intact without delegated-work row
   expect(document.activeElement).toBe(textarea);
 });
 
-it("keeps the draft and targets the chosen request when two replies run in the background", async () => {
-  const props = { transcript: createTestTranscript(), draft: "What closes at six?" };
-  const move = vi.fn(async () => {});
-  const stop = vi.fn(async () => {});
-  const container = renderChatView({ ...props, onRunInBackground: move });
-  const draft = container.querySelector<HTMLTextAreaElement>("textarea")!;
-  const action = await waitForSolid(() =>
-    expectDefined(
-      Array.from(container.querySelectorAll("button")).find(
-        (button) => button.textContent?.trim() === "Run in background",
-      ),
-      "Move a running reply",
-    ),
-  );
-  expectFooterContext(container, action);
-  action.click();
-  expect(move).toHaveBeenCalledOnce();
-  renderChatInto(container, {
-    ...props,
-    backgroundRuns: [
-      { runId: "first", label: "North inventory", canStop: false },
-      { runId: "second", label: "South inventory" },
-    ],
-    onStopBackground: stop,
-  });
-  const south = await waitForSolid(() =>
-    expectDefined(
-      container.querySelector<HTMLButtonElement>('button[aria-label="Stop South inventory"]'),
-      "Stop the second request",
-    ),
-  );
-  expect(container.textContent).toContain("North inventory");
-  expect(container.querySelector('button[aria-label="Stop North inventory"]')).toBeNull();
-  south.click();
-  expect(stop).toHaveBeenCalledExactlyOnceWith("second");
-  expect(container.querySelector("textarea")).toBe(draft);
-  expect(draft.value).toBe(props.draft);
-});
-
 it("places inline approval above the composer and enforces its grant projection", async () => {
   const onApprovalDecision = vi.fn();
   const request = { command: "rm -rf build", commandSpans: [{ startIndex: 0, endIndex: 5 }] };

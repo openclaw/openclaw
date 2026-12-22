@@ -5,6 +5,11 @@ import { en } from "./en.ts";
 
 const catalog = {
   chat: {
+    background: {
+      action: "Run in background",
+      request: "Request {number}",
+      unavailable: "This request can’t run in the background right now.",
+    },
     sessionDetails: {
       automationUpdateError: "Couldn’t load the latest automation list.",
       automationOffline:

@@ -1,29 +1,55 @@
 import { createSignal, For, Show } from "solid-js";
 import type { ChatBackgroundResult } from "../../../../../packages/gateway-protocol/src/schema/chat-background.js";
+import type { ApplicationGatewaySnapshot } from "../../../app/gateway.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
+import { registerChatSessionOptionalEnglish } from "../../../i18n/locales/en-chat-session-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { chatBackgroundRuns } from "../chat-history-state.ts";
 import { loadChatHistory } from "../chat-history.ts";
 import type { ChatPageHost } from "../chat-state-host.ts";
-import type { ChatProps } from "../chat-view-frame.ts";
+import { selectedChatSessionRow } from "../chat-state-route.ts";
 import "../../../styles/carapace-control-ui.css";
+
+registerEnglishCatalog(registerChatSessionOptionalEnglish);
 
 type BackgroundMethod = "chat.background" | "chat.abort";
 
-export async function requestBackgroundAction(input: {
+export type BackgroundRequestControls = {
+  runs?: ChatBackgroundResult["runs"];
+  moveRunId?: string;
   state: ChatPageHost;
-  method: BackgroundMethod;
-  sessionId: string | undefined;
-  agentId: string | undefined;
-  runId: string;
+  sessionId?: string;
+  agentId?: string;
   ownsActionTarget: () => boolean;
-  canRequest: (method: BackgroundMethod, runId: string) => boolean;
+  getSnapshot: () => ApplicationGatewaySnapshot;
   onDenied: (reason: string) => void;
-}) {
-  const { state, method, sessionId, agentId, runId, ownsActionTarget } = input;
+  participationBlocked: boolean;
+};
+
+function canRequest(input: BackgroundRequestControls, method: BackgroundMethod, runId: string) {
+  return (
+    Boolean(input.sessionId) &&
+    !input.participationBlocked &&
+    readSessionMethodAccess(input.getSnapshot(), {
+      method,
+      requiredScope: "operator.write",
+      sessionScope: true,
+      session: selectedChatSessionRow(input.state),
+      params: { runId },
+    }).allowed
+  );
+}
+
+async function requestAction(
+  input: BackgroundRequestControls,
+  method: BackgroundMethod,
+  runId: string,
+) {
+  const { state, sessionId, agentId, ownsActionTarget } = input;
   const { client, sessionKey } = state;
-  if (!client || !sessionId || !ownsActionTarget() || !input.canRequest(method, runId)) {
+  if (!client || !sessionId || !ownsActionTarget() || !canRequest(input, method, runId)) {
     return;
   }
   const target = { sessionKey, sessionId, runId, ...(agentId ? { agentId } : {}) };
@@ -49,11 +75,17 @@ export async function requestBackgroundAction(input: {
   }
 }
 
-export default function BackgroundRequests(props: { chat: ChatProps }) {
+export default function BackgroundRequests(props: { controls: BackgroundRequestControls }) {
   const [moving, setMoving] = createSignal(false);
+  const movable = () => {
+    const { moveRunId } = props.controls;
+    return moveRunId && canRequest(props.controls, "chat.background", moveRunId)
+      ? moveRunId
+      : undefined;
+  };
   return (
     <>
-      <For each={props.chat.backgroundRuns} keyed={(request) => request.runId}>
+      <For each={props.controls.runs} keyed={(request) => request.runId}>
         {(request, index) => {
           const [stopping, setStopping] = createSignal(false);
           const label = () =>
@@ -89,29 +121,35 @@ export default function BackgroundRequests(props: { chat: ChatProps }) {
               >
                 {label()}
               </bdi>
-              <Show when={request().canStop !== false && props.chat.onStopBackground}>
-                {(stop) => (
-                  <button
-                    type="button"
-                    class="btn btn--xs btn--ghost"
-                    disabled={stopping()}
-                    aria-label={t("chat.subagentsPanel.stop", { name: label() })}
-                    onClick={() => {
-                      setStopping(true);
-                      void stop()(request().runId).finally(() => setStopping(false));
-                    }}
-                  >
-                    <Icon name="square" />
-                    {t("chat.runControls.stop")}
-                  </button>
-                )}
+              <Show
+                when={
+                  request().canStop !== false &&
+                  canRequest(props.controls, "chat.abort", request().runId)
+                }
+              >
+                <button
+                  type="button"
+                  class="btn btn--xs btn--ghost"
+                  disabled={stopping()}
+                  aria-label={t("chat.subagentsPanel.stop", { name: label() })}
+                  onClick={() => {
+                    setStopping(true);
+                    const runId = request().runId;
+                    void requestAction(props.controls, "chat.abort", runId).finally(() =>
+                      setStopping(false),
+                    );
+                  }}
+                >
+                  <Icon name="square" />
+                  {t("chat.runControls.stop")}
+                </button>
               </Show>
             </div>
           );
         }}
       </For>
-      <Show when={props.chat.onRunInBackground}>
-        {(move) => (
+      <Show when={movable()}>
+        {(runId) => (
           <button
             class="chat-background-action btn btn--sm"
             style={{ "align-self": "flex-end" }}
@@ -119,7 +157,9 @@ export default function BackgroundRequests(props: { chat: ChatProps }) {
             disabled={moving()}
             onClick={() => {
               setMoving(true);
-              void move()().finally(() => setMoving(false));
+              void requestAction(props.controls, "chat.background", runId()).finally(() =>
+                setMoving(false),
+              );
             }}
           >
             <Icon name="layers" />

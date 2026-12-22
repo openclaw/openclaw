@@ -117,10 +117,12 @@ function ChatFooterContent(
   ];
   return (
     <>
-      <Show when={input.props.onRunInBackground || input.props.backgroundRuns?.length}>
-        <ChatLazyBoundary>
-          <BackgroundRequests chat={input.props} />
-        </ChatLazyBoundary>
+      <Show when={input.props.backgroundRequests}>
+        {(requests) => (
+          <ChatLazyBoundary>
+            <BackgroundRequests controls={requests()} />
+          </ChatLazyBoundary>
+        )}
       </Show>
       <Show
         when={
