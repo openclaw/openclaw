@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   AgentHarnessPreflightError,
   embeddedAgentLog,
@@ -54,6 +55,17 @@ type CodexThreadHandoffParams = {
   assertCurrent?: () => void;
   withCurrent?: (write: () => void) => Promise<void>;
 };
+
+export function fingerprintCodexThreadPolicy(params: {
+  developerInstructions: string | null | undefined;
+  managedCollaboration: boolean;
+}): string {
+  return `sha256:${createHash("sha256")
+    .update(
+      `${params.managedCollaboration ? "managed" : "native"}\0${params.developerInstructions ?? ""}`,
+    )
+    .digest("hex")}`;
+}
 
 /** The complete body remains generic configuration for compaction and native child inheritance. */
 export async function refreshCodexThreadPolicy(

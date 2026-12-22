@@ -316,7 +316,7 @@ it("attributes completed models and refreshes their selection on warm reuse", as
         ({ method, params: requestParams }) =>
           method === "thread/inject_items" && !isCodexTurnContextHandoff(requestParams),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   } finally {
     abort.abort("test cleanup");
     try {

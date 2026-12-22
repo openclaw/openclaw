@@ -7,6 +7,7 @@ import {
 } from "./thread-lifecycle.test-fixtures.js";
 import {
   assertAdoptedCodexThreadResumeAllowed,
+  fingerprintCodexThreadPolicy,
   refreshCodexThreadPolicy,
 } from "./thread-policy.js";
 import { buildThreadResumeParams, buildThreadStartParams } from "./thread-requests.js";
@@ -143,6 +144,29 @@ describe("adopted thread restart wait", () => {
       expect(spans).toEqual(["thread-read-adoption-status"]);
     } finally {
       await h.client.closeAndWait();
+    }
+  });
+});
+
+describe("fingerprintCodexThreadPolicy", () => {
+  it("treats a withdrawn policy or a collaboration change as a new policy", () => {
+    const held = fingerprintCodexThreadPolicy({
+      developerInstructions: "policy A",
+      managedCollaboration: true,
+    });
+    expect(
+      fingerprintCodexThreadPolicy({
+        developerInstructions: "policy A",
+        managedCollaboration: true,
+      }),
+    ).toBe(held);
+    for (const changed of [
+      { developerInstructions: "", managedCollaboration: true },
+      { developerInstructions: undefined, managedCollaboration: true },
+      { developerInstructions: "policy B", managedCollaboration: true },
+      { developerInstructions: "policy A", managedCollaboration: false },
+    ]) {
+      expect(fingerprintCodexThreadPolicy(changed)).not.toBe(held);
     }
   });
 });

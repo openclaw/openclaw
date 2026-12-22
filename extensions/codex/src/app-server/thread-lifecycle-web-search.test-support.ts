@@ -152,7 +152,7 @@ export function registerThreadWebSearchBindingTests({
     expect(request.mock.calls.map(([method]) => method)).toEqual([
       ...preflightMethods,
       ...`thread/start thread/unsubscribe config/read thread/start thread/unsubscribe
-      config/read thread/read thread/resume thread/inject_items`.split(/\s+/),
+      config/read thread/read thread/resume`.split(/\s+/),
     ]);
   });
 }

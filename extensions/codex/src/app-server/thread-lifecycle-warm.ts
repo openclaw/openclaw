@@ -7,9 +7,6 @@ import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk
 import {
   CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS,
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-  closeCodexStartupClientBestEffort,
-  CodexAppServerUnsafeSubscriptionError,
-  unsubscribeCodexThreadBestEffort,
 } from "./attempt-client-cleanup.js";
 import { CodexAppServerStartupError } from "./attempt-timeouts.js";
 import {
@@ -18,7 +15,6 @@ import {
   isCodexAppServerLiveThreadClaimed,
   isCodexAppServerLiveThreadBackgroundOnly,
   isCodexAppServerLiveThreadProtected,
-  releaseCodexAppServerLiveThread,
   readCodexLiveThreadEphemeralPolicy,
   waitForCodexAppServerThreadBackgroundCleanup,
 } from "./client-runtime.js";
@@ -27,7 +23,6 @@ import {
   wasCodexAppServerThreadClosed,
 } from "./client-thread-closure.js";
 import { createCodexEphemeralThreadPolicy } from "./client-thread-owner.js";
-import type { CodexAppServerClient } from "./client.js";
 import {
   getCodexInferenceThread,
   getCodexInferenceThreadQualification,
@@ -50,7 +45,11 @@ import {
   prepareCodexThreadFinalConfigPatch,
   type CodexThreadRequestContext,
 } from "./thread-lifecycle-preflight.js";
-import type { CodexThreadLifecycleTimingTracker } from "./thread-lifecycle-timing.js";
+import {
+  type CodexLiveThreadReleaseParams,
+  abandonCodexLiveThreadRelease,
+  releaseCodexRetainedLiveThread,
+} from "./thread-lifecycle-release.js";
 import type {
   CodexAppServerThreadLifecycleBinding,
   CodexStartOrResumeThreadParams,
@@ -66,6 +65,7 @@ import {
   refreshCodexThreadInstructions,
 } from "./thread-policy.js";
 import { buildCodexThreadGenericInstructions } from "./thread-requests.js";
+export { releaseCodexConsumedLiveThread } from "./thread-lifecycle-release.js";
 
 type CodexWarmThreadReuseParams = CodexThreadRequestContext & {
   params: CodexStartOrResumeThreadParams;
@@ -85,16 +85,6 @@ type CodexWarmThreadReuseResult =
     }
   | { kind: "rotate" }
   | { kind: "resume"; prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult };
-
-type CodexLiveThreadReleaseParams = {
-  client: CodexAppServerClient;
-  abandonClient?: () => Promise<void>;
-  lifecycleTiming: CodexThreadLifecycleTimingTracker;
-  threadId: string;
-  assertCurrent?: () => void;
-  withCurrent?: (write: () => void) => Promise<void>;
-  signal?: AbortSignal;
-};
 
 /** Preserves the caller's abort reason across thread ownership transitions. */
 export function throwIfCodexThreadLifecycleAborted(signal?: AbortSignal): void {
@@ -119,56 +109,8 @@ function codexThreadLifecycleAbortError(signal: AbortSignal): Error {
 }
 
 /** Releases consumed subscription ownership or retires an unsafe client. */
-export async function releaseCodexConsumedLiveThread(
-  options: CodexLiveThreadReleaseParams,
-): Promise<void> {
-  const released = await options.lifecycleTiming.measure("retained-thread-unsubscribe", () =>
-    unsubscribeCodexThreadBestEffort(options.client, {
-      threadId: options.threadId,
-      timeoutMs: CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
-      assertCurrent: options.assertCurrent,
-      withCurrent: options.withCurrent,
-    }),
-  );
-  if (released) {
-    return;
-  }
-  return await abandonCodexLiveThreadRelease(options);
-}
-
-async function abandonCodexLiveThreadRelease(
-  options: CodexLiveThreadReleaseParams,
-  cause?: unknown,
-): Promise<never> {
-  options.assertCurrent?.();
-  await (options.abandonClient ?? (() => closeCodexStartupClientBestEffort(options.client)))();
-  throw new CodexAppServerUnsafeSubscriptionError(
-    `Codex retained thread subscription could not be released: ${options.threadId}`,
-    cause !== undefined ? { cause } : undefined,
-  );
-}
 
 /** Releases through the retained owner, preserving its guarded callback and rollback. */
-async function releaseCodexRetainedLiveThread(
-  options: CodexLiveThreadReleaseParams,
-): Promise<boolean> {
-  try {
-    return await options.lifecycleTiming.measure("retained-thread-unsubscribe", () =>
-      releaseCodexAppServerLiveThread(
-        options.client,
-        options.threadId,
-        options.assertCurrent,
-        options.withCurrent,
-      ),
-    );
-  } catch (error) {
-    // An owner callback may already have retired the client; do not close it twice.
-    if (error instanceof CodexAppServerUnsafeSubscriptionError) {
-      throw error;
-    }
-    return await abandonCodexLiveThreadRelease(options, error);
-  }
-}
 
 /** Release follows the physical owner across connection rotation, never a copied thread id. */
 export async function releaseCodexBoundLiveThread(
@@ -665,11 +607,32 @@ export async function tryReuseCodexLiveThread(
       throw error;
     }
     assertWarmOwner();
-    if (
-      ephemeralPolicy &&
-      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions
-    ) {
+    const refreshesInstructions =
+      ephemeralPolicy !== undefined &&
+      ephemeralPolicy.refreshableInstructions !== params.refreshableInstructions;
+    if (refreshesInstructions) {
       try {
+        if (!incognito && binding.threadPolicyFingerprint !== undefined) {
+          const invalidated = await lifecycleTiming.measure("warm-thread-invalidate-policy", () =>
+            params.bindingStore.mutate(
+              bindingIdentity,
+              {
+                kind: "patch",
+                threadId: binding.threadId,
+                patch: { threadPolicyFingerprint: undefined },
+              },
+              assertWarmOwner,
+              params.authority,
+            ),
+          );
+          if (!invalidated) {
+            throw new CodexThreadBindingConflictError(
+              binding.threadId,
+              "refreshing reused thread instructions",
+            );
+          }
+          assertWarmOwner();
+        }
         await refreshCodexThreadInstructions({
           client: params.client,
           threadId: binding.threadId,
@@ -701,6 +664,7 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
     };
     // Validate ownership even when relay generation is unchanged; reset may
     // have replaced the persisted binding since it was first read. Model and

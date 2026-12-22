@@ -229,12 +229,7 @@ describe("Codex app-server adopted thread lifecycle", () => {
           threadId: target.thread.id,
           lifecycle: { action: "resumed" },
         });
-        expect(mutations()).toEqual([
-          "thread/start",
-          "thread/unsubscribe",
-          "thread/resume",
-          "thread/inject_items",
-        ]);
+        expect(mutations()).toEqual(["thread/start", "thread/unsubscribe", "thread/resume"]);
       }
       expect(client.getCloseError()).toBeUndefined();
       expect(() => sibling?.assertCurrent()).not.toThrow();
