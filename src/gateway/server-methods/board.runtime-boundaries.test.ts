@@ -61,8 +61,8 @@ function pause() {
   return { entered: enteredGate.entered, release: () => enteredGate.release(), hold };
 }
 
-vi.mock("./sessions-read.js", () => ({
-  sessionReadHandlers: { "sessions.list": sessionList },
+vi.mock(import("./sessions-list.js"), async (importOriginal) => ({
+  ...(await importOriginal()),
   sessionsListHandler: sessionList,
 }));
 vi.mock("./cron.js", () => ({ cronHandlers: { "cron.run": cronRun } }));
