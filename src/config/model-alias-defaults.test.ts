@@ -65,15 +65,28 @@ it("preserves an authored Sonnet alias when the new default target is also prese
   expect(defaultModels(structuredClone(models))).toEqual(models);
 });
 
+it("preserves an authored Gemini alias and explicit Argon primary alongside Carbon", () => {
+  const defaults = {
+    model: { primary: "google/gemini-4-argon", fallbacks: ["google/gemini-helium"] },
+    models: {
+      "google/gemini-4-argon": { alias: "gemini" },
+      "google/gemini-4-carbon": {},
+    },
+  };
+  expect(
+    applyModelDefaults({ agents: { defaults: structuredClone(defaults) } }).agents?.defaults,
+  ).toEqual(defaults);
+});
+
 it.each([undefined, ""])("defaults only unauthored Google aliases (%s)", (alias) => {
   expect(
     defaultModels({
-      "google/gemini-4-argon": { alias },
+      "google/gemini-4-carbon": { alias },
       "google/gemini-3.8-flash": { alias },
       "google/gemini-3.5-flash-lite": { alias },
     }),
   ).toEqual({
-    "google/gemini-4-argon": { alias: alias ?? "gemini" },
+    "google/gemini-4-carbon": { alias: alias ?? "gemini" },
     "google/gemini-3.8-flash": { alias: alias ?? "gemini-flash" },
     "google/gemini-3.5-flash-lite": { alias: alias ?? "gemini-flash-lite" },
   });

@@ -11,7 +11,7 @@ The Google plugin provides access to Gemini models through Google AI Studio, plu
 - Provider: `google`
 - Auth: Google AI Ultra plan sign-in, or `GEMINI_API_KEY` / `GOOGLE_API_KEY`
 - API: Google Gemini API
-- Default model: `google/gemini-4-argon`
+- Default model: `google/gemini-4-carbon`
 - Managed-cloud provider: `google-vertex` with Google Cloud Application Default Credentials
 - Optional runtime: `agentRuntime.id: "google-gemini-cli"` runs an explicitly configured model through the local Gemini CLI
 - Default utility model: `google/gemini-3.5-flash-lite` for both plan sign-in and API keys, unless you set [`utilityModel`](/concepts/models).
@@ -48,7 +48,7 @@ the Gateway already runs inside a managed Google Cloud environment.
         {
           agents: {
             defaults: {
-              model: { primary: "google/gemini-4-argon" },
+              model: { primary: "google/gemini-4-carbon" },
             },
           },
         }
@@ -152,7 +152,7 @@ the Gateway already runs inside a managed Google Cloud environment.
 </Tabs>
 
 <Note>
-`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-argon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-argon`.
+`google/gemini-3-pro-preview` was retired on 2026-03-09; use `google/gemini-4-carbon` instead. Re-running Gemini API key setup (`openclaw onboard --auth-choice gemini-api-key` or `openclaw models auth login --provider google --method api-key`) updates the configured primary model to `google/gemini-4-carbon`.
 </Note>
 
 ## Google AI Ultra plan
@@ -184,12 +184,15 @@ Gemini API-key rate-limit handling is unchanged.
 See the [Google AI Ultra plan guide](/providers/google-ai-ultra-plan) for setup, supported models, and troubleshooting.
 Google's guide is at [ai.dev/connect](https://ai.dev/connect).
 
-## Gemini 4 Argon
+<a id="gemini-4-argon"></a>
 
-`google/gemini-4-argon` is the default Google model, with a 1,048,576-token
+## Gemini Carbon
+
+`google/gemini-4-carbon` is the default Google model, with a 1,048,576-token
 context window and up to 65,536 output tokens. `google/gemini-4` is its shorthand;
 the same model ID and shorthand are available for `google-vertex`.
 
+Argon is deprecated. Existing projects can keep the explicit Argon ID at Carbon rates.
 Gemini 4 Argon supports text, image, audio, video, and PDF inputs, function
 calling, structured outputs, and search grounding. It uses implicit context
 caching only: explicit `cachedContents` handles and the Live API are not
@@ -723,7 +726,7 @@ roundtrip; pass `--openai-audio-cycles 3` for a short repeated lifecycle soak.
   <Accordion title="Gemini Interactions API (stateless)">
     Gemini text models use the Interactions API by default on the API-key
     `google` provider when the effective base URL is the official Google AI Studio
-    endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-argon`,
+    endpoint. This covers Flash, Flash-Lite, Pro, the default `google/gemini-4-carbon`,
     `-latest` aliases, and forward-compatible Gemini model IDs. Gemma models keep
     `google-generative-ai` (GenerateContent). Custom proxy URLs default to
     `google-generative-ai`, even when the model comes from the catalog rather than

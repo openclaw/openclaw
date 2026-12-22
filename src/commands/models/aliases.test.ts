@@ -156,11 +156,11 @@ it.each([
   [
     "normalizes built-in keys",
     { "google/gemini-4": {} },
-    /built-in alias for "google\/gemini-4-argon"/,
+    /built-in alias for "google\/gemini-4-carbon"/,
   ],
   [
     "honors built-in opt-outs",
-    { "google/gemini-4-argon": { alias: "" } },
+    { "google/gemini-4-carbon": { alias: "" } },
     /Alias not found: gemini/,
   ],
 ])("rejects removal and %s", async (_label, models, error) => {

@@ -79,8 +79,8 @@ it.each<[string, string, ProviderRuntimeModel[], Partial<ProviderRuntimeModel>]>
   [vertex, pro, [template(cli, retiredPro)], { api: cli, reasoning: false }],
   [
     google,
-    "gemini-4-argon-preview-11-02",
-    [template(google, "gemini-4-argon", reasoningModel)],
+    "gemini-4-carbon-preview-11-02",
+    [template(google, "gemini-4-carbon", reasoningModel)],
     reasoningModel,
   ],
   [
@@ -193,7 +193,7 @@ it("resolves Gemini latest aliases from current Google templates", () => {
 it.each(["gemini-4-flash", "gemini-4.1-flash-lite-preview", "gemini-4.1-pro-preview"])(
   "routes forward-compatible Gemini %s through Interactions",
   (id) => {
-    expectResolution(google, id, [template(google, "gemini-4-argon")], {
+    expectResolution(google, id, [template(google, "gemini-4-carbon")], {
       api: "google-interactions",
     });
   },
@@ -205,7 +205,7 @@ it.each([
   ["gemini-3.8-flash-low", "gemini-3.8-flash", "low"],
 ])("does not send thinking-level id %s to Google", (id, baseModelId, thinkingLevel) => {
   expect(
-    resolveModel(google, id, [template(google, "gemini-4-argon"), template(google, flash)]),
+    resolveModel(google, id, [template(google, "gemini-4-carbon"), template(google, flash)]),
   ).toBeUndefined();
   expect(splitGoogleThinkingLevelModelId(id)).toEqual({ baseModelId, thinkingLevel });
 });

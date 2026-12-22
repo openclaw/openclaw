@@ -67,8 +67,10 @@ it("keeps Google AI Studio and Vertex model ids aligned", () => {
   expect(buildGoogleVertexStaticCatalogProvider().models.map((model) => model.id)).toEqual(
     models.map((model) => model.id),
   );
-  expect(models[0]).toEqual(expectedGemini("gemini-4-argon", "Gemini 4 Argon", { minimal: null }));
-  expect(models.find(({ id }) => id === "gemini-4-carbon")).toEqual(
+  expect(models.find(({ id }) => id === "gemini-4-argon")).toEqual(
+    expectedGemini("gemini-4-argon", "Gemini 4 Argon", { minimal: null }),
+  );
+  expect(models[0]).toEqual(
     expectedGemini("gemini-4-carbon", "Gemini Carbon", { minimal: null, xhigh: null }),
   );
 });
@@ -157,6 +159,12 @@ it("builds the authenticated text catalog from Google models.list metadata", asy
       input: ["text", "image"],
     }),
   ]);
+  expect(provider.models.find((model) => model.id === "gemini-4-argon")?.cost).toMatchObject({
+    input: 4,
+    output: 20,
+    cacheRead: 0.2,
+  });
+  expect(provider.models.find((model) => model.id === "gemma-3-1b-it")?.cost.input).toBe(0);
   expect(
     provider.models
       .filter((model) => model.id.startsWith("gemma-"))

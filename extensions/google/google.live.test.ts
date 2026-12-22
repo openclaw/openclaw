@@ -114,7 +114,7 @@ function registerGoogleRealtimeVoiceProvider() {
 }
 
 describeLive("google plugin live", () => {
-  it.each(["gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite"])(
+  it.each(["gemini-4-carbon", "gemini-3.8-flash", "gemini-3.5-flash-lite"])(
     "discovers and completes through %s",
     async (modelId) => {
       const { provider } = await loadGoogleLiveCatalog({
@@ -150,8 +150,8 @@ describeLive("google plugin live", () => {
       apiKey: "GEMINI_API_KEY",
       discoveryApiKey: GOOGLE_API_KEY,
     });
-    const definition = catalog.models.find((model) => model.id === "gemini-4-argon");
-    expect(definition, "gemini-4-argon missing from Google models.list").toBeDefined();
+    const definition = catalog.models.find((model) => model.id === "gemini-4-carbon");
+    expect(definition, "gemini-4-carbon missing from Google models.list").toBeDefined();
     const model = {
       ...definition!,
       provider: "google",
@@ -170,7 +170,7 @@ describeLive("google plugin live", () => {
     }
     const tool = createLiveValueTool("live_echo");
     const userPrompt = makeUserMessage(
-      "Call live_echo with value argon. Do not answer directly.",
+      "Call live_echo with value carbon. Do not answer directly.",
       Date.now(),
     );
     const firstOptions: SimpleStreamOptions & { toolChoice: "required" } = {
@@ -188,7 +188,7 @@ describeLive("google plugin live", () => {
       throw new Error("Gemini 4 did not return the requested tool call");
     }
     expect(call.name).toBe("live_echo");
-    expect(call.arguments).toEqual({ value: "argon" });
+    expect(call.arguments).toEqual({ value: "carbon" });
     expect(call.thoughtSignature).toBeTruthy();
 
     // Cross-model/transcript history lacks Google's signature; the transport must repair it.
@@ -211,8 +211,8 @@ describeLive("google plugin live", () => {
           messages: [
             userPrompt,
             { ...first, content: [unsignedCall] },
-            makeTextToolResult(call.id, call.name, "argon", false, Date.now()),
-            { role: "user", content: "Reply with exactly: argon", timestamp: Date.now() },
+            makeTextToolResult(call.id, call.name, "carbon", false, Date.now()),
+            { role: "user", content: "Reply with exactly: carbon", timestamp: Date.now() },
           ],
           tools: [tool],
         },
@@ -225,7 +225,7 @@ describeLive("google plugin live", () => {
       .map((block) => block.text)
       .join(" ")
       .trim();
-    expect(answer).toMatch(/^argon[.!]?$/iu);
+    expect(answer).toMatch(/^carbon[.!]?$/iu);
   }, 180_000);
 
   it("understands native video through the registered Google chat transport", async () => {

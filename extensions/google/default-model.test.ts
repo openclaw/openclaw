@@ -65,13 +65,19 @@ describe("google default model", () => {
     ]);
   });
 
-  it("moves an existing Google primary to Gemini 4 Argon on setup re-run", () => {
+  it("selects Carbon on fresh API key setup and leaves repeated setup unchanged", () => {
+    const first = applyGoogleGeminiModelDefault({});
+    expect(first.next.agents?.defaults?.model).toEqual({ primary: "google/gemini-4-carbon" });
+    expect(applyGoogleGeminiModelDefault(first.next)).toEqual({ next: first.next, changed: false });
+  });
+
+  it("moves an existing Google primary to Gemini 4 Carbon on setup re-run", () => {
     const applied = applyGoogleGeminiModelDefault({
-      agents: { defaults: { model: { primary: "google/gemini-3.1-pro-preview" } } },
+      agents: { defaults: { model: { primary: "google/gemini-4-argon" } } },
     });
 
     expect(applied.changed).toBe(true);
-    expect(applied.next.agents?.defaults?.model).toEqual({ primary: "google/gemini-4-argon" });
+    expect(applied.next.agents?.defaults?.model).toEqual({ primary: "google/gemini-4-carbon" });
   });
 
   it("no-ops when already on the target default", () => {

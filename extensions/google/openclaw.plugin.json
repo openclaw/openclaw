@@ -31,7 +31,7 @@
     "providers": {
       "google": {
         "aliases": {
-          "gemini-4": "gemini-4-argon",
+          "gemini-4": "gemini-4-carbon",
           "gemini-4-helium": "gemini-helium",
           "gemini-3-pro": "gemini-3.1-pro-preview",
           "gemini-3-pro-preview": "gemini-3.1-pro-preview",
@@ -55,7 +55,7 @@
       },
       "google-vertex": {
         "aliases": {
-          "gemini-4": "gemini-4-argon",
+          "gemini-4": "gemini-4-carbon",
           "gemini-4-helium": "gemini-helium",
           "gemini-3-pro": "gemini-3.1-pro-preview",
           "gemini-3-pro-preview": "gemini-3.1-pro-preview",
@@ -83,23 +83,24 @@
         "defaultUtilityModel": "gemini-3.5-flash-lite",
         "models": [
           {
-            "id": "gemini-4-argon",
-            "name": "Gemini 4 Argon",
+            "id": "gemini-4-carbon",
+            "name": "Gemini Carbon",
             "reasoning": true,
             "input": [
               "text",
               "image"
             ],
             "cost": {
-              "input": 0,
-              "output": 0,
-              "cacheRead": 0,
+              "input": 4,
+              "output": 20,
+              "cacheRead": 0.2,
               "cacheWrite": 0
             },
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null
+              "minimal": null,
+              "xhigh": null
             },
             "compat": {
               "codeMode": "preferred"
@@ -179,8 +180,10 @@
             }
           },
           {
-            "id": "gemini-4-carbon",
-            "name": "Gemini Carbon",
+            "id": "gemini-4-argon",
+            "name": "Gemini 4 Argon",
+            "status": "deprecated",
+            "statusReason": "Google serves gemini-4-argon as gemini-4-carbon for existing Gemini API projects at Carbon rates from Dec 15, 2026. New projects must select another model.",
             "reasoning": true,
             "input": [
               "text",
@@ -195,8 +198,7 @@
             "contextWindow": 1048576,
             "maxTokens": 65536,
             "thinkingLevelMap": {
-              "minimal": null,
-              "xhigh": null
+              "minimal": null
             },
             "compat": {
               "codeMode": "preferred"
