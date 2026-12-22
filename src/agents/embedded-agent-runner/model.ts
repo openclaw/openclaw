@@ -322,6 +322,7 @@ export async function resolveModelAsync(
         staticCatalogModel: catalogModel,
       });
     };
+    let refreshed: ProviderRuntimeModel | undefined;
     const resolveDynamicAttempt = async () => {
       const authProfile = await resolveDynamicModelAuthProfile(registryParams);
       options?.assertCurrent?.();
@@ -344,6 +345,7 @@ export async function resolveModelAsync(
             },
           });
       options?.assertCurrent?.();
+      refreshed = preparedDynamicModel ?? undefined;
       return resolveModelWithPreparedRegistry({
         ...registryParams,
         preparedAuthProfile: authProfile,
@@ -375,6 +377,22 @@ export async function resolveModelAsync(
       if (mediaInput) {
         model = { ...(model as ProviderRuntimeModel), mediaInput } as typeof model;
       }
+    }
+    // A live row on this physical route supersedes admitted size evidence even
+    // when the server has withdrawn the count. A preparation miss does not.
+    if (
+      model &&
+      refreshed &&
+      model.parameterCount === undefined &&
+      matchesSelectedModel(model) &&
+      matchesSelectedModel(refreshed) &&
+      model.api &&
+      model.baseUrl?.trim() &&
+      modelTransportRoutesMatch(refreshed, model)
+    ) {
+      const pricedModel = await withResolvedPricing(model, cfg, resolvedAgentDir);
+      options?.assertCurrent?.();
+      return { model: pricedModel, logicalRef, authStorage, modelRegistry };
     }
     if (model) {
       return finishModel(model);

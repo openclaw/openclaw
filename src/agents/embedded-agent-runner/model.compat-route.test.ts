@@ -486,3 +486,56 @@ describe("model route compatibility", () => {
     });
   });
 });
+
+it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
+  const agentDir = "/tmp/route-compat-fixture";
+  const providerId = "local-refresh";
+  const id = "renamed-70b";
+  const route = { api: "openai-completions" as const, baseUrl: "http://localhost:8080/v1" };
+  const limits = { contextWindow: 24_000, contextTokens: 16_000, maxTokens: 2_048 };
+  // No inline API or registry hit. Preparation supplies the transport and fresh metadata.
+  const config = providerConfig(
+    { baseUrl: route.baseUrl },
+    [{ ...configuredModel, id, api: undefined, ...limits }],
+    providerId,
+  );
+  const admitted = { provider: providerId, id, name: id, ...route, parameterCount: 500_000_000 };
+  const catalog = { entries: [admitted], routeVariants: [admitted] };
+  const stores = createEmptyAgentDiscoveryStores();
+  const preparedModelRuntime = {
+    ...createEmptyPreparedModelRuntimeFixture({
+      config,
+      agentDir,
+      metadataSnapshot: createPluginMetadataSnapshotFixture(),
+      createStores: () => stores,
+    }),
+    inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+    capturedModelCatalog: { admitted: catalog, published: catalog },
+  };
+  const current = makeProviderModelFixture({ provider: providerId, id, ...route });
+  let calls = 0;
+  for (const [row, count] of [
+    [{ ...current, parameterCount: 70_000_000_000 }, 70_000_000_000],
+    [current, undefined],
+    [undefined, admitted.parameterCount],
+    [current, undefined],
+  ] as const) {
+    const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+      ...stores,
+      preparedModelRuntime,
+      skipAgentDiscovery: true,
+      authProfileMode: "api_key",
+      runtimeHooks: {
+        ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+        prepareProviderDynamicModel: async () => {
+          calls++;
+          return row;
+        },
+      },
+    });
+    expect(resolved.model).toMatchObject(limits);
+    expect(resolved.model?.parameterCount).toBe(count);
+  }
+  expect(calls).toBe(4);
+  expect(admitted.parameterCount).toBe(500_000_000);
+});
