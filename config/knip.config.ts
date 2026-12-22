@@ -1769,6 +1769,7 @@ const config = {
       // @slack/bolt loads Socket Mode, whose Undici 7 peer must be provided by the plugin.
       ignoreDependencies: [...bundledPluginIgnoredRuntimeDependencies, "undici"],
     },
+    [`${BUNDLED_PLUGIN_ROOT_DIR}/stencil`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tavily`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/tencent`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/vllm`]: bundledPluginWorkspace(),

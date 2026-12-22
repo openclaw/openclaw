@@ -63,7 +63,7 @@ On macOS, the builder uses `scripts/build-mac-sqlite.sh` and the pin in
 target architecture. It respects `OPENCLAW_MACOS_DEPLOYMENT_TARGET` (default
 `15.0`). Standalone builds prefer this library before host discovery; an explicit
 `OPENCLAW_SQLITE_LIBRARY` remains an override. Homebrew is not required to run
-the artifact. See [SQLite library selection](/install/bun-compatibility#sqlite-library-selection).
+the artifact. See [SQLite library selection](/install/bun#sqlite-library-selection).
 
 The build produces exactly these deliverables:
 
@@ -565,6 +565,7 @@ boundaries. The sidecar contains the resources read from disk:
 - Session-card fonts, HTML export templates, and bundled hook metadata.
 - Native addons, shared libraries, dependency resources, and their package and
   license metadata.
+- The Chrome MCP server that browser profiles start as a separate process.
 - The host-owned plugin loading and transform package.
 - Runtime identity and startup metadata, install-owner metadata, and license notices.
 
