@@ -36,6 +36,11 @@ export function parseSessionPendingInputMessage(
       } else {
         fact.url = location.url;
       }
+      if (location.workspaceDir === undefined) {
+        delete fact.workspaceDir;
+      } else {
+        fact.workspaceDir = location.workspaceDir;
+      }
     }
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.

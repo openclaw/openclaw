@@ -382,7 +382,17 @@ async function stagePreparedPendingInput(
             message["__openclaw"]?.media,
           )))
     ) {
-      const sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
+      let sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
+      // Older mixed-media receipts hashed host-staged entries as exact facts.
+      if (!fresh && sourceHash !== existing?.request_hash && options.sourceMedia.legacyIdentities) {
+        const legacyHash = sourceTurnMediaRequestHash(
+          message,
+          options.sourceMedia.legacyIdentities,
+        );
+        if (legacyHash === existing?.request_hash) {
+          sourceHash = legacyHash;
+        }
+      }
       if (fresh || sourceHash === existing?.request_hash) {
         requestHash = sourceHash;
         if (cancelledSourceTurn) {

@@ -285,6 +285,7 @@ export type PendingInputStageOptions = PendingInputRequest & {
   reclaimCancelledSourceTurn?: boolean;
   sourceMedia?: {
     identities: unknown[];
+    legacyIdentities?: unknown[];
     locations: NonNullable<SessionPendingInputOwner["redeliveredMedia"]>;
   };
   assertCurrent: () => void;
