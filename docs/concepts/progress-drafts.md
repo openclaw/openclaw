@@ -474,7 +474,7 @@ available in the session transcript.
 | Discord         | Send one message, then edit it.        | `progress` is the default; the status draft is deleted after the final answer lands.                                                                      |
 | Matrix          | Send one event, then edit it.          | Account-level streaming config controls account-level drafts.                                                                                             |
 | Microsoft Teams | Native Teams stream in personal chats. | `streaming.mode: "block"` maps to Teams block delivery instead.                                                                                           |
-| Slack           | Native stream or editable draft post.  | Card style is the default; `progress.style: "compact"` uses a temporary text draft, deleted after the final answer is delivered.                          |
+| Slack           | Native stream or editable draft post.  | Threaded turns default to card style. Unconfigured top-level turns show only a typing reaction before the final answer; see [Slack top-level turns](/channels/slack/messaging#top-level-turns) for preview opt-ins. `progress.style: "compact"` uses a temporary text draft, deleted after final delivery. |
 | Telegram        | Send one message, then edit it.        | If a message lands between the progress draft and the answer, the draft reposts below it (post-new-then-delete-old) instead of scroll-jumping the client. |
 | Mattermost      | Editable draft post.                   | `block` mode rotates between completed text and tool-activity posts; other modes fold tool activity into the same draft-style post.                       |
 
