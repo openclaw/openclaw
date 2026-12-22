@@ -48,7 +48,12 @@ allowed private owner chats with the Knowledge read tools available. It uses the
 existing Active Memory agent list, which starts empty. Remember across
 conversations alone doesn't enable this feature.
 
-Knowledge looks for matching words in active claims. Your utility model can
+Knowledge looks for matching words in active claims. If you configured a
+specific embedding provider for memory search, it also looks for matches by
+meaning. The provider receives the question and eligible quotes. If the
+provider is unavailable, keyword search still works.
+
+Your utility model can
 choose up to three supporting quotes from up to ten matches. Only the original
 words OpenClaw verified in your private messages qualify. A speaker name,
 an imported document, or a claim saved before verification was available
