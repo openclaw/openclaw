@@ -749,13 +749,13 @@ async function runTuiUnlocked(
     target: CustomEditor,
     work: (clearGeneration: number) => void | Promise<void>,
   ) => {
-    const generation = getEditorClearGeneration(target);
+    const clearGeneration = getEditorClearGeneration(target);
     const previous = pendingDraftWork.get(target) ?? Promise.resolve();
     const run = () => {
-      if (exitRequested || getEditorClearGeneration(target) !== generation) {
+      if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
         return;
       }
-      return work(generation);
+      return work(clearGeneration);
     };
     const task = previous.then(run, run).finally(() => {
       if (pendingDraftWork.get(target) === task) {
@@ -1711,9 +1711,9 @@ async function runTuiUnlocked(
       if (!target || getEditorClearGeneration(target.editor) !== target.clearGeneration) {
         return;
       }
-      void enqueueDraftWork(target.editor, async (generation) => {
+      void enqueueDraftWork(target.editor, async () => {
         await done;
-        if (!exitRequested && getEditorClearGeneration(target.editor) === generation) {
+        if (!exitRequested && getEditorClearGeneration(target.editor) === target.clearGeneration) {
           await target.attach?.();
         }
       });
