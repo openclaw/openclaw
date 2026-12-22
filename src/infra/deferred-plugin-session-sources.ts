@@ -28,6 +28,7 @@ import {
   resolveDeferredPluginSessionSourceKey,
   readDeferredPluginSessionImportBindingReceipt,
   readDeferredPluginSessionImportReceipt,
+  readSessionImportBinding,
 } from "./deferred-plugin-session-source-read.js";
 import {
   readMigrationArtifactIdentity,
@@ -41,7 +42,10 @@ import {
   type SessionSqliteMigrationTargetInput as SessionImportTarget,
 } from "./session-sqlite-migration-manifest.js";
 import type { EngineConnection } from "./sql-connection.js";
-import { parseSessionImportReceipt } from "./state-migrations.deferred-session-import.js";
+import {
+  parseSessionImportReceipt,
+  supersedeDeferredPluginSessionImport,
+} from "./state-migrations.deferred-session-import.js";
 import { recordStartupMigrationWarnings } from "./state-migrations.messages.js";
 import {
   readLegacyMigrationReceiptFromDatabase,
@@ -376,7 +380,7 @@ export function prepareDeferredPluginSessionImportReader(
     });
     const target = { ...sourceTarget, sqlitePath: sqlite.path };
     const key = resolveDeferredPluginSessionSourceKey(target);
-    const receipt = readLegacyMigrationReceiptFromDatabase(database, key);
+    const receipt = readSessionImportBinding(database, target);
     let prepared = verified.get(key);
     if (!prepared || !isDeepStrictEqual(prepared.receipt, receipt)) {
       prepared = {
@@ -401,6 +405,7 @@ export function prepareDeferredPluginSessionImportReader(
 export function recordDeferredPluginSessionImport(
   params: SessionImportSource & {
     pluginIds: string[];
+    retainForRollback?: boolean;
     sources: Array<{ path: string; identity: MigrationArtifactIdentity }>;
     recordCount: number;
   },
@@ -421,11 +426,24 @@ export function recordDeferredPluginSessionImport(
           `Session import database changed for ${path.dirname(params.target.storePath)} before its receipt was recorded. Run ${formatCliCommand("openclaw doctor --fix --non-interactive --yes", params.env)} against the same state/config to retry.`,
         );
       }
-      const key = resolveDeferredPluginSessionSourceKey({
-        ...params.target,
-        sqlitePath: params.sqlitePath,
-      });
+      const key = resolveDeferredPluginSessionSourceKey(
+        { ...params.target, sqlitePath: params.sqlitePath },
+        params.retainForRollback,
+      );
       const previous = readLegacyMigrationReceiptFromDatabase(db, key);
+      const binding =
+        previous && !previous.removedSource
+          ? parseSessionImportReceipt(params, previous)
+          : undefined;
+      if (previous && !previous.removedSource && binding?.stale && !binding.recorded.superseded) {
+        supersedeDeferredPluginSessionImport({
+          receipt: previous,
+          databaseIdentity: binding.currentDatabaseIdentity,
+          physicalIdentity: binding.physicalIdentity,
+          sqlitePath: params.sqlitePath,
+          env: params.env,
+        });
+      }
       recordLegacyMigrationReceipt(db, {
         sourceKey: key,
         migrationKind: DEFERRED_PLUGIN_SESSION_IMPORT_RECEIPT_KIND,
@@ -437,11 +455,7 @@ export function recordDeferredPluginSessionImport(
         runId: key,
         reportJson: JSON.stringify(report),
         now: Date.now(),
-        upsert: Boolean(
-          previous &&
-          (previous.removedSource ||
-            parseSessionImportReceipt(params, previous).recorded.superseded),
-        ),
+        upsert: Boolean(previous && (previous.removedSource || binding?.stale)),
       });
     },
     { env: params.env },
