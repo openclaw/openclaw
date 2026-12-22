@@ -199,6 +199,28 @@ async function writeManifest(
 }
 
 describe("resident update launcher", () => {
+  it.each(["committed", "rolled-back"] as const)(
+    "runs a Windows release without a junction: %s",
+    async (phase) => {
+      const { prefix, launcher } = await fixture(
+        phase === "committed" ? "ready();" : "process.exit(78);",
+      );
+      const slot = path.join(prefix, "openclaw");
+      await fs.unlink(slot);
+      await fs.writeFile(slot, "old");
+      const windows = path.join(prefix, "windows.mjs");
+      await fs.writeFile(windows, 'Object.defineProperty(process, "platform", {value:"win32"});');
+      await pending(prefix);
+      const run = start(launcher, undefined, windows);
+      await output(run.child, "READY ", run.stdout);
+      expect((await readTrial(prefix)).phase).toBe(phase);
+      expect(await fs.readFile(slot, "utf8")).toBe(phase === "committed" ? "new" : "old");
+      const cli = start(launcher, ["--version"], windows);
+      await cli.exited;
+      expect(cli.stdout()).toContain("ENTRY");
+    },
+  );
+
   it("runs a selected CLI entry that is already awaiting the launcher", async () => {
     const { prefix, launcher } = await fixture("ready();");
     const entry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");

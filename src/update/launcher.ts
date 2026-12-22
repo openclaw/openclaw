@@ -60,15 +60,16 @@ function readTrial() {
   try { return JSON.parse(fs.readFileSync(trialFile, "utf8")); }
   catch (error) { if (error.code !== "ENOENT") throw error; return null; }
 }
-function writeTrial(record) {
-  const temporary = trialFile + "." + process.pid;
-  const fd = fs.openSync(temporary, "w", 0o600);
-  try { fs.writeFileSync(fd, JSON.stringify(record)); fs.fsyncSync(fd); }
+function writeTrial(record) { replaceFile(trialFile, JSON.stringify(record)); }
+function replaceFile(file, contents) {
+  const temporary = file + "." + process.pid + "." + Date.now();
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  try { fs.writeFileSync(fd, contents); fs.fsyncSync(fd); }
   finally { fs.closeSync(fd); }
-  fs.renameSync(temporary, trialFile);
+  fs.renameSync(temporary, file);
   // Windows cannot open a directory for fsync.
   if (process.platform !== "win32") {
-    const dir = fs.openSync(path.dirname(trialFile), "r");
+    const dir = fs.openSync(path.dirname(file), "r");
     try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
   }
 }
@@ -138,7 +139,7 @@ function startRule(trial) {
 
 if (!gatewayRun) {
   finishSwitch();
-  process.argv[1] = path.join(slot, "dist", "entry.js");
+  process.argv[1] = path.join(servingRoot(), "dist", "entry.js");
   // Before activation the slot can still select the entry currently awaiting this launcher.
   await import(pathToFileURL(process.argv[1]).href + "?release-launcher");
 } else {
@@ -202,6 +203,7 @@ if (!gatewayRun) {
     const trial = startRule(owned);
     // The previous child stopped serving when it exited; this start switched to the candidate.
     if (switching && trial?.phase === "trial") trialStoppedAt = childExitedAt;
+    const root = servingRoot();
     // This optional platform module is runtime-selected from the release, never a recovery dependency.
     if (process.platform === "win32" && !consoleBound) {
       consoleBound = true;
@@ -210,7 +212,7 @@ if (!gatewayRun) {
       if (kind === "wscript" || kind === "cmd") {
         let timer;
         try {
-          const binding = import(pathToFileURL(path.join(slot, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
+          const binding = import(pathToFileURL(path.join(root, "dist/process/supervisor/service-child-windows-task-launcher.js")).href);
           const timeout = Promise.withResolvers();
           timer = setTimeout(() => timeout.reject(new Error("binding timed out")), 2000);
           const module = await Promise.race([binding, timeout.promise]);
@@ -234,7 +236,7 @@ if (!gatewayRun) {
     let budgetExpired = false;
     let usageExitCode;
     const expireBudget = () => { budgetExpired = true; stopChild(15000); };
-    child = fork(path.join(slot, "dist", "index.js"), childArgs, {
+    child = fork(path.join(root, "dist", "index.js"), childArgs, {
       stdio: ["inherit", "inherit", "pipe", "ipc"],
       env: { ...process.env, OPENCLAW_LAUNCHER_IPC: "1", OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "1" },
       detached: process.platform !== "win32",
@@ -242,7 +244,7 @@ if (!gatewayRun) {
     let attempt;
     if (trial?.phase === "trial") {
       try {
-        if (linked(fs.readlinkSync(slot)) === linked(trial.target)) {
+        if (selectedRoot() === linked(trial.target)) {
           attempt = { pid: child.pid ?? "unknown", started: performance.now(), stderrTail: Buffer.alloc(0) };
         }
       } catch { /* An unobservable release is not evidence about the candidate. */ }
@@ -279,7 +281,7 @@ if (!gatewayRun) {
         }
         return;
       }
-      if (current?.phase === "trial" && linked(current.target) === linked(fs.readlinkSync(slot)) && (!current.buildId || message.buildId === current.buildId)) {
+      if (current?.phase === "trial" && linked(current.target) === selectedRoot() && (!current.buildId || message.buildId === current.buildId)) {
         attempt = undefined;
         current.phase = "committed";
         const downtimeMs = trialStoppedAt === undefined ? undefined : Math.round(performance.now() - trialStoppedAt);
