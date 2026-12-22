@@ -252,9 +252,13 @@ export function registerSlackWorkspaceEvents(params: {
           prompts: DEFAULT_SLACK_SUGGESTED_PROMPTS,
         });
         // Slack gates threadless calls before work: non-Agent apps get not_agent_app/missing_scope.
-        // Thus internal_error also proves Agent View; transport failures stay inconclusive
+        // Both internal_error and static_prompts_configured prove Agent View; transport failures stay inconclusive
         // so a network blip cannot durably mark a plain bot as Agent View.
-        if (outcome === "accepted" || outcome === "internal_error") {
+        if (
+          outcome === "accepted" ||
+          outcome === "internal_error" ||
+          outcome === "static_prompts_configured"
+        ) {
           await ctx.recordSlackAgentView();
         }
         return;
