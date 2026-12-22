@@ -15,7 +15,7 @@ Name the failure existing coverage misses. Extend a case or fixture first. A new
 
 ## Cost budget
 
-Use the least setup that detects the fault. Reuse available timings. Distinguish test duration, wall time and CI job time. Measure separately for new expensive setup, suspected slowdowns or performance claims.
+Reuse available timings. Distinguish test duration, wall time and CI job time. Measure separately for new expensive setup, suspected slowdowns or performance claims.
 
 Aim below five seconds per file. Seconds-long tests must catch a failure no cheaper layer can. Above 30 seconds, explain why. Keep long end-to-end compositions in release checks.
 
