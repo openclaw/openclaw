@@ -370,7 +370,7 @@ function* planSuspiciousConfigRead(
     }
     const original = { raw: candidateRaw, parsed: candidateParse.parsed };
     if (current.gatewayMode && !isBareGatewayRemnant(parsed, original.parsed)) {
-      continue;
+      return null;
     }
     const prepared = (yield {
       sync: () => params.prepareBackup(original),

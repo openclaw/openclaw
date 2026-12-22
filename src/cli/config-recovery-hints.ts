@@ -28,7 +28,7 @@ export function formatLastGoodCopyHint({ path, raw, issues }: ConfigFileSnapshot
   ) &&
     !(raw && findJsonRootSuffix(raw)) &&
     fs.existsSync(`${path}.last-good`)
-    ? `Save a copy of the broken file, then fix it or copy ${path}.last-good over it.`
+    ? `Save a copy of the broken file, then fix it. Or check ${path}.last-good and, if it has the settings you want, copy it over the broken file.`
     : undefined;
 }
 

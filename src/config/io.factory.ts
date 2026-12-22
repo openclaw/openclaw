@@ -107,7 +107,7 @@ export function createConfigIO(options: ConfigIoFactoryOptions = {}) {
         deps.logger.warn(
           `Config last-known-good promotion skipped: ${snapshot.path} (${suspiciousReasons.join(", ")}).${
             entry.lastPromotedGood?.hash
-              ? ` To go back to the last working config, stop the Gateway and copy ${lastGoodPath} over it.`
+              ? ` To go back, check ${lastGoodPath}. If it has the settings you want, stop the Gateway and copy it over the current file.`
               : ""
           }`,
         );

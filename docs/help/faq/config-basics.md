@@ -73,7 +73,7 @@ read_when:
 
     1. Check `openclaw logs --follow` for `Invalid config at`, `Config write rejected:`, or `config reload skipped (invalid config)`.
     2. Look for `openclaw.json.last-good` and the newest `openclaw.json.bak`, `openclaw.json.clobbered.*`, or `openclaw.json.rejected.*` beside the config.
-    3. If one has the settings you want, save a copy of the current file, then copy the backup over it. Run `openclaw config validate` to check the result. `openclaw doctor --fix` does not replace a valid config, even if most of it is gone.
+    3. If one has the settings you want, save a copy of the current file, then copy the backup over it. Run `openclaw config validate` to check the result. `openclaw doctor --fix` restores a copy by itself only when `gateway.mode` is missing, or when nothing but an unchanged `gateway` section is left. It saves the replaced file as `.clobbered.*`.
     4. Put back missing settings with `openclaw config set`.
 
     To avoid it, use `openclaw config set`, `openclaw configure`, or the `config.patch` RPC method. See [Gateway rejected invalid config](/gateway/troubleshooting#gateway-rejected-invalid-config).

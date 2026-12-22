@@ -552,6 +552,7 @@ it.for(
     { edit: "agents removed and one added", config: { agents: agentEntries("main", "hand") } },
     { edit: "agents only removed", config: { agents: agentEntries("main") } },
     { edit: "only a changed gateway left", config: { gateway: { mode: "local", port: 19203 } } },
+    { edit: "only the older gateway left", config: { gateway: { mode: "local", port: 19201 } } },
     { edit: "only an unchanged gateway left", config: {}, restored: true },
     { edit: "gateway mode missing", config: { gateway: { port: 19202 } }, restored: true },
   ].flatMap((row) =>
@@ -567,8 +568,9 @@ it.for(
       agents: agentEntries("main", ...editedAgents),
       plugins: { enabled: false },
     };
-    await fs.writeFile(configPath, JSON.stringify(full));
-    await io.writeConfigFile(full, { baseSnapshot: await io.readConfigFileSnapshot() });
+    const older = { ...full, gateway: { ...full.gateway, port: 19201 } };
+    await fs.writeFile(configPath, JSON.stringify(older));
+    await io.writeConfigFile(older, { baseSnapshot: await io.readConfigFileSnapshot() });
     await io.writeConfigFile(
       { ...full, update: { channel: "beta" } },
       { baseSnapshot: await io.readConfigFileSnapshot() },
@@ -597,7 +599,7 @@ it.for(
     if (!restored) {
       const snapshot = await io.readConfigFileSnapshot();
       expect(await io.promoteConfigSnapshotToLastKnownGood(snapshot)).toBe(false);
-      expect(warn.mock.calls.flat().join("\n")).toContain(`copy ${configPath}.last-good over it`);
+      expect(warn.mock.calls.flat().join("\n")).toContain(`check ${configPath}.last-good`);
     }
   },
 );
