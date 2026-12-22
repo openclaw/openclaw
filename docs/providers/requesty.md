@@ -26,7 +26,7 @@ config; Requesty-specific values are below.
 | Model catalog   | Auto-discovered via `/v1/models/managed`             |
 
 Browser sign-in and the `requesty/requesty-free` default first ship in OpenClaw
-2026.12.18-beta.1. On 2026.12.15, use `--auth-choice requesty-api-key`. A new
+2026.12.18-beta.1. On earlier releases, use `--auth-choice requesty-api-key`. A new
 setup writes `requesty/claude-sonnet-5-5`.
 
 ## Browser sign-in
