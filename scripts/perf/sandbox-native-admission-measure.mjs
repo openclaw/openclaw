@@ -73,7 +73,7 @@ assert(
 );
 const output = path.resolve(values.output);
 assert(!existsSync(output));
-const root = await fs.mkdtemp("/tmp/openclaw-native-admission-");
+const root = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-admission-"));
 const data = path.join(root, "data");
 const proof = path.join(root, "proof");
 const snapshot = path.join(root, "snapshot");
