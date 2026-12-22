@@ -61,6 +61,7 @@ export async function confirmPersistedSteerTargetRunId(
     message: rewritten.message,
     messageId: admission.entryId,
     messageSeq: admission.activeMessagePosition + 1,
+    anchor: admission,
   });
   return { admission, message: rewritten.message };
 }
@@ -144,6 +145,7 @@ async function annotateAudioApiKeyFailures(
     message: rewritten.message,
     messageId: next.entryId,
     messageSeq: next.activeMessagePosition + 1,
+    anchor: next,
   });
   return { admission: next, message: rewritten.message };
 }
@@ -222,6 +224,7 @@ export function preparePersistedModelPromptProjection(
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
+          anchor: admission,
         });
       }
       return rewritten.message;

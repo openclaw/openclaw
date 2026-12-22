@@ -439,11 +439,7 @@ describe("CommandPalette search", () => {
         count: sessions.length,
         sessions,
       };
-      const list = vi
-        .fn<ApplicationContext["sessions"]["list"]>()
-        .mockResolvedValueOnce(roster)
-        .mockResolvedValueOnce({ ...roster, sessions: [], count: 0 })
-        .mockResolvedValue(roster);
+      const list = vi.fn<ApplicationContext["sessions"]["list"]>().mockResolvedValue(roster);
       const { palette, query, setConnected } = await mountSearch({}, list);
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
@@ -456,9 +452,10 @@ describe("CommandPalette search", () => {
       expect(findPaletteOption(palette, "Agent QA 9")).toBe(session);
       const input = paletteInput(palette);
       expectActive(palette, session);
+      list.mockResolvedValue({ ...roster, sessions: [], count: 0 });
       setConnected(true);
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(2);
+      expect(list).toHaveBeenCalledTimes(3);
       expect(findPaletteOption(palette, "Agent QA 9")).toBeUndefined();
       const first = query('[role="option"]');
       expectActive(palette, first);
@@ -469,10 +466,11 @@ describe("CommandPalette search", () => {
       const fallbackSelection = query('[role="option"][aria-selected="true"]')?.textContent;
 
       setConnected(false);
+      list.mockResolvedValue(roster);
       setConnected(true);
       await palette.updateComplete;
       await settlePalette(palette);
-      expect(list).toHaveBeenCalledTimes(3);
+      expect(list).toHaveBeenCalledTimes(4);
       const active = query('[role="option"][aria-selected="true"]');
       expect(active?.textContent).toEqual(
         interaction === "retain" ? sessionText : fallbackSelection,
@@ -546,6 +544,44 @@ describe("CommandPalette search", () => {
     await palette.updateComplete;
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
+
+  it.each(["titles", "messages"])(
+    "keeps the other matches when the extra search for %s fails",
+    async (failure) => {
+      const archived = createSessionResult("agent:main:archive", "Lisbon");
+      const trip = createSessionResult("agent:main:trip", "Trip to Lisboa");
+      const titles = createDeferred<typeof trip>();
+      const messages = vi.fn().mockResolvedValueOnce({ results: [], sessions: [] });
+      if (failure === "messages") {
+        messages.mockRejectedValue(new Error("Message lookup unavailable"));
+      } else {
+        messages.mockResolvedValue(transcriptResult(trip, "Arrived in Lisboa"));
+      }
+      const { palette, context } = await mountSearch({
+        request: (method) => (method === "sessions.search" ? messages() : { models: [] }),
+      });
+      context.sessions.list = async (options) => {
+        if (options?.archivedFilter === "archived") {
+          return archived;
+        }
+        return options?.searchTitlesOnly ? titles.promise : { ...trip, count: 0, sessions: [] };
+      };
+      await searchPalette(palette, "Lisbon");
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      if (failure === "titles") {
+        titles.reject(new Error("Title lookup unavailable"));
+      } else {
+        titles.resolve(trip);
+      }
+      await settlePalette(palette, 0);
+      expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+      const result = findPaletteOption(palette, "Trip to Lisboa");
+      expect(result).toBeDefined();
+      if (failure === "titles") {
+        expect(result?.getAttribute("href")).toContain("?message=message&transcript=trip");
+      }
+    },
+  );
 
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",

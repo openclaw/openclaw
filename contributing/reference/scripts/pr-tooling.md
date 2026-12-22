@@ -645,6 +645,20 @@ numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
 
+If only the cache and database device numbers changed together, a new
+materialized wrapper can use matching installed dependencies without adopting
+the cache. The normal metadata lock and SQLite journal handling run before
+this decision. Run `scripts/pr` from an updated checkout. Fetching `origin/main`
+alone does not update an older launcher in a linked worktree. The launcher
+must support wrapper-local locks, and the bootstrap and supervisor must come
+from the same revision. If you cannot update the launcher or the workflow is
+pinned to an older revision, recover the cache first.
+
+A surviving child keeps the temporary wrapper in place. After interruption,
+the shared cache collector does not own that directory. If the
+installed versions differ, select a matching `OPENCLAW_PR_TOOLING_ROOT` or
+recover the cache before retrying.
+
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:
 

@@ -1,3 +1,4 @@
+import { isCronRunSessionKey } from "../../../src/sessions/session-key-utils.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
@@ -294,6 +295,11 @@ type SidebarAgentSessionRowsInput = {
   result?: SessionsListResult | null;
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
   resolveAttention: Parameters<typeof projectSessionTree>[0]["resolveAttention"];
+  /**
+   * The route facts the structure reads: the current session and its active row. `stable`
+   * says the active row and lineage root are listed members, so they leave it unchanged.
+   */
+  route: { sessionKey: string; activeKey: string | null; stable: boolean };
   /** Reuses the structural pass while `inputs` (every global input it reads) are unchanged. */
   structure?: { cache: SidebarAgentRowsStructure; inputs: readonly unknown[] };
 };
@@ -310,7 +316,9 @@ export function projectSidebarAgentSessionRows(
         [
           ["rows", (grouped ? result : host.sessionData.resultForAgent(selected))?.sessions ?? []],
           ["visible", navigationState.visibleSessionRows],
-          ["lineage", lineageRoot ? [lineageRoot] : []],
+          // A listed lineage root is already rechecked as a row; only an unlisted one is a
+          // source of its own, so switching between listed sessions keeps the structure.
+          ["lineage", lineageRoot && !input.route.stable ? [lineageRoot] : []],
           ...Object.entries(host.sessionData.childSessionRowsByParent).map(
             ([parentKey, rows]) => [`child:${parentKey}`, rows] as const,
           ),
@@ -351,6 +359,7 @@ function buildSidebarAgentRowsPlan({
   agentIds,
   result,
   compareSessions,
+  route,
 }: SidebarAgentSessionRowsInput): SidebarAgentRowsPlan {
   const grouped = result !== undefined;
   const allAgents = grouped || host.sessionData.sessionsAgentId === null;
@@ -416,7 +425,7 @@ function buildSidebarAgentRowsPlan({
   const selectedFallback = navigationState.visibleSessionRows.find(
     (session) =>
       (grouped ? inScope(session) : selected === routeAgentId || lineageAgentId === selected) &&
-      session.key === navigationState.activeRowKey &&
+      session.key === route.activeKey &&
       (!host.sessionInvolvingMeFilterActive || rowsByKey.has(session.key)) &&
       !isSessionHidden(session) &&
       !isMainSession(session.key),
@@ -424,14 +433,16 @@ function buildSidebarAgentRowsPlan({
   const scopedRootRows = rootRows.filter((row) => !isMainSession(row.key));
   let lineagePushed = false;
   const lineageRouteAgentId = normalizeAgentId(
-    parseAgentSessionKey(navigationState.routeSessionKey)?.agentId ?? "",
+    parseAgentSessionKey(route.sessionKey)?.agentId ?? "",
   );
   if (
     lineageRoot &&
     (!host.sessionInvolvingMeFilterActive || rowsByKey.has(lineageRoot.key)) &&
     !isSessionHidden(lineageRoot) &&
-    (areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey) ||
-      sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter)) &&
+    (areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey) ||
+      (lineageRoot.isDock !== true &&
+        (host.sessionsShowCron || !isCronRunSessionKey(lineageRoot.key)) &&
+        sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter))) &&
     (grouped
       ? inScope(lineageRoot)
       : lineageAgentId === selected || lineageRouteAgentId === selected) &&
@@ -451,7 +462,7 @@ function buildSidebarAgentRowsPlan({
   if (
     lineageRoot &&
     isMainSession(lineageRoot.key) &&
-    areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey) &&
+    areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey) &&
     ![...visibleRowsByKey.keys()].some((key) => areUiSessionKeysEquivalent(key, lineageRoot.key))
   ) {
     visibleRowsByKey.set(lineageRoot.key, lineageRoot);
@@ -467,8 +478,7 @@ function buildSidebarAgentRowsPlan({
           ...rowsByKey.keys(),
           ...scopedRootRows.map((row) => row.key),
           ...(selectedFallback ? [selectedFallback.key] : []),
-          ...(lineageRoot &&
-          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+          ...(lineageRoot && areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey)
             ? [lineageRoot.key]
             : []),
         ].map(normalizeDefaultMainSessionAliasForUi),

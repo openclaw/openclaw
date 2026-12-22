@@ -1129,9 +1129,8 @@ describe("callGateway error details", () => {
         expect(error).not.toHaveProperty("code");
         const message = (error as Error).message;
         expect(message).toContain(`Gateway not reachable at ws://127.0.0.1:18789 (${code}).`);
-        expect(message).toContain(
-          "Start it with `openclaw gateway run` or check `openclaw gateway status`.",
-        );
+        expect(message).toContain("openclaw gateway status");
+        expect(message).not.toContain("openclaw gateway run");
         expect(message).not.toContain(`connect ${code}`);
       }
     },

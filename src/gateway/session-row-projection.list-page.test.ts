@@ -18,6 +18,7 @@ import {
   removeSessionMember,
 } from "../config/sessions/session-sharing-store.native.js";
 import * as history from "../config/sessions/session-transcript-worker-runtime.js";
+import { MAX_SESSION_ROW_FACTS_KEYS } from "../config/sessions/session-transcript-worker.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -223,6 +224,63 @@ describe("list preparation", () => {
         nextOffset: null,
         sessions: sessionKeys.toReversed().map((key) => ({ key })),
       });
+    });
+  });
+
+  it("releases scrolled live rows and reuses the current sidebar page", async () => {
+    await withListState(async () => {
+      const pageSize = 256;
+      const count = MAX_SESSION_ROW_FACTS_KEYS + pageSize;
+      const keys = Array.from(
+        { length: count },
+        (_, index) => `agent:main:dashboard:live-${index}`,
+      );
+      await sessions.applySessionEntryLifecycleMutation({
+        agentId: "main",
+        storePath: agentDb.openOpenClawAgentDatabase({ agentId: "main" }).path,
+        upserts: keys.map((sessionKey, index) => ({
+          sessionKey,
+          entry: { sessionId: `live-${index}`, updatedAt: count - index },
+        })),
+        skipMaintenance: true,
+      });
+      using _ = holdForeground();
+      using projection = await createTestProjection({ cfg, modelCatalog: [] });
+      await projection.ensureMaterialized();
+      const page = (offset: number) =>
+        listRows(projection, { limit: pageSize, offset, rowMode: "sidebar" });
+      const scrolled = { agentId: "main", key: keys[0]! };
+      const first = await page(0);
+      expect(keysOf(first)).toEqual(keys.slice(0, pageSize));
+      const returned = await withReadySessionRows(
+        projection,
+        () => [scrolled],
+        (read) => read.describe(scrolled),
+      );
+      for (let offset = pageSize; offset < count; offset += pageSize) {
+        expect(keysOf(await page(offset))).toEqual(keys.slice(offset, offset + pageSize));
+      }
+      const captured = projection.capture(scrolled);
+      expect(captured?.entry?.sessionId).toBe("live-0");
+      expect(captured?.materialized).toBeUndefined();
+      expect(returned?.materialized?.row.sessionId).toBe("live-0");
+      const work = projection.materializedCount;
+      expect(keysOf(await page(pageSize))).toEqual(keys.slice(pageSize, -pageSize));
+      expect(keysOf(await page(count - pageSize))).toEqual(keys.slice(-pageSize));
+      expect(projection.materializedCount).toBe(work);
+      expect(
+        await withReadySessionRows(
+          projection,
+          () => [scrolled],
+          (read) => read.describe(scrolled)?.materialized.row.sessionId,
+        ),
+      ).toBe("live-0");
+      const [earlier, later] = await Promise.all([
+        listRows(projection, { limit: MAX_SESSION_ROW_FACTS_KEYS, rowMode: "sidebar" }),
+        page(count - pageSize),
+      ]);
+      expect(keysOf(earlier)).toEqual(keys.slice(0, MAX_SESSION_ROW_FACTS_KEYS));
+      expect(keysOf(later)).toEqual(keys.slice(-pageSize));
     });
   });
 

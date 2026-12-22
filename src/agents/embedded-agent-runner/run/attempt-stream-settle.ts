@@ -546,7 +546,11 @@ export async function prepareEmbeddedAttemptTransport(input: {
     authStorage: attempt.authStorage,
     assertCurrent: assertRunCurrent,
   });
-  const providerInput = resolveAttemptProviderInput(attempt.model, attempt.config);
+  const providerInput = resolveAttemptProviderInput(
+    attempt.model,
+    attempt.config,
+    runtime?.capturedModelCatalog?.admitted ?? runtime?.modelCatalog,
+  );
   const supportsNativeAudio = providerInput?.includes("audio") ?? false;
   const audio = supportsNativeAudio ? undefined : promptAudioInput(attempt);
   if (audio === "recording") {
@@ -783,11 +787,25 @@ export async function prepareEmbeddedAttemptTransport(input: {
       codeModeToolSurfaceEnabled: true,
     });
   }
+  const modelCompat = attempt.model.compat;
+  const promptCacheCompat =
+    modelCompat && ("supportsPromptCacheKey" in modelCompat || "cacheControlFormat" in modelCompat)
+      ? {
+          ...("supportsPromptCacheKey" in modelCompat
+            ? { supportsPromptCacheKey: modelCompat.supportsPromptCacheKey }
+            : {}),
+          ...("cacheControlFormat" in modelCompat
+            ? { cacheControlFormat: modelCompat.cacheControlFormat }
+            : {}),
+        }
+      : undefined;
   const effectivePromptCacheRetention = resolveCacheRetention(
     effectiveExtraParams,
     attempt.provider,
     attempt.model.api,
     attempt.modelId,
+    promptCacheCompat,
+    attempt.model.baseUrl,
   );
   const agentTransportOverride = resolveAgentTransportOverride({
     settingsManager: input.settingsManager,

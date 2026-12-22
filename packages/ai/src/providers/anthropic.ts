@@ -122,6 +122,16 @@ export const streamAnthropic: StreamFunction<"anthropic-messages", AnthropicStre
       let serverSideFallback = false;
       let directApiKeyBetaHeader: string | undefined;
       let claudeCodeVersion: string | undefined;
+      if (!client && requestOptions?.createClient) {
+        const modelFetch = getAiTransportHost().buildModelFetch(model);
+        client = await requestOptions.createClient({
+          baseURL: model.baseUrl,
+          fetch: modelFetch ? withModelRequestBodyBytes(requestOptions, modelFetch) : undefined,
+          maxRetries: 0,
+        });
+        // Payload policy reads the built client (for example the Vertex region for cache TTLs).
+        requestOptions = { ...requestOptions, client };
+      }
       if (!client) {
         const apiKey = requestOptions?.apiKey ?? getEnvApiKey(model.provider) ?? "";
         const dynamicHeaders =

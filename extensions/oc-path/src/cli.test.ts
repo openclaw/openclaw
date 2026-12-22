@@ -356,6 +356,24 @@ describe("openclaw path CLI", () => {
   });
 
   describe("set", () => {
+    it.each(["null", "true", "FALSE"])(
+      "preserves the quoted sibling when editing the plain frontmatter key %s",
+      async (key) => {
+        const { workspaceDir, filePath } = fileFixture("note.md");
+        const before = `---\n${key}: old # keep\n"${key}": other\n---\nBody\n`;
+        writeFileSync(filePath, before);
+        const rt = createTestRuntime();
+        await pathSetCommand(
+          `oc://note.md/[frontmatter]/${key}`,
+          "new",
+          { cwd: workspaceDir, json: true },
+          rt,
+        );
+        expect(rt.exitCode, stderrText(rt)).toBe(0);
+        expect(readFileSync(filePath, "utf8")).toBe(before.replace("old", "new"));
+      },
+    );
+
     it("preserves an existing quoted frontmatter value when editing another field", async () => {
       const { workspaceDir, filePath } = fileFixture("AGENTS.md");
       const value = String.raw`C:\Tools\bin`;
@@ -574,6 +592,20 @@ describe("openclaw path CLI", () => {
           detail: "setOcPath requires a concrete path; use findOcPaths to enumerate matches first",
         },
       },
+      ...[
+        '"old\nkeep: yes',
+        '"old"  junk',
+        "# keep\n  old",
+        "# keep\n  &anchor",
+        "| # keep\n  old",
+      ].map((source) => ({
+        label: `unsafe YAML ${JSON.stringify(source)}`,
+        file: "note.md",
+        before: `---\nnull: ${source}\nother: yes\n---\nBody\n`,
+        path: "oc://note.md/[frontmatter]/null",
+        value: "new",
+        expected: { ok: false, reason: "unresolved" },
+      })),
       {
         label: "an existing quoted Markdown frontmatter key",
         file: "note.md",

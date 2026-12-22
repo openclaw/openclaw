@@ -89,6 +89,7 @@ export async function prepareAndAdmitChatSend(
     context,
     client,
     assertCurrent,
+    diagnostics,
   });
   if (!loadedSession.ok) {
     respond(

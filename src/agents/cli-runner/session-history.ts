@@ -669,11 +669,14 @@ function renderCliPreservedTurns(
           (slot === undefined || (source.slot === slot && source.url === url)),
       ) === true);
   const replayFork = freshOpening
-    ? !params.forkRequesterUserEntryId
+    ? !params.forkRequesterUserEntryId ||
+      (!params.sessionManager &&
+        !sentImages &&
+        (!params.cliSessionBinding || params.sessionEntry?.spawnDepth === 1))
     : binding?.forkNextResume === true;
-  const candidates =
+  const selected =
     freshOpening && !replayFork
-      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      ? []
       : selectCliResumeEntries(
           entries,
           inherited && binding
@@ -686,6 +689,10 @@ function renderCliPreservedTurns(
           isRequesterInput,
           modelRow,
         );
+  const candidates =
+    freshOpening && !selected.length && params.forkRequesterUserEntryId
+      ? entries.filter((entry) => entry.type === "message" && isRequesterInput(entry))
+      : selected;
   const isImageInput =
     replayFork && !inherited
       ? (entry: SessionMessageEntry) => entry.message.role === "user"
@@ -767,6 +774,7 @@ export async function loadCliSessionPromptContext(
     admittedRunContext?: AdmittedRunContext;
     sessionId?: string;
     nativeSessionId?: string;
+    sessionEntry?: RunCliAgentParams["sessionEntry"];
     forkRequesterUserEntryId?: string;
     liveForkRequester?: LiveCliForkRequester;
     forkImageInput?: CliForkImageInput;

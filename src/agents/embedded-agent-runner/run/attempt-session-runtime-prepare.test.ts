@@ -340,6 +340,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolSurfaceRuntime: { plan: {} },
       toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
@@ -464,14 +465,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
-  it("retires a direct listing when the same model withdraws tool support", async () => {
+  it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     const read = createStubTool("read");
     const turn = async (enabled: boolean) => {
       input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
       input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
-      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      const tools = input.toolBase.toolsEnabled && !input.attempt.disableTools ? [read] : [];
       input.toolCatalog.effectiveTools = tools;
       input.bundleTools.uncompactedEffectiveTools = tools;
       const current =
@@ -484,17 +485,39 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       expect(prompt.systemPrompt).toBe(current);
       expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
-      if (enabled) {
+      if (tools.length > 0) {
         expect(listed[0]?.execute).toBe(read.execute);
       }
       return runtime.state.systemPromptSeries;
     };
+    input.attempt.disableTools = true;
+    await turn(true);
+    input.attempt.disableTools = false;
     await turn(true);
     expect(await turn(true)).toBe("pinned");
     expect(await turn(false)).toBe("restarted:route:surface");
     expect(await turn(false)).toBe("pinned");
     expect(await turn(true)).toBe("restarted:route:surface");
     expect(await turn(true)).toBe("pinned");
+  });
+
+  it("drops the full tool list an older version saved for an exact grant", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const [read, write] = [createStubTool("read"), createStubTool("write")];
+    const turn = async (tools: AnyAgentTool[]) => {
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(tools) as AnyAgentTool[]).map((tool) => tool.name);
+      await fixture.persist(runtime);
+      return { series: runtime.state.systemPromptSeries, listed };
+    };
+    // Older versions saved the whole list without marking the run as narrowed.
+    expect((await turn([read, write])).listed).toEqual(["read", "write"]);
+    input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = true;
+    expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
+    expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
@@ -541,6 +564,32 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
         prompt: "pinned",
         listed: { execute: bob.execute },
       });
+    },
+  );
+
+  it.each(["weather__*", "bundle-mcp"])(
+    "omits a saved MCP tool after the agent denies %s",
+    async (rule) => {
+      const fixture = createHistoryFixture();
+      const { input } = fixture;
+      const read = createStubTool("read");
+      const probe = createMcpStubTool("weather", "probe");
+      const list = async (tools: AnyAgentTool[]) => {
+        const runtime = await fixture.prepare();
+        const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+        const listed: AnyAgentTool[] = pinTools(tools);
+        (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+        await fixture.persist(runtime);
+        return listed.map((tool) => tool.name);
+      };
+      expect(await list([read, probe])).toContain(probe.name);
+      const config = { agents: { entries: { main: { tools: { deny: [rule] } } } } };
+      input.attempt.config = config;
+      input.toolBase.runtimeCapabilityProfile = resolveConversationCapabilityProfile({
+        config,
+        agentId: "main",
+      });
+      expect(await list([read])).toEqual(["read"]);
     },
   );
 
