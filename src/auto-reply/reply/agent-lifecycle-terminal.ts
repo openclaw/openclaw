@@ -21,6 +21,7 @@ import {
   AgentHarnessRuntimeUpdateRequiredError,
 } from "../../agents/harness/errors.js";
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
+import { CUT_OFF_SUMMARY_NOTICE_TEXT } from "../../agents/reply-completion.js";
 import { AGENT_RUN_RESTART_ABORT_STOP_REASON } from "../../agents/run-termination.js";
 import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { SessionReplayAdmissionConflictError } from "../../config/sessions/work-start-error.js";
@@ -96,17 +97,29 @@ export function resolveDeferredLifecycleTerminal(
 ): { error: string | undefined; metadata: Record<string, unknown> } {
   const recoveryError = resolveCompactionRecoveryLifecycleError(result, deferredError);
   const selectedError = deferredError ?? selectedFallback;
-  return recoveryError
-    ? {
-        error: recoveryError,
-        metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
-      }
-    : {
-        error:
-          resolveSettledProviderRefusalNotice(result.meta.error?.message, selectedError) ??
-          selectedError,
-        metadata,
-      };
+  if (recoveryError) {
+    return {
+      error: recoveryError,
+      metadata: { ...metadata, errorNotice: recoveryError, errorObservation: undefined },
+    };
+  }
+  const { error, stopReason } = result.meta;
+  if (
+    selectedError === undefined &&
+    stopReason === "length" &&
+    error?.kind === "incomplete_turn" &&
+    error.notice === undefined &&
+    error.message === CUT_OFF_SUMMARY_NOTICE_TEXT
+  ) {
+    return {
+      error: CUT_OFF_SUMMARY_NOTICE_TEXT,
+      metadata: { ...metadata, errorNotice: CUT_OFF_SUMMARY_NOTICE_TEXT, summaryAsTitle: true },
+    };
+  }
+  return {
+    error: resolveSettledProviderRefusalNotice(error?.message, selectedError) ?? selectedError,
+    metadata,
+  };
 }
 
 export function createAgentLifecycleTerminalBackstop(params: {

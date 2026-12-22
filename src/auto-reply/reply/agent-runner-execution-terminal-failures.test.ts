@@ -10,6 +10,7 @@ import { FailoverError } from "../../agents/failover-error.js";
 import { MODEL_CHAT_REJECTED_CODE } from "../../agents/failover/error.js";
 import { formatBillingErrorMessage } from "../../agents/failover/user-copy.js";
 import {
+  CUT_OFF_SUMMARY_NOTICE_TEXT,
   MISSING_REPLY_NOTICE_TEXT,
   MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT,
 } from "../../agents/reply-completion.js";
@@ -149,6 +150,37 @@ it.each([
     ]);
   },
 );
+
+it("keeps the unfinished-work warning when a tool-free summary follows a length stop", async () => {
+  const notice = CUT_OFF_SUMMARY_NOTICE_TEXT;
+  const summary = "The first file was saved.";
+  state.runWithModelFallbackMock.mockResolvedValueOnce({
+    result: {
+      payloads: [{ text: summary }, { text: notice }],
+      meta: {
+        stopReason: "length",
+        error: { kind: "incomplete_turn", message: notice, fallbackSafe: false },
+        terminalReply: { disposition: "visible", text: summary },
+      },
+    },
+    provider: "openai",
+    model: "test-model",
+    attempts: [],
+  });
+
+  const result = await runRawTurn(createRunAgentTurnParams(createFollowupRun()));
+  expect(terminalEvents(result.runId)).toMatchObject([
+    {
+      data: {
+        phase: "error",
+        stopReason: "length",
+        error: notice,
+        errorNotice: notice,
+        summaryAsTitle: true,
+      },
+    },
+  ]);
+});
 
 it("records a started harness failure's own explanation in chat history", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async () => {
