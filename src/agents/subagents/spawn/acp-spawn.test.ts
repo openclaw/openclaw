@@ -35,10 +35,19 @@ import {
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
-import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  type AdmittedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { expectRecordFields } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
+import {
+  channelContext,
+  requesterContext,
+  gatewayResponse,
+  acpAgent,
+} from "./acp-spawn-context.test-support.js";
 import { registerAcpSpawnPolicyTests } from "./acp-spawn-policy.test-support.js";
 import { createAcpSpawnSessionBinding as createSessionBinding } from "./acp-spawn-store.test-support.js";
 import { withParentExecutionIdentity } from "./execution-identity-spawn-context.js";
@@ -178,9 +187,6 @@ function configureSubagentDefaults(
   Object.assign((defaults.subagents ??= {}), subagents);
 }
 
-const acpAgent = (agent = "codex", backend?: string): AgentEntryConfig => ({
-  runtime: { type: "acp", acp: { agent, ...(backend ? { backend } : {}) } },
-});
 const sonnet = "anthropic/claude-sonnet-4-6";
 const gpt = "openai/gpt-5.4";
 const opaqueModel = "harness-only[context=272k,reasoning=medium,fast=false]";
@@ -212,14 +218,6 @@ function registerBindingAdapter(
     resolveByConversation: () => null,
     unbind: async () => [],
   });
-}
-
-function gatewayResponse(method?: string) {
-  return method === "agent"
-    ? { runId: "run-1" }
-    : method === "sessions.patch" || method === "sessions.delete"
-      ? { ok: true }
-      : {};
 }
 
 type BindingInput = Parameters<NonNullable<SessionBindingAdapter["bind"]>>[0];
@@ -260,28 +258,6 @@ function mockAgentDispatch(dispatch: () => unknown) {
 function configureAgents(entries: NonNullable<OpenClawConfig["agents"]>["entries"]) {
   hoisted.state.cfg.agents = { ...hoisted.state.cfg.agents, entries };
 }
-function channelContext(
-  agentChannel: string,
-  agentTo: string,
-  overrides: Partial<SpawnContext> = {},
-): SpawnContext {
-  return {
-    agentSessionKey: "agent:main:main",
-    agentChannel,
-    agentTo,
-    agentAccountId: "default",
-    ...overrides,
-  };
-}
-
-const requesterContext: SpawnContext = {
-  agentSessionKey: "agent:main:telegram:direct:6098642967",
-  agentChannel: "telegram",
-  agentAccountId: "default",
-  agentTo: "telegram:6098642967",
-  agentThreadId: "1",
-};
-
 async function workspaceFixture(agent = "claude-code", exists = true) {
   const workspaceRoot = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-acp-spawn-"));
   const mainWorkspace = path.join(workspaceRoot, "main");
@@ -410,6 +386,42 @@ function trackActiveAcpTurn(sessionKey: string, ownerSessionKey: string) {
 }
 
 describe("spawnAcpDirect", () => {
+  it.each([
+    { requested: "reviewer", allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: undefined, allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: "reviewer", allowed: ["main", "reviewer"], owner: "reviewer", denied: false },
+    { requested: "codex", allowed: ["main"], owner: "main", denied: false },
+  ])(
+    "admits the configured ACP owner before effects ($requested, denied=$denied)",
+    async ({ requested, allowed, owner, denied }) => {
+      configureAgents({ main: {}, reviewer: acpAgent() });
+      hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, defaultAgent: "reviewer" };
+      const operatorAuthority: AdmittedRunOperatorAuthority = {
+        profileId: "operator",
+        scopes: ["operator.admin"],
+        assertCurrent: () => {},
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: allowed },
+      };
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:main", operatorAuthority },
+        () => spawn({ agentId: requested, mode: "run" }),
+      );
+      if (denied) {
+        expect(result).toMatchObject({
+          status: "forbidden",
+          errorCode: "agent_forbidden",
+          error: expect.stringContaining("does not include this agent"),
+        });
+        expect(hoisted.upsertSessionEntryMock).not.toHaveBeenCalled();
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+        expectGatewayMethodNotCalled("agent");
+      } else {
+        expectAcceptedSpawn(result);
+        expectInitializeSessionFields({ agentId: owner, agent: "codex" });
+      }
+    },
+  );
+
   it.each([
     { agent: "codex", exists: true, denied: false },
     { agent: "claude-code", exists: true, denied: false },
