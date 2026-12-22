@@ -239,11 +239,15 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
       continue;
     }
     for (const model of config.models) {
-      if (isRecord(model) && Array.isArray(model.input) && model.input.includes("document")) {
-        const input = model.input.filter((item) => item !== "document");
-        if (input.length) {
-          model.input = input;
-        }
+      if (!isRecord(model)) {
+        continue;
+      }
+      if (Array.isArray(model.input) && model.input.includes("document")) {
+        model.input = model.input.filter((item) => item !== "document");
+      }
+      if (isRecord(model.compat)) {
+        delete model.compat.supportsTopP;
+        delete model.compat.supportedServiceTiers;
       }
     }
   }

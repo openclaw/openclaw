@@ -663,13 +663,13 @@ describe("setup activation credentials and configuration", () => {
     },
   );
 
-  it("retries a sign-in saved with document metadata from the catalog", async () => {
+  it("retries a sign-in saved with catalog-only inputs and request settings", async () => {
     const setup = await fixture();
     const provider = setup.config.models!.providers!.openai!;
-    const models = [{ ...provider.models[0], input: ["text", "image", "document"] }];
-    const configJson = JSON.stringify({
-      models: { providers: { openai: { ...provider, models } } },
-    });
+    const input = ["text", "image", "document"];
+    const compat = { supportsTopP: false, supportedServiceTiers: ["default"], supportsTools: true };
+    const openai = { ...provider, models: [{ ...provider.models[0], input, compat }] };
+    const configJson = JSON.stringify({ models: { providers: { openai } } });
     await saveProfile(setup, "openai:saved", setup.config, {
       ...credential,
       setup: { modelRef, replacement: false, configJson },
@@ -677,18 +677,20 @@ describe("setup activation credentials and configuration", () => {
 
     expect(await setup.activate("saved-auth:openai%3Asaved")).toMatchObject({ ok: true });
     const verified = setup.run.mock.calls[0]?.[0].config?.models?.providers?.openai;
-    expect(verified?.models[0]?.input).toEqual(["text", "image"]);
+    expect(verified?.models[0]).toMatchObject({
+      input: ["text", "image"],
+      compat: { supportsTools: true },
+    });
   });
 
   it("promotes only the explicitly chosen alternate model after it verifies with the saved sign-in", async () => {
     const setup = await fixture({ primaryModel: "stable/working" });
     const alternateModel = "gpt-5.4";
     const alternateRef = "openai/gpt-5.4";
-    const config = structuredClone(setup.config);
-    const models = config.models?.providers?.openai?.models;
-    assert.ok(models?.[0]);
-    models.push({ ...models[0], id: alternateModel, name: "Alternate fixture model" });
-    const before = JSON.stringify(config);
+    const provider = setup.config.models!.providers!.openai!;
+    const alternate = { id: alternateModel, name: "Alternate fixture model", input: ["text"] };
+    const openai = { ...provider, models: [...provider.models, alternate] };
+    const before = JSON.stringify({ ...setup.config, models: { providers: { openai } } });
     await writeConfig(setup, before);
 
     setup.run.mockRejectedValueOnce(new Error("Fixture starter verification failed"));
@@ -696,6 +698,8 @@ describe("setup activation credentials and configuration", () => {
     const saved = setup.readProfile();
     assert.ok(saved);
     expect(saved[1]).toMatchObject(credential);
+    const retry = JSON.parse(saved[1].setup!.configJson);
+    expect(retry.models.providers.openai.models[1]).toEqual(alternate);
     expect(await fs.readFile(setup.configPath, "utf8")).toBe(before);
 
     const kind = `saved-auth:${encodeURIComponent(saved[0])}` as const;
