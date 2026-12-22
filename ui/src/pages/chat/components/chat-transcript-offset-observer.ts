@@ -475,6 +475,12 @@ export function observeTranscriptOffset(
     if (event instanceof KeyboardEvent && !isTranscriptScrollKey(event, element)) {
       return;
     }
+    if (
+      event instanceof WheelEvent &&
+      (event.shiftKey || !event.deltaY || Math.abs(event.deltaX) > Math.abs(event.deltaY))
+    ) {
+      return;
+    }
     if (event instanceof PointerEvent && event.target !== element) {
       return;
     }
