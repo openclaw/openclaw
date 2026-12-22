@@ -159,7 +159,7 @@ suite.define(() => {
         for (const [index, page] of pages.entries()) {
           await page.addInitScript(() =>
             localStorage.setItem(
-              "openclaw:control-ui:community-invite:v2",
+              "openclaw:control-ui:community-invite:v3",
               JSON.stringify({ dismissedAtMs: 1770000000000 }),
             ),
           );
@@ -192,7 +192,6 @@ suite.define(() => {
         const composers = pages.map((page) =>
           page.getByRole("textbox", { name: "Chat composer", exact: true }),
         );
-        // Both real subscribers must be watching before the UI enables ephemeral previews.
         await Promise.all(
           pages.map((page, index) =>
             expect
@@ -225,6 +224,14 @@ suite.define(() => {
         await expect
           .poll(() => guest.locator(".agent-chat__typing-preview-text").textContent())
           .toContain("Staff draft visible to the guest");
+        await composers[0]!.press("ControlOrMeta+f");
+        const search = guest.getByRole("textbox", { name: "Search loaded messages" });
+        await search.fill("not in the conversation");
+        await guest
+          .getByText("No matches in the messages loaded so far.", { exact: true })
+          .waitFor({ timeout: 5_000 });
+        expect(await guest.locator(".agent-chat__typing-preview-text").isVisible()).toBe(true);
+        await search.press("Escape");
         await composers[1]!.fill("");
         await expect.poll(() => guest.locator(".agent-chat__typing-preview-text").count()).toBe(0);
         const draft = "Guest draft: compare the release checklist";

@@ -1,24 +1,19 @@
-/** Shared fixtures for secrets runtime unit tests. */
 import { afterEach, beforeEach, vi } from "vitest";
 import type { AuthProfileStore } from "../agents/auth-profiles.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  type OpenClawConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, type OpenClawConfig } from "../config/config.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { setActivePluginRegistry } from "../plugins/runtime.js";
 import type { PluginWebSearchProviderEntry } from "../plugins/types.js";
 import { buildTestWebSearchProviders as baseProviders } from "./runtime-web-tools-provider.test-support.js";
-// Keep static: compiled-worker preparation belongs at collection, not in a hook or test deadline.
 import { clearSecretsRuntimeSnapshot, prepareSecretsRuntimeSnapshot } from "./runtime.js";
 
 const { resolvePluginWebSearchProvidersMock } = vi.hoisted(() => ({
   resolvePluginWebSearchProvidersMock: vi.fn(() => buildTestWebSearchProviders()),
 }));
 
+// mock-isolation: Secret snapshot tests use fixture credentials, not installed search providers.
 vi.mock("../plugins/web-search-providers.runtime.js", () => ({
-  resolvePluginWebSearchProviders: resolvePluginWebSearchProvidersMock,
+  resolvePluginWebSearchProvidersAsync: async () => resolvePluginWebSearchProvidersMock(),
 }));
 
 // mock-isolation: no installed-plugin records, so host install state cannot change web-provider risk.
@@ -77,7 +72,6 @@ export function setupSecretsRuntimeSnapshotTestHooks(): {
     setActivePluginRegistry(createEmptyPluginRegistry());
     clearSecretsRuntimeSnapshot();
     clearRuntimeConfigSnapshot();
-    clearConfigCache();
   });
 
   return { prepareSecretsRuntimeSnapshot };

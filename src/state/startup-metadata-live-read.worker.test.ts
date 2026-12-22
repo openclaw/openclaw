@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -11,6 +12,7 @@ import {
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.doUnmock("../infra/update-run-reconciliation.read.js");
+  vi.doUnmock("../infra/restart-stale-pids.js");
   vi.resetModules();
 });
 
@@ -19,7 +21,7 @@ it("refuses a source replaced while update metadata code loads before opening SQ
   const pathname = path.join(directory, "state.sqlite");
   fs.writeFileSync(pathname, "original source");
   const identity = readDatabasePathIdentitySync(pathname);
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const resume = createDeferred();
   // mock-isolation: Hold only module preparation; source identity and the metadata handler stay real.
   vi.doMock("../infra/update-run-reconciliation.read.js", async () => {
@@ -41,11 +43,7 @@ it("refuses a source replaced while update metadata code loads before opening SQ
     },
   );
   try {
-    await awaitGateBeforeSettlement(
-      entered.promise,
-      pending,
-      "Metadata read finished before import",
-    );
+    await entered.waitBefore(pending, "Metadata read finished before import");
     expect(nativeOpen).not.toHaveBeenCalled();
     fs.renameSync(pathname, `${pathname}.original`);
     fs.writeFileSync(pathname, "replacement source");
@@ -58,4 +56,17 @@ it("refuses a source replaced while update metadata code loads before opening SQ
     resume.resolve();
     await pending.catch(() => {});
   }
+});
+
+it("selects reconciliation candidates without loading Gateway process cleanup", async () => {
+  // mock-isolation: Fail on import to catch Gateway process cleanup loading in the SQLite reader.
+  vi.doMock("../infra/restart-stale-pids.js", () => {
+    throw new Error("Gateway process cleanup loaded during update reconciliation");
+  });
+  const { openNodeSqliteDatabase } = await import("../infra/node-sqlite.js");
+  const { prepareUpdateRunAdmissionRead } = await import("../infra/update-run-admission.read.js");
+  const command = { type: "updateRuns.reconciliationCandidates", input: {} } as const;
+  const read = await prepareUpdateRunAdmissionRead(command);
+  using database = openNodeSqliteDatabase(":memory:");
+  expect(read(database)).toEqual({ type: command.type, candidates: [] });
 });

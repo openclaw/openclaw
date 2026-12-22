@@ -134,41 +134,40 @@ describe("agents route", () => {
     expect(result.canonicalLocation).toBeUndefined();
   });
 
-  it("normalizes a legacy agent query once and preserves other URL state", async () => {
-    expect(await loadRoute("/settings/agents?agent=team.writer&probe=1#catalog")).toEqual({
-      location: location("/settings/agents?agent=team.writer&probe=1#catalog"),
-      requestedAgentId: "team.writer",
-      panel: "overview",
-      canonicalLocation: location("/settings/agents/team%2Ewriter?probe=1#catalog"),
-    });
-  });
-
-  it("prefers a canonical path over a stale legacy query", async () => {
-    expect(await loadRoute("/settings/agents/research/tools?agent=main&probe=1")).toEqual({
-      location: location("/settings/agents/research/tools?agent=main&probe=1"),
-      requestedAgentId: "research",
-      panel: "tools",
-      canonicalLocation: location("/settings/agents/research/tools?probe=1"),
-    });
-  });
-
-  it("normalizes an unknown panel to the agent default panel path", async () => {
-    expect(await loadRoute("/ui/settings/agents/research/unknown?probe=1#files", "/ui")).toEqual({
-      location: location("/ui/settings/agents/research/unknown?probe=1#files"),
-      requestedAgentId: "research",
-      panel: "overview",
-      canonicalLocation: location("/ui/settings/agents/research?probe=1#files"),
-    });
-  });
-
-  it("drops a legacy slash-containing agent id to the bare route", async () => {
-    expect(await loadRoute("/settings/agents?agent=team%2Fwriter")).toEqual({
-      location: location("/settings/agents?agent=team%2Fwriter"),
-      requestedAgentId: null,
-      panel: "overview",
-      canonicalLocation: location("/settings/agents"),
-    });
-  });
+  it.each([
+    [
+      "/settings/agents?agent=team.writer&probe=1#catalog",
+      "",
+      "team.writer",
+      "overview",
+      "/settings/agents/team%2Ewriter?probe=1#catalog",
+    ],
+    [
+      "/settings/agents/research/tools?agent=main&probe=1",
+      "",
+      "research",
+      "tools",
+      "/settings/agents/research/tools?probe=1",
+    ],
+    [
+      "/ui/settings/agents/research/unknown?probe=1#files",
+      "/ui",
+      "research",
+      "overview",
+      "/ui/settings/agents/research?probe=1#files",
+    ],
+    ["/settings/agents?agent=team%2Fwriter", "", null, "overview", "/settings/agents"],
+  ] as const)(
+    "canonicalizes %s once and preserves other URL state",
+    async (url, basePath, requestedAgentId, panel, canonical) => {
+      expect(await loadRoute(url, basePath)).toEqual({
+        location: location(url),
+        requestedAgentId,
+        panel,
+        canonicalLocation: location(canonical),
+      });
+    },
+  );
 
   it.each([".", ".."])('drops the legacy dot-segment agent id "%s"', async (agentId) => {
     expect(await loadRoute(`/settings/agents?agent=${encodeURIComponent(agentId)}`)).toEqual({

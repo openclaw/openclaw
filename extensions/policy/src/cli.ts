@@ -106,10 +106,8 @@ export function registerPolicyCli(program: Command): void {
         };
         const onSigint = () => stop(130);
         const onSigterm = () => stop(143);
-        // Retain signal custody until an already-admitted evaluation has settled.
         process.on("SIGINT", onSigint);
         process.on("SIGTERM", onSigterm);
-        // A closed output pipe ends the command scope; the watch must stop with it.
         getAsyncWorkSignal()?.addEventListener("abort", () => controller.abort(), { once: true });
         let previousKey: string | undefined;
         try {
@@ -157,7 +155,6 @@ async function runPolicyCommand(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     if (options.json === true || !process.stdout.isTTY) {
-      // Watch may have emitted reports already; keep its terminal error on one NDJSON line.
       cliRuntime.writeJson({ ok: false, error: { type: "cli_error", message } }, 0);
     }
     cliRuntime.error(terminalText`${message}`);

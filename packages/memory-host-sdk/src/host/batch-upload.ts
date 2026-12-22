@@ -9,9 +9,6 @@ import {
   readResponseJsonWithLimit,
 } from "./response-snippet.js";
 
-// Uploads provider batch JSONL payloads through the shared remote HTTP guard.
-
-/** Upload embedding batch requests and return the provider file id. */
 export async function uploadBatchJsonlFile(params: {
   client: BatchHttpClientConfig;
   requests: unknown[];

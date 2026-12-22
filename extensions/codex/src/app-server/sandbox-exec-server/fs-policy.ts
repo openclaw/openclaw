@@ -11,7 +11,6 @@ import type {
 
 const FS_ACCESS_RANK = { read: 0, write: 1, none: 2 } satisfies Record<FsAccessMode, number>;
 
-/** Parses a Codex managed filesystem sandbox context into normalized access entries. */
 export function resolveFsSandboxPolicy(
   execServer: OpenClawExecServer,
   record: JsonObject,
@@ -130,7 +129,6 @@ function resolveFsSpecialPath(value: JsonObject, cwd: string): string | undefine
   throw new Error(`Unsupported Codex fs sandbox special path: ${kind}`);
 }
 
-/** Asserts access against an already resolved filesystem sandbox policy. */
 export function assertResolvedFsSandboxAccess(
   policy: ResolvedFsSandboxPolicy | undefined,
   requests: Array<{ path: string; access: "read" | "write" }>,
@@ -171,7 +169,6 @@ function resolveFsAccess(policy: ResolvedFsSandboxPolicy, rawPath: string): FsAc
   return selected?.access ?? "none";
 }
 
-/** Rejects recursive writes/removes that would cross protected read-only descendants. */
 export function assertNoReadOnlyDescendant(
   policy: ResolvedFsSandboxPolicy | undefined,
   rawPath: string,
@@ -205,7 +202,6 @@ export function assertNoReadOnlyDescendant(
   }
 }
 
-/** Normalizes and validates an absolute POSIX path inside the sandbox namespace. */
 export function normalizeSandboxAbsolutePath(rawPath: string, label: string): string {
   if (!rawPath || rawPath.includes("\0") || !rawPath.startsWith("/")) {
     throw new Error(`${label} must be an absolute sandbox path.`);
@@ -252,9 +248,6 @@ function compileSandboxGlobLiteral(text: string): SandboxGlobLiteral {
 }
 
 function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
-  // Lex with the same rules as the previous regex compiler: `**/` is an
-  // optional multi-segment prefix, `**` crosses separators, `*` and `?` stay
-  // inside one segment, and `[...]` keeps its regex character-class semantics.
   const tokens: SandboxGlobToken[] = [];
   let literal = "";
   const flushLiteral = () => {
@@ -283,9 +276,6 @@ function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
     } else if (char === "[") {
       flushLiteral();
       const compiledClass = compileSandboxGlobCharacterClass(pattern, index);
-      // A character class never backtracks; testing one code point against it
-      // stays linear while preserving the class semantics the regex compiler
-      // had under the unicode flag.
       const classPattern = new RegExp(compiledClass.source, "u");
       tokens.push({ kind: "single", matches: (targetChar) => classPattern.test(targetChar) });
       index = compiledClass.endIndex;
@@ -297,14 +287,6 @@ function tokenizeSandboxGlobPattern(pattern: string): SandboxGlobToken[] {
   return tokens;
 }
 
-// Cursor positions index Unicode code points, matching the `u`-flag regex the
-// tokenizer replaces: an astral char is one cursor step, never a surrogate
-// half. Literal tokens use the same code-point indexing.
-// `slashFollowRanges` precomputes positions just past each separator so `**/`
-// tokens merge them in without rescanning the target per cursor range.
-// `lineTerminators` lists LF/CR/U+2028/U+2029 points: the old regex compiled
-// globstars from `.`, which cannot consume those even with the `u` flag, so
-// globstar reach stops before each of them.
 type SandboxGlobTarget = {
   points: string[];
   slashFollowRanges: SandboxGlobCursorRange[];
@@ -332,8 +314,6 @@ function firstLineTerminatorAtOrAfter(target: SandboxGlobTarget, index: number):
 }
 
 function createSandboxGlobTarget(url: string): SandboxGlobTarget {
-  // Array.from iterates Unicode code points, matching the `u`-flag regex the
-  // tokenizer replaces; Intl.Segmenter graphemes would diverge from it.
   const points = Array.from(url);
   const slashFollows: number[] = [];
   const lineTerminators: number[] = [];
@@ -357,9 +337,6 @@ function createSandboxGlobTarget(url: string): SandboxGlobTarget {
   return { points, slashFollowRanges, lineTerminators };
 }
 
-// Merges two sorted, disjoint range lists in linear time; globstar-slash
-// feeds the current ranges plus sorted separator-follows, so a full re-sort
-// per token is unnecessary.
 function mergeSortedSandboxGlobRanges(
   left: readonly SandboxGlobCursorRange[],
   right: readonly SandboxGlobCursorRange[],
@@ -427,8 +404,6 @@ function literalSandboxGlobRanges(
   if (!first || !last) {
     return next;
   }
-  // KMP retains matched prefixes, including overlapping occurrences, instead
-  // of comparing a potentially long literal again at every reachable cursor.
   const limit = Math.min(target.points.length, last.end + literal.points.length);
   let matched = 0;
   let rangeIndex = 0;
@@ -462,9 +437,6 @@ function literalSandboxGlobRanges(
   return next;
 }
 
-// `*` stays inside one path segment. The first cursor in a segment already
-// reaches that segment's end, so later cursors in the same segment are not
-// scanned again.
 function starSandboxGlobRanges(
   points: readonly string[],
   ranges: readonly SandboxGlobCursorRange[],
@@ -494,9 +466,6 @@ function starSandboxGlobRanges(
   return mergeSandboxGlobRanges(next);
 }
 
-// `**` compiles from `.`, which without the dotAll flag stops at line
-// terminators: every cursor reaches each position up to the next line
-// terminator after that cursor's range end.
 function globstarSandboxGlobRanges(
   target: SandboxGlobTarget,
   ranges: readonly SandboxGlobCursorRange[],
@@ -511,12 +480,6 @@ function globstarSandboxGlobRanges(
   return mergeSandboxGlobRanges(next);
 }
 
-// `**/` may match empty or consume through any later separator, so cursors
-// stay put or jump to just past a separator. The consumed prefix compiles
-// from `.` and cannot cross a line terminator, so separator-follows past the
-// next line terminator from a cursor are unreachable from that cursor. Each
-// follow is emitted once: range starts are non-decreasing, so a monotone
-// table pointer covers the union without rescanning per range.
 function globstarSlashSandboxGlobRanges(
   target: SandboxGlobTarget,
   ranges: readonly SandboxGlobCursorRange[],
@@ -550,8 +513,6 @@ function globstarSlashSandboxGlobRanges(
   return mergeSortedSandboxGlobRanges(next, emitted);
 }
 
-// `?` and `[...]` consume exactly one code point, so cursors move to just past
-// each matching point without revisiting scanned text.
 function singleSandboxGlobRanges(
   points: readonly string[],
   ranges: readonly SandboxGlobCursorRange[],
@@ -602,9 +563,6 @@ function matchSandboxGlobTokens(url: string, tokens: readonly SandboxGlobToken[]
       ranges = globstarSandboxGlobRanges(target, ranges);
     } else if (token.kind === "globstarSlash") {
       ranges = globstarSlashSandboxGlobRanges(target, ranges);
-      // A globstar-slash is idempotent on its own output: separator-follows
-      // within reach were already merged, so a run of adjacent tokens
-      // collapses into one pass.
       while (tokens[index + 1]?.kind === "globstarSlash") {
         index += 1;
       }
@@ -620,12 +578,6 @@ function matchSandboxGlobTokens(url: string, tokens: readonly SandboxGlobToken[]
   );
 }
 
-/**
- * Compiles a Codex sandbox glob into a linear matcher. The sandbox context is
- * model-session output and the target path is model-requested, so the matcher
- * must stay free of catastrophic backtracking: each token advances cursor
- * ranges in one pass instead of letting a regex retry overlapping quantifiers.
- */
 function compileSandboxGlobMatcher(pattern: string): (target: string) => boolean {
   const tokens = tokenizeSandboxGlobPattern(pattern);
   return (target) => matchSandboxGlobTokens(target, tokens);
@@ -671,7 +623,6 @@ function sandboxGlobLiteralPrefix(pattern: string): string {
   return normalizeSandboxAbsolutePath(prefix.slice(0, slash), "fs sandbox glob prefix");
 }
 
-/** Safely joins a single directory entry name onto a sandbox parent path. */
 export function joinSandboxChildPath(parent: string, child: string): string {
   if (!child || child === "." || child === ".." || child.includes("/") || child.includes("\0")) {
     throw new Error(`Invalid sandbox directory entry name: ${child}`);

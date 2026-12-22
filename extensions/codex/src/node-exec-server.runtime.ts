@@ -1,4 +1,3 @@
-/** Owns approved, connection-bound Codex exec-server processes on paired nodes. */
 import { once } from "node:events";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
@@ -25,8 +24,6 @@ import { closeCodexAppServerTransportAndWait } from "./app-server/transport.js";
 
 const MAX_CODEX_EXEC_SERVER_MESSAGE_BYTES = 64 * 1024 * 1024;
 const MAX_CODEX_EXEC_SERVER_STDERR_BYTES = 4 * 1024;
-// Pinned Codex 0.154.0 transport.rs:149 emits this before reading the one-shot
-// initialize request. Its package integration test guards this internal contract.
 const CODEX_EXEC_SERVER_READY_LINE =
   "codex_exec_server::server::transport: codex-exec-server listening on stdio";
 const CODEX_EXEC_SERVER_TERMINATION_GRACE_MS = 1_000;
@@ -89,7 +86,6 @@ async function relayNodeExecServerOutput(
   for await (const rawChunk of child.stdout) {
     const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
     for (const line of framer.push(chunk)) {
-      // Exec-server accepts CRLF; the shared byte framer preserves CR for its caller.
       const message = line.at(-1) === 0x0d ? line.subarray(0, -1) : line;
       await send(validateNodeExecServerMessage(message));
     }
@@ -112,7 +108,6 @@ function createNodeExecServerProcessOwner(
   let hasClosed = false;
   const settled = closed.then(async () => {
     hasClosed = true;
-    // Root closure can precede the transport's in-flight containment result.
     await termination?.catch(() => {});
     await releaseResources();
     activeProcesses.delete(terminate);
@@ -121,8 +116,6 @@ function createNodeExecServerProcessOwner(
   const terminate = async (): Promise<void> => {
     if (!hasClosed) {
       await (termination ??= (async () => {
-        // The shared transport closes only the root on Windows; taskkill /T
-        // owns its descendants before that root can disappear.
         if (process.platform === "win32" && child.pid) {
           killProcessTree(child.pid, { graceMs: CODEX_EXEC_SERVER_TERMINATION_GRACE_MS });
         }
@@ -141,7 +134,6 @@ function createNodeExecServerProcessOwner(
   return terminate;
 }
 
-/** Runs the one-connection paired-node exec-server after lightweight command admission. */
 export async function runCodexNodeExecServer(params: {
   assertExecAuthorized: () => void;
   workspace: import("openclaw/plugin-sdk/node-host").OpenClawPluginNodeWorkspaceLease & {
@@ -187,7 +179,6 @@ export async function runCodexNodeExecServer(params: {
     });
     const { dir } = temporaryHome;
     const codexHome = path.join(dir, ".codex");
-    // Codex canonicalizes CODEX_HOME during startup and rejects missing directories.
     await mkdir(codexHome, { recursive: true, mode: 0o700 });
     const resolved = await resolveManagedCodexAppServerStartOptions(
       {
@@ -204,8 +195,6 @@ export async function runCodexNodeExecServer(params: {
     if (!native || isManagedCodexDesktopCommand(resolved.command)) {
       throw new Error("Codex node exec-server requires the pinned managed package binary.");
     }
-    // The exec-server needs platform/locale basics, never provider, forge,
-    // cloud, SSH-agent, XDG, or runtime-injection state from its node host.
     const baseEnv = sanitizeEnvVars(process.env, {
       strictMode: true,
       customAllowedPatterns: [NODE_EXEC_SERVER_PLATFORM_ENVIRONMENT],
@@ -213,9 +202,7 @@ export async function runCodexNodeExecServer(params: {
     if (io.signal.aborted) {
       throw nodeExecServerAbortError(io.signal);
     }
-    // The workspace lease owns admitted provider transport and trust after sanitization.
     const processEnv = workspace.processEnvironment?.prepare(baseEnv) ?? baseEnv;
-    // Awaited setup is complete; policy and invocation closure win at spawn.
     params.assertExecAuthorized();
     workspace.processEnvironment?.assertCurrent();
     const nativeReady = createDeferred<void>();
@@ -249,8 +236,6 @@ export async function runCodexNodeExecServer(params: {
         workspace.processEnvironment?.assertCurrent();
       },
       (spawned) => {
-        // Observe before process registration yields: a fast child can emit
-        // readiness or exit before createStdioTransport returns.
         spawned.once("close", (code, signal) => exit.resolve({ code, signal }));
         close = createNodeExecServerProcessOwner(
           spawned,
@@ -278,7 +263,6 @@ export async function runCodexNodeExecServer(params: {
             stderr,
             next.subarray(-MAX_CODEX_EXEC_SERVER_STDERR_BYTES),
           ]).subarray(-MAX_CODEX_EXEC_SERVER_STDERR_BYTES);
-          // Preserve a UTF-8 boundary in the bounded diagnostic tail.
           let start = 0;
           while (start < stderr.length && (stderr[start]! & 0xc0) === 0x80) {
             start++;
@@ -325,8 +309,6 @@ export async function runCodexNodeExecServer(params: {
       await stopped;
     }
     params.assertExecAuthorized();
-    // Framed readiness starts Codex's initialize budget. Native startup
-    // belongs to this cancellable launch, before that handshake begins.
     const writeInput = (encoded: Buffer) => {
       const write = () => {
         io.signal.throwIfAborted();
@@ -347,8 +329,6 @@ export async function runCodexNodeExecServer(params: {
       });
       return operation;
     };
-    // Synchronous writes must stay synchronous: an async wrapper turns a ready
-    // burst into outstanding deliveries and exhausts the duplex message bound.
     unsubscribe = frames.onMessage((message) => {
       const encoded = validateNodeExecServerMessage(message);
       if (!workspace.repositoryReadiness) {
@@ -365,8 +345,6 @@ export async function runCodexNodeExecServer(params: {
       }
       return (async () => {
         try {
-          // Native instruction discovery must receive pending metadata promptly;
-          // waiting here blocks thread/start before conversational inference.
           if (
             request.method === "fs/getMetadata" ||
             request.method === "fs/getMetadataBatch" ||

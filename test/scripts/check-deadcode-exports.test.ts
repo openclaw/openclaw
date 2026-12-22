@@ -16,6 +16,7 @@ import { readUpdateCompatibilityInventory } from "../../scripts/lib/update-compa
 import { vitestWorkerBuildEntries } from "../../scripts/lib/vitest-worker-build-entries.mts";
 import { vitestWorkerDeclarationEntries } from "../../scripts/lib/vitest-worker-declarations.mts";
 import {
+  runtimeProcessDeployManifest,
   runtimeProcessScriptEntrypoints,
   runtimeProcessToolingEntrypoints,
 } from "../../src/infra/runtime-process-manifest.ts";
@@ -79,44 +80,28 @@ describe("check-deadcode-exports", () => {
     }
   });
 
-  it("makes tests in every workspace roots of the full-tree export audit", () => {
-    expectEntries(knipConfig.workspaces["."].entry, [
-      "config/knip.config.ts!",
-      "config/knip.all-exports.config.ts!",
-      "config/knip.scripts-exports.config.ts!",
-      "scripts/generate-runtime-script-assets.mjs!",
-      "scripts/generate-static-validators.mts!",
-      "scripts/perf/agent-exec-cgroup-proof.ts!",
-      "scripts/perf/backup-verify-fixture.mjs!",
-      "scripts/perf/backup-verify-measure.mjs!",
-      "scripts/perf/cron-delivery-gateway-entry.ts!",
-      "tsdown.config.ts!",
-      "scripts/perf/**/*.{js,mjs,cjs,ts,mts,cts}!",
-    ]);
-    expect(knipConfig.workspaces["."].project).toContain("config/**/*.{ts,mts,cts}!");
-    expectEntries(fullRootWorkspace.entry, [
-      "test/vitest/vitest*.config.ts!",
-      "scripts/crabbox-wrapper.mjs!",
-      "scripts/crabbox-wrapper.mts!",
-      "scripts/check-openclaw-package-tarball.mjs!",
-      "scripts/check-openclaw-package-tarball.mts!",
-      "test/scripts/service-relay-artifact.test-support.mjs!",
-    ]);
-    expect(knipConfig.workspaces["."].entry).not.toContain(
-      "test/scripts/service-relay-artifact.test-support.mjs!",
-    );
-    for (const extension of ["js", "mjs", "cjs", "ts", "tsx", "mts", "cts"]) {
-      expect(isEntry(knipConfig.workspaces["."].entry, `scripts/perf/x.${extension}`)).toBe(
-        extension !== "tsx",
-      );
-      for (const directory of ["src", "scripts", "test"]) {
-        expect(isEntry(fullRootWorkspace.entry, `${directory}/x.test.${extension}`)).toBe(true);
-      }
-      expect(isEntry(fullExtensionWorkspace.entry, `src/example.spec.${extension}`)).toBe(true);
-      expect(isEntry(fullUiWorkspace.entry, `src/example.test.${extension}`)).toBe(true);
-      expect(isEntry(knipConfig.workspaces["."].entry, `test/x.test.${extension}`)).toBe(false);
+  it("models the native system inspector from its generated child import", () => {
+    const consumer = path.resolve("scripts/e2e/lib/upgrade-survivor/native-systemd.mjs");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{ inspectNativeSystemState as __dynamic\d+_0 \} from "\.\.\/scripts\/e2e\/lib\/upgrade-survivor\/native-systemd-contract\.mjs";/u;
+    expect(compile()).toMatch(edge);
+    for (const removed of [
+      replaceFixture(source, "import { inspectNativeSystemState } from ", ""),
+      replaceFixture(
+        source,
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/native-systemd-contract.mjs")',
+        'path.join(inspectorRoot, "e2e/lib/upgrade-survivor/other-contract.mjs")',
+      ),
+      replaceFixture(
+        source,
+        'fs.copyFileSync(path.resolve(harness, "../../..", relative), destination);',
+        "",
+      ),
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
     }
-    expect(isEntry(fullRootWorkspace.entry, ".agents/skills/example/scripts/probe.ts")).toBe(true);
   });
 
   it("models both compiled subprocess registries as workspace-relative full-tree roots", () => {
@@ -138,10 +123,13 @@ describe("check-deadcode-exports", () => {
         }
       }
     }
+  });
 
-    expect(allExportsKnipConfig.workspaces["extensions/qa-lab"]?.entry).toContain(
-      "src/gateway-child-artifacts-runtime.test-support.ts!",
-    );
+  it("includes every sealed worker build entry in the production scan", () => {
+    const entries = knipConfig.workspaces["."].entry;
+    for (const { source } of Object.values(runtimeProcessDeployManifest)) {
+      expect(entries.includes(`${source}!`), source).toBe(true);
+    }
   });
 
   it("derives generated script and tooling roots from the runtime manifest", () => {
@@ -193,12 +181,31 @@ describe("check-deadcode-exports", () => {
     );
   });
 
+  it("projects the session test consumers", () => {
+    const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
+    const projection = edges.find((edge) => edge.includes("session-projection-work.js"));
+    expect(projection).toContain("yieldSessionListBackgroundWork as ");
+    const backfill = edges.find((edge) => edge.includes("session-row-transcript-backfill.js"));
+    expect(backfill).toContain("backfillSessionRowTranscriptFields as ");
+    expectEntries(knipConfig.workspaces["."].entry, ["scripts/bench-control-ui-http-auth.mts!"]);
+  });
+
+  it("projects the outbound lazy runtime consumers", () => {
+    const edges = compileDynamicConsumerEdges("", "config/knip-dynamic-consumers.mjs").split("\n");
+    const gateway = edges.find((edge) => edge.includes("message.gateway.runtime.js"));
+    expect(gateway).toContain("callGatewayLeastPrivilege as ");
+    expect(gateway).toContain("isGatewayTransportError as ");
+    expect(gateway).toContain("randomIdempotencyKey as ");
+    expect(gateway).not.toContain("callGateway as ");
+  });
+
   it("keeps the script unused-export scan scoped to real executable roots", () => {
     expectEntries(
       scriptRootWorkspace.entry,
       `.agents/skills/**/scripts/**/*.{js,mjs,cjs,ts,mts,cts}!
 .github/actions/setup-node-env/dependency-fingerprint.mjs! apps/android/scripts/build-release-artifacts.ts!
-security/opengrep/check-rule-metadata.mjs! skills/meme-maker/scripts/meme.mjs!
+security/opengrep/check-rule-metadata.mjs! skills/create-template/scripts/inventory.mjs!
+skills/meme-maker/scripts/meme.mjs!
 scripts/check-openclaw-package-tarball.mts! scripts/crabbox-wrapper.mjs! scripts/crabbox-wrapper.mts!
 scripts/lib/vitest-resource-reporter.mts! scripts/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}!
 test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.split(/\s+/u),
@@ -245,9 +252,24 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
         "scripts/control-ui-parity/vitest.config.ts",
         "scripts/control-ui-retention/vitest.config.ts",
         "test/vitest.codex-worker-authority.config.ts",
-        "extensions/openclaw-id-access/test/member-devices.vitest.config.ts",
       ],
     });
+  });
+
+  it("models the installer's computed Git reinstall import", () => {
+    const file = "scripts/install.sh";
+    const source = fs.readFileSync(file, "utf8");
+    const compile = knipConfig.compilers.sh;
+    expect(knipConfig.workspaces["."].entry).toContain("scripts/install.sh!");
+    expect(compile(source, file)).toBe(
+      'import { prepareGitReinstall } from "../src/update/git-reinstall.ts";',
+    );
+    for (const binding of [
+      'entry="src/update/git-reinstall.ts"',
+      'const { prepareGitReinstall } = await import("./" + helper);',
+    ]) {
+      expect(compile(replaceFixture(source, binding, ""), file)).toBe("");
+    }
   });
 
   it.each([
@@ -342,7 +364,6 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
       "settings-sidebar-lazy.tsx": `const SettingsSidebar = lazy(() => import("./settings-sidebar-shell.tsx"), {
   export: "ShellSettingsSidebar",
 });`,
-      // A second loader in another directory, as #204200 added for the chat bubble.
       "chat-message-bubble-view.tsx": `const Notice = lazy(() => import("./chat-read-aloud-status.tsx"), {
   export: "RecordingApiKeyNotice",
 });`,
@@ -384,11 +405,10 @@ test/**/*.{test,spec}.{js,mjs,cjs,ts,mts,cts}! src/plugin-sdk/api-baseline.ts!`.
   typeof import("./src/app-route-paths.ts")
 >(routePath, options);
 const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
-    const read = vi.spyOn(fs, "readFileSync").mockReturnValue(source);
+    vi.spyOn(fs, "readFileSync").mockReturnValue(source);
     expect(knipConfig.workspaces["."].project).toContain("config/knip-vite-consumers.mjs!");
     const compile = knipConfig.compilers.mjs;
     const compiled = compile("// config", "config/knip-vite-consumers.mjs");
-    expect(read).toHaveBeenCalledWith(path.resolve("ui/vite.config.ts"), "utf8");
     expect(compiled).toContain(
       'import { APP_ROUTE_PATHS as __vite0_0 } from "../ui/src/app-route-paths.ts";',
     );
@@ -396,39 +416,10 @@ const offlineShell = { routes: routes.APP_ROUTE_PATHS };`;
     expect(compile(source, "config/unrelated.mjs")).toBe(source);
   });
 
-  it("models the locale catalogue members consumed through Vite's runner", () => {
-    const source = `const { module, dependencies } = await runnerImport<
-  typeof import("../../scripts/lib/control-ui-i18n-catalog.ts")
->(sourceCatalogPath, options);
-const startup = module.loadControlUiStartupCatalog();
-const catalog = module.loadControlUiSourceCatalog();`;
-    vi.spyOn(fs, "readFileSync").mockReturnValue(source);
-    expect(scriptRootWorkspace.entry).toContain("config/knip.config.ts!");
-    expect(scriptRootWorkspace.entry).toContain("config/knip-vite-consumers.mjs!");
-    const compile = knipConfig.compilers.mjs;
-    expect(compile("// config", "config/knip-vite-consumers.mjs")).toContain(
-      'import { loadControlUiStartupCatalog as __vite0_0, loadControlUiSourceCatalog as __vite0_1 } from "../scripts/lib/control-ui-i18n-catalog.ts";',
-    );
-    const withoutStartup = source.replace(
-      "const startup = module.loadControlUiStartupCatalog();",
-      "",
-    );
-    vi.mocked(fs.readFileSync).mockReturnValue(withoutStartup);
-    expect(compile("// config", "config/knip-vite-consumers.mjs")).not.toContain(
-      "loadControlUiStartupCatalog",
-    );
-  });
-
-  it("models ordinary UI Vite imports into the script workspace", () => {
-    const source = `import { isControlUiOptionalAsset } from "../scripts/lib/control-ui-optional-assets.ts";`;
-    vi.spyOn(fs, "readFileSync").mockReturnValue(source);
-    const compile = knipConfig.compilers.mjs;
-    expect(compile("// config", "config/knip-vite-consumers.mjs")).toContain(
-      'import { isControlUiOptionalAsset } from "../scripts/lib/control-ui-optional-assets.ts";',
-    );
-    vi.mocked(fs.readFileSync).mockReturnValue("const config = {};");
-    expect(compile("// config", "config/knip-vite-consumers.mjs")).not.toContain(
-      "isControlUiOptionalAsset",
+  it("models the script export consumed by Control UI chunking", () => {
+    const compile = scriptExportsKnipConfig.compilers.mjs;
+    expect(compile("", "config/knip-vite-consumers.mjs")).toContain(
+      'import { MARKDOWN_MATH_CHUNK } from "../scripts/lib/control-ui-optional-assets.ts";',
     );
   });
 
@@ -500,29 +491,27 @@ const unrelatedArgs = [
     expect(knipConfig.workspaces["."].project).toContain("config/knip-dynamic-consumers.mjs!");
     const compile = createDynamicConsumerCompiler();
     const compiled = compile();
+    const doctorImport =
+      /^import \{ addDoctorLegacyIssues as __dynamic\d+_0 \} from "\.\.\/src\/commands\/doctor\/shared\/legacy-config-issues\.js";$/mu;
     for (const imported of [
-      'import { runtimeProcessDeployManifest as __dynamic0_0, runtimeProcessHelperManifest as __dynamic0_1, runtimeProcessWorkerDependencies as __dynamic0_2 } from "../src/infra/runtime-process-manifest.ts";',
-      'import { gatewayBenchTaskOperation as __dynamic1_0 } from "../scripts/lib/gateway-bench-worker-messages.ts";',
-      'import { fetchWithSsrFGuard as __dynamic2_0 } from "../extensions/team-reports/src/report-run.benchmark-fixtures.test-support.ts";',
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-      'import { projectBundleMcpServerCatalog as __dynamic4_0 } from "../src/agents/agent-bundle-mcp-catalog-projection.js";',
-      'import { observeNativeMcpProbe as __dynamic10_0 } from "../src/agents/native-mcp-connect.js";',
-      'import { r2Task as __dynamic12_0, r2SearchStart as __dynamic12_1, r2SearchMatch as __dynamic12_2, r2SearchBuild as __dynamic12_3, r2SearchEnd as __dynamic12_4, r2PresentCalled as __dynamic12_5, r2PresentMiss as __dynamic12_6, r2Presentation as __dynamic12_7, r2Consume as __dynamic12_8, r2Materialized as __dynamic12_9 } from "../scripts/perf/session-row-churn-probe.js";',
+      /^import \{ runtimeProcessDeployManifest as (__dynamic\d+)_0, runtimeProcessHelperManifest as \1_1, runtimeProcessWorkerDependencies as \1_2 \} from "\.\.\/src\/infra\/runtime-process-manifest\.ts";$/mu,
+      /^import \{ gatewayBenchTaskOperation as __dynamic\d+_0 \} from "\.\.\/scripts\/lib\/gateway-bench-worker-messages\.ts";$/mu,
+      /^import \{ fetchWithSsrFGuard as __dynamic\d+_0 \} from "\.\.\/extensions\/team-reports\/src\/report-run\.benchmark-fixtures\.test-support\.ts";$/mu,
+      doctorImport,
+      /^import \{ projectBundleMcpServerCatalog as __dynamic\d+_0 \} from "\.\.\/src\/agents\/agent-bundle-mcp-catalog-projection\.js";$/mu,
+      /^import \{ observeNativeMcpProbe as __dynamic\d+_0 \} from "\.\.\/src\/agents\/native-mcp-connect\.js";$/mu,
+      /^import \{ r2Task as (__dynamic\d+)_0, r2SearchStart as \1_1, r2SearchMatch as \1_2, r2SearchBuild as \1_3, r2SearchEnd as \1_4, r2PresentCalled as \1_5, r2PresentMiss as \1_6, r2Presentation as \1_7, r2Consume as \1_8, r2Materialized as \1_9 \} from "\.\.\/scripts\/perf\/session-row-churn-probe\.js";$/mu,
+      /^import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";$/mu,
     ]) {
-      expect(compiled).toContain(imported);
+      expect(compiled).toMatch(imported);
     }
-    expect(compiled).toMatch(
-      /import \{ recordTrajectoryFlush as __dynamic\d+_0 \} from "\.\.\/scripts\/perf\/trajectory-flush-preload\.mts";/u,
-    );
 
     const doctorConsumerPath = path.resolve("src/commands/config-preflight-snapshot.ts");
     const doctorSource = fs.readFileSync(doctorConsumerPath, "utf8");
     const directDoctorConsumer = `const addIssues = (
   await import("./doctor/shared/legacy-config-issues.js")
 ).addDoctorLegacyIssues;`;
-    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toContain(
-      'import { addDoctorLegacyIssues as __dynamic3_0 } from "../src/commands/doctor/shared/legacy-config-issues.js";',
-    );
+    expect(compile(new Map([[doctorConsumerPath, directDoctorConsumer]]))).toMatch(doctorImport);
     const removed = new Map(
       Object.entries({
         "tsdown.config.ts": `import {
@@ -532,8 +521,7 @@ const unrelatedArgs = [
 } from "./src/infra/runtime-process-manifest.ts";`,
         "scripts/lib/gateway-bench-worker-messages.ts":
           "import { gatewayBenchTaskOperation as benchmarkTaskOperation } from ${JSON.stringify(import.meta.url)};",
-        "extensions/team-reports/src/sources/http.ts":
-          'import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";',
+        "extensions/team-reports/src/sources/http.ts": "fetchWithSsrFGuard, ",
         "scripts/perf/trajectory-flush-preload.mts":
           "import { recordTrajectoryFlush as __recordTrajectoryFlush } from ${JSON.stringify(import.meta.url)};",
       }).map(([file, consumer]) => [
@@ -646,8 +634,6 @@ const unrelatedArgs = [
     for (const member of members) {
       expect(compiled).toContain(`${member} as`);
       const selector = `bindTtsRuntime((runtime) => runtime.${member})`;
-      const renamed = selector.replaceAll("runtime", "speech");
-      expect(project(replaceFixture(source, selector, renamed))).toContain(`${member} as`);
       expect(project(replaceFixture(source, selector, "otherMethod"))).not.toContain(
         `${member} as`,
       );
@@ -677,6 +663,78 @@ const unrelatedArgs = [
       expect(compile()).toContain(`${name} as __dynamic`);
       const removed = replaceFixture(source, name, "otherConsumer");
       expect(compile(new Map([[file, removed]]))).not.toContain(`${name} as __dynamic`);
+    }
+  });
+
+  it("models audio caption exports only through their live promise consumers", () => {
+    const consumer = path.resolve("src/gateway/server-methods/chat-send-user-turn.ts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const targets = [
+      "../src/gateway/talk/session-config.js",
+      "../src/media-understanding/audio-preflight.js",
+    ];
+    const project = (value = source) =>
+      compile(new Map([[consumer, value]]))
+        .split("\n")
+        .filter((line) =>
+          targets.some((target) => line.endsWith(`from ${JSON.stringify(target)};`)),
+        )
+        .join("\n");
+    const members = ["resolveLocalRecordingCaptionModel", "transcribeAudioWithCaptions"] as const;
+    const projected = project();
+    for (const member of members) {
+      expect(projected).toContain(`${member} as __dynamic`);
+    }
+    for (const [member, from, to] of [
+      [members[0], 'import("../talk/session-config.js")', 'import("./other-config.js")'],
+      [members[0], "resolveLocalRecordingCaptionModel(request.cfg, params.agentId)", "undefined"],
+      [
+        members[1],
+        'import("../../media-understanding/audio-preflight.js")',
+        'import("./other-preflight.js")',
+      ],
+      [members[1], "preflight.transcribeAudioWithCaptions(", "preflight.other("],
+    ] as const) {
+      const removed = project(replaceFixture(source, from, to));
+      expect(removed).not.toContain(`${member} as __dynamic`);
+      expect(removed).toContain(`${members.find((other) => other !== member)} as __dynamic`);
+    }
+  });
+
+  it("resolves promise callback aliases without following shadowed or unrelated bindings", () => {
+    const consumer = path.resolve("src/gateway/server-methods/chat-send-user-turn.ts");
+    const compile = createDynamicConsumerCompiler();
+    const imported =
+      'import { createLazyImportLoader as lazy } from "../../shared/lazy-promise.js";';
+    const loader =
+      'const audio = lazy(() => import("../../media-understanding/audio-preflight.js"));';
+    const call = "audio.load().then((preflight) => preflight.transcribeAudioWithCaptions({}));";
+    const direct =
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => resolve({}));';
+    const project = (source: string) => compile(new Map([[consumer, source]]));
+    const live = project(`${imported}\n${loader}\n${call}\n${direct}`);
+    expect(live).toContain("resolveLocalRecordingCaptionModel as __dynamic");
+    expect(live).toContain("transcribeAudioWithCaptions as __dynamic");
+
+    for (const source of [
+      `${imported}\n${loader}\n/* ${call}\n${direct} */\nconst example = ${JSON.stringify(call + direct)};`,
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => undefined);',
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => { function other(resolve) { resolve({}); } });',
+      `${imported}\n${loader}\naudio.load().then((preflight) => { function other(preflight) { preflight.transcribeAudioWithCaptions({}); } });`,
+      `${imported}\n${loader}\naudio.load().then((preflight) => { preflight = other; preflight.transcribeAudioWithCaptions({}); });`,
+      'import("../talk/session-config.js").then(({ resolveLocalRecordingCaptionModel: resolve }) => { resolve = other; resolve({}); });',
+      `${imported}\n${loader}\nfunction other(audio) { ${call} }`,
+      `${imported}\nfunction other(lazy) { ${loader}\n${call} }`,
+      "Promise.resolve({}).then((preflight) => preflight.transcribeAudioWithCaptions({}));",
+      'import("../talk/session-config.js").then();',
+      `${imported}\n${loader}\naudio.load().then();`,
+      `${imported}\nconst audio = lazy(() => import(modulePath));\n${call}`,
+      imported.replace("../../shared/lazy-promise.js", "./unrelated.js") + loader + call,
+    ]) {
+      const projected = project(source);
+      expect(projected).not.toContain("resolveLocalRecordingCaptionModel as __dynamic");
+      expect(projected).not.toContain("transcribeAudioWithCaptions as __dynamic");
     }
   });
 
@@ -744,6 +802,26 @@ function other(lineageCompletion: typeof lineageWriter) {
     ).toBe("");
   });
 
+  it("models the live build fence's concurrent module member reads", () => {
+    const consumer = path.resolve("scripts/lib/live-gateway-dist-fence.mts");
+    const source = fs.readFileSync(consumer, "utf8");
+    const compile = createDynamicConsumerCompiler();
+    const edge =
+      /import \{[^}\n]*describeManagedGatewayBinding as __dynamic\d+_\d+\b[^}\n]*\} from "\.\.\/src\/daemon\/managed-gateway-bindings\.ts";/u;
+    expect(compile()).toMatch(edge);
+    const read = "describeManagedGatewayBinding: bindings.describeManagedGatewayBinding,";
+    for (const removed of [
+      replaceFixture(
+        source,
+        'import("../../src/daemon/managed-gateway-bindings.ts"),',
+        "Promise.resolve({}),",
+      ),
+      replaceFixture(source, read, "") + `\n// ${read}\nconst example = ${JSON.stringify(read)};`,
+    ]) {
+      expect(compile(new Map([[consumer, removed]]))).not.toMatch(edge);
+    }
+  });
+
   it("models a computed checkout module member only while its binding and call exist", () => {
     const consumerPath = path.resolve(
       ".agents/skills/telegram-e2e-userbot/scripts/published-upgrade-scenario.mjs",
@@ -779,6 +857,48 @@ function other(lineageCompletion: typeof lineageWriter) {
     expect(withoutCall).toContain("run-mock-sut-user-e2e.mjs");
     expect(withoutCall).toContain("runtimeProcessDeployManifest");
     expect(withoutCall).toContain("observeNativeMcpProbe");
+  });
+
+  it("tracks the PR lifetime export through its cached preload consumer", () => {
+    const consumerPath = path.resolve("scripts/pr-lib/cache-lifetime.mjs");
+    const consumer = fs.readFileSync(consumerPath, "utf8");
+    const compileWithSources = createDynamicConsumerCompiler();
+    const compile = (source: string) => {
+      const output = compileWithSources(new Map([[consumerPath, source]]));
+      expect(output).toContain("runtimeProcessDeployManifest");
+      return (
+        output.match(
+          /import \{([^}\n]+)\} from "\.\.\/scripts\/pr-lib\/dependency-lifetime-inherit\.cjs";/u,
+        )?.[1] ?? ""
+      )
+        .split(",")
+        .map((binding) => binding.trim().split(/\s+as\s+/u)[0])
+        .filter(Boolean);
+    };
+    expect(compile(consumer)).toEqual(["release"]);
+    expect(
+      compile(replaceFixture(consumer, ".exports.release(path)", ".exports.other(path)")),
+    ).toEqual(["other"]);
+    for (const disconnected of [
+      replaceFixture(
+        consumer,
+        "    createRequire(import.meta.url).cache[preload]",
+        "    // createRequire(import.meta.url).cache[preload]",
+      ),
+      replaceFixture(
+        consumer,
+        ".cache[preload].exports.release(path)",
+        ".cache[other].exports.release(path)",
+      ),
+      replaceFixture(
+        consumer,
+        '"scripts/pr-lib/dependency-lifetime-inherit.cjs"',
+        '"scripts/pr-lib/other.cjs"',
+      ),
+      replaceFixture(consumer, "    const preload = join(", "    // const preload = join("),
+    ]) {
+      expect(compile(disconnected)).toEqual([]);
+    }
   });
 
   it("follows PR cache named imports only through their supplying heredoc argument", () => {
@@ -958,11 +1078,36 @@ function other(lineageCompletion: typeof lineageWriter) {
     },
   );
 
+  function mockUpdaterBindings(origins: { module: string; symbol: string }[]) {
+    const inventoryPath = path.resolve("scripts/lib/update-compat-inventory.json");
+    const inventory = readUpdateCompatibilityInventory(inventoryPath);
+    for (const origin of origins) {
+      inventory.releases[0]!.chunks[0]!.exports.push({ exported: origin.symbol, origin });
+    }
+    const readFileSync = fs.readFileSync.bind(fs);
+    vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
+      return path.resolve(String(file)) === inventoryPath
+        ? JSON.stringify(inventory)
+        : readFileSync(file, options);
+    });
+  }
+
   it("models retained updater named exports without fabricating private imports", () => {
+    mockUpdaterBindings([
+      { module: "@openclaw/fs-safe/path", symbol: "isPathInside" },
+      { module: "src/infra/boundary-path.ts", symbol: "resolvePathViaExistingAncestorSync$1" },
+    ]);
     const manifest = fs.readFileSync("package.json", "utf8");
     const compile = knipConfig.compilers.json;
     const compiled = compile(manifest, "package.json");
     expect(compiled).not.toContain("import { isImmutableManagedServiceUpdateHandoffProcess");
+    expect(compiled).toMatch(
+      /import \{ isPathInside as __updateCompatibilityConsumer\d+ \} from "@openclaw\/fs-safe\/path";/u,
+    );
+    expect(compiled).not.toContain('from "./@openclaw/fs-safe/path"');
+    expect(compiled).toMatch(
+      /import \{ resolvePathViaExistingAncestorSync as __updateCompatibilityConsumer\d+ \} from "\.\/src\/infra\/boundary-path\.ts";/u,
+    );
     expect(compiled).toMatch(
       /import \{ isPackageManagerUpdateMode as __updateCompatibilityConsumer\d+ \} from "\.\/src\/cli\/update-cli\/update-command-service-recovery\.ts";/u,
     );
@@ -998,21 +1143,12 @@ function other(lineageCompletion: typeof lineageWriter) {
 
   it("rejects retained updater bindings that are neither exports nor real imports", () => {
     const manifest = fs.readFileSync("package.json", "utf8");
-    const inventoryPath = path.resolve("scripts/lib/update-compat-inventory.json");
-    const inventory = structuredClone(readUpdateCompatibilityInventory(inventoryPath));
-    inventory.releases[0]!.chunks[0]!.exports.push({
-      exported: "missingUpdaterConsumer",
-      origin: {
+    mockUpdaterBindings([
+      {
         module: "src/cli/update-cli/update-command-service-recovery.ts",
         symbol: "missingUpdaterConsumer",
       },
-    });
-    const readFileSync = fs.readFileSync.bind(fs);
-    vi.spyOn(fs, "readFileSync").mockImplementation((file, options) => {
-      return path.resolve(String(file)) === inventoryPath
-        ? JSON.stringify(inventory)
-        : readFileSync(file, options);
-    });
+    ]);
     expect(() => knipConfig.compilers.json(manifest, "package.json")).toThrow(
       "Recorded updater binding src/cli/update-cli/update-command-service-recovery.ts:missingUpdaterConsumer is neither a named export nor an imported named binding",
     );

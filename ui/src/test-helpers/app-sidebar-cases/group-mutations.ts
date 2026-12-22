@@ -278,9 +278,9 @@ describe("AppSidebar group mutation collapsed state", () => {
   it.each([false, true])(
     "leaves group deletion retryable after cancellation or reconnect (%s)",
     async (reconnected) => {
-      const { sidebar, harness, gatewayHarness } = await mountCollapsedGroup({});
+      const { sidebar, provider, harness, gatewayHarness } = await mountCollapsedGroup({});
       const toast = reconnected
-        ? document.body.appendChild(document.createElement("openclaw-toast-host"))
+        ? provider.appendChild(document.createElement("openclaw-toast-host"))
         : null;
       await toast?.updateComplete;
       await selectGroupMenuAction(sidebar, "delete-group");
@@ -314,6 +314,7 @@ describe("AppSidebar group mutation collapsed state", () => {
             "The connection changed before “Alpha” was deleted.",
           ),
         );
+        expect(toast.parentElement).toBe(provider);
         expect(toast.querySelector(".app-toast__description")?.textContent).toBe("Try again.");
         expect(toast.querySelector('.app-toast[role="alert"]')).not.toBeNull();
         toast.remove();
@@ -369,7 +370,7 @@ describe("AppSidebar group mutation collapsed state", () => {
     gatewayHarness.publish({
       hello: {
         auth: { role: "operator", scopes: ["operator.write"] },
-        features: { methods: ["sessions.groups.put"] },
+        features: { methods: ["sessions.groups.create"] },
       } as ApplicationGatewaySnapshot["hello"],
     });
     await sidebar.updateComplete;
@@ -422,15 +423,15 @@ it("does not persist cross-group ordering when the catalog update fails", async 
     "dragstart",
     dataTransfer,
   );
-  const coding = section("work");
-  dispatchDragEvent(coding, "dragover", dataTransfer, -1);
-  dispatchDragEvent(coding, "drop", dataTransfer, -1);
+  const other = section("ungrouped");
+  dispatchDragEvent(other, "dragover", dataTransfer, -1);
+  dispatchDragEvent(other, "drop", dataTransfer, -1);
   await sidebar.updateComplete;
 
   await waitForFast(() =>
     expect(harness.groupsPut).toHaveBeenCalledWith(
       ["Beta", "Alpha"],
-      ["category:Beta", "ungrouped", "groups", "category:Alpha", "work"],
+      ["category:Beta", "category:Alpha", "ungrouped", "groups", "work"],
     ),
   );
   await Promise.resolve();

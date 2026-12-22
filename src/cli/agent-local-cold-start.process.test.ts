@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { classifyLoadedModule } from "../../scripts/lib/gateway-startup-module-counts.mjs";
 import {
   createOpenAiResponsesModelConfig,
   startOpenAiResponsesModelServer,
@@ -17,19 +18,10 @@ import { createCliProcessFixture } from "./isolated-process-fixture.test-support
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Work a one-shot `agent --local` turn starts before its first model request. Every
-// Node process and worker thread boots its own module graph on the critical path, so
-// counts catch cold-start regressions that wall time on a shared CI host cannot.
-// The budget is a ceiling set from Linux CI (macOS starts one worker fewer); lower it in
-// the PR that removes work. NODE_OPTIONS carries the ledger into descendant processes
-// that inherit the environment and into every worker; spawn calls are counted
-// separately for descendants that start with a clean environment. Main-thread modules
-// and bytes count the CLI process's own graph from source (this test runs the CLI
-// through tsx), so they track graph growth, not the bundled dist numbers.
 const COLD_START_BUDGET = {
   nodeProcesses: 4,
   nodeSpawns: 5,
-  workerThreads: 15,
+  workerThreads: 12,
   mainModules: 11_200,
   mainKiB: 87_000,
 };
@@ -58,7 +50,7 @@ if (ledger && !globalThis[marker]) {
           seen.add(url);
           const source = result.source;
           const bytes = typeof source === "string" ? Buffer.byteLength(source) : (source?.byteLength ?? 0);
-          record("main-module " + bytes);
+          record("main-module " + bytes + " " + url);
         }
         return result;
       },
@@ -85,7 +77,6 @@ if (ledger && !globalThis[marker]) {
 }
 `;
 
-// Windows always respawns for its stack size, so its launch topology differs by design.
 it.skipIf(process.platform === "win32")(
   "agent --local stays within its process and worker budget before the first request",
   { timeout: 120_000 },
@@ -99,7 +90,6 @@ it.skipIf(process.platform === "win32")(
       NO_COLOR: "1",
       NODE_OPTIONS: `--import=${pathToFileURL(preload).href}`,
       OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
-      // Count the default startup; only host CA discovery stays environment-dependent.
       OPENCLAW_NO_RESPAWN: undefined,
       OPENCLAW_NODE_EXTRA_CA_CERTS_READY: "1",
       OPENCLAW_TEST_COLD_START_LEDGER: ledger,
@@ -134,7 +124,6 @@ it.skipIf(process.platform === "win32")(
       await fixture.writeConfig(config);
       const result = await runCliProcessChild({
         env: fixture.env,
-        // The default install runs the CLI on Node, also when Vitest itself runs on Bun.
         nodeExecutable: resolveTestNodeExecPath(),
         nodeArgs: [
           "--import",
@@ -158,8 +147,9 @@ it.skipIf(process.platform === "win32")(
         mainModules: 0,
         mainKiB: 0,
       };
+      const moduleGroups = new Map<string, number>();
       for (const line of (await fs.readFile(ledger, "utf8")).trim().split("\n")) {
-        const [at, kind, bytes] = line.split(" ");
+        const [at, kind, bytes, ...moduleRecord] = line.split(" ");
         if (Number(at) > firstRequestAt!) {
           continue;
         }
@@ -172,10 +162,15 @@ it.skipIf(process.platform === "win32")(
         } else if (kind === "main-module") {
           counts.mainModules++;
           counts.mainKiB += Number(bytes) / 1024;
+          const group = classifyLoadedModule(moduleRecord.join(" "), process.cwd());
+          moduleGroups.set(group, (moduleGroups.get(group) ?? 0) + 1);
         }
       }
       counts.mainKiB = Math.round(counts.mainKiB);
-      const report = JSON.stringify(counts);
+      const report = JSON.stringify({
+        ...counts,
+        moduleGroups: Object.fromEntries(moduleGroups),
+      });
       expect(counts.nodeProcesses, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeProcesses);
       expect(counts.nodeSpawns, report).toBeLessThanOrEqual(COLD_START_BUDGET.nodeSpawns);
       expect(counts.workerThreads, report).toBeLessThanOrEqual(COLD_START_BUDGET.workerThreads);

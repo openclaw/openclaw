@@ -27,7 +27,6 @@ import {
 import { resolveUpdateRehearsalRoot } from "./update-rehearsal-paths.js";
 import { UPDATE_RUN_DIAGNOSTIC_LIMIT, UPDATE_RUN_TEXT_LIMIT } from "./update-run-limits.js";
 
-/** Complete a published driver's private snapshot before candidate Doctor loads plugins. */
 export async function completeUpdateCandidatePluginRehearsal(params: {
   config: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -117,8 +116,6 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
       continue;
     }
     for (const reference of copiedGraph.references) {
-      // Only the private plugin copy is constrained. Explicit external imports
-      // and the trusted candidate's own dependency resolution retain their semantics.
       if (isPathInside(privateRoot, reference.source) && isPrivateLookup(reference.specifier)) {
         assertContained(reference.target, dependencyRoots);
       }
@@ -158,8 +155,6 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
       signal?.throwIfAborted();
     } catch (error) {
       signal?.throwIfAborted();
-      // Source edits cannot invalidate an already runnable copy. Without a
-      // supplied missing edge, candidate execution still owns optional imports.
       warnings.push(
         `Update checks could not inspect the original source for plugin ${entry.pluginId} (${entryFile}): ${String(error)}`,
       );
@@ -177,7 +172,6 @@ export async function completeUpdateCandidatePluginRehearsal(params: {
   if (originals.length === 0) {
     return { copiedFiles: 0, warnings };
   }
-  // Fill missing private dependencies without comparing or overwriting existing bytes.
   const plan = await prepareUpdateCandidatePluginTrees({
     roots: new Map(
       originals

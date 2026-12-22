@@ -1,5 +1,5 @@
-// Every provider this agent can connect, as rows on the page: no picker dialog in between.
 import { createMemo, createSignal, Show } from "solid-js";
+import { providerDisplayLabel } from "../../components/provider-icon-data.ts";
 import { CatalogDiscoverySearch } from "../../components/solid/catalog-discovery.tsx";
 import {
   SettingsEmpty,
@@ -15,7 +15,6 @@ import "../../styles/plugins.css";
 
 const POPULAR_FALLBACK_SIZE = 8;
 
-/** The ways in, in words; a provider already in use says so first. */
 function waysIn(provider: LoginProvider, connected: boolean): string {
   const ways = new Set(connected ? [t("modelProviders.catalog.connected")] : []);
   for (const choice of provider.choices) {
@@ -27,7 +26,7 @@ function waysIn(provider: LoginProvider, connected: boolean): string {
       ),
     );
   }
-  if (provider.apiKeyProvider) {
+  if (provider.apiKeyProviders.length) {
     ways.add(t("modelProviders.status.apiKey"));
   }
   return [...ways].join(" · ");
@@ -35,25 +34,23 @@ function waysIn(provider: LoginProvider, connected: boolean): string {
 
 export function ProviderCatalog(props: {
   providers: LoginProvider[];
-  /** Providers the agent already uses; their rows offer another account. */
   connected: ReadonlySet<string>;
-  /** Nothing is connected yet: this is the page's first action. */
   first: boolean;
   agentLabel: string;
-  /** The provider list is still loading; hold its space instead of calling it empty. */
   loading: boolean;
   disabled: boolean;
-  /** A provider link from another page starts the search on it. */
-  initialQuery?: string;
-  /** The page focuses the search when a link asks to connect a provider. */
+  providerQuery?: string;
   searchRef: (element: HTMLInputElement) => void;
   onConnect: (providerId: string) => void;
   onDiscover: () => void;
   discoverDisabled: boolean;
 }) {
-  // Local draft: only a different deep-linked provider re-derives it.
-  const routeQuery = createMemo(() => props.initialQuery ?? "");
-  const [query, setQuery] = createSignal(() => routeQuery());
+  const routeQuery = createMemo(() => props.providerQuery ?? "");
+  const [draft, setDraft] = createSignal<string | undefined>(() => {
+    routeQuery();
+    return undefined;
+  });
+  const query = () => draft() ?? (props.first ? routeQuery() : "");
   const [showAll, setShowAll] = createSignal(false);
   const popular = createMemo(() => {
     const featured = props.providers.filter((provider) => provider.featured);
@@ -63,9 +60,12 @@ export function ProviderCatalog(props: {
   const shown = createMemo(() =>
     needle()
       ? props.providers.filter((provider) =>
-          [provider.id, provider.label, ...provider.choices.map((choice) => choice.label)].some(
-            (text) => text.toLocaleLowerCase().normalize("NFC").includes(needle()),
-          ),
+          [
+            provider.id,
+            provider.label,
+            ...provider.authProviders.flatMap((id) => [id, providerDisplayLabel(id)]),
+            ...provider.choices.map((choice) => choice.label),
+          ].some((text) => text.toLocaleLowerCase().normalize("NFC").includes(needle())),
         )
       : showAll()
         ? props.providers
@@ -105,7 +105,7 @@ export function ProviderCatalog(props: {
             aria-label={t("modelProviders.search")}
             placeholder={t("modelProviders.search")}
             value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
+            onInput={(event) => setDraft(event.currentTarget.value)}
           />
         </CatalogDiscoverySearch>
         <Show
@@ -127,7 +127,7 @@ export function ProviderCatalog(props: {
               const summary = createMemo(() =>
                 waysIn(
                   provider(),
-                  [provider().id, ...provider().authProviders].some((id) =>
+                  provider().authProviders.some((id) =>
                     props.connected.has(canonicalModelAuthProviderId(id)),
                   ),
                 ),
@@ -148,8 +148,7 @@ export function ProviderCatalog(props: {
                         </div>
                         <p class="installed-plugins-card__summary">{summary()}</p>
                       </div>
-                      {/* One verb on every row keeps the actions in one column; the next step
-                          picks the method. */}
+                      {}
                       <div class="plugin-catalog-card__action">
                         <button
                           type="button"

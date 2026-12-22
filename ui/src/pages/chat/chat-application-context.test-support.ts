@@ -137,6 +137,7 @@ export function createInitializationContext(client?: GatewayBrowserClient): Appl
     placementStartup: {
       get: () => null,
       hasPendingTurn: () => false,
+      hasPendingStoredTurn: () => false,
       retry: () => undefined,
       pause: () => undefined,
       subscribe: () => () => {},
@@ -167,11 +168,7 @@ export function createSessionContext(
     createApplicationGatewaySnapshot({
       client,
       phase: "connected",
-      hello: gatewayHelloForMethods([
-        ...SESSION_MUTATION_TEST_METHODS,
-        "taskSuggestions.list",
-        "session.suggestions.list",
-      ]),
+      hello: gatewayHelloForMethods([...SESSION_MUTATION_TEST_METHODS, "session.suggestions.list"]),
     }),
   );
   const context = withLiveCapabilities({
@@ -211,6 +208,7 @@ export function createSessionContext(
     placementStartup: {
       get: vi.fn(() => null),
       hasPendingTurn: () => false,
+      hasPendingStoredTurn: () => false,
       pause: vi.fn(),
       subscribe: () => () => {},
     },

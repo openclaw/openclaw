@@ -1,35 +1,32 @@
-import type { SessionConfig } from "@github/copilot-sdk";
+import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
 
 const COPILOT_ISOLATED_EXCLUDED_TOOLS = ["builtin:*", "mcp:*", "custom:*"] as const;
 
-/** Disable ambient startup capabilities; callers disable remote export before sending. */
-export function createCopilotIsolatedSessionRestrictions(): Partial<SessionConfig> {
+export function createCopilotIsolatedSessionRestrictions() {
   return {
-    availableTools: [],
-    coauthorEnabled: false,
-    customAgents: [],
-    customAgentsLocalOnly: true,
-    embeddingCacheStorage: "in-memory",
     enableConfigDiscovery: false,
-    enableFileHooks: false,
-    enableHostGitOperations: false,
-    enableOnDemandInstructionDiscovery: false,
-    enableSessionStore: false,
-    enableSkills: false,
-    excludedTools: [...COPILOT_ISOLATED_EXCLUDED_TOOLS],
-    includeSubAgentStreamingEvents: false,
-    infiniteSessions: { enabled: false },
-    instructionDirectories: [],
-    manageScheduleEnabled: false,
-    mcpOAuthTokenStorage: "in-memory",
-    mcpServers: {},
-    memory: { enabled: false },
-    pluginDirectories: [],
-    requestCanvasRenderer: false,
-    requestExtensions: false,
-    skillDirectories: [],
-    skipCustomInstructions: true,
-    skipEmbeddingRetrieval: true,
-    tools: [],
-  };
+    agents: { definitions: [], localDiscoveryOnly: true },
+    canvases: { requestRenderer: false },
+    events: { includeSubAgentStreamingEvents: false },
+    extensions: { enabled: false },
+    git: { coauthorEnabled: false, enableHostGitOperations: false },
+    hooks: { enableRepositoryHooks: false, enableHostHooks: false },
+    instructions: { directories: [], skipCustomInstructions: true, onDemandDiscovery: false },
+    mcp: { oauthTokenStorage: "in-memory", servers: {} },
+    plugins: { directories: [] },
+    skills: { directories: [], enabled: false },
+    state: {
+      embeddingCacheStorage: "in-memory",
+      enableCrossSessionStore: false,
+      infiniteSessions: { enabled: false },
+      memory: { enabled: false },
+      skipEmbeddingRetrieval: true,
+    },
+    tools: {
+      definitions: [],
+      availableTools: [],
+      excludedTools: [...COPILOT_ISOLATED_EXCLUDED_TOOLS],
+      manageScheduleEnabled: false,
+    },
+  } satisfies CreateSessionOptions;
 }

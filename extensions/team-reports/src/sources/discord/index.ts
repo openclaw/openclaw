@@ -127,7 +127,6 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
       const targets = new Map<string, Target>();
       for (const id of configured) {
         const channel = channels.get(id);
-        // Forum/media/category channels contain threads but have no message history of their own.
         if (channel?.type !== 15 && channel?.type !== 16 && channel?.type !== 4) {
           targets.set(id, { id, parentId: id, name: channel?.name || id });
         }
@@ -171,7 +170,6 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
               addThread(thread);
             }
           }
-          // Joined archives sort by creation ID, so an older thread can still have recent activity.
           if (
             !page.has_more ||
             !oldestId ||
@@ -233,7 +231,6 @@ export function createDiscordSource(runtime: SourceRuntime): DiscordSource {
             if (page.length === 0) {
               break;
             }
-            // Discord returns newest first even when selecting messages after a cursor.
             page.sort((left, right) => (BigInt(left.id) < BigInt(right.id) ? -1 : 1));
             const entries: ActivityEntry<DiscordMessage>[] = [];
             let crossedEnd = false;

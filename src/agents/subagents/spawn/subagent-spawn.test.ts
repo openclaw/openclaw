@@ -215,6 +215,46 @@ describe("spawnSubagentDirect seam flow", () => {
     );
   });
 
+  it.each([
+    {
+      task: "Provide a keyboard navigation report. Check in after each step.",
+      expected: "Provide a keyboard navigation report.",
+    },
+    {
+      task: "Provide a mobile layout report. Check in after each step.",
+      label: "   ",
+      expected: "Provide a mobile layout report.",
+    },
+    {
+      task: "/docs/install.md needs a link audit.",
+      expected: "/docs/install.md needs a link audit.",
+    },
+    {
+      task: "1. Compare mobile layouts. 2. Report clipping.",
+      expected: "1. Compare mobile layouts.",
+    },
+    {
+      task: "1. Check keyboard navigation. 2. Report focus traps.",
+      expected: "1. Check keyboard navigation.",
+    },
+    {
+      task: "1. Compare mobile layouts\n2. Report clipping.",
+      expected: "1. Compare mobile layouts",
+    },
+    { task: "revisar  o\nmenu", expected: "revisar o menu" },
+    { task: `${"a".repeat(58)}🦞more`, expected: `${"a".repeat(58)}…` },
+    { task: "<environment_context>internal</environment_context>", expected: undefined },
+    { task: "Read the notes", label: "Release review", expected: undefined },
+  ])("saves only the opening of an unlabeled task: $task", async ({ task, label, expected }) => {
+    const readStore = captureStore();
+    const result = await spawn({ task, label });
+    expect(result.status).toBe("accepted");
+    const entry = readStore()[result.childSessionKey!];
+    expect(entry).toBeDefined();
+    expect(entry?.label).toBe(label?.trim() || undefined);
+    expect(entry?.displayName).toBe(expected);
+  });
+
   afterEach(async () => {
     try {
       await schedulerWork.close();
@@ -609,7 +649,6 @@ describe("spawnSubagentDirect seam flow", () => {
   it.each([false, true])("reconciles ambiguous dispatch (terminal=%s)", async (terminal) => {
     const accepted = { runId: "accepted-ambig-run", status: "in_flight" };
     const dispatch = vi.fn().mockRejectedValueOnce(new Error("gateway timeout after 60000ms"));
-    // A forward wall-clock step between iterations must not exhaust the reconcile budget.
     vi.useFakeTimers({ toFake: ["Date"] });
     if (!terminal) {
       dispatch.mockImplementationOnce(() => {
@@ -749,7 +788,6 @@ describe("spawnSubagentDirect seam flow", () => {
   );
 
   it("rejects a split-key sandboxed requester spawning an unsandboxed native child via the explicit sandboxed flag", async () => {
-    // The durable lineage key is unsandboxed; the active caller classification must win (#137779).
     await expectRefusedSpawn({}, "cannot spawn unsandboxed", { sandboxed: true }, "forbidden");
   });
 

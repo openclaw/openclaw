@@ -12,7 +12,6 @@ export const TRANSCRIPT_ADVANCED_FILTER_KEYS = [
 export const TRANSCRIPT_FILTER_KEYS = ["query", ...TRANSCRIPT_ADVANCED_FILTER_KEYS] as const;
 
 export function isTranscriptQueryTooLong(text: string): boolean {
-  // The Gateway counts code points. Bound the scan even for a large paste.
   return (
     text.length > TRANSCRIPT_QUERY_LIMIT &&
     (text.length > 2 * TRANSCRIPT_QUERY_LIMIT || Array.from(text).length > TRANSCRIPT_QUERY_LIMIT)
@@ -41,7 +40,6 @@ function transcriptDateFilter(value: string | null) {
   if (!value) {
     return undefined;
   }
-  // Date-only controls describe UTC calendar boundaries; the RPC requires ISO timestamps.
   return /^\d{4}-\d{2}-\d{2}$/u.test(value) ? `${value}T00:00:00.000Z` : value;
 }
 

@@ -10,7 +10,6 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
-// The wrappers join their groups; an orphan PID can outlive that receipt until reaped.
 export async function waitForProcessExit(pid: number, signal: AbortSignal) {
   try {
     while (isProcessAlive(pid)) {

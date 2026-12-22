@@ -49,7 +49,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       if (body.includes(queuedInput)) {
         queuedInputRequests += 1;
       }
-      // Only the fresh child attempt carries its task without a prior tool result.
       if (body.includes(childTask) && !body.includes("function_call_output")) {
         childModelStarted.resolve();
         await allowYield.promise;
@@ -60,7 +59,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
         );
         return;
       }
-      // The parent's next request carries the accepted child key in its tool output.
       if (body.includes(parentPrompt) && !body.includes("function_call_output")) {
         writeOpenAiResponsesSse(
           response,
@@ -124,7 +122,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       childSessionKey = child.childSessionKey;
       await childModelStarted.promise;
 
-      // Keep real ingress custody while the reply runner defers behind the child.
       const queue = createTestIngressQueue(state.stateDir);
       const release = queue.release.bind(queue);
       queue.release = async (...args) => {
@@ -184,7 +181,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       });
       releaseCleanup.resolve();
       await releaseFinished.promise;
-      // Repeated Stop observes durable cancellation without dispatching queued input.
       const retry = await postSubagentKill(gateway.port, childSessionKey);
       expect(retry, JSON.stringify(retry)).toEqual({
         status: 200,
@@ -207,7 +203,6 @@ it("bounds public child Stop while yielded queued-input cleanup remains pending"
       expect(stopped?.pauseReason).toBeUndefined();
       expect(releaseCommitted).toBe(true);
       await expect(queue.listClaims()).resolves.toEqual([]);
-      // Unadopted ingress remains durable for a later, freshly admitted attempt.
       await expect(queue.listPending()).resolves.toEqual([
         expect.objectContaining({
           id: "queued-child-input",

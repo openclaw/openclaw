@@ -203,7 +203,6 @@ describe("sessions tool self-snooze", () => {
       if (scenario === "read unavailable") {
         throw new Error("Read failed: /private/session/path");
       }
-      // A timed-out handler could still try to commit while its caller reconciles.
       if (scenario === "write failed" && !writeSignal?.aborted) {
         await update({ sessionId, snoozedUntil, updatedAt: Date.now() });
       }
@@ -215,7 +214,6 @@ describe("sessions tool self-snooze", () => {
         });
         await recorder.persistApproved();
       }
-      // Visibility is a chat fact; describe need not expose a transcript id.
       return {
         session:
           scenario === "no visible row"
@@ -251,8 +249,8 @@ describe("sessions tool self-snooze", () => {
               excludeFromContext: true,
               content:
                 outcome === "failed"
-                  ? "The requested snooze time isn’t set. You can ask me to try again."
-                  : "I couldn’t confirm the snooze. You can ask me to set a new time.",
+                  ? "The requested snooze time isn’t set. Ask OpenClaw to try again."
+                  : "OpenClaw couldn’t confirm the snooze. Check whether this session is snoozed before asking for a new time.",
               details: { operation: "snooze", outcome },
             }),
           ],
@@ -307,7 +305,6 @@ describe("sessions tool self-archive", () => {
         }
         throw new Error("Transport failed: Bearer synthetic-private-token /private/session/path");
       });
-      // Join the real detached continuation without replacing its reporting or storage owner.
       const continueInGateway = inProcessGateway.runWithGatewayToolContinuationContext;
       const pending: Promise<unknown>[] = [];
       const continuation = vi
@@ -566,7 +563,6 @@ describe("sessions tool ownership", () => {
         expect(tool.parameters).not.toHaveProperty("properties.archived");
         return;
       }
-      // Turn authority does not change the definition; the archive call is refused.
       expect(tool.description).toContain(
         "Turns without owner authority are limited when the action runs.",
       );
@@ -614,7 +610,6 @@ describe("sessions tool ownership", () => {
         });
         return;
       }
-      // The full definition stays stable; the control gate refuses settings when they run.
       expect(tool.parameters).toHaveProperty(
         "properties.action.enum",
         expect.arrayContaining(["patch", "stop", "assign_owner"]),

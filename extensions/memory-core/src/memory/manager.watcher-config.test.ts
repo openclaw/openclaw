@@ -9,10 +9,7 @@ import {
 import { MEMORY_INDEX_CHUNKS_TABLE } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  configureMemoryCoreDreamingStateForTests,
-  resetMemoryCoreDreamingStateForTests,
-} from "../test-helpers.js";
+import { configureMemoryCoreStateForTests, resetMemoryCoreStateForTests } from "../test-helpers.js";
 import { runInMemoryTestBackgroundContext } from "./background-context.test-support.js";
 import type { MemoryFileWatcherOptions } from "./file-watcher.js";
 import { MemoryIndexDatabase } from "./manager-database-context.js";
@@ -20,7 +17,6 @@ import { MemoryIndexManager } from "./manager.js";
 
 const settledChanges = vi.hoisted(() => vi.fn<() => void>());
 
-// Keep owner fault injection in this process; real worker transport has separate coverage.
 vi.mock("./local-file-watcher.js", async (original) => {
   const { MemoryFileWatcher } = await import("./file-watcher.js");
   return {
@@ -68,13 +64,13 @@ describe("Memory watch configuration", () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
     vi.unstubAllEnvs();
-    resetMemoryCoreDreamingStateForTests();
+    resetMemoryCoreStateForTests();
     await state.cleanup();
   });
   async function openManager(text: string, sessions = false) {
     const file = path.join(state.workspaceDir, "memory", "note.md");
     await fs.writeFile(file, text);
-    await configureMemoryCoreDreamingStateForTests(state.env);
+    await configureMemoryCoreStateForTests(state.env);
     const cfg: OpenClawConfig = {
       plugins: { enabled: false },
       agents: { defaults: { workspace: state.workspaceDir }, entries: { main: {} } },
@@ -133,7 +129,6 @@ describe("Memory watch configuration", () => {
       }
       await active.sync({ reason: "foreground" });
       expect(active.status().dirty).toBe(false);
-      // Finish during debounce, before even the first settling sample.
       await fs.writeFile(file, "Final cobalt heron text.");
       const sampled = createDeferred<void>();
       const open = entry.root.open.bind(entry.root);
@@ -221,7 +216,6 @@ describe("Memory watch configuration", () => {
       expect(write).not.toHaveBeenCalled();
       expect(rows.all()).toEqual(initial);
 
-      // An old sample cannot erase a newer event or publish an unsettled generation.
       release.resolve();
       await sampled[0]!.promise;
       await vi.advanceTimersByTimeAsync(0);

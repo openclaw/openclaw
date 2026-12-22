@@ -3,6 +3,7 @@ import { hasBillableUsage, hasNonzeroUsage, type NormalizedUsage } from "../../a
 import type { OpenClawConfig } from "../../config/config.js";
 import type { CapturedModelCostPricing } from "../../model-catalog/usage-pricing.js";
 import type { PluginHookReplyUsageState } from "../../plugins/hook-types.js";
+import { promptCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { formatTokenCount } from "../../utils/token-format.js";
 import { estimateAggregateUsageCostAsync, formatUsd } from "../../utils/usage-format.js";
 import {
@@ -17,7 +18,14 @@ import { loadUsageBarTemplate } from "../usage-bar/template.js";
 import { renderUsageBar, type UsageContract } from "../usage-bar/translator.js";
 
 function projectUsage(usage: NonNullable<PluginHookReplyUsageState["usage"]>) {
-  const promptTotal = (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.input ?? 0);
+  const { input = 0, cacheRead, cacheWrite = 0, cacheTelemetry, cacheUnmeasuredInput } = usage;
+  // Context includes every call. Only calls reporting a cache read belong in the hit rate.
+  const promptTotal = (cacheRead ?? 0) + cacheWrite + input;
+  const rate =
+    cacheRead === undefined ||
+    (cacheTelemetry?.state === "unavailable" && cacheUnmeasuredInput === undefined)
+      ? null
+      : promptCacheHitRate({ input, cacheRead, cacheWrite, cacheUnmeasuredInput });
   return {
     promptTotal,
     tokens: {
@@ -26,8 +34,7 @@ function projectUsage(usage: NonNullable<PluginHookReplyUsageState["usage"]>) {
       cache_read_tokens: usage.cacheRead,
       cache_write_tokens: usage.cacheWrite,
       total_tokens: usage.total,
-      cache_hit_pct:
-        promptTotal > 0 ? Math.round(((usage.cacheRead ?? 0) / promptTotal) * 100) : undefined,
+      cache_hit_pct: rate === null ? undefined : Math.round(rate * 100),
     },
   };
 }
@@ -203,7 +210,6 @@ export const appendUsageLine = (
       })
     : -1;
   if (options?.completedSourceReply && sourceReplyIndex === -1) {
-    // The source reply is already visible; keep private final text suppressed.
     const footer = markReplyPayloadForSourceSuppressionDelivery({
       text: line,
       isStatusNotice: true,
@@ -225,7 +231,6 @@ export const appendUsageLine = (
   });
   setReplyPayloadMetadata(next, { responseUsageLine: line });
   const mirror = getReplyPayloadMetadata(existing)?.sourceReplyTranscriptMirror;
-  // Transcript mirrors must track the mutated text or source-reply delivery drifts.
   if (mirror) {
     setReplyPayloadMetadata(next, {
       sourceReplyTranscriptMirror: { ...mirror, text: next.text },

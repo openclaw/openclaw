@@ -94,8 +94,6 @@ async function requestVerification(
     );
     if (res.ok && !isJsonVerificationResponse(res)) {
       const contentType = res.headers.get("content-type") || "missing content-type";
-      // HTML success often means the user pasted a dashboard/root URL instead
-      // of the API base path; fail before storing a config that cannot run.
       return {
         ok: false,
         error: `Verification returned ${contentType} instead of JSON. Check the provider base URL; OpenAI-compatible endpoints usually need a /v1 path prefix.`,
@@ -127,8 +125,6 @@ async function promptBaseUrlAndKey(params: {
   const providerHint = buildEndpointIdFromUrl(baseUrl) || "custom";
   for (;;) {
     let apiKeyInput: SecretInput | undefined;
-    // Keep the persisted key shape from the credential helper while also keeping
-    // the resolved plaintext only for the immediate verification probe.
     const resolvedApiKey = normalizeSecretInput(
       await ensureApiKeyFromEnvOrPrompt({
         config: params.config,
@@ -152,13 +148,9 @@ async function promptBaseUrlAndKey(params: {
         noAuth: false,
       };
     }
-    // Loopback/RFC1918 blanks already resolve through synthetic local auth, so
-    // only ask where a blank key would otherwise produce a broken provider.
     if (isLocalProviderBaseUrl(baseUrl)) {
       return { baseUrl, apiKey: undefined, resolvedApiKey: "", noAuth: false };
     }
-    // A blank key must yield a working configuration for servers that do not
-    // enforce auth, even when hostname checks cannot prove the host is local.
     const noAuth = await params.prompter.confirm({
       message: t("wizard.customProvider.noAuthConfirm"),
       initialValue: true,
@@ -169,7 +161,6 @@ async function promptBaseUrlAndKey(params: {
   }
 }
 
-/** Prompts for a custom API provider and prepares its endpoint config without writing it. */
 export async function promptCustomApiConfig(params: {
   prompter: WizardPrompter;
   runtime: RuntimeEnv;
@@ -177,7 +168,6 @@ export async function promptCustomApiConfig(params: {
   target?: OnboardingAgentTarget;
   secretInputMode?: SecretInputMode;
   setAsPrimary?: boolean;
-  /** Setup owns its single confirmation turn after saving the credential. */
   verification?: "immediate" | "deferred";
 }): Promise<CustomApiResult> {
   const { prompter, runtime, config } = params;
@@ -207,7 +197,7 @@ export async function promptCustomApiConfig(params: {
   const selectModel = async (): Promise<string> => {
     if (compatibilityChoice !== "anthropic") {
       const modelIds = await discoverCustomApiModelIds({ baseUrl, apiKey: resolvedApiKey });
-      if (modelIds.length > 0) {
+      if (modelIds?.length) {
         const selected = await prompter.select({
           message: t("wizard.customProvider.modelId"),
           options: [
@@ -253,8 +243,6 @@ export async function promptCustomApiConfig(params: {
 
   while (params.verification !== "deferred") {
     if (!compatibility) {
-      // Probe in a fixed order so unknown endpoints converge to a concrete
-      // config API value before we write provider metadata.
       const probeSpinner = prompter.progress(t("wizard.customProvider.detectionProgress"));
       const detectionMessages = {
         openai: "wizard.customProvider.detectedOpenAi",
@@ -278,8 +266,6 @@ export async function promptCustomApiConfig(params: {
         t("wizard.customProvider.detectionNoteTitle"),
       );
     } else {
-      // Explicit compatibility choices still get a live probe so setup does not
-      // persist endpoints or models that fail the selected protocol.
       const verifySpinner = prompter.progress(t("wizard.customProvider.verifying"));
       const result = await verifyCompatibility(compatibility);
       if (result.ok) {
@@ -322,10 +308,10 @@ export async function promptCustomApiConfig(params: {
     }
   }
 
-  const suggestedId = buildEndpointIdFromUrl(baseUrl);
+  const suggested = resolveCustomProviderId({ config, baseUrl });
   const providerIdInput = await prompter.text({
     message: t("wizard.customProvider.endpointId"),
-    initialValue: suggestedId,
+    initialValue: suggested.providerIdRenamedFrom ?? suggested.providerId,
     placeholder: "custom",
     validate: (value) => {
       const normalized = normalizeEndpointId(value);
@@ -345,8 +331,6 @@ export async function promptCustomApiConfig(params: {
         baseUrl,
         providerId: providerIdInput,
       });
-      // Alias validation must use the post-collision provider id, otherwise a
-      // renamed endpoint could incorrectly collide with the requested id.
       return resolveCustomModelAliasError({
         raw: value,
         cfg: config,
@@ -359,7 +343,7 @@ export async function promptCustomApiConfig(params: {
   const imageInputInference = resolveCustomModelImageInputInference(modelId);
   const supportsImageInput =
     imageInputInference.confidence === "known"
-      ? imageInputInference.supportsImageInput
+      ? "infer"
       : await prompter.confirm({
           message: t("wizard.customProvider.imageInput"),
           initialValue: imageInputInference.supportsImageInput,
@@ -374,9 +358,6 @@ export async function promptCustomApiConfig(params: {
     resolveCustomProviderApi({ baseUrl, compatibility: resolvedCompatibility, modelApi }) !==
       "openai-completions"
   ) {
-    // The no-auth confirmation happens before compatibility is chosen, and only
-    // openai-completions transports can suppress the auth header, so require a
-    // real key instead of persisting an unsupported no-auth combination.
     noAuth = false;
     let compatKeyInput: SecretInput | undefined;
     resolvedApiKey = await ensureApiKeyFromEnvOrPrompt({

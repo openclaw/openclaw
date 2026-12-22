@@ -4,23 +4,23 @@ FROM ubuntu:24.04@sha256:68ee22004a9109b44973313b02ff7b1de250f1de0f5ecb628d73f57
 
 # Smoke images are pinned and short-lived, so skip distro upgrades here and
 # spend the time budget on installer coverage instead.
+# Refresh indexes after a mirror drops an indexed package. Never retry dpkg.
 RUN --mount=type=cache,id=openclaw-install-sh-nonroot-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=openclaw-install-sh-nonroot-apt-lists,target=/var/lib/apt,sharing=locked \
   set -eux; \
+  set -- bash ca-certificates curl g++ make python3 sudo; \
   for attempt in 1 2 3; do \
-    if apt-get update -o Acquire::Retries=3 -o APT::Update::Error-Mode=any; then break; fi; \
-    echo "apt-get update failed (attempt ${attempt})" >&2; \
+    if ! apt-get update -o Acquire::Retries=3 -o APT::Update::Error-Mode=any; then \
+      echo "apt-get update failed (attempt ${attempt})" >&2; \
+    elif apt-get -o Acquire::Retries=3 install -y --no-install-recommends --download-only "$@"; then \
+      break; \
+    else \
+      echo "apt-get download failed (attempt ${attempt})" >&2; \
+    fi; \
     if [ "${attempt}" -eq 3 ]; then exit 1; fi; \
     sleep 3; \
   done; \
-  apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    bash \
-    ca-certificates \
-    curl \
-    g++ \
-    make \
-    python3 \
-    sudo
+  apt-get install -y --no-install-recommends --no-download "$@"
 
 # Preinstall the supported Node runtime in a cacheable build layer so the
 # non-root smoke covers user-local npm prefixing and missing git without paying

@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createDeferred, createMemo, Errored, For, isPending, Loading, Show } from "solid-js";
+import {
+  createDeferred,
+  createMemo,
+  Errored,
+  For,
+  isPending,
+  Loading,
+  onSettled,
+  Show,
+} from "solid-js";
 import type { UserModelAccount } from "../../../../packages/gateway-protocol/src/index.ts";
 import { hasOperatorWriteAccess } from "../../app/operator-access.ts";
 import { Picker } from "../../components/select-picker.ts";
@@ -31,9 +40,7 @@ function gatewayEndpoint(gatewayUrl: string): string {
   return url ? `${url.origin}${url.pathname}` : t("profilePage.modelAccounts.gatewayUnavailable");
 }
 
-// Not a valid auth profile id: profile ids always carry a provider prefix.
 const GATEWAY_DEFAULT_OPTION = "gateway-default";
-// The shared width of lone value controls in settings rows, so these read as one column.
 const PICKER_WIDTH = "width:340px;max-width:100%;min-width:0";
 
 function ProviderRow(
@@ -55,14 +62,12 @@ function ProviderRow(
         return {
           value: account.authProfileId,
           label: account.label,
-          // Only identical labels need the stored profile id to tell them apart.
           description:
             labels.indexOf(account.label) === labels.lastIndexOf(account.label)
               ? kind
               : `${kind} · ${account.authProfileId}`,
         };
       }),
-      // A selected account can sit on an inventory page that has not loaded yet.
       ...(props.linkedId &&
       !props.accounts.some((account) => account.authProfileId === props.linkedId)
         ? [{ value: props.linkedId, label: t("profilePage.modelAccounts.gatewayAccount") }]
@@ -72,6 +77,7 @@ function ProviderRow(
   });
   return (
     <SettingsRow
+      setting={`profile.modelAccounts.${props.provider}`}
       title={name()}
       control={
         <Picker
@@ -101,6 +107,7 @@ function SignInChoice(props: StateProps & { pending: boolean; cancel: JSX.Elemen
   return (
     <div class="model-accounts-choice">
       <SettingsRow
+        info
         title={t("profilePage.modelAccounts.provider")}
         stackedOnNarrow
         control={
@@ -124,6 +131,7 @@ function SignInChoice(props: StateProps & { pending: boolean; cancel: JSX.Elemen
       />
       <Show when={provider()}>
         <SettingsRow
+          info
           title={t("profilePage.modelAccounts.method")}
           stackedOnNarrow
           control={
@@ -149,9 +157,9 @@ function SignInChoice(props: StateProps & { pending: boolean; cancel: JSX.Elemen
       <Show
         when={!props.pending && !state().busy && !state().error && choice()?.providers.length === 0}
       >
-        <SettingsRow title={t("profilePage.modelAccounts.noMethods")} />
+        <SettingsRow info title={t("profilePage.modelAccounts.noMethods")} />
       </Show>
-      <div class="settings-row settings-row--actions">
+      <div class="settings-row settings-row--actions" data-settings-info>
         <div class="settings-row__control">
           {props.cancel}
           <button
@@ -184,7 +192,6 @@ function StatusCheck(props: StateProps & { pending: boolean; onCheck: () => void
   );
 }
 
-/** Where a sign-in lands: only worth reading while signing in or diagnosing why it can't. */
 function SignInContext(props: { readState: () => ModelAccountsState }) {
   const state = () => props.readState();
   const snapshot = () => state().props.target.read().gateway;
@@ -200,6 +207,7 @@ function SignInContext(props: { readState: () => ModelAccountsState }) {
   return (
     <>
       <SettingsRow
+        info
         title={t("profilePage.modelAccounts.gateway")}
         control={
           <SettingsValue
@@ -209,6 +217,7 @@ function SignInContext(props: { readState: () => ModelAccountsState }) {
         }
       />
       <SettingsRow
+        info
         title={t("profilePage.modelAccounts.person")}
         control={<SettingsValue value={personLabel() ?? t("profilePage.modelAccounts.noPerson")} />}
       />
@@ -216,7 +225,9 @@ function SignInContext(props: { readState: () => ModelAccountsState }) {
   );
 }
 
-function SignIn(props: StateProps) {
+function SignIn(
+  props: StateProps & { onCancel: () => void; groupRef: (el: HTMLDivElement) => void },
+) {
   const state = () => props.readState();
   const choice = () => state().signIn;
   const provider = () => choice()?.providers.find((entry) => entry.id === choice()?.provider);
@@ -250,24 +261,24 @@ function SignIn(props: StateProps) {
       type="button"
       class="btn btn--sm profile-auth-connect-cancel"
       disabled={state().cancelBusy}
-      onClick={() => {
-        if (flow()) {
-          void props.actions.cancel();
-        } else {
-          state().closeSignIn();
-        }
-      }}
+      onClick={() => props.onCancel()}
     >
       {t("profilePage.modelAccounts.cancelAction")}
     </button>
   );
   return (
-    <Show when={choice()}>
+    <div
+      ref={props.groupRef}
+      role="group"
+      aria-label={t("profilePage.modelAccounts.addAccount")}
+      tabindex={-1}
+    >
       <Show
         when={flow()}
         fallback={
           <>
             <SettingsRow
+              info
               title={t("profilePage.modelAccounts.addAccount")}
               description={t("profilePage.modelAccounts.personalDescription")}
             />
@@ -305,6 +316,7 @@ function SignIn(props: StateProps) {
         }
       >
         <SettingsRow
+          info
           stacked
           title={
             flow()?.step?.title ?? provider()?.label ?? t("profilePage.modelAccounts.connectAction")
@@ -368,19 +380,17 @@ function SignIn(props: StateProps) {
           }
         />
       </Show>
-    </Show>
+    </div>
   );
 }
 
 export function ModelAccountInventory(props: StateProps & { pending: boolean }) {
   const state = () => props.readState();
   const accounts = createMemo(() => state().accounts);
-  // Group once: status publications must not rescan the inventory per row.
   const accountsByProvider = createMemo(() => Map.groupBy(accounts(), (entry) => entry.provider));
   const linkedByProvider = createMemo(
     () => new Map(props.actions.links().map((link) => [link.provider, link.authProfileId])),
   );
-  // One row per provider, in inventory order so choosing a default never reorders the list.
   const providers = createMemo(() => [
     ...new Set([...accountsByProvider().keys(), ...linkedByProvider().keys()]),
   ]);
@@ -390,10 +400,10 @@ export function ModelAccountInventory(props: StateProps & { pending: boolean }) 
         when={providers().length}
         fallback={
           <Show
-            when={!props.pending && !state().inventoryLoading}
+            when={state().inventoryLoaded || state().inventoryError}
             fallback={<SettingsLoadingSkeleton label={t("common.loading")} rows={2} />}
           >
-            {/* A failed read says so below; it must not also claim there is nothing selected. */}
+            {}
             <Show when={!state().inventoryError}>
               <SettingsEmpty message={t("profilePage.modelAccounts.empty")} />
             </Show>
@@ -415,6 +425,7 @@ export function ModelAccountInventory(props: StateProps & { pending: boolean }) 
       </Show>
       <Show when={Boolean(state().nextCursor)}>
         <SettingsRow
+          info
           title={t("profilePage.modelAccounts.savedAccounts")}
           control={
             <button
@@ -436,9 +447,9 @@ function ModelAccountActions(props: StateProps) {
   const state = () => props.readState();
   return (
     <>
-      <SignIn readState={props.readState} actions={props.actions} />
       <Show when={state().signIn && state().target?.canAdmin}>
         <SettingsRow
+          info
           title={t("profilePage.modelAccounts.inputLabel")}
           description={t("profilePage.modelAccounts.inputDescription")}
           stackedOnNarrow
@@ -471,19 +482,19 @@ function ModelAccountActions(props: StateProps) {
         />
       </Show>
       <Show when={state().notice}>
-        <div class="settings-row model-accounts-notice" role="status">
+        <div class="settings-row model-accounts-notice" role="status" data-settings-info>
           <span class="settings-row__desc">
             {t(`profilePage.modelAccounts.notices.${state().notice}`)}
           </span>
         </div>
       </Show>
       <Show when={state().error}>
-        <div class="settings-row model-accounts-error" role="alert">
+        <div class="settings-row model-accounts-error" role="alert" data-settings-info>
           <span class="settings-row__desc">{state().error}</span>
         </div>
       </Show>
       <Show when={state().inventoryError}>
-        <div class="settings-row model-accounts-error" role="alert">
+        <div class="settings-row model-accounts-error" role="alert" data-settings-info>
           <span class="settings-row__desc">
             {t("profilePage.modelAccounts.inventoryFailed")} {state().inventoryError}
           </span>
@@ -494,7 +505,20 @@ function ModelAccountActions(props: StateProps) {
 }
 
 export function ModelAccountsSection(props: StateProps & { inventory: JSX.Element }) {
+  let addAccount: HTMLButtonElement | undefined;
+  let signIn: HTMLDivElement | undefined;
   const state = () => props.readState();
+  async function cancelSignIn() {
+    if (props.actions.flow()) {
+      await props.actions.cancel();
+      if (state().notice !== "cancelled" || document.activeElement !== document.body) {
+        return;
+      }
+    } else {
+      state().closeSignIn();
+    }
+    onSettled(() => addAccount?.focus());
+  }
   const snapshot = () => state().props.target.read().gateway;
   const person = () =>
     snapshot().selfUser?.id === state().props.target.read().identityId ? snapshot().selfUser : null;
@@ -517,7 +541,11 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
               type="button"
               class="btn btn--sm primary profile-auth-add-account"
               disabled={props.actions.saving() || state().busy}
-              onClick={() => state().openSignIn()}
+              ref={(el) => (addAccount = el)}
+              onClick={() => {
+                state().openSignIn();
+                onSettled(() => signIn?.focus());
+              }}
             >
               {t("profilePage.modelAccounts.addAccount")}
             </button>
@@ -533,6 +561,7 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
     >
       <Show when={state().target && snapshot().phase !== "connected"}>
         <SettingsRow
+          info
           title={t("profilePage.modelAccounts.signInUnavailable")}
           description={t("profilePage.modelAccounts.unavailable.disconnected")}
         />
@@ -543,6 +572,7 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
           <>
             <SignInContext readState={props.readState} />
             <SettingsRow
+              info
               title={t("profilePage.modelAccounts.signInUnavailable")}
               description={t(`profilePage.modelAccounts.unavailable.${unavailableReason()}`)}
               stacked
@@ -563,6 +593,14 @@ export function ModelAccountsSection(props: StateProps & { inventory: JSX.Elemen
         }
       >
         {props.inventory}
+        <Show when={state().signIn}>
+          <SignIn
+            readState={props.readState}
+            actions={props.actions}
+            groupRef={(el) => (signIn = el)}
+            onCancel={() => void cancelSignIn()}
+          />
+        </Show>
         <ModelAccountActions readState={props.readState} actions={props.actions} />
       </Show>
     </SettingsSection>

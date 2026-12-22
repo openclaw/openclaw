@@ -11,7 +11,6 @@ import plugin from "./index.js";
 
 const upstream = "gemini-3.1-flash-image";
 const model = "google/" + upstream;
-// Decoder-verified offline 2x2 PNG also used by the qualified Worker wrapper.
 const PNG = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFElEQVQI12NkYPj/n4GBgYGJAQoAHRkCAhxhMhsAAAAASUVORK5CYII=",
   "base64",

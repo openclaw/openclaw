@@ -17,9 +17,6 @@ vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => ({
   }),
 }));
 
-const decisionRow = manifest.modelCatalog.providers.google.models.find(
-  (model) => model.id === "gemini-decision-1",
-)!;
 const batch: DecisionBatchV2 = {
   state: { type: "json", value: { message: "Audio cuts out on the left earcup." } },
   questions: {
@@ -73,12 +70,18 @@ function withAnswer(name: keyof ReturnType<typeof reply>["answers"], fields: obj
     answers: { ...payload.answers, [name]: { ...payload.answers[name], ...fields } },
   };
 }
-function context(extra: Partial<DecisionProviderContextV2> = {}): DecisionProviderContextV2 {
+function context(
+  extra: Partial<DecisionProviderContextV2> = {},
+  modelId = "gemini-decision-1",
+): DecisionProviderContextV2 {
+  const decisionRow = manifest.modelCatalog.providers.google.models.find(
+    (row) => row.id === modelId,
+  )!;
   return {
     model: {
       provider: "google",
-      id: "gemini-decision-1",
-      name: "Gemini Decision 1",
+      id: decisionRow.id,
+      name: decisionRow.name,
       api: "google-generative-ai",
       baseUrl: "https://generativelanguage.googleapis.com/v1beta",
       inference: decisionRow.inference as NonNullable<
@@ -150,6 +153,30 @@ it("evaluates typed questions through the native Decisions endpoint", async () =
   });
 });
 
+it.each([
+  ["audio", "audio/wav"],
+  ["video", "video/mp4"],
+  ["document", "application/pdf"],
+] as const)("sends inline %s only on the Decision 2 route", async (type, mime) => {
+  const input: DecisionBatchV2 = {
+    ...batch,
+    state: { type, dataUri: `data:${mime};base64,AQI=`, text: "Inspect this evidence." },
+  };
+  const provider = registered();
+  expect(await provider.evaluate(input, context())).toMatchObject({
+    status: "unavailable",
+    reason: "unsupported-input",
+  });
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(await provider.evaluate(input, context({}, "gemini-decision-2"))).toMatchObject({
+    status: "ok",
+  });
+  expect(JSON.parse(mocks.fetch.mock.calls[0]![1].body).input).toEqual([
+    { type: "text", text: "Inspect this evidence." },
+    { type, data: "AQI=", mime_type: mime },
+  ]);
+});
+
 it("asks the rubric itself when optional instructions are omitted", async () => {
   mocks.fetch.mockResolvedValue(
     Response.json({
@@ -208,6 +235,25 @@ it.each([
   expect(await registered().evaluate(batch, context())).toEqual({
     status: "unavailable",
     reason: "invalid-response",
+  });
+});
+
+it.each([
+  ["API_KEY_INVALID", "authentication"],
+  ["BAD_REQUEST", "unsupported-input"],
+  [null, "unsupported-input"],
+])("classifies Google 400 detail %s without reflecting error text", async (code, reason) => {
+  const detail = {
+    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+    domain: "googleapis.com",
+    reason: code,
+  };
+  const error = { message: "API key not valid: synthetic-gemini-key", details: [detail] };
+  const body = code === null ? "{" : JSON.stringify({ error });
+  mocks.fetch.mockResolvedValue(new Response(body, { status: 400 }));
+  await expect(registered().evaluate(batch, context())).resolves.toEqual({
+    status: "unavailable",
+    reason,
   });
 });
 

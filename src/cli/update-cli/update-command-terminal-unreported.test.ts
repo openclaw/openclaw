@@ -161,7 +161,6 @@ it.each(["new-error", "pending-aggregate"] as const)(
     });
     const publish = vi.fn(async (failure?: unknown) => {
       if (publication === "pending-aggregate") {
-        // Recovery publication preserves a changed settlement exception from its executor.
         throw failure;
       }
       throw new Error("Update result publication failed");
@@ -246,7 +245,7 @@ it.each([
       throw failure;
     });
     const input = prepare.mock.calls[0]?.[0];
-    expect(input?.attemptId).toBe(run.runId);
+    expect(input?.runId).toBe(run.runId);
     expect(getUpdateRun(run.runId, options)).toMatchObject({
       status: "failed",
       reason: "update-failed",

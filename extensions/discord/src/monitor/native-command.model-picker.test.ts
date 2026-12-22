@@ -573,10 +573,32 @@ it("keeps full long model identity through pick selection and rendered Submit", 
   expect(submitButton?.disabled).not.toBe(true);
   const submitData = parseCustomId(submitButton?.custom_id ?? "").data;
   expect(submitData.m).toBe(modelPickerModule.createDiscordModelPickerModelToken("ollama", model));
-  // A positional index would now target a different model.
   mockPickerData(createModelsProviderData({ ollama: ["0-new", sibling, model] }));
   await submit(submitData);
-  expectSelection(dispatchSpy, `ollama/${model}`);
+  expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(`/model ${JSON.stringify(`ollama/${model}`)}`);
+});
+
+it.each([
+  ["qwen", "/model vllm/qwen", undefined],
+  ["qwen -g", '/model "vllm/qwen -g"', undefined],
+  ["qwen --agent", '/model "vllm/qwen --agent"', undefined],
+  ["qwen --runtime codex", '/model "vllm/qwen --runtime codex" --runtime auto', "auto"],
+  ["qwen@work", '/model "vllm/qwen@work"', undefined],
+  ['qwen "quoted"\\name\n-g', String.raw`/model "vllm/qwen \"quoted\"\\name\n-g"`, undefined],
+] as const)("keeps catalog model %j literal through /model", async (model, prompt, runtime) => {
+  const { dispatchSpy, submit } = prepareModelPicker(createModelsProviderData({ vllm: [model] }));
+  await submit(
+    pickerComponentData({
+      act: "submit",
+      view: "models",
+      p: "vllm",
+      mi: "1",
+      ...(runtime ? { r: runtime } : {}),
+    }),
+  );
+
+  expect(dispatchSpy).toHaveBeenCalledOnce();
+  expect(dispatchSpy.mock.calls[0]?.[0].prompt).toBe(prompt);
 });
 
 it("rejects a token-valued model missing from the current catalog", async () => {
@@ -657,7 +679,6 @@ it("clicking recents model button applies model through /model pipeline", async 
   const { dispatchSpy, submit } = prepareModelPicker();
   mockRecents();
 
-  // rs=2 -> first deduped recent (default is anthropic/claude-sonnet-4-5, so openai/gpt-4o remains)
   const submitInteraction = await submit(
     pickerComponentData({ act: "submit", view: "recents", rs: "2" }),
   );

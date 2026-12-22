@@ -42,7 +42,7 @@ describe("first-run inference ranking", () => {
       candidate("gemini-cli", { credentials: true }),
       candidate("codex-cli", { credentials: true }),
       candidate("saved-auth:z", { credentials: true }),
-      candidate("saved-auth:a", { credentials: true }),
+      candidate("saved-auth:a", { credentials: false }),
       candidate("existing-model", { credentials: true }),
     ];
     const expected = [

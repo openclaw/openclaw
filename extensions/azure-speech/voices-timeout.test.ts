@@ -1,6 +1,3 @@
-// Azure Speech voice list timeout integration proof.
-// A loopback server accepts the connection but never responds so this exercises
-// the real fetch abort path without depending on Azure latency.
 import { expectDefined } from "@openclaw/normalization-core";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -54,7 +51,6 @@ describe("listAzureSpeechVoices timeout", () => {
             ...options,
           });
           try {
-            // Measure the request deadline after cold SDK imports and socket setup finish.
             await Promise.race([requestReceived, request]);
             expect(requestCount).toBe(1);
             await vi.advanceTimersByTimeAsync(deadlineMs - 1);
@@ -63,7 +59,6 @@ describe("listAzureSpeechVoices timeout", () => {
             expect(requestSignal?.aborted).toBe(true);
             await expect(request).rejects.toThrow(/aborted|timeout|timed out/i);
           } finally {
-            // Abort independently of the production deadline, then settle before global/socket cleanup.
             cleanupController.abort();
             await request.catch(() => undefined);
             vi.useRealTimers();

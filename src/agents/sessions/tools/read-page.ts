@@ -12,7 +12,6 @@ type BoundedReadTextPage = {
   text: string;
 };
 
-/** Format model-visible pagination guidance from its exact structured continuation. */
 export function formatReadContinuationNotice(
   continuation: ReadToolContinuation,
   maxBytes: number,
@@ -32,21 +31,18 @@ export function formatReadContinuationNotice(
   return `\n\n[Showing ${label} (${formatSize(maxBytes)} limit). ${action} offset=${continuation.offset}${cursor}${limit} to continue.]`;
 }
 
-/** Bound a selected text page once; legacy injected readers reuse this owner decision. */
 export function createBoundedReadTextPage(params: {
   content: string;
   totalBytes?: number;
   startLine: number;
   endLine: number;
   totalLines?: number;
-  /** A source page can already be partial before this tighter budget is applied. */
   continuation?: ReadToolContinuation;
   cursor?: number;
   limit?: number;
   maxBytes: number;
   pageMaxBytes?: number;
   modelBudget?: ToolResultBudget;
-  /** Caller-owned framing already reserved in pageMaxBytes, never file/cursor content. */
   prefix?: string;
   adaptive?: boolean;
 }): BoundedReadTextPage {
@@ -81,8 +77,6 @@ export function createBoundedReadTextPage(params: {
   const resultPrefix = params.prefix ?? "";
   const completeSelectedPage = (content: string): BoundedReadTextPage => ({
     text: `${content}${limitNotice}`,
-    // A complete requested slice is not EOF. Keep the next page machine-readable
-    // instead of forcing Code Mode callers to parse the display-only notice.
     details: limitNotice
       ? {
           kind: "truncated",
@@ -148,12 +142,8 @@ export function createBoundedReadTextPage(params: {
       { minimumRawWeight: 2 },
     );
   }
-  // Convert the fitted prefix back to a byte allowance for the existing line/cursor owner.
-  // The cursor advances only over text that survives both model limits and its real footer.
   const contentBudgetBytes = Buffer.byteLength(prefix, "utf8");
   const truncation = truncateHead(params.content, contentBudgetBytes);
-  // A non-EOF selection omits its last separator. Its final blank line can
-  // therefore look like a terminator to the complete-text truncator.
   if (
     !truncation.truncated &&
     (params.totalLines === undefined || params.endLine < params.totalLines) &&

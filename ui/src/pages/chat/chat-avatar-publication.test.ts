@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAgentIdentityCapability } from "../../lib/agents/identity.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { invalidateChatAvatarCache, refreshSenderAgentAvatars } from "./chat-avatar.ts";
@@ -7,15 +7,9 @@ import { projectChatFields } from "./chat-field-projection.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
-import {
-  flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./components/chat-transcript.test-support.ts";
+import { threadProps, useTranscriptDom } from "./components/chat-transcript.test-support.ts";
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it.each(["append", "reorder", "identity invalidation"])(
   "keeps settled rows idle after %s and publishes revised avatars",
@@ -76,7 +70,7 @@ it.each(["append", "reorder", "identity invalidation"])(
     };
     try {
       rerender();
-      await flushDeferredRowPrune();
+      await waitForSolid(() => expect(transcript.isPositionSettled).toBe(true));
       const research = () => container.querySelector('[data-entry-id="report-research"]');
       const researchRow = expectDefined(research(), "forwarded report");
       const face = () => researchRow.closest(".chat-group")?.querySelector("img");
@@ -91,7 +85,6 @@ it.each(["append", "reorder", "identity invalidation"])(
       if (change === "identity invalidation") {
         identities.invalidate(["research", "planner"]);
       }
-      // Commit the transcript first, just as the pane does before its avatar refresh.
       rerender();
       await refreshSenderAgentAvatars(host);
       flush();

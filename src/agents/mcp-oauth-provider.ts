@@ -1,4 +1,3 @@
-/** MCP SDK OAuth provider backed by canonical OpenClaw state. */
 import { randomUUID } from "node:crypto";
 import type {
   OAuthClientProvider,
@@ -9,8 +8,14 @@ import type {
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { OpenClawStateAsyncLeaseContext } from "../state/openclaw-state-lease.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
+import {
+  hasRegisteredOAuthRedirect,
+  mcpOAuthMetadataClientId,
+  resolveMcpOAuthCallbackRelay,
+} from "./mcp-oauth-callback-relay.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
+import { hasMcpOAuthIssuer, projectMcpOAuthCredentialsStatus } from "./mcp-oauth-status.js";
 import { mcpOAuthAuthorizationRequiredError } from "./mcp-oauth-store.authorization.js";
 import { readMcpOAuthStore, mutateMcpOAuthStore, type McpOAuthStore } from "./mcp-oauth-store.js";
 import { MCP_OAUTH_DEFAULT_REDIRECT_URL } from "./mcp-oauth-store.mutations.js";
@@ -29,6 +34,8 @@ export type McpOAuthLoginLifecycle = {
   beforeTokensSaved: () => void;
   onTokensSaved: () => void;
 };
+
+const MAX_AUTHORIZATION_URL_LENGTH = 8_192;
 
 export class McpOAuthCredentialsRetainedError extends Error {
   constructor() {
@@ -62,24 +69,6 @@ function resolveOAuthRedirectUrl(config: McpOAuthConfig, store: McpOAuthStore = 
   );
 }
 
-/** Whether a dynamically registered client accepts this redirect (RFC 8252 loopback ports). */
-export function hasRegisteredOAuthRedirect(redirectUris: string[], redirectUrl: string): boolean {
-  if (redirectUris.includes(redirectUrl)) {
-    return true;
-  }
-  const loopback = URL.parse(redirectUrl);
-  if (
-    !loopback ||
-    loopback.protocol !== "http:" ||
-    !["127.0.0.1", "[::1]", "localhost"].includes(loopback.hostname)
-  ) {
-    return false;
-  }
-  // RFC 8252 exempts the port, not other callback bytes changed by URL serialization.
-  return redirectUris.includes(redirectUrl.replace(/^(http:\/\/[^/?#]+):\d+(?=[/?#]|$)/iu, "$1"));
-}
-
-/** Bind OAuth network work to the lease that fences its persisted side effects. */
 export function withMcpOAuthLeaseSignal(
   fetchFn: FetchLike | undefined,
   leaseSignal: AbortSignal,
@@ -96,11 +85,11 @@ export function withMcpOAuthLeaseSignal(
   };
 }
 
-/** Creates the MCP SDK OAuth provider backed by canonical shared SQLite state. */
 export async function createMcpOAuthClientProvider(params: {
   identity: McpOAuthIdentity;
   config?: McpOAuthConfig;
   allowAuthorizationRedirect?: boolean;
+  allowCallbackRelay?: boolean;
   suppressStoredTokens?: boolean;
   replaceAuthorization?: boolean;
   lease: OpenClawStateAsyncLeaseContext;
@@ -111,6 +100,9 @@ export async function createMcpOAuthClientProvider(params: {
   const config = params.config ?? {};
   const storeKey = params.identity.storeKey;
   const storeContext = params.storeContext;
+  const clientMetadataUrl = normalizeOptionalString(config.clientMetadataUrl);
+  let selectedMetadataClientId: string | undefined;
+  let callbackRelayUrl: string | undefined;
   let preparedVerifier: string | undefined;
   let prepared: { redirectUrl?: string } | { error: unknown } = {};
   const readStore = async () => {
@@ -138,13 +130,11 @@ export async function createMcpOAuthClientProvider(params: {
         mutation,
         authority,
       );
-      // Record acknowledged persistence before a later authority loss can reject publication.
       options.onAcknowledged?.();
       params.login?.assertCurrent();
       prepared = { redirectUrl: store.redirectUrl };
       return store;
     } catch (error) {
-      // Failed writes leave metadata unavailable until a new read is acknowledged.
       prepared = { error };
       throw error;
     }
@@ -163,14 +153,17 @@ export async function createMcpOAuthClientProvider(params: {
   };
   return {
     get redirectUrl() {
-      return resolveOAuthRedirectUrl(config, preparedStore());
+      const direct = resolveOAuthRedirectUrl(config, preparedStore());
+      return callbackRelayUrl ?? direct;
     },
-    clientMetadataUrl: normalizeOptionalString(config.clientMetadataUrl),
+    clientMetadataUrl,
     get clientMetadata(): OAuthClientMetadata {
       const redirectUrl = resolveOAuthRedirectUrl(config, preparedStore());
       const scope = normalizeOptionalString(config.scope);
       return {
         client_name: "OpenClaw MCP",
+        client_uri: "https://openclaw.ai",
+        logo_uri: "https://openclaw.ai/apple-touch-icon.png",
         redirect_uris: [redirectUrl],
         grant_types: ["authorization_code", "refresh_token"],
         response_types: ["code"],
@@ -180,13 +173,12 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async state() {
       assertAuthorizationRedirectAllowed();
-      if (params.login) {
+      if (params.login && !params.suppressStoredTokens) {
         const store = await readStore();
         params.login.assertCurrent();
         if (
           store.tokens?.access_token &&
-          // Only an earlier attempt's fenced claim makes these tokens unusable; this attempt's own
-          // failed refresh still reports instead of starting authorization.
+          hasMcpOAuthIssuer(store.tokens) &&
           (!store.refreshClaim || store.refreshClaim === params.refreshBoundary?.claim) &&
           store.pendingAuthorizationChallenge?.requiresAuthorization !== true &&
           (store.tokenExpiresAt === undefined || store.tokenExpiresAt > Date.now())
@@ -196,23 +188,40 @@ export async function createMcpOAuthClientProvider(params: {
           );
         }
       }
-      // State validates one browser round trip. It is not reusable persisted state.
+      if (
+        params.allowCallbackRelay &&
+        clientMetadataUrl &&
+        selectedMetadataClientId === clientMetadataUrl
+      ) {
+        callbackRelayUrl = await resolveMcpOAuthCallbackRelay(
+          clientMetadataUrl,
+          resolveOAuthRedirectUrl(config, preparedStore()),
+          params.login
+            ? AbortSignal.any([params.lease.signal, params.login.signal])
+            : params.lease.signal,
+        );
+        params.lease.assertCurrent();
+        params.login?.assertCurrent();
+      }
       return randomUUID();
     },
     async clientInformation() {
       const store = await readStore();
       params.login?.assertCurrent();
-      // The SDK can replace a mismatched client before requesting authorization.
-      // Background refresh must preserve the original registration and tokens;
-      // only an explicit login may start registration with another issuer.
       if (!canReuseStoredTokens(store)) {
         assertAuthorizationRedirectAllowed();
       }
       const clientInformation = store.clientInformation;
-      // Re-register an unused client when the callback changes. Saved tokens remain
-      // bound to their original client; metadata-document clients have no redirect list.
+      if (clientInformation && !hasMcpOAuthIssuer(clientInformation)) {
+        assertAuthorizationRedirectAllowed();
+        return undefined;
+      }
+      const clientInUse =
+        store.tokens !== undefined &&
+        (params.allowAuthorizationRedirect !== true ||
+          projectMcpOAuthCredentialsStatus(store).state === "authorized");
       if (
-        !store.tokens &&
+        !clientInUse &&
         clientInformation &&
         "redirect_uris" in clientInformation &&
         Array.isArray(clientInformation.redirect_uris) &&
@@ -223,10 +232,12 @@ export async function createMcpOAuthClientProvider(params: {
       ) {
         return undefined;
       }
+      selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       return clientInformation;
     },
     async saveClientInformation(clientInformation) {
       await updateStore({ kind: "clientInformation", clientInformation });
+      selectedMetadataClientId = mcpOAuthMetadataClientId(clientInformation);
       params.login?.assertCurrent();
     },
     async tokens() {
@@ -242,9 +253,15 @@ export async function createMcpOAuthClientProvider(params: {
         if (params.allowAuthorizationRedirect) {
           return undefined;
         }
-        throw new Error("MCP OAuth refresh outcome is uncertain; sign in again.");
+        throw mcpOAuthAuthorizationRequiredError(
+          params.identity,
+          storeContext.admission,
+          "uncertainRefresh",
+        );
       }
-      return canReuseStoredTokens(store) ? store.tokens : undefined;
+      return hasMcpOAuthIssuer(store.tokens) && canReuseStoredTokens(store)
+        ? store.tokens
+        : undefined;
     },
     async saveTokens(tokens) {
       params.refreshBoundary?.assertTokens(tokens);
@@ -265,6 +282,12 @@ export async function createMcpOAuthClientProvider(params: {
     },
     async redirectToAuthorization(authorizationUrl) {
       assertAuthorizationRedirectAllowed();
+      if (
+        authorizationUrl.href.length > MAX_AUTHORIZATION_URL_LENGTH ||
+        /\p{Cc}/u.test(authorizationUrl.href)
+      ) {
+        throw new Error("MCP OAuth authorization URL is not a safe sign-in address.");
+      }
       const state = authorizationUrl.searchParams.get("state");
       if (params.login && (!state || !preparedVerifier)) {
         throw new Error("MCP OAuth authorization preparation is incomplete.");
@@ -273,7 +296,7 @@ export async function createMcpOAuthClientProvider(params: {
         {
           kind: "authorizationRedirect",
           authorizationUrl: authorizationUrl.toString(),
-          redirectUrl: normalizeOptionalString(config.redirectUrl),
+          redirectUrl: callbackRelayUrl ?? normalizeOptionalString(config.redirectUrl),
           codeVerifier: preparedVerifier,
         },
         {
