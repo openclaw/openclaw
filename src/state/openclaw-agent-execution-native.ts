@@ -845,7 +845,7 @@ export function createAgentDatabaseNativeGeneration(
         }
       }
     }
-    if ((lane?.index === 1 || (stop && !primary)) && !peerParent && !createIfMissing) {
+    if (!primary && (lane?.index === 1 || stop) && !peerParent && !createIfMissing) {
       const peer = slot.generation;
       if (!peer?.isPrepared()) {
         throw new Error("Prepared session writer peer is unavailable");
@@ -936,7 +936,7 @@ export function createAgentDatabaseNativeGeneration(
             throw new Error("Session writer lane is already held");
           }
           index = selected;
-          if (selected === 0) {
+          if (selected === 0 || (selected === 1 && session.lost)) {
             holdPrimary(lane);
           }
           if (index !== 1) {

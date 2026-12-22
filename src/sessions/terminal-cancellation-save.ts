@@ -16,6 +16,7 @@ import {
 } from "../infra/agent-run-registry.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { getGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
@@ -24,6 +25,7 @@ import {
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "./session-controller.state.js";
+import { parseCronRunScopeSuffix } from "./session-key-utils.js";
 
 type RpcCancellationPublication = {
   owner: RpcCancellationOwner;
@@ -65,6 +67,8 @@ function getProjectingRpcCancellationSource(ref: RpcSourceRef, runId: string) {
     !id.sessionId ||
     !id.storePath ||
     !id.sessionKey.startsWith(`agent:${id.agentId}:`) ||
+    isIncognitoSessionKey(id.sessionKey) ||
+    parseCronRunScopeSuffix(id.sessionKey).runId !== undefined ||
     context.sessionKey !== id.sessionKey ||
     context.sessionId !== id.sessionId ||
     context.agentId !== id.agentId ||

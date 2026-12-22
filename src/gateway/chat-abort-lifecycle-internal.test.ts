@@ -31,6 +31,7 @@ import {
 import {
   bindRpcCancellationPersistence,
   captureRpcCancellationPublication,
+  requiresRpcCancellationInitialTarget,
 } from "../sessions/terminal-cancellation-save.js";
 import {
   bindChatAbortCancellationPersistence,
@@ -46,6 +47,38 @@ import { createGatewayTerminalTracking } from "./server-runtime-terminal-trackin
 import { claimRpcSourceForTest, createRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 afterEach(() => resetSessionControllerStateForTest());
+
+it.each(["agent:main:dashboard:incognito-stop", "agent:main:cron:job-1:run:cron-run-1"])(
+  "leaves Stop on the ordinary lifecycle path for %s",
+  async (sessionKey) => {
+    const runId = "ordinary-stop";
+    const lifecycleGeneration = getAgentRunLifecycleGeneration();
+    const target = { agentId: "main", sessionKey, sessionId: "ordinary-session" };
+    const source = createRpcSourceForTest(
+      { kind: "chat-send", lifecycleGeneration },
+      { runId, ...target },
+    );
+    registerRpcSource(runId, source);
+    await claimRpcSourceForTest(source);
+    registerAgentRunContext(runId, { ...target, lifecycleGeneration });
+    try {
+      withDatabaseEngineSelection(
+        {
+          effectiveEngines: resolveDatabaseFamilyEngines({
+            database: { families: { agent: { engine: "postgres" } } },
+          }),
+          postgres: { connection: "postgresql://localhost/stop_test", schemaPrefix: "stop_test" },
+        },
+        () => {
+          expect(captureRpcCancellationPublication(source, runId, "revision")).toBeUndefined();
+          expect(requiresRpcCancellationInitialTarget(source, runId)).toBe(false);
+        },
+      );
+    } finally {
+      clearAgentRunContext(runId, lifecycleGeneration);
+    }
+  },
+);
 
 it.each(["commit", "refusal"] as const)(
   "keeps a startup Stop context until exact save %s",

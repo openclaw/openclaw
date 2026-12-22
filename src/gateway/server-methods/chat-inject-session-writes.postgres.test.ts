@@ -936,7 +936,7 @@ describe.for(["open", "shared-owner", "agent-validation-start"] as const)(
 describe.skipIf(!mixedAgentConnection)("PostgreSQL terminal peer dispatch", () => {
   useMixedAgentPair("postgres", "postgres");
 
-  it.for(["current", "expired"] as const)(
+  it.for(["current", "expired", "exited peer"] as const)(
     "retains a queued Stop target after acquire-time capacity loss with %s authority",
     async (authority, { signal }) => {
       const target = prepareWindow();
@@ -949,10 +949,23 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL terminal peer dispatch", () =
       const order: string[] = [];
       const pending: Promise<unknown>[] = [];
       try {
-        await execution.prepare(source);
+        const peerExit = authority === "exited peer";
+        using observed = vi.spyOn(SqliteWorkerBroker.prototype, "isAvailable");
+        await execution.prepare(
+          peerExit
+            ? {
+                ...source,
+                sessionWrite: {
+                  kind: "append",
+                  sessionId: target.scope.sessionId,
+                  sessionKey: target.scope.sessionKey,
+                },
+              }
+            : source,
+        );
         const primary = execution.reserveSessionLane?.();
         const stop = execution.reserveSessionLane?.();
-        assert(primary && stop?.canUseStopPeer && !stop.canUsePeer);
+        assert(primary && stop?.canUseStopPeer && stop.canUsePeer === peerExit);
         try {
           const queuedPrimary = createDeferred();
           const offeredStop = createDeferred();
@@ -1053,12 +1066,29 @@ describe.skipIf(!mixedAgentConnection)("PostgreSQL terminal peer dispatch", () =
           using capacity = vi
             .spyOn(SqliteWorkerBroker.prototype, "canOpenSessionPeer")
             .mockReturnValue(false);
+          if (peerExit) {
+            const broker = observed.mock.contexts.at(-1);
+            assert(broker instanceof SqliteWorkerBroker);
+            const stores: Map<object, StoreClient> = Reflect.get(broker, "stores");
+            const peer = [...stores.values()].find(
+              ({ actor }) =>
+                actor.databasePath === target.scope.storePath &&
+                actor.slot.carrierClass === "postgres-session",
+            );
+            assert(peer);
+            await peer.actor.slot.worker.terminate();
+            await peer.actor.nativeStopped;
+          }
           releaseBlock.resolve();
           await withinTest(
             awaitGateBeforeSettlement(waiting.promise, save, "Stop not acquired"),
             signal,
           );
-          expect(capacity.mock.calls.some(([, isStop]) => isStop)).toBe(true);
+          if (peerExit) {
+            expect(stop.index).toBe(1);
+          } else {
+            expect(capacity.mock.calls.some(([, isStop]) => isStop)).toBe(true);
+          }
           expect(order).toEqual([]);
           revoked = authority === "expired";
           releasePrimary.resolve();
