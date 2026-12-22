@@ -31,7 +31,13 @@ export type ConfigInputHashes = {
   includes: readonly { path: string; hash: string }[];
 };
 
-async function digestFile(filePath: string, hashPrefix = ""): Promise<string> {
+type SnapshotHashBuffers = { read?: Buffer };
+
+async function digestFile(
+  filePath: string,
+  buffers: SnapshotHashBuffers,
+  hashPrefix = "",
+): Promise<string> {
   const before = await fs.lstat(filePath);
   if (!before.isFile()) {
     throw new Error(`Snapshot path is not a regular file: ${filePath}`);
@@ -43,7 +49,14 @@ async function digestFile(filePath: string, hashPrefix = ""): Promise<string> {
   if (!handle) {
     throw new Error(`Snapshot path is not a regular file: ${filePath}`);
   }
-  const fileDigest = await digestSnapshotFileHandle(filePath, handle, before, [], hashPrefix);
+  const fileDigest = await digestSnapshotFileHandle(
+    filePath,
+    handle,
+    before,
+    buffers,
+    [],
+    hashPrefix,
+  );
   return `sha256:${fileDigest}`;
 }
 
@@ -185,11 +198,12 @@ async function digestSnapshotFileHandle(
   filePath: string,
   handle: fs.FileHandle,
   expectedStat: Awaited<ReturnType<typeof fs.lstat>>,
+  buffers: SnapshotHashBuffers,
   volatileRanges: readonly (readonly [number, number])[] = [],
   hashPrefix = "",
 ): Promise<string> {
   const hash = createHash("sha256").update(hashPrefix);
-  const buffer = Buffer.alloc(SNAPSHOT_HASH_BUFFER_BYTES);
+  const buffer = (buffers.read ??= Buffer.alloc(SNAPSHOT_HASH_BUFFER_BYTES));
   let position = 0;
   const assertUnchanged = (
     current: Awaited<ReturnType<typeof fs.lstat>>,
@@ -228,7 +242,7 @@ async function digestSnapshotFileHandle(
   return hash.digest("hex");
 }
 
-async function digestDirectory(directory: string): Promise<string> {
+async function digestDirectory(directory: string, buffers: SnapshotHashBuffers): Promise<string> {
   const rootStat = await fs.lstat(directory);
   if (!rootStat.isDirectory()) {
     throw new Error(`Snapshot state path is not a directory: ${directory}`);
@@ -278,6 +292,7 @@ async function digestDirectory(directory: string): Promise<string> {
         current,
         handle,
         stat,
+        buffers,
         sharedMemoryHandle ? SQLITE_SHM_VOLATILE_RANGES : [],
       );
       hash.update("file\0").update(portableRelative).update("\0").update(fileDigest).update("\0");
@@ -316,6 +331,7 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
   params: LegacyStateSnapshotInput,
 ): Promise<LegacyStateSnapshotIdentity> {
   const warnings: string[] = [];
+  const buffers: SnapshotHashBuffers = {};
   const capture = async (label: string, pathname: string, read: () => Promise<string>) => {
     try {
       return await read();
@@ -328,13 +344,13 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
   const configPath = path.resolve(params.configPath);
   const stateDir = path.resolve(params.stateDir);
   const configDigest = await capture("config", configPath, async () => {
-    const rootDigest = await digestFile(configPath);
+    const rootDigest = await digestFile(configPath, buffers);
     if (params.configInputHashes) {
       if (rootDigest !== `sha256:${params.configInputHashes.root}`) {
         throw new Error(`Snapshot config changed while planning: ${configPath}`);
       }
       for (const input of params.configInputHashes.includes) {
-        const actual = await digestFile(input.path, "present\0");
+        const actual = await digestFile(input.path, buffers, "present\0");
         if (actual !== `sha256:${input.hash}`) {
           throw new Error(`Snapshot config input changed while planning: ${input.path}`);
         }
@@ -342,7 +358,7 @@ export async function captureLegacyStateSnapshotIdentityInProcess(
     }
     return rootDigest;
   });
-  const stateDigest = await capture("state", stateDir, () => digestDirectory(stateDir));
+  const stateDigest = await capture("state", stateDir, () => digestDirectory(stateDir, buffers));
   return {
     ...(configDigest ? { configDigest } : {}),
     ...(stateDigest ? { stateDigest } : {}),
