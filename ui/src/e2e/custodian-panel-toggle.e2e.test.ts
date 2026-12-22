@@ -271,6 +271,10 @@ suite.define(() => {
         await expect.poll(width).toBe(expected);
         expect(await sheet.getAttribute("class")).toContain("assistant-panel--right");
       }
+      await page.setViewportSize({ width: 820, height: 1090 });
+      await sheet.getByRole("button", { name: "Home", exact: true }).click();
+      await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main" });
+      expect(await sheet.isVisible()).toBe(false);
     });
   });
 

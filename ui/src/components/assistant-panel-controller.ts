@@ -435,7 +435,7 @@ export function createAssistantPanel(
   }
 
   function openDestination(nextDestination: AssistantDestination): void {
-    if (nextDestination === "home" && homeAsPage()) {
+    if (nextDestination === "home" && homeAsPage() && !dockLayout.open) {
       openHomePage();
       return;
     }
