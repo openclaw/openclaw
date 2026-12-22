@@ -307,3 +307,14 @@ export function resolveThreadSessionKeys(params: {
     : params.baseSessionKey;
   return { sessionKey, parentSessionKey: params.parentSessionKey };
 }
+
+/** Existing targets allow ASCII case and surrounding whitespace, never lossy rewrites. */
+export function normalizeAgentIdSelectorStrict(
+  value: string | null | undefined,
+): ReturnType<typeof normalizeAgentIdStrict> {
+  const selector = (value ?? "").trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const normalized = normalizeAgentIdStrict(selector);
+  return normalized.ok && normalized.value === selector
+    ? normalized
+    : { ok: false, error: "unrepresentable" };
+}

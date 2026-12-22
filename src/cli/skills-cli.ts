@@ -10,7 +10,7 @@ import {
   type ClawHubSkillVerificationResponse,
 } from "../infra/clawhub-skills.js";
 import { formatErrorMessage } from "../infra/errors.js";
-import { normalizeAgentIdStrict } from "../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../routing/session-key.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { resolveSkillStatusEntry, type SkillStatusReport } from "../skills/discovery/status.js";
@@ -104,7 +104,7 @@ async function loadSkillsStatusReport(
     if (agentId === undefined) {
       return requestStatus();
     }
-    const explicit = normalizeAgentIdStrict(agentId);
+    const explicit = normalizeAgentIdSelectorStrict(agentId);
     if (explicit.ok) {
       return requestStatus(explicit.value);
     }

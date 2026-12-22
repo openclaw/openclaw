@@ -1,0 +1,4 @@
+import { vi } from "vitest";
+export function createRuntime() {
+  return { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+}

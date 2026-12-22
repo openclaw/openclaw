@@ -32,7 +32,7 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
 
@@ -229,7 +229,7 @@ export function resolveModelRefsFromEntries(params: {
 }
 
 function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
-  const normalized = normalizeAgentIdStrict(rawAgentId);
+  const normalized = normalizeAgentIdSelectorStrict(rawAgentId);
   if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
     throwExpectedCliError(
       `Unknown agent id "${sanitizeTerminalText(rawAgentId)}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,

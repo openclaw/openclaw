@@ -49,7 +49,7 @@ registerSkillWorkshopGatewayMethods(
 async function callGatewayHandler(
   method: string,
   params: Record<string, unknown>,
-  options: { client?: unknown } = {},
+  options: { client?: unknown; runtimeConfig?: OpenClawConfig } = {},
 ) {
   let ok: boolean | null = null;
   let response: unknown;
@@ -60,7 +60,9 @@ async function callGatewayHandler(
       params,
       client: (options.client ?? null) as GatewayRequestHandlerOptions["client"],
       isWebchatConnect: () => false,
-      context: { getRuntimeConfig: () => config } as GatewayRequestHandlerOptions["context"],
+      context: {
+        getRuntimeConfig: () => options.runtimeConfig ?? config,
+      } as GatewayRequestHandlerOptions["context"],
       respond: (nextOk, nextResponse, nextError) => {
         ok = nextOk;
         response = nextResponse;
@@ -207,4 +209,30 @@ describe("skills.workshop gateway methods", () => {
       missingReview,
     );
   });
+  it.each([
+    [" OPS ", "ops"],
+    ["ops 中文", undefined],
+    ["   ", undefined],
+    ["\u212Aops", undefined],
+    ["Kops", "kops"],
+  ])(
+    "archives only for a configured agent matched up to ASCII case: %j",
+    async (agentId, expected) => {
+      const twoAgents: OpenClawConfig = { ...config, agents: { entries: { ops: {}, kops: {} } } };
+      library.archiveWorkshopSkill.mockResolvedValue(change);
+
+      const result = await callGatewayHandler(
+        "skills.workshop.archive",
+        { agentId, name: "release-notes" },
+        { runtimeConfig: twoAgents },
+      );
+
+      expect(result.ok).toBe(expected !== undefined);
+      expect(library.archiveWorkshopSkill.mock.calls).toEqual(
+        expected === undefined
+          ? []
+          : [[expect.objectContaining({ agentId: expected }), expect.anything()]],
+      );
+    },
+  );
 });

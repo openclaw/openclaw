@@ -16,7 +16,7 @@ import {
   type GatewayRequestHandlerOptions,
 } from "openclaw/plugin-sdk/gateway-runtime";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
-import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { normalizeAgentIdStrict } from "openclaw/plugin-sdk/routing";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { applyWorkshopDraft, discardWorkshopDraft, viewWorkshopDraft } from "./drafts.js";
 import {
@@ -38,14 +38,23 @@ function resolveWorkshopAgent(
   cfg: OpenClawConfig,
 ): { ok: true; resolved: ResolvedWorkshopAgent } | { ok: false; message: string } {
   const agentIdRaw = normalizeOptionalString(params.agentId);
+  if (params.agentId !== undefined) {
+    const selected = normalizeAgentIdStrict(agentIdRaw);
+    if (
+      !selected.ok ||
+      selected.value !== agentIdRaw?.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) ||
+      !listAgentIds(cfg).includes(selected.value)
+    ) {
+      return { ok: false, message: `unknown agent id "${params.agentId}"` };
+    }
+    return { ok: true, resolved: { cfg, agentId: selected.value } };
+  }
   let agentId: string;
   try {
-    agentId = agentIdRaw
-      ? normalizeAgentId(agentIdRaw)
-      : resolveDefaultAgentId(cfg, {
-          surface: "skills workspace",
-          hint: "Pass agentId to select a configured agent.",
-        });
+    agentId = resolveDefaultAgentId(cfg, {
+      surface: "skills workspace",
+      hint: "Pass agentId to select a configured agent.",
+    });
   } catch (error) {
     // AgentSelectionRequiredError: several agents and no default under explicit ownership.
     if (
@@ -56,9 +65,6 @@ function resolveWorkshopAgent(
       throw error;
     }
     return { ok: false, message: error.message };
-  }
-  if (agentIdRaw && !listAgentIds(cfg).includes(agentId)) {
-    return { ok: false, message: `unknown agent id "${agentIdRaw}"` };
   }
   return { ok: true, resolved: { cfg, agentId } };
 }

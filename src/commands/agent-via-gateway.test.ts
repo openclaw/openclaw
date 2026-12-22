@@ -19,6 +19,7 @@ import { loggingState } from "../logging/state.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { createRuntime } from "./agent-via-gateway-runtime.test-support.js";
 import { agentCliCommand } from "./agent-via-gateway.js";
 import {
   createExplicitSystemAgentConfig,
@@ -46,9 +47,6 @@ const auditRecorderMocks = vi.hoisted(() => ({
   stop: vi.fn(async () => {}),
 }));
 
-function createRuntime() {
-  return { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
-}
 const runtime: RuntimeEnv = createRuntime();
 const jsonRuntime = { ...createRuntime(), writeJson: vi.fn(), writeStdout: vi.fn() };
 
@@ -1115,12 +1113,13 @@ it("scopes legacy explicit session keys before local embedded runs", async () =>
   expect(loadRuntimeConfig).toHaveBeenCalledWith();
 });
 
-it("rejects an unrepresentable --agent instead of dispatching to main", async () => {
+it("rejects an unrepresentable or partially rewritten --agent instead of dispatching", async () => {
   mockConfig(testStore.store, {
     agents: { ownership: "explicit", entries: { main: {}, support: { name: "客服" } } },
   });
   mockGatewaySuccessReply();
   await expect(runText({ agent: "客服" })).rejects.toThrow(/--agent/);
+  await expect(runText({ agent: "support 客服" })).rejects.toThrow(/--agent/);
   expectUncalled(callGateway, agentCommand);
   await runText({ agent: "SUPPORT" });
   expect(gatewayParams().agentId).toBe("support");

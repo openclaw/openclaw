@@ -1,4 +1,4 @@
-import { normalizeAgentIdStrict } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { ToolInputError } from "../tool-input-error.js";
 import { readNonNegativeIntegerParam, readToolStringParam } from "./common.js";
 
@@ -7,7 +7,7 @@ export function readSessionsSendTarget(params: Record<string, unknown>) {
   const labelParam = readToolStringParam(params, "label");
   const labelAgentIdInput = readToolStringParam(params, "agentId");
   const normalizedLabelAgentId =
-    labelAgentIdInput === undefined ? null : normalizeAgentIdStrict(labelAgentIdInput);
+    labelAgentIdInput === undefined ? null : normalizeAgentIdSelectorStrict(labelAgentIdInput);
   if (normalizedLabelAgentId && !normalizedLabelAgentId.ok) {
     return {
       ok: false as const,
