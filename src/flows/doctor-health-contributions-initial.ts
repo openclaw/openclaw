@@ -528,7 +528,7 @@ export function resolveInitialDoctorHealthContributions(params: {
           return detectStateIntegrityHealthIssues(ctx.cfg, {
             configPath: ctx.configPath,
             env: ctx.env ?? process.env,
-          }).map(stateIntegrityIssueToHealthFinding);
+          }).map((issue) => stateIntegrityIssueToHealthFinding(issue, ctx.env));
         },
         repair: legacyOwnedRepair(async (ctx) => {
           const { detectStateIntegrityHealthIssues, stateIntegrityIssueToRepairEffect } =

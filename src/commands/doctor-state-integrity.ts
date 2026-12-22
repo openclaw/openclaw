@@ -335,7 +335,9 @@ export function detectStateIntegrityHealthIssues(
 
 export function stateIntegrityIssueToHealthFinding(
   issue: StateIntegrityHealthIssue,
+  env: NodeJS.ProcessEnv = process.env,
 ): HealthFinding {
+  const fixCommand = formatCliCommand("openclaw doctor --fix", env);
   const finding = (
     message: string,
     fixHint: string,
@@ -377,7 +379,7 @@ export function stateIntegrityIssueToHealthFinding(
     case "missing-state-dir":
       return finding(
         "State directory is missing. Sessions, credentials, logs, and config are stored there.",
-        "Run `openclaw doctor --fix` to create the state directory.",
+        `Run \`${fixCommand}\` to create the state directory.`,
         "error",
       );
     case "state-dir-not-writable":
@@ -385,30 +387,30 @@ export function stateIntegrityIssueToHealthFinding(
         issue.hint
           ? `State directory is not writable. ${issue.hint}`
           : "State directory is not writable.",
-        "Run `openclaw doctor --fix` to repair state directory permissions.",
+        `Run \`${fixCommand}\` to repair state directory permissions.`,
         "error",
       );
     case "state-dir-too-open":
       return finding(
         "State directory permissions are too open. Recommend chmod 700.",
-        "Run `openclaw doctor --fix` to tighten state directory permissions.",
+        `Run \`${fixCommand}\` to tighten state directory permissions.`,
       );
     case "config-file-too-open":
       return finding(
         "Config file is group/world readable. Recommend chmod 600.",
-        "Run `openclaw doctor --fix` to tighten config file permissions.",
+        `Run \`${fixCommand}\` to tighten config file permissions.`,
       );
     case "missing-runtime-dir":
       return finding(
         `${issue.label} is missing.`,
-        "Run `openclaw doctor --fix` to create missing runtime state directories.",
+        `Run \`${fixCommand}\` to create missing runtime state directories.`,
       );
     case "runtime-dir-not-writable":
       return finding(
         issue.hint
           ? `${issue.label} is not writable. ${issue.hint}`
           : `${issue.label} is not writable.`,
-        "Run `openclaw doctor --fix` to repair runtime state directory permissions.",
+        `Run \`${fixCommand}\` to repair runtime state directory permissions.`,
         "error",
       );
   }
@@ -629,7 +631,7 @@ export async function noteStateIntegrity(
 
   const orphanAgentDirs = listOrphanAgentDirs(cfg, stateDir, (agentsRoot, error) => {
     warnings.push(
-      `- Could not scan ${shortenHomePath(agentsRoot)} for orphan agent directories: ${shortenHomeInString(formatErrorMessage(error))}. Check the directory's permissions and owner, then rerun openclaw doctor.`,
+      `- Could not scan ${shortenHomePath(agentsRoot)} for orphan agent directories: ${shortenHomeInString(formatErrorMessage(error))}. Check the directory's permissions and owner, then rerun ${formatCliCommand("openclaw doctor", env)}.`,
     );
   });
   if (orphanAgentDirs.length > 0) {

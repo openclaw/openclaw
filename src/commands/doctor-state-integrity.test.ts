@@ -108,6 +108,25 @@ describe("doctor state integrity", () => {
     fs.rmSync(tempHome, { recursive: true, force: true });
   });
 
+  it.each([
+    [{}, "openclaw"],
+    [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work"],
+    [{ OPENCLAW_PROFILE: "dev" }, "openclaw --profile dev"],
+    [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo"],
+  ] as const)("targets the selected state in repair hints for %j", (env, cli) => {
+    for (const issue of [
+      { kind: "missing-state-dir" },
+      { kind: "state-dir-not-writable" },
+      { kind: "state-dir-too-open", mode: 0o755 },
+      { kind: "config-file-too-open", mode: 0o644 },
+      { kind: "missing-runtime-dir", label: "OAuth dir" },
+      { kind: "runtime-dir-not-writable", label: "OAuth dir" },
+    ] as const) {
+      const finding = stateIntegrityIssueToHealthFinding({ ...issue, path: stateDir }, env);
+      expect(finding.fixHint).toContain(`Run \`${cli} doctor --fix\` to `);
+    }
+  });
+
   it("reports a missing state directory without skipping config permission findings", () => {
     fs.rmdirSync(stateDir);
     const configPath = path.join(tempHome, "openclaw.json");
@@ -132,7 +151,7 @@ describe("doctor state integrity", () => {
       dryRunSafe: false,
     });
     if (process.platform !== "win32") {
-      expect(issues.map(stateIntegrityIssueToHealthFinding)).toContainEqual(
+      expect(issues.map((issue) => stateIntegrityIssueToHealthFinding(issue))).toContainEqual(
         warning(configPath, "Config file is group/world readable. Recommend chmod 600."),
       );
     }
@@ -148,7 +167,7 @@ describe("doctor state integrity", () => {
     fs.writeFileSync(configPath, "{}\n", { mode: 0o644 });
     fs.chmodSync(configPath, 0o644);
     const issues = detectStateIntegrityHealthIssues({}, { configPath });
-    expect(issues.map(stateIntegrityIssueToHealthFinding)).toEqual(
+    expect(issues.map((issue) => stateIntegrityIssueToHealthFinding(issue))).toEqual(
       expect.arrayContaining([
         warning(stateDir, "State directory permissions are too open. Recommend chmod 700."),
         warning(configPath, "Config file is group/world readable. Recommend chmod 600."),
@@ -234,8 +253,8 @@ describe("doctor state integrity", () => {
       }
       const cfg: OpenClawConfig =
         mode === "pairing" ? { channels: { telegram: { dmPolicy: "pairing" } } } : {};
-      const findings = detectStateIntegrityHealthIssues(cfg).map(
-        stateIntegrityIssueToHealthFinding,
+      const findings = detectStateIntegrityHealthIssues(cfg).map((issue) =>
+        stateIntegrityIssueToHealthFinding(issue),
       );
       expect(findings).toContainEqual(
         expect.objectContaining({
@@ -295,6 +314,7 @@ describe("doctor state integrity", () => {
   ] as const)(
     "$shouldWarn a warning when the agents dir cannot be scanned ($code)",
     async ({ code, shouldWarn }) => {
+      setTestEnvValue("OPENCLAW_PROFILE", "work");
       const agentsRoot = path.join(stateDir, "agents");
       const readdir = fs.readdirSync;
       vi.spyOn(fs, "readdirSync").mockImplementation((target, options) => {
@@ -308,6 +328,7 @@ describe("doctor state integrity", () => {
       const text = await runStateIntegrityText({});
       if (shouldWarn) {
         expect(text).toContain("Could not scan");
+        expect(text).toContain("then rerun openclaw --profile work doctor.");
         expect(text).toContain("for orphan agent directories: EACCES: permission denied");
         expect(text).toContain(`scandir '$OPENCLAW_HOME${path.sep}.openclaw${path.sep}agents'`);
         expect(text).not.toContain(agentsRoot);
