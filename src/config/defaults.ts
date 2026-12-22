@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   collectManifestModelIdNormalizationPolicies,
   normalizeConfiguredProviderCatalogModelId,
+  stripSelfProviderModelPrefix,
 } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import {
   asFiniteNumber,
@@ -303,15 +304,19 @@ export function applyModelDefaults(
           raw.cost.cacheRead !== cost.cacheRead ||
           raw.cost.cacheWrite !== cost.cacheWrite ||
           raw.cost.tieredPricing !== cost.tieredPricing;
+        // A gateway may require the provider prefix on the wire. Borrow only token limits.
+        const bareId = stripSelfProviderModelPrefix(providerId, id);
+        const limits =
+          catalogModel ?? (bareId !== id ? resolveCatalogModel(providerId, bareId) : undefined);
         const contextWindow =
           asPositiveFiniteNumber(raw.contextWindow) ??
-          asPositiveFiniteNumber(catalogModel?.contextWindow) ??
+          asPositiveFiniteNumber(limits?.contextWindow) ??
           (vendor && ["sglang", "vllm"].includes(normalizeProviderId(providerId))
             ? SELF_HOSTED_DEFAULT_CONTEXT_WINDOW
             : undefined);
         const contextTokens =
           asPositiveFiniteNumber(raw.contextTokens) ??
-          asPositiveFiniteNumber(catalogModel?.contextTokens);
+          asPositiveFiniteNumber(limits?.contextTokens);
 
         const maxTokenContextWindow = contextWindow ?? DEFAULT_CONTEXT_TOKENS;
         // An authored provider cap wins; otherwise size the invented cap to the usable window.
@@ -323,7 +328,7 @@ export function applyModelDefaults(
               );
         const rawMaxTokens =
           asPositiveFiniteNumber(raw.maxTokens) ??
-          asPositiveFiniteNumber(catalogModel?.maxTokens) ??
+          asPositiveFiniteNumber(limits?.maxTokens) ??
           defaultMaxTokens;
         const maxTokens = resolveNormalizedProviderModelMaxTokens({
           providerId,
