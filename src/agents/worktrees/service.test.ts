@@ -900,6 +900,30 @@ describe("ManagedWorktreeService", () => {
       return { entered, inspect, sampled, resume };
     }
 
+    it.each(["list", "gc"] as const)(
+      "%s retains a registered checkout during a storage outage",
+      async (operation) => {
+        const created = await fixture("storage-outage");
+        const parent = path.dirname(created.path);
+        const offline = `${parent}-offline`;
+        const localWork = path.join(created.path, "unsaved.txt");
+        await fs.writeFile(localWork, "unsaved user work\n");
+        await fs.rename(parent, offline);
+        try {
+          if (operation === "list") {
+            expect(await service.list()).toContainEqual(created);
+          } else {
+            expect((await service.gc()).orphansRetired).toBe(0);
+          }
+          expect(getRegistryWorktree(env, created.id)).toEqual(created);
+        } finally {
+          await fs.rename(offline, parent);
+        }
+        expect(await service.list()).toContainEqual(created);
+        expect(await fs.readFile(localWork, "utf8")).toBe("unsaved user work\n");
+      },
+    );
+
     it("gc retires an unchanged missing checkout", async () => {
       const created = await fixture("missing");
       await git(repo, "worktree", "remove", "--force", created.path);
