@@ -271,11 +271,42 @@ export function createPayloadPatchStreamWrapper(
   };
 }
 
+type HostedSearchPredicate = NonNullable<
+  NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
+>;
+
+export function createAnthropicHostedWebSearchWrapper(
+  baseStreamFn: StreamFn | undefined,
+  shouldPatch: HostedSearchPredicate,
+): StreamFn {
+  const underlying = baseStreamFn ?? streamSimple;
+  const hostedType = "web_search_20250305";
+  return (
+    model,
+    context,
+    options?: Parameters<StreamFn>[2] &
+      Pick<OpenAIResponsesOptions, "openclawCodeModeAllowedHostedToolTypes">,
+  ) => {
+    if (!shouldPatch({ model, context, options })) {
+      return underlying(model, context, options);
+    }
+    return streamWithPayloadPatch(underlying, model, context, options, (payload) => {
+      options?.openclawCodeModeAllowedHostedToolTypes?.add(hostedType);
+      const tools: unknown[] = Array.isArray(payload.tools) ? payload.tools : [];
+      const search = tools
+        .map(asOptionalObjectRecord)
+        .find((tool) => tool?.name === "web_search" && tool.type === hostedType);
+      payload.tools = [
+        ...tools.filter((tool) => asOptionalObjectRecord(tool)?.name !== "web_search"),
+        search ?? { type: hostedType, name: "web_search" },
+      ];
+    });
+  };
+}
+
 export function createOpenAIHostedWebSearchWrapper(
   baseStreamFn: StreamFn | undefined,
-  shouldPatch: NonNullable<
-    NonNullable<Parameters<typeof createPayloadPatchStreamWrapper>[2]>["shouldPatch"]
-  >,
+  shouldPatch: HostedSearchPredicate,
 ): StreamFn {
   const underlying = baseStreamFn ?? streamSimple;
   return (

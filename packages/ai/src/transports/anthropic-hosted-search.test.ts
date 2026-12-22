@@ -1,0 +1,210 @@
+import type { Context, Model } from "@openclaw/llm-core";
+import { expect, it, vi } from "vitest";
+import { providerToolResultObserver } from "../provider-options.js";
+import { captureAnthropicExchange } from "../provider-transport-parity.test-support.js";
+import { createAnthropicMessagesTransportStreamFn } from "./anthropic-transport-stream.js";
+import {
+  anthropicContentBlockDelta as delta,
+  anthropicContentBlockStart as start,
+  anthropicMessageDelta,
+  anthropicMessageStart,
+  createAnthropicTransportTestHostFixture,
+  createSseResponse,
+  makeAnthropicTransportModel,
+} from "./anthropic-transport-stream.test-support.js";
+
+const fixture = createAnthropicTransportTestHostFixture();
+fixture.registerHooks();
+const use = {
+  type: "server_tool_use",
+  name: "web_search",
+  id: "srvtoolu_1",
+  input: { query: "docs" },
+};
+const result = {
+  type: "web_search_tool_result",
+  tool_use_id: use.id,
+  content: [
+    {
+      type: "web_search_result",
+      title: "[Docs]",
+      url: "https://example.test/docs",
+      page_age: null,
+      encrypted_content: "opaque",
+    },
+  ],
+};
+const citation = {
+  type: "web_search_result_location",
+  title: "[Docs]",
+  url: "https://example.test/docs",
+  cited_text: "A fact.",
+  encrypted_index: "opaque-index",
+};
+const stop = (index: number) => ({ type: "content_block_stop", index });
+const question = { role: "user" as const, content: "What's new?", timestamp: 1 };
+const model = makeAnthropicTransportModel();
+const call = async (
+  messages: Context["messages"],
+  observe = vi.fn(),
+  baseUrl = model.baseUrl,
+  sessionId = "same",
+  api: Model["api"] = model.api,
+) => {
+  const stream = await createAnthropicMessagesTransportStreamFn()(
+    { ...model, baseUrl, api },
+    { messages },
+    providerToolResultObserver.set(
+      {
+        apiKey: "fixture",
+        sessionId,
+        onPayload: (payload: unknown) =>
+          Object.assign({}, payload, {
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
+          }),
+      },
+      observe,
+    ),
+  );
+  const events = [];
+  for await (const event of stream) {
+    events.push(event);
+  }
+  return { events, message: await stream.result() };
+};
+function sentHistory() {
+  const body = fixture.guardedFetchMock.mock.lastCall?.[1]?.body;
+  return JSON.parse(typeof body === "string" ? body : new TextDecoder().decode(body)).messages[1]
+    ?.content;
+}
+function respond(blocks: Record<string, unknown>[]) {
+  fixture.guardedFetchMock.mockResolvedValueOnce(
+    createSseResponse([
+      anthropicMessageStart({ id: "msg_fixture" }),
+      ...blocks,
+      anthropicMessageDelta({ stop_reason: "end_turn" }),
+      { type: "message_stop" },
+    ]),
+  );
+}
+it.each(["anthropic-messages", "openclaw-anthropic-messages-transport"])(
+  "streams safe sources and network activity, then replays hosted blocks only to their route (%s)",
+  async (api) => {
+    respond([
+      start(0, { type: "text", text: "Looking." }),
+      stop(0),
+      start(1, { ...use, input: {} }),
+      delta(1, { type: "input_json_delta", partial_json: '{"query":' }),
+      delta(1, { type: "input_json_delta", partial_json: '"docs"}' }),
+      stop(1),
+      start(2, result),
+      stop(2),
+      start(3, { type: "text", text: "A fact." }),
+      delta(3, { type: "citations_delta", citation }),
+      stop(3),
+    ]);
+    const observe = vi.fn();
+    const { events, message } = await call([question], observe, model.baseUrl, "same", api);
+    const answer = "A fact.\n\n[&#91;Docs\\]](https://example.test/docs)";
+    expect(message.content).toEqual([
+      { type: "text", text: "Looking." },
+      { type: "text", text: answer },
+    ]);
+    expect(
+      events
+        .filter((e) => e.type === "text_delta")
+        .map((e) => e.delta)
+        .join(""),
+    ).toBe("Looking." + answer);
+    expect(events.some((e) => e.type.startsWith("toolcall"))).toBe(false);
+    expect(observe.mock.calls).toEqual([
+      [{ toolName: "web_search", resultContentSource: "network" }],
+    ]);
+    const history = [question, structuredClone(message), { ...question, content: "More?" }];
+    await call(history, vi.fn(), model.baseUrl, "same", api);
+    expect(sentHistory()).toEqual([
+      { type: "text", text: "Looking." },
+      use,
+      result,
+      { type: "text", text: "A fact.", citations: [citation] },
+    ]);
+    for (const [baseUrl, session] of [
+      ["https://other.test/v1", "same"],
+      [model.baseUrl, "different"],
+    ]) {
+      await call(history, vi.fn(), baseUrl, session);
+      expect(sentHistory()).toEqual([
+        { type: "text", text: "Looking." },
+        { type: "text", text: answer },
+      ]);
+    }
+  },
+);
+it("retains SDK-streamed search blocks and initial citations for a managed follow-up", async () => {
+  const tools = [{ type: "web_search_20250305", name: "web_search" }];
+  const events = [
+    anthropicMessageStart({ id: "msg_sdk" }),
+    start(0, use),
+    stop(0),
+    start(1, result),
+    stop(1),
+    start(2, { type: "text", text: "A fact.", citations: [citation] }),
+    stop(2),
+    anthropicMessageDelta({ stop_reason: "end_turn" }),
+    { type: "message_stop" },
+  ];
+  const input = {
+    context: { messages: [question] },
+    sessionId: "sdk-session",
+    cacheRetention: "none" as const,
+    onPayloadPatch: (payload: Record<string, unknown>) => {
+      payload.tools = tools;
+    },
+  };
+  const { terminal } = await captureAnthropicExchange("provider", { ...input, events });
+  expect(terminal.stopReason).toBe("stop");
+  expect(terminal.content).toEqual([
+    { type: "text", text: "A fact.\n\n[&#91;Docs\\]](https://example.test/docs)" },
+  ]);
+  const { requests } = await captureAnthropicExchange("transport", {
+    ...input,
+    context: { messages: [question, terminal, question] },
+  });
+  expect(requests[0]?.payload.messages).toContainEqual({
+    role: "assistant",
+    content: [use, result, { type: "text", text: "A fact.", citations: [citation] }],
+  });
+});
+
+it("rejects malformed hosted input without exposing its contents or replaying a partial call", async () => {
+  respond([
+    start(0, { ...use, input: {} }),
+    delta(0, { type: "input_json_delta", partial_json: "sensitive-query-fragment" }),
+    stop(0),
+  ]);
+  const { message } = await call([question]);
+  expect(message.stopReason).toBe("error");
+  expect(message.errorMessage).toContain("Invalid Anthropic web search input");
+  expect(message.errorMessage).not.toContain("sensitive-query-fragment");
+  expect(message.providerReplay).toBeUndefined();
+});
+
+it("replays a server search error without reporting network-result activity", async () => {
+  const error = {
+    ...result,
+    content: { type: "web_search_tool_result_error", error_code: "unavailable" },
+  };
+  respond([
+    start(0, use),
+    stop(0),
+    start(1, error),
+    stop(1),
+    start(2, { type: "text", text: "Search unavailable." }),
+    stop(2),
+  ]);
+  const observe = vi.fn();
+  const { message } = await call([question], observe);
+  expect(observe).not.toHaveBeenCalled();
+  await call([question, message, question]);
+  expect(sentHistory()).toEqual([use, error, { type: "text", text: "Search unavailable." }]);
+});

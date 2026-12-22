@@ -209,6 +209,19 @@ auto-detection; select them with `tools.web.search.provider` or `openclaw config
   SecretRef is resolved.
 </Note>
 
+## Native Anthropic web search
+
+Claude models using the direct Anthropic Messages API (provider `anthropic`, API `anthropic-messages`)
+use Anthropic's hosted `web_search` automatically. They don't need a separate search-provider key.
+This applies to Anthropic's official API endpoint, not compatible proxies, Bedrock, or Vertex.
+[ClawRouter Claude routes](/providers/clawrouter#hosted-web-search) use hosted search only when the
+catalog for your key includes it on the selected Messages route.
+
+Set `tools.web.search.provider` to a managed provider such as `brave` to use it instead.
+Set `tools.web.search.enabled: false` or deny `web_search` in
+[tool policy](/gateway/sandbox-vs-tool-policy-vs-elevated) to remove both options. Sandbox network
+settings do not disable hosted search: Anthropic runs the search on its servers.
+
 ## Native OpenAI web search
 
 Direct OpenAI Responses models (`api: "openai-responses"`, provider `openai`, no base URL or an official

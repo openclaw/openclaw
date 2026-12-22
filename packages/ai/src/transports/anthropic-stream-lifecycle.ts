@@ -7,7 +7,7 @@ import {
   readStringField,
 } from "@openclaw/normalization-core/record-coerce";
 import { calculateCost } from "../model-utils.js";
-import type { AnthropicOptions } from "../provider-options.js";
+import { providerToolResultObserver, type AnthropicOptions } from "../provider-options.js";
 import {
   usesClaudeStreamingRefusalContract,
   mapAnthropicStopReason,
@@ -44,6 +44,7 @@ import { buildAnthropicRequest, prepareAnthropicRequest } from "./anthropic-mess
 import { isDirectAnthropicModel, logAnthropicContextEdits } from "./anthropic-payload-policy.js";
 import { anthropicMessageEvents, assertAnthropicPrewarmable } from "./anthropic-prewarm.js";
 import { serializeAnthropicRequestBody } from "./anthropic-request-body.js";
+import { createSearchCollector, saveSearchReplay } from "./anthropic-search-replay.js";
 import { createAssistantOutput } from "./assistant-output.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
@@ -88,6 +89,7 @@ type SentAnthropicRequest = {
   built: Awaited<ReturnType<typeof buildAnthropicRequest>>;
   events: AsyncIterable<object> | Iterable<object>;
   maxTokens: number;
+  hostedSearch: boolean;
 };
 
 function readRejectedEarlierMessage(errorMessage: string | undefined, sentMessages: number) {
@@ -156,6 +158,14 @@ export async function runAnthropicStreamLifecycle(params: {
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
           maxTokens: wireBody.max_tokens,
+          hostedSearch:
+            wireBody.tools?.some(
+              (tool) =>
+                "name" in tool &&
+                tool.name === "web_search" &&
+                "type" in tool &&
+                tool.type?.startsWith("web_search_"),
+            ) === true,
         };
       } catch (error) {
         const required = prepared.isOAuthToken ? readRequiredClaudeCodeVersion(error) : undefined;
@@ -174,7 +184,7 @@ export async function runAnthropicStreamLifecycle(params: {
         throw error;
       }
     };
-    const { billingModel, prepared, built, events, maxTokens } = await send({
+    const { billingModel, prepared, built, events, maxTokens, hostedSearch } = await send({
       version: true,
       speed: true,
     });
@@ -202,6 +212,16 @@ export async function runAnthropicStreamLifecycle(params: {
       let inputTransformations: unknown[] | undefined;
       try {
         const blocks: AnthropicStreamBlock[] = output.content;
+        const observer = providerToolResultObserver.get(options);
+        const createHostedSearch = () =>
+          hostedSearch
+            ? createSearchCollector(
+                observer
+                  ? () => observer({ toolName: "web_search", resultContentSource: "network" })
+                  : undefined,
+              )
+            : undefined;
+        let search = createHostedSearch();
         const blockIndexes = new Map<number, number>();
         const toolArgumentPreviewSchedules = new WeakMap<
           Extract<AnthropicStreamBlock, { type: "toolCall" }>,
@@ -339,6 +359,7 @@ export async function runAnthropicStreamLifecycle(params: {
             if (fallbackBoundary) {
               sawFallbackBoundary = true;
               refusalBuffer?.discard();
+              search = createHostedSearch();
               sealedToolCalls.length = 0;
               blockIndexes.clear();
               pendingThinkingSignatures.clear();
@@ -359,6 +380,9 @@ export async function runAnthropicStreamLifecycle(params: {
               continue;
             }
             pendingThinkingSignatures.delete(index);
+            if (search?.start(index, blocks.length, contentBlock)) {
+              continue;
+            }
             if (
               contentBlock?.type === "text" ||
               contentBlock?.type === "thinking" ||
@@ -393,6 +417,11 @@ export async function runAnthropicStreamLifecycle(params: {
               output.content.push(block);
               const contentIndex = output.content.length - 1;
               blockIndexes.set(index, contentIndex);
+              if (block.type === "text" && Array.isArray(contentBlock.citations)) {
+                for (const citation of contentBlock.citations) {
+                  search?.cite(contentIndex, citation);
+                }
+              }
               emitContentStart(block.type, contentIndex, delta);
               continue;
             }
@@ -474,6 +503,14 @@ export async function runAnthropicStreamLifecycle(params: {
               }
               emitContentStart("text", index);
             }
+            if (
+              index === undefined &&
+              eventIndex !== undefined &&
+              delta?.type === "input_json_delta" &&
+              typeof delta.partial_json === "string"
+            ) {
+              search?.input(eventIndex, delta.partial_json);
+            }
             if (index === undefined) {
               continue;
             }
@@ -483,6 +520,10 @@ export async function runAnthropicStreamLifecycle(params: {
               typeof delta.text === "string"
             ) {
               appendContentDelta(block, index, delta.text);
+              continue;
+            }
+            if (block?.type === "text" && delta?.type === "citations_delta") {
+              search?.cite(index, delta.citation);
               continue;
             }
             if (
@@ -538,6 +579,7 @@ export async function runAnthropicStreamLifecycle(params: {
               eventIndex === undefined ? undefined : pendingThinkingSignatures.get(eventIndex);
             if (eventIndex !== undefined) {
               pendingThinkingSignatures.delete(eventIndex);
+              search?.stop(eventIndex);
             }
             const index = eventIndex === undefined ? undefined : blockIndexes.get(eventIndex);
             const block = index === undefined ? undefined : blocks[index];
@@ -558,6 +600,12 @@ export async function runAnthropicStreamLifecycle(params: {
             } else if (block.type === "toolCall") {
               sealedToolCalls.push({ block, contentIndex: index });
             } else {
+              if (block.type === "text") {
+                const suffix = search?.finishText(index, block.text);
+                if (suffix) {
+                  appendContentDelta(block, index, suffix);
+                }
+              }
               emitContentEnd(block, index);
             }
             finishReasoningContentSidecars(event.index);
@@ -651,6 +699,9 @@ export async function runAnthropicStreamLifecycle(params: {
             toolCall: sealed.block,
             partial: output,
           });
+        }
+        if (search) {
+          saveSearchReplay(output, search.entries, model, options);
         }
         refusalBuffer?.flush();
       } finally {

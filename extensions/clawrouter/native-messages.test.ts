@@ -15,6 +15,7 @@ const auth = vi.hoisted(() => ({
 vi.mock("openclaw/plugin-sdk/provider-auth-runtime", () => auth);
 import plugin from "./index.js";
 import { ClawRouterCatalogRefusal } from "./provider-catalog.js";
+import { resolveNativeWebSearch } from "./provider-policy-api.js";
 
 const providerId = "cloudflare-ai-gateway";
 const upstream = "claude-sonnet-4-6";
@@ -71,6 +72,28 @@ function catalog() {
   };
 }
 type Catalog = ReturnType<typeof catalog>;
+
+function searchCatalog(hostedTools: unknown, admission?: string, id = "anthropic") {
+  const body = catalog();
+  const row = body.providers[0];
+  row.id = id;
+  row.nativeBaseUrl = `/v1/native/${id}`;
+  row.models[0].id = `${id}/${upstream}`;
+  row.routes[0].path = "/v1/messages";
+  row.offers[0].modelId = row.models[0].id;
+  row.offers[0].route = row.nativeBaseUrl + row.routes[0].path;
+  Object.assign(row.models[0].nativeCapabilities.endpoints.messages, { hostedTools });
+  if (admission) {
+    Object.assign(row.offers[0], {
+      hostedToolAdmission: {
+        version: "clawrouter.hosted-tool-admission.v1",
+        web_search: admission,
+      },
+    });
+  }
+  return body;
+}
+
 type Seen = { path: string; key: string | undefined; body?: unknown };
 const events = [
   {
@@ -104,6 +127,7 @@ async function fixture(
   body: unknown = catalog(),
   modelId = selected,
   hold = false,
+  responseEvents: ReadonlyArray<{ type: string }> = events,
 ) {
   const provider = await registerSingleProviderPlugin(plugin);
   const seen: Seen[] = [];
@@ -125,7 +149,7 @@ async function fixture(
         } else {
           response.setHeader("content-type", "text/event-stream");
           response.once("close", () => closed.resolve());
-          const wire = events
+          const wire = responseEvents
             .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
             .join("");
           if (hold) {
@@ -382,6 +406,78 @@ it("retains a single normalized provider's exact native Messages offer", async (
 });
 afterEach(() => vi.unstubAllEnvs());
 
+it.each([
+  ["admitted", ["web_search"], "admitted", true],
+  ["other Messages provider", ["web_search"], "admitted", false, providerId],
+  ["no model facts", undefined, "admitted", false],
+  ["malformed model facts", [true, "web_search"], "admitted", false],
+  ["no offer admission", ["web_search"], undefined, false],
+  ["pricing required", ["web_search"], "pricing_required", false],
+] as const)(
+  "qualifies native Messages search: %s",
+  async (_label, hostedTools, admission, expected, upstreamProvider?: string) => {
+    const body = searchCatalog(hostedTools, admission, upstreamProvider);
+    await fixture(
+      async ({ prepare }) => {
+        const { provider, id: modelId, api, baseUrl, params: modelParams } = await prepare();
+        const route = { provider, modelId, api, baseUrl, modelParams };
+        expect(resolveNativeWebSearch(route)).toBe(expected);
+        expect(resolveNativeWebSearch({ ...route, baseUrl: "https://elsewhere.invalid" })).toBe(
+          false,
+        );
+      },
+      body,
+      body.providers[0].models[0].id,
+    );
+  },
+);
+
+it.each([
+  ["wrapStreamFn", true, undefined, true],
+  ["wrapStreamFn", false, undefined, false],
+  ["wrapStreamFn", true, { enabled: false }, false],
+  ["wrapStreamFn", true, { provider: "brave" }, false],
+  ["wrapSimpleCompletionStreamFn", true, undefined, false],
+] as const)(
+  "%s applies the Messages search decision (allowed %s, config %j)",
+  async (hook, allowed, search, inject) => {
+    const body = searchCatalog(["web_search"], "admitted");
+    const row = body.providers[0];
+    await fixture(
+      async ({ provider, prepare, seen }) => {
+        const model = await prepare();
+        const stream = provider[hook]?.({
+          config: { tools: { web: { search } } },
+          provider: model.provider,
+          modelId: model.id,
+          nativeWebSearchAllowedByToolPolicy: allowed,
+          streamFn: streamSimple,
+        });
+        if (!stream) {
+          throw new Error("missing registered Messages stream hook");
+        }
+        const result = await stream(
+          model,
+          { messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+          { apiKey: "synthetic-router-key", maxTokens: 64 },
+        );
+        expect((await result.result()).stopReason).toBe("stop");
+        const request = seen.at(-1);
+        expect(request?.path).toBe(row.offers[0].route);
+        if (inject) {
+          expect(request?.body).toMatchObject({
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
+          });
+        } else {
+          expect(request?.body).not.toHaveProperty("tools");
+        }
+      },
+      body,
+      row.models[0].id,
+    );
+  },
+);
+
 it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
   "%s dispatches the registered discovered Messages offer with its exact native prefix",
   async (hook) => {
@@ -555,6 +651,68 @@ it("preserves genuinely absent legacy offer metadata", async () => {
       });
     },
     { providers: [legacy] },
+  );
+});
+
+it("replays hosted Messages blocks with the routed transcript identity and the upstream wire ID", async () => {
+  const body = searchCatalog(["web_search"], "admitted");
+  const modelId = body.providers[0].models[0].id;
+  const use = {
+    type: "server_tool_use",
+    id: "srvtoolu_1",
+    name: "web_search",
+    input: { query: "docs" },
+  };
+  const result = { type: "web_search_tool_result", tool_use_id: use.id, content: [] };
+  const tail = structuredClone(events.slice(1));
+  for (const event of tail) {
+    if (event.index !== undefined) {
+      event.index = 2;
+    }
+  }
+  const responseEvents = [
+    ...events.slice(0, 1),
+    ...[use, result].flatMap((content_block, index) => [
+      { type: "content_block_start", index, content_block },
+      { type: "content_block_stop", index },
+    ]),
+    ...tail,
+  ];
+  await fixture(
+    async ({ prepare, provider, seen }) => {
+      const model = await prepare();
+      const wrapped = provider.wrapStreamFn?.({
+        provider: "clawrouter",
+        modelId,
+        streamFn: streamSimple,
+      });
+      if (!wrapped) {
+        throw new Error("missing registered stream hook");
+      }
+      const options = { apiKey: "synthetic-router-key", maxTokens: 64 };
+      const question = { role: "user" as const, content: "Search for docs", timestamp: 0 };
+      const first = await (await wrapped(model, { messages: [question] }, options)).result();
+      expect(first).toMatchObject({ model: modelId, providerReplay: { model: modelId } });
+      await (
+        await wrapped(
+          model,
+          { messages: [question, first, { ...question, content: "Continue" }] },
+          options,
+        )
+      ).result();
+      expect(seen.at(-1)?.body).toMatchObject({
+        model: upstream,
+        messages: [
+          { role: "user" },
+          { role: "assistant", content: [use, result, { type: "text", text: "Hello" }] },
+          { role: "user" },
+        ],
+      });
+    },
+    body,
+    modelId,
+    false,
+    responseEvents,
   );
 });
 

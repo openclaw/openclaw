@@ -59,6 +59,7 @@ import {
 } from "../providers/tool-result-text.js";
 import { STREAM_ERROR_FALLBACK_TEXT } from "../replay-turn-classification.js";
 import { projectLegacyRuntimeContextMessage } from "../transcript-transform.js";
+import { resolveAnthropicMessagesUrl } from "./anthropic-endpoint.js";
 import {
   applyAnthropicContextManagementToRequest,
   applyAnthropicRequestCacheControl,
@@ -68,6 +69,7 @@ import {
   resolveAnthropicRequestCache,
 } from "./anthropic-payload-policy.js";
 import { applyAnthropicPayloadHook } from "./anthropic-request-body.js";
+import { restoreSearchReplay } from "./anthropic-search-replay.js";
 import { resolveAnthropicMessagesMaxTokens } from "./anthropic-transport-options.js";
 import { resolveProviderEndpoint } from "./host-policy.js";
 import {
@@ -306,7 +308,17 @@ export async function buildAnthropicRequest(
       const blocks: AnthropicReplayBlock[] = [];
       const reasoningContent: string[] = [];
       let omittedThinking = false;
-      for (const block of msg.content) {
+      const search = restoreSearchReplay(msg, model, options);
+      for (const [index, block] of msg.content.entries()) {
+        const before = search?.before.get(index);
+        if (before) {
+          blocks.push(...before);
+        }
+        const cited = search?.text.get(index);
+        if (cited) {
+          blocks.push(cited);
+          continue;
+        }
         if (block.type === "text") {
           const progressUpdateSignature = readAnthropicProgressUpdateSignature(block.textSignature);
           if (
@@ -381,6 +393,10 @@ export async function buildAnthropicRequest(
               : (block.arguments ?? {}),
           });
         }
+      }
+      const tail = search?.before.get(msg.content.length);
+      if (tail) {
+        blocks.push(...tail);
       }
       if (blocks.length === 0 && omittedThinking) {
         blocks.push({ type: "text", text: ANTHROPIC_OMITTED_REASONING_TEXT });
@@ -523,7 +539,16 @@ export async function buildAnthropicRequest(
       const following = transformed[j];
       reusable = following !== undefined && canReuse(following);
     }
-    const key = i === activeToolTurnAssistantIndex ? activeProjectionKey : projectionKey;
+    const baseKey = i === activeToolTurnAssistantIndex ? activeProjectionKey : projectionKey;
+    const key =
+      msg.role === "assistant" && msg.providerReplay
+        ? JSON.stringify([
+            baseKey,
+            resolveAnthropicMessagesUrl(model.baseUrl),
+            options?.sessionId,
+            options?.authProfileId,
+          ])
+        : baseKey;
     let projections = reusable ? anthropicMessageProjections.get(msg) : undefined;
     const projection = projections?.find(
       (entry) =>

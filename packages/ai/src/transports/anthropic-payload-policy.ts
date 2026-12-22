@@ -32,8 +32,8 @@ import {
 } from "../utils/system-prompt-cache-boundary.js";
 import {
   DEFAULT_ANTHROPIC_BASE_URL,
+  isOfficialAnthropicMessagesEndpoint,
   resolveAnthropicBaseUrl,
-  resolveAnthropicMessagesUrl,
 } from "./anthropic-endpoint.js";
 import { resolveProviderEndpoint, resolveProviderRequestCapabilities } from "./host-policy.js";
 import { parsePositiveInteger } from "./transport-utils.js";
@@ -166,10 +166,7 @@ function supportsProfileCacheRetention(
       return false;
     }
     if (managed) {
-      return (
-        URL.parse(resolveAnthropicMessagesUrl(model.baseUrl))?.href ===
-        DEFAULT_ANTHROPIC_BASE_URL + "/v1/messages"
-      );
+      return isOfficialAnthropicMessagesEndpoint(model.baseUrl);
     }
     const baseUrl = model.baseUrl ?? process.env.ANTHROPIC_BASE_URL?.trim();
     const root = DEFAULT_ANTHROPIC_BASE_URL + "/";
