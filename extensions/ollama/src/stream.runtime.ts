@@ -53,11 +53,7 @@ import {
 } from "./sanitizers/visible-content.js";
 import { openOllamaChatResponse } from "./stream-chat-http.js";
 import { buildChatRequest, type OllamaTool } from "./stream-chat-request.js";
-import {
-  resolveOllamaConfiguredNumCtx,
-  resolveOllamaConfiguredThink,
-  supportsNativeOllamaMax,
-} from "./stream-compat.js";
+import { resolveOllamaConfiguredNumCtx, resolveOllamaThink } from "./stream-compat.js";
 import { OLLAMA_INCOMPLETE_STREAM_ERROR, resolveOllamaStopReason } from "./stream-contract.js";
 import {
   convertToOllamaMessages,
@@ -414,10 +410,7 @@ function createRawOllamaStreamFn(
                 baseUrl,
                 modelId: model.id,
               });
-        // Direct completions skip the agent wrapper; configured thinking still wins over off.
-        const think =
-          resolveOllamaConfiguredThink(model, supportsNativeOllamaMax(model, baseUrl)) ??
-          (options?.reasoning === "off" ? false : undefined);
+        const think = resolveOllamaThink(model, baseUrl, options?.reasoning);
         const requestParams = {
           // OpenClaw owns history compaction. Ask local servers to reject overflow
           // instead of silently discarding messages or shifting the context window.
