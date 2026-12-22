@@ -162,7 +162,9 @@ export function registerServiceSettlementCases() {
       await vi.advanceTimersByTimeAsync(5);
       expect(await creationResult).toMatchObject({
         ok: false,
-        error: { code: "provider_failure" } satisfies Partial<WorkerEnvironmentServiceError>,
+        error: {
+          code: "provider_failure",
+        } satisfies Partial<support.WorkerEnvironmentServiceError>,
       });
       projection.fence(
         [
