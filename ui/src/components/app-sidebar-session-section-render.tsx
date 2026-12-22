@@ -134,7 +134,18 @@ function SessionSection(params: {
     >
       {section().renderHeader ? (
         <SidebarViewBoundary
-          fallback={<div class="sidebar-recent-sessions__head" aria-hidden="true" />}
+          fallback={
+            <div class="sidebar-recent-sessions__head">
+              <button
+                type="button"
+                class="sidebar-session-group-toggle"
+                aria-expanded={collapsed() ? "false" : "true"}
+                onClick={() => host().toggleSection(section().id)}
+              >
+                {label()}
+              </button>
+            </div>
+          }
         >
           <SessionGroupHeader
             host={host()}

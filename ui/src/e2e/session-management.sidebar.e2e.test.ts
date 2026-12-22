@@ -931,8 +931,13 @@ suite.define(() => {
       const candidate = researchGroup.getByText("Pin me", { exact: true });
       await candidate.waitFor();
       const before = await candidate.boundingBox();
+      const pendingToggle = researchGroup.getByRole("button", { name: "Research", exact: true });
+      await pendingToggle.click();
+      await candidate.waitFor({ state: "hidden" });
+      await pendingToggle.click();
+      await candidate.waitFor();
       headers.release();
-      await researchGroup.locator(".sidebar-session-group-toggle").waitFor();
+      await researchGroup.locator(".sidebar-session-group-toggle__lead").waitFor();
       expect(before).not.toBeNull();
       expect(await candidate.boundingBox()).toEqual(before);
       const patchCount = (await gateway.getRequests("sessions.patch")).length;
