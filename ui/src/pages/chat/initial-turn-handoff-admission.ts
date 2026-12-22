@@ -64,7 +64,7 @@ export function admitInitialTurnHandoff(host: ChatHost, sessionKey: string): boo
         // History publication can wake another queue writer before this continuation.
         const retained = readQueuedMessageById(host, item.id);
         if (retained && sameQueuedDeliveryVersion(expected, retained) && canDispatch()) {
-          await retryQueuedChatMessage(host, item.id, canDispatch);
+          await retryQueuedChatMessage(host, item.id, { canDispatch });
         }
       })
       .catch((error: unknown) => {

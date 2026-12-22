@@ -21,7 +21,11 @@ import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
+import {
+  parkedChatQueueRows,
+  resumeParkedChatQueueItem,
+  setChatQueuePaused,
+} from "./chat-queue-pause.ts";
 import { readQueuedMessageById, removeQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
@@ -195,8 +199,9 @@ export function moveQueuedChatMessage(
 export async function retryQueuedChatMessage(
   host: ChatHost,
   id: string,
-  canDispatch?: () => boolean,
+  automatic?: { canDispatch: () => boolean },
 ) {
+  const canDispatch = automatic?.canDispatch;
   if (
     chatProviderReviewRow(host)?.providerReview ||
     isInitialChatHistoryUnavailable(host) ||
@@ -227,6 +232,9 @@ export async function retryQueuedChatMessage(
   const owner = chatOutboxOwner(host);
   const located = owner.locate(host, item.id);
   if (!located) {
+    return;
+  }
+  if (automatic && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
   const needsReviewedBinding =
@@ -263,6 +271,9 @@ export async function retryQueuedChatMessage(
           setChatError(host, chatOfflineQueueStorageError());
           return;
         }
+        if (!automatic) {
+          resumeParkedChatQueueItem(host, located.scope, id);
+        }
         await deliverChatQueueItem(host, retry, {
           routingSessionKey: retry.sessionKey ?? host.sessionKey,
           storageMode: "memory",
@@ -287,6 +298,9 @@ export async function retryQueuedChatMessage(
     return;
   }
   const outbox = retried.scope;
+  if (!automatic) {
+    resumeParkedChatQueueItem(host, outbox, id);
+  }
   const explicitAdmission = retry.queueMode || retriesFailedDelivery || retriesAttempted;
   const options: QueuedChatSendOptions | undefined = explicitAdmission
     ? {

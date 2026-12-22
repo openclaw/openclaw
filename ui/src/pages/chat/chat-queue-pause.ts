@@ -13,7 +13,7 @@ type Host = ChatComposerScope & { sessionKey: string; chatQueue?: readonly ChatQ
 // Rows a user Stop parked, keyed like the shared outbox so every pane agrees. Only
 // rows waiting at Stop park; later submissions and handed-off rows keep moving.
 // In memory per tab: a reload or another tab resumes draining, visibly.
-const parkedRows = new Map<string, ReadonlySet<string>>();
+const parkedRows = new Map<string, Set<string>>();
 // Rows already handed to delivery keep their reconnect and reconciliation path.
 const IN_FLIGHT = new Set<ChatQueueItem["sendState"]>([
   "submitting",
@@ -51,6 +51,22 @@ export function parkedChatQueueRows(
   scope = paneScope(host),
 ): ReadonlySet<string> | undefined {
   return parkedRows.get(pauseKey(host, scope));
+}
+
+export function resumeParkedChatQueueItem(
+  host: Host,
+  scope: StoredChatOutboxScope,
+  id: string,
+): void {
+  const key = pauseKey(host, scope);
+  const rows = parkedRows.get(key);
+  if (!rows?.delete(id)) {
+    return;
+  }
+  if (!rows.size) {
+    parkedRows.delete(key);
+  }
+  chatOutboxOwner(host).publish();
 }
 
 /** True while a parked row is still queued; removing or sending them all ends the pause. */
