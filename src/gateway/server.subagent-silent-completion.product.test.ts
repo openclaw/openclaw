@@ -41,7 +41,6 @@ it("settles silent and visible parent completions once through the real provider
       };
       if (body.includes(parentPrompt)) {
         if (body.includes(childResult)) {
-          // Bound the broken base's continuation so the assertion reports duplicate work.
           reply(++completionRequests === 1 ? completionReply : "Unexpected extra completion turn.");
         } else if (!body.includes("function_call_output")) {
           writeToolCall(response, "sessions_spawn", {

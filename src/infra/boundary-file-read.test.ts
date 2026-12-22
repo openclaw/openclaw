@@ -1,4 +1,3 @@
-// Tests safe boundary file reads against upstream fs-safe behavior.
 import fs from "node:fs";
 import path from "node:path";
 import * as upstream from "@openclaw/fs-safe/advanced";
@@ -32,7 +31,6 @@ describe("root file open shim", () => {
         error: Object.assign(new Error("nope"), { code: "ENOTDIR" }),
       }),
     ).toBe("plugin entry path not found: /plugins/demo/index.js");
-    // fs-safe also reports symlink loops as `path`; those are unreadable, not absent.
     expect(
       messageFor({
         ok: false,

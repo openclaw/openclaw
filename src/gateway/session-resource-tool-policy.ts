@@ -9,14 +9,15 @@ import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-meta
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionDeliveryOrigin } from "../utils/delivery-context.read.js";
 import { readGatewayRequestAdmission } from "./operator-admission.js";
+import { operatorRefusalText } from "./operator-refusal.js";
 import { resolveChatSendCallerContext } from "./server-methods/gateway-client-identity.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { SessionMutationAuthorizationChangedError } from "./session-mutation-authorization-error.js";
 import type { SessionRowProjection } from "./session-row-projection.js";
 import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
 
-function denied(
-  message = "The session's current tool policy does not allow this operation.",
+export function refuseSessionResourceToolPolicy(
+  message = operatorRefusalText("tool-policy-denies", "run this operation"),
 ): never {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(ErrorCodes.FORBIDDEN, message, {
@@ -25,7 +26,6 @@ function denied(
   );
 }
 
-/** Evaluate canonical tool policy using facts already prepared by the session authority. */
 export function resolveSessionResourceToolPolicy(params: {
   config: OpenClawConfig;
   client: GatewayClient | null;
@@ -36,18 +36,14 @@ export function resolveSessionResourceToolPolicy(params: {
     storePath?: string;
   }) => SessionEntry | undefined;
   toolName: string;
-  /** Ownership captured from the selected method and its registered tool factory. */
   toolMeta?: { pluginId: string };
-  /** A thread-owned native App borrow supplies its current binding assertion. */
   assertNativeRuntimeCurrent?: () => void;
 }) {
   const { config, current } = params;
   const entry = current.entry;
-  // Native ownership still uses plugin storage. A published, invalidatable ownership
-  // view is required before this retained resource path can serve locked sessions.
   params.assertNativeRuntimeCurrent?.();
   if (entry.modelSelectionLocked === true && !params.assertNativeRuntimeCurrent) {
-    denied(
+    refuseSessionResourceToolPolicy(
       "Session-scoped resources are unavailable for sessions with locked model selection. Administrator global access remains available.",
     );
   }
@@ -62,14 +58,13 @@ export function resolveSessionResourceToolPolicy(params: {
       ...(parsed.agentId === current.agentId ? { storePath: current.storePath } : {}),
     });
     if (!related) {
-      denied();
+      refuseSessionResourceToolPolicy();
     }
     return related;
   };
   const store: SessionCapabilityLookup = {
     authoritative: true,
     get: readEntry,
-    // Policy lineage is stored as canonical keys. An unresolved id must not open SQLite.
     getById: () => undefined,
   };
   const metadata = getGatewayPluginMetadataSnapshot();
@@ -112,7 +107,7 @@ export function resolveSessionResourceToolPolicy(params: {
     sandboxToolPolicy: sandbox.sandboxed ? sandbox.toolPolicy : undefined,
   });
   if (!isConversationToolAllowed(capability, params.toolName, params.toolMeta)) {
-    denied();
+    refuseSessionResourceToolPolicy();
   }
   return { sandboxRequired: sandbox.sandboxRequired, sandboxed: sandbox.sandboxed };
 }

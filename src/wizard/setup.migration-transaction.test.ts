@@ -176,7 +176,6 @@ function provider(params: {
 async function createImportFixture() {
   const root = await fs.realpath(tempRoots.make("openclaw-migration-transaction-"));
   const stateDir = path.join(root, "openclaw-state");
-  // Real imports also exercise longest-prefix routing when the workspace is under state.
   const workspace = path.join(stateDir, "workspace");
   const memoryFile = path.join(workspace, "MEMORY.md");
   const source = path.join(root, "source-memory.md");
@@ -329,7 +328,6 @@ it.each([true, false])(
       expect(importedCredential(path.join(params.agentDir!, "openclaw-agent.sqlite"))).toEqual(
         credential,
       );
-      // Exercise real admission before staged promotion, not only its in-memory transcript.
       await assertAgentHarnessRunAdmission(params);
       admitted = true;
       if (!providerSucceeds) {

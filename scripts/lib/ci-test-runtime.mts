@@ -14,7 +14,11 @@ import {
   getUnitFastTimerTestFiles,
 } from "../../test/vitest/vitest.unit-fast-paths.mjs";
 import { buildVitestRunPlans } from "../test-projects.test-support.mts";
-import { listNodeTestConfigFiles, listWholeConfigFiles } from "./ci-node-test-inventory.mts";
+import {
+  listNodeTestConfigFiles,
+  listNodeTestVolumeConfigFiles,
+  listWholeConfigFiles,
+} from "./ci-node-test-inventory.mts";
 import nativeBunQualification from "./ci-test-native-bun-qualification.json" with { type: "json" };
 import { vitestOptionConsumesNextArg } from "./vitest-cli-mode.mts";
 
@@ -52,15 +56,10 @@ export type CiTestRuntimeSelection =
       env?: never;
     };
 
-// Short-lived UI workers spend less time compiling their top JIT tier when it
-// starts later. Keep every tier enabled and share the producer/consumer policy.
 export const BUN_UI_TEST_ENV = {
   BUN_JSC_thresholdForFTLOptimizeAfterWarmUp: "512000",
   BUN_JSC_thresholdForFTLOptimizeSoon: "8000",
-  // Each shared worker otherwise grows against the whole runner's RAM. Collect
-  // after 256 MiB of allocation per cycle; this does not cap the live heap.
   BUN_JSC_gcMaxHeapSize: "268435456",
-  // Avoid sweeping parked allocator threads between short UI update cycles.
   MIMALLOC_PURGE_HOLES_MIN_INTERVAL: "1000",
 } as const;
 
@@ -70,8 +69,6 @@ const globMetacharacters = /[*?[\]{}()!+@]/u;
 const nativeBunTestHashes: Readonly<Record<string, string>> = nativeBunQualification.tests;
 const nativeBunHelperHashes: Readonly<Record<string, Readonly<Record<string, string>>>> =
   nativeBunQualification.helpers;
-// These contracts exercise Node's transferable POSIX pipe handles, including
-// suites that would otherwise pass on Bun by skipping their broker assertions.
 const nodeRequiredProcessFiles = new Set([
   "src/process/spawn-broker/callback-context.test.ts",
   "src/process/spawn-broker/cleanup.test.ts",
@@ -85,33 +82,25 @@ const nodeRequiredProcessFiles = new Set([
   "src/process/spawn-broker/spawn-failure.test.ts",
   "src/process/spawn-broker/stdin-handoff.test.ts",
   "src/process/spawn-utils.test.ts",
-  // Keep the Node broker/subreaper cases and two-process relay retirement proof.
   "src/process/supervisor/adapters/child.service-lifecycle.test.ts",
   "src/process/supervisor/service-child-relay-host.retirement.test.ts",
 ]);
-// Bun policies retain Node/V8 contracts and known fork defects on Node.
 const nodeRequiredFiles = new Set([
   ...nodeRequiredProcessFiles,
-  // Bun reports peer ECONNRESET when destroying a socket with a pending reply; fork compat review pending.
   "src/infra/exec-host.socket.test.ts",
-  // The macOS directory watch helper serves Node's libuv watchers only.
+  "src/cron/service.delegated-memory-admission.test.ts",
   "src/infra/directory-watch-host.test.ts",
-  // Git release launchers and service units are Node contracts; the suite skips on Bun.
   "src/infra/git-release.test.ts",
-  // Migration authorization and process-boundary proofs require Node's native SQLite APIs.
   "test/scripts/upgrade-survivor-sqlite-observer.test.ts",
   "test/scripts/upgrade-survivor-bulk-access.test.ts",
   "test/scripts/upgrade-survivor-migration-chain.test.ts",
-  // Node's trace-exit, diagnostic reports, and native process/SQLite lifecycle.
   "src/cli/cli-process-diagnostics.test.ts",
   "test/scripts/bench-session-history.test.ts",
-  // These proofs require V8 heap instrumentation or Node worker heap flags.
+  "src/infra/gc-observer.test.ts",
   "src/infra/worker-heap-flag.test.ts",
   "src/logging/diagnostic-heap-profile.test.ts",
   "src/gateway/server-methods/diagnostics.heap-snapshot.test.ts",
-  // Consumed async-loader retention is specific to V8's suspended frames.
   "src/agents/harness/lifecycle-hook-helpers.test.ts",
-  // JavaScriptCore's conservative stack scanning cannot prove forced WeakRef collection.
   "packages/ai/src/transports/openai-responses-websocket.test.ts",
   "src/agents/agent-tools.execution-validation.test.ts",
   "src/config/sessions/session-accessor.pending-input-retention.test.ts",
@@ -126,21 +115,16 @@ const nodeRequiredFiles = new Set([
   "ui/src/pages/chat/session-snapshot-store-retention.test.ts",
   "ui/src/pages/usage/usage-page-retention.test.ts",
 ]);
-// Physical schema and worker lifecycle proofs exercise both host runtimes. Keep Bun coverage
-// while qualifying Node workers independently of any guest runtime choice.
 const bothHostFiles = new Set([
   "test/scripts/node-cache-disabled-control.test.ts",
   "test/scripts/node-cache-qualification.test.ts",
   "test/scripts/vitest-pair-benchmark.test.ts",
-  // Cache fixtures spawn the host executable, so Bun cannot qualify Node's cache policy.
   "test/vitest-performance-config.test.ts",
-  // Portable catalog lifecycle plus a separate V8 planner-count proof.
   "src/agents/prepared-model-catalog-worker.integration.test.ts",
   "src/agents/code-mode.bridge.lifecycle.test.ts",
   "src/agents/code-mode-engine-parity.test.ts",
   "src/agents/code-mode.failure-phase.test.ts",
   "src/cli/update-cli/update-command-admission-terminal.test.ts",
-  // Cold Decision preparation must retain the same owner on both host runtimes.
   "src/decisions/clawrouter.integration.test.ts",
   "src/infra/sqlite-database-admission.worker.test.ts",
   "src/infra/sqlite-schema-facts.physical-cache.test.ts",
@@ -168,7 +152,6 @@ function nativeBunSourceHash(file: string, cwd: string): string | undefined {
       .update(readFileSync(path.join(cwd, file)))
       .digest("hex");
   } catch {
-    // Missing or unreadable qualification inputs retain the ordinary Vitest run.
     return undefined;
   }
 }
@@ -194,7 +177,6 @@ export function inspectNativeBunQualifications(cwd = process.cwd()): {
     changedInputs.set(file, actual === undefined ? "unreadable" : "changed");
     return true;
   };
-  // Inspect every input even when shared drift already invalidates the cohort.
   const sharedChanged = Object.entries(nativeBunQualification.setup)
     .map(([file, sha256]) => changed(file, sha256))
     .some(Boolean);
@@ -226,8 +208,6 @@ function qualifiedNativeBunFiles(files: readonly string[], cwd: string): string[
   ) {
     return [];
   }
-  // Native table argument semantics are qualified against test bytes, not the
-  // production code they exercise. Changed tests/helpers keep Vitest coverage.
   return candidates.filter(
     (file) =>
       matchesNativeBunSource(file, nativeBunTestHashes[file]!, cwd) &&
@@ -251,8 +231,6 @@ function selectionVitestArgs(selection: TestSelection): string[] | undefined {
 }
 
 function supportsRuntimePartition(args: string[]): boolean {
-  // Native sharding, alternate roots/projects, filters and config overrides can
-  // change membership. Collection skips every body but preserves file imports.
   return args.every(
     (arg) =>
       arg === "--testNamePattern=(?!)" ||
@@ -346,18 +324,19 @@ function resolveAllRuntimeSelections(
         )
       : [];
   const inventories = ownerConfigs.map((config) => {
-    const inventory = listNodeTestConfigFiles(config);
+    const inventory =
+      listNodeTestConfigFiles(config) ??
+      (config === "test/vitest/vitest.unit-fast-fake-timers.config.ts" ||
+      config === "test/vitest/vitest.unit-fast-isolated.config.ts"
+        ? listNodeTestVolumeConfigFiles(config)
+        : undefined);
     if (inventory) {
       return inventory;
     }
-    // Focused targets can use an aggregate config while their single-project CI
-    // owner already supplies the complete file inventory.
     const owner = fullSuiteVitestShards.find(
       ({ projects }) => projects?.length === 1 && projects[0] === config,
     );
     const aggregateInventory = owner ? listWholeConfigFiles(owner.name) : undefined;
-    // Accounting already qualified this complete owner inventory. It supplies
-    // exception membership only; execution selectors and native qualification stay unchanged.
     return (
       aggregateInventory ?? (knownConfigs.has(config) ? configInventories?.get(config) : undefined)
     );
@@ -366,8 +345,6 @@ function resolveAllRuntimeSelections(
   const matches = (file: string, include: readonly string[]) =>
     include.some((pattern) => {
       const relative = relativePath(pattern);
-      // A literal path matches a suffix only when equal; group includes list hundreds of
-      // exact files, so compiling each as a glob for every suffix dominated plan building.
       if (!globMetacharacters.test(relative)) {
         return file === relative || file.endsWith(`/${relative}`);
       }
@@ -401,12 +378,9 @@ function resolveAllRuntimeSelections(
     if (!supportsArgs || !configs.length || configs.some((config) => !knownConfigs.has(config))) {
       return true;
     }
-    // The package config aggregates root UI owners under a different config path.
     if (uiFiles) {
       return uiFiles.includes(file);
     }
-    // Leaf inventories own membership after aggregate configs have been split.
-    // Process, tooling and other unmapped owners still use the focused planner.
     return (
       inventories.some((inventory) => inventory?.includes(file)) ||
       (unresolvedConfigs.length > 0 &&
@@ -420,7 +394,6 @@ function resolveAllRuntimeSelections(
   ) {
     return [node];
   }
-  // UI membership is applied after native sharding, preserving each row's inventory.
   if (uiFiles) {
     const bunFiles = uiFiles.filter(
       (file) => !nodeRequiredFiles.has(file) && (!postIncludes || matches(file, postIncludes)),
@@ -440,15 +413,12 @@ function resolveAllRuntimeSelections(
       { runtime: "bun", includePatterns: bunFiles, includeAfterShard: true, env: BUN_UI_TEST_ENV },
     ];
   }
-  // Preserve the native engine's exact source/setup/helper hash qualification.
   if (
     !selection.env?.OPENCLAW_VITEST_INCLUDE_FILE &&
     !postIncludes &&
     args?.length === 0 &&
     (exactTargets || (configs.length === 1 && configs[0] === unitFastConfig))
   ) {
-    // Literal includes match only the identical path; testing each file against every
-    // literal as a compiled glob made this filter quadratic for full unit-fast groups.
     const literalIncludes = new Set(
       includes?.filter((pattern) => !globMetacharacters.test(pattern)),
     );
@@ -463,7 +433,6 @@ function resolveAllRuntimeSelections(
         );
     const bunFiles = inventory.filter((file) => !nodeRequiredFiles.has(file));
     const nativeFiles = qualifiedNativeBunFiles(bunFiles, cwd);
-    // Exact argv is one envelope; partial native routing would change its meaning.
     if (nativeFiles.length && (!exactTargets || nativeFiles.length === inventory.length)) {
       const nativeSet = new Set(nativeFiles);
       const vitestFiles = bunFiles.filter((file) => !nativeSet.has(file));
@@ -484,8 +453,6 @@ function resolveAllRuntimeSelections(
     }
   }
 
-  // Changed rows can join sibling projects. Removing Node-only files can leave a
-  // project with no members, so Bun runs only projects owning a remaining file.
   const bunIncludes = includes?.map(relativePath).filter((file) => !exceptions.includes(file));
   const bunInventories =
     bunIncludes?.length && configs.length > 1
@@ -515,8 +482,6 @@ function resolveAllRuntimeSelections(
       runtime: "bun",
       ...(bunConfigs && bunConfigs.length < configs.length ? { configs: bunConfigs } : {}),
       ...(ui ? { env: BUN_UI_TEST_ENV } : {}),
-      // Uncertain configs/argv use Bun; only named Node contracts are excluded.
-      // Absolute globs work with both repository-root and scoped Vitest dirs.
       ...(exceptions.length
         ? { vitestArgs: exceptions.map((file) => `--exclude=${path.resolve(cwd, file)}`) }
         : {}),
@@ -534,7 +499,6 @@ export function resolveCiTestRuntimeSelections(
     : resolveAllRuntimeSelections(selection, policy, cwd);
 }
 
-/** Restrict execution, not policy: Node exceptions and native Bun keep their original membership. */
 export function filterCiTestRuntimeSelections(
   selections: CiTestRuntimeSelection[],
   env: NodeJS.ProcessEnv,
@@ -549,15 +513,12 @@ export function filterCiTestRuntimeSelections(
   return selections.filter((selection) => selection.runtime === runtime);
 }
 
-// Measurement consumes the same runtime and CLI owners as execution. It never
-// discovers files or changes a selection; opaque inputs have no denominator.
 export function resolveCiTestRuntimeInventory(
   config: string,
   files: readonly string[],
   env: Record<string, string | undefined> | undefined,
   policy: CiTestRuntimePolicy,
   execution?: Pick<TestSelection, "configs" | "includePatterns" | "targets">,
-  // Complete config ownership, before projecting the selected files above.
   configInventory?: readonly string[],
 ) {
   if (
@@ -599,7 +560,6 @@ export function resolveCiTestRuntimeInventory(
         runtime: selection.runtime,
         engine: "vitest" as const,
         args,
-        // Each candidate already belongs to this inventory; only runtime overrides can narrow it.
         files: files.filter((file) =>
           matchesVitestCliSelection(
             file,
@@ -614,7 +574,6 @@ export function resolveCiTestRuntimeInventory(
     });
 }
 
-/** Match the shard runner's original process envelopes without splitting or dropping coverage. */
 export function ciTestShardRuntimes(
   shard: TestShard,
   policy: CiTestRuntimePolicy,
@@ -629,7 +588,6 @@ export function ciTestShardRuntimes(
           env: {
             ...shard.env,
             ...group.env,
-            // The runner replaces inherited project parallelism before applying group overrides.
             OPENCLAW_TEST_PROJECTS_PARALLEL:
               typeof group.env?.OPENCLAW_TEST_PROJECTS_PARALLEL === "string"
                 ? group.env.OPENCLAW_TEST_PROJECTS_PARALLEL

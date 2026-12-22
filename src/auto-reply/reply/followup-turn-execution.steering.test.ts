@@ -35,15 +35,12 @@ import {
 } from "./followup-turn-execution.test-support.js";
 import { enqueueFollowupRun, scheduleFollowupDrain, type FollowupRun } from "./queue.js";
 import { createQueueTestRun, rejectQueuePreparation } from "./queue.test-helpers.js";
-import {
-  collectRuntimeMetadata,
-  createOverflowSummaryRetrySource,
-} from "./queue/delivery-context.js";
+import { collectRuntimeMetadata } from "./queue/delivery-context.js";
 import { completeFollowupRunLifecycle } from "./queue/lifecycle.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { isFollowupRunAborted } from "./queue/types.js";
 import { createReplyActorFixture } from "./reply-actor.test-support.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { readChannelSourceTurnId } from "./source-turn-id.js";
 import { createMockTypingController } from "./test-helpers.js";
 
@@ -76,7 +73,7 @@ function sessionState(key: string, storePath: string, initial: SessionEntry) {
 }
 
 describe("queued turn steering", () => {
-  it.each(["gateway", "collected", "overflow"] as const)(
+  it.each(["gateway", "collected"] as const)(
     "accepts successive Gateway steers into a %s followup after an older source completed",
     async (source) => {
       const root = tempDirs.make("openclaw-followup-steering-");
@@ -141,8 +138,6 @@ describe("queued turn steering", () => {
             turn.queued,
           ]),
         };
-      } else if (source === "overflow") {
-        turn.queued = createOverflowSummaryRetrySource(turn.queued);
       }
       const steeringMessages = [
         "Use the revised request",
@@ -190,7 +185,6 @@ describe("queued turn steering", () => {
             },
             session: {
               ...target,
-              resolvedSessionModel: { provider: "anthropic", model: "claude" },
               cfg: {},
               entry: turn.session.current(),
               clientRunId,
@@ -348,7 +342,7 @@ describe("queued ingress acceptance", () => {
       await withOpenClawTestState({ label: "queued-ingress-retry" }, async (testState) => {
         const preparation = multipleInputs
           ? vi
-              .spyOn(sandboxRuntime, "withSandboxRuntimeStatusesInWorker")
+              .spyOn(sandboxRuntime, "readSandboxRuntimeStatusesForDelivery")
               .mockRejectedValue(new Error("ENOSPC: sandbox status read failed"))
           : undefined;
         const queue = createTestIngressQueue(testState.stateDir);
@@ -430,7 +424,6 @@ describe("queued ingress acceptance", () => {
             expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
             await vi.advanceTimersByTimeAsync(250);
             expect(selectedGroups).toContainEqual(["Second request"]);
-            // The waiting input keeps its heartbeat until its own preparation fails.
             await vi.advanceTimersByTimeAsync(90);
             expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
           } else {
@@ -453,7 +446,7 @@ describe("queued ingress acceptance", () => {
           }
         } finally {
           drain.dispose();
-          clearFollowupQueue(key);
+          clearFollowupQueue(key, "reset");
           await vi.advanceTimersByTimeAsync(250);
           preparation?.mockRestore();
         }
@@ -576,7 +569,7 @@ describe("queued ingress acceptance", () => {
           expect(replies).toEqual(
             failure === "user-abort"
               ? []
-              : [expect.objectContaining({ text: expect.stringContaining("⚠️") })],
+              : [expect.objectContaining({ text: "OpenClaw couldn’t finish this reply." })],
           );
           if (ingressFailed) {
             await expect(ingressFailed).resolves.toBe(true);

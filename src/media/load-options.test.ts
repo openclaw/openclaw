@@ -1,4 +1,3 @@
-// Media load option tests cover normalized media load policy.
 import { describe, expect, it } from "vitest";
 import {
   buildOutboundMediaLoadOptions,

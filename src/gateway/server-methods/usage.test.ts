@@ -59,6 +59,12 @@ beforeEach(() => {
 });
 
 it.each([
+  ["usage.cost", { range: "14d" }, "invalid range"],
+  ["usage.cost", { range: 14 }, "invalid range"],
+  ["usage.cost", { range: "" }, "invalid range"],
+  ["usage.cost", { range: null }, "invalid range"],
+  ["usage.cost", { range: "14d", days: 14 }, "invalid range"],
+  ["usage.cost", { range: "14d", ...dates }, "invalid range"],
   ["usage.cost", { startDate: "2026-02-30" }, "invalid startDate"],
   ["usage.cost", { endDate: "2026-2-5" }, "invalid endDate"],
   ["usage.cost", { startDate: 0 }, "startDate"],
@@ -80,11 +86,39 @@ it.each([
   expect(discoverAllSessions).not.toHaveBeenCalled();
 });
 
+it.each([undefined, "7d", "30d", "90d", "1y", "all"])(
+  "usage.cost accepts range %j",
+  async (range) => {
+    expectUsage(await request(range === undefined ? {} : { range }), { totals: usageTotals(1, 0) });
+  },
+);
+
 it("falls back to the offset when Gateway ICU does not recognize the browser timezone", async () => {
   const params = { mode: "specific", timeZone: "Newer/BrowserZone", utcOffset: "UTC+1" };
   expect(await request(params)).toEqual([true, expect.any(Object), undefined]);
   expect(loadCost).toHaveBeenCalledWith(
     expect.objectContaining({ dayBucket: { mode: "utc-offset", utcOffsetMinutes: 60 } }),
+  );
+});
+
+it("shares the UTC report for a named UTC zone even with a conflicting offset", async () => {
+  const config = {};
+  const startMs = Date.UTC(2026, 1, 1);
+  const endMs = Date.UTC(2026, 1, 3) - 1;
+  const summary = costSummary(7, 0.25);
+  loadCost.mockResolvedValueOnce(summary);
+
+  expectUsage(await request(dates, config), summary);
+  expectUsage(
+    await request({ ...dates, mode: "specific", timeZone: "UTC", utcOffset: "UTC+5:30" }, config),
+    summary,
+  );
+  expect(loadCost).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      startMs,
+      endMs,
+      dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+    }),
   );
 });
 
@@ -118,6 +152,11 @@ it.each(["specific", "gateway"])("handles skipped civil dates in %s mode", (mode
     expectRange({ ...params, startDate: "2011-12-29", endDate: "2011-12-29" }, [
       Date.UTC(2011, 11, 29, 10),
       Date.UTC(2011, 11, 30, 10) - 1,
+    ]);
+    vi.useFakeTimers({ toFake: ["Date"] }).setSystemTime(new Date("2011-12-30T22:00:00Z"));
+    expectRange({ ...params, days: 2 }, [
+      Date.UTC(2011, 11, 30, 10),
+      Date.UTC(2011, 11, 31, 10) - 1,
     ]);
   });
 });
@@ -213,7 +252,6 @@ it.each(["main", "all"])("does not cache refreshing usage.cost as fresh for %s",
     .mockResolvedValue({ ...summary, cacheStatus: { ...status, status: "fresh" } });
 
   expectUsage(await request(params, config), { cacheStatus: { status: "refreshing" } });
-  // Finishing the writer can change freshness without another usage revision.
   expectUsage(await request(params, config), {
     cacheStatus: { status: "fresh" },
     totals: { totalTokens: 10, totalCost: 1 },

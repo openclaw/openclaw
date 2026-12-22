@@ -57,7 +57,7 @@ const baseRequest: ExecApprovalRequest = {
 };
 
 function selectAccount(
-  options: Partial<Parameters<typeof doesApprovalRequestSelectChannelAccountAsync>[0]> = {},
+  options: Partial<Parameters<typeof doesApprovalRequestSelectChannelAccountAsync>[0]>,
 ) {
   return doesApprovalRequestSelectChannelAccountAsync({
     cfg: {},
@@ -157,14 +157,12 @@ async function writeStoreFile(
   return { session: { store: storePath } };
 }
 
-function buildRequest(
-  overrides: Partial<ExecApprovalRequest["request"]> = {},
-): ExecApprovalRequest {
+function buildRequest(overrides: Partial<ExecApprovalRequest["request"]>): ExecApprovalRequest {
   return { ...baseRequest, request: { ...baseRequest.request, ...overrides } };
 }
 
 function buildPluginRequest(
-  overrides: Partial<PluginApprovalRequest["request"]> = {},
+  overrides: Partial<PluginApprovalRequest["request"]>,
 ): PluginApprovalRequest {
   return {
     id: "plugin:req-1",

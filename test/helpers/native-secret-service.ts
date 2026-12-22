@@ -11,10 +11,14 @@ import {
 } from "../../scripts/lib/managed-child-process.mts";
 import { runQaGatewayFixture } from "./qa-gateway-cleanup.js";
 
-/** Real Secret Service on a fresh private bus/home; never connects to the host session bus. */
+export const nativeSecretServicePath = [path.dirname(process.execPath), "/usr/bin", "/bin"].join(
+  path.delimiter,
+);
+
 export async function withNativeSecretService<T>(
   signal: AbortSignal,
   run: (env: Record<string, string>) => Promise<T>,
+  options?: { socketRuntimeDirName: string },
 ): Promise<T> {
   if (process.platform !== "linux") {
     throw new Error(
@@ -22,11 +26,15 @@ export async function withNativeSecretService<T>(
     );
   }
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "p5-keyring-"));
-  const runtime = path.join(root, "run");
+  const runtime = path.join(root, options?.socketRuntimeDirName ?? "run");
   await fs.mkdir(runtime, { mode: 0o700 });
-  const address = "unix:abstract=p5-native-" + randomUUID();
+  const address = options
+    ? `unix:path=${encodeURIComponent(path.join(runtime, "bus"))
+        .replaceAll("%2F", "/")
+        .replace(/%[0-9A-F]{2}/g, (value) => value.toLowerCase())}`
+    : "unix:abstract=p5-native-" + randomUUID();
   const env = {
-    PATH: [path.dirname(process.execPath), "/usr/bin", "/bin"].join(path.delimiter),
+    PATH: nativeSecretServicePath,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, "config"),
     XDG_DATA_HOME: path.join(root, "data"),
@@ -45,7 +53,6 @@ export async function withNativeSecretService<T>(
       detached: true,
     });
     child.stderr?.resume();
-    // A failed spawn emits error, not exit; only a spawned process enters cleanup custody.
     await once(child, "spawn");
     children.push(child);
     return child;
@@ -64,7 +71,12 @@ export async function withNativeSecretService<T>(
           throw new Error("Private D-Bus exited before readiness");
         }),
       ]);
-      if (!String(announcement).trim().startsWith(address)) {
+      if (
+        !String(announcement)
+          .trim()
+          .startsWith(options ? "unix:path=" : address) ||
+        (options && !(await fs.stat(path.join(runtime, "bus"))).isSocket())
+      ) {
         throw new Error("Unexpected private D-Bus address");
       }
       bus.stdout?.resume();

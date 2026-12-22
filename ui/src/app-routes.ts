@@ -30,6 +30,8 @@ import { gatewayPresentationScope } from "./app/gateway-presentation-scope.ts";
 import { retryControlUiImport } from "./app/stale-chunk-reload.ts";
 import { i18n } from "./i18n/lib/translate.ts";
 import { page as aboutPage } from "./pages/about/route.ts";
+import { retiredAccessPluginLocation } from "./pages/access/access-location.ts";
+import { page as accessPage } from "./pages/access/route.tsx";
 import { page as activityPage } from "./pages/activity/route.ts";
 import { page as agentsPage } from "./pages/agents/route.ts";
 import { page as approvalsPage } from "./pages/approvals/route.ts";
@@ -62,6 +64,8 @@ import { canonicalPluginsRouteLocation } from "./pages/plugins/route-data.ts";
 import { pages as pluginsPages } from "./pages/plugins/route.tsx";
 import { page as portalsPage } from "./pages/portals/route.ts";
 import { page as profilePage } from "./pages/profile/route.ts";
+import { page as projectsPage } from "./pages/projects/route.tsx";
+import { page as rolesPage } from "./pages/roles/route.tsx";
 import { page as searchPage } from "./pages/search/route.ts";
 import { page as secretsPage } from "./pages/secrets/route.ts";
 import { page as sessionsPage } from "./pages/sessions/route.ts";
@@ -77,9 +81,7 @@ import { page as workboardPage } from "./pages/workboard/route.tsx";
 import { page as worktreesPage } from "./pages/worktrees/route.tsx";
 
 type AppRouteModule = {
-  /** Mounted once per route renderer; props follow the current loader and presentation. */
   renderSolid: (props: SolidRouteProps) => JSX.Element;
-  /** Optional lower-sidebar content owned by the same route and loader as the page. */
   renderSidebar?: (data: unknown, loaderPending: boolean, presented?: boolean) => JSX.Element;
   retainOnNavigate?: boolean;
   renderOwnerKey?: (
@@ -97,6 +99,7 @@ const APP_ROUTE_TREE = [
   newSessionPage,
   terminalPage,
   activityPage,
+  accessPage,
   meetingsPage,
   dashboardsPage,
   appsPage,
@@ -104,6 +107,7 @@ const APP_ROUTE_TREE = [
   clawsPage,
   agentsPage,
   approvalsPage,
+  rolesPage,
   channelsPage,
   cloudWorkersPage,
   connectionPage,
@@ -117,6 +121,7 @@ const APP_ROUTE_TREE = [
   profilePage,
   workboardPage,
   worktreesPage,
+  projectsPage,
   sessionsPage,
   systemsPage,
   secretsPage,
@@ -151,7 +156,6 @@ for (const route of APP_ROUTE_TREE as readonly AppRoute[]) {
   });
 }
 
-/** Starts route chunk downloads without running the route's loader. */
 export function warmApplicationRouteModule(
   router: ApplicationRouter,
   location: RouteLocation,
@@ -160,7 +164,6 @@ export function warmApplicationRouteModule(
   const routeId = routeIdFromPath(location.pathname, basePath);
   const route = routeId ? router.getRoute(routeId) : null;
   if (route) {
-    // Navigation owns chunk errors; its import reuses the browser's module cache.
     void Promise.resolve(route.component()).catch(() => undefined);
   }
 }
@@ -180,7 +183,8 @@ function canonicalRouteLocation(
       : routeId === "workboard"
         ? (resolveWorkboardRouteLocation(location, basePath).canonicalLocation ?? location)
         : routeId === "plugin"
-          ? canonicalPluginTabLocation(location, basePath)
+          ? (retiredAccessPluginLocation(location, basePath) ??
+            canonicalPluginTabLocation(location, basePath))
           : routeId === "plugins" || routeId === "plugin-settings"
             ? (canonicalPluginsRouteLocation(location, basePath) ?? location)
             : routeId === "skills"
@@ -193,8 +197,6 @@ export function createApplicationRouter(): ApplicationRouter {
   const router = createRouter<RouteId, ApplicationContext, AppRouteModule>({
     routes: appRoutes,
   });
-  // The shared router intentionally matches exact paths only. People, Workboard
-  // ids, hub tabs, and session refs are runtime data, so the app owns those paths.
   return {
     ...router,
     navigate: (routeId, context, options, location) => {
@@ -207,7 +209,6 @@ export function createApplicationRouter(): ApplicationRouter {
         canonical.pathname !== requested.pathname
           ? (routeIdFromPath(canonical.pathname, context.basePath) ?? routeId)
           : routeId;
-      // Retired URLs must not mount a page between two live destinations.
       return router.navigate(
         destination,
         context,
@@ -246,7 +247,6 @@ async function tolerateRouteNotFound(navigation: Promise<void>): Promise<void> {
   try {
     await navigation;
   } catch (error) {
-    // uirouter commits not-found state before rethrowing; the outlet owns its recovery UI.
     if (!isRouteNotFound(error)) {
       throw error;
     }
@@ -266,7 +266,6 @@ export async function startApplicationRouter(
     location,
     basePath,
   );
-  // Normalize the requested URL before loaders or preload caches can outlive it.
   if (!sameRouteLocation(location, canonicalLocation)) {
     history.replace(canonicalLocation);
     location = history.location();
@@ -283,7 +282,6 @@ export async function startApplicationRouter(
   const applicationHistory: RouterHistory = {
     location: () => routerHistoryLocation(history.location(), basePath),
     push: (next) => {
-      // A pushed destination is not the linked session the boot composer was typed for.
       retireBootComposer();
       history.push(next);
     },
@@ -323,9 +321,7 @@ export async function startApplicationRouter(
           await verifyChatSessionRoute(context, target, verifySession, current, () =>
             router.revalidate(context, target.routeId),
           );
-        } catch {
-          // Failed discovery is not deletion; keep the established conversation.
-        }
+        } catch {}
       };
       const recoverSessionRoute = () => {
         const target = currentTarget();
@@ -349,8 +345,6 @@ export async function startApplicationRouter(
             interrupted = {
               controller: target.abortController,
               scope,
-              // The first pending loader owns startup discovery; only interrupted
-              // connections or data already presented offline need another lookup.
               verifySession:
                 interrupted?.verifySession === true ||
                 lastHello !== null ||
@@ -362,8 +356,6 @@ export async function startApplicationRouter(
         if (target.status === "success" && !target.isFetching) {
           const pendingVerification = interrupted;
           interrupted = undefined;
-          // Cached admission can finish after hello; verify it once even without
-          // an interrupted connection, using the loader's authoritative replacement.
           // SAFETY: This branch accepts only session routes loaded by loadChatRoute.
           const data = target.data as ChatRouteData | undefined;
           if (
@@ -381,7 +373,6 @@ export async function startApplicationRouter(
           return;
         }
         recoveryQueued = true;
-        // Other subscribers may navigate synchronously; recover only their final intent.
         queueMicrotask(() => {
           recoveryQueued = false;
           const latest = currentTarget();
@@ -396,8 +387,6 @@ export async function startApplicationRouter(
             return;
           }
           interrupted = undefined;
-          // The loader publishes its error before retiring its run. Abort it so
-          // same-match revalidation cannot join the already failed promise.
           latest.abortController.abort();
           if (currentTarget()?.abortController !== latest.abortController) {
             return;
@@ -489,9 +478,6 @@ export async function startApplicationRouter(
     !context.lifecycleAbortSignal?.aborted &&
     sameRouteLocation(history.location(), location)
   ) {
-    // Replace the synthetic exact-match location with the real browser path
-    // before the shell renders. A loader-visible redirect wins if it already
-    // moved history while startup was still resolving.
     await tolerateRouteNotFound(
       router.navigate(initialDynamicRoute[0], context, { history: "none" }, location),
     );

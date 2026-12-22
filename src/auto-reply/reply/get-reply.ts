@@ -6,10 +6,13 @@ import {
   resolveAgentWorkspaceDir,
   resolveAgentSkillsFilter,
 } from "../../agents/agent-scope.js";
+import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
+import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
 import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
+import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
 import { resolveChannelModelOverride } from "../../channels/model-overrides.js";
@@ -22,19 +25,22 @@ import { isFastTestRuntimeEnv } from "../../infra/env.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
-import { hasStagedMediaFacts } from "../../media/media-facts.js";
+import { hasStagedMediaFacts, isWorkspaceMediaCandidate } from "../../media/media-facts.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { defaultRuntime } from "../../runtime.js";
 import {
   isModelSelectionLocked,
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { readToolGrant } from "../../shared/tool-grant.js";
 import { readAgentDatabaseAdmissionRefusal } from "../../state/agent-database-admission.js";
 import {
   sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import type { ReplyPayload } from "../reply-payload.js";
+import { readChannelOperatorRefusal } from "../requester-profile.js";
 import type { RuntimeMsgContext as MsgContext } from "../templating.js";
 import { normalizeThinkLevel } from "../thinking.js";
 import { finishCommandTurn } from "./command-turn-completion.js";
@@ -70,10 +76,7 @@ import { getPreparedReplyDispatchRuntime } from "./prepared-reply-dispatch-conte
 import { attachProgressNarratorToReplyOptions } from "./progress-narrator.js";
 import { prepareReplyConversation } from "./prompt-session-context.js";
 import { createReplyProbeModelLevelResolver } from "./reply-model-levels.js";
-import {
-  recordReplyPreRunRejection,
-  resolveReplyOperationRunState,
-} from "./reply-operation-run-state.js";
+import { recordReplyPreparationFailure } from "./reply-operation-run-state.js";
 import { assertReplyPreprocessingActive } from "./reply-preprocessing-abort.js";
 import { prepareReplySourceInput, retireUnadoptedReplySource } from "./reply-source-binding.js";
 import { createReplyTimingTracker, isReplyProfilerEnabled } from "./reply-timing-tracker.js";
@@ -107,6 +110,12 @@ async function resolveReplyFromConfig(
   configOverride: OpenClawConfig | undefined,
   baseline: ReplyDiffBaseline,
 ): Promise<ReplyPayload | ReplyPayload[] | undefined> {
+  const operatorRefusal = readChannelOperatorRefusal(ctx);
+  if (operatorRefusal) {
+    return operatorRefusal.text === undefined
+      ? undefined
+      : { text: operatorRefusal.text, isError: true };
+  }
   let opts = prepareInternalGetReplyOptions(options, ctx);
   const isFastTestEnv = isFastTestRuntimeEnv();
   const preparedReplyDispatchRuntime = configOverride
@@ -119,11 +128,9 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
-  const source = await prepareReplySourceInput(ctx, cfg, opts);
+  let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {
-    // Retain preparation timings before a stall happens. Whole-turn summaries
-    // include inference and tools, so only profiling warns on their duration.
     const profilerEnabled = isReplyProfilerEnabled({ config: cfg });
     const resolverTiming = createReplyTimingTracker({
       log: replyResolverTimingLog,
@@ -141,9 +148,6 @@ async function resolveReplyFromConfig(
     const finalized = resolverTiming.measureSync("reply.finalize_context", () =>
       finalizeInboundContext(ctx),
     );
-    // Resolve legacy text-slash source lanes before any session-scoped work.
-    // The explicit steer command itself still flows through normal command and
-    // prepared-reply handling; this only gives that path the active owner's key.
     const explicitSteerTargetSessionKey = resolverTiming.measureSync(
       "reply.resolve_explicit_steer_target",
       () => resolveActiveExplicitSteerSessionKey({ cfg, ctx: finalized }),
@@ -266,14 +270,15 @@ async function resolveReplyFromConfig(
     });
     const rejectSessionPreparation = (error: Error): ReplyPayload => {
       typing.cleanup();
-      if (error instanceof ModelSelectionLockedError || error instanceof SessionResetCleanupError) {
-        recordReplyPreRunRejection(
-          resolveReplyOperationRunState(opts),
-          error instanceof SessionResetCleanupError
-            ? "session-directive-rejected"
-            : "model-selection-locked",
-        );
-      }
+      recordReplyPreparationFailure(
+        opts,
+        error,
+        error instanceof SessionResetCleanupError
+          ? "session-directive-rejected"
+          : error instanceof ModelSelectionLockedError
+            ? "model-selection-locked"
+            : undefined,
+      );
       return { text: error.message };
     };
 
@@ -314,8 +319,6 @@ async function resolveReplyFromConfig(
 
     const acpWorkspaceProvisioningInput = isImplicitAcpWorkspaceCandidate(cfg, agentId)
       ? await traceGetReplyPhase("reply.resolve_acp_workspace_provisioning", async () => {
-          // Implicit ACP agents need the live session's ACP meta (per-session cwd
-          // from /acp spawn --cwd or /acp cwd) before workspace scaffolding runs.
           const state = await resolveReplySessionPreprocessingState({ ctx: finalized, cfg });
           assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
           return {
@@ -366,8 +369,6 @@ async function resolveReplyFromConfig(
         entry?.skillLibrarySelections ??
         entry?.skillsSnapshot?.librarySelections ??
         finalized.SessionCreation?.skillLibrarySelections;
-      // This write precedes session initialization and media understanding. Give
-      // it the same private-skill isolation identity as the admitted run.
       const stagingSkillsSnapshot = selectedSkills?.length
         ? (
             await (
@@ -410,8 +411,6 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
-      // Native harnesses receive images directly, but generic file attachments
-      // still need host extraction. Only explicitly configured STT runs when locked.
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
@@ -419,8 +418,6 @@ async function resolveReplyFromConfig(
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
-          // Cache and classify now; the final provider and owner policy are
-          // resolved later, immediately before the embedded turn starts.
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
@@ -428,16 +425,21 @@ async function resolveReplyFromConfig(
       extractedFileImages = mediaResult?.extractedFileImages;
       enableLocalPathSelfServe = mediaResult?.enableLocalPathSelfServe;
     }
+    let selectPreparedLinks: ((edited: string) => string) | undefined;
     if (linkUnderstandingRequested && !utilityModelSelectionLocked) {
       await traceGetReplyPhase("reply.apply_link_understanding", () =>
         applyLinkUnderstandingIfNeeded({
+          onPreparedLinks: optsWithSkillFilter?.turnAdoptionLifecycle?.readQueuedEdit
+            ? (select) => {
+                selectPreparedLinks = select;
+              }
+            : undefined,
           ctx: finalized,
           cfg,
           signal: optsWithSkillFilter?.abortSignal,
         }),
       );
     }
-    // Cleanup may resolve after cancellation; hooks must stay inside the reply lifetime.
     assertReplyPreprocessingActive(optsWithSkillFilter?.abortSignal);
     emitPreAgentMessageHooks({
       ctx: finalized,
@@ -472,7 +474,7 @@ async function resolveReplyFromConfig(
     }
     const awaitSessionDiffBaseline = useFastTestBootstrap
       ? undefined
-      : baseline.start({ agentId, workspaceDir, sessionState }, traceGetReplyPhase);
+      : baseline.start({ cfg, agentId, workspaceDir, sessionState }, traceGetReplyPhase);
     const {
       sessionCtx,
       sessionEntry,
@@ -483,6 +485,7 @@ async function resolveReplyFromConfig(
       previousSessionResetMessages,
       sessionStore,
       sessionKey,
+      runtimePolicySessionKey,
       sessionId,
       isNewSession,
       resetTriggered,
@@ -518,14 +521,11 @@ async function resolveReplyFromConfig(
         : undefined;
     }
     if (sessionModelSelectionLocked && hasResolvedTurnModelOverride) {
-      // Turn-local overrides cannot retarget a native harness with a locked model.
       provider = defaultProvider;
       model = defaultModel;
       hasResolvedTurnModelOverride = false;
       turnAuthProfile = undefined;
     }
-    // Utility-model narration is turn-local decoration. Initialize the durable
-    // session first, then keep it completely outside model-locked native runs.
     const admittedSessionSettings = optsWithCommandQueueOverride?.admittedSessionSettings;
     const turnToolOverrides = admittedSessionSettings
       ? admittedSessionSettings.toolOverrides
@@ -658,6 +658,17 @@ async function resolveReplyFromConfig(
       provider = resolvedChannelModelOverride.ref.provider;
       model = resolvedChannelModelOverride.ref.model;
     }
+    const producingRunModel = opts?.internalEventExecution?.producingRunModel;
+    if (
+      producingRunModel &&
+      !sessionModelSelectionLocked &&
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      !resolvedChannelModelOverride
+    ) {
+      provider = producingRunModel.provider;
+      model = producingRunModel.model;
+    }
 
     const conversation =
       resolvedOpts?.replyConversation ??
@@ -673,6 +684,7 @@ async function resolveReplyFromConfig(
         ...replyContext,
         agentCfg,
         sessionCtx,
+        runtimePolicySessionKey,
         sessionScope,
         conversation,
         isGroup,
@@ -760,6 +772,7 @@ async function resolveReplyFromConfig(
         ...directiveResult.result,
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         ...replyContext,
         ...(initialSessionEntry ? { initialSessionEntry } : {}),
         allowCreateSessionEntry: useFastTestBootstrap && initialSessionEntry === undefined,
@@ -775,7 +788,6 @@ async function resolveReplyFromConfig(
         resolveDefaultThinkingLevel: modelState.resolveDefaultThinkingLevel,
         provider,
         model,
-        // Inline commands do not inherit the full turn's exec overrides.
         execOverrides: undefined,
         abortedLastRun,
         skillFilter: mergedSkillFilter,
@@ -789,13 +801,12 @@ async function resolveReplyFromConfig(
     directives = inlineActionResult.directives;
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
-    const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
+    let preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
-    // Commands and directives ran above without a model; an agent turn is the first step that needs one.
     if (!model) {
       return rejectSessionPreparation(new Error(NO_MODEL_CONFIGURED_MESSAGE));
     }
-    const runAutoFallbackPrimaryProbe =
+    let runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
       (autoFallbackPrimaryProbe &&
         resolvedOpts?.operatorAuthority?.modelPolicy &&
@@ -838,10 +849,44 @@ async function resolveReplyFromConfig(
         }
         throw error;
       }
-      if (runModelState.operatorModelOverride && runModelState.model) {
+      const recording = finalized.media?.some((fact) => fact.nativeAudio);
+      if (runModelState.model && (recording || runModelState.operatorModelOverride)) {
+        if (
+          recording &&
+          (runProvider !== runModelState.provider || runModel !== runModelState.model)
+        ) {
+          runAutoFallbackPrimaryProbe = undefined;
+        }
         runProvider = runModelState.provider;
         runModel = runModelState.model;
       }
+    }
+    const runRuntime = resolveEffectiveAgentRuntime({
+      cfg,
+      provider: runProvider,
+      modelId: runModel,
+      agentId,
+      sessionKey: runtimePolicySessionKey,
+      sessionEntry,
+    });
+    const thinkingModel = findModelInCatalog(
+      runModelState.allowedModelCatalog,
+      runProvider,
+      runModel,
+    );
+    const preparedModelProfile = prepareProvisionalModelProfile({
+      sessionEntry,
+      config: cfg,
+      agentId,
+      provider: runProvider,
+      modelId: runModel,
+      wireModelId: thinkingModel?.id,
+      selectedModel: thinkingModel,
+      modelParams: thinkingModel?.params,
+      runtime: runRuntime,
+      policy: resolveProviderModelProfilePolicy({ provider: runProvider }),
+    });
+    if (runAutoFallbackPrimaryProbe) {
       resolveRunModelLevels = await createReplyProbeModelLevelResolver({
         modelState: runModelState,
         abortSignal: resolvedOpts?.abortSignal,
@@ -854,16 +899,16 @@ async function resolveReplyFromConfig(
           agentEntry?.reasoningDefault != null || agentCfg?.reasoningDefault != null,
       });
     }
-    const modelLevels = await resolveRunModelLevels();
+    const modelLevels = await resolveRunModelLevels(preparedModelProfile);
 
     let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
       ? new Map(
           (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
+            fact.path && isWorkspaceMediaCandidate(fact) ? [[index, fact.path] as const] : [],
           ),
         )
       : new Map<number, string>();
-    // Already-staged facts or SDK projections must remain a single-stage contract.
+    let unavailableMediaIndexes: ReadonlySet<number> | undefined;
     if (
       !useFastTestBootstrap &&
       sessionKey &&
@@ -871,10 +916,22 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
+      // Direct callers can derive a key during session preparation. Reserve the
+      // same source a queued follow-up will consume before staging its files.
+      if (!source.input) {
+        source = await prepareReplySourceInput(
+          { ...ctx, AgentId: agentId, SessionKey: sessionKey },
+          cfg,
+          preparedReplyOpts,
+        );
+        preparedReplyOpts = source.options;
+      }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+          run: preparedReplyOpts,
+          sourceInput: source.input,
           ctx,
           sessionCtx,
           cfg,
@@ -884,11 +941,14 @@ async function resolveReplyFromConfig(
           sessionEntry: stagingSessionEntry,
           skillFilter: preparedReplyOpts?.skillFilter,
           skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
+          abortSignal: preparedReplyOpts?.abortSignal,
+          awaitSessionDiffBaseline: preparedReplyOpts?.awaitSessionDiffBaseline,
         }),
       );
       stagedAttachmentPaths = stageResult.staged;
+      unavailableMediaIndexes = stageResult.unavailable?.size
+        ? new Set(stageResult.unavailable.keys())
+        : undefined;
     }
 
     if (
@@ -898,6 +958,7 @@ async function resolveReplyFromConfig(
         cfg,
         agentId,
         sessionKey,
+        runtimePolicySessionKey,
         sessionCtx,
         workspaceDir,
         stagedAttachmentCount: stagedAttachmentPaths.size,
@@ -906,7 +967,7 @@ async function resolveReplyFromConfig(
         modelProvider: runProvider,
         modelId: runModel,
         operatorProfileId: resolvedOpts?.operatorAuthority?.profileId,
-        toolsAllow: resolvedOpts?.toolsAllow,
+        toolsAllow: readToolGrant(resolvedOpts),
         sessionEntry,
       }))
     ) {
@@ -920,8 +981,11 @@ async function resolveReplyFromConfig(
     const replyResult = await traceGetReplyPhase("reply.run_prepared_reply", () =>
       runPreparedReply({
         ...directiveResult.result,
+        ...(selectPreparedLinks ? { selectPreparedLinks } : {}),
+        ...(unavailableMediaIndexes ? { unavailableMediaIndexes } : {}),
         ctx,
         sessionCtx,
+        runtimePolicySessionKey,
         conversation,
         ...replyContext,
         agentCfg,
@@ -931,6 +995,7 @@ async function resolveReplyFromConfig(
         ...modelLevels,
         modelState: runModelState,
         provider: runProvider,
+        preparedModelProfile: modelLevels.preparedModelProfile ?? preparedModelProfile,
         model: runModel,
         ...(hasResolvedTurnModelOverride &&
         turnAuthProfile?.provider === runProvider &&
@@ -942,7 +1007,6 @@ async function resolveReplyFromConfig(
           : requestedRouteResolution,
         typing,
         opts: queueModeOverride ? { ...preparedReplyOpts, queueModeOverride } : preparedReplyOpts,
-        // The runner falls back to this model id; without a configured model the run's own applies.
         defaultModel: defaultModel ?? runModel,
         timeoutMs,
         isNewSession,
@@ -964,4 +1028,3 @@ async function resolveReplyFromConfig(
     }
   }
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

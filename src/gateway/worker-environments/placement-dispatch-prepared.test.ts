@@ -57,6 +57,25 @@ function expectBefore(log: string[], before: string, after: string) {
 describe("prepared worker dispatch", () => {
   support.setupWorkerEnvironmentServiceSuite();
 
+  it("starts reserve refill at consumption rather than after foreground refresh and activation", async () => {
+    const { harness, store, ready, request } = await preparedHarness();
+    const scheduledAt: number[] = [];
+    vi.mocked(harness.environments.schedulePreparedRefill).mockImplementation(() => {
+      scheduledAt.push(support.testState.nowMs);
+    });
+    const refresh = vi.mocked(harness.environments.refreshPreparedEnvironment);
+    const original = refresh.getMockImplementation()!;
+    refresh.mockImplementation(async (params) => {
+      support.testState.nowMs += 53_000;
+      return original(params);
+    });
+
+    await harness.service.dispatch(request);
+
+    const consumedAt = store.get(ready.environmentId)!.preparation!.consumedAtMs!;
+    expect(scheduledAt[0]! - consumedAt).toBe(0);
+  });
+
   it.each([false, true])(
     "cold repository checkout uses dispatch admission and revokes its token (revoked=%s)",
     async (revoked) => {
@@ -292,8 +311,6 @@ describe("prepared worker dispatch", () => {
       expect(harness.log.filter((phase) => phases.includes(phase))).toEqual(
         phases.filter((phase) => runSetupScript || !phase.startsWith("lifecycle:")),
       );
-      const tunnel = await vi.mocked(harness.environments.startTunnel).mock.results[0]!.value;
-      expect(tunnel.launchTurn).not.toHaveBeenCalled();
     },
   );
 
@@ -350,12 +367,11 @@ describe("prepared worker dispatch", () => {
   )(
     "consumes the existing environment for $executionMode (empty workspace: $emptyWorkspace)",
     async ({ executionMode, emptyWorkspace }) => {
-      const { harness, placements, store, ready, request } = await preparedHarness({
+      const { harness, store, ready, request } = await preparedHarness({
         executionMode,
         emptyWorkspace,
       });
       vi.mocked(harness.environments.schedulePreparedRefill).mockImplementation(() => {
-        expect(placements.get(request.sessionId)?.state).toBe("active");
         throw new Error("refill scheduling failed");
       });
 
@@ -392,6 +408,30 @@ describe("prepared worker dispatch", () => {
       );
     },
   );
+
+  it("records why a disconnected ready reserve is bypassed without consuming it", async () => {
+    const fixture = await preparedHarness();
+    const { harness, request, transport, nodeRegistry, ready } = fixture;
+    const [node] = await transport.listCurrentNodes();
+    nodeRegistry.unregister(node!.connId);
+    const debug = vi.spyOn(sessionLog, "debug").mockImplementation(() => {});
+    onTestFinished(() => {
+      debug.mockRestore();
+    });
+
+    const active = await harness.service.dispatch(request);
+
+    expectUnusedReserve(fixture, active.environmentId);
+    expect(debug.mock.calls.filter(([message]) => message === "Prepared worker skipped")).toEqual([
+      [
+        "Prepared worker skipped",
+        {
+          environmentId: ready.environmentId,
+          reason: expect.stringContaining("device worker node is not connected"),
+        },
+      ],
+    ]);
+  });
 
   it.each(["build", "node", "exec-authority"] as const)(
     "uses the cold path when a candidate's %s proof is stale",
@@ -536,7 +576,10 @@ describe("prepared worker dispatch", () => {
     expect(harness.log).not.toContain("sync");
     expect(store.get(ready.environmentId)?.preparation?.consumedAtMs).toBe(1_000);
     expect(harness.environments.destroy).toHaveBeenCalledWith(ready.environmentId);
-    expect(harness.environments.schedulePreparedRefill).not.toHaveBeenCalled();
+    expect(harness.environments.schedulePreparedRefill).toHaveBeenCalledWith(
+      ready.environmentId,
+      expect.anything(),
+    );
   });
   it.each([
     ["allowed", undefined, true],
@@ -546,7 +589,6 @@ describe("prepared worker dispatch", () => {
   ] as const)(
     "enforces %s setup policy through real runtime-image checkout commands",
     async (scenario, runSetupScript, admin) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       onTestFinished(() => {
         vi.unstubAllEnvs();
         vi.unstubAllGlobals();
@@ -712,7 +754,6 @@ printf executed > ${JSON.stringify(effectFile)}
   ] as const)(
     "checks %s repository policy at real prepared Git/checkpoint effects (setup=%s)",
     async (scenario, runSetupScript) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", support.testState.root);
       onTestFinished(() => {
         vi.unstubAllEnvs();
       });

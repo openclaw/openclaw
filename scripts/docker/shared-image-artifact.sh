@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -77,6 +77,7 @@ is_transient_gh_api_get_error() {
     "$error_text" =~ [Nn]o[[:space:]]+such[[:space:]]+host ||
     "$error_text" =~ [Tt]emporary[[:space:]]+failure ||
     "$error_text" =~ TLS[[:space:]]+handshake[[:space:]]+timeout ||
+    "$error_text" == "unexpected end of JSON input" ||
     "$error_text" =~ [Uu]nexpected[[:space:]]+EOF ||
     "$error_text" =~ (^|[^0-9])429([^0-9]|$) ||
     "$error_text" =~ [Rr]ate[[:space:]-]*limit ||
@@ -91,8 +92,8 @@ gh_api_get_with_retry() {
   case "$not_found_policy" in
     fail-fast) ;;
     retry-fresh-artifact)
-      # Artifact metadata can briefly lag upload completion. Keep 404 retries confined
-      # to that fresh-object read so producer tuple and authentication failures stay immediate.
+
+
       if [[ ! "$endpoint" =~ ^repos/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/artifacts/[1-9][0-9]*$ ]]; then
         fail "$label cannot retry 404 responses for this GitHub API endpoint."
       fi
@@ -108,7 +109,7 @@ gh_api_get_with_retry() {
   for attempt in 1 2 3; do
     : > "$response_file"
     : > "$error_file"
-    # Bound stalled requests even when gh ignores TERM, so the retry loop can progress.
+
     if timeout --signal=TERM --kill-after=10s 30s \
       gh api --method GET "$endpoint" > "$response_file" 2> "$error_file"; then
       cat "$response_file"
@@ -206,7 +207,7 @@ verify_uploaded_artifact() {
     <<< "$attempt_json" >/dev/null ||
     fail "$artifact_label producer run attempt does not match the immutable tuple."
 
-  # Metadata consumers share this verified response only after both identity checks.
+
   if [[ "${7:-}" == "--json" ]]; then
     printf '%s\n' "$artifact_json"
   fi

@@ -36,7 +36,7 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
 <Accordion title="Command details">
 
 - This block configures command surfaces. For the current built-in + bundled command catalog, see [Slash Commands](/tools/slash-commands).
-- This page is a **config-key reference**, not the full command catalog. Channel/plugin-owned commands such as QQ Bot `/bot-ping` `/bot-help` `/bot-logs`, LINE `/card`, device-pair `/pair`, memory `/dreaming`, and Talk `/voice` are documented in their channel/plugin pages plus [Slash Commands](/tools/slash-commands).
+- This page is a **config-key reference**, not the full command catalog. Channel/plugin-owned commands such as QQ Bot `/bot-ping` `/bot-help` `/bot-logs`, LINE `/card`, device-pair `/pair`, and Talk `/voice` are documented in their channel/plugin pages plus [Slash Commands](/tools/slash-commands).
 - Text commands must be **standalone** messages with leading `/`.
 - `native: "auto"` turns on native commands for Discord/Telegram, leaves Slack off.
 - `nativeSkills: "auto"` turns on native skill commands for Discord/Telegram, leaves Slack off.
@@ -50,8 +50,9 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
 - `channels.<provider>.configWrites` gates config mutations per channel (default: true).
 - For multi-account channels, `channels.<provider>.accounts.<id>.configWrites` also gates writes that target that account (for example `/allowlist --config --account <id>` or `/config set channels.<provider>.accounts.<id>...`).
 - `restart: false` disables `/restart` and external `SIGUSR2` restart requests. Default: `true`.
-- `ownerAllowFrom` is the explicit owner allowlist for owner-only commands and owner-gated channel actions. It is separate from `allowFrom`.
-- A sender in `ownerAllowFrom` on a channel whose transport proves who sent the message is the Gateway owner. Its turns get the same permissions as the owner's Control UI turns, including operator tools and pull request actions. These channels prove the sender: Discord, Telegram, Slack (Socket Mode and HTTP Events; not relay mode), Signal, WhatsApp, Matrix, Microsoft Teams, Google Chat, Mattermost, X, LINE, Nextcloud Talk, Zalo, Zalo Personal, Synology Chat, Nostr, Buzz, Twitch and ClickClack. On other channels (for example iMessage, whose path also carries SMS, IRC or SMS), the listed sender keeps owner-only commands and tools but gets no operator permissions; for operator work, use the Control UI, Discord or Telegram. A channel identity linked to a user profile with operator access keeps that profile's Control UI permissions instead.
+- `ownerAllowFrom` is the explicit owner allowlist for owner-only commands and owner-gated channel actions. It is separate from `allowFrom`. Feishu operator permissions require the sender's Open ID (`ou_...`); alternate user IDs keep ordinary allowlist matching.
+- A sender in `ownerAllowFrom` on a channel whose transport proves who sent the message is the Gateway owner. Its turns get the same permissions as the owner's Control UI turns, including operator tools and pull request actions. These channels prove the sender: Discord, Feishu, Telegram, Slack (Socket Mode and HTTP Events; not relay mode), Signal, WhatsApp, Matrix, Microsoft Teams, Google Chat, Mattermost, X, LINE, Nextcloud Talk, Zalo, Zalo Personal, Synology Chat, Nostr, Buzz, Twitch and ClickClack. On other channels (for example iMessage, whose path also carries SMS, IRC or SMS), the listed sender keeps owner-only commands and tools but gets no operator permissions; for operator work, use the Control UI, Discord or Telegram. A listed sender stays the owner when its channel identity is also linked to a user profile. A linked identity that is not listed gets its profile's Control UI permissions.
+- FaceTime callers use `facetime:<handle>` entries (a lowercase email address, or a phone number with only `+` and digits). A listed caller gets owner tools in its voice consults; a caller only in the FaceTime plugin's `allowedCallers` can call but is not the owner. See [FaceTime](/plugins/facetime).
 - `allowFrom` is per-provider. When set, it is the **only** authorization source for commands and directives. Exception: Gateway clients admitted with `operator.admin` pass it, because they can edit `allowFrom` themselves.
 - When `allowFrom` is unset, command authorization follows channel allowlists and pairing state. Access-group entries in channel allowlists are resolved automatically.
 - Command docs map:
@@ -60,6 +61,5 @@ The `commands.*` block: which chat command surfaces are registered, and who may 
   - QQ Bot commands: [QQ Bot](/channels/qqbot)
   - pairing commands: [Pairing](/channels/pairing)
   - LINE card command: [LINE](/channels/line)
-  - memory dreaming: [Dreaming](/concepts/dreaming)
 
 </Accordion>

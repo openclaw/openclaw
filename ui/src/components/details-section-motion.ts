@@ -7,7 +7,6 @@ type DetailsSectionMotion = {
   reduced: boolean;
 };
 
-/** Shared painted transition; each native disclosure retains its choice and lifecycle. */
 export function animateDetailsSection(body: HTMLElement, motion: DetailsSectionMotion) {
   const to = {
     height: `${motion.height}px`,

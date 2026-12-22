@@ -17,7 +17,7 @@ OpenClaw people page: https://www.openclaw.org/people
 
 ## How to Contribute
 
-1. **Bugs & small fixes** → Open a PR!
+1. **Bugs & small fixes** → Open a PR, if the bug fails in real use or a maintainer accepted the issue. See [Fix problems people actually hit](#fix-problems-people-actually-hit).
 2. **New features / architecture** → Start a [GitHub Issue](https://github.com/openclaw/openclaw/issues/new/choose) or ask in Discord first. Most features are not accepted and should be third party plugins instead using our plugin SDK.
 3. **Refactor-only PRs** → Don't open a PR. We are not accepting refactor-only changes unless a maintainer explicitly asks for them as part of a concrete fix.
 4. **Test/CI-only PRs for known `main` failures** → Don't open a PR. The Maintainer team is already tracking those failures, and PRs that only tweak tests or CI to chase them will be closed unless they are required to validate a new fix.
@@ -36,7 +36,16 @@ Start from this routing map before creating GitHub items:
 | Security vulnerability                                   | See [Report a Vulnerability](#report-a-vulnerability) below                                                      | Do not file public issues for private security reports                                                              |
 | PR for an existing or newly filed issue                  | Use the [PR template](.github/pull_request_template.md)                                                          | Visible `Closes #<issue>` or `Related: #<issue>`, problem, shipped solution, user impact, validation evidence       |
 
-For agent-authored or otherwise non-trivial work, create or reuse the issue first, then open the PR against it. Bugs and very small fixes may go straight to PR, but still link existing context when it exists and fill out the PR template.
+For agent-authored or otherwise non-trivial work, create or reuse the issue first, then open the PR against it. Bugs and very small fixes may go straight to PR when they meet the rule below, but still link existing context when it exists and fill out the PR template.
+
+### Fix problems people actually hit
+
+A bug-fix PR needs one of:
+
+- **A real failure:** an issue from someone who hit it, or your own report with the OpenClaw version, steps, and logs or output from a real run. A linked issue is not evidence by itself; reviewers judge the report inside it.
+- **A maintainer-accepted issue:** for problems you can't show failing in a real run, such as ones found by reading code ("this could truncate an emoji", "this input is not validated"), open an issue and wait for a maintainer to accept it before opening the PR.
+
+How you found the bug doesn't matter; whether it fails for real does. PRs with neither are closed without review, however correct the code is.
 
 Do not guess who to tag. Let issue forms, labels/automation, and `.github/CODEOWNERS` route the work. Mention a maintainer only when an owned path or documented responsibility is directly relevant and you need a decision; otherwise rely on normal review. For coordinated change sets, ask in **#clawtributors** before opening more than the PR limit.
 
@@ -50,8 +59,11 @@ For coordinated change sets that genuinely need more than 20 PRs, join the **#cl
 
 Run `pnpm install --frozen-lockfile` from the workspace root. Source checkouts use
 pnpm's isolated linker, which keeps dependencies in `node_modules/.pnpm` and links
-them into each workspace package. On supported macOS volumes, this also lets pnpm
-reuse whole-package APFS clones instead of importing every file separately.
+them into each workspace package. The workspace pins pnpm's project virtual store,
+so a user-level `virtualStoreType: global` setting does not apply to source
+checkouts; the build requires dependencies inside the checkout. On supported
+macOS volumes, this also lets pnpm reuse whole-package APFS clones instead of
+importing every file separately.
 
 Installation also prepares Kysely declarations from the SQL schemas in `src/state`.
 The generated files live in ignored `.artifacts/kysely/`; build, typecheck,
@@ -82,8 +94,8 @@ must declare their own development dependencies rather than rely on hoisting.
 
 ## Before You PR
 
-- Use **Node 24.22.1+ LTS** or **Node 26.12.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
-- Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://docs.openclaw.ai/ci/pipeline#test-runtime-selection) for CI policy.
+- Use **Node 24.24.0+ LTS** or **Node 26.15.1+** for source checkouts. Compatible Node 24.16.0+ on 24.x and 26.1.0+ also work with safe SQLite, but warn about missing security patches. Older Node releases can truncate SQLite TEXT reads; Node 22, 23, and 25 are unsupported. See [Node install guidance](docs/install/node.md).
+- Local tests and `pnpm dev` use the pinned OpenClaw Bun fork. See [local development tools](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork) for supported platforms, automatic staging, runtime/tool overrides, and fallbacks, and [CI runtime selection](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#test-runtime-selection) for CI policy.
 - Test locally with your OpenClaw instance
 - An explicit maintainer repair-and-land request covers internal database scheduling, admission, and lifecycle decisions. The implementer owns the design and its verification. Get separate design acceptance when changing public contracts, schemas, durability, retention, or permissions; see the [database schema review checkpoint](docs/reference/database-schemas.md#review-checkpoint-for-material-changes).
 - External PRs must describe the user, product, or operational problem in **What Problem This Solves** and include useful validation in **Evidence**. Focused tests, CI results, screenshots, recordings, terminal output, live observations, redacted logs, and artifact links all count. Reviewers will inspect the code, tests, and CI; use the PR body to explain intent and make validation easy to understand.
@@ -99,7 +111,7 @@ must declare their own development dependencies rather than rely on hoisting.
 - Keep PRs takeover-ready: open them from a branch maintainers can push to. For fork PRs, leave GitHub's **Allow edits by maintainers** option enabled so maintainers can finish urgent fixes or merge prep when needed. If GitHub shows **Allow edits and access to secrets by maintainers**, enable it only when that workflow/secrets access is acceptable and say so in the PR.
 - Do not edit the generated `CHANGELOG.md` index or release-owned `CHANGELOG/**` entries and contribution records in normal PRs or at merge. Initial changelogs are generated at release time from merged PRs and commits; keep release-note context in PR bodies or commit messages until then. Explicit release-docs publication changes follow the [release artifact procedure](.agents/skills/openclaw-changelog-update/SKILL.md#post-release-docs-mirrors).
 - Run focused tests for touched code (`pnpm test <file> --maxWorkers=1`) and targeted typecheck, lint, and format checks. Build when the change affects build output or package boundaries. Open a ready PR once required builds and focused proof pass; PR CI runs the full suite. When build capacity is unavailable, follow the [draft/CI proof policy](.agents/skills/openclaw-testing/SKILL.md#proof-policy) before publication. A draft does not waive the build.
-- When adding a maintained standalone command or dynamically loaded child, keep Knip's graph aligned with the real execution path. A command invoked by a package script, workflow, Docker scenario, or documentation—or a child executed as a spawned, preloaded, or worker process entrypoint through an exact path—is an exact Knip entry (`repositoryScriptEntries` in `config/knip.config.ts` for root repository scripts). When a child is instead reached as a computed module edge from a parent, use the existing source-derived consumer projection that owns that edge, such as `config/knip-dynamic-consumers.mjs` for root scripts; do not declare the child as an independent root solely to suppress a finding or mask it with an ignore or wildcard. Run `pnpm deadcode:unused-files` on the exact candidate; `pnpm check:changed` and [ordinary PR CI](docs/ci/scope-and-routing/selection.md#pr-vs-hourly-vs-release) do not run this unused-file proof. If unrelated existing findings keep the aggregate scan red, verify and report whether your owned paths appear rather than calling the aggregate a pass.
+- When adding a maintained standalone command or dynamically loaded child, keep Knip's graph aligned with the real execution path. A command invoked by a package script, workflow, Docker scenario, or documentation—or a child executed as a spawned, preloaded, or worker process entrypoint through an exact path—is an exact Knip entry (`repositoryScriptEntries` in `config/knip.config.ts` for root repository scripts). When a child is instead reached as a computed module edge from a parent, use the existing source-derived consumer projection that owns that edge, such as `config/knip-dynamic-consumers.mjs` for root scripts; do not declare the child as an independent root solely to suppress a finding or mask it with an ignore or wildcard. Run `pnpm deadcode:unused-files` on the exact candidate; `pnpm check:changed` and [ordinary PR CI](contributing/ci/scope-and-routing/selection.md#pr-vs-hourly-vs-release) do not run this unused-file proof. If unrelated existing findings keep the aggregate scan red, verify and report whether your owned paths appear rather than calling the aggregate a pass.
 - After PR CI fails, run `pnpm test:ci-failed <pr>` and read the failure classification. Fix new failures, use `pnpm test:ci-failed <pr> --run` until those pass locally, then push once. Do not rerun CI just to chase green or run the full local suite. Pre-existing failures follow the [failure-table landing rule](.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
 - For iterative local commits after running equivalent targeted validation for the touched surface, `git commit --no-verify` skips commit hooks.
 - For extension/plugin changes, run the fast local lane first:
@@ -114,7 +126,7 @@ must declare their own development dependencies rather than rely on hoisting.
   - `node --import tsx scripts/check-sdk-package-extension-import-boundary.mts --json` for `src/plugin-sdk/**` and `packages/**`
   - `node --import tsx scripts/check-test-helper-extension-import-boundary.mts --json` for `test/helpers/**`
 - Shared test helpers must use `src/test-utils/bundled-plugin-public-surface.ts` instead of repo-relative `extensions/**` imports. Keep plugin-local deep mocks inside the owning bundled plugin package.
-- Local review is strongly encouraged for contributors: use autoreview or optional local ClawSweeper. Follow the [local review route](https://docs.openclaw.ai/reference/pull-request-review-flow#local-review-before-a-pr) for public setup, maintainer requirements, and review evidence. Address actionable findings before asking for review.
+- Local review is strongly encouraged for contributors: use autoreview or optional local ClawSweeper. Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr) for public setup, maintainer requirements, and review evidence. Address actionable findings before asking for review.
 - Do not submit refactor-only PRs unless a maintainer explicitly requested that refactor for an active fix or deliverable.
 - Do not submit test or CI-config fixes for failures already red on `main` CI. If a failure is already visible in the [main branch CI runs](https://github.com/openclaw/openclaw/actions), it's a known issue the Maintainer team is tracking, and a PR that only addresses those failures will be closed automatically. If you spot a _new_ regression not yet shown in main CI, report it as an issue first.
 - Do not submit test-only PRs that just try to make known `main` CI failures pass. Test changes are acceptable when they are required to validate a new fix or cover new behavior in the same PR.
@@ -137,13 +149,20 @@ changes generally require a repository admin or an active member of
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
 
-Maintain authors also qualify when all dependency-sensitive edits are release-version
-alignment in existing manifests: top-level `version` in the root, the `ai`,
-`gateway-client`, and `gateway-protocol` packages, and `extensions/*/package.json`;
-bundled plugins may also update existing `devDependencies.openclaw` and
-`peerDependencies.openclaw` release floors. This exemption does not let Maintain
-commenters approve another author's dependencies. See the
-[exact release-alignment scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
+Maintain authors also qualify when all dependency-sensitive edits update, remove,
+or reuse existing direct dependencies, update existing workspace override
+versions, remove patches, update companion lockfiles, or align release-manifest
+versions. Reuse can cross existing manifests and dependency sections when the same
+declared package and source exist at the PR merge base. Override selectors and
+package sources must stay unchanged. Patch removals must preserve retained
+registrations and may delete their now-unreferenced patch files.
+New packages, override additions/removals or selector changes, dependency source
+changes, patch additions or edits, and other workspace policy changes still require
+admin or SecOps approval.
+All versions of controlled `@openclaw/*` packages are exempt from the release-age
+cooldown; third-party dependencies retain it. This exemption does not let
+Maintain commenters approve another author's dependencies. See the
+[exact dependency-review scope](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks).
 
 Wait for the guard notice to show the current PR commit, then post the applicable
 command on its own line in a new PR comment. Use only command lines in that
@@ -174,12 +193,12 @@ Normal project review and release-owner requirements still apply.
 The existing maintainer CI bypass can override a missing command approval, but
 does not bypass the separate code-owner review requirement.
 
-See [security review checks](https://docs.openclaw.ai/ci/pipeline#security-review-checks)
+See [security review checks](https://github.com/openclaw/openclaw/blob/main/contributing/ci/pipeline.md#security-review-checks)
 for check behavior and enforcement setup.
 
 ## Local commit hook
 
-`pnpm format` and the formatting hook share the [local development tool selector](https://docs.openclaw.ai/reference/test/local#openclaw-bun-fork).
+`pnpm format` and the formatting hook share the [local development tool selector](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/local.md#openclaw-bun-fork).
 Use `OPENCLAW_FORMAT_TOOL=oxfmt pnpm format` to force oxfmt. The linked reference
 covers the pinned fork, supported platforms, overrides, fallbacks, and CI parity.
 Dedicated artifact formatters are listed in the [formatter caller inventory](scripts/README.md#formatting-and-lint-selection).
@@ -219,7 +238,7 @@ enforcement: bypassing or disabling hooks also bypasses this check.
 
 ## Review Conversations Are Author-Owned
 
-After your PR receives Barnacle, ClawSweeper, or maintainer feedback, read the [pull request review flow](https://docs.openclaw.ai/reference/pull-request-review-flow) for how to interpret rank-up moves, proof guidance, re-review requests, and review conversation follow-up.
+After your PR receives Barnacle, ClawSweeper, or maintainer feedback, read the [pull request review flow](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md) for how to interpret rank-up moves, proof guidance, re-review requests, and review conversation follow-up.
 
 ## Control UI
 
@@ -236,8 +255,8 @@ Please include in your PR:
 
 - [ ] Include a concise **Evidence** section with the most useful validation. Reviewers will inspect the code, tests, and CI rather than relying on the PR body alone.
 - [ ] Confirm you understand what the code does
-- [ ] Follow the [local review route](https://docs.openclaw.ai/reference/pull-request-review-flow#local-review-before-a-pr), address actionable findings, and record the outcome or unavailable-tool gap
-- [ ] Follow the [pull request review flow](https://docs.openclaw.ai/reference/pull-request-review-flow) after Barnacle, ClawSweeper, or maintainer feedback
+- [ ] Follow the [local review route](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md#local-review-before-a-pr), address actionable findings, and record the outcome or unavailable-tool gap
+- [ ] Follow the [pull request review flow](https://github.com/openclaw/openclaw/blob/main/contributing/reference/pull-request-review-flow.md) after Barnacle, ClawSweeper, or maintainer feedback
 
 AI PRs are first-class citizens here and follow the same quality and review standards as any other PR.
 

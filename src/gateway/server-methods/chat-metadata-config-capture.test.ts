@@ -40,7 +40,6 @@ test("bounds source projection work after neutral reload", async () => {
       providers: { [provider]: { api, baseUrl: "https://fixture.invalid/v1", models: [] } },
     },
   };
-  // Making an existing resolved default explicit changes source, not runtime policy.
   setRuntimeConfigSnapshot(config, { ...config, gateway: {} });
   const harness = createChatMetadataHarness(config, { useDefaultProjection: true });
   let current = true;

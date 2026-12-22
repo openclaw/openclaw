@@ -6,7 +6,7 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { isPidAlive } from "../shared/pid-alive.js";
 import { execNodeEvalSync } from "../test-utils/node-process.js";
@@ -108,6 +108,42 @@ describe("directory watch host", () => {
     }
   });
 
+  it.each([false, true])("retires a failed final watch unless readmitted (%s)", async (readmit) => {
+    const spawned = vi.spyOn(childProcess, "spawn");
+    syncBuiltinESMExports();
+    const root = tempDirs.make("directory-watch-failure-");
+    const failed = Promise.withResolvers<boolean>();
+    const ready = Promise.withResolvers<void>();
+    const missing = watchDirectory(path.join(root, "missing"), () => {});
+    const helper = spawned.mock.results[0]!.value;
+    const exited = once(helper, "exit");
+    let replacement: ReturnType<typeof watchDirectory> | undefined;
+    onTestFinished(async () => {
+      missing.close();
+      replacement?.close();
+      if (helper.exitCode === null && helper.signalCode === null) {
+        helper.kill("SIGKILL");
+      }
+      await exited;
+    });
+    missing.on("error", (_error, pathUnavailable) => {
+      missing.close();
+      if (readmit) {
+        replacement = watchDirectory(root, () => ready.resolve());
+      }
+      failed.resolve(pathUnavailable);
+    });
+    await expect(failed.promise).resolves.toBe(true);
+    if (readmit) {
+      await ready.promise;
+      expect(spawned).toHaveBeenCalledTimes(1);
+      expect(helper.stdin!.writableEnded).toBe(false);
+      replacement!.close();
+    }
+    expect(helper.stdin!.writableEnded).toBe(true);
+    await exited;
+  });
+
   it("keeps observation recoverable when helper startup throws", async () => {
     vi.spyOn(childProcess, "spawn").mockImplementationOnce(() => {
       throw new Error("synthetic helper startup failure");
@@ -162,6 +198,65 @@ describe("directory watch host", () => {
     }
   });
 
+  it("reports a Windows root deletion without a filename for 8.3 and long roots", async () => {
+    const longBase = String.raw`C:\Users\runneradmin\AppData\Local\Temp`;
+    const extended = "\\\\?\\";
+    const helper = spawn(
+      process.execPath,
+      [
+        "--import",
+        fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url)),
+        "--input-type=module",
+        "--eval",
+        `import fs from "node:fs";
+        import { EventEmitter } from "node:events";
+        Object.defineProperty(process, "platform", { value: "win32" });
+        process.argv[2] = String(process.ppid);
+        fs.realpathSync.native = (target) => target.replace("RUNNER~1", "runneradmin");
+        fs.watch = (target, _options, listener) => {
+          const root = ${JSON.stringify(extended)} + target;
+          setImmediate(() => {
+            listener("rename", root + "-sibling");
+            listener("rename", root.toUpperCase());
+          });
+          return Object.assign(new EventEmitter(), { close() {} });
+        };
+        await import(${JSON.stringify(new URL("./directory-watch-host.worker.ts", import.meta.url).href)});`,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+    let output = "";
+    const processed = Promise.withResolvers<void>();
+    helper.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      output += chunk;
+      if (output.split("\n").length > 6) {
+        processed.resolve();
+      }
+    });
+    try {
+      const paths = [
+        String.raw`C:\Users\RUNNER~1\AppData\Local\Temp\openclaw-planner`,
+        `${longBase}\\openclaw-root`,
+      ];
+      helper.stdin.write(paths.map((p, id) => `${JSON.stringify({ id, path: p })}\n`).join(""));
+      await processed.promise;
+      const events = output
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      for (const [id, name] of ["openclaw-planner", "openclaw-root"].entries()) {
+        expect(events.filter((event) => event.id === id)).toEqual([
+          { id, event: "change" },
+          { id, event: "rename", filename: `${extended}${longBase}\\${name}-sibling` },
+          { id, event: "rename", filename: null },
+        ]);
+      }
+    } finally {
+      helper.stdin.end();
+      await once(helper, "exit");
+    }
+  });
+
   it("keeps native directory watchers out of the caller while forwarding their events", async () => {
     const root = tempDirs.make("directory-watch-host-");
     const watched = path.join(root, "watched");
@@ -179,7 +274,6 @@ describe("directory watch host", () => {
       expected = { ...Promise.withResolvers(), filename };
       return expected.promise;
     };
-    // Registration is asynchronous, so the live watch first invalidates the whole directory.
     const registered = nextEvent();
     const watch = watchDirectory(
       watched,
@@ -202,7 +296,6 @@ describe("directory watch host", () => {
     synchronousOpen.mockClear();
     await expect(created).resolves.toEqual(["rename", path.join("nested", "profiles")]);
 
-    // macOS retires native watches; enough move the live watch to a fresh helper.
     const siblings = await Promise.all(
       Array.from({ length: 64 }, async (_, index) => {
         const sibling = path.join(root, `sibling-${index}`);
@@ -342,8 +435,6 @@ describe("directory watch host", () => {
     },
   );
 
-  // A watch close can hold the helper's loop on fseventsd long after its caller is
-  // gone. A process that keeps the helper's pipes open models that unread input.
   it.skipIf(Boolean(process.versions.bun) || process.platform === "win32")(
     "exits after its caller dies even while its pipes stay open",
     async () => {

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import {
   type HelloOk,
   validateSessionsDescribeParams,
@@ -9,6 +10,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protoc
 import { normalizeTestText } from "../../test/helpers/normalize-text.js";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
 import { createClientTestIdentity } from "../gateway/client.test-support.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import { ChatLog } from "./components/chat-log.js";
 import { withGatewayChatConnection } from "./gateway-chat.test-support.js";
 import type { TuiEvent, TuiSessionDescription, TuiSessionList } from "./tui-backend.js";
@@ -108,12 +110,76 @@ function mockSessions(
   });
 }
 
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 describe("GatewayChatClient", () => {
+  it("opens the empty saved welcome before starting it, then renders the persisted reply", async () => {
+    const sessionKey = "agent:main:dashboard:welcome";
+    const sessionInfo = { key: sessionKey, sessionId: "saved-welcome" };
+    const generated = createDeferred<{ started: boolean }>();
+    const chatLog = new ChatLog();
+    const tui = makeTui();
+    tui.addChild(chatLog);
+    const write = vi.spyOn(tui.terminal, "write");
+    let frameAtStart = "";
+    const request = mockRequest()
+      .mockResolvedValueOnce({ sessionInfo, messages: [] })
+      .mockImplementationOnce(() => {
+        frameAtStart = write.mock.calls.map(([data]) => data).join("");
+        return generated.promise;
+      })
+      .mockResolvedValueOnce({
+        sessionInfo,
+        messages: [{ role: "assistant", content: "Welcome aboard!" }],
+      });
+    const actions = createTestSessionActions({ client: createClient(), chatLog, tui });
+    await actions.setSession(sessionKey);
+    expect(frameAtStart).toContain(sessionKey);
+    expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ["chat.history", { sessionKey, limit: 200 }],
+      ["openclaw.setup.welcome.start", { sessionKey }],
+    ]);
+    generated.resolve({ started: true });
+    await nextEventLoopTurn();
+    expect(chatLog.render(120).join("\n")).toContain("Welcome aboard!");
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.history",
+      "openclaw.setup.welcome.start",
+      "chat.history",
+    ]);
+  });
+
+  it.each([
+    ["dashboard:welcome", "saved", [{ role: "assistant", content: "Already welcomed" }]],
+    ["dashboard:other", "saved", []],
+    ["dashboard:welcome", undefined, []],
+  ] as const)(
+    "does not start a welcome for %s with identity %s and history %j",
+    async (tail, sessionId, messages) => {
+      const sessionKey = `agent:work:${tail}`;
+      const { request, client } = mockClient({
+        sessionInfo: { key: sessionKey, sessionId },
+        messages,
+      });
+      await createTestSessionActions({ client }).setSession(sessionKey);
+      expect(request.mock.calls.map(([method]) => method)).toEqual(["chat.history"]);
+    },
+  );
+
+  it("does not refresh after a welcome start no-op", async () => {
+    const sessionKey = "agent:work:dashboard:welcome";
+    const { request, client } = mockClient();
+    request
+      .mockResolvedValueOnce({ sessionInfo: { key: sessionKey, sessionId: "saved" }, messages: [] })
+      .mockResolvedValueOnce({ started: false });
+    await createTestSessionActions({ client }).setSession(sessionKey);
+    await nextEventLoopTurn();
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      "chat.history",
+      "openclaw.setup.welcome.start",
+    ]);
+  });
+
   it.each([true, false])(
     "scopes model catalogs by negotiated session support: %s",
     async (sessionScoped) => {
@@ -251,6 +317,7 @@ describe("GatewayChatClient", () => {
         expect(options).toMatchObject({
           clientName: "openclaw-tui",
           mode: "ui",
+          caps: expect.arrayContaining([GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT]),
           scopes: ["operator.admin", "operator.read", "operator.write", "operator.approvals"],
           ...remote,
           notifyOnStartupRetry: true,
@@ -317,7 +384,6 @@ describe("GatewayChatClient", () => {
     vi.spyOn(identity, "loadOrCreateDeviceIdentityAsync").mockResolvedValue(
       createClientTestIdentity("fixture-tui-proxy-device"),
     );
-    // The preceding mock test resets modules; keep client and proxy ownership together.
     const { GatewayChatClient: CurrentGatewayChatClient } = await import("./gateway-chat.js");
     const { startProxy, stopProxy } = await import("../infra/net/proxy/proxy-lifecycle.js");
     const proxyHandle = await startProxy({
@@ -407,6 +473,68 @@ describe("GatewayChatClient", () => {
     );
   });
 
+  it("shows the stored reply for display-capped history rows", async () => {
+    const preview = "a".repeat(8_000);
+    const capped = {
+      role: "assistant",
+      content: [{ type: "text", text: `${preview}\n...(truncated)...` }],
+      __openclaw: { id: "msg-long", truncated: true, reason: "display-cap" },
+    };
+    const short = { role: "assistant", content: [{ type: "text", text: "short" }] };
+    const full = {
+      role: "assistant",
+      content: [{ type: "text", text: `${preview} more text\n\nTHE END` }],
+      __openclaw: { id: "msg-long" },
+    };
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ sessionId: "session-1", messages: [capped, short] });
+    request.mockResolvedValueOnce({ ok: true, message: full });
+
+    await expect(
+      client.loadHistory({ sessionKey: "agent:main:long", limit: 50 }),
+    ).resolves.toMatchObject({ sessionId: "session-1", messages: [full, short] });
+    expectRequests(
+      request,
+      ["chat.history", { sessionKey: "agent:main:long", limit: 50 }],
+      [
+        "chat.message.get",
+        { sessionKey: "agent:main:long", sessionId: "session-1", messageId: "msg-long" },
+      ],
+    );
+  });
+
+  it("keeps a visibly marked preview when the stored reply cannot be loaded", async () => {
+    const preview = "a".repeat(8_000);
+    const capped = (id: string) => ({
+      role: "assistant",
+      content: [{ type: "text", text: `${preview}\n...(truncated)...` }],
+      __openclaw: { id, truncated: true, reason: "display-cap" },
+    });
+    const marked = (id: string, note: string) => ({
+      ...capped(id),
+      content: [{ type: "text", text: `${preview}\n...(truncated; ${note})...` }],
+    });
+    const retry = "couldn't load the full reply. Reopen the session to try again";
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ messages: [capped("huge"), capped("older"), capped("newer")] });
+    request.mockResolvedValueOnce({ ok: false, unavailableReason: "not_found" });
+    request.mockRejectedValueOnce(new Error("unknown method: chat.message.get"));
+    request.mockResolvedValueOnce({ ok: false, unavailableReason: "oversized" });
+
+    await expect(client.loadHistory({ sessionKey: "agent:main:long" })).resolves.toEqual({
+      messages: [
+        marked("huge", "the full reply is too large to show here"),
+        marked("older", retry),
+        marked("newer", retry),
+      ],
+    });
+    expect(request.mock.calls.slice(1).map(([, params]) => params)).toEqual([
+      { sessionKey: "agent:main:long", messageId: "newer" },
+      { sessionKey: "agent:main:long", messageId: "older" },
+      { sessionKey: "agent:main:long", messageId: "huge" },
+    ]);
+  });
+
   it("retries session aborts without side-run preservation on older Gateways", async () => {
     const { client, request } = mockClient();
     const result = { ok: true, aborted: true, runIds: ["run-main"] };
@@ -420,6 +548,53 @@ describe("GatewayChatClient", () => {
       ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
       ["chat.abort", { sessionKey: "main" }],
     );
+  });
+
+  it("sends /stop as the whole-session Stop", async () => {
+    const { client, request } = mockClient();
+    request.mockResolvedValueOnce({ ok: true, abortedRunId: "run-main", status: "aborted" });
+
+    await expect(client.abortSession({ sessionKey: "main", agentId: "work" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-main"],
+    });
+    expectRequests(request, [
+      "sessions.abort",
+      { key: "main", agentId: "work", clearQueued: true },
+    ]);
+  });
+
+  it("falls back to the turn Stop when the caller may not stop the whole session", async () => {
+    const { client, request } = mockClient();
+    const forbidden = new GatewayClientRequestError({
+      code: "FORBIDDEN",
+      message: "Only the session creator or an admin can manage this session.",
+    });
+    request
+      .mockRejectedValueOnce(forbidden)
+      .mockResolvedValueOnce({ ok: true, aborted: true, runIds: ["run-mine"] });
+
+    await expect(client.abortSession({ sessionKey: "main" })).resolves.toEqual({
+      ok: true,
+      aborted: true,
+      runIds: ["run-mine"],
+      turnOnly: true,
+    });
+    expectRequests(
+      request,
+      ["sessions.abort", { key: "main", clearQueued: true }],
+      ["chat.abort", { sessionKey: "main", preserveSideRuns: true }],
+    );
+  });
+
+  it("does not hide other whole-session Stop failures", async () => {
+    const { client, request } = mockClient();
+    request.mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "busy" }),
+    );
+    await expect(client.abortSession({ sessionKey: "main" })).rejects.toThrow("busy");
+    expectRequests(request, ["sessions.abort", { key: "main", clearQueued: true }]);
   });
 
   it.each([true, false])(

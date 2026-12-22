@@ -10,9 +10,19 @@ title: "Install"
 
 ## System requirements
 
-- **Node 24.16.0+ on 24.x, or 26.1.0+** (24.22.1+/26.12.1+ strongly recommended for security) - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](/install/node-compatibility)).
+- **Node 24.16.0+ on 24.x, or 26.1.0+** (24.24.0+/26.15.1+ strongly recommended for security) - Node 26 is recommended; the installer provisions Node 26 on macOS and Node 24 LTS on Linux when Node is missing (see [Node.js compatibility](/install/node-compatibility)).
 - **macOS, Linux, or Windows** - Windows users can start with the native Windows Hub app, the PowerShell CLI installer, or a WSL2 Gateway. See [Windows](/platforms/windows).
 - `pnpm` is only needed if you build from source.
+
+<Note>
+Git installs (`--install-method git`) build from source. The current full-build
+guard requires at least a 4352 MiB Node heap, plus memory for native bundling and
+other build stages; a 4 GiB machine or container cannot meet the default budget.
+The roughly 4.7 GB runtime-bundling peak reported by the guard is not a total-memory
+guarantee for the entire build. On smaller hosts, use the default npm installer
+below, which installs prebuilt OpenClaw JavaScript. For containers, increase the
+container memory limit; extra host RAM alone does not raise it.
+</Note>
 
 ## Download the desktop app
 
@@ -24,10 +34,11 @@ Prefer a normal app download over the CLI? OpenClaw ships desktop companions:
   - All Hub releases: [Windows Hub releases page](https://github.com/openclaw/openclaw-windows-node/releases/latest)
 - **macOS**: the [macOS menu bar app](/platforms/macos) — download the `OpenClaw-<version>.dmg` (preferred) or `.zip` asset from [OpenClaw GitHub releases](https://github.com/openclaw/openclaw/releases), then install and launch **OpenClaw.app**. See the [macOS app page](/platforms/macos) for details, including what to do when the newest release ships no macOS asset.
 
-On Windows, the cross-platform [Tauri desktop app](/platforms/windows#backup-tauri-desktop-app)
-is the backup option. Its `OpenClaw-<version>-windows-x86_64.exe` installer ships
-in regular [OpenClaw releases](https://github.com/openclaw/openclaw/releases)
-and can set up a local Windows Gateway with bundled Bun or connect remotely.
+Stable Windows downloads for the cross-platform
+[Tauri desktop app](/platforms/windows#backup-tauri-desktop-app) are **paused**.
+Regular OpenClaw releases do not currently include its
+`OpenClaw-<version>-windows-x86_64.exe` installer. Use Windows Hub above, the
+PowerShell installer below, or [WSL2](/platforms/windows#wsl2-gateway) instead.
 
 Both native desktop apps can provision a local Gateway during first-run setup, or connect to an existing remote Gateway.
 
@@ -221,7 +232,13 @@ curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -
 ## Verify the install
 
 ```bash
-openclaw --version      # confirm the CLI is available
+openclaw --version
+```
+
+If you skipped onboarding, run `openclaw onboard` first. Once the Gateway is
+running, check your setup. Doctor may offer to repair your configuration.
+
+```bash
 openclaw doctor         # check for config issues
 openclaw gateway status # verify the Gateway is running
 ```

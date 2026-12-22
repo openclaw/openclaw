@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { watch } from "node:fs/promises";
 import { createConnection } from "node:net";
 import { dirname, join, resolve } from "node:path";
@@ -13,11 +14,11 @@ import {
 import {
   inspectFixtureStores,
   readSqliteStoreFacts,
-  restoreRaisedFloorStores,
-  snapshotFixtureStores,
 } from "../../scripts/e2e/lib/upgrade-survivor/schema-store-facts.mjs";
+import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { acquireTestPortBlock } from "../../src/test-utils/port-claims.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { createNestedGitEnv } from "../helpers/temp-repo.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const barrier = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-barrier.mjs");
@@ -54,38 +55,47 @@ function connect(port: number): Promise<string> {
 }
 
 describe("schema downgrade pre-listen barrier", () => {
-  it.each(["number", "string-options"])(
-    "parks only the exact requested TCP port (%s), leaving a real adjacent listener untouched",
-    async (form) => {
+  it.each([
+    { form: "number", release: "candidate", parked: true },
+    { form: "string-options", release: "candidate", parked: true },
+    { form: "number", release: "previous", parked: false },
+  ])(
+    "scopes the exact TCP barrier to its target root ($release, $form)",
+    async ({ form, release, parked }) => {
       const root = tempDirs.make("schema-barrier-");
       const sentinel = join(root, "sentinel.json");
+      const listening = join(root, "listening.json");
+      const target = join(root, "candidate");
+      const previous = join(root, "previous");
+      const slot = join(root, "slot");
+      mkdirSync(target);
+      mkdirSync(previous);
+      symlinkSync(join(root, release), slot);
       const claim = await acquireTestPortBlock({ offsets: [0, 1] });
       const port = claim.port;
-      const marked = sentinelAt(root, sentinel);
+      const marked = sentinelAt(root, parked ? sentinel : listening);
       const argument = form === "number" ? String(port) : `{port:'${port}',host:'127.0.0.1'}`;
-      const candidate = startNodeFixture(
-        [
-          "--import",
-          barrier,
-          "--input-type=module",
-          "--eval",
-          `
-          import { createServer } from 'node:net';
-          import { once } from 'node:events';
-          const other = createServer();
-          other.listen(${port + 1}, '127.0.0.1');
-          await once(other, 'listening');
-          createServer().listen(${argument});
-          console.log('returned-past-barrier');
-        `,
-        ],
-        {
-          ...process.env,
-          HOME: root,
-          OPENCLAW_SCHEMA_DOWNGRADE_PORT: String(port),
-          OPENCLAW_SCHEMA_DOWNGRADE_SENTINEL: sentinel,
-        },
-      );
+      const source = `
+        import { createServer } from 'node:net';
+        import { once } from 'node:events';
+        import fs from 'node:fs';
+        const other = createServer();
+        other.listen(${port + 1}, '127.0.0.1');
+        await once(other, 'listening');
+        const exact = createServer();
+        exact.listen(${argument});
+        await once(exact, 'listening');
+        fs.writeFileSync(${JSON.stringify(listening)}, JSON.stringify({pid:process.pid,port:${port}}));
+      `;
+      writeFileSync(join(target, "gateway.mjs"), source);
+      writeFileSync(join(previous, "gateway.mjs"), source);
+      const candidate = startNodeFixture(["--import", barrier, join(slot, "gateway.mjs")], {
+        ...process.env,
+        HOME: root,
+        OPENCLAW_SCHEMA_DOWNGRADE_PORT: String(port),
+        OPENCLAW_SCHEMA_DOWNGRADE_SENTINEL: sentinel,
+        OPENCLAW_SCHEMA_DOWNGRADE_TARGET: target,
+      });
       try {
         const mark = await Promise.race([
           marked,
@@ -97,19 +107,17 @@ describe("schema downgrade pre-listen barrier", () => {
         ]);
         expect(mark).toEqual({ pid: candidate.child.pid, port });
         expect(await connect(port + 1)).toBe("connected");
-        expect(await connect(port)).toBe("ECONNREFUSED");
+        expect(await connect(port)).toBe(parked ? "ECONNREFUSED" : "connected");
+        expect(existsSync(sentinel)).toBe(parked);
+        expect(existsSync(listening)).toBe(!parked);
       } finally {
         await candidate.stop("SIGKILL");
         await claim.release();
       }
-      expect(candidate.output()).not.toContain("returned-past-barrier");
-      expect(candidate.child.signalCode).toBe("SIGKILL");
     },
   );
 });
 
-// Offline SQLite metadata fixtures exercise the controller's gate, not Gateway boot
-// or product seeding. Actual reader success remains the genuine-release E2E's job.
 function writeStore(
   file: string,
   role: "global" | "agent",
@@ -132,7 +140,6 @@ function writeStore(
         state_key TEXT PRIMARY KEY, value_json TEXT
         ${floor === undefined ? "" : ", min_reader INTEGER"}
       );
-      CREATE TABLE IF NOT EXISTS sentinel (value TEXT); INSERT INTO sentinel VALUES ('v${version}');
     `);
     db.prepare(
       `INSERT INTO schema_meta VALUES (?, ?, ?, ?${floor === undefined ? "" : ", ?"})`,
@@ -166,15 +173,23 @@ function observations(agentVersion = 7, sharedRole: "global" | "agent" = "global
   writeStore(shared, "global", 4, 3);
   writeStore(agent, "agent", 6, null);
   writeStore(lazy, "agent", 6);
-  // Native snapshots with a live-store basename are not additional owners.
   writeStore(join(state, "snapshots", "old", "openclaw.sqlite"), "global", 1);
-  const baseline = join(root, "baseline");
-  const before = snapshotFixtureStores(state, baseline);
+  const before = inspectFixtureStores(state, join(root, "before-candidate"));
   expect(before).toHaveLength(3);
   writeStore(shared, sharedRole, 5, 3);
   writeStore(agent, "agent", agentVersion, null);
   const after = inspectFixtureStores(state, join(root, "post-candidate"));
-  return { root, state, shared, agent, baseline, before, after };
+  const rollbackState = join(root, "rolled-back");
+  writeStore(join(rollbackState, "state", "openclaw.sqlite"), "global", 5, 3);
+  writeStore(
+    join(rollbackState, "agents", "ops", "agent", "openclaw-agent.sqlite"),
+    "agent",
+    6,
+    null,
+  );
+  writeStore(join(rollbackState, "agents", "lazy", "agent", "openclaw-agent.sqlite"), "agent", 6);
+  const rolledBack = inspectFixtureStores(rollbackState, join(root, "after-rollback"));
+  return { before, after, rolledBack };
 }
 
 describe("schema downgrade controller classification", () => {
@@ -199,102 +214,135 @@ describe("schema downgrade controller classification", () => {
     });
   });
 
-  it("does not claim a reader pass from valid candidate metadata alone", () => {
-    const facts = observations();
+  it.each(["neither", "rollback", "smoke"])(
+    "keeps the gate pending until rollback facts and reader smoke both arrive (%s)",
+    (available) => {
+      const { before, after, rolledBack } = observations();
+      const receipt = classifySchemaDowngrade({
+        before,
+        after,
+        schemaVersions: targets,
+        rolledBack: available === "rollback" ? rolledBack : undefined,
+        smoke: available === "smoke" ? { status: "passed" } : null,
+      });
+      expect(receipt.structuralFailures).toEqual([]);
+      expect(receipt.compatibilityFailures).toEqual([]);
+      expect(receipt.gate).toMatchObject({ enforced: true, passed: false, result: "pending" });
+    },
+  );
+
+  it("rejects invalid committed floor metadata", () => {
+    const root = tempDirs.make("schema-store-invalid-");
+    const file = join(root, "store.sqlite");
+    writeStore(file, "global", 42, 43);
+    expect(() => readSqliteStoreFacts(file)).toThrow("Invalid min_reader");
+  });
+
+  it("passes mixed-store rollback facts without requiring an explicit floor declaration", () => {
     const receipt = classifySchemaDowngrade({
-      ...facts,
+      ...observations(),
       schemaVersions: targets,
-      readerFloorSupported: true,
+      smoke: { status: "passed" },
     });
     expect(receipt.structuralFailures).toEqual([]);
     expect(receipt.compatibilityFailures).toEqual([]);
-    expect(receipt.gate).toMatchObject({ enforced: true, passed: false, result: "pending" });
-  });
-
-  it("rejects invalid floor metadata and an unraised store changed after observation", () => {
-    const root = tempDirs.make("schema-store-invalid-");
-    const state = join(root, "state");
-    const file = join(state, "state", "openclaw.sqlite");
-    writeStore(file, "global", 42, 43);
-    expect(() => readSqliteStoreFacts(file)).toThrow("Invalid min_reader");
-    const db = new DatabaseSync(file);
-    db.exec("UPDATE config_machine_state SET min_reader=42;");
-    db.close();
-    const baseline = join(root, "baseline");
-    const before = snapshotFixtureStores(state, baseline);
-    const after = inspectFixtureStores(state, join(root, "after"));
-    writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.from("changed")]));
-    expect(() => restoreRaisedFloorStores(state, baseline, before, after)).toThrow(
-      "Unraised store changed",
+    expect(receipt.stores).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          role: "shared",
+          status: "advanced",
+          beforeFloor: 3,
+          afterFloor: 3,
+          raised: false,
+        }),
+        expect.objectContaining({
+          role: "agent",
+          status: "advanced",
+          beforeFloor: 6,
+          afterFloor: 7,
+          beforeHasMinReader: false,
+          afterHasMinReader: false,
+          raised: true,
+        }),
+        expect.objectContaining({
+          role: "agent",
+          status: "untouched",
+          beforeVersion: 6,
+          afterVersion: 6,
+        }),
+      ]),
     );
+    expect(receipt.gate).toMatchObject({ enforced: true, passed: true, result: "passed" });
   });
 
-  it.each([true, false])(
-    "classifies a T refusal after mixed-store projection using source capability, not nullable floor presence (%s)",
-    (readerFloorSupported) => {
+  it.each([
+    { store: "ops", field: "version", value: 7 },
+    { store: "ops", field: "minReader", value: 5 },
+    { store: "ops", field: "role", value: "shared" },
+    { store: "state", field: "version", value: 4 },
+    { store: "state", field: "minReader", value: 4 },
+    { store: "state", field: "role", value: "agent" },
+    { store: "state", field: "integrity", value: "corrupt" },
+  ])("rejects wrong final $store $field facts", ({ store, field, value }) => {
+    const facts = observations();
+    const relativePath =
+      store === "ops"
+        ? join("agents", "ops", "agent", "openclaw-agent.sqlite")
+        : join("state", "openclaw.sqlite");
+    const rolledBack = facts.rolledBack.map((fact) =>
+      fact.relativePath === relativePath ? { ...fact, [field]: value } : fact,
+    );
+    const receipt = classifySchemaDowngrade({
+      ...facts,
+      rolledBack,
+      schemaVersions: targets,
+      smoke: { status: "passed" },
+    });
+    expect(receipt.structuralFailures).toContainEqual(expect.objectContaining({ relativePath }));
+    expect(receipt.gate).toMatchObject({ enforced: true, passed: false, result: "failed" });
+  });
+
+  it.each(["retained", "removed"])(
+    "allows a candidate-created store to be %s without a T preimage",
+    (disposition) => {
       const facts = observations();
-      const kept = readFileSync(facts.shared);
-      const projection = restoreRaisedFloorStores(
-        facts.state,
-        facts.baseline,
-        facts.before,
-        facts.after,
-      );
-      expect(readFileSync(facts.shared)).toEqual(kept);
-      expect(readSqliteStoreFacts(facts.agent).version).toBe(6);
-      using restored = new DatabaseSync(facts.agent, { readOnly: true });
-      expect(
-        restored
-          .prepare("SELECT value FROM sentinel")
-          .all()
-          .map((row) => row.value),
-      ).toEqual(["v6"]);
-      const refusal = {
-        status: "failed",
-        failureKind: "compatibility",
-        failure: { message: "T refused the projected rollback store", command: undefined },
-      };
+      const root = tempDirs.make("schema-candidate-created-");
+      const state = join(root, "state");
+      writeStore(join(state, "agents", "new", "agent", "openclaw-agent.sqlite"), "agent", 7);
+      const created = inspectFixtureStores(state, join(root, "inspection"));
       const receipt = classifySchemaDowngrade({
         ...facts,
+        after: [...facts.after, ...created],
+        rolledBack: [...facts.rolledBack, ...(disposition === "retained" ? created : [])],
         schemaVersions: targets,
-        readerFloorSupported,
-        projection,
-        smoke: refusal,
+        smoke: { status: "passed" },
       });
       expect(receipt.structuralFailures).toEqual([]);
-      expect(receipt.stores).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            role: "shared",
-            status: "advanced",
-            beforeFloor: 3,
-            afterFloor: 3,
-            raised: false,
-          }),
-          expect.objectContaining({
-            role: "agent",
-            status: "advanced",
-            beforeFloor: 6,
-            afterFloor: 7,
-            beforeHasMinReader: false,
-            afterHasMinReader: false,
-            raised: true,
-          }),
-          expect.objectContaining({
-            role: "agent",
-            status: "untouched",
-            beforeVersion: 6,
-            afterVersion: 6,
-          }),
-        ]),
-      );
-      expect(receipt.compatibilityFailures).toHaveLength(1);
-      expect(receipt.gate).toMatchObject({
-        enforced: readerFloorSupported,
-        passed: !readerFloorSupported,
-        result: readerFloorSupported ? "failed" : "report-only",
+      expect(receipt.compatibilityFailures).toEqual([]);
+      expect(receipt.gate).toMatchObject({ enforced: true, passed: true, result: "passed" });
+    },
+  );
+
+  it.each([
+    { failureKind: "compatibility", category: "compatibilityFailures" },
+    { failureKind: "setup", category: "structuralFailures" },
+    { failureKind: undefined, category: "compatibilityFailures" },
+  ] as const)(
+    "fails previous-reader smoke while preserving its classification ($failureKind)",
+    ({ failureKind, category }) => {
+      const receipt = classifySchemaDowngrade({
+        ...observations(),
+        schemaVersions: targets,
+        smoke: {
+          status: "failed",
+          failureKind,
+          failure: { message: "Previous reader did not pass", command: undefined },
+        },
       });
-      expect(projection.unrestoredRaised).toEqual([]);
+      expect(receipt[category]).toContainEqual(
+        expect.objectContaining({ message: "Previous reader did not pass" }),
+      );
+      expect(receipt.gate).toMatchObject({ enforced: true, passed: false, result: "failed" });
     },
   );
 
@@ -306,28 +354,28 @@ describe("schema downgrade controller classification", () => {
     },
     { agentVersion: 7, sharedRole: "agent" as const, message: "Candidate changed the store owner" },
   ])(
-    "fails candidate metadata violations even without ReaderFloor support ($message)",
+    "fails candidate committed metadata violations ($message)",
     ({ agentVersion, sharedRole, message }) => {
       const facts = observations(agentVersion, sharedRole);
       const receipt = classifySchemaDowngrade({ ...facts, schemaVersions: targets });
       expect(receipt.structuralFailures).toContainEqual(expect.objectContaining({ message }));
-      expect(receipt.gate).toMatchObject({ enforced: false, passed: false, result: "failed" });
+      expect(receipt.gate).toMatchObject({ enforced: true, passed: false, result: "failed" });
     },
   );
 
-  it("preserves a setup-failure receipt before throwing instead of downgrading it to report-only", async () => {
+  it("preserves a setup-failure receipt before throwing", async () => {
     const root = tempDirs.make("schema-downgrade-setup-");
     const previousRoot = join(root, "previous");
-    const candidateRoot = join(root, "candidate");
     const artifacts = join(root, "artifacts");
     mkdirSync(previousRoot);
-    mkdirSync(candidateRoot);
     await expect(
       runSchemaDowngrade({
         previousRoot,
-        candidateRoot,
+        candidateTarball: join(root, "candidate.tgz"),
+        previousPrefix: join(root, "previous-install"),
         previousBuild: {},
         candidateBuild: {},
+        npmCache: join(root, "npm-cache"),
         root: join(root, "run"),
         artifacts,
         env: process.env,
@@ -336,7 +384,7 @@ describe("schema downgrade controller classification", () => {
     const receipt = JSON.parse(readFileSync(join(artifacts, "schema-downgrade.json"), "utf8"));
     expect(receipt).toMatchObject({
       result: "setup-failed",
-      gate: { enforced: false, passed: false, result: "setup-failed" },
+      gate: { enforced: true, passed: false, result: "setup-failed" },
     });
     expect(receipt.error).toContain("build-info.json");
     expect(existsSync(join(artifacts, "schema-downgrade.log"))).toBe(true);
@@ -345,6 +393,55 @@ describe("schema downgrade controller classification", () => {
 
 describe("downgrade diff selection", () => {
   const manifest = { openclaw: { schemaVersions: { state: 41, agent: 42 } } };
+  it("records every path across a large fork diff without quoting or collapsing moves", () => {
+    const cwd = tempDirs.make("schema-downgrade-diff-");
+    const env = createNestedGitEnv();
+    const git = (args: string[], input?: string) =>
+      execFileSync("git", args, { cwd, env, input, encoding: "utf8" }).trim();
+    const commit = () => {
+      git([
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-qm",
+        "fixture",
+      ]);
+      return git(["rev-parse", "HEAD"]);
+    };
+    git(["init", "-q", "--object-format=sha1"]);
+    git(["config", "diff.renames", "true"]);
+    writeFileSync(join(cwd, "package.json"), JSON.stringify(manifest));
+    writeFileSync(join(cwd, "before.txt"), "moved");
+    git(["add", "package.json", "before.txt"]);
+    const base = commit();
+
+    // Build a real fork range in the index without creating thousands of files.
+    const blob = git(["rev-parse", "HEAD:package.json"]);
+    const paths = Array.from(
+      { length: 6000 },
+      (_, i) => `src/state/${String(i).padStart(5, "0")}-${"x".repeat(169)}.test.ts`,
+    );
+    paths.push("src/state/naïve.test.ts");
+    expect(Buffer.byteLength(paths.join("\0"))).toBeGreaterThan(1024 * 1024);
+    git(["mv", "before.txt", " after.txt"]);
+    git(
+      ["update-index", "--add", "-z", "--index-info"],
+      paths.map((p) => `100644 ${blob}\t${p}\0`).join(""),
+    );
+    const head = commit();
+
+    const script = resolve("scripts/e2e/lib/upgrade-survivor/schema-downgrade-source.mjs");
+    execFileSync(resolveTestNodeExecPath(), [script, cwd, "unused.tgz", cwd, base], { cwd, env });
+    expect(JSON.parse(readFileSync(join(cwd, "downgrade-source.json"), "utf8"))).toEqual({
+      selected: false,
+      previousSource: base,
+      candidateSource: head,
+      changedPaths: [" after.txt", "before.txt", ...paths],
+    });
+  });
+
   it("selects a schema version or production migration, not test or unrelated state work", () => {
     expect(
       needsSchemaDowngrade(

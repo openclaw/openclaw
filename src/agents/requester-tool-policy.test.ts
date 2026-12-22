@@ -2,7 +2,7 @@ import path from "node:path";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { prepareReplyToolAuthority } from "../auto-reply/reply/reply-tool-authority.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
-import type { SessionEntry } from "../config/sessions/types.js";
+import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   consumeSubagentCompletionToolHandoff,
@@ -11,7 +11,9 @@ import {
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { resolvePluginHarnessToolPolicies } from "./harness/execution-environment.js";
 import { resolveRequesterToolPolicies } from "./requester-tool-policy.js";
+import type { TrustedSubagentCompletionHandoff } from "./subagents/announce/subagent-announce-handoff.js";
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
+import { isToolAllowedByPolicyName } from "./tool-policy-match.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 describe("resolveRequesterToolPolicies", () => {
@@ -404,6 +406,104 @@ describe("resolveRequesterToolPolicies", () => {
     ).toBe(false);
   });
 
+  it("runs a scheduled turn owned by a forked room session under that room's policy", async () => {
+    const room = { channel: "telegram", kind: "group" as const, id: "dev" };
+    const forkOf = (sessionKey: string) => ({
+      forkSource: { sessionKey, sessionId: `${sessionKey}-session`, conversationScope: room },
+    });
+    await writeSession("agent:main:fork:room", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:of-fork", forkOf("agent:main:fork:room"));
+    await writeSession("agent:main:project:weekly", forkOf("agent:main:telegram:group:dev"));
+    await writeSession("agent:main:fork:before-upgrade", {
+      forkSource: { sessionKey: "agent:main:telegram:group:dev", sessionId: "room-session" },
+    });
+    // A plugin projection may use the same name; it is never read as a room.
+    await writeSession("agent:main:fork:plugin-projection", {
+      conversationScope: room,
+    } as Partial<SessionEntry>);
+    const cfg = config({
+      channels: { telegram: { groups: { dev: { tools: { deny: ["exec"] } } } } },
+    });
+    const scheduled = (ownerSessionKey: string) =>
+      resolvePolicy({
+        config: cfg,
+        sessionKey: "agent:main:cron:job",
+        groupPolicySessionKey: ownerSessionKey,
+        senderPolicyMode: "never",
+      });
+
+    expect((await scheduled("agent:main:telegram:group:dev")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:room")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:fork:of-fork")).groupPolicy).toEqual({ deny: ["exec"] });
+    expect((await scheduled("agent:main:project:weekly")).groupPolicy).toEqual({
+      deny: ["exec"],
+    });
+    expect((await scheduled("agent:main:fork:before-upgrade")).groupPolicy).toBeUndefined();
+    expect((await scheduled("agent:main:fork:plugin-projection")).groupPolicy).toBeUndefined();
+  });
+
+  it("caps a run with its requesting group's policy and never with the requester's sender grants", async () => {
+    const requesting = { toolsBySender: { "*": { deny: ["exec"] }, "id:3333": {} } };
+    const own = { toolsBySender: { "*": { deny: ["read"] } } };
+    const cfg = config({ channels: { telegram: { groups: { "-100500": requesting, dev: own } } } });
+    const toolPolicyCeilingOrigin = {
+      sessionKey: "agent:main:telegram:group:-100500",
+      messageProvider: "telegram",
+      chatType: "group",
+      groupId: "-100500",
+      senderId: "3333",
+    } as const;
+    const callee = {
+      config: cfg,
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+    };
+
+    const today = await resolvePolicy(callee);
+    const capped = await resolvePolicy({ ...callee, toolPolicyCeilingOrigin });
+    const cappedGroup = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin,
+    });
+
+    expect(today.groupPolicy).toBeUndefined();
+    expect(capped.groupPolicy).toEqual({ deny: ["exec"] });
+    expect(capped.senderPolicy).toEqual(today.senderPolicy);
+    expect(cappedGroup.groupPolicy).toEqual({ deny: ["read", "exec"] });
+  });
+
+  it("treats an empty allowlist as no limit when a requesting group caps a run", async () => {
+    const cfg = config({
+      channels: {
+        telegram: {
+          groups: {
+            "-100500": { tools: { allow: ["read"] } },
+            dev: { tools: { allow: [], deny: ["write"] } },
+          },
+        },
+      },
+    });
+    const capped = await resolvePolicy({
+      config: cfg,
+      sessionKey: "agent:main:telegram:group:dev",
+      messageProvider: "telegram",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:telegram:group:-100500",
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "-100500",
+      },
+    });
+
+    expect(isToolAllowedByPolicyName("read", capped.groupPolicy)).toBe(true);
+    expect(isToolAllowedByPolicyName("write", capped.groupPolicy)).toBe(false);
+    expect(isToolAllowedByPolicyName("exec", capped.groupPolicy)).toBe(false);
+  });
+
   it("does not re-resolve group sender policy for a verified child", async () => {
     const parentSessionKey = "agent:main:telegram:group:dev";
     const childSessionKey = "agent:main:subagent:group-child";
@@ -547,6 +647,61 @@ describe("resolveRequesterToolPolicies", () => {
     expect(result.senderPolicy).toBeUndefined();
     const controllerResult = await resolvePolicy({ sessionKey: controllerSessionKey, ...handoff });
     expectCurrentSource(controllerResult);
+  });
+
+  it("uses an unrestricted ACP parent's cap only for the exact one-shot completion", async () => {
+    const child = "agent:main:acp:helper";
+    const cap = {
+      allow: ["apply_patch", "edit", "exec", "process", "read", "write"],
+      deny: ["message"],
+    };
+    const entry = {
+      createdVia: "spawn" as const,
+      lifecycleRevision: "first",
+      spawnedBy: requester,
+      completionOwnerSessionKey: requester,
+      inheritedToolPolicyVersion: 1 as const,
+      inheritedToolAllow: cap.allow,
+      inheritedToolDeny: cap.deny,
+    };
+    await writeSession(child, entry);
+    const facts = completionHandoffFacts(child, requester);
+    const registration = {
+      ...facts.trustedInternalHandoff,
+      sourceSessionId: `${child}-session`,
+      idempotencyKey: "one-shot",
+    };
+    const receipt = consumeSubagentCompletionToolHandoff({
+      ...registration,
+      sourceTool: "subagent_announce",
+      handoffId: registerSubagentCompletionToolHandoff({
+        ...registration,
+        oneShotSourceRevision: entry.lifecycleRevision,
+      }),
+    });
+    if (!receipt) {
+      throw new Error("Expected a consumed completion receipt");
+    }
+    const resolve = (handoff?: TrustedSubagentCompletionHandoff) =>
+      resolvePolicy({ ...facts, sessionKey: requester, trustedInternalHandoff: handoff });
+    expectInherited(await resolve(receipt), "completion-handoff", cap);
+    expectCurrentSource(await resolve());
+    expectCurrentSource(await resolve({ ...receipt, oneShotSourceRevision: undefined }));
+    expectCurrentSource(await resolve({ ...receipt, sourceSessionId: undefined }));
+    expectCurrentSource(await resolvePolicy({ sessionKey: child }));
+    for (const change of [
+      { spawnedBy: "agent:main:another" },
+      { completionOwnerSessionKey: "agent:main:another" },
+      { sessionId: "replacement" },
+      { lifecycleRevision: "reset-with-same-id" },
+      { spawnDepth: 1 },
+      { inheritedToolAllow: [] },
+      { inheritedToolPolicyVersion: undefined },
+      { inheritedToolPolicySource: "sender" as const },
+    ]) {
+      await writeSession(child, { ...entry, ...change });
+      expectCurrentSource(await resolve(receipt));
+    }
   });
 
   it("does not treat an ordinary dashboard key as a completion authority", async () => {

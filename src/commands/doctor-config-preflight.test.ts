@@ -1,4 +1,3 @@
-// Doctor config preflight tests cover last-known-good snapshots and config snapshot promotion.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -60,7 +59,6 @@ async function withDoctorConfigPreflightHome<T>(
   bundledPlugins: readonly string[] = [],
 ): Promise<T> {
   return withScopedDoctorConfigPreflightHome(async (home) => {
-    // Run only the real plugin contracts owned by this fixture, using prepared artifacts.
     const bundledRoot = path.join(home, "bundled");
     await fs.mkdir(bundledRoot);
     for (const pluginId of bundledPlugins) {
@@ -76,7 +74,6 @@ async function withDoctorConfigPreflightHome<T>(
 function runDoctorConfigPreflight(
   options: Parameters<typeof runUnobservedDoctorConfigPreflight>[0] = {},
 ) {
-  // Admission/history and recovery include awaits outside the measured preflight stages.
   const measure = options.measure;
   return observeDoctorConfigStep("preflight-outer-unmeasured", () =>
     runUnobservedDoctorConfigPreflight({
@@ -596,8 +593,8 @@ describe("runDoctorConfigPreflight", () => {
           expect((failure as Error).message).toContain(
             "openclaw --container repair-test config validate",
           );
-          expect((failure as Error).message).toContain("hand-edit the file");
-          expect((failure as Error).message).toContain("move it aside");
+          expect((failure as Error).message).toContain("Edit the config file");
+          expect((failure as Error).message).toContain("move the config file aside");
           expect((failure as Error).message).toContain("openclaw --container repair-test onboard");
         }
       });
@@ -654,7 +651,7 @@ describe("runDoctorConfigPreflight", () => {
       ).toEqual(clobbered);
     });
   });
-  it("repairs session keys with a legacy roster through Doctor and preserves the authored backup", async () => {
+  it("migrates session keys and a legacy roster at startup and preserves the authored backup", async () => {
     await withUnscopedDoctorConfigPreflightHome(async (home) => {
       const configPath = await writeOpenClawConfig(home, {
         gateway: { mode: "local" },
@@ -664,9 +661,14 @@ describe("runDoctorConfigPreflight", () => {
       const original = await fs.readFile(configPath, "utf-8");
 
       const startup = await runStartupConfigPreflight({ gateway: true });
-      expect(startup.snapshot.valid).toBe(false);
-      expect(await fs.readFile(configPath, "utf-8")).toBe(original);
-      await expect(fs.access(`${configPath}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(startup.snapshot.valid).toBe(true);
+      expect(startup.snapshot.sourceConfig.session).toEqual({
+        reset: { mode: "idle", idleMinutes: 45 },
+      });
+      expect(startup.snapshot.sourceConfig.agents?.entries).toHaveProperty("work");
+      expect(await fs.readFile(`${configPath}.bak`, "utf-8")).toBe(original);
+      const migrated = await fs.readFile(configPath, "utf-8");
+      expect(JSON.parse(migrated).agents).not.toHaveProperty("list");
 
       const preflight = await runUnobservedDoctorConfigPreflight(doctorRepairOptions);
 
@@ -676,11 +678,8 @@ describe("runDoctorConfigPreflight", () => {
       });
       expect((await readConfigFileSnapshot()).valid).toBe(true);
       expect(await fs.readFile(`${configPath}.bak`, "utf-8")).toBe(original);
+      expect(await fs.readFile(configPath, "utf-8")).toBe(migrated);
       expect(hasActiveStartupMigrationLeaseForTest()).toBe(false);
-      expect(noteMock).toHaveBeenCalledWith(
-        expect.stringContaining("Moved session.idleMinutes"),
-        "Doctor changes",
-      );
     });
   });
 
@@ -781,12 +780,12 @@ describe("runDoctorConfigPreflight", () => {
             await runStartupConfigPreflight({ gateway: true });
 
             expect(readEventJson()).toBe(originalJson);
-            // Preserve the same process: readiness must not suppress plain Doctor.
             await using doctor = await prepareDoctorContext(configPath, {
               options: { nonInteractive: true },
             });
 
             expect(doctor.prompter.shouldRepair).toBe(false);
+
             expect(JSON.parse(String(readEventJson()))).toEqual({
               ...historicalEvent,
               message: {

@@ -4,6 +4,7 @@ import {
   UI_PERSONAL_SESSION_GROUPS_PREFERENCE_KEY,
   UI_RAIL_SHORTCUTS_PREFERENCE_KEY,
 } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { recordInboundSession } from "../../channels/session.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
@@ -320,7 +321,6 @@ it("preserves active ancestry and cyclic or missing parents", async () => {
   const now = freezeTime();
   const { key, set, load, prepare } = createPlannerStore(32, now);
   const expired = now - 40 * day;
-  // Root 0; child 1 -> 2; cycle 3 <-> 4; child 5 -> absent 32; unrelated victim 6.
   const parents = [undefined, 2, undefined, 4, 3, 32, undefined];
   for (const [index, parent] of parents.entries()) {
     set(index, {
@@ -516,12 +516,8 @@ it.for(["channel recording", "reply initialization"] as const)(
     });
     const staleKey = seedStale("");
 
-    const materializationStarted = createDeferredCore();
-    const materializationReleased = createDeferredCore();
-    archiveMaterializationHook.beforeMaterialize = async () => {
-      materializationStarted.resolve();
-      await materializationReleased.promise;
-    };
+    const materializationStartedGate = createEnteredGate();
+    archiveMaterializationHook.beforeMaterialize = materializationStartedGate.wait;
 
     const write = async (suffix: string) => {
       const sessionId = `maintenance-ingress${suffix}`;
@@ -565,18 +561,17 @@ it.for(["channel recording", "reply initialization"] as const)(
     const entryWrite = write("");
     const writeCompletedFirst = await Promise.race([
       entryWrite.then(() => true),
-      materializationStarted.promise.then(() => false),
+      materializationStartedGate.entered.then(() => false),
     ]);
     if (writeCompletedFirst) {
-      await materializationStarted.promise;
+      await materializationStartedGate.entered;
       seedStale("-later");
       await write("-later");
     }
-    materializationReleased.resolve();
+    materializationStartedGate.release();
     await entryWrite;
 
     expect(writeCompletedFirst).toBe(true);
-    // Join the second cleanup before inspecting its writes; worker startup can exceed polling deadlines.
     await racePromiseWithAbortSignal(finalized.promise, signal);
     expect(loadSessionEntry({ sessionKey: staleKey, storePath })).toBeUndefined();
     expect(loadSessionEntry({ sessionKey: laterKey, storePath })).toBeUndefined();

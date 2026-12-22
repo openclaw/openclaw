@@ -15,8 +15,6 @@ it.each([false, true])(
     pane.active = true;
     pane.style.cssText = "display:block; width:900px; height:700px";
     onTestFinished(() => pane.element.remove());
-    // This existing harness mounts the production pane/view and its draft and
-    // attachment owners. Do not replace render() or install a test drop handler.
     connectPaneTestView(pane);
     document.body.append(pane.element);
     await pane.updateComplete;
@@ -29,6 +27,7 @@ it.each([false, true])(
     const input = expectDefined(pane.querySelector("textarea"), "Chat composer");
     await expect.poll(() => input.value).toBe(draft);
     if (rich) {
+      await vi.dynamicImportSettled();
       await expect.poll(() => pane.querySelector('[data-composer-editor="true"]')).not.toBeNull();
       expect(pane.querySelectorAll(".chat-composer-mention")).toHaveLength(1);
     } else {

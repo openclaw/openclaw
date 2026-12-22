@@ -15,6 +15,10 @@ import {
   type ControlUiE2eServer,
 } from "../../test-helpers/control-ui-e2e.ts";
 import {
+  hasDistinctSurfaceFill,
+  isFinalDescriptionLineReachable,
+} from "./template-preview-geometry.test-support.ts";
+import {
   agentsList,
   auditUrl,
   createTemplateCatalogFixture,
@@ -96,7 +100,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         (section) => section.getAttribute("aria-hidden") === "true",
       ),
     }));
-    // Placeholders cover the visible catalog at every size without measuring it.
     expect(placeholders.bottom).toBeGreaterThanOrEqual(viewport.height);
     expect(placeholders.hidden).toBe(true);
     expect(await loading.count()).toBe(1);
@@ -110,7 +113,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       ).toBeGreaterThanOrEqual(1024);
       await capture(page, "loading-resized-tablet", loading);
     }
-    // The first shelf and card arrive exactly where their placeholders were.
     const placeholderHeader = await loading
       .locator(".plugin-catalog-section__header")
       .first()
@@ -133,7 +135,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
     await card.locator(".agents-home__template-card-link").click();
     const detail = page.locator(".plugin-catalog-detail");
-    await detail.getByRole("heading", { level: 1 }).waitFor();
+    await detail.locator("#template-catalog-detail-title").waitFor();
     return detail;
   }
 
@@ -240,7 +242,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await rail.locator(".chip").allTextContents()).toEqual(["research", "productivity"]);
       const railBox = (await rail.boundingBox())!;
       const contents = (await detail.locator(".plugin-catalog-detail__panel").boundingBox())!;
-      // The rail sits beside the contents on a wide page and after them in one column.
       if (viewport.name === "desktop") {
         expect(railBox.x).toBeGreaterThanOrEqual(contents.x + contents.width);
         expect(railBox.y).toBeLessThan(contents.y + contents.height);
@@ -263,14 +264,12 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const info = audit.getByRole("button");
       await info.hover();
       await hint.waitFor();
-      // The audit link's page preview must not replace the hint once its delay passes.
       await page.waitForTimeout(LINK_READER_HOVERCARD_OPEN_DELAY_MS * 2);
       expect(await page.locator(".link-hovercard").count()).toBe(0);
       expect(await hint.textContent()).toBe(
         "ClawHub checks each release for vulnerabilities and agentic risk.",
       );
       await capture(page, `audit-info-${theme}`, audit, audit);
-      // Clicking explains instead of following the audit link, and keeps the hint open.
       await info.click();
       await page.mouse.move(0, 0);
       await page.waitForTimeout(LINK_READER_HOVERCARD_OPEN_DELAY_MS * 2);
@@ -336,7 +335,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         (await detail.locator(".plugin-capabilities").allTextContents()).join(" "),
       ).not.toContain("ClawHub · Version");
       expect(await detail.getByText("Installed", { exact: true }).count()).toBe(1);
-      // The status shares the chevron's line at every width instead of stacking above it.
       const control = detail.locator(".settings-row__control", {
         has: page.locator(".plugin-connection-status"),
       });
@@ -347,7 +345,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       ).toBeLessThanOrEqual(1);
       expect(chevron.x).toBeGreaterThanOrEqual(status.x + status.width);
       expect(await detail.textContent()).not.toContain("undefined");
-      expect(await detail.locator(".templates-add-review").count()).toBe(0);
       await capture(page, `template-detail-no-review-${viewport.name}`, detail);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
@@ -405,7 +402,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         .locator(".plugin-catalog-chips")
         .evaluate((element) => getComputedStyle(element).flexWrap),
     ).toBe("wrap");
-    // All and the eleven category filters each have a distinct glyph.
     const chipIcons = await page
       .locator(".plugin-catalog-chips .plugin-catalog-chip svg")
       .evaluateAll((icons) => icons.map((icon) => icon.innerHTML));
@@ -458,6 +454,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(await page.locator("[data-templates-featured]").count()).toBe(0);
     const categoryCards = page.locator("[data-templates-results] [data-templates-entry]");
     expect(await categoryCards.count()).toBe(2);
+    expect(await page.getByRole("button", { name: "Load more", exact: true }).count()).toBe(0);
     expect(await categoryCards.first().textContent()).toContain("Release Scout");
     expect(await categoryCards.nth(1).textContent()).toContain("Workflow Operator");
   });
@@ -488,18 +485,11 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
         viewport.width,
       );
-      const fileContent = "Personality file content.";
-      await gateway.setMethodResponse("templates.catalog.preview", {
-        preview: { kind: "instruction", name: "SOUL.md", content: fileContent },
-      });
-      await detail.getByRole("button", { name: "SOUL.md", exact: true }).press("Enter");
-      await gateway.waitForRequest("templates.catalog.preview", {
-        match: { kind: "instruction", name: "SOUL.md" },
-      });
-      await page
-        .getByRole("dialog", { name: "Workspace files", exact: true })
-        .getByText(fileContent, { exact: true })
-        .waitFor();
+      const filename = detail.getByText("SOUL.md", { exact: true });
+      expect(await detail.getByRole("button", { name: "SOUL.md", exact: true }).count()).toBe(0);
+      await filename.click();
+      expect(await page.getByRole("dialog").count()).toBe(0);
+      expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(0);
     },
   );
 
@@ -537,14 +527,17 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     expect(readable, "the name and publisher both fit before Add").toBe(true);
   });
 
-  it("reads and collapses the full SOUL.md when its excerpt already fits", async () => {
+  it.each([false, true])("reads and collapses the full SOUL.md (inline: %s)", async (inline) => {
     const { page, gateway } = await fixture();
+    const markdown =
+      "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)";
     await gateway.setMethodResponse("templates.catalog.detail", {
       detail: {
         ...workflowOperator,
         version: "1.2.0",
         agentId: "workflow-operator",
         contents: {
+          ...(inline ? { personalityMarkdown: markdown } : {}),
           instructions: [
             { name: "SOUL.md", source: "workspace/SOUL.md", excerpt: "Short excerpt." },
           ],
@@ -556,8 +549,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     });
     await gateway.setMethodResponse("templates.catalog.preview", {
       preview: {
-        content:
-          "A full instruction.\n\n![External illustration](https://example.invalid/soul.png)",
+        content: markdown,
       },
     });
     const detail = await openDetail(page);
@@ -568,74 +560,169 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       timeout: 5000,
     });
     await personality.getByText("A full instruction.", { exact: true }).waitFor();
-    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(1);
+    expect(await gateway.getRequests("templates.catalog.preview")).toHaveLength(inline ? 0 : 1);
     expect(await personality.getByRole("img", { name: "External illustration" }).count()).toBe(0);
     await personality.getByRole("button", { name: "Show less", exact: true }).click();
     await personality.getByText("Short excerpt.", { exact: true }).waitFor();
   });
 
-  it("opens automation instructions from the template row and describes the schedule in both views", async () => {
-    const { page, gateway } = await fixture(
-      { width: 1440, height: 900, timezoneId: "America/Los_Angeles" },
-      undefined,
-      undefined,
-      false,
-      "dark",
-    );
-    await gateway.setMethodResponse("templates.catalog.detail", {
-      detail: {
-        ...workflowOperator,
-        version: "1.2.0",
-        agentId: "workflow-operator",
-        contents: {
-          instructions: [{ name: "AGENTS.md", source: "AGENTS.md" }],
-          skills: [],
-          integrations: [],
-          automations: weeklyAutomations,
+  it.each([viewports[0], viewports[3]])(
+    "opens automation instructions from catalog and preview rows at $name width",
+    async (viewport) => {
+      const { page, gateway } = await fixture(
+        { ...viewport, timezoneId: "America/Los_Angeles" },
+        undefined,
+        undefined,
+        false,
+        "dark",
+      );
+      const description = "Reviews weekly progress and suggests next steps. ".repeat(60).trim();
+      const longMessage = weeklyAutomations[1]!.message + "\n\n" + "reference_".repeat(80);
+      await gateway.setMethodResponse("templates.catalog.detail", {
+        detail: {
+          ...workflowOperator,
+          version: "1.2.0",
+          agentId: "workflow-operator",
+          agentDescription: description,
+          contents: {
+            instructions: [{ name: "AGENTS.md", source: "AGENTS.md" }],
+            skills: [],
+            integrations: [],
+            automations: [
+              weeklyAutomations[0],
+              { ...weeklyAutomations[1], enabled: true, message: longMessage },
+            ],
+          },
         },
-      },
-    });
-    const weeklySchedule = "Monday at 9:00 AM · America/Los_Angeles · Disabled";
-    const detail = await openDetail(page);
-    expect((await gateway.getRequests("connect")).at(-1)).toMatchObject({
-      params: { client: { timeZone: "America/Los_Angeles" } },
-    });
-    const automations = detail.locator(".plugin-capabilities").filter({ hasText: "Weekly brief" });
-    const row = automations.locator("summary").filter({ hasText: "Weekly brief" });
-    await row.getByText(weeklySchedule, { exact: true }).waitFor();
-    await capture(page, "paused-automation-detail", automations);
-    await row.click();
-    const prompt = automations.getByText(
-      "Summarize last week's work. List anything still waiting on a decision.",
-      { exact: true },
-    );
-    await prompt.waitFor();
-    expect(await page.getByRole("dialog").count()).toBe(0);
-    const title = await row.getByText("Weekly brief", { exact: true }).boundingBox();
-    const schedule = await row.getByText(weeklySchedule, { exact: true }).boundingBox();
-    expect(title).not.toBeNull();
-    expect(schedule?.x).toBe(title!.x);
-    await capture(page, "paused-automation-inline", automations);
-    await row.click();
-    await prompt.waitFor({ state: "hidden" });
-    const midweek = automations.locator("summary").filter({ hasText: "Midweek nudge" });
-    await midweek
-      .getByText("Wednesday at 9:00 PM · America/Los_Angeles · Disabled", { exact: true })
-      .waitFor();
-    await midweek.click();
-    await automations
-      .getByText("Remind me of anything due before Friday.", { exact: true })
-      .waitFor();
+      });
+      const weekly = weeklyAutomations[0]!;
+      const weeklySchedule = "Monday at 9:00 AM · America/Los_Angeles · Disabled";
+      const detail = await openDetail(page);
+      expect((await gateway.getRequests("connect")).at(-1)).toMatchObject({
+        params: { client: { timeZone: "America/Los_Angeles" } },
+      });
+      const row = detail.getByRole("button", { name: /Weekly brief/ });
+      const dialog = page.getByRole("dialog", { name: weekly.name, exact: true });
+      const close = dialog.getByRole("button", { name: "Close", exact: true });
+      const checkDialog = async () => {
+        await dialog.getByRole("heading", { name: weekly.name, exact: true }).waitFor();
+        await dialog.getByText(weeklySchedule, { exact: true }).waitFor();
+        expect(await dialog.locator(".template-automation-message").textContent()).toBe(
+          weekly.message,
+        );
+        expect(await close.count()).toBe(1);
+        expect(await dialog.evaluate((element) => element.matches(":focus-within"))).toBe(true);
+        expect(await dialog.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+          true,
+        );
+      };
+      await row.getByText(weeklySchedule, { exact: true }).waitFor();
+      await row.press("Enter");
+      await checkDialog();
+      await capture(page, `automation-dialog-${viewport.name}`, dialog);
+      await page.keyboard.press("Tab");
+      expect(await close.evaluate((element) => element.matches(":focus"))).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await row.evaluate((element) => element.matches(":focus"))).toBe(true);
+      const midweek = detail.getByRole("button", { name: /Midweek nudge/ });
+      await midweek
+        .getByText("Wednesday at 9:00 PM · America/Los_Angeles · Enabled", { exact: true })
+        .waitFor();
+      await midweek.click();
+      const second = page.getByRole("dialog", { name: "Midweek nudge", exact: true });
+      const message = second.locator(".template-automation-message");
+      expect(await message.textContent()).toBe(longMessage);
+      expect(await message.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
+        true,
+      );
+      await second.getByRole("button", { name: "Close", exact: true }).click();
+      await second.waitFor({ state: "hidden" });
+      expect(await midweek.evaluate((element) => element.matches(":focus"))).toBe(true);
+
+      expect(await detail.getByRole("heading", { name: /^(Skills|Plugins)$/ }).count()).toBe(0);
+      await page.goto(`${server.baseUrl}chat/main`);
+      await gateway.deferNext("templates.catalog.detail");
+      await page.locator("a.markdown-template-link").first().click();
+      const shell = page.getByRole("dialog", { name: "Template details", exact: true });
+      const loading = shell.getByRole("status", { name: "Loading template contents…" });
+      await loading.waitFor({ timeout: 5000 });
+      expect(await loading.textContent()).toBe("");
+      expect(await loading.locator(".skeleton").first().evaluate(hasDistinctSurfaceFill)).toBe(
+        true,
+      );
+      const add = shell.getByRole("button", { name: "Add", exact: true });
+      expect(await add.isDisabled()).toBe(true);
+      await gateway.resolveDeferred("templates.catalog.detail");
+      const summary = shell.getByText(description, { exact: true });
+      await summary.waitFor();
+      expect(await loading.count()).toBe(0);
+      expect(await shell.getByRole("button", { name: /Skills|Plugins|Show more/ }).count()).toBe(0);
+      expect(await add.isEnabled()).toBe(true);
+      expect(await summary.evaluate(isFinalDescriptionLineReachable)).toBe(true);
+      expect(await shell.getByRole("button", { name: /Workspace files/ }).count()).toBe(1);
+      await shell.getByRole("button", { name: /Automations/ }).click();
+      const previewRow = shell.getByRole("button", { name: /Weekly brief/ });
+      await previewRow.getByText(weeklySchedule, { exact: true }).waitFor();
+      await previewRow.click();
+      await checkDialog();
+      await capture(page, `automation-preview-${viewport.name}`, dialog);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      expect(await previewRow.evaluate((element) => element.matches(":focus"))).toBe(true);
+      expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+    },
+  );
+
+  it("shares reference artwork and a three-line preview across keyboard and pointer intent", async () => {
+    const entry = {
+      ...workflowOperator,
+      iconUrl: new URL("favicon-32.png", server.baseUrl).href,
+      summary: "A long catalog description that should stay readable in the full preview. ".repeat(
+        10,
+      ),
+    };
+    const { page, gateway } = await fixture(undefined, entry, undefined, true);
+    const method = "templates.catalog.search";
+    const match = { query: entry.packageName };
     await page.goto(`${server.baseUrl}chat/main`);
-    await page.locator("a.markdown-template-link").first().click();
-    const shell = page.getByRole("dialog", { name: "Template details", exact: true });
-    await shell.getByRole("button", { name: /Automations/ }).click();
-    const previewRow = shell.getByRole("button", { name: /Weekly brief/ });
-    await previewRow.getByText(weeklySchedule, { exact: true }).waitFor();
-    await previewRow.click();
-    await shell.getByText(weeklySchedule, { exact: true }).waitFor();
-    await capture(page, "paused-automation-preview", shell);
-    expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
+    const links = page.locator("a.markdown-template-link");
+    const first = links.first();
+    const other = links.nth(1);
+    await first.focus();
+    const card = page.locator(".template-reference-card");
+    await card.waitFor();
+    const status = card.getByRole("status", { name: "Loading templates…" });
+    expect(await status.count()).toBe(1);
+    expect(await status.textContent()).toBe("");
+    const action = card.getByRole("button", { name: "View template", exact: true });
+    const actionTop = () => action.evaluate((el: HTMLElement) => el.offsetTop);
+    await first.locator("openclaw-template-artwork svg").waitFor();
+    const loadingTop = await actionTop();
+    await gateway.resolveDeferred(method);
+    expect(await page.getByRole("link", { name: "Workflow Operator", exact: true }).count()).toBe(
+      1,
+    );
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    const summary = card.locator("p");
+    expect(
+      await summary.evaluate(
+        (el) => el.clientHeight / Number.parseFloat(getComputedStyle(el).lineHeight),
+      ),
+    ).toBeCloseTo(3, 1);
+    expect(Math.abs((await actionTop()) - loadingTop)).toBeLessThanOrEqual(1);
+    for (const anchor of [first, other]) {
+      await expect
+        .poll(() =>
+          anchor.evaluate((link) =>
+            [...link.querySelectorAll("img")].map((image) => image.currentSrc),
+          ),
+        )
+        .toEqual([entry.iconUrl]);
+    }
+    await other.hover();
+    await card.getByText(entry.summary.trim(), { exact: true }).waitFor();
+    expect(await gateway.getRequests(method, match)).toHaveLength(1);
   });
 
   it("keeps the inline preview shell stable through category and file navigation", async () => {
@@ -650,7 +737,7 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     await references.first().hover();
     await page.locator(".template-reference-card").waitFor();
     await references.nth(1).hover();
-    await page.waitForTimeout(250); // The first anchor’s 180 ms dismissal must not close the second.
+    await page.waitForTimeout(250);
     expect(await page.locator(".template-reference-card").isVisible()).toBe(true);
     await gateway.deferNext("plugins.list");
     await references.nth(1).click();
@@ -684,7 +771,13 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     const plugin = shell.getByRole("button", { name: "@openclaw/workflow-tools", exact: true });
     await plugin.locator(".skeleton").waitFor();
     await gateway.resolveDeferred("plugins.list");
-    await shell.getByRole("button", { name: "Workflow Tools", exact: true }).waitFor();
+    const workflow = shell.getByRole("button", { name: "Workflow Tools", exact: true });
+    await workflow.click();
+    const pluginPreview = page.getByRole("dialog", { name: "Workflow Tools", exact: true });
+    await pluginPreview.getByRole("link", { name: "View plugin" }).waitFor({ timeout: 3000 });
+    await page.keyboard.press("Escape");
+    await pluginPreview.waitFor({ state: "hidden" });
+    await expect.poll(() => workflow.evaluate((el) => el === document.activeElement)).toBe(true);
     expect(await shell.boundingBox()).toEqual(bounds);
     expect(await gateway.getRequests("templates.add.apply")).toHaveLength(0);
     await evaluateControlUiContext(page, (app) => app.navigateAndWait("templates"));
@@ -694,6 +787,42 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
     );
     await page.locator("a.markdown-template-link:visible").first().waitFor();
     expect(await modal.count()).toBe(0);
+  });
+
+  it.each(["fresh", "expired", "reconnected"])("reconciles the %s shelf on Back", async (scope) => {
+    const { page, gateway } = await fixture(undefined, {
+      ...workflowOperator,
+      iconUrl: server.baseUrl + "favicon-32.png",
+    });
+    const detail = await openDetail(page);
+    if (scope === "expired") {
+      await page.clock.setFixedTime(new Date(Date.now() + 60_000));
+    } else if (scope === "reconnected") {
+      const reads = await gateway.getRequests("templates.catalog.detail");
+      await gateway.closeLatest(1012, "restarting");
+      await gateway.waitForRequest("templates.catalog.detail", { after: reads.length });
+      await detail.locator("#template-catalog-detail-title").waitFor();
+    }
+    await gateway.deferNext("templates.catalog.search");
+    await detail.getByRole("link", { name: "Templates", exact: true }).click();
+    const featured = page.locator("[data-templates-featured]");
+    if (scope !== "fresh") {
+      await page.locator("[data-templates-placeholder]").first().waitFor();
+      expect(await featured.count()).toBe(0);
+    } else {
+      await featured.getByRole("heading", { name: "Workflow Operator" }).waitFor();
+      expect(
+        await featured
+          .locator("img")
+          .evaluate((img) => img instanceof HTMLImageElement && img.naturalWidth > 0),
+      ).toBe(true);
+    }
+    expect(await gateway.getRequests("templates.catalog.search")).toHaveLength(2);
+    await gateway.resolveDeferred("templates.catalog.search", {
+      overview: { featured: [researchTemplate], sections: [] },
+    });
+    await featured.getByRole("heading", { name: "Release Scout" }).waitFor();
+    expect(await featured.locator("h3").allTextContents()).toEqual(["Release Scout"]);
   });
 
   it("distinguishes an empty catalog from no matching templates", async () => {
@@ -730,7 +859,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await page.waitForURL(/\/chat\/workflow-operator(?:\?|$)/u);
       const pending = page.locator("openclaw-pending-session-create");
       await pending.getByText("Creating new agent", { exact: true }).waitFor();
-      // The Gateway admitted the agent and chat, then could not fetch the Template.
       await gateway.emitGatewayEvent("templates.add.progress", {
         requestId: apply.id,
         stage: "agent-admitted",
@@ -745,10 +873,8 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const alert = card.getByRole("alert");
       await alert.getByText("ClawHub could not deliver this Template.", { exact: true }).waitFor();
       await capture(page, `template-add-${width}-rolled-back`, card);
-      // The chat cache retains its inert pane; no pending chat is presented.
       expect(await pending.filter({ visible: true }).count()).toBe(0);
       expect(await page.locator(".templates-add-consent").count()).toBe(0);
-      // The message stays inside its card and the page does not scroll sideways.
       const [cardBox, alertBox] = await Promise.all([card.boundingBox(), alert.boundingBox()]);
       expect(alertBox!.x).toBeGreaterThanOrEqual(cardBox!.x);
       expect(alertBox!.x + alertBox!.width).toBeLessThanOrEqual(cardBox!.x + cardBox!.width);
@@ -759,6 +885,50 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await expect.poll(() => add.isEnabled()).toBe(true);
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(1);
       expect(await gateway.getRequests("templates.add.plan")).toHaveLength(0);
+    },
+  );
+
+  it.each([390, 1280])(
+    "keeps a restart-required Add in its chat with resume guidance at %i px",
+    async (width) => {
+      const { page, gateway } = await fixture({ width, height: 900 });
+      const card = page.locator("[data-templates-explore] [data-templates-entry]").first();
+      await card.waitFor();
+      await gateway.deferNext("templates.add.apply");
+      await card.getByRole("button", { name: "Add", exact: false }).click();
+      const apply = await gateway.waitForRequest("templates.add.apply");
+      await page.waitForURL(/\/chat\/workflow-operator(?:\?|$)/u);
+      await gateway.emitGatewayEvent("templates.add.progress", {
+        requestId: apply.id,
+        stage: "agent-admitted",
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+      });
+      await gateway.resolveDeferred("templates.add.apply", {
+        agentId: "workflow-operator",
+        sessionKey: "agent:workflow-operator:main",
+        status: "partial",
+        agentRetained: true,
+        initializationPending: true,
+        readiness: { ready: false },
+        error: {
+          code: "agent_runtime_recovery_required",
+          message:
+            "The Gateway published the agent but requires a recovery restart. Wait for Gateway recovery before continuing setup.",
+        },
+      });
+      const alert = page.getByRole("alert").filter({ hasText: "was saved" });
+      await alert
+        .getByText(
+          "Workflow Operator was saved. The Gateway is restarting to finish adding it. When it reconnects, select Retry setup.",
+        )
+        .waitFor();
+      await capture(page, `template-add-${width}-restart-required`, alert);
+      expect(page.url()).toMatch(/\/chat\/workflow-operator(?:\?|$)/u);
+      expect(await page.getByRole("button", { name: "Retry setup" }).isVisible()).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width,
+      );
     },
   );
 
@@ -801,8 +971,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
         const sample = () => {
           const pane = document.querySelector(".chat-pane-cache__pane--visible");
           chatMounted ||= Boolean(pane);
-          // URL updates before route commit. The retained catalog and visible
-          // cold-route skeleton are real content, not an empty chat frame.
           const surface =
             pane ??
             (!chatMounted
@@ -841,8 +1009,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await capture(page, `template-add-${width}-catalog`, card);
       await card.getByRole("button", { name: "Add", exact: false }).click();
       const apply = await gateway.waitForRequest("templates.add.apply");
-      // The roster names the agent only once the Gateway has it; Add asked for an id
-      // the roster did not use.
       await gateway.setMethodResponse("agents.list", {
         ...agentsList,
         agents: [...agentsList.agents, { id: "workflow-operator", name: "Workflow Operator" }],
@@ -851,7 +1017,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       const pending = page.locator("openclaw-pending-session-create");
       await pending.getByText("Creating new agent", { exact: true }).waitFor();
       if (width >= 1200) {
-        // The agent being created wears its Template's catalog image, not a generated face.
         const avatar = page.locator(".sidebar-agent-card__avatar img").first();
         await avatar.waitFor();
         expect(await avatar.getAttribute("src")).toMatch(/^data:image\/png;base64,/u);
@@ -888,8 +1053,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(Math.abs(admittedFooter!.y - pendingFooter!.y)).toBeLessThanOrEqual(1);
       expect(Math.abs(admittedFooter!.height - pendingFooter!.height)).toBeLessThanOrEqual(1);
       await capture(page, `template-add-${width}-admitted`, admittedPane);
-      // The session description proves there are no saved messages, even
-      // while setup and the first history response remain pending.
       await gateway.waitForRequest("sessions.messages.subscribe", {
         match: { key: "agent:workflow-operator:main" },
       });
@@ -909,7 +1072,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       await gateway.resolveDeferred("chat.startup");
       expect(await composer.inputValue()).toBe("Keep my draft while setup finishes");
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
-      // One Add request, with no plan digest or acknowledgements, and no review first.
       expect(apply.params).toEqual({
         mode: "chat",
         source: { packageName: community.packageName, version: "1.2.0" },
@@ -918,7 +1080,6 @@ describe.skipIf(!browserAvailable)("Templates discovery and Add", () => {
       expect(await gateway.getRequests("templates.add.apply")).toHaveLength(1);
       expect(await gateway.getRequests("templates.add.plan")).toHaveLength(0);
       expect(await page.locator(".templates-add-consent").count()).toBe(0);
-      // A card names no agent, so its Add reads the release detail once.
       expect(await gateway.getRequests("templates.catalog.detail")).toHaveLength(1);
       expect(await gateway.getRequests("templates.status")).toHaveLength(0);
       const frames = await page.evaluate(() => {

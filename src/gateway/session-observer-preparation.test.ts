@@ -68,7 +68,6 @@ it.each(["claude-cli", "anthropic"])(
     runtimeMocks.completeIsolated
       .mockReset()
       .mockImplementationOnce(async (request) => {
-        // The isolated owner rejects empty output unless its caller owns visible-text recovery.
         if (request.outputTextPolicy !== "strict-visible") {
           throw new Error("Isolated completion returned empty output.");
         }

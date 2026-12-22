@@ -26,12 +26,11 @@ import {
   assertAuthProfileMigrationStateAtDatabasePath,
 } from "./legacy-source-diagnostic.js";
 import { resolveLegacyAuthProfileSourceCandidates } from "./legacy-source-files.js";
+import { selectNewerMainOAuthCredential } from "./oauth-shared.js";
 import { withAuthProfileCleanup } from "./operation-cleanup.js";
 import { shouldUseMainOwnerForLocalOAuthCredential } from "./ownership.js";
-import {
-  resolveSharedAuthStoreOwnership,
-  resolveSharedAuthStoreOwnershipAsync,
-} from "./path-resolve.js";
+import { resolveSharedAuthStoreOwnershipAsync } from "./path-resolve.async.js";
+import { resolveSharedAuthStoreOwnership } from "./path-resolve.js";
 import { mergeAuthProfileStores } from "./persisted.js";
 import { authProfileRuntimeMode } from "./runtime-scope.js";
 import {
@@ -56,7 +55,6 @@ import type { AuthProfileRowRead, AuthProfileStore } from "./types.js";
 import { reserveAuthProfileUsagePreparation } from "./usage-lifecycle.js";
 import type { PersonalAuthProfileUsageReduction } from "./usage-reduction.js";
 
-/** Capture every possible physical owner before choosing inherited ownership asynchronously. */
 export async function withAuthProfileUsage<T>(
   store: AuthProfileStore,
   profileId: string,
@@ -220,6 +218,23 @@ export async function withAuthProfileUsage<T>(
           scopedSharedStore,
           expectedCredential: selected.profiles[profileId],
         };
+        if (reduction.kind === "failure" && reduction.rejectedOAuthAccessHash) {
+          const requested = (
+            !main && local && shared ? mergeAuthProfileStores(shared, local) : observed
+          ).profiles[profileId];
+          if (!requested) {
+            return createAuthProfileUsageReceipt(observed);
+          }
+          input.reduction = {
+            ...reduction,
+            expectedProfile:
+              requested.type === "oauth" &&
+              sharedProfile?.type === "oauth" &&
+              requested !== sharedProfile
+                ? (selectNewerMainOAuthCredential(requested, sharedProfile) ?? requested)
+                : requested,
+          };
+        }
         let receipt: AuthProfileUsageReceipt | undefined;
         const publish = async (
           result: AuthProfileUsageResult,
@@ -346,8 +361,6 @@ export async function withAuthProfileUsage<T>(
         }
       },
     });
-    // Preparation orders overlapping health updates; reserve the database only
-    // once routing and provider observations have produced a ready write.
     if (!recordingStarted) {
       preparation.release();
     }

@@ -33,8 +33,45 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     openOpenClawStateDatabase();
     const scheduled = observeSqliteWalPeriodicWork();
-    const database = openOpenClawAgentDatabase({ agentId: "main" });
-    scheduled.restore();
+    const register = walAdmission.registerSqliteWalWorkerMaintenance;
+    let deferNext = false;
+    let deferred = false;
+    const registration = vi
+      .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
+      .mockImplementation((database, execute, cancel) =>
+        register(
+          database,
+          async (request) => {
+            if (deferNext) {
+              deferNext = false;
+              deferred = true;
+              return { reclaimedPages: 0, deferred: true };
+            }
+            const result = await execute(request);
+            deferred = result?.deferred === true;
+            return result;
+          },
+          cancel,
+        ),
+      );
+    let database: ReturnType<typeof openOpenClawAgentDatabase>;
+    try {
+      database = openOpenClawAgentDatabase({ agentId: "main" });
+    } finally {
+      registration.mockRestore();
+      scheduled.restore();
+    }
+    const maintain = async () => {
+      // Slow checkpoints defer planner work to a later periodic pass.
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        deferred = false;
+        await scheduled.periodic();
+        if (!deferred) {
+          return;
+        }
+      }
+      throw new Error("SQLite statistics maintenance deferred for five periodic passes");
+    };
     const db = database.db;
     const stats = () =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get()
@@ -52,18 +89,17 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
     expect(stats()).toBeUndefined();
     const exec = vi.spyOn(db, "exec");
     try {
-      await scheduled.periodic();
+      await maintain();
       const small = stats();
       expect(small).toBe("32 32 1");
       grow(33, 8192);
-      // Writes do not refresh planner statistics in their hot path.
       expect(stats()).toBe(small);
-      await scheduled.periodic();
+      deferNext = true;
+      await maintain();
       expect(Number(String(stats()).split(" ")[0])).toBeGreaterThan(1000);
       expect(
         db.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE scope='planner'").get(),
       ).toEqual({ n: 8192 });
-      // The published main-thread handle must never execute planner maintenance.
       expect(exec.mock.calls.filter(([sql]) => /ANALYZE|optimize/i.test(sql))).toEqual([]);
     } finally {
       exec.mockRestore();
@@ -101,7 +137,6 @@ it.each(["keep", "close", "replace"] as const)(
         scheduled.restore();
       }
       const periodic = scheduled.periodic;
-      // Allocate SQLite's statistics pages before measuring vacuum's page budget.
       database.db.exec("ANALYZE");
       database.db
         .prepare(
@@ -153,7 +188,6 @@ it.each(["keep", "close", "replace"] as const)(
         let initialPeriodicWork: Promise<unknown> | undefined;
         try {
           initialPeriodicWork = Promise.resolve(periodic());
-          // Retire queued maintenance only after sidecar inspection has released its guard.
           await queued.promise;
           expect(vacuumCalls()).toHaveLength(0);
           expect(checkpointCalls()).toHaveLength(0);
@@ -222,7 +256,6 @@ it.each(["keep", "close", "replace"] as const)(
                 stop();
                 await periodicWork;
               }
-              // Let the original scheduler settle before triggering the next interval.
               await runOpenClawAgentWriteAdmission(options, () => undefined);
             }
             expect(checkpointCalls()).toEqual([]);

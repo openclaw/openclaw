@@ -69,7 +69,6 @@ async function answerCall(
       providerCallId,
       timestamp: Date.now(),
     });
-    // The answered event owns dispatch; its detached greeting owns persistence and playback.
     await Promise.allSettled(initialMessage.mock.results.map((result) => result.value));
   } finally {
     initialMessage.mockRestore();
@@ -101,7 +100,6 @@ function captureWarning() {
 
 function useNotifyClock() {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  // Registered before the harness so its LIFO cleanup drains work before restoring time.
   onTestFinished(() => {
     vi.useRealTimers();
   });
@@ -112,7 +110,6 @@ async function expectNotifyHangup(manager: HarnessManager, provider: FakeProvide
   expect(provider.hangupCalls).toEqual([]);
   expect(await manager.getCallForStream(callId)).toBeDefined();
   await vi.advanceTimersByTimeAsync(1);
-  // The timer dispatches hangup; the queued read joins its real persistence before cleanup.
   expect(await manager.getCallForStream(callId)).toBeUndefined();
   expect(provider.hangupCalls).toEqual([
     { callId, providerCallId: "call-uuid", reason: "hangup-bot" },

@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPromptScenario, expectSingleCall } from "./translator.scenario.test-support.js";
 
 const SESSION_KEY = "agent:main:shared";
@@ -44,6 +45,35 @@ function blockAbort(h: Harness, first: Pending) {
 function expectAbort(h: Harness, runId: string) {
   expect(h.request).toHaveBeenCalledWith("chat.abort", { sessionKey: SESSION_KEY, runId });
 }
+
+it("delivers an offline Stop for the original run after reconnect, once", async () => {
+  let connected = true;
+  const delivered: unknown[] = [];
+  const h = createHarness({
+    accepted: true,
+    request(method, params) {
+      if (!connected) {
+        throw new Error("gateway not connected");
+      }
+      if (method === "chat.abort") {
+        delivered.push(params);
+      }
+      return {};
+    },
+  });
+  const first = await h.active();
+  connected = false;
+  h.agent.handleGatewayDisconnect("socket closed");
+  await h.agent.cancel({ sessionId: SESSION_ID });
+  await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+  connected = true;
+  h.agent.handleGatewayReconnect();
+  const next = await h.active();
+  h.agent.handleGatewayDisconnect("socket closed again");
+  h.agent.handleGatewayReconnect();
+  await h.finish(next);
+  expect(delivered).toEqual([{ sessionKey: SESSION_KEY, runId: first.runId }]);
+});
 
 async function blockedReplacement(accepted = false, text = "hello") {
   const h = createHarness({ accepted });
@@ -98,6 +128,31 @@ it("settles shutdown when a superseded prompt's abort never returns", async () =
   expect(result).toBe("closed");
   expect(h.runIds).toEqual([first.runId]);
   await expect(replacement).resolves.toEqual({ stopReason: "cancelled" });
+});
+
+it("cancels a prompt before its session subscription acknowledges", async ({ signal }) => {
+  const started = createDeferred();
+  const subscription = createDeferred<Record<string, unknown>>();
+  const h = createHarness({
+    request(method) {
+      if (method === "sessions.messages.subscribe") {
+        started.resolve();
+        return subscription.promise;
+      }
+      return {};
+    },
+  });
+  const prompt = h.prompt();
+  await withinTest(started.promise, signal);
+  const cancellation = h.agent.cancel({ sessionId: SESSION_ID });
+  try {
+    await withinTest(cancellation, signal);
+    await expect(prompt).resolves.toEqual({ stopReason: "cancelled" });
+    expect(h.runIds).toEqual([]);
+  } finally {
+    subscription.resolve({});
+    await cancellation;
+  }
 });
 
 it("shutdown interrupts a blocked final snapshot", async ({ signal }) => {
@@ -204,12 +259,8 @@ it("drops stale text from a final snapshot after replacement during thought deli
   const h = createHarness();
   const first = await h.active();
   const thought = "old hidden thought";
-  const started = createDeferred();
-  const released = createDeferred();
-  h.sessionUpdate.mockImplementationOnce(async () => {
-    started.resolve();
-    await released.promise;
-  });
+  const startedGate = createEnteredGate();
+  h.sessionUpdate.mockImplementationOnce(startedGate.wait);
   const staleSnapshot = h.chat(first.runId, {
     message: {
       content: [
@@ -218,13 +269,13 @@ it("drops stale text from a final snapshot after replacement during thought deli
       ],
     },
   });
-  await started.promise;
+  await startedGate.entered;
   expect(h.sessionUpdate).toHaveBeenCalledWith({
     sessionId: SESSION_ID,
     update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: thought } },
   });
   const replacement = await h.active();
-  released.resolve();
+  startedGate.release();
   await staleSnapshot;
   expect(
     h.sessionUpdate.mock.calls.filter(

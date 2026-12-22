@@ -1,4 +1,3 @@
-/** Tests node-host system.run policy, approval, allowlist, and execution behavior. */
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -91,10 +90,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   }
 
   beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     previousOpenClawHome = process.env.OPENCLAW_HOME;
     process.env.OPENCLAW_HOME = sharedOpenClawHome;
     approvalsStore.testing.reset();
-    // Cases isolate the canonical policy row, not shared-state schema bootstrap.
     deleteExecApprovalsConfigRow(openOpenClawStateDatabase().db);
     clearRuntimeConfigSnapshot();
   });
@@ -345,6 +345,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       undefined,
       undefined,
       expect.any(Function),
+      false,
     );
   }
 
@@ -505,18 +506,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(result.runCommand).not.toHaveBeenCalled();
   });
 
-  it("preserves a native cwd refusal without labelling it approval-required", async () => {
+  it.each([
+    [
+      "cwd-unavailable",
+      "Working directory does not exist, is inaccessible, or is not a directory.",
+    ],
+    [
+      "approval-store-unavailable",
+      "SYSTEM_RUN_DENIED: Exec policy unavailable: The local approval helper timed out after 60 seconds (get).",
+    ],
+  ] as const)("reports %s before execution", async (reason, message) => {
     const result = await runMac({
       runViaResponse: {
         ok: false,
-        error: {
-          code: "UNAVAILABLE",
-          reason: "cwd-unavailable",
-          message: "Working directory does not exist, is inaccessible, or is not a directory.",
-        },
+        error: { code: "UNAVAILABLE", reason, message },
       },
     });
-    expectExecDeniedEvent(result.sendNodeEvent, "cwd-unavailable");
+    expectExecDeniedEvent(result.sendNodeEvent, reason);
+    expect(invokeResult(result.sendInvokeResult)).toMatchObject({
+      ok: false,
+      error: { code: "SYSTEM_RUN_DENIED", message },
+    });
     expect(result.runCommand).not.toHaveBeenCalled();
   });
 
@@ -524,9 +534,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     const result = await runMac();
     expect(result.requestExecHost).toHaveBeenCalledOnce();
     expect(result.runCommand).not.toHaveBeenCalled();
+    expectExecDeniedEvent(result.sendNodeEvent, "companion-unavailable");
     expect(invokeResult(result.sendInvokeResult)).toMatchObject({
       ok: false,
-      error: { code: "UNAVAILABLE" },
+      error: {
+        code: "UNAVAILABLE",
+        message: expect.stringContaining("openclaw-mac --profile <name> status --json"),
+      },
     });
   });
 
@@ -718,8 +732,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }));
       const loginCommand = `${shell} -lc "echo auto-review-startup-proof"`;
       const command = ["/bin/sh", "-lc", loginCommand];
-      // The real plan builder already rejects this wrapper. Exercise the
-      // node trust boundary against a hostile, otherwise well-formed plan.
       const approvalPlan = {
         argv: command,
         cwd: tmp,
@@ -980,7 +992,6 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         },
       });
 
-      // The commit checked node policy once; a later revoke applies to the next command.
       expect(stdout).toBe("approved.txt\n");
       expect(invokeResult(invoke.sendInvokeResult).ok).toBe(true);
       expect(
@@ -1198,6 +1209,18 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         details: ["SHELLOPTS", "PS4"],
       },
       {
+        label: "blocked argv assignment behind a bare dash separator",
+        command: ["/usr/bin/env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
+        label: "blocked argv assignment behind a dashdash separator",
+        command: ["/usr/bin/env", "--", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo ok"],
+        message: "SYSTEM_RUN_DENIED: command env assignment rejected",
+        details: ["LD_PRELOAD"],
+      },
+      {
         label: "invalid override key",
         env: { "BAD-KEY": "x" },
         message: "SYSTEM_RUN_DENIED: environment override rejected",
@@ -1401,6 +1424,20 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     );
     expect(invoke.runCommand).toHaveBeenCalledTimes(1);
     expectOk(invoke.sendInvokeResult);
+  });
+
+  it("refuses permanent approval but still runs a one-time approval when the host disables grants", async () => {
+    approvalsStore.saveExecApprovals(
+      policy("allowlist", "on-miss", "deny", { main: { allowAlways: false } }),
+    );
+    const permanent = await runLocal({ approvalDecision: "allow-always", approved: true });
+    expectError(permanent.sendInvokeResult, "allow-always is disabled by host policy");
+    expect(permanent.runCommand).not.toHaveBeenCalled();
+
+    const once = await runLocal({ approvalDecision: "allow-once", approved: true });
+    expectOk(once.sendInvokeResult);
+    expect(once.runCommand).toHaveBeenCalledTimes(1);
+    expect(loadExecApprovals().agents?.main?.allowlist ?? []).toEqual([]);
   });
 
   it("does not commit allow-always state when local screen recording is unavailable", async () => {
@@ -1841,4 +1878,3 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(rerun.sendInvokeResult, "safe-builtin-ok");
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

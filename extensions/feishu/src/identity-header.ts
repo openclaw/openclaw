@@ -1,5 +1,3 @@
-// Feishu identity header helpers keep card titles free of prose-only emoji config.
-
 import type { OutboundIdentity } from "../runtime-api.js";
 import type { CardHeaderConfig } from "./send.js";
 

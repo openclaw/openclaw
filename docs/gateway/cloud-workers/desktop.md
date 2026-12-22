@@ -35,6 +35,9 @@ viewer returns to view-only, and the agent receives a fresh screenshot. No
 separate viewer-issued handoff token is required. You can reclaim control at any
 time or release it yourself; ordinary agent input never takes over automatically.
 
+The Desktop picker shows an attached session's name when that session is in the
+current session list. Otherwise, it shows the session ID.
+
 For a web app, the agent starts a server and opens a [portal](/gateway/portals)
 in the side panel. A browser on the attached desktop can test that server with
 CUA, but it has separate browser state and cookies from your portal view.
@@ -49,8 +52,10 @@ from the Gateway are not portable to the temporary machine: an allowlist policy
 with approval disabled refuses remote commands rather than bypassing that policy.
 macOS and native Windows profiles require the image preparation described below.
 
-Follow-ups reuse the conversation's attached machine. Closing the side panel
-hides its view; background apps remain available under the profile's lifetime.
+Follow-ups reuse the conversation's attached machine. In a chat running locally
+without an assigned device, opening **Desktop** shows its attached machine
+rather than the host computer. Closing the side panel hides its view; background
+apps remain available under the profile's lifetime.
 Ask to stop a particular app or stop the entire Crabbox when finished. The
 machine is disposable: save required outputs before stopping it. Attaching a
 machine does not automatically synchronize the primary workspace; the agent
@@ -108,6 +113,8 @@ requesting ID device. Reopen the Desktop panel after changing devices or
 connection paths.
 
 If you close or replace a Desktop panel during setup, it releases the unused observation when setup returns. This frees that attempt's node stream and viewer slot without waiting for ticket expiry or interrupting another viewer. A connected viewer retains the existing brief-hide behavior.
+
+The viewer stays connecting and keeps input disabled until authentication and the first nonempty primary screen update have actually painted. Desktop dimensions, names, cursor images, and empty updates do not make a blank viewer ready. If authentication or the first image stalls for 30 seconds, the viewer closes that attempt and offers **Reconnect**. Reconnecting keeps the selected desktop and control mode; it does not switch machines, automatically retry, or complete a pending human action.
 
 The Gateway sends WebSocket keepalives on desktop observer and node desktop or portal streams while idle, so an unchanged screen or quiet preview does not go silent behind a proxy. Backpressure may delay pong replies without revoking the stream; the owning session and control connection still govern teardown.
 

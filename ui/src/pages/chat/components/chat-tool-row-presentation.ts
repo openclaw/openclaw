@@ -1,23 +1,15 @@
-import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import {
-  unwrapToolCallForDisplay,
-  unwrapToolResultTextForDisplay,
-} from "../../../../../src/agents/tool-display-call.js";
-import { registerChatToolLabelsEnglish } from "../../../i18n/locales/en-chat-tool-labels.ts";
+import { unwrapToolCallForDisplay } from "../../../../../src/agents/tool-display-call.js";
 import type { ToolCard, ToolCardOutcome } from "../../../lib/chat/chat-types.ts";
-import { PATCH_TOOL_NAMES, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
+import { execTargetLabel, resolveToolCallInput } from "../../../lib/chat/tool-call-input.ts";
 import type { ToolCallView } from "../../../lib/chat/tool-call-view.ts";
-import { resolveToolDisplayIdentity } from "../../../lib/chat/tool-display-identity.ts";
 import { pathDisplayName } from "../../../lib/path-display.ts";
-import { getLocale, t } from "../../../lib/reactive/i18n.ts";
+import { t } from "../../../lib/reactive/i18n.ts";
 import {
   readSubagentCancellation,
   resolveSessionLaunchPresentation,
 } from "../chat-spawned-subagent.ts";
-
-registerChatToolLabelsEnglish();
 
 const TOOL_ROW_VERB_KEYS = {
   read: ["reading", "read", "readFailed", "read"],
@@ -33,7 +25,7 @@ const MUTATION_VERB_KEYS = {
   write: ["writing", "wrote", "write"],
 } as const;
 
-function byOutcome<T>(outcome: ToolCardOutcome, running: T, succeeded: T, other: T): T {
+export function byOutcome<T>(outcome: ToolCardOutcome, running: T, succeeded: T, other: T): T {
   return outcome === "running" ? running : outcome === "succeeded" ? succeeded : other;
 }
 
@@ -84,8 +76,15 @@ export function formatSessionLaunchLimit(
   return undefined;
 }
 
-/** Recorded child actions replace containers; a standalone code operation keeps its purpose. */
-export function resolveToolOperationLabel(
+export function toolOperationLabel(
+  operationLabel: (
+    card: ToolCard,
+    outcome: ToolCardOutcome,
+    addressed: { name?: string; names?: string[] } | undefined,
+    detail: string | undefined,
+    toolName: string,
+    args: Record<string, unknown> | null,
+  ) => string,
   card: ToolCard,
   outcome: ToolCardOutcome,
   addressed?: { name?: string; names?: string[] },
@@ -104,22 +103,19 @@ export function resolveToolOperationLabel(
   const args = asNullableRecord(call.args);
   const input = resolveToolCallInput(call.name, args);
   if (input.kind === "command") {
-    const command = typeof args?.command === "string" ? args.command : undefined;
-    if (command?.trim()) {
-      return outcome === "running"
-        ? t("chat.toolCards.runningCommand", { command: commandPreview(command) })
-        : t(
-            outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
-              ? "chat.toolCards.ranCommand"
-              : "chat.toolCards.runCommand",
-            { command: commandPreview(command) },
-          );
+    const exec = input.exec;
+    if (typeof args?.command === "string" && args.command.trim()) {
+      const target = exec && execTargetLabel(args, card.details);
+      const key =
+        outcome === "running"
+          ? "chat.toolCards.runningCommand"
+          : outcome === "succeeded" || (outcome === "failed" && card.exitCode !== undefined)
+            ? "chat.toolCards.ranCommand"
+            : "chat.toolCards.runCommand";
+      const label = t(key, { command: commandPreview(args.command) });
+      return target ? `${target} · ${label}` : label;
     }
-    if (
-      call.name.trim().toLowerCase() === "exec" &&
-      typeof args?.title === "string" &&
-      args.title.trim()
-    ) {
+    if (exec && typeof args?.title === "string" && args.title.trim()) {
       return args.title.trim();
     }
     return t(
@@ -146,97 +142,5 @@ export function resolveToolOperationLabel(
           : "stopSubagent";
     return [t("chat.toolCards." + action), addressed?.name].filter(Boolean).join(" ");
   }
-  const display = resolveToolDisplayIdentity(call.name);
-  const name = call.name.trim().toLowerCase();
-  if (name === "get_goal") {
-    return t(`chat.toolCards.${byOutcome(outcome, "checkingGoal", "checkedGoal", "checkGoal")}`);
-  }
-  if (name === "sessions_send") {
-    const result = {
-      ...asNullableRecord(card.details),
-      ...safeParseJsonRecord(unwrapToolResultTextForDisplay(card.outputText ?? "")),
-    };
-    let action = outcome === "running" ? "sending" : "send";
-    if (
-      (outcome === "failed" || outcome === "succeeded") &&
-      result.sentBeforeError === true &&
-      (result.status === "timeout" || result.status === "error")
-    ) {
-      // A generic error can also mean that Gateway admission is still pending.
-      action = result.status === "timeout" ? "replyTimedOut" : "unconfirmed";
-    } else if (outcome === "succeeded") {
-      action = "unconfirmed";
-      if (result.status === "ok" || result.status === "no_reply") {
-        action = "sent";
-      } else if (result.status === "accepted" || result.status === "queued") {
-        action = result.status;
-      } else if (
-        result.status === "started" &&
-        asNullableRecord(result.retained)?.acceptance === "not_accepted"
-      ) {
-        action = "deferred";
-      }
-    }
-    const targetName =
-      addressed?.name ?? (typeof args?.label === "string" ? args.label.trim() : undefined);
-    return t(`chat.toolCards.sessionSend.${action}${targetName ? "Named" : ""}`, {
-      name: targetName ?? "",
-    });
-  }
-  if (PATCH_TOOL_NAMES.has(name)) {
-    return t(
-      `chat.toolCards.${byOutcome(outcome, "changingFiles", "changedFiles", "fileChanges")}`,
-    );
-  }
-  if (name === "view_image") {
-    const key = byOutcome(outcome, "viewingImage", "viewedImage", "viewImage");
-    return t(`chat.toolCards.${key}`);
-  }
-  if (name === "ask_user") {
-    const key = byOutcome(outcome, "askingQuestion", "askedQuestion", "questionRequest");
-    return t(
-      `chat.toolCards.${key}${Array.isArray(args?.questions) && args.questions.length > 1 && key !== "questionRequest" ? "s" : ""}`,
-    );
-  }
-  if (name === "agents_wait") {
-    if (outcome === "running") {
-      return t("chat.toolCards.waitingForAgents");
-    }
-    const action = outcome === "succeeded" ? "waitedFor" : "waitFor";
-    return addressed?.names?.length
-      ? t(`chat.toolCards.${action}NamedAgents`, {
-          names: new Intl.ListFormat(getLocale(), { type: "conjunction" }).format(addressed.names),
-        })
-      : t(`chat.toolCards.${action}Agents`);
-  }
-  if (name === "skills_search" || name === "skills_read") {
-    const action =
-      name === "skills_search"
-        ? byOutcome(outcome, "searchingSkills", "searchedSkills", "skillSearch")
-        : byOutcome(outcome, "readingSkill", "readSkill", "readSkill");
-    const skillTarget = name === "skills_search" ? args?.query : args?.name;
-    return [
-      t(`chat.toolCards.${action}`),
-      typeof skillTarget === "string" ? skillTarget.trim() : undefined,
-    ]
-      .filter(Boolean)
-      .join(" ");
-  }
-  if (name === "subagents" && args?.action === "list") {
-    return t(
-      `chat.toolCards.${byOutcome(outcome, "listingSubagents", "listedSubagents", "listSubagents")}`,
-    );
-  }
-  const sessionLabel =
-    name === "sessions_history"
-      ? byOutcome(outcome, "readingChat", "readChat", "chatRead")
-      : name === "sessions_search"
-        ? byOutcome(outcome, "searchingChats", "searchedChats", "chatSearch")
-        : undefined;
-  return [
-    sessionLabel ? t(`chat.toolCards.${sessionLabel}`) : display.label,
-    name === "sessions_history" ? addressed?.name : addressed ? addressed.name : detail,
-  ]
-    .filter(Boolean)
-    .join(" ");
+  return operationLabel(card, outcome, addressed, detail, call.name, args);
 }

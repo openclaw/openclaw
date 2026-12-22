@@ -4,7 +4,6 @@ import { expect } from "vitest";
 import { listDirectoryTreeStrict } from "../directory-walk.js";
 import { openNodeSqliteDatabase } from "../node-sqlite.js";
 
-// Credentials and safety journals stay local; application stores are anchors only.
 const localStores = new Map([
   [
     path.join("state", "openclaw-quarantine.sqlite"),

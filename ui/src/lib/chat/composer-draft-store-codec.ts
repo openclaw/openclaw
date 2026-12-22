@@ -1,33 +1,51 @@
-import { isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isSessionPermissionMode } from "../protocol-validators.generated/session-input.js";
+import {
+  attachmentBlob,
+  isStoredAttachmentData,
+  type StoredAttachment,
+} from "./attachment-storage.ts";
 import type {
   DurableComposerDraft,
-  DurableComposerDraftAttachment,
   DurableComposerDraftScope,
   DurableQuestionDraft,
 } from "./chat-types.ts";
-import { isChatGoalDraftMode } from "./goal-draft.ts";
+import {
+  isChatGoalDraftMode,
+  readPreviousInput,
+  restoreGoalDraft,
+  type StoredGoalDraft,
+} from "./goal-draft.ts";
 import { readHumanMentions } from "./human-mentions.ts";
 import { isChatReplyTarget } from "./reply-target.ts";
 import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-export type StoredDurableComposerDraft = DurableComposerDraft &
+export const DRAFT_EXPIRY_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export type StoredDurableComposerDraft = Omit<
+  DurableComposerDraft,
+  "goalMode" | "attachments" | "goalAttachments"
+> &
+  StoredGoalDraft &
   DurableComposerDraftScope & {
+    attachments: StoredAttachment[];
+    goalAttachments?: StoredAttachment[];
     key: string;
     ownerKey: string;
     updatedAt: number;
     writeId: string;
+    pendingDictationIds?: readonly string[];
   };
 
-function isStoredAttachment(value: unknown): value is DurableComposerDraftAttachment {
-  if (!value || typeof value !== "object") {
-    return false;
-  }
-  // SAFETY: IDB data is untrusted; every consumed field is validated below.
-  const attachment = value as Partial<DurableComposerDraftAttachment>;
+function isStoredAttachment(value: unknown): value is StoredAttachment {
+  const attachment = asOptionalObjectRecord(value);
   return (
-    attachment.blob instanceof Blob &&
+    attachment !== undefined &&
+    isStoredAttachmentData(attachment.blob) &&
     typeof attachment.mimeType === "string" &&
+    (attachment.recordedAudio === undefined || attachment.recordedAudio === true) &&
+    (attachment.recordingRevision === undefined ||
+      (attachment.recordedAudio === true && typeof attachment.recordingRevision === "string")) &&
     (attachment.origin === undefined ||
       attachment.origin === "paste" ||
       attachment.origin === "file")
@@ -77,9 +95,12 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     (record.replyTarget !== undefined && !isChatReplyTarget(record.replyTarget)) ||
     typeof record.revision !== "number" ||
     !Number.isSafeInteger(record.revision) ||
-    record.revision <= 0 ||
+    record.revision < 0 ||
     !Array.isArray(record.attachments) ||
     !record.attachments.every(isStoredAttachment) ||
+    (record.goalAttachments !== undefined &&
+      (!Array.isArray(record.goalAttachments) ||
+        !record.goalAttachments.every(isStoredAttachment))) ||
     (record.questionDrafts !== undefined &&
       (!Array.isArray(record.questionDrafts) || !record.questionDrafts.every(isQuestionDraft))) ||
     (record.selectionAnnotations !== undefined &&
@@ -90,8 +111,17 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
   ) {
     return null;
   }
+  if (
+    record.attachmentVersion !== undefined &&
+    (typeof record.attachmentVersion !== "string" || !record.attachmentVersion)
+  ) {
+    record.attachmentVersion = undefined;
+  }
   if (record.permissionMode !== undefined && !isSessionPermissionMode(record.permissionMode)) {
     record.permissionMode = undefined;
+  }
+  if (!isStringArray(record.pendingDictationIds)) {
+    record.pendingDictationIds = undefined;
   }
   const selection = record.modelSelection;
   if (
@@ -118,6 +148,71 @@ export function parseStoredDraft(value: unknown): StoredDurableComposerDraft | n
     };
   }
   record.mentions = readHumanMentions(record.text, record.mentions);
+  record.previousInput = readPreviousInput(record.goalMode, record.previousInput);
   // SAFETY: the complete stored shape and every attachment payload were validated above.
   return record as StoredDurableComposerDraft;
+}
+
+export function isActiveDraft(record: StoredDurableComposerDraft): boolean {
+  return Boolean(
+    record.text ||
+    record.goalMode ||
+    record.replyTarget ||
+    record.modelSelection ||
+    record.permissionMode ||
+    record.attachments.length > 0 ||
+    record.questionDrafts?.length ||
+    record.selectionAnnotations?.length,
+  );
+}
+
+function restoreStoredDraft(
+  current: StoredDurableComposerDraft,
+): DurableComposerDraft & { writeId: string } {
+  const blobs = new Map<ArrayBuffer | Blob, Blob>();
+  const readStoredAttachment = ({ blob, ...metadata }: StoredAttachment) => {
+    const restored = blobs.get(blob) ?? attachmentBlob(blob, metadata.mimeType);
+    blobs.set(blob, restored);
+    return { ...metadata, blob: restored };
+  };
+  return {
+    revision: current.revision,
+    ...(current.attachmentVersion !== undefined
+      ? { attachmentVersion: current.attachmentVersion }
+      : {}),
+    writeId: current.writeId,
+    text: current.text,
+    ...(current.mentions?.length ? { mentions: current.mentions } : {}),
+    ...(current.goalMode ? { goalMode: restoreGoalDraft(current) } : {}),
+    ...(current.replyTarget ? { replyTarget: current.replyTarget } : {}),
+    ...(current.modelSelection ? { modelSelection: current.modelSelection } : {}),
+    ...(current.permissionMode ? { permissionMode: current.permissionMode } : {}),
+    attachments: current.attachments.map(readStoredAttachment),
+    ...(current.goalAttachments
+      ? { goalAttachments: current.goalAttachments.map(readStoredAttachment) }
+      : {}),
+    ...(current.questionDrafts?.length ? { questionDrafts: current.questionDrafts } : {}),
+    ...(current.selectionAnnotations?.length
+      ? { selectionAnnotations: current.selectionAnnotations }
+      : {}),
+  };
+}
+
+export function storedDraftResult(current: StoredDurableComposerDraft | null) {
+  if (!current || !isActiveDraft(current)) {
+    return {
+      status: "not-found" as const,
+      ...(current ? { revision: current.revision, writeId: current.writeId } : {}),
+      ...(current?.pendingDictationIds?.length
+        ? { pendingDictationIds: current.pendingDictationIds }
+        : {}),
+    };
+  }
+  return {
+    status: "found" as const,
+    ...(current.pendingDictationIds?.length
+      ? { pendingDictationIds: current.pendingDictationIds }
+      : {}),
+    draft: restoreStoredDraft(current),
+  };
 }

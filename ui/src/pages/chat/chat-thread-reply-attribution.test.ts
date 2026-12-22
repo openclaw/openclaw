@@ -1,4 +1,5 @@
 // @vitest-environment node
+
 import { beforeEach, expect, it } from "vitest";
 import {
   localParticipantIdentityKey,
@@ -7,10 +8,11 @@ import {
 import { groupMessages } from "./chat-thread-grouping.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import { buildCachedChatItems, resetChatThreadState } from "./chat-thread.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 type Props = Parameters<typeof buildCachedChatItems>[0];
 type Fields = Record<string, unknown>;
-function makeMessage(role: string, content: unknown, timestamp: number, fields: Fields = {}) {
+function makeMessage(role: string, content: unknown, timestamp: number, fields: Fields) {
   return { role, content, timestamp, ...fields };
 }
 const userMessage = (content: string, timestamp: number, fields: Fields = {}) =>
@@ -82,7 +84,7 @@ beforeEach(() => resetChatThreadState());
 it("does not treat a search-hidden source as a displayed adjacent message", () => {
   const groups = assistantGroups({
     searchOpen: true,
-    searchQuery: "matching answer",
+    searchQuery: compileTranscriptSearch("matching answer"),
     messages: [
       userMessage("First request", 1000, { __openclaw: { id: "first-prompt" } }),
       assistantMessage("Earlier answer", 1001, { __openclaw: { id: "earlier-answer" } }),
@@ -95,6 +97,14 @@ it("does not treat a search-hidden source as a displayed adjacent message", () =
 });
 it.each([
   boundary("sender-less user", false, { role: "user" }),
+  boundary("Ping", false, {
+    role: "user",
+    provenance: { kind: "internal_system", sourceTool: "hook" },
+  }),
+  boundary("Automation repair request", false, {
+    role: "user",
+    provenance: { kind: "internal_system", sourceTool: "cron_failure_repair" },
+  }),
   boundary("[System] Scheduled report", false, {
     role: "user",
     provenance: { kind: "internal_system", sourceTool: "cron" },
@@ -128,7 +138,7 @@ it.each([
   const followUp = namedPrompt("Bob follows up", 1003, "bob", "Bob");
   const groups = messageGroups({
     searchOpen,
-    searchQuery: "Rollout",
+    searchQuery: compileTranscriptSearch("Rollout"),
     replyPeople: searchOpen ? ["alice", "bob"].map((id) => profileKey(id)) : undefined,
     messages: searchOpen
       ? [
@@ -186,7 +196,7 @@ it.each(["human", "forwarded", "projected source"] as const)(
     const sources = messageGroups({
       messages: [invocation, separator, result],
       searchOpen: true,
-      searchQuery: "Rollout",
+      searchQuery: compileTranscriptSearch("Rollout"),
     }).flatMap((group) => group.messages);
     expect(sources.map((source) => source.message)).toEqual([
       { ...invocation, content: [narration] },
@@ -203,7 +213,7 @@ it.each(["pending", "local"] as const)(
     const prompt = namedPrompt("Please resume", 1002, "bob", "Bob", { id: "pending:bob" });
     const groups = messageGroups({
       searchOpen: true,
-      searchQuery: "Rollout",
+      searchQuery: compileTranscriptSearch("Rollout"),
       replyLocalPerson: local ? localParticipantIdentityKey("viewer") : undefined,
       messages: [
         namedPrompt("Rollout plan?", 1000, local ? "bob" : "alice", local ? "Bob" : "Alice"),
@@ -261,7 +271,7 @@ it.each([false, true])("attributes live output before future input (search=%s)",
   const items = buildCachedChatItems(
     createProps({
       searchOpen,
-      searchQuery: "Rollout",
+      searchQuery: compileTranscriptSearch("Rollout"),
       runId: "current",
       stream: "Rollout in progress",
       streamStartedAt: 1002,

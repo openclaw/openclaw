@@ -91,7 +91,6 @@ it.each(["registry", "hook plugin"] as const)(
     if (retired === "registry") {
       markPluginRegistryRetired(registries[0]);
     } else {
-      // Replacing one plugin leaves its registry retained and unretired.
       await guards[0]?.dispose();
       expect(guards).toHaveLength(1);
     }

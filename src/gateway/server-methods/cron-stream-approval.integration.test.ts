@@ -5,6 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.js";
+import {
+  ensureCanonicalGatewayOwnerProfile,
+  ensureCanonicalUserProfileForEmail,
+} from "../../state/user-profile-writes.js";
 import { getOperatorApprovalDetailed } from "../operator-approval-store.js";
 import {
   approvedStreamJob,
@@ -43,20 +47,26 @@ const expectedApproval = (approvalId: string) => ({
 });
 
 describe("agent stream approval through the automation tool", () => {
-  it.each(["shape", "past schedule"] as const)(
-    "allows correction after a server %s rejection, then honors actual denial",
-    async (invalid) => {
+  it.each([
+    { invalid: "shape", schedule: undefined, message: /invalid cron.add params/ },
+    {
+      invalid: "past schedule",
+      schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
+      message: /That time is in the past \(2000-01-01T00:00:00\.000Z\)\. Choose a time after/,
+    },
+    {
+      invalid: "far-future schedule",
+      schedule: { kind: "at", at: "2100-01-01T00:00:00.000Z" },
+      message: /is more than 10 years away\. Choose an earlier date and time\./,
+    },
+  ] as const)(
+    "allows correction after a server $invalid rejection, then honors actual denial",
+    async ({ schedule, message }) => {
       await withStreamApprovalFixture(async ({ add, read, deliveries, takeApproval, decide }) => {
-        const job =
-          invalid === "shape"
-            ? { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" }
-            : {
-                ...approvedStreamJob(),
-                schedule: { kind: "at", at: "2000-01-01T00:00:00.000Z" },
-              };
-        await expect(add(job)).rejects.toThrow(
-          invalid === "shape" ? /invalid cron.add params/ : /past/,
-        );
+        const job = schedule
+          ? { ...approvedStreamJob(), schedule }
+          : { schedule: { kind: "stream", command: "tail -F example.log" }, task: "watch" };
+        await expect(add(job)).rejects.toThrow(message);
         expect(deliveries).toEqual([]);
         expect(await read()).toEqual([]);
         const corrected = add();
@@ -91,13 +101,13 @@ describe("agent stream approval through the automation tool", () => {
     "removes only the captured watcher without another question (definition changed=%s)",
     async (changed) => {
       await withStreamApprovalFixture(
-        async ({ add, tools, read }) => {
+        async ({ add, updateJob, tools, read }) => {
           await add();
           const original = expectDefined((await read())[0], "saved watcher");
           const remove = cron.remove.bind(cron);
           const mutation = vi.spyOn(cron, "remove").mockImplementationOnce(async (...args) => {
             if (changed) {
-              await cron.update(original.id, { name: "Changed during preparation" });
+              await updateJob(original.id, { name: "Changed during preparation" });
             }
             return await remove(...args);
           });
@@ -107,7 +117,6 @@ describe("agent stream approval through the automation tool", () => {
               jobId: original.id,
             });
             if (changed) {
-              // Native commit checks reject a definition changed after it was captured.
               await expect(removal).rejects.toMatchObject({
                 code: "INVALID_REQUEST",
                 details: { code: "CRON_JOB_CHANGED" },
@@ -284,7 +293,6 @@ describe("agent stream approval through the automation tool", () => {
         });
         const listed = await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "list" });
         expect(JSON.stringify(listed)).toContain(stored.id);
-        // An owner's turn manages every automation, whichever client the owner used.
         expect(JSON.stringify(listed)).toContain(operatorJob.id);
         const disabled = await updateJob(stored.id, {
           name: "Renamed log watcher",
@@ -479,6 +487,74 @@ describe("agent stream approval through the automation tool", () => {
       { ask: "off" },
     );
   });
+
+  it("refuses host-stream mutations when the requester cannot be saved for restart", async () => {
+    let savedId = "";
+    await withStreamApprovalFixture(
+      async ({ add, read }) => {
+        await add();
+        savedId = expectDefined((await read())[0], "authorized stream").id;
+      },
+      { ask: "off" },
+    );
+    await withStreamApprovalFixture(
+      async ({ add, updateJob, read, deliveries }) => {
+        const before = await read();
+        await expect(add()).rejects.toThrow(/original requester|sign-in.*saved/i);
+        await expect(
+          updateJob(savedId, {
+            schedule: { ...approvedStreamJob().schedule, command: [process.execPath, "--version"] },
+          }),
+        ).rejects.toThrow(/original requester|sign-in.*saved/i);
+        expect(await read()).toEqual(before);
+        expect(deliveries).toEqual([]);
+      },
+      { ask: "off", recoverableRequester: false },
+    );
+  });
+
+  it.each(["personal", "shared token"] as const)(
+    "checks the requester before reauthorizing a paused host stream across chats (%s)",
+    async (identity) => {
+      const email = "stream-owner@example.test";
+      const owner =
+        identity === "personal"
+          ? await ensureCanonicalUserProfileForEmail(email)
+          : await ensureCanonicalGatewayOwnerProfile("Stream approval owner");
+      const personalRequester = identity === "personal" ? { id: owner.id, email } : undefined;
+      let savedId = "";
+      await withStreamApprovalFixture(
+        async ({ add, updateJob, read }) => {
+          await add();
+          savedId = expectDefined((await read())[0], "authorized stream").id;
+          await updateJob(savedId, { enabled: false });
+        },
+        { ask: "off", personalChat: "source", personalRequester },
+      );
+      await withStreamApprovalFixture(
+        async ({ updateJob, read, deliveries }) => {
+          const before = expectDefined((await read())[0], "paused stream");
+          expect(before.enabled).toBe(false);
+          expect(before.createdActor).toMatchObject({ type: "human", id: owner.id });
+          expect(before.operatorSource?.source.snapshot.profileId).toBe(owner.id);
+          if (!personalRequester) {
+            await expect(updateJob(savedId, { enabled: true })).rejects.toThrow(
+              /cron job not found/i,
+            );
+            expect(await read()).toEqual([before]);
+            expect(deliveries).toEqual([]);
+            return;
+          }
+          await updateJob(savedId, { enabled: true });
+          const after = expectDefined((await read())[0], "enabled stream");
+          expect(after.enabled).toBe(true);
+          expect(after.operatorSource).toEqual(before.operatorSource);
+          expect(after.streamOperatorSource).toMatchObject({ profileId: owner.id });
+        },
+        { ask: "off", personalChat: "edit", personalRequester },
+      );
+    },
+  );
 
   it("requires a delivered question even when the host fallback permits execution", async () => {
     await withStreamApprovalFixture(
@@ -721,7 +797,6 @@ describe("agent stream approval through the automation tool", () => {
               },
             );
           }
-          // Config revocation can close the question before the operator resolver consumes it.
           await Promise.allSettled([decide(request.id, "allow-once")]);
           const settled = await outcome;
           if (change === "unrelated config") {

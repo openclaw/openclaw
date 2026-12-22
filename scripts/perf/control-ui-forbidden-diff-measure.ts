@@ -1,9 +1,3 @@
-// Client-owner proof only: no Gateway, SQLite database, filesystem, or network.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/control-ui-forbidden-diff-measure.ts
-// --module selects the unchanged owner API from a baseline checkout; --allocations
-// samples a separate pass whose instrumented timings must not be compared.
-// Acceptance: 5,000 denied diff activations issue zero RPCs, with lower CPU and
-// allocation. Five interleaved pairs plus A/A controls quantify host/JIT variance.
 import assert from "node:assert/strict";
 import { Session, type HeapProfiler } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -18,6 +12,7 @@ import type { ChatPageHost } from "../../ui/src/pages/chat/chat-state-host.ts";
 import { selectedChatSessionRow } from "../../ui/src/pages/chat/chat-state-route.ts";
 import type { resolveSessionWorkspaceDiff as ResolveDiff } from "../../ui/src/pages/chat/components/chat-session-workspace-diff.ts";
 import type { SessionWorkspaceHost } from "../../ui/src/pages/chat/components/chat-session-workspace-types.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -35,7 +30,6 @@ const integer = (name: "activations" | "rows") =>
   parseStrictIntegerOption({ raw: values[name], label: `--${name}`, min: 1, fallback: 5000 });
 const activations = integer("activations");
 assert(global.gc, "Run with --expose-gc");
-// SAFETY: --module selects the same diff owner API from the baseline or candidate.
 const { resolveSessionWorkspaceDiff } = (await import(
   pathToFileURL(path.resolve(values.module)).href
 )) as {
@@ -83,12 +77,10 @@ const host: SessionWorkspaceHost & Pick<ChatPageHost, "sessionsResult"> = {
   },
 };
 function selectedRow() {
-  // SAFETY: This synthetic non-global pane supplies every field read by the selector.
   return selectedChatSessionRow(host as ChatPageHost);
 }
 async function run(count: number) {
   for (let index = 0; index < count; index++) {
-    // The pane already selects its row before either version resolves the diff.
     selectedRow();
     const content = resolveSessionWorkspaceDiff(
       host,
@@ -112,12 +104,7 @@ try {
   await nextTurn();
   requests = unavailable = 0;
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const before = process.threadCpuUsage();
   const started = performance.now();

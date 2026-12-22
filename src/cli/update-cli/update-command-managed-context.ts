@@ -22,7 +22,6 @@ export type OwnedManagedUpdateContext = NonNullable<
   Awaited<ReturnType<typeof captureOwnedManagedUpdateContext>>
 >;
 
-/** Resolve the service's selectors without reading or validating its configuration. */
 export function resolveOwnedManagedUpdatePreflightEnv(params: {
   stopState: PreManagedServiceStop | undefined;
   processEnv?: NodeJS.ProcessEnv;
@@ -42,7 +41,6 @@ export function resolveOwnedManagedUpdatePreflightEnv(params: {
   );
 }
 
-/** Inspection uses the same service selectors as finalization, without activating config/plugins. */
 export async function captureOwnedManagedUpdatePreflightContext(
   params: {
     stopState: PreManagedServiceStop | undefined;
@@ -67,8 +65,6 @@ export async function captureOwnedManagedUpdateContext(params: {
   if (!env) {
     return undefined;
   }
-  // Every later schema, doctor, recovery, and restart step consumes serviceEnv. Promote the
-  // normalized owned environment before I/O so even capture failure recovery targets its owner.
   stopState.serviceEnv = env;
   return await withOwnedManagedUpdateEnv(env, async () => {
     const configSnapshot = await readUpdateConfigFileSnapshot({
@@ -104,7 +100,6 @@ export async function readUpdateCandidateSource(
   };
 }
 
-/** Complete native admission before any execution guard can observe the pending requester. */
 export async function admitUpdateRequesterContinuation(
   run: NonNullable<UpdateCommandOptions["run"]>,
   executor: UpdateCommandExecutor,

@@ -18,6 +18,7 @@ import {
   createPluginStateKeyedStore,
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
+import type * as DoctorContractRegistry from "../plugins/doctor-contract-registry.js";
 import { EMPTY_LEGACY_SESSION_SURFACES } from "../plugins/legacy-session-surfaces.types.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -49,8 +50,6 @@ type DetectLegacyStateParams = Parameters<typeof detectLegacyStateMigrationsWith
 type RunLegacyStateParams = Parameters<typeof runLegacyStateMigrationsWithSurfaces>[0];
 type AutoMigrateLegacyStateParams = Parameters<typeof autoMigrateLegacyStateWithSurfaces>[0];
 
-// This broad core suite intentionally exercises migration mechanics without plugin-owned keys.
-// Package-shaped coverage owns configured plugin resolution and setup-sidecar loading.
 function detectLegacyStateMigrations(
   params: Omit<DetectLegacyStateParams, "legacySessionSurfaces">,
 ) {
@@ -138,42 +137,42 @@ vi.mock("../infra/json-files.js", async () => {
 });
 
 vi.mock("../plugins/doctor-contract-registry.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-registry.js")>();
+  const actual = await importOriginal<typeof DoctorContractRegistry>();
   const { definePluginDoctorMigrationFromPlans } = await vi.importActual<
     typeof import("../plugin-sdk/runtime-doctor-migrations.js")
   >("../plugin-sdk/runtime-doctor-migrations.js");
   return {
     ...actual,
     collectRelevantDoctorPluginIds: vi.fn(() => []),
-    listPluginDoctorSessionStoreAgentIds: vi.fn(() => []),
-    listPluginDoctorStateMigrationEntries: vi.fn(() =>
-      mockedLegacyMigrationDetectors.entries.map(({ pluginId, detector }) => ({
-        pluginId,
-        migration: definePluginDoctorMigrationFromPlans({
-          id: `${pluginId}-legacy-channel-state`,
-          label: `${pluginId} legacy channel state`,
-          resolvePlans: detector as never,
-        }),
-      })),
+    readPluginDoctorContracts: vi.fn(
+      async (params: Parameters<typeof actual.readPluginDoctorContracts>[0]) => {
+        if (params.surface === "resolveSessionStoreAgentIds") {
+          return [];
+        }
+        if (params.surface === "inventory") {
+          return {
+            knownPluginIds: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => pluginId),
+            sessionStoreOwnerPluginIds: [],
+            descriptors: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => ({
+              pluginId,
+              id: `${pluginId}-legacy-channel-state`,
+            })),
+            unresolvedPluginIds: [],
+          };
+        }
+        if (params.surface === "stateMigrations") {
+          return mockedLegacyMigrationDetectors.entries.map(({ pluginId, detector }) => ({
+            pluginId,
+            migration: definePluginDoctorMigrationFromPlans({
+              id: `${pluginId}-legacy-channel-state`,
+              label: `${pluginId} legacy channel state`,
+              resolvePlans: detector as never,
+            }),
+          }));
+        }
+        return actual.readPluginDoctorContracts(params);
+      },
     ),
-  };
-});
-
-vi.mock("../plugins/doctor-contract-preparation.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../plugins/doctor-contract-preparation.js")>();
-  return {
-    ...actual,
-    prepareLivePluginDoctorStateMigrationInventory: vi.fn(async () => ({
-      knownPluginIds: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => pluginId),
-      sessionStoreOwnerPluginIds: [],
-      descriptors: mockedLegacyMigrationDetectors.entries.map(({ pluginId }) => ({
-        pluginId,
-        id: `${pluginId}-legacy-channel-state`,
-      })),
-      unresolvedPluginIds: [],
-    })),
-    // This suite supplies callback entries directly and owns no source modules.
-    preparePluginDoctorContractModules: vi.fn(async () => {}),
   };
 });
 
@@ -471,8 +470,6 @@ describe("doctor legacy state migrations", () => {
       const migrated = (await store.entries()).find(({ key }) => key === "legacy-new");
       expect(migrated?.createdAt).toBe(2_000);
 
-      // The next live write must evict the oldest logical entry (the migrated
-      // legacy row), never the fresher pre-existing row.
       await store.register("after", { body: "after" });
       expect(await store.lookup("current")).toStrictEqual({ body: "current" });
       expect(await store.lookup("after")).toStrictEqual({ body: "after" });
@@ -579,8 +576,6 @@ describe("doctor legacy state migrations", () => {
   });
 
   it("never imports default exec approvals into a custom state dir", async () => {
-    // Regression: every custom state root is an independent trust scope.
-    // Even direct doctor repair must not copy or archive default approvals.
     const fixture = seedExecApprovals(true);
     const { root, stateDir, targetPath } = fixture;
 

@@ -10,14 +10,16 @@ import { resetPluginLoaderTestStateForTest } from "../plugins/loader.test-fixtur
 import { loadPluginManifest } from "../plugins/manifest.js";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import type { ProviderPrepareRuntimeAuthContextV2 } from "../plugins/provider-runtime.types.js";
-import { createDeferredCore } from "../shared/deferred.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createDecisionConsumer,
   decisionEnv,
   decisionOptions,
+  warmPreparedDecisionHttp,
 } from "./decision-inference.test-support.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
+import { withPreparedModelInference } from "./prepared-model-inference.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "./prepared-model-runtime.test-support.js";
 
 const traceKey = Symbol.for("openclaw.test.liquid-ai-decision-path");
@@ -58,8 +60,6 @@ it.each(["profile", "environment", "missing-native", "exchange", "foreign-profil
       exchanged?: string | string[];
       body: unknown;
     }> = [];
-    // The fixture replaces only Liquid's HTTP service, not the guarded transport.
-    // Hosted entitlement and model quality still require separate live proof.
     await withServer(
       (request, response) => {
         arrivals += 1;
@@ -93,8 +93,6 @@ it.each(["profile", "environment", "missing-native", "exchange", "foreign-profil
           }
         }
         if (authSource === "exchange" || authSource === "foreign-profile") {
-          // Capture the synthetic hook in every prepared registry generation;
-          // the real native plugin, auth owner and guarded transport remain intact.
           fs.renameSync(
             path.join(pluginRoot, "index.ts"),
             path.join(pluginRoot, "provider-entry.ts"),
@@ -125,8 +123,6 @@ export default {
         if (!catalog) {
           throw new Error("Missing Liquid model catalog");
         }
-        // Native Decision capabilities are route-bound. Declare only the fixture
-        // endpoint; the registered plugin code and guarded transport stay unchanged.
         catalog.baseUrl = baseUrl;
         fs.writeFileSync(path.join(pluginRoot, "openclaw.plugin.json"), JSON.stringify(declared));
         const cfg: OpenClawConfig = {
@@ -150,7 +146,7 @@ export default {
                 models: [
                   {
                     id: "liquid.auto",
-                    name: "Liquid Inference",
+                    name: "Architect Inference",
                     reasoning: false,
                     input: ["text"],
                     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
@@ -230,8 +226,6 @@ export default {
             if (!runtime || provider?.contractVersion !== 2) {
               throw new Error("Missing registered Liquid Decision provider");
             }
-            // Compile source-only preparation before the caller's operation deadline starts.
-            await import("./decision-inference.js");
             const batch = {
               state: { type: "text" as const, text: "Synthetic evidence" },
               questions: { urgent: { type: "boolean" as const, instructions: "Is it urgent?" } },
@@ -242,9 +236,6 @@ export default {
                 purpose: "liquid-ai-native-fixture",
                 rubricVersion: "1",
               });
-            // The exchange key and profile must never authenticate a native Decision call.
-            // A resolvable foreign pin must not reach exchange or HTTP, even with
-            // compatible profile and environment fallbacks available.
             if (authSource === "missing-native" || authSource === "foreign-profile") {
               expect(await runtime.evaluateV2(batch, options())).toMatchObject({
                 status: "unavailable",
@@ -269,6 +260,19 @@ export default {
             expect(exchange).not.toHaveBeenCalled();
 
             setRuntimeConfigSnapshot(cfg);
+            // Release the setup lease before exercising changes to dispatch authority.
+            await withPreparedModelInference(
+              { cfg, agentId: "main", signal: new AbortController().signal },
+              { provider: "liquid-ai", modelId: "d1-ultra" },
+              async ({ preparedModelRuntime }) => {
+                expect(preparedModelRuntime.isCurrent()).toBe(true);
+              },
+            );
+            await warmPreparedDecisionHttp(registry, cfg, batch, options());
+            expect(received).toHaveLength(0);
+            expect(arrivals).toBe(0);
+            expect(exchange).toHaveBeenCalledTimes(authSource === "exchange" ? 1 : 0);
+            exchange.mockClear();
             const outcome = await runtime.evaluateV2(batch, options());
             expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
               status: "ok",
@@ -299,12 +303,8 @@ export default {
             expect(arrivals).toBe(1);
             if (authSource === "exchange") {
               expect(exchange).toHaveBeenCalledOnce();
-              const entered = createDeferredCore();
-              const release = createDeferredCore();
-              exchangeGate = async () => {
-                entered.resolve();
-                await release.promise;
-              };
+              const gate = createEnteredGate();
+              exchangeGate = gate.wait;
               const pending = runtime.evaluateV2(batch, options());
               let settled = false;
               const settlement = pending.then(
@@ -318,13 +318,13 @@ export default {
                 },
               );
               try {
-                await Promise.race([entered.promise, settlement]);
+                await Promise.race([gate.entered, settlement]);
                 expect(settled).toBe(false);
                 setRuntimeConfigSnapshot({
                   ...cfg,
                   agents: { defaults: { ...cfg.agents?.defaults, decisionModel: "" } },
                 });
-                release.resolve();
+                gate.release();
                 expect(await settlement).toMatchObject({
                   outcome: { status: "unavailable", reason: "retiring" },
                 });
@@ -332,7 +332,7 @@ export default {
                 expect(received).toHaveLength(1);
                 expect(arrivals).toBe(1);
               } finally {
-                release.resolve();
+                gate.release();
                 await settlement;
                 exchangeGate = undefined;
                 setRuntimeConfigSnapshot(cfg);
@@ -355,8 +355,6 @@ export default {
             const evaluate = provider.evaluate.bind(provider);
             let revokedDuringPreparation = false;
             vi.spyOn(provider, "evaluate").mockImplementationOnce((offered, context) => {
-              // Guarded fetch yields while preparing its dispatcher. Revoke the real
-              // selected-model authority before its final physical-dispatch check.
               queueMicrotask(() => {
                 revokedDuringPreparation = true;
                 setRuntimeConfigSnapshot({

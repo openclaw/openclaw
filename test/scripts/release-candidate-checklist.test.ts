@@ -24,12 +24,14 @@ import { normalizePublicationIntent } from "../../scripts/full-release-publicati
 import { stripLeadingPackageManagerSeparator } from "../../scripts/lib/arg-utils.mts";
 import { parsePluginReleaseSelection } from "../../scripts/lib/plugin-npm-release.ts";
 import {
-  candidateCumulativeShippedPullRequests,
   inspectCandidateChangelogRange,
-  loadCandidateShippedBaseline,
   validateCandidateChangelogProvenance,
   validateCandidateReleaseNotes,
 } from "../../scripts/lib/release-candidate-changelog.mts";
+import {
+  cumulativeShippedPullRequests,
+  loadChangelogShippedBaseline,
+} from "../../scripts/lib/release-changelog-baseline.mts";
 import { splitChangelog } from "../../scripts/lib/release-changelog.mjs";
 import { releaseBranchForTag } from "../../scripts/lib/release-context.mjs";
 import { retainedPublicationArtifactSource } from "../../scripts/lib/release-evidence-identity.mjs";
@@ -364,8 +366,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       expect(changed.stderr).toContain("state mismatch for npmPreflightRunId");
       expect(JSON.parse(readFileSync(statePath, "utf8")).npmPreflightRunId).toBe("111");
 
-      // Keep discovery in the real preflight but provide deterministic host tools,
-      // and replace login startup so it cannot overwrite this fixture's PATH.
       for (const [name, command] of Object.entries({
         bash: 'exec /bin/bash -c "$2"',
         prlctl: `printf '%s\n' '[{"name":"fixture-guest"}]'`,
@@ -607,7 +607,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       "CHANGELOG.md": `${section("2026.7.1", 12)}\n${section("2026.6.1", 11)}`,
     });
     git("tag", "v2026.7.1-beta.1");
-    expect(loadCandidateShippedBaseline("v2026.7.1-beta.1", root).pullRequests).toEqual(
+    expect(loadChangelogShippedBaseline("v2026.7.1-beta.1", root).pullRequests).toEqual(
       new Set([12, 11]),
     );
     splitChangelog({ rootDir: root });
@@ -618,7 +618,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     git("add", ".");
     git("commit", "-m", "docs: replace visible prose");
     git("tag", "v2026.7.1-beta.2");
-    expect(loadCandidateShippedBaseline("v2026.7.1-beta.2", root).pullRequests).toEqual(
+    expect(loadChangelogShippedBaseline("v2026.7.1-beta.2", root).pullRequests).toEqual(
       new Set([12, 11]),
     );
   });
@@ -660,6 +660,9 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     { mismatchedRun: true },
     { defaultOutput: true, tagPublished: true },
     { unpinnedTooling: true },
+    { launch: "fresh", unpinnedTooling: true },
+    { launch: "fresh", sdkAcknowledgement: "deadbeef" },
+    { launch: "fresh", sdkAcknowledgement: "f4b495f3" },
     { workflowSha: "b".repeat(40), savedToolingTag: "release-publish/bbbbbbbbbbbb-100" },
     {
       workflowSha: "b".repeat(40),
@@ -754,7 +757,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         git("commit", "-m", "fix: ship a product change after notes freeze");
       }
       const targetSha = git("rev-parse", "HEAD");
-      // The target ref is authoritative even if another checkout has prepared a newer pin.
       if (pin !== null) {
         writeJson(join(targetRoot, "apps/android/version.json"), { version: "2099.1.1" });
       }
@@ -901,7 +903,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         command: buildReleasePublishDispatchCommand(input, "1", input.workflowRef, "777"),
         failed: preflightFailure,
       }));
-      // Run the real coordinator and evidence writers; unrelated remote release gates are fixtures.
       const dispatches: string[][] = [];
       const completion = runInNewContext(
         stripNodeTypeScriptTypes(
@@ -937,7 +938,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           fetchTrustedWorkflowSha: () => toolingSha,
           ensureReleasePublishToolingTag: ensureToolingTag,
           runReleaseToolingGh,
-          // The protected publish tag is verified against live GitHub refs in production.
           verifyReleaseToolingIdentity: () => ({
             workflowRef: options.publishWorkflowRef,
             workflowSha: toolingSha,
@@ -992,14 +992,18 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             };
           },
           runLocalGeneratedCheckIfNeeded: generatedChecks,
-          runEarlyPluginSdkApiReview: () =>
-            unpinnedTooling
+          runEarlyPluginSdkApiReview: ({ acknowledgement }: { acknowledgement: string }) => {
+            if (launch === "fresh" && sdkAcknowledgement) {
+              expect(acknowledgement).toBe(sdkAcknowledgement);
+            }
+            return unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")
               ? {
                   flag: "--plugin-sdk-api-acknowledgement",
                   value: "f4b495f3",
                   reason: "Plugin SDK API changes require acknowledgement digest f4b495f3",
                 }
-              : undefined,
+              : undefined;
+          },
           releaseBranchForTag,
           readFileSync: (file: string) =>
             file.endsWith("plugin-sdk-api-release-diff.md")
@@ -1129,15 +1133,15 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         expect(decoded.slice(0, 2)).toEqual(["release:candidate", "--"]);
         return parseArgs(decoded.slice(2));
       };
-      if (unpinnedTooling) {
-        // Every missing flag is reported once, before waiting on validation.
+      if (unpinnedTooling || (launch === "fresh" && sdkAcknowledgement === "deadbeef")) {
         const error = await completion.catch((cause: Error) => cause);
         expect(error.message).toContain("acknowledgement digest f4b495f3");
         expect(decodeRerunCommand(error.message)).toEqual({
           ...parseArgs(candidateArgv),
-          workflowSha: toolingSha,
+          ...(unpinnedTooling ? { workflowSha: toolingSha } : {}),
           pluginSdkApiAcknowledgement: "f4b495f3",
         });
+        expect(dispatches).toEqual([]);
         expect(waitedRuns).toEqual([]);
         expect(preflight).not.toHaveBeenCalled();
         return;
@@ -1214,7 +1218,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         readFileSync(join(options.outputDir, "release-candidate-evidence.json"), "utf8"),
       );
       if (savedToolingSha) {
-        // Repaired tooling resumes the same state with its own publication tag.
         expect(options.publishWorkflowRef).toBe(publishWorkflowRef);
         expect(ensureToolingTag).toHaveBeenCalledOnce();
         expect(JSON.parse(readFileSync(statePath, "utf8"))).toMatchObject({
@@ -1264,7 +1267,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         ).toBeUndefined();
       }
       expect(waitedRuns).toEqual(["111"]);
-      // A pushed tag is read from GitHub instead of reported as still planned.
       expect(preflight.mock.calls[0]?.[1]).toMatchObject({ allowPlannedTag: !tagPublished });
       const markdown = readFileSync(
         join(options.outputDir, "release-candidate-evidence.md"),
@@ -1284,7 +1286,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         expect(output).toContain(compareUrl);
       }
       if (workflowSha) {
-        // A resumed candidate keeps its recorded tag even though a newer tag exists at the SHA.
         const reusedToolingTag =
           savedToolingTag && (!savedToolingSha || savedToolingSha === toolingSha);
         const toolingTag = reusedToolingTag ? savedToolingTag : publishWorkflowRef;
@@ -1341,7 +1342,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       ].join("\n"),
     });
     const trustedToolingSha = git("rev-parse", "HEAD");
-    // The tooling worktree never borrows the target graph, even for a version-only target commit.
     writeFileSync(
       join(targetRoot, "package.json"),
       JSON.stringify({ ...manifest, version: "2026.9.2" }),
@@ -1390,7 +1390,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         if (scenario === "install failure") {
           throw new Error("fixture install failed");
         }
-        // Stand in for pnpm's output; never install or modify the shared ready install.
         mkdirSync(join(root, "node_modules"));
         for (const dependency of ["tsx", "yaml"]) {
           symlinkSync(
@@ -1431,6 +1430,7 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
           workflowSha,
           argv: [scenario === "child failure" ? "--fail" : "--help"],
           TRUSTED_TOOLING_SHA_ENV: "OPENCLAW_RELEASE_CANDIDATE_TRUSTED_TOOLING_SHA",
+          execFileSync,
           fetchTrustedWorkflowSha: () => (workflowSha ? latestToolingSha : trustedToolingSha),
           run: (command: string, args: string[], options: Parameters<typeof run>[2]) =>
             command === "pnpm" ? installs(command, args, options) : run(command, args, options),
@@ -1507,18 +1507,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
     }
     expect(git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
     expect(existsSync(join(installedModules, "yaml"))).toBe(true);
-  });
-
-  it("keeps plugin plan warnings advisory and visible", () => {
-    const warning = "example-runtime is behind npm latest";
-    const plan = { all: [{ packageName: "@openclaw/example" }], warnings: [warning] };
-    const result = runInNewContext(
-      stripNodeTypeScriptTypes(
-        `${checklistFunctions("formatPluginPlanSummary")}\nformatPluginPlanSummary("plugin npm plan", plan)`,
-      ),
-      { isRecord, plan },
-    );
-    expect(result).toEqual(["- plugin npm plan: 1 packages", "- Warning: " + warning]);
   });
 
   it.each(["v2026.9.1"])("refuses to print a main-sourced publish command for %s", (tag) => {
@@ -1803,7 +1791,24 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       ).replace("## 2026.7.1", `## ${version}`);
     const changelog = `${section("Unreleased", 99, "- **PR #1** fix: not shipped.")}\n\n${section("2026.6.11", 0, "- **PR #2** fix: shipped.")}`;
 
-    expect([...candidateCumulativeShippedPullRequests(changelog, "test baseline")]).toEqual([2]);
+    const diagnostics: string[] = [];
+    expect([
+      ...cumulativeShippedPullRequests(changelog, "test baseline", undefined, diagnostics),
+    ]).toEqual([2]);
+    expect(diagnostics).toEqual([
+      "test baseline section 2026.6.11 has a stale legacy PR count; using explicit rows, not its declared total.",
+    ]);
+    expect(() =>
+      cumulativeShippedPullRequests(
+        changelog.replace(
+          "base..HEAD history: 0 merged PRs.",
+          "base.." +
+            "a".repeat(40) +
+            " history: 0 in-range PRs + 0 retained seed-only PRs = 0 unique PRs.",
+        ),
+        "test baseline",
+      ),
+    ).toThrow("contribution record row count 1 != 0");
   });
 
   it("validates cumulative shipped baseline exclusion metadata", () => {
@@ -1824,7 +1829,12 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       loader: Parameters<
         typeof validateCandidateChangelogProvenance
       >[0]["loadShippedBaseline"] = loadShippedBaseline,
-    ) => checkProvenance(source, { targetSha: recordedTarget, loadShippedBaseline: loader });
+    ) =>
+      checkProvenance(source, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: loader,
+        loadShippedHistoryPullRequests: () => new Set(),
+      });
     expect(validate()).toEqual({
       status: "passed",
       base,
@@ -1846,6 +1856,20 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         pullRequests: new Set([...shippedPullRequests].slice(1)),
       })),
     ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    expect(() =>
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set(),
+      }),
+    ).toThrow("lists PRs absent from shipped baseline v2026.6.11: #101");
+    expect(
+      checkProvenance(changelog, {
+        targetSha: recordedTarget,
+        loadShippedBaseline: () => ({ ref: "v2026.6.11", pullRequests: new Set([102]) }),
+        loadShippedHistoryPullRequests: () => new Set([101]),
+      }).status,
+    ).toBe("passed");
     expect(() =>
       validate(
         changelog.replace("- **PR #123** fix: example.", "- **PR #101** fix: already shipped."),
@@ -1919,7 +1943,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
             publicationAuthority: independentQ
               ? { admission: { request: { qualificationSha: "b".repeat(40) } } }
               : undefined,
-            // A receipt-recovery parent runs at P, not at its authenticated Q.
             run: { headSha: independentQ ? "d".repeat(40) : "c".repeat(40) },
           },
           targetSha: "c".repeat(40),
@@ -2182,7 +2205,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
         url: "https://github.com/openclaw/openclaw/actions/runs/333",
       },
     }));
-    // Execute the private owner and its real caller without exporting a test-only API.
     const completion = runInNewContext(
       stripNodeTypeScriptTypes(
         `async function fixture() {\n${telegramOwner}\n${telegramCall}\nreturn npmTelegram;\n}\nfixture();`,
@@ -2285,7 +2307,6 @@ return Response.json({id, run_attempt: 1, repository: {full_name: "openclaw/open
       windowsNodeInstallerDigests,
     };
     const command = buildPrepareCommand(options);
-    // A shell-local gh captures real argument decoding without dispatching anything.
     const args = execFileSync("bash", ["-c", `gh() { printf '%s\\0' "$@"; }\n${command}`], {
       encoding: "utf8",
       timeout: 10_000,

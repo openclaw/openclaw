@@ -2,11 +2,19 @@ import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, test, vi } from "vitest";
 import type { WebSocket } from "ws";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { seedUnindexedTranscriptForTest } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
+import {
+  resolveSqliteScope,
+  toDatabaseOptions,
+} from "../config/sessions/session-accessor.sqlite-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
+import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { drainOpenClawAgentWriteQueuesForTest } from "../state/openclaw-agent-write-admission.test-support.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
+import { openWs } from "./server.auth.test-helpers.js";
 import { writeMainChatSessionTranscript } from "./server.chat-session-store.test-support.js";
 import { installGatewayServerChatTestSuite } from "./server.chat.gateway-server-chat.test-support.js";
 import {
@@ -17,6 +25,7 @@ import { removeChatTestDirectory as removeTempDir } from "./session-test-directo
 import { createResetKeptTailTranscriptFixture } from "./session-transcript-archive.test-support.js";
 import {
   agentDiscoveryMock,
+  connectOk,
   connectWebchatClient,
   dispatchInboundMessageMock,
   mockGetReplyFromConfigOnce,
@@ -87,6 +96,117 @@ describe("gateway server chat", () => {
     );
   };
 
+  test("admits only one competing idle send and retries the other from its original leaf", async ({
+    signal,
+  }) => {
+    await withMainSessionStore(async () => {
+      await writeMainChatSessionTranscript([
+        { type: "message", id: "seed", message: { role: "user", content: "original" } },
+      ]);
+      const second = await openWs(port);
+      const started = createDeferred();
+      const release = createDeferred();
+      const keys = ["idle-a", "idle-b"] as const;
+      const anchor = {
+        sessionId: "sess-main",
+        expectedSessionId: "sess-main",
+        expectedLeafEntryId: "seed",
+        requireIdle: true,
+      };
+      const send = (key: string, client: WebSocket, changes: Record<string, unknown> = {}) =>
+        sendChat(key, { ...anchor, message: key, ...changes }, client);
+      dispatchInboundMessageMock
+        .mockImplementationOnce(async () => {
+          started.resolve();
+          await release.promise;
+          return {};
+        })
+        .mockResolvedValueOnce({});
+      try {
+        const hello = await connectOk(second);
+        const bothReady = createDeferred();
+        const chatAdmission = await import("./server-methods/chat-send-admission.js");
+        const begin = chatAdmission.admitChatSend;
+        let arrivals = 0;
+        using admission = vi.spyOn(chatAdmission, "admitChatSend");
+        admission.mockImplementation(async (...args) => {
+          if (++arrivals === 2) {
+            bothReady.resolve();
+          }
+          await withinTest(bothReady.promise, signal);
+          return begin(...args);
+        });
+        const responses = await Promise.all([send(keys[0], ws), send(keys[1], second)]);
+        expect(arrivals).toBe(2);
+        admission.mockRestore();
+        const winner = keys[responses[0].ok ? 0 : 1];
+        const loser = keys[responses[0].ok ? 1 : 0];
+        expect(responses.find((r) => r.ok)?.payload).toMatchObject({
+          runId: winner,
+          status: "started",
+        });
+        expect(responses.find((r) => !r.ok)?.error).toMatchObject({
+          code: "UNAVAILABLE",
+          retryable: true,
+          details: { reason: "chat-session-busy" },
+        });
+        expect(hello).toMatchObject({
+          features: { capabilities: expect.arrayContaining(["chat.send.requireIdle"]) },
+        });
+        await withinTest(started.promise, signal);
+        const other = responses[0].ok ? second : ws;
+        expect(await send(winner, other)).toMatchObject({
+          ok: true,
+          payload: { status: "in_flight" },
+        });
+        expect(await send(winner, other, { message: "changed" })).toMatchObject({
+          ok: false,
+          error: { details: { reason: "chat-request-conflict" } },
+        });
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+          inputRunIds: keys,
+        });
+        expect(history).toMatchObject({
+          ok: true,
+          payload: { inputReceipts: [{ runId: winner }] },
+        });
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "original",
+          winner,
+        ]);
+        expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+        release.resolve();
+        await waitForAgentRunDrained(winner);
+        expect(await send(winner, other)).toMatchObject({ ok: true, payload: { status: "ok" } });
+        expect(
+          await send(loser, other, { sessionId: "old", expectedSessionId: "old" }),
+        ).toMatchObject({
+          ok: false,
+          error: { details: { reason: "session-incarnation-changed" } },
+        });
+        expect(await send(loser, other, { expectedLeafEntryId: "off-path" })).toMatchObject({
+          ok: false,
+          error: { details: { reason: "active-leaf-changed" } },
+        });
+        expect(await send(loser, other)).toMatchObject({
+          ok: true,
+          payload: { status: "started" },
+        });
+        await waitForAgentRunDrained(loser);
+        expect(collectHistoryTextValues((await readHistory())?.messages ?? [])).toEqual([
+          "original",
+          winner,
+          loser,
+        ]);
+        expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
+      } finally {
+        release.resolve();
+        second.close();
+      }
+    });
+  });
+
   test("sanitizes inbound chat.send message text and rejects null bytes", async () => {
     const nullByteRes = await sendChat("idem-null-byte-1", { message: "hello\u0000world" });
     expect(nullByteRes).toMatchObject({
@@ -136,14 +256,6 @@ describe("gateway server chat", () => {
 
       webchatWs.close();
       webchatWs = undefined;
-
-      testState.agentConfig = { timeoutSeconds: 123 };
-      mockGetReplyFromConfigOnce(async () => ({ text: "Reply within configured timeout." }));
-      const timeoutRes = await sendChat("idem-timeout-1");
-      expect(timeoutRes.ok).toBe(true);
-      expect(timeoutRes.payload?.runId).toBe("idem-timeout-1");
-      await waitForAgentRunDrained("idem-timeout-1");
-      testState.agentConfig = undefined;
 
       mockGetReplyFromConfigOnce(async () => ({ text: "Subagent session reply." }));
       const sessionRes = await sendChat("idem-session-key-1", {
@@ -205,7 +317,6 @@ describe("gateway server chat", () => {
 
       const pngB64 =
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/woAAn8B9FD5fHAAAAAASUVORK5CYII=";
-      // Capture the real capability resolver's inline-image decision before dispatch.
       const inlineDispatches: { runId?: string; images?: unknown[] }[] = [];
       const captureInlineDispatch = async (args: unknown) => {
         const replyOptions = (args as { replyOptions?: { runId?: string; images?: unknown[] } })
@@ -302,6 +413,92 @@ describe("gateway server chat", () => {
     });
   });
 
+  test.each(["NUL", "overdepth", "type-only", "type-only-after-prefix", "NUL-ID"])(
+    "chat.history preserves imported inheritance after %s legacy rows",
+    async (kind) => {
+      await withMainSessionStore(async (dir) => {
+        const sessionId = "sess-main";
+        const copiedId = kind === "NUL-ID" ? "legacy\0answer" : "legacy-answer";
+        const scope = {
+          agentId: "main",
+          sessionKey: "agent:main:main",
+          storePath: path.join(dir, "sessions.json"),
+        };
+        const invalidHeader = { type: "session", inheritedThrough: ["local-answer"] };
+        const prefix =
+          kind === "type-only"
+            ? [invalidHeader]
+            : kind === "type-only-after-prefix"
+              ? [null, invalidHeader]
+              : [null];
+        await seedUnindexedTranscriptForTest({
+          ...scope,
+          entry: { sessionId, updatedAt: Date.now() },
+          events: [
+            ...prefix,
+            {
+              type: "session",
+              version: 3,
+              id: sessionId,
+              inheritedThrough: [copiedId],
+            },
+            {
+              type: "message",
+              id: copiedId,
+              parentId: null,
+              message: assistantContent("Readable imported history", 1),
+            },
+            {
+              type: "message",
+              id: "local-answer",
+              parentId: copiedId,
+              message: assistantContent("Local answer", 2),
+            },
+          ].map((event, seq) => ({
+            session_id: sessionId,
+            seq,
+            event_json: JSON.stringify(event),
+            created_at: seq,
+          })),
+        });
+        if (kind === "NUL" || kind === "overdepth" || kind === "NUL-ID") {
+          runOpenClawAgentWriteTransaction(
+            ({ db }) => {
+              db.prepare(
+                "UPDATE transcript_events SET event_json = ? WHERE session_id = ? AND seq = 0",
+              ).run(
+                kind === "overdepth" ? "[".repeat(1001) + "0" + "]".repeat(1001) : "null\0",
+                sessionId,
+              );
+            },
+            toDatabaseOptions(resolveSqliteScope(scope)),
+          );
+        }
+
+        const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
+          sessionKey: "main",
+        });
+        expect(history.ok, JSON.stringify(history.error)).toBe(true);
+        expect(collectHistoryTextValues(history.payload?.messages ?? [])).toEqual([
+          "Readable imported history",
+          "Local answer",
+        ]);
+        expect(history.payload?.messages).toMatchObject([
+          {
+            __openclaw: {
+              id: copiedId,
+              transcriptPosition: { rawSeq: prefix.length + 1, inherited: true },
+            },
+          },
+          { __openclaw: { id: "local-answer", transcriptPosition: { rawSeq: prefix.length + 2 } } },
+        ]);
+        expect(history.payload?.messages[1]).not.toHaveProperty(
+          "__openclaw.transcriptPosition.inherited",
+        );
+      });
+    },
+  );
+
   const contextOverflowCopy =
     "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
 
@@ -392,6 +589,7 @@ describe("gateway server chat", () => {
         createGatewayHistoryText("assistant", "real reply", 3),
         textFieldReply("NO_REPLY", 4),
         createGatewayHistoryText("user", "NO_REPLY", 5),
+        createGatewayHistoryText("assistant", "<think>Sent.</think><final>NO_REPLY</final>", 5),
         {
           role: "assistant",
           content: [

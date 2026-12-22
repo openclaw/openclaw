@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import * as blobDataUrl from "../../lib/blob-data-url.ts";
+import { attachmentBlob } from "../../lib/chat/attachment-storage.ts";
 import type { ChatGoalDraftMode } from "../../lib/chat/chat-types.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { nextDraftRevision } from "../../lib/chat/outbox-store-draft-state.ts";
@@ -68,7 +70,6 @@ const createState = (overrides: Partial<State> = {}): State => ({
   ...overrides,
 });
 
-// Storage uses controlled promises; drain their restore/write continuations before assertions.
 const settleStorage = () =>
   new Promise<void>((resolve) => {
     setImmediate(resolve);
@@ -95,6 +96,24 @@ afterEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   }
+});
+
+it("keeps recovered dictation out of presentation when its draft write fails", async () => {
+  draftRead().mockResolvedValue({ ...missing, pendingDictationIds: ["recording"] });
+  const state = createState({ settings: { gatewayUrl: "ws://dictation-empty.test/control" } });
+  const persistence = persistenceFor(state);
+  await persistence.restoring;
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const recovery = persistence.dictationRecovery("session", () => true)!;
+  await expect(
+    recovery.commit(
+      "recording",
+      () => "Keep these words",
+      () => true,
+    ),
+  ).resolves.toBeUndefined();
+  expect(state.chatMessage).toBe("");
+  expect(await recovery.list()).toEqual(["recording"]);
 });
 
 it.each([
@@ -220,6 +239,21 @@ it.each([false, true])(
   },
 );
 
+it("reports a failed draft read without consuming the warning for a later failed save", async () => {
+  draftRead().mockResolvedValue({ status: "storage-failed" });
+  vi.mocked(write).mockResolvedValue({ status: "storage-failed" });
+  const state = createState();
+  const persistence = persistenceFor(state);
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t access your saved messages.");
+  expect(write).not.toHaveBeenCalled();
+  state.chatMessage = "Keep my edit";
+  persistence.persistNow();
+  await settleStorage();
+  expect(state.chatError).toContain("Couldn’t save the previous draft.");
+  expect(state.chatMessage).toBe("Keep my edit");
+});
+
 it("retires pending restoration on stop and restores again after restart", async () => {
   const state = createState();
   const { pending, persistence } = pendingRestore(state);
@@ -300,7 +334,6 @@ it("retries an intentional clear against the durable revision found after a conf
 });
 
 it("keeps a synchronous reply cancellation when an older stored draft has a higher revision", async () => {
-  // Scheduling must stay below the stored revision even if the test process pauses.
   vi.spyOn(Date, "now").mockReturnValue(1_000);
   const storedRevision = nextDraftRevision() + 100;
   const previousReply = { messageId: "previous", text: "Previous selection" };
@@ -318,6 +351,26 @@ it("keeps a synchronous reply cancellation when an older stored draft has a high
   );
   await settleStorage();
   expect(state).toMatchObject({ chatMessage: "", chatReplyTarget: null });
+});
+
+it("keeps prompt navigation when the saved draft is rehydrated on handoff", async () => {
+  const state = createState();
+  const draft = "Ask @Sam tomorrow";
+  const mentions = [{ profileId: "sam", start: 4, end: 8 }];
+  persist(state, state.sessionKey, { draft, mentions, draftRevision: 1 });
+  state.chatInputRecall = {
+    sessionKey: state.sessionKey,
+    items: ["Earlier prompt"],
+    index: 0,
+    draft: { chatMessage: draft, chatMentions: mentions },
+  };
+  state.chatMessage = "Earlier prompt";
+  draftRead().mockResolvedValue(foundDraft(draft, { mentions }));
+  persistenceFor(state);
+  await settleStorage();
+  expect(state.chatMessage).toBe("Earlier prompt");
+  expect(state.chatInputRecall?.draft.chatMentions).toEqual(mentions);
+  expect(write).not.toHaveBeenCalled();
 });
 
 it.each([false, true])(
@@ -347,13 +400,22 @@ it.each([false, true])(
         state.chatMessage = "Second local draft";
         persistence.schedule();
       }
-      stored = foundDraft("Winning durable draft", {
-        revision: persistence.draftRevision + 100,
-      });
+      const winner = "@Alex review the notes";
+      const mentions = [{ profileId: "alex", start: 0, end: 5 }];
+      if (pendingEdit) {
+        state.chatInputRecall = {
+          sessionKey: state.sessionKey,
+          items: [winner],
+          index: 0,
+          draft: { chatMessage: state.chatMessage },
+        };
+        state.chatMessage = winner;
+      }
+      stored = foundDraft(winner, { revision: persistence.draftRevision + 100, mentions });
       pendingWrite.resolve({ status: "conflict" });
       await settleStorage();
-      expect(state.chatMessage).toBe("Winning durable draft");
-      expect(load(state, state.sessionKey).snapshot?.draft).toBe("Winning durable draft");
+      expect(state).toMatchObject({ chatMessage: winner, chatMentions: mentions });
+      expect(load(state, state.sessionKey).snapshot).toMatchObject({ draft: winner, mentions });
       if (pendingEdit) {
         expectWrite(ownerScope, { text: "Second local draft" });
       }
@@ -361,7 +423,7 @@ it.each([false, true])(
       vi.runAllTimers();
       await settleStorage();
       expect(write).toHaveBeenCalledTimes(settledWrites);
-      expect(state.chatMessage).toBe("Winning durable draft");
+      expect(state.chatMessage).toBe(winner);
       expect(restored).toHaveBeenCalledOnce();
     } finally {
       persistence.stop();
@@ -392,4 +454,84 @@ it("persists empty goal selection and versions cancellation", () => {
   expect(load(state, state.sessionKey).revisions.latestAttempt).toBeGreaterThan(revision);
   expect(load(state, state.sessionKey).snapshot).toBeNull();
   persistence.stop();
+});
+
+it("restores updates replays and clears a Matrix draft without changing its stored scope", async () => {
+  const sessionKey = "agent:main:main:thread:$Ab";
+  const storedKey = sessionKey.toLowerCase();
+  const scopeKey = `chat:v3:${storedKey}\u0000agent:main`;
+  const attachment = {
+    id: "restored-file",
+    mimeType: "text/plain",
+    dataUrl: "data:text/plain;base64,YQ==",
+  };
+  const storedAttachment = {
+    mimeType: "text/plain",
+    blob: new Blob(["a"], { type: "text/plain" }),
+  };
+  vi.spyOn(blobDataUrl, "readBlobAsDataUrl").mockResolvedValue(attachment.dataUrl);
+  const seed = createState({ sessionKey: storedKey, chatMessage: "Saved Matrix draft" });
+  expect(persist(seed, storedKey, { draftRevision: 7 })).toBe(true);
+  const state = createState({ sessionKey });
+  const read = draftRead().mockResolvedValue(
+    foundDraft("Saved Matrix draft", {
+      revision: 7,
+      attachmentVersion: "saved-attachment",
+      attachments: [storedAttachment],
+    }),
+  );
+  const persistence = new ChatComposerPersistence(() => state);
+  cleanups.push(() => persistence.stop());
+  expect(persistence.restore()).toBe(true);
+  persistence.start();
+  await persistence.restoring;
+  await settleStorage();
+  expect(read).toHaveBeenCalledWith(expect.objectContaining({ scopeKey }));
+  expect(state).toMatchObject({
+    chatMessage: "Saved Matrix draft",
+    chatAttachments: [
+      expect.objectContaining({ mimeType: attachment.mimeType, dataUrl: attachment.dataUrl }),
+    ],
+  });
+  expect(persistence.durableScope?.scopeKey).toBe(scopeKey);
+  state.chatMessage = "Updated Matrix draft";
+  persistence.schedule();
+  persistence.persistNow();
+  await settleStorage();
+  expectWrite(expect.objectContaining({ scopeKey }), {
+    text: "Updated Matrix draft",
+    attachments: [expect.objectContaining({ mimeType: "text/plain" })],
+  });
+  const updated = vi.mocked(write).mock.calls.at(-1)!;
+  const attachments = updated[1].attachments.map(({ blob, ...metadata }) => ({
+    ...metadata,
+    blob: attachmentBlob(blob, metadata.mimeType),
+  }));
+  expect(await attachments[0]!.blob.text()).toBe("a");
+  expect(updated[2]).toMatchObject({ expectedRevision: 7 });
+  persistence.stop();
+  read.mockResolvedValue(
+    foundDraft("Updated Matrix draft", {
+      ...updated[1],
+      attachments,
+      goalAttachments: undefined,
+      writeId: "replayed",
+    }),
+  );
+  const reloaded = createState({ sessionKey });
+  const replay = new ChatComposerPersistence(() => reloaded);
+  cleanups.push(() => replay.stop());
+  expect(replay.restore()).toBe(true);
+  replay.start();
+  await replay.restoring;
+  await settleStorage();
+  expect(reloaded.chatMessage).toBe("Updated Matrix draft");
+  expect(replay.durableScope?.scopeKey).toBe(scopeKey);
+  reloaded.chatMessage = "";
+  reloaded.chatAttachments = [];
+  replay.schedule();
+  replay.persistNow();
+  await settleStorage();
+  expectWrite(expect.objectContaining({ scopeKey }), { text: "", attachments: [] });
+  expect(vi.mocked(write).mock.calls.every(([scope]) => scope.scopeKey === scopeKey)).toBe(true);
 });

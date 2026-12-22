@@ -160,7 +160,6 @@ describe("git install target ownership", () => {
     const result = await installPluginFromGitSpec(
       requestDeferredPluginInstall({ spec, mode: "install" as const }),
     );
-    // Settle any pre-fix transaction so the failing reproduction leaves no backup behind.
     await takePluginInstallTransaction(result)?.commit();
     expect.soft(result).toEqual({
       ok: false,

@@ -1,4 +1,3 @@
-// Shared approval row codecs and connection-bound lifecycle primitives.
 import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
 import { validateApprovalPresentation } from "../../packages/gateway-protocol/src/approval-result-validators.js";
@@ -32,7 +31,6 @@ export class OperatorApprovalHistoryCursorError extends Error {
   }
 }
 
-/** Match an observed terminal row to this operation's separately retained commit receipt. */
 export function getOperatorApprovalResolutionKey(record: OperatorApprovalRecord): string {
   return JSON.stringify([
     record.id,
@@ -225,7 +223,6 @@ function hasValidLifecycleTuple(params: {
   );
 }
 
-/** Validate bounded audience and reviewer metadata before hydrating retained payloads. */
 export function decodeOperatorApprovalBindings(
   row: Pick<OperatorApprovalRow, "reviewer_device_ids_json" | "audience_session_keys_json">,
 ): Pick<OperatorApprovalRecord, "reviewerDeviceIds" | "audienceSessionKeys"> | null {

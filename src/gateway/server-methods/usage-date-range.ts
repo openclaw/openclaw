@@ -12,12 +12,7 @@ export type DateRange = {
   civilDays?: UsageCivilDays;
   includeUntimestamped?: boolean;
 };
-// Keep validation and parsed timestamps in one result so handlers cannot forward
-// an invalid or backwards window to the usage loaders.
 type DateRangeResolution = { ok: true; value: DateRange } | { ok: false; error: string };
-// 100 years: callers requesting unbounded history should use `range: "all"`.
-// Larger explicit day counts would overflow ECMAScript Date arithmetic and
-// surface as a misleading "calendar day does not exist" error from the resolver.
 const MAX_USAGE_DAYS = 366 * 100;
 export type DateInterpretation =
   | { mode: "utc" | "gateway" }
@@ -40,9 +35,6 @@ const parseDateParts = (raw: unknown): DateParts | undefined => {
   const year = Number(yearStr);
   const monthIndex = Number(monthStr) - 1;
   const day = Number(dayStr);
-  // The regex only checks shape; Date.* silently rolls impossible calendar dates over
-  // (e.g. 2026-02-30 -> 2026-03-02), so a typo'd day would return usage for the wrong day.
-  // Reject parts that don't round-trip through a UTC probe (also catches the JS 2-digit-year remap).
   const probe = new Date(Date.UTC(year, monthIndex, day));
   if (
     probe.getUTCFullYear() !== year ||
@@ -65,7 +57,6 @@ const shiftDateParts = (parts: DateParts, days: number): DateParts => {
 
 const DAY_MS = 86_400_000;
 
-/** Intersect the civil day with each constant-offset period around it. */
 function zonedDayBounds(midnight: number, calendar: UsageCalendar) {
   const low = midnight - DAY_MS;
   const high = midnight + 2 * DAY_MS;
@@ -76,8 +67,6 @@ function zonedDayBounds(midnight: number, calendar: UsageCalendar) {
   if (before === after) {
     return { startMs: firstStart, endMs: lastEnd };
   }
-  // IANA offset transitions are separated by more than this three-day window.
-  // Unlike local day labels, membership in the old offset period is monotonic.
   let left = low;
   let right = high;
   while (left < right) {
@@ -99,10 +88,6 @@ function zonedDayBounds(midnight: number, calendar: UsageCalendar) {
   return { startMs: firstStart, endMs: lastEnd, disjoint: firstEnd + 1 < lastStart };
 }
 
-/**
- * Parse a UTC offset string in the format UTC+H, UTC-H, UTC+HH, UTC-HH, UTC+H:MM, UTC-HH:MM.
- * Returns the UTC offset in minutes (east-positive), or undefined if invalid.
- */
 const parseUtcOffsetToMinutes = (raw: unknown): number | undefined => {
   if (typeof raw !== "string" || !raw.trim()) {
     return undefined;
@@ -133,10 +118,11 @@ export const resolveDateInterpretation = (params: {
     const utcOffsetMinutes = parseUtcOffsetToMinutes(params.utcOffset);
     if (params.timeZone !== undefined && params.timeZone !== null) {
       const requestedTimeZone = normalizeOptionalString(params.timeZone);
+      if (requestedTimeZone === "UTC") {
+        return { ok: true, value: { mode: "utc" } };
+      }
       const timeZone = requestedTimeZone ? resolveTimezone(requestedTimeZone) : undefined;
       if (!timeZone) {
-        // Browser tzdata can lead Gateway ICU. Preserve legacy fixed-offset
-        // reporting when the concurrently supplied offset is still usable.
         if (utcOffsetMinutes !== undefined) {
           return { ok: true, value: { mode: "utc-offset", utcOffsetMinutes } };
         }
@@ -154,7 +140,6 @@ export const resolveDateInterpretation = (params: {
     if (utcOffsetMinutes !== undefined) {
       return { ok: true, value: { mode: "utc-offset", utcOffsetMinutes } };
     }
-    // Only omission or blank text requests UTC; malformed offsets must not select another day.
     if (
       params.utcOffset != null &&
       (typeof params.utcOffset !== "string" || params.utcOffset.trim() !== "")
@@ -162,7 +147,6 @@ export const resolveDateInterpretation = (params: {
       return { ok: false, error: "invalid utcOffset: expected UTC-12:00 through UTC+14:00" };
     }
   }
-  // Backward compatibility: when mode is missing (or invalid), keep current UTC interpretation.
   return { ok: true, value: { mode: "utc" } };
 };
 
@@ -233,10 +217,6 @@ const RANGE_DAYS = new Map<unknown, number | "all">([
   ["1y", 365],
 ]);
 
-/**
- * Get date range from params (startDate/endDate or days).
- * Falls back to last 30 days if not provided.
- */
 export const resolveDateRange = (
   params: {
     startDate?: unknown;
@@ -280,6 +260,9 @@ export const resolveDateRange = (
     return { ok: false, error: "startDate and endDate must be provided together" };
   }
   const rangeDays = RANGE_DAYS.get(params.range);
+  if (params.range !== undefined && rangeDays === undefined) {
+    return { ok: false, error: "invalid range: expected one of 7d, 30d, 90d, 1y, all" };
+  }
   const all = !explicitStart && rangeDays === "all";
   const end = explicitEnd ?? getDateParts(now, interpretation);
   const days =
@@ -307,7 +290,10 @@ export const resolveDateRange = (
       (interpretation.mode === "utc-offset" ? interpretation.utcOffsetMinutes * 60_000 : 0);
     return { startMs, endMs: startMs + DAY_MS - 1 };
   };
-  const startDay = bounds(start);
+  let startDay = bounds(start);
+  if (!startDay && !explicitStart && !all) {
+    startDay = bounds(shiftDateParts(start, 1));
+  }
   const endDay =
     start.year === end.year && start.monthIndex === end.monthIndex && start.day === end.day
       ? startDay

@@ -2,6 +2,7 @@ import { createHostChannelInboundEventContextBuilder } from "../channels/inbound
 import { createHostChannelIngressRuntime } from "../channels/message-access/runtime.js";
 import { assertSessionEntryPatchAuthority } from "../config/sessions/session-entry-patch-authority.js";
 import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
+import { getPluginInstance } from "./plugin-instance-scope.js";
 import { isPluginRecordActive, revokePluginRecord } from "./registry-lifecycle.js";
 import type { PluginRegistryState } from "./registry-state.js";
 import type { PluginRecord } from "./registry-types.js";
@@ -15,7 +16,6 @@ import type { PluginRuntime } from "./runtime/types.js";
 type BuildContextParams = Parameters<PluginRuntime["channel"]["inbound"]["buildContext"]>[0];
 type BuiltContext = ReturnType<PluginRuntime["channel"]["inbound"]["buildContext"]>;
 
-/** Channel admission belongs to the exact registered record and closes on replacement. */
 export function createRegisteredChannelRuntimeResolver(
   state: PluginRegistryState,
   readChannel: (record: PluginRecord) => PluginRuntime["channel"],
@@ -88,8 +88,6 @@ export function createRegisteredChannelRuntimeResolver(
     ): Promise<BuiltContext>;
     function buildContext(params: BuildContextParams): BuiltContext;
     function buildContext(params: BuildContextParams): BuiltContext | Promise<BuiltContext> {
-      // Audit provenance is passive: stale closures still build the message context,
-      // but only the exact live trusted owner may attach participant evidence.
       return buildHostContext(params);
     }
     const inbound = {
@@ -108,6 +106,36 @@ export function createRegisteredChannelRuntimeResolver(
 
   return {
     resolve: resolveRecordChannelRuntime,
+    resolveInteractionOwner(record: PluginRecord) {
+      if (
+        record.id !== "slack" ||
+        !registry.channels.some(
+          (entry) => entry.pluginId === record.id && entry.plugin.id === record.id,
+        )
+      ) {
+        return undefined;
+      }
+      const instance = getPluginInstance(record);
+      if (!instance) {
+        return undefined;
+      }
+      resolveRecordChannelRuntime(record);
+      const owner = registeredAdmissionOwnerByRecord.get(record);
+      if (!owner?.isLive()) {
+        return undefined;
+      }
+      return {
+        instance,
+        id: record.id,
+        origin: record.origin,
+        trustedOfficialInstall: record.trustedOfficialInstall,
+        assertCurrent() {
+          if (!owner.isLive()) {
+            throw new Error("The channel registration for this interaction has ended.");
+          }
+        },
+      };
+    },
     revoke: (pluginId: string, record: PluginRecord) => {
       revokePluginRecord(registry, record);
       registeredAdmissionOwnerByRecord.get(record)?.dispose();
@@ -119,12 +147,12 @@ export function createRegisteredChannelRuntimeResolver(
   };
 }
 
-/** Bind channel operations and route commits to the invoking plugin lifetime. */
 export function createScopedPluginChannelRuntime(
   channel: PluginRuntime["channel"],
   invokeSelectedRuntime: <T>(run: () => T) => T,
   assertRuntimeCurrent: () => void,
 ): PluginRuntime["channel"] {
+  const hasExecutableCommand = channel.commands?.hasExecutableCommand;
   const inbound = {
     ...channel.inbound,
     run: ((...args: Parameters<typeof channel.inbound.run>) =>
@@ -141,6 +169,15 @@ export function createScopedPluginChannelRuntime(
     ...channel,
     inbound,
     turn: inbound,
+    commands: {
+      ...channel.commands,
+      ...(hasExecutableCommand
+        ? {
+            hasExecutableCommand: (...args: Parameters<typeof hasExecutableCommand>) =>
+              invokeSelectedRuntime(() => hasExecutableCommand(...args)),
+          }
+        : {}),
+    },
     session: {
       ...channel.session,
       updateLastRoute: (params) =>

@@ -403,18 +403,15 @@ describe("chat pane worker stop", () => {
       expect(document.querySelector("openclaw-modal-dialog")).toBe(modal);
 
       state.sessionKey = sessionB.key;
-      const placementA = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionA,
-      });
-      const placementB = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionB,
-      });
+      const placementFor = (row: GatewaySessionRow) =>
+        resolveChatPanePlacement({
+          gatewaySnapshot: pane.context.gateway.snapshot,
+          movingKey: null,
+          reclaimingKey: pane.headerPresentation.placementReclaimingKey,
+          row,
+        });
+      const placementA = placementFor(sessionA);
+      const placementB = placementFor(sessionB);
       expect(placementA.reclaimDisabledReason).toBe(t("common.loading"));
       expect(placementB.reclaimDisabledReason).toBeUndefined();
 

@@ -1,3 +1,4 @@
+import type { CausedAbortError, ChatAbortDiagnosticReason } from "../agents/run-termination.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isCurrentSessionControllerTurnInput } from "./session-controller.context.js";
 import {
@@ -19,14 +20,18 @@ import {
 } from "./session-controller.state.js";
 import type { SessionTarget } from "./session-controller.target.js";
 
-export type SessionMutationPreemptOptions = Readonly<{
-  activeRun: "abort" | "abort-if-abortable";
-  waitingInputs: "cancel" | "keep";
-  reason?: Error;
-  shouldPreempt?: () => boolean;
-  settleTimeoutMs?: number | null;
-  stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
-}>;
+export type SessionMutationPreemptOptions = Readonly<
+  {
+    activeRun: "abort" | "abort-if-abortable";
+    waitingInputs: "cancel" | "keep";
+    shouldPreempt?: () => boolean;
+    settleTimeoutMs?: number | null;
+    stopChildren?: (applyParentStop: () => Promise<boolean>) => Promise<SessionStopChildrenResult>;
+  } & (
+    | { reason: CausedAbortError; cause?: never }
+    | { reason?: Error; cause: ChatAbortDiagnosticReason }
+  )
+>;
 
 export type SessionMutationPolicy =
   | {
@@ -48,7 +53,6 @@ export type SessionMutationPreemption = {
   reason: Error;
 };
 
-/** Reports that a mutation's captured preemption work did not settle within its bound. */
 export class SessionMutationPreemptTimeoutError extends Error {
   constructor(
     readonly sessionKey: string,
@@ -70,7 +74,6 @@ function didMutationCancellationCommit(
     : target.result?.kind === "aborted" && target.abortSignal.aborted;
 }
 
-/** Applies the selected wait or preempt policy to captured mutation competitors. */
 export async function prepareSessionMutationCompetition(params: {
   policy: SessionMutationPolicy;
   claims: readonly import("./session-controller.mailbox.js").SessionControllerMailboxClaim[];
@@ -88,8 +91,6 @@ export async function prepareSessionMutationCompetition(params: {
   };
   if (policy.policy === "preempt") {
     assertCurrent();
-    // Stop reaches the mailbox and reply queue; storage modules import the lifecycle,
-    // so a static edge here would close an import cycle back into the session accessor.
     const { captureSessionControllerStop, stopSession } =
       await import("./session-controller.stop.js");
     assertCurrent();
@@ -132,11 +133,10 @@ export async function prepareSessionMutationCompetition(params: {
       },
       capture,
       reason: options.reason,
+      cause: options.cause === undefined ? options.reason.abortCause : options.cause,
       cancelInput: (input, cancel) =>
         input.claim ? cancelActive(input.claim.operation, cancel) : cancel(),
       cancelOperation: (operation, cancel) => cancelActive(operation, cancel),
-      // Backend observers can throw after the exact owner committed its abort.
-      // Settlement, not that observer failure, decides whether mutation may proceed.
       onError: (target) => (didMutationCancellationCommit(target) ? "continue" : undefined),
       stopChildren: stopChildren
         ? async (applyParentStop) =>
@@ -147,8 +147,6 @@ export async function prepareSessionMutationCompetition(params: {
         : undefined,
     });
     const settlement = stop.completed.then((outcome) => outcome.settled);
-    // The caller may cancel while interrupting effects, before it joins Stop.
-    // Keep that deferred rejection observed without changing its eventual result.
     void settlement.catch(() => {});
     return {
       waitForCompetitors: true,
@@ -177,7 +175,6 @@ export async function prepareSessionMutationCompetition(params: {
   return { waitForCompetitors: false };
 }
 
-/** Bounds Stop and effect settlement, leaving the mutation body outside the deadline. */
 export async function runPreemptedSessionMutation<T>(params: {
   preemption: SessionMutationPreemption;
   effectsSettled: Promise<unknown>;
@@ -202,7 +199,6 @@ export async function runPreemptedSessionMutation<T>(params: {
         }, preemption.timeoutMs);
   timer?.unref?.();
   const task = (async () => {
-    // A failed Stop must still join effects it interrupted before releasing the mutation.
     const settlements = await waitUnlessAborted(
       Promise.allSettled([preemption.settlement, params.effectsSettled]),
       params.signal,

@@ -30,6 +30,7 @@ it("keeps native Bash detail without asserting ambiguous MCP execution", () => {
     handleCliToolUseStart: vi.fn(),
     handleCliToolResult: vi.fn(),
     resolveCliLoopbackTerminalOutcome: vi.fn(() => undefined),
+    resolveCliLoopbackCall: vi.fn(() => undefined),
   } as unknown as CliToolTracking;
   const handlers = createCliEventHandlers({
     context,
@@ -239,3 +240,44 @@ it.each([
     }
   },
 );
+
+it("keeps display-only, empty, and suppressed thinking out of output phases", async () => {
+  const context = buildContext("thinking-output-guards");
+  const onExecutionPhase = vi.fn();
+  context.params.onExecutionPhase = onExecutionPhase;
+  const tracking = createCliToolTracking(context);
+  const handlers = createCliEventHandlers({
+    context,
+    toolTracking: tracking,
+    getRunState: () => ({ failed: false, error: undefined }),
+  });
+  try {
+    handlers.emitCliThinkingDelta({ text: "Display only", delta: "Display only" });
+    handlers.emitCliThinkingProgress({ progressTokens: 123 });
+    expect(onExecutionPhase).not.toHaveBeenCalled();
+    handlers.emitCliThinkingDelta({ text: "", delta: "", modelProgress: true });
+    handlers.emitCliThinkingProgress({ progressTokens: 0, modelProgress: true });
+    expect(onExecutionPhase).toHaveBeenCalledExactlyOnceWith({
+      phase: "model_call_started",
+      provider: "claude-cli",
+      model: context.modelId,
+      backend: "claude-cli",
+    });
+    tracking.registerTurnInterrupt({ interrupt: async () => {} });
+    tracking.beginGatewayCapture("thinking-output-guard-yield", () => {});
+    const request = markMcpLoopbackRequestStarted("thinking-output-guard-yield");
+    await resolveMcpLoopbackYieldContext(request)!.onYield("yield");
+    markMcpLoopbackRequestFinished(request);
+    expect(tracking.shouldSuppressAssistantOutput()).toBe(true);
+    onExecutionPhase.mockClear();
+    handlers.emitCliThinkingDelta({
+      text: "After yield",
+      delta: "After yield",
+      modelProgress: true,
+    });
+    handlers.emitCliThinkingProgress({ progressTokens: 1, modelProgress: true });
+    expect(onExecutionPhase).not.toHaveBeenCalled();
+  } finally {
+    tracking.finalizeCapture(() => {});
+  }
+});

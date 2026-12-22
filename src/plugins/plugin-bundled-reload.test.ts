@@ -25,7 +25,6 @@ import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
 const instances: PluginInstance[] = [];
-// Registry retirement owns hooks and captures; tests settle the same owner.
 afterEach(async () => {
   for (const instance of instances.splice(0).toReversed()) {
     await instance.dispose();
@@ -411,7 +410,6 @@ it.each([
   };
   writeVersion("A");
   const first = create();
-  // The host package keeps its own cache facts while the plugin code is captured.
   expect(getPluginCacheRoot(selectedRoot)).not.toBe(getPluginCacheRoot(root));
   expect(load(first).value).toBe("AA");
   expect(load(first).increment()).toBe(1);

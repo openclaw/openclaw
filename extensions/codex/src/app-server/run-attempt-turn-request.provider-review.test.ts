@@ -166,7 +166,10 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
       },
       context: {
         workspaceBootstrapContext: { promptContext: "workspace reference" },
-        attemptTools: { tools: [], toolBridge: { availableTools: [], availableSpecs: [] } },
+        attemptTools: {
+          tools: [],
+          toolBridge: { availableTools: [], callableTools: [], availableSpecs: [] },
+        },
         runtime: {
           nativeExecutionPolicy: {},
           runtimeParams: { model: { api: "openai-chatgpt-responses" } },

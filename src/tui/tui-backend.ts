@@ -14,14 +14,32 @@ import type {
   TaskSuggestion,
   TaskSuggestionsAcceptResult,
 } from "../../packages/gateway-protocol/src/index.js";
+import type { ChatHistoryParams } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import type { SessionInfoDefaults } from "./tui-session-info.js";
 import type { SessionInfo, TuiSessionRow } from "./tui-types.js";
+
+export type TuiHistoryRequest = Pick<
+  ChatHistoryParams,
+  "sessionKey" | "agentId" | "limit" | "inputRunIds"
+>;
+
+export type TuiChatAttachment = {
+  type: "image";
+  mimeType: string;
+  fileName: string;
+  content: string;
+  origin: "paste" | "file";
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+};
 
 export type ChatSendOptions = {
   sessionKey: string;
   agentId?: string;
   sessionId?: string | null;
   message: string;
+  attachments?: readonly TuiChatAttachment[];
   thinking?: string;
   deliver?: boolean;
   timeoutMs?: number;
@@ -58,6 +76,9 @@ export type TuiPluginApproval = {
   request: {
     title: string;
     description?: string | null;
+    detail?: string | null;
+    hasReviewEvidence?: boolean;
+    sessionGrant?: boolean;
     pluginId?: string | null;
     severity?: "info" | "warning" | "critical" | null;
     toolName?: string | null;
@@ -75,14 +96,12 @@ type TuiGoalCommandOptions = {
   command: string;
 };
 
-/** Event envelope delivered from Gateway or the embedded backend into the TUI. */
 export type TuiEvent = {
   event: string;
   payload?: unknown;
   seq?: number;
 };
 
-/** Session-list payload rendered by session pickers and status surfaces. */
 export type TuiSessionList = {
   ts: number;
   path: string;
@@ -146,7 +165,6 @@ export type TuiModelCatalogScope = {
   sessionKey?: string;
 };
 
-/** Minimal backend interface shared by Gateway and embedded local TUI modes. */
 export type TuiBackend = {
   connection: {
     url: string;
@@ -163,13 +181,17 @@ export type TuiBackend = {
   cancelPendingRequests?: (scope: TuiRequestScope) => void;
   subscribeSessionEvents?: () => Promise<unknown>;
   sendChat: (opts: ChatSendOptions) => Promise<TuiChatSendResult>;
-  /** runId optional: omit for session-scoped abort (queued turns then active). */
   abortChat: (opts: {
     sessionKey: string;
     agentId?: string;
     runId?: string;
   }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[] }>;
-  loadHistory: (opts: { sessionKey: string; agentId?: string; limit?: number }) => Promise<unknown>;
+  abortSession?: (opts: {
+    sessionKey: string;
+    agentId?: string;
+  }) => Promise<{ ok: boolean; aborted: boolean; runIds?: string[]; turnOnly?: true }>;
+  loadHistory: (opts: TuiHistoryRequest) => Promise<unknown>;
+  startFirstRunWelcome?: (sessionKey: string) => Promise<{ started: boolean }>;
   loadImage?: (opts: TuiImageRequest) => Promise<TuiImageData>;
   listSessions: (opts?: SessionsListParams) => Promise<TuiSessionList>;
   describeSession: (

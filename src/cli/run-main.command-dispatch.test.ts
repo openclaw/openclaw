@@ -1,5 +1,4 @@
 import "../test-utils/prepare-compiled-subprocesses.js";
-// Register fixture mocks before modules that consume them.
 // oxfmt-ignore
 import {
   installRunMainTestHooks,
@@ -26,6 +25,7 @@ import {
   hasEnvHttpProxyAgentConfiguredMock,
   ensureGlobalUndiciEnvProxyDispatcherMock,
   runTuiCliActionMock,
+  inspectCliGatewayServiceInstallationMock,
   commanderParseAsyncMock,
   progressDoneMock,
   createCliProgressMock,
@@ -36,8 +36,13 @@ import {
   maybeRunCliInContainerMock,
   makeProgram,
 } from "./run-main.test-support.js";
+import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import {
+  ensureGatewayServiceInstallationReady,
+  getGatewayServiceInstallation,
+} from "../infra/gateway-service-installation-context.js";
 import { setLoggerOverride } from "../logging/logger.js";
 import { loggingState } from "../logging/state.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -102,6 +107,58 @@ describe("runCli exit behavior", () => {
     await runCli(cliArgs("plugins", "late"));
     expect(phases.at(-1)).not.toBe(owner);
     expect(getPluginCache()).toBe(outside);
+  });
+
+  it("shares process failure listeners across completed CLI calls", async () => {
+    const args = cliArgs("plugins", "list");
+    tryRouteCliMock.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    buildProgramMock.mockReturnValue(makeProgram("plugins", async () => {}));
+
+    await runCli(args);
+    const exceptions = process.listeners("uncaughtException");
+    const rejections = process.listeners("unhandledRejection");
+    await runCli(args);
+
+    expect(process.listeners("uncaughtException")).toEqual(exceptions);
+    expect(process.listeners("unhandledRejection")).toEqual(rejections);
+  });
+
+  it("restores the outer command's diagnostics and releases argv in late callbacks", async () => {
+    const { handleCliUncaughtException } = await import("./failure-output.js");
+    const { registerSignalExitOwner } = await import("./signal-exit-barrier.js");
+    const { defaultRuntime } = await import("../runtime.js");
+    const previousArgv = process.argv;
+    process.argv = cliArgs("plugins", "list");
+    onTestFinished(() => {
+      process.argv = previousArgv;
+    });
+    onTestFinished(registerSignalExitOwner(() => {}));
+    using json = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+    using consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const report = (expectJson: boolean) => {
+      json.mockClear();
+      consoleError.mockClear();
+      handleCliUncaughtException(new Error("fixture failure"));
+      expect(consoleError).toHaveBeenCalled();
+      expect(json).toHaveBeenCalledTimes(expectJson ? 1 : 0);
+    };
+    let late: (() => void) | undefined;
+    tryRouteCliMock.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+    buildProgramMock
+      .mockReturnValueOnce(
+        makeProgram("plugins", async () => {
+          report(true);
+          const resume = AsyncLocalStorage.snapshot();
+          late = () => resume(() => report(false));
+          await runCli(cliArgs("plugins", "list"));
+          report(true);
+        }),
+      )
+      .mockReturnValueOnce(makeProgram("plugins", async () => report(false)));
+
+    await runCli(cliArgs("plugins", "list", "--json"));
+    expect(late).toBeDefined();
+    late?.();
   });
 
   it("renders nodes help from startup metadata without building the full program", async () => {
@@ -688,4 +745,53 @@ describe("runCli exit behavior", () => {
     expect(createCliProgressMock).not.toHaveBeenCalled();
     expect(parseAsync).toHaveBeenCalledWith(cliArgs(...args));
   });
+
+  it("defers gateway service inspection for gateway-mode tui and populates it lazily on demand", async () => {
+    const fakeInstallation = {
+      root: "/opt/openclaw",
+      version: "2026.12.1",
+      cliVersion: "2026.12.2",
+      databasePath: "/var/lib/openclaw/state/openclaw.sqlite",
+    };
+    inspectCliGatewayServiceInstallationMock.mockResolvedValue(fakeInstallation);
+    let beforeDemand: ReturnType<typeof getGatewayServiceInstallation>;
+    let afterDemand: ReturnType<typeof getGatewayServiceInstallation>;
+    tryRouteCliMock.mockImplementationOnce(async () => {
+      beforeDemand = getGatewayServiceInstallation();
+      expect(inspectCliGatewayServiceInstallationMock).not.toHaveBeenCalled();
+      await ensureGatewayServiceInstallationReady();
+      await ensureGatewayServiceInstallationReady();
+      afterDemand = getGatewayServiceInstallation();
+      return true;
+    });
+
+    await runCli(cliArgs("tui"));
+
+    expect(beforeDemand).toBeUndefined();
+    expect(afterDemand).toEqual(fakeInstallation);
+    expect(inspectCliGatewayServiceInstallationMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([["tui", "--local"], ["chat"], ["terminal"]])(
+    "keeps eager gateway service inspection for %j",
+    async (...args) => {
+      const fakeInstallation = {
+        root: "/opt/openclaw",
+        version: "2026.12.1",
+        cliVersion: "2026.12.2",
+        databasePath: "/var/lib/openclaw/state/openclaw.sqlite",
+      };
+      inspectCliGatewayServiceInstallationMock.mockResolvedValue(fakeInstallation);
+      let observed: ReturnType<typeof getGatewayServiceInstallation>;
+      tryRouteCliMock.mockImplementationOnce(async () => {
+        observed = getGatewayServiceInstallation();
+        return true;
+      });
+
+      await runCli(cliArgs(...args));
+
+      expect(inspectCliGatewayServiceInstallationMock).toHaveBeenCalledTimes(1);
+      expect(observed).toEqual(fakeInstallation);
+    },
+  );
 });
