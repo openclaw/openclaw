@@ -607,10 +607,46 @@ NODE
     }
   });
 
-  it.each([true, false])("uses the apk Node.js installer path on Alpine (root=%s)", (root) => {
-    const result = runSuccessfulInstall(`${strictInstaller}
+  it.each([
+    ["missing", "sudo is required for system installs on Linux"],
+    ["denied", "Could not get administrator privileges with sudo"],
+  ])("explains the NodeSource privilege failure when sudo is %s", (mode, error) => {
+    const denied = mode === "denied";
+    const result = runInstallShell(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
+      is_root() { return 1; }
+      exec 3>&1
+      ${denied ? `sudo() { printf 'sudo:%s\\n' "$*" >&3; return 1; }` : ""}
+      apt-get() { printf 'apt-get:%s\\n' "$*"; return 1; }
+      mktemp() { printf '%s\\n' "$HOME/nodesource-setup"; }
+      download_validated_script() { printf 'download:%s\\n' "$1"; return 1; }
+      run_quiet_step() { shift; "$@"; }
+      install_node || exit $?
+    `);
+    const output = result.stdout + result.stderr;
+
+    expect(result.status, output).toBe(1);
+    expect(output).toContain(error);
+    expect(output).toContain(
+      "    curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install-cli.sh | bash\n",
+    );
+    expect(output).toContain(
+      "If Git is already installed, you can install without administrator access:",
+    );
+    expect(output).toContain("Without Git, ask an administrator to install it first.");
+    expect(output).not.toMatch(/Installing Linux build tools|apt-get:|NodeSource|download:/);
+    expect(result.stdout.split("\n").filter((line) => line.startsWith("sudo:"))).toEqual(
+      denied ? ["sudo:-n true", "sudo:-v"] : [],
+    );
+  });
+
+  it.each(["root", "sudo", "without sudo"])("handles the Alpine apk path (%s)", (mode) => {
+    const root = mode === "root";
+    const result = runInstallShell(`${strictInstaller}
+      PATH="$HOME"
+      OS=linux
+      ${mode === "sudo" ? 'sudo() { [[ "$*" == "-n true" ]]; }' : ""}
       install_build_tools_linux() { return 0; }
       is_root() { return ${root ? 0 : 1}; }
       is_alpine_linux() { return 0; }
@@ -620,8 +656,17 @@ NODE
       apk() { :; }
       node_binary_is_supported() { return 0; }
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
-      install_node
+      install_node || exit $?
     `);
+    const output = result.stdout + result.stderr;
+    if (mode === "without sudo") {
+      expect(result.status, output).toBe(1);
+      expect(output).toContain("sudo is required for system installs on Linux");
+      expect(output).not.toContain("install-cli.sh");
+      return;
+    }
+
+    expect(result.status, output).toBe(0);
     expect(result.stdout).toContain("info:Installing Node.js via apk (Alpine Linux detected)");
     expect(result.stdout).toContain(
       `step:Installing Node.js|${root ? "" : "sudo "}apk add --no-cache nodejs npm`,
@@ -653,24 +698,33 @@ NODE
     expect(result.stdout).not.toContain("pacman:");
   });
 
-  it("uses pacman for Node.js on Arch Linux", () => {
+  it.each(["root", "sudo denied"])("uses pacman for Node.js on Arch Linux (%s)", (mode) => {
+    const root = mode === "root";
     const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
       install_build_tools_linux() { return 0; }
-      is_root() { return 0; }
+      is_root() { return ${root ? 0 : 1}; }
       is_arch_linux() { return 0; }
-      pacman() { :; }
+      sudo() { [[ "$1" == pacman ]] && "$@"; }
+      pacman() { printf 'pacman:%s\\n' "$*"; }
       ui_info() { printf 'info:%s\\n' "$*"; }
       ui_success() { :; }
-      run_required_step() { printf 'step:%s|%s\\n' "$1" "\${*:2}"; }
+      run_quiet_step() {
+        printf 'step:%s|%s\\n' "$1" "\${*:2}"
+        shift
+        "$@"
+      }
       finish_linux_node_install() { printf 'finish-linux-node\\n'; }
-      install_node
+      install_node || exit $?
     `);
     expect(result.stdout).toContain(
       "info:Installing Node.js via pacman (Arch-based distribution detected)",
     );
-    expect(result.stdout).toContain("step:Installing Node.js|pacman -Sy --noconfirm nodejs npm");
+    expect(result.stdout).toContain(
+      `step:Installing Node.js|${root ? "" : "sudo "}pacman -Sy --noconfirm nodejs npm`,
+    );
+    expect(result.stdout).toContain("pacman:-Sy --noconfirm nodejs npm");
     expect(result.stdout).toContain("finish-linux-node");
     expect(result.stdout).not.toContain("Installing Node.js via NodeSource");
   });
@@ -728,10 +782,12 @@ NODE
     }
   });
 
-  it("preserves RPM-owned Node packages when their linked SQLite is unsafe", () => {
+  it("preserves RPM-owned Node packages when SQLite is unsafe and sudo is denied", () => {
     const result = runSuccessfulInstall(`${strictInstaller}
+      PATH="$HOME"
       OS=linux
-      require_sudo() { :; }
+      is_root() { return 1; }
+      sudo() { return 1; }
       install_build_tools_linux() { return 0; }
       dnf() { printf 'unexpected-dnf:%s\n' "$*"; return 99; }
       node() {
@@ -742,7 +798,7 @@ NODE
       ui_info() { printf 'info:%s\n' "$*"; }
       ui_success() { printf 'success:%s\n' "$*"; }
       install_node_with_user_prefix() { printf 'prefix-runtime\n'; }
-      install_node
+      install_node || exit $?
     `);
     expect(result.stdout).toContain("prefix-runtime");
     expect(result.stdout).not.toContain("unexpected-dnf:");
