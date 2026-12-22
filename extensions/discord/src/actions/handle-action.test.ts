@@ -169,6 +169,15 @@ describe("handleDiscordMessageAction", () => {
     );
   });
 
+  it.each(["threadId", "thread_id"])("routes upload-file to %s", async (key) => {
+    const filePath = "/tmp/image.png";
+    await expectPayload(
+      { action: "sendMessage", to: "channel:thread-1", mediaUrl: filePath, replyTo: "message-1" },
+      "upload-file",
+      { to: "channel:channel-1", [key]: "thread-1", filePath, replyTo: "message-1" },
+    );
+  });
+
   it.each(
     deliveries.flatMap(([action, params]) => [false, true].map((ok) => ({ action, params, ok }))),
   )(
@@ -351,7 +360,7 @@ describe("handleDiscordMessageAction", () => {
     "preserves upload-file caption precedence and whitespace: %j",
     async (params, expected) => {
       await expectPayload(
-        { content: expected, mediaUrl: "/tmp/agent-root/chart.png" },
+        { to: "channel:123", content: expected, mediaUrl: "/tmp/agent-root/chart.png" },
         "upload-file",
         { target: "channel:123", media: "/tmp/agent-root/chart.png", ...params },
       );

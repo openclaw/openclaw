@@ -208,7 +208,7 @@ describe("runMessageAction context isolation", () => {
     await expect(failure).rejects.toThrow('Channel id "U12345678" resolved to a user target.');
   });
 
-  it.each(["send", "poll", "thread-reply"] as const)(
+  it.each(["send", "upload-file", "poll", "thread-reply"] as const)(
     "confines %s to the conversation selected by an attached thread",
     async (action) => {
       const run = (actionParams: Record<string, unknown>, allowWithinProvider = false) =>
@@ -222,6 +222,7 @@ describe("runMessageAction context isolation", () => {
             channel: "threadchat",
             message: "hello",
             ...(action === "poll" ? { pollQuestion: "Choose one", pollOption: ["yes", "no"] } : {}),
+            ...(action === "upload-file" ? { filePath: "/tmp/report.png" } : {}),
             ...actionParams,
           },
           toolContext: { currentChannelId: "T1", currentChannelProvider: "threadchat" },

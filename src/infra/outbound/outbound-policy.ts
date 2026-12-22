@@ -182,7 +182,10 @@ export function enforceCrossContextPolicy(params: {
   const threadId = normalizeOptionalString(params.args.threadId);
   if (
     threadId &&
-    (params.action === "send" || params.action === "poll" || params.action === "thread-reply")
+    (params.action === "send" ||
+      params.action === "upload-file" ||
+      params.action === "poll" ||
+      params.action === "thread-reply")
   ) {
     // Some transports address a thread as a separate conversation. Use the
     // same channel-owned identity that source-reply routing uses for delivery.
