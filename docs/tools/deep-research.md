@@ -31,8 +31,9 @@ You can use it in two modes:
   Interactions service (`deep-research-preview-04-2026`) when you explicitly
   enable it with a pinned Google API-key profile.
 
-In Claude CLI chats, portable research can use Claude's native search without a
-separate search provider. If you select a provider, OpenClaw uses it instead.
+In Claude CLI chats, portable research keeps your selected or automatically
+detected search provider. If neither is available, it can use Claude's native
+search.
 Turning off web search also stops new searches in resumed jobs. OpenClaw
 fetches pages separately to check the evidence.
 

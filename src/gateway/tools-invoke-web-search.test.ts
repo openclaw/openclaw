@@ -100,6 +100,12 @@ it("uses current search settings for each delegated Claude search", async ({ onT
     ]);
     const brave = { ok: true, result: { details: { provider: "brave" } } };
     await expect(search({ provider: "brave" })).resolves.toMatchObject(brave);
+    await expect(search()).resolves.toMatchObject(brave);
+    await expect(search({}, { freshness: "day" })).resolves.toMatchObject(brave);
+    expect(managed).toHaveBeenLastCalledWith(
+      expect.objectContaining({ freshness: "day" }),
+      expect.anything(),
+    );
     await expect(search({ enabled: false })).resolves.toMatchObject({ ok: false });
     await replaceSessionEntry(target, { ...entry, toolOverrides: { webSearch: false } });
     await expect(search()).resolves.toMatchObject({ ok: false });
@@ -117,6 +123,6 @@ it("uses current search settings for each delegated Claude search", async ({ onT
     available.mockReturnValue([]);
     await expect(search({}, {}, child)).resolves.toMatchObject({ ok: false });
     expect(native).toHaveBeenCalledTimes(1);
-    expect(managed).toHaveBeenCalledTimes(3);
+    expect(managed).toHaveBeenCalledTimes(5);
   });
 });
