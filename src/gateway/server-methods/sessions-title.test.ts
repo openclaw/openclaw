@@ -252,6 +252,9 @@ describe("sessions.title.prepare", () => {
   ];
 
   const withInference = [
+    titleCase("explicit three-word source", { params: { message: "Plan the release" } }),
+    titleCase("explicit link-only source", { params: { message: "https://example.test/release" } }),
+
     titleCase("default utility"),
     titleCase("same-provider auth profile", { model: "title-test/primary@work" }),
     titleCase("connected personal account", { connected: true, personal: true }),

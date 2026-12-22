@@ -18,10 +18,12 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
+import { explicitlyGrantsSkillRead } from "../tool-policy-shared.js";
 import { hasRestrictiveAllowPolicy, normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { admitCliRunParams } from "./run-admission.js";
+import { resolveCliSkillInputs } from "./skills-prompt.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type ResolveMcpTools = typeof resolveMcpLoopbackScopedTools;
@@ -105,9 +107,20 @@ export async function prepareCliMcpToolProjection(
   const resolveTools =
     grant && !isExactToolGrant(grant) ? options.resolvePolicyTools : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);
+  if (!admittedParams.skillsSnapshot && explicitlyGrantsSkillRead(context)) {
+    const { skillsSnapshot } = await resolveCliSkillInputs({
+      run: admittedParams,
+      config: options.scope.cfg,
+      agentId: options.agentId,
+      executionWorkspaceDir: context.cwd ?? context.workspaceDir ?? admittedParams.workspaceDir,
+    });
+    admittedParams.assertCurrent?.();
+    admittedParams.skillsSnapshot = skillsSnapshot;
+  }
   const filesystemTools = listCoreToolFactoryDescriptors().filter(
     ({ name }) =>
       isCoreCodingSurfaceToolName(name) ||
+      name === "skills_read" ||
       ["view_image", "pdf", "image_generate", "video_generate", "music_generate"].includes(name),
   );
   const needsSandbox =
@@ -164,6 +177,7 @@ export async function prepareCliMcpToolProjection(
       ? { messageActionTurnCapability: admittedParams.messageActionTurnCapability }
       : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
+    skillsSnapshot: admittedParams.skillsSnapshot,
     preparedSandbox,
     signal: admittedParams.abortSignal,
     context,
