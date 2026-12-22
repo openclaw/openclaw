@@ -11,6 +11,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/hook-runtime";
 import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtime";
+import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -354,6 +355,42 @@ describe("mirrorTranscript", () => {
       idempotencyKey: "codex-app-server:thread-1:turn-1:assistant",
     });
     expect(await readTranscriptMessages(target)).toEqual(published);
+  });
+
+  it("saves reply tags as delivery facts without changing the source or its dedupe identity", async () => {
+    const target = await createTarget("openclaw-codex-mirror-reply-tag-");
+    const sourceText = "[[reply_to:message-7]] The delivery is confirmed.";
+    const hookTexts: unknown[] = [];
+    beforeMessageWrite((event) => {
+      const message = (event as { message: AgentMessage }).message;
+      if (message.role === "assistant") {
+        hookTexts.push(message.content);
+      }
+    });
+    const messages = [
+      mirroredUser("Is it confirmed?", "turn-1:prompt"),
+      mirroredAssistant(sourceText, "turn-1:assistant"),
+    ];
+    const source = structuredClone(messages);
+
+    const first = await settleSnapshot(target, messages);
+    const replay = await settleSnapshot(target, messages);
+
+    expect(messages).toEqual(source);
+    expect(hookTexts).toEqual([fixture.text(sourceText)]);
+    const saved = {
+      content: fixture.text("The delivery is confirmed."),
+      openclawDelivery: { replyToId: "message-7" },
+    };
+    const persisted = await readTranscriptMessages(target);
+    expect(persisted).toHaveLength(2);
+    expect(persisted[1]).toMatchObject(saved);
+    expect(publishTranscript).toHaveBeenCalledTimes(2);
+    expect(publishTranscript.mock.calls[1]?.[0].update.message).toMatchObject(saved);
+    for (const outcome of [first, replay]) {
+      expect(outcome.assistantTranscriptOwned).toBe(true);
+      expect(outcome.mirroredMessages).toHaveLength(2);
+    }
   });
 
   it("publishes nested tool rows with the anchors of their committed history order", async () => {
@@ -1092,6 +1129,39 @@ describe("deliverAsyncMessageBestEffort", () => {
       row("assistant", "Persisted background update."),
     ]);
     expect(publishTranscript).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    {
+      name: "reply target",
+      text: "[[reply_to:message-7]] Background update.",
+      saved: "Background update.",
+      fields: { replyToId: "message-7", replyToTag: true },
+    },
+    {
+      name: "speech-only text",
+      text: "[[reply_to_current]][[tts:text]]Spoken update.[[/tts:text]]",
+      saved: "",
+      fields: { replyToCurrent: true, replyToTag: true },
+    },
+  ])("keeps the $name when retrying from the saved async row", async (scenario) => {
+    const onBlockReply = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("channel unavailable"))
+      .mockResolvedValue(undefined);
+    const { target, delivery } = await createDelivery("async-tagged", scenario.text, onBlockReply);
+
+    await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("retry");
+    await expect(deliverAsyncMessageBestEffort(delivery)).resolves.toBe("settled");
+
+    expect(await readTranscriptMessages(target)).toEqual([
+      expect.objectContaining({ content: fixture.text(scenario.saved) }),
+    ]);
+    expect(onBlockReply).toHaveBeenCalledTimes(2);
+    for (const [payload] of onBlockReply.mock.calls) {
+      expect(payload).toEqual({ text: scenario.saved, ...scenario.fields });
+      expect(hasOutboundReplyContent(payload)).toBe(true);
+    }
   });
 
   it("does not deliver async messages blocked by before_message_write", async () => {

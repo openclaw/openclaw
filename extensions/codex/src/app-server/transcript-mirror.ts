@@ -10,6 +10,7 @@ import {
   createNativeSessionBindingScope,
   withContextHandoff,
 } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import type {
   TranscriptEntryAnchor,
   SessionTranscriptWriteLockParams,
@@ -327,6 +328,7 @@ async function deliverAsyncMessageBestEffort(params: {
     .join(":")}`;
   const target = params.params.sessionTarget;
   let text: string | undefined;
+  let savedDelivery: AssistantMessage["openclawDelivery"];
   let unreadable = false;
   let omitted = params.omittedMirrorIdentities?.has(mirrorIdentity) === true;
   if (target && !omitted) {
@@ -361,9 +363,11 @@ async function deliverAsyncMessageBestEffort(params: {
     if (!omitted && !result.assistantMirrorIdentitiesOwned.includes(mirrorIdentity)) {
       return "retry";
     }
-    text = readMirroredAssistantText(
-      result.messagesPresent.find((message) => readMirrorIdentity(message) === mirrorIdentity),
+    const persisted = result.messagesPresent.find(
+      (message) => readMirrorIdentity(message) === mirrorIdentity,
     );
+    savedDelivery = persisted?.role === "assistant" ? persisted.openclawDelivery : undefined;
+    text = readMirroredAssistantText(persisted) ?? (savedDelivery ? "" : undefined);
   } else if (!omitted) {
     if (!params.params.onBlockReply) {
       return "retry";
@@ -382,7 +386,7 @@ async function deliverAsyncMessageBestEffort(params: {
       await deliverAgentHarnessUserInputPrompt(
         { onBlockReply: (payload) => onBlockReply(payload, { deliveryIntentId }) },
         [],
-        { intro: replyText },
+        { intro: replyText, delivery: savedDelivery },
       );
     } catch (error) {
       const warning = target

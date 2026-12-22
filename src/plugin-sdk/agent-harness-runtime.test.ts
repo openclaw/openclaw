@@ -11,6 +11,7 @@ import {
 } from "../agents/embedded-agent-runner/runs.test-support.js";
 import { getRegisteredAgentHarness, registerAgentHarness } from "../agents/harness/registry.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { MessageInjectionAcceptedUnconfirmedError } from "../auto-reply/reply/message-injection-authority.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -821,6 +822,23 @@ Pick a &lt;mode>
 1. Deep - Use more context
 Other: reply with your own answer.`,
     });
+  });
+
+  it("carries saved delivery facts on a prompt without repeating their tags", async () => {
+    const onBlockReply = vi.fn();
+    const tts = { tagged: true as const, text: "Spoken update." };
+    await deliverPrompt({ onBlockReply }, [], {
+      intro: "Update.",
+      delivery: { audioAsVoice: true, replyToId: "message-7", tts },
+    });
+    const payload = onBlockReply.mock.calls[0]?.[0];
+    expect(payload).toEqual({
+      text: "Update.",
+      audioAsVoice: true,
+      replyToId: "message-7",
+      replyToTag: true,
+    });
+    expect(getReplyPayloadMetadata(payload)?.tts).toEqual(tts);
   });
 
   it("keeps a comma-containing option label as one multi-select answer", () => {
