@@ -500,7 +500,7 @@ struct IOSMediaArtifactLoaderTests {
     private final class SourceOwner {
         var count = 0
         var route: String?
-        let config = IOSMediaArtifactLoaderTests.config()
+        var config = IOSMediaArtifactLoaderTests.config()
 
         init(_ route: String) {
             self.route = route
@@ -556,6 +556,86 @@ struct IOSMediaArtifactLoaderTests {
         _ = await leaving.value
         #expect(current?.gatewayID == "restored")
         #expect(owner.count == 2)
+    }
+
+    @Test(.timeLimit(.minutes(1))) @MainActor
+    func `favicon previews stop on disconnect and resume only on the replacement route`() async throws {
+        let url = try #require(URL(string: "wss://127.0.0.1:1"))
+        let image = UIGraphicsImageRenderer(size: CGSize(width: 8, height: 8)).pngData { context in
+            context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        }
+        let ingress = try GatewayIngressAuthorization(
+            origin: CloudflareAccessOrigin(url),
+            principal: nil,
+            revision: 0,
+            registrationID: UUID(),
+            headers: { _ in [:] },
+            isCurrent: { true },
+            dashboardCookie: { _ in nil },
+            checkResponse: { _ in },
+            load: { request, _ in try Self.response(for: request, mimeType: "image/png", data: image) })
+        let gateway = GatewayNodeSession()
+        let owner = SourceOwner("original")
+        let loader = IOSSourceResourceLoader(gateway: gateway, connectionProvider: { owner.connection() })
+        func connect(_ id: String) async throws -> GatewayNodeSessionRoute {
+            let socket = GatewayTestWebSocketSession(taskFactory: {
+                GatewayTestWebSocketTask(sendHook: { task, message, index in
+                    guard index > 0 else { return }
+                    let request = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+                    let payload = #"{"runtimeConfig":{"gateway":{"controlUi":{"automaticallyFetchFavicons":true}}}}"#
+                    task.emitReceiveSuccess(.data(GatewayWebSocketTestSupport.okResponseData(
+                        id: request,
+                        payload: payload)))
+                }, receiveHook: { task, index in
+                    index == 0 ? .data(GatewayWebSocketTestSupport.connectChallengeData()) : .data(
+                        GatewayWebSocketTestSupport.connectOkData(
+                            id: task.snapshotConnectRequestID() ?? "connect", methods: ["config.get"]))
+                })
+            })
+            var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+            options.allowStoredDeviceAuth = false
+            options.deviceAuthGatewayID = id
+            owner.route = id
+            owner.config = GatewayConnectConfig(
+                url: url,
+                stableID: id,
+                nodeOptions: options,
+                ingressAuthorization: ingress)
+            try await gateway.connect(
+                url: url,
+                credentials: .init(token: UUID().uuidString),
+                connectOptions: options,
+                sessionBox: WebSocketSessionBox(session: socket),
+                onConnected: {},
+                onDisconnected: { _ in },
+                onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+            return try #require(await gateway.currentRoute())
+        }
+        func loaded(_ route: GatewayNodeSessionRoute) async -> Int {
+            await withTaskGroup(of: Bool.self) { tasks in
+                for site in 1...17 {
+                    tasks.addTask {
+                        await loader.loadFavicon(host: "site\(site).example.com", ifCurrentRoute: route) != nil
+                    }
+                }
+                var hits = 0
+                for await success in tasks where success {
+                    hits += 1
+                }
+                return hits
+            }
+        }
+
+        let initial = try await connect("original")
+        #expect(await loaded(initial) == 17)
+        #expect(await loaded(initial) == 17)
+        owner.route = nil
+        #expect(await loaded(initial) == 0)
+        await gateway.disconnect()
+        let replacement = try await connect("replacement")
+        #expect(await loaded(initial) == 0)
+        #expect(await loaded(replacement) == 17)
+        await gateway.disconnect()
     }
 
     fileprivate static func config(
