@@ -174,6 +174,19 @@ describe("scheduled backups", () => {
     expect(spec.payload.argv).not.toContain("--all");
   });
 
+  it("does not schedule the main agent for an agent name that is not an id", async () => {
+    await expect(
+      backupEnableCommand(createTestRuntime(), {
+        repository: "/tmp/openclaw-backups",
+        agent: "客服",
+      }),
+    ).rejects.toMatchObject({
+      name: "ExpectedCliError",
+      message: "Invalid --agent id. Run openclaw agents list to see configured agents.",
+    });
+    expect(gatewayRpc.call).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])(
     "round-trips offsite CLI options with explicit claim=%s through the persisted schedule and status projection",
     async (claim) => {

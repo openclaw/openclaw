@@ -5,6 +5,7 @@ import { isNotFoundPathError, isPathInside } from "@openclaw/fs-safe/path";
 import { terminalText } from "../../packages/terminal-core/src/safe-text.js";
 import { listAgentIds, resolveAgentDir } from "../agents/agent-scope-config.js";
 import { readExistingWorktreePaths } from "../agents/worktrees/registry-read.js";
+import { formatCliCommand } from "../cli/command-format.js";
 import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { runWithLocalStateOwner } from "../cli/local-state-owner.js";
 import {
@@ -35,6 +36,7 @@ import {
   resolveActivatedPluginBackupInventory,
   type ActivatedPluginBackupInventory,
 } from "../plugins/manifest-backup-resources.js";
+import { normalizeAgentIdStrict } from "../routing/session-key.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { loadSingleSkillDirectory } from "../skills/loading/local-loader.js";
 import {
@@ -533,6 +535,16 @@ function resolveManagedSkillSymlinkTargetCandidates(params: {
 }
 
 export const canonicalizePathForContainment = canonicalizeContainmentRoot;
+
+export function normalizeBackupAgentSelector(agent: string | undefined): string {
+  const selected = normalizeAgentIdStrict(agent);
+  if (!selected.ok) {
+    throwExpectedCliError(
+      `Invalid --agent id. Run ${formatCliCommand("openclaw agents list")} to see configured agents.`,
+    );
+  }
+  return selected.value;
+}
 
 export async function resolveBackupAgentRoot(
   config: OpenClawConfig,
