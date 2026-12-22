@@ -8,8 +8,7 @@ import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
-  createPosixShellOptionNormalizer,
-  isShellOptionTerminator,
+  createShellOptionScanner,
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
@@ -121,9 +120,9 @@ export function resolvePosixShellOperand(
   if (valueTokenIndex !== null) {
     return { index: valueTokenIndex, inline: true };
   }
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv, supportsPlusOptions);
   for (let i = 1; i < argv.length;) {
-    const token = normalizeOption(argv[i] ?? "", i);
+    const { token, terminator } = scan(i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return { index: i };
     }
@@ -131,7 +130,7 @@ export function resolvePosixShellOperand(
       return null;
     }
     const next = i + advancePosixInlineOptionScan(token, executable);
-    if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
+    if (terminator) {
       return next < argv.length ? { index: next, terminator: token } : null;
     }
     if (token === "-") {
@@ -147,9 +146,9 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     return false;
   }
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
-  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  const scan = createShellOptionScanner(argv, supportsPlusOptions);
   for (let i = 1; i < argv.length; i += 1) {
-    const token = normalizeOption(argv[i] ?? "", i);
+    const { token, terminator } = scan(i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
       return false;
     }
@@ -166,7 +165,7 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     ) {
       return true;
     }
-    if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
+    if (terminator) {
       return false;
     }
     i += advancePosixInlineOptionScan(token, executable) - 1;

@@ -434,6 +434,7 @@ it.skipIf(process.platform === "win32").each([
   ["zsh", "-x-", "-x"],
   ["zsh", "-bo badpattern", "-x"],
   ["ksh", "+", "-x"],
+  ["mksh", "+", "-x"],
 ])(
   "checks only the script after %s %s without issuing a new rule",
   async (shell, options, name) => {
@@ -1120,6 +1121,21 @@ function mockSystemShell(argv: string[]): Analysis {
     segments: [{ raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) }],
   };
 }
+
+it.each([
+  ["mksh", "+", "-x", "later.sh"],
+  ["zsh", "-o", "SH_OPTION_LETTERS", "-b", "-x", "later.sh"],
+  ["zsh", "--sh-option-letters", "-b", "-x", "later.sh"],
+  ["fish", " ", "later.sh"],
+])("rejects a grant for the wrong script in %s %s", async (...argv) => {
+  const f = fixture();
+  const first = f.write("-x");
+  const later = f.write("later.sh");
+  const analysis = mockSystemShell(argv);
+  const wrong = argv[0] === "zsh" ? first : later;
+  expect(await f.allowed(analysis, [{ pattern: wrong }], "linux")).toBe(false);
+  expect((await f.patterns(analysis, "linux")).map((entry) => entry.pattern)).not.toContain(wrong);
+});
 
 it("does not bind mksh option values as shell script allowlist targets", async () => {
   const f = fixture();

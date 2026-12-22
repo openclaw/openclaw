@@ -380,26 +380,31 @@ describe("mutable file operand binding", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "tracks only the script after a value-taking shell option",
-    async () => {
-      await withTempDir("openclaw-shell-operand-", async (rawCwd) => {
-        const cwd = fs.realpathSync(rawCwd);
-        const script = path.join(cwd, "-x");
-        const later = path.join(cwd, "later.sh");
-        fs.writeFileSync(script, "# initial");
-        fs.writeFileSync(later, "");
-        fs.writeFileSync(path.join(cwd, "badpattern"), "");
-        const argv = ["zsh", "-bo", "badpattern", "-x", "later.sh"];
-        const binding = await bind({ kind: "argv", argv }, cwd);
-        expect(scriptPaths(binding)).toEqual([script]);
-        fs.writeFileSync(later, "# changed");
-        await expectRevalidation(binding, cwd);
-        fs.writeFileSync(script, "# changed");
-        await expectRevalidation(binding, cwd, false);
-      });
-    },
-  );
+  it.runIf(process.platform !== "win32").each([
+    { options: ["zsh", "-bo", "badpattern"], selected: "-x" },
+    { options: ["mksh", "+"], selected: "-x" },
+    { options: ["zsh", "-o", "SH_OPTION_LETTERS", "-b"], selected: "later.sh" },
+    { options: ["zsh", "--sh-option-letters", "-b"], selected: "later.sh" },
+    { options: ["zsh", "-o", "shoptionletters", "+o", "shoptionletters", "-b"], selected: "-x" },
+  ])("tracks only the script selected after $options", async ({ options, selected }) => {
+    await withTempDir("openclaw-shell-operand-", async (rawCwd) => {
+      const cwd = fs.realpathSync(rawCwd);
+      const script = path.join(cwd, selected);
+      const other = path.join(cwd, selected === "-x" ? "later.sh" : "-x");
+      fs.writeFileSync(script, "# initial");
+      fs.writeFileSync(other, "");
+      fs.writeFileSync(path.join(cwd, "badpattern"), "");
+      const argv = [...options, "-x", "later.sh"];
+      const binding = await bind({ kind: "argv", argv }, cwd);
+      expect(scriptPaths(binding)).toEqual([script]);
+      fs.writeFileSync(other, "# changed");
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "# changed");
+      await expectRevalidation(binding, cwd, false);
+      fs.writeFileSync(script, "# initial");
+      await expectRevalidation(binding, cwd);
+    });
+  });
 
   it.runIf(process.platform !== "win32").each(["command", "exec", "command --"])(
     "rechecks the script behind %s while retaining the launcher",

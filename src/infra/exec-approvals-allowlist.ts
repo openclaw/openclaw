@@ -908,6 +908,9 @@ function resolveOtherShellScriptIndex(argv: string[], shell: string): number | n
   const isPowerShell = POWERSHELL_WRAPPERS.has(shell);
   for (let i = 1; i < argv.length; i += 1) {
     const token = argv[i]?.trim();
+    if (shell === "fish" && (!token || token !== argv[i])) {
+      return null;
+    }
     if (!token) {
       continue;
     }
