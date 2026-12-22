@@ -341,7 +341,7 @@ openclaw-sidebar-agent-roster {
 }
 @media (hover: none), (pointer: coarse) {
   .sidebar-agent-roster__actions {
-    inset-inline-end: 4px;
+    inset-inline-end: 6px;
     opacity: 1;
     pointer-events: auto;
   }
@@ -360,6 +360,17 @@ openclaw-sidebar-agent-roster {
     min-width: 32px;
     min-height: 40px;
     justify-content: center;
+  }
+  /* Keep the 32px tap areas, but put the chevron on the session row's menu
+     column and sit the menu icon next to it, with the row actions' icon gap. */
+  .sidebar-agent-roster__actions .oc-menu-trigger.sidebar-agent-roster__action {
+    justify-content: flex-end;
+    padding-inline-end: 1px;
+  }
+  .sidebar-agent-roster__actions
+    .oc-menu-trigger.sidebar-agent-roster__action
+    > .oc-menu-item__label {
+    justify-content: flex-end;
   }
 }
 
