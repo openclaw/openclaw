@@ -60,13 +60,52 @@ it.each(["call", "cleanup", "consumer", "host prelude"] as const)(
     expect(result).toBeUndefined();
     await vi.advanceTimersByTimeAsync(1);
     expect(result?.errors).toHaveLength(1);
-    expect(drainTimeout(result?.errors[0]).forcedRetirement).toEqual({
+    const timeout = drainTimeout(result?.errors[0]);
+    expect(timeout.forcedRetirement).toEqual({
       activeCallCount: kind === "consumer" ? 0 : 1,
       retainedConsumerCount: kind === "consumer" ? 1 : 0,
     });
+    expect(timeout.message).toContain("The hung plugin is still stopping after 5 seconds.");
+    if (kind === "host prelude" || kind === "cleanup") {
+      expect(timeout.message).toContain(
+        kind === "host prelude"
+          ? "cleaning up in the Gateway"
+          : "running the plugin’s cleanup steps",
+      );
+      expect(timeout.message).toContain("Cleanup tasks: 1");
+    }
     expect(instance.lifecycle.signal.aborted).toBe(true);
     expectUnavailable(() => instance.run(() => "late"));
     expect(releaseModules).not.toHaveBeenCalled();
+  },
+);
+
+it.each([0, 1])(
+  "reports an owner admission separately from %i running callbacks",
+  async (count) => {
+    vi.useFakeTimers();
+    const { instance } = createOwnedInstance("owner-retirement");
+    const owner = instance.retainOwnerWork();
+    const finish = createDeferredCore();
+    const callback = count ? owner.run(() => finish.promise) : undefined;
+    const released = vi.fn();
+    instance.onModuleDispose(released);
+    const disposal = instance.dispose();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const timeout = drainTimeout((await disposal).errors[0]);
+    try {
+      expect(timeout.forcedRetirement?.activeCallCount).toBe(count);
+      expect(timeout.message).toContain(
+        `Running tasks: ${count}. Permissions still open for background work: 1.`,
+      );
+      expect(released).not.toHaveBeenCalled();
+    } finally {
+      finish.resolve();
+      owner.release();
+      await Promise.allSettled([callback]);
+      await timeout.settled;
+    }
+    expect(released).toHaveBeenCalledOnce();
   },
 );
 
@@ -655,7 +694,9 @@ it("refuses an earlier result whose final release crosses the retirement deadlin
   result.resolve("finished before timeout");
   await vi.advanceTimersByTimeAsync(5_000);
   await rejected;
-  expect((await retirement).errors).toMatchObject([{ forcedRetirement: { activeCallCount: 1 } }]);
+  const timeout = drainTimeout((await retirement).errors[0]);
+  expect(timeout.message).toContain("unloading the plugin. Running tasks: 0");
+  expect(timeout.forcedRetirement?.activeCallCount).toBe(1);
   removal.resolve();
 });
 

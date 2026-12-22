@@ -1,15 +1,11 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { formatErrorMessage } from "../infra/errors.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { AsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { releasePluginCacheInstance, withPluginCache, type PluginCache } from "./plugin-cache.js";
 import { createPluginBackgroundRunner, createResumeSignal } from "./plugin-instance-background.js";
 import { createPluginInstanceBindings } from "./plugin-instance-bindings.js";
-import {
-  PluginInstanceDrainTimeoutError,
-  PluginInstanceUnavailableError,
-} from "./plugin-instance-error.js";
+import { PluginInstanceUnavailableError } from "./plugin-instance-error.js";
 import { pluginInstanceInvocation as invocation } from "./plugin-instance-invocation.js";
 import {
   pluginInstanceState,
@@ -20,7 +16,12 @@ import {
   type PluginInstanceCall,
   type PluginInstanceConsumerState,
 } from "./plugin-instance-scope.js";
-import { waitForPluginInstanceSettlement } from "./plugin-instance-settlement.js";
+import {
+  createPluginDrainFailure,
+  createPluginRetirementTimeout,
+  reportPluginCleanupFailures,
+  waitForPluginInstanceSettlement,
+} from "./plugin-instance-settlement.js";
 import type {
   PluginInstanceCallLease,
   PluginInstanceConsumer,
@@ -641,6 +642,7 @@ export class PluginInstance {
       this.quiesce();
       const terminalFailures = (this.disposalFailures = new Set<unknown>());
       const work = new AsyncWorkScope(terminalFailures);
+      let phase = "waiting for tasks to finish";
       // Physical cleanup outlives the releasing caller's invocation scope.
       const physical = pluginInvocationContext.exit(
         async (): Promise<PluginInstanceDisposalResult> => {
@@ -658,14 +660,10 @@ export class PluginInstance {
               // Owner-joined work stops in cleanup; draining it first would wait until the deadline.
               await this.waitForCalls((token) => this.calls.get(token)?.ownerJoined === true);
             } catch (error) {
-              failures.push(
-                new PluginInstanceDrainTimeoutError(
-                  formatErrorMessage(error),
-                  this.waitForCalls(() => false, new AbortController().signal),
-                  { cause: error },
-                ),
-              );
+              const pending = () => this.waitForCalls(() => false, new AbortController().signal);
+              failures.push(createPluginDrainFailure(error, pending));
             }
+            phase = "waiting for other parts of OpenClaw to stop using it";
             // Revoke ordinary call tokens even when they miss their drain deadline.
             // Owner-joined work keeps its token; physical cleanup joins retained consumers.
             this.callsExpired = true;
@@ -676,6 +674,7 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
+              phase = "cleaning up in the Gateway";
               // Host hooks own their bounds; explicit cleanup starts its budget after they settle.
               try {
                 // This internal lease cannot join the disposal promise awaiting these hooks.
@@ -685,6 +684,7 @@ export class PluginInstance {
                 hostFailure = { error };
               }
             }
+            phase = "running the plugin’s cleanup steps";
             const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
@@ -705,12 +705,15 @@ export class PluginInstance {
                 failures.push(error);
               }
             }
+            phase = "waiting for cleanup to finish";
             await work.drain();
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
+          phase = "waiting for the plugin to finish its last steps";
           // Expired calls lose authority, but retain their code until they actually return.
           await this.waitForCalls(() => false, new AbortController().signal);
+          phase = "unloading the plugin";
           // Retire captured membership before module cleanup can wait on its source worker.
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
@@ -729,16 +732,7 @@ export class PluginInstance {
           this.setupCache = undefined;
           this.captureModuleRecovery = undefined;
           this.slots.clear();
-          for (const failure of terminalFailures) {
-            if (!failures.includes(failure)) {
-              failures.push(failure);
-            }
-          }
-          if (failures.length) {
-            log.warn(
-              `Plugin ${this.pluginId} cleanup failed: ${failures.map(formatErrorMessage).join("; ")}`,
-            );
-          }
+          reportPluginCleanupFailures(log, this.pluginId, failures, terminalFailures);
           if (hostFailure) {
             throw hostFailure.error;
           }
@@ -761,19 +755,17 @@ export class PluginInstance {
       void settled.catch(() => {});
       const observed = new Promise<PluginInstanceDisposalResult>((resolve, reject) => {
         const timer = setTimeout(() => {
-          const fact = {
-            activeCallCount: this.calls.size,
-            retainedConsumerCount: this.consumers.size,
-          };
+          const error = createPluginRetirementTimeout(
+            this.pluginId,
+            SHUTDOWN_TIMEOUT_MS,
+            phase,
+            this.calls,
+            this.consumers.size,
+            settled,
+          );
           this.forcedRetirement = true;
           // Admitted consumers keep their own authority until the host closes or releases them.
           this.abortDisposal(work);
-          const error = new PluginInstanceDrainTimeoutError(
-            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms: ${fact.activeCallCount} still-running call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
-            settled,
-            {},
-            fact,
-          );
           log.warn(error.message);
           resolve({ errors: [error, ...terminalFailures] });
         }, SHUTDOWN_TIMEOUT_MS);
