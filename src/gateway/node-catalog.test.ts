@@ -1,6 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { prepareDevicePairingBinding } from "../infra/device-pairing-binding.js";
 import type { DevicePairingBinding } from "../infra/device-pairing-read.types.js";
 import * as pairingReads from "../infra/device-pairing-store-readonly.js";
@@ -116,7 +115,6 @@ async function publishRunner(
   fixture: ReturnType<typeof createCatalogFixture>,
   workerHost: NodeWorkerHostDeclaration,
   bundle?: NodeWorkerBundleStatus,
-  protocolFeatures: readonly string[] = [],
 ) {
   const node = expectDefined(fixture.sessions[0], "live node");
   updateNodeRunnerInventory({
@@ -130,7 +128,6 @@ async function publishRunner(
     const proof = expectDefined(await transport.getCurrentNode(node.nodeId), "runner proof");
     transport.acceptBundleStatus?.(proof, {
       bundleHash: "a".repeat(64),
-      protocolFeatures,
       status: bundle,
     });
   }
@@ -495,7 +492,7 @@ it("keeps duplicate-source selection, newest pending request and last-seen tie p
   });
 });
 
-it("reports requester Stop only when supervisor and installed bundle agree", async () => {
+it("reports requester Stop from the node supervisor, whatever build is installed", async () => {
   const fixture = createCatalogFixture({ nodeSurface: nodeSurface() }, [{}]);
   const host = {
     enabled: true as const,
@@ -511,17 +508,7 @@ it("reports requester Stop only when supervisor and installed bundle agree", asy
   await publishRunner(
     fixture,
     { ...host, requesterProcessStop: 1 },
-    { status: "installed", version: "current" },
-  );
-  expect((await fixture.read()).nodes[0]).toMatchObject({
-    sessionHost: true,
-    workerHost: { requesterProcessStop: false },
-  });
-  await publishRunner(
-    fixture,
-    { ...host, requesterProcessStop: 1 },
-    { status: "installed", version: "current" },
-    [WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE],
+    { status: "installed", version: "older" },
   );
   expect((await fixture.read()).nodes[0]).toMatchObject({
     sessionHost: true,

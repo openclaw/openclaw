@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { STALE_WORKER_BUILD_REASON } from "./admission.js";
 import type { WorkerEnvironmentNodeTunnel } from "./environment-access.js";
 import { createStoppedTunnelManager } from "./environment-access.test-support.js";
 import * as support from "./service.test-support.js";
@@ -175,4 +176,73 @@ it.each([
   await revoke();
   await expect(start()).rejects.toThrow("owner credential is not current");
   expect(nodeTunnelManager.start).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ["paired device", "device"],
+  ["cloud node", "crabbox"],
+] as const)("checks a %s against its recorded build after a Gateway update", async (_name, id) => {
+  const pairedDevice = id === "device";
+  support.testState.config.cloudWorkers!.profiles!.development!.provider = id;
+  const ensureNodeWorkerBundle = vi.fn(async () => structuredClone(support.BOOTSTRAP_RECEIPT));
+  const start = vi.fn(async (request: Parameters<WorkerEnvironmentNodeTunnel["start"]>[0]) => ({
+    environmentId: request.environmentId,
+    ownerEpoch: request.ownerEpoch,
+    runWorkspaceCommand: vi.fn(),
+    quiesceWorkspace: vi.fn(),
+    syncWorkspace: vi.fn(),
+    reconcileWorkspace: vi.fn(),
+    stop: vi.fn(async () => {}),
+  }));
+  const service = support.createService(
+    support.createProvider({
+      id,
+      provision: async () => ({ leaseId: "node-lease", node: { deviceId: "device-1" } }),
+    }),
+    {
+      ensureNodeWorkerBundle,
+      nodeTunnelManager: {
+        status: () => "stopped",
+        observeProcesses: vi.fn(async () => {
+          throw new Error("Process observation is not configured in this fixture");
+        }),
+        start,
+        stop: vi.fn(async () => {}),
+        stopAll: vi.fn(async () => {}),
+        beginClose: vi.fn(),
+      },
+    },
+  );
+  const environment = await service.createWithRequest({
+    profileId: "development",
+    idempotencyKey: `recorded-build-${id}`,
+    executionMode: "remote-exec",
+  });
+  expect(ensureNodeWorkerBundle).toHaveBeenCalledTimes(pairedDevice ? 0 : 1);
+  expect(support.testState.store.get(environment.environmentId)?.bootstrapReceipt).toMatchObject({
+    bundleHash: support.BUNDLE_HASH,
+    installKind: pairedDevice ? "local" : "bundle",
+  });
+
+  vi.mocked(support.testState.prepareInstallation).mockResolvedValue({
+    ...support.BUNDLE_ARTIFACT,
+    bundleHash: "c".repeat(64),
+  });
+  const attaching = service.attachSession({
+    environmentId: environment.environmentId,
+    ownerEpoch: environment.ownerEpoch,
+    sessionId: "session-device",
+  });
+  if (!pairedDevice) {
+    await expect(attaching).rejects.toThrow(STALE_WORKER_BUILD_REASON);
+    return;
+  }
+  const { ownerEpoch } = await attaching;
+  await service.startTunnel({ environmentId: environment.environmentId, ownerEpoch });
+  expect(start).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      expectedBuild: expect.objectContaining({ bundleHash: support.BUNDLE_HASH }),
+    }),
+  );
+  expect(ensureNodeWorkerBundle).not.toHaveBeenCalled();
 });

@@ -39,7 +39,6 @@ const previousHash = "b".repeat(64);
 const currentHash = "c".repeat(64);
 const installedStatus = (bundleHash: string, version = "2026.8.9") => ({
   bundleHash,
-  protocolFeatures: [],
   status: { status: "installed" as const, version },
 });
 const baseManifest = `sha256:${"1".repeat(64)}`;
@@ -256,21 +255,6 @@ async function startHarness(params: Parameters<typeof createHarness>[0]) {
   return harness;
 }
 
-function prefetchHarness(
-  prefetch: NonNullable<
-    NonNullable<Parameters<typeof createHarness>[0]>["bundleRetention"]
-  >["prefetch"],
-  options: Parameters<typeof createHarness>[0] = {},
-) {
-  return startHarness({
-    environments: [],
-    placements: [],
-    node: { ...node, workerHost: { ...node.workerHost, bundlePrefetch: 1 } },
-    ...options,
-    bundleRetention: { ...bundleRetention(), ...options.bundleRetention, prefetch },
-  });
-}
-
 describe("node workspace retain coordinator", () => {
   it("publishes the durable snapshot and accepts status after placement metadata changes", async () => {
     const bundleHash = currentHash;
@@ -278,11 +262,11 @@ describe("node workspace retain coordinator", () => {
     const { coordinator } = createHarness({
       placements,
       environments: [
-        environment(),
+        environment({ bootstrapReceipt: receipt(bundleHash, "2026.8.10") }),
         environment({ environmentId: "environment-other", nodeDeviceId: "node-other" }),
         environment({ environmentId: "environment-terminal", state: "orphaned" }),
       ],
-      bundleRetention: bundleRetention(receipt(bundleHash, "2026.8.10")),
+      bundleRetention: bundleRetention(receipt(bundleHash, "2026.8.10"), true),
     });
     const { nodeRegistry, nodeWorkerSupervisorTransport } = createNodeRegistryRuntime(
       () => new NodeRegistry(),
@@ -379,6 +363,7 @@ describe("node workspace retain coordinator", () => {
     const bundleHash = previousHash;
     const { coordinator, invoke, acceptBundleStatus } = await startHarness({
       environments: [environment({ bootstrapReceipt: receipt(bundleHash) })],
+      bundleRetention: bundleRetention(receipt(bundleHash), true),
       results: [
         retainResult({
           deleted: 1,
@@ -395,7 +380,6 @@ describe("node workspace retain coordinator", () => {
     expect(acceptBundleStatus).toHaveBeenCalledTimes(1);
     expect(acceptBundleStatus).toHaveBeenCalledWith(node, {
       bundleHash,
-      protocolFeatures: [],
       status: { status: "missing" },
     });
     await coordinator.schedule(node.nodeId);
@@ -416,6 +400,7 @@ describe("node workspace retain coordinator", () => {
         environments: [
           environment({ bootstrapReceipt: receipt(inspection ? currentHash : previousHash) }),
         ],
+        bundleRetention: bundleRetention(receipt(inspection ? currentHash : previousHash), true),
         invokeError: inspection ? "maintenance unavailable" : undefined,
         results: [retainResult({ bundleStatus: { bundleHash: currentHash, status: "installed" } })],
       });
@@ -463,7 +448,10 @@ describe("node workspace retain coordinator", () => {
   );
 
   it("keeps bounded bundle retention when only the status query exceeds one MiB", async () => {
-    const { invoke, warn } = await startHarness(boundedInventory(1_241, true));
+    const { invoke, warn } = await startHarness({
+      ...boundedInventory(1_241, true),
+      bundleRetention: bundleRetention(receipt("0".repeat(64)), true),
+    });
 
     const input = requestParams(invoke) as Record<string, unknown>;
     expect(input.bundleHashes).toHaveLength(MAX_HASHES);
@@ -652,94 +640,30 @@ describe("node workspace retain coordinator", () => {
     }
   });
 
-  it("retains current and live builds without prefetch on an old node", async () => {
-    const artifact = receipt(currentHash, "2026.8.10");
+  it("retains only recorded builds on a paired device and never prepares the Gateway build", async () => {
+    const currentBuild = vi.fn(async () => receipt(currentHash));
     const input = {
-      environments: [environment()],
+      environments: [environment({ bootstrapReceipt: receipt(previousHash) })],
       placements: [placement()],
-      bundleRetention: bundleRetention(artifact),
+      bundleRetention: { currentBuild, isEnvironmentOwnedNode: () => false },
       results: [
-        retainResult({ bundleGeneration: 1 }),
         retainResult({ bundleGeneration: 1 }),
         retainResult({ deleted: 1, bundleGeneration: 1 }),
       ],
     };
     const { coordinator, invoke } = await startHarness(input);
+    expect(requestParams(invoke)).toMatchObject({ bundleHashes: [previousHash] });
     expect(requestParams(invoke)).not.toHaveProperty("acknowledgedBundleGeneration");
-    await coordinator.schedule();
-    expect(requestParams(invoke, 1)).toMatchObject({
-      acknowledgedBundleGeneration: 1,
-      bundleHashes: ["b".repeat(64), artifact.bundleHash],
-      bundleStatusHash: artifact.bundleHash,
-    });
+    expect(requestParams(invoke)).not.toHaveProperty("bundleStatusHash");
     input.environments = [];
     input.placements = [];
     await coordinator.schedule();
-    expect(requestParams(invoke, 2)).toMatchObject({
+    expect(requestParams(invoke, 1)).toMatchObject({
       acknowledgedBundleGeneration: 1,
-      bundleHashes: [artifact.bundleHash],
+      bundleHashes: [],
       retain: [],
     });
-  });
-
-  it("prefetches the pinned build once after retention and preserves normal cleanup", async () => {
-    const prefetch = vi.fn(async () => {});
-    const { coordinator, invoke } = await prefetchHarness(prefetch);
-    expect(prefetch).toHaveBeenCalledOnce();
-    expect(requestParams(invoke)).toMatchObject({ bundleHashes: [currentHash] });
-    await coordinator.schedule(node.nodeId);
-    expect(prefetch).toHaveBeenCalledOnce();
-    expect(requestParams(invoke, 1)).toMatchObject({ bundleHashes: [currentHash] });
-  });
-
-  it.each(["old-node", "cloud-owned"])("keeps %s on session-owned installation", async (kind) => {
-    const prefetch = vi.fn(async () => {});
-    await prefetchHarness(prefetch, {
-      node:
-        kind === "old-node"
-          ? node
-          : { ...node, workerHost: { ...node.workerHost, bundlePrefetch: 1 } },
-      bundleRetention: bundleRetention(undefined, kind === "cloud-owned"),
-    });
-    expect(prefetch).not.toHaveBeenCalled();
-  });
-
-  it("warns once on prefetch failure without blocking subsequent maintenance", async () => {
-    const failed = createDeferredCore();
-    const prefetch = vi.fn(async () => {
-      failed.resolve();
-      throw new Error("disk full");
-    });
-    const { coordinator, invoke, warn } = await prefetchHarness(prefetch);
-    await failed.promise;
-    await coordinator.schedule(node.nodeId);
-    expect(warn).toHaveBeenCalledWith("Node bundle prefetch failed (node-1): disk full");
-    expect(prefetch).toHaveBeenCalledOnce();
-    expect(invoke).toHaveBeenCalledTimes(2);
-  });
-
-  it.each(["disconnect", "enrollment", "shutdown"])("cancels prefetch on %s", async (reason) => {
-    let connected = true;
-    let owned = false;
-    const cancelled = createDeferredCore();
-    const prefetch = vi.fn(async (_node: NodeProof, signal: AbortSignal) => {
-      signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
-      await cancelled.promise;
-    });
-    const { coordinator } = await prefetchHarness(prefetch, {
-      isCurrent: () => connected,
-      bundleRetention: { ...bundleRetention(), isEnvironmentOwnedNode: () => owned },
-    });
-    expect(prefetch).toHaveBeenCalledOnce();
-    if (reason === "shutdown") {
-      await coordinator.stop();
-    } else {
-      connected = reason !== "disconnect";
-      owned = reason === "enrollment";
-      await coordinator.schedule(node.nodeId);
-    }
-    await cancelled.promise;
-    expect(prefetch.mock.calls[0]?.[1].aborted).toBe(true);
+    expect(currentBuild).not.toHaveBeenCalled();
   });
 
   it("retains the current build until live cloud environments record it", async () => {
@@ -798,27 +722,5 @@ describe("node workspace retain coordinator", () => {
       held.resolve();
       await first;
     }
-  });
-
-  it("rechecks environment ownership after resolving the current build before retaining it", async () => {
-    const artifact = receipt(currentHash, "2026.8.10");
-    const held = createDeferredCore<typeof artifact>();
-    let environmentOwned = false;
-    const retention = {
-      isEnvironmentOwnedNode: () => environmentOwned,
-      currentBuild: vi.fn(() => held.promise),
-    };
-    const { coordinator, invoke } = createHarness({
-      environments: [],
-      placements: [],
-      bundleRetention: retention,
-    });
-    const startup = coordinator.start();
-    await vi.waitFor(() => expect(retention.currentBuild).toHaveBeenCalledOnce());
-    environmentOwned = true;
-    held.resolve(artifact);
-    await startup;
-    expect(requestParams(invoke)).toMatchObject({ bundleHashes: [] });
-    expect(requestParams(invoke)).not.toHaveProperty("bundleStatusHash");
   });
 });

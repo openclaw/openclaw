@@ -328,13 +328,6 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
     log: workerEnvironmentLog,
     onObservationChange: installProgress.changed,
   });
-  const currentWorkerBundleArtifact = async () => {
-    const artifact = await prepareInstallation("bundle");
-    if (artifact.install !== "bundle") {
-      throw new Error("Node worker retention requires a bundle artifact");
-    }
-    return artifact;
-  };
   const checkNodeArtifactTarget = async (
     profileSnapshot: WorkerProfile,
     signal?: AbortSignal,
@@ -436,18 +429,7 @@ export async function createGatewayWorkerEnvironmentRuntime(params: {
   };
   const nodeWorkerBundleRetention: NodeWorkerBundleRetention = {
     isEnvironmentOwnedNode,
-    currentBuild: currentWorkerBundleArtifact,
-    prefetch: async (node, signal, assertCurrent) => {
-      const artifact = await currentWorkerBundleArtifact();
-      assertCurrent();
-      await nodeWorkerBundleInstaller({
-        deviceId: node.nodeId,
-        artifact,
-        reason: "prefetch",
-        signal,
-        assertCurrent,
-      });
-    },
+    currentBuild: () => prepareInstallation("bundle"),
   };
   const nodeEnrollment = createWorkerNodeEnrollmentManager({
     store: params.startup.store,

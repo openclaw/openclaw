@@ -1,5 +1,4 @@
 import { GATEWAY_CLIENT_IDS } from "../../packages/gateway-protocol/src/client-info.js";
-import { WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { availableWorkerSlots } from "../../packages/gateway-protocol/src/worker-capacity.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
@@ -34,7 +33,6 @@ export function isNodeWorkerHostClientId(
 
 export type NodeWorkerBundleStatusObservation = {
   bundleHash: string;
-  protocolFeatures?: readonly string[];
   status: NodeWorkerBundleStatus;
 };
 
@@ -209,14 +207,7 @@ export function collectNodeRunnerCatalogState(params: {
     const proof = resolveNodeWorkerSupervisorState(current, state.runnerInventoryByConn);
     if (proof && proof.pairingGeneration === node.pairingGeneration) {
       sessionHostNodeIds.add(node.nodeId);
-      const installed = state.bundleStatusByConn.get(node.connId);
-      requesterProcessStopByNodeId.set(
-        node.nodeId,
-        proof.workerHost.requesterProcessStop === 1 &&
-          installed?.status.status === "installed" &&
-          installed.protocolFeatures?.includes(WORKER_REQUESTER_PROCESS_STOP_PROTOCOL_FEATURE) ===
-            true,
-      );
+      requesterProcessStopByNodeId.set(node.nodeId, proof.workerHost.requesterProcessStop === 1);
       if (proof.workerHost.deviceFolders === true) {
         deviceFolderNodeIds.add(node.nodeId);
       }

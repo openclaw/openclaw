@@ -13,6 +13,10 @@ import type { QueuedOperatorRecoverySource } from "../operator-run-recovery-sour
 import type { WorkerSessionPlacementDispatchIdentity } from "./placement-record.js";
 import type { WorkerEnvironmentLeasedState, WorkerEnvironmentUnleasedState } from "./state.js";
 
+/**
+ * The Gateway worker build that admitted this environment. `bundle` means the Gateway installed
+ * that build on the machine; `local` means it installed nothing and the machine runs its own.
+ */
 export type WorkerEnvironmentBootstrapReceipt = WorkerAdmissionHandshake & {
   installKind?: "bundle" | "local";
 };
