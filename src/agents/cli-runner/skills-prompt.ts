@@ -1,3 +1,5 @@
+import { mergeSkillFilters } from "../../auto-reply/reply/skill-filter.js";
+import { resolveEffectiveAgentSkillFilter } from "../../skills/discovery/agent-filter.js";
 import { resolveSessionSkillExecutionWorkspace } from "../../skills/loading/workspace-skill-roots.js";
 import { resolveReusableWorkspaceSkillSnapshot } from "../../skills/runtime/session-snapshot.js";
 import type { SkillSnapshot, SkillUsagePath } from "../../skills/types.js";
@@ -43,9 +45,10 @@ type CliSkillSource = {
 };
 
 export async function resolveCliSkillInputs(params: CliSkillSource) {
+  const { sessionEntry } = params.run;
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
-    params.run.sessionEntry,
+    sessionEntry,
     params.executionWorkspaceDir,
   );
   const skillsSnapshot =
@@ -56,6 +59,12 @@ export async function resolveCliSkillInputs(params: CliSkillSource) {
         ...executionWorkspace,
         config: params.config ?? {},
         agentId: params.agentId,
+        skillFilter: mergeSkillFilters(
+          sessionEntry?.skillsSnapshot?.skillFilter,
+          resolveEffectiveAgentSkillFilter(params.config, params.agentId),
+        ),
+        skillOverrides: sessionEntry?.toolOverrides?.skills,
+        librarySelections: sessionEntry?.skillLibrarySelections,
         watch: false,
       })
     ).snapshot;
