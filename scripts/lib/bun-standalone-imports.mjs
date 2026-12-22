@@ -186,7 +186,7 @@ export function rewriteStandaloneImports({
         edits.push([
           node.start,
           node.end,
-          `globalThis.__openclawStandaloneExternalModuleResolution(${contents.slice(target.value.start, target.value.end)})`,
+          `(globalThis.__openclawStandaloneExternalModuleResolution(${contents.slice(target.value.start, target.value.end)}))`,
         ]);
         pluginResolvers.delete(owner);
       }
