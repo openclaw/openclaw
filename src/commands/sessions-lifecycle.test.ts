@@ -14,7 +14,8 @@ const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn(),
 }));
 
-vi.mock("../cli/gateway-rpc.js", () => ({
+vi.mock("../cli/gateway-rpc.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../cli/gateway-rpc.js")>()),
   callGatewayFromCliWithTransport: mocks.callGateway,
   isImplicitLocalGatewayTargetFromCli: async (opts: { url?: string }) => !opts.url,
 }));
