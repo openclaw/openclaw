@@ -70,18 +70,42 @@ export function formatAgentHarnessUserInputPrompt(
         options.secretWarning ?? "This channel may show your reply to other participants.",
       );
     }
-    question.options?.forEach((option, optionIndex) => {
-      lines.push(
-        `${optionIndex + 1}. ${formatText(option.label)}${
-          option.description ? ` - ${formatText(option.description)}` : ""
-        }`,
-      );
-    });
+    lines.push(...formatNumberedOptions(question, formatText));
     if (question.isOther) {
       lines.push(options.otherLabel ?? "Other: reply with your own answer.");
     }
   });
   return lines.join("\n");
+}
+
+function formatNumberedOptions(
+  question: AgentHarnessUserInputQuestion,
+  formatText: (text: string) => string,
+): string[] {
+  return (question.options ?? []).map(
+    (option, index) =>
+      `${index + 1}. ${formatText(option.label)}${
+        option.description ? ` - ${formatText(option.description)}` : ""
+      }`,
+  );
+}
+
+/** Repeats the choices of a single question that only accepts its listed options. */
+export function formatFixedQuestionChoices(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  formatText: (text: string) => string = (text) => text,
+): string | undefined {
+  const [question] = questions;
+  if (questions.length !== 1 || !question?.options?.length || question.isOther) {
+    return undefined;
+  }
+  return [
+    "Choose one of these options:",
+    "",
+    ...formatNumberedOptions(question, formatText),
+    "",
+    questionReplyGuidance(questions),
+  ].join("\n");
 }
 
 function formatQuestionText(

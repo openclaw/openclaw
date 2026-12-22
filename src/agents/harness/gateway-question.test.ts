@@ -198,6 +198,61 @@ describe("gateway harness questions", () => {
     }
   });
 
+  const fixedChoice = {
+    id: "continue",
+    header: "Browser step",
+    question: "Open the link.",
+    options: [{ label: "I've finished" }, { label: "Decline", description: "Skip this step" }],
+  };
+  it.each([
+    [
+      "one fixed-choice question",
+      [fixedChoice],
+      "Choose one of these options:\n\n1. I\u2019ve finished\n2. Decline - Skip this step\n\nReply with the number or option text.",
+    ],
+    ["a question that accepts other answers", [{ ...fixedChoice, isOther: true }], undefined],
+    ["several questions", [fixedChoice, { ...fixedChoice, id: "second" }], undefined],
+  ])("reports the choices of %s after a rejected channel answer", async (_name, asked, choices) => {
+    const sessionKey = "agent:main:rejected-choice";
+    const scope = "channel-A";
+    const run = new AbortController();
+    const rejection = Object.assign(gatewayError("requires an answer", "QUESTION_INVALID_ANSWER"), {
+      gatewayCode: "INVALID_REQUEST",
+    });
+    const cancelled = createDeferred<{ status: "cancelled" }>();
+    const gatewayCall = gatewayStub({
+      "question.request": (params) => ({ id: (params as { id: string }).id }),
+      "question.waitAnswer": () => cancelled.promise,
+      "question.resolve": (params) => {
+        if (!(params as { cancel?: boolean }).cancel) {
+          throw rejection;
+        }
+        cancelled.resolve({ status: "cancelled" });
+        return cancelled.promise;
+      },
+    });
+    const outcome = settled(
+      startQuestion(sessionKey, gatewayCall, undefined, {
+        questions: asked,
+        promptOptions: { formatText: (text) => text.replaceAll("'", "\u2019") },
+        delivery: { channelAnswerScope: scope },
+        signal: run.signal,
+      }),
+    );
+    try {
+      const onFixedChoiceRejected = vi.fn();
+      const claim = capturePendingChannelQuestion(sessionKey, scope);
+      await expect(
+        claim?.({ text: "what is this?" }, async () => {}, undefined, onFixedChoiceRejected),
+      ).rejects.toBe(rejection);
+      expect(onFixedChoiceRejected.mock.calls).toEqual(choices ? [[choices]] : []);
+      expect(capturePendingChannelQuestion(sessionKey, scope)).toBeDefined();
+    } finally {
+      run.abort();
+      await outcome;
+    }
+  });
+
   it.each(["failed", "aborted"] as const)(
     "records a secret prompt delivery failure only while pending: %s",
     async (outcome) => {

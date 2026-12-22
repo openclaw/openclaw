@@ -89,6 +89,7 @@ export async function runReplyQuestionInput(
         : { handled: false };
     }
     let outcome: { status: "answered" } | { status: "indeterminate"; errorMessage: string };
+    let fixedChoices: string | undefined;
     try {
       const claimed = await claimPendingAgentQuestionAnswerFromCaller({
         sessionKey,
@@ -96,6 +97,9 @@ export async function runReplyQuestionInput(
         caller,
         assertSourceCurrent,
         sourceRecorder: followupRun.userTurnTranscriptRecorder,
+        onFixedChoiceRejected: (choices) => {
+          fixedChoices = choices;
+        },
         onAnswerProcessed: () => {
           consumed = true;
           injection?.accepted(true);
@@ -141,7 +145,11 @@ export async function runReplyQuestionInput(
               detail
                 ? `The answer was not accepted: ${detail}.`
                 : "The answer was not accepted because a question is still unanswered."
-            } The question is still open, so reply again and answer every question by number or question id.`,
+            } The question is still open${
+              fixedChoices
+                ? `. ${fixedChoices}`
+                : ", so reply again and answer every question by number or question id."
+            }`,
             isError: true,
           }),
         };

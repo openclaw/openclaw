@@ -305,6 +305,67 @@ describe("question custody", () => {
       }
     });
 
+    it("lists the choices when a fixed-choice question rejects a reply", async () => {
+      const fixture = createQuestionDispatch("fixed-choice-rejection");
+      const broker = new EmbeddedQuestionBroker(createTestGatewayScheduler(), () => {});
+      const questionId = "ask_fixed_choice_rejection";
+      const options = [
+        { label: "I've completed this step" },
+        { label: "Decline", description: "Skip this step without marking it complete" },
+      ];
+      const question = { header: "Browser step", question: "Open the link.", options };
+      broker.request({
+        id: questionId,
+        sessionKey: fixture.operation.key,
+        questions: [{ ...question, questionId: "continue" }],
+      });
+      const answer = broker.waitAnswer({ id: questionId, includeResolutionId: true });
+      const gatewayCall: AgentQuestionDispatcher = {
+        version: 2,
+        call: async ({ method, params }) => broker.call(method, params),
+      };
+      const registration = fixture.register({
+        questionId,
+        questions: [{ ...question, id: "continue" }],
+        formatText: (text) => text.replaceAll("'", "\u2019"),
+        gatewayCall,
+        answer,
+      });
+      const reply = (text: string) =>
+        fixture.dispatch({
+          ctx: { ...fixture.ctx, agentText: text, MessageSid: `fixed-choice-${text}` },
+        });
+      try {
+        await reply("what is this about?");
+        fixture.expectError("still open", "question-response-rejected");
+        expect(fixture.dispatcher.sendFinalReply).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({
+            text: [
+              "The answer was not accepted: question 'continue' requires an answer. The question is still open. Choose one of these options:",
+              "",
+              "1. I\u2019ve completed this step",
+              "2. Decline - Skip this step without marking it complete",
+              "",
+              "Reply with the number or option text.",
+            ].join("\n"),
+          }),
+        );
+        expect(broker.get({ id: questionId }).question).toMatchObject({ status: "pending" });
+
+        await reply("2");
+        expect(broker.get({ id: questionId }).question).toMatchObject({
+          status: "answered",
+          answers: { answers: { continue: ["Decline"] } },
+        });
+        expect(fixture.dispatcher.sendFinalReply).toHaveBeenCalledOnce();
+      } finally {
+        registration.dispose();
+        broker.stop();
+        await answer;
+        fixture.operation.complete();
+      }
+    });
+
     it("reports an incomplete multi-question answer and keeps the question open", async () => {
       const fixture = createQuestionDispatch("incomplete-answer");
       const { dispatcher, resolveAnswer: replyResolver } = fixture;

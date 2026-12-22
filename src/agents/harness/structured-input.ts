@@ -218,7 +218,10 @@ export function compileStructuredInputUrl(params: {
         url,
         isOther: false,
         isSecret: false,
-        options: [{ label: STRUCTURED_INPUT_URL_COMPLETED_LABEL }, { label: "Decline" }],
+        options: [
+          { label: STRUCTURED_INPUT_URL_COMPLETED_LABEL },
+          { label: "Decline", description: "Skip this step without marking it complete" },
+        ],
       },
     },
   };
