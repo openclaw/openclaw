@@ -25,6 +25,7 @@ import { writeFixtureJsonSync } from "../cli-fixtures.test-support.js";
 import { runCli } from "../run-main.js";
 import { registerUpdateCli } from "../update-cli.js";
 import * as schemaPreflight from "./schema-preflight.js";
+import { checkForegroundOwner } from "./update-command-admit-owner.test-support.js";
 import { updateAdmitCommand } from "./update-command-admit.js";
 import { snapshotUpdateFixtureFiles } from "./update-command-filesystem-snapshot.test-support.js";
 import * as pluginPreflight from "./update-command-plugin-preflight.js";
@@ -939,6 +940,11 @@ module.exports = {
     expect(snapshotFiles()).toEqual(before);
   });
 
+  it("refuses pending migrations while a Gateway the updater cannot stop owns the state", async () => {
+    await checkForegroundOwner(contextPath, snapshotFiles, readVerdict, () => {
+      stdout = "";
+    });
+  });
   it("admits an incompatible selected runtime with an informational warning", async () => {
     vi.spyOn(runtimeGuard, "nodeVersionSatisfiesEngine").mockReturnValue(false);
     const nodeEngines = JSON.parse(

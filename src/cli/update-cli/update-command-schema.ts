@@ -35,6 +35,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -557,6 +558,7 @@ export async function captureUpdateActivationSchemas(params: {
           timeoutMs: params.timeoutMs,
           // Doctor leaves retained agent stores unmigrated; the final check excludes them too.
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;
