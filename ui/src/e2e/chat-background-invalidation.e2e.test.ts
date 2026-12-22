@@ -117,6 +117,9 @@ suite.define(() => {
         (pane) => pane?.state.modelAuthStatusResult?.providers.length === 0,
         mountedPane,
       );
+      await page
+        .locator('link[rel="modulepreload"][href*="/new-session-page-entry-"]')
+        .waitFor({ state: "attached" });
       await pauseVirtualClock(page);
       await page.clock.runFor(1_000);
       expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
