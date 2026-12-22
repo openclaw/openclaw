@@ -279,7 +279,7 @@ Hover a message and select **Add reaction**. Choose **…** for any emoji. Selec
 
 ### Math rendering
 
-Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
+Inline LaTeX uses `\(x^2\)`. Use `$$...$$` or `\[...\]` for display equations. In link labels, `\[text\]` shows literal brackets. Use `\(x^2\)` for math inside a link. Single-dollar text such as `$x^2$` or `$5 or $10` stays ordinary Markdown. A message renders at most 200 expressions. Copying an equation copies its LaTeX.
 
 ### JSON in chat
 

@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { renderResponsesMessageText } from "../../../packages/ai/src/providers/openai-responses-message-text.ts";
+import { formatComposerSessionLink } from "../lib/chat/composer-session-link.ts";
 import { renderMarkdownMath } from "./markdown-math.runtime.ts";
 import { markdownVisibleTexts } from "./markdown-visible-text.ts";
 import { htmlFragment, toStreamingMarkdownParts } from "./markdown.test-support.ts";
@@ -158,6 +160,38 @@ describe("LaTeX", () => {
       ),
     );
     expect(fragment.querySelector("progress")?.hasAttribute("style")).toBe(false);
+  });
+
+  it("keeps generated link titles literal beside inline and display math", () => {
+    const title = "[Bug]: fix(ui): example";
+    const { text } = renderResponsesMessageText([
+      {
+        type: "output_text",
+        text: String.raw`Inline \(x\) and display \[y\]`,
+        annotations: [{ type: "url_citation", title, url: "https://example.com/source" }],
+      },
+    ]);
+    const source = `${text}\n\n${formatComposerSessionLink(title, "agent:main:example", "")}`;
+    for (const html of [
+      toSanitizedMarkdownHtml(source),
+      toStreamingMarkdownParts(source).join(""),
+    ]) {
+      const fragment = htmlFragment(html);
+      expect([...fragment.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
+        title,
+        title,
+      ]);
+      expect(fragment.querySelectorAll("openclaw-markdown-math")).toHaveLength(2);
+    }
+  });
+
+  it("reads escaped brackets in saved link labels as text but keeps inline equations", () => {
+    const fragment = renderMath(
+      String.raw`[\[Bug\]\: example](https://example.com/bug) and [\(x\)](https://example.com/math)`,
+    );
+    const [literal, formula] = fragment.querySelectorAll("a");
+    expect(literal?.textContent).toBe("[Bug]: example");
+    expect(formula?.querySelector(".katex")).toBeTruthy();
   });
 
   it("keeps math inside its link label and preserves separate dollar-prefixed labels", () => {

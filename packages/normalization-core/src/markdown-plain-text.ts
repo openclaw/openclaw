@@ -1,3 +1,11 @@
+export function escapeMarkdownText(text: string): string {
+  return text.replace(/[!-/:-@[-`{-~]/g, "\\$&");
+}
+
+export function escapeChatMarkdownText(text: string): string {
+  return escapeMarkdownText(text).replaceAll("\\[", "&#91;").replaceAll("\\(", "&#40;");
+}
+
 function stripCompletedLongOrTildeFences(text: string): string {
   if (!text.includes("````") && !text.includes("~~~")) {
     return text;
