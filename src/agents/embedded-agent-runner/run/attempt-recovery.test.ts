@@ -892,6 +892,11 @@ describe("recoverEmbeddedRunAttempt", () => {
       });
     });
 
+    it("skips the retry when it would use the time reserved for the next model", async () => {
+      const { recovery } = await recoverAfterTransportDrop({ ...silent, runTimeoutMs: 1_000 });
+      expect(recovery).toEqual({ action: "proceed", settledToolContinuation: "model_fallback" });
+    });
+
     it.each<[string, Partial<TransportDropScenario>, number]>([
       ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
       ["the last fallback", { isFinalFallbackAttempt: true }, 3],

@@ -283,6 +283,16 @@ it("reports the run tool summary in timeout metadata", async () => {
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
 });
 
+it("tells a one-shot CLI run which limit fired and how to raise it", async () => {
+  const { result } = await resolveTerminal(
+    { terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true } },
+    { oneShotCliRun: true },
+  );
+  const text = result.payloads?.find((payload) => payload.isError)?.text;
+  expect(text).toContain("the run reached its 1s limit");
+  expect(text).toContain("--timeout <seconds>");
+});
+
 it.each([
   [
     "idle",

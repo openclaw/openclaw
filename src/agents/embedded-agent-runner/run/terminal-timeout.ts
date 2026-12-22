@@ -65,6 +65,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
   }
   const replayInvalid =
     input.attempt.promptTimeoutOutcome?.replayInvalid ?? input.resolveReplayInvalid(null);
+  const runLimit = formatDurationHuman(input.runParams.timeoutMs);
   const defaultTimeoutText = timedOutDuringToolExecution
     ? "Tool execution timed out with an unknown outcome. Check the current state before repeating the operation."
     : timedOutDuringCompaction
@@ -73,14 +74,17 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         : "Context compaction timed out before a response was generated. Please try again."
       : idleTimedOut
         ? SILENT_MODEL_TEXT
-        : "Request timed out before a response was generated, so check any completed work before trying again.";
+        : input.runParams.oneShotCliRun
+          ? `Request timed out before a response was generated: the run reached its ${runLimit} limit. ` +
+            "Please try again, or raise the limit with `--timeout <seconds>` for `openclaw agent`, " +
+            "or `agents.defaults.timeoutSeconds` in your config."
+          : "Request timed out before a response was generated, so check any completed work before trying again.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   if (
     timeoutText === defaultTimeoutText &&
     !timedOutDuringToolExecution &&
     !timedOutDuringCompaction
   ) {
-    const runLimit = formatDurationHuman(input.runParams.timeoutMs);
     log.warn(
       idleTimedOut
         ? `model idle timeout ended the run (run limit ${runLimit}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`

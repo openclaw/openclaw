@@ -541,6 +541,18 @@ export async function recoverEmbeddedRunAttempt(input: {
     }
     stoppedOutputDeclined = `reply_${reply}`;
   }
+  const runContext = getAgentRunContext(params.runId);
+  const canFallback =
+    runInput.fallbackConfigured &&
+    params.isFinalFallbackAttempt === false &&
+    runContext !== undefined;
+  const canHandOffSilentTurn =
+    modelWentSilent &&
+    canFallback &&
+    settledRunTools &&
+    canContinueTranscript &&
+    canContinueToolResults &&
+    attempt.itemLifecycle.activeCount === 0;
   const recoveryReason = outputLimitFailure ? "output_limit" : failureReason;
   const retryCode = promptError ? getFailoverErrorCode(promptError) : assistantSignal?.code;
   const retryMessage = promptError ? formatErrorMessage(promptError) : assistantSignal?.message;
@@ -577,7 +589,7 @@ export async function recoverEmbeddedRunAttempt(input: {
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
       idleTimedOut,
-      failoverEligible: currentAttemptReplaySafe,
+      failoverEligible: currentAttemptReplaySafe || canHandOffSilentTurn,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
         currentAttemptReplaySafe &&
@@ -689,11 +701,6 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
-  const runContext = getAgentRunContext(params.runId);
-  const canFallback =
-    runInput.fallbackConfigured &&
-    params.isFinalFallbackAttempt === false &&
-    runContext !== undefined;
   const modelHandoff =
     canFallback &&
     (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent);
