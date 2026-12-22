@@ -311,7 +311,7 @@ type LiveCatalogCandidate = {
   id: string;
   chat: boolean | undefined;
   servingTokens: number | undefined;
-  audioDenied?: boolean;
+  audioDecision?: boolean;
   peers?: Record<string, unknown>[];
 };
 
@@ -394,11 +394,9 @@ export function selectLiveCatalogRows(
     },
   );
   for (const candidate of selected.values()) {
-    if (
-      candidate.chat !== false &&
-      eligibleCapabilities.get(candidate.id)?.audioDecision === false
-    ) {
-      candidate.audioDenied = true;
+    const decision = eligibleCapabilities.get(candidate.id)?.audioDecision;
+    if (candidate.chat !== false && decision !== undefined) {
+      candidate.audioDecision = decision;
     }
   }
   return [...selected.values()];
@@ -428,20 +426,19 @@ export function projectLiveCatalogRow({
     const { parameterCount: _count, ...model } = selected.model;
     selected.model = model;
   }
-  if (
-    entry.chat !== false &&
-    (entry.audioDenied === true ||
-      entry.peers?.some(
-        (peer) =>
-          readLiveModelChatCapability(peer) !== false &&
-          readLiveModelAudioInputDecision(peer) === false,
-      )) &&
-    readLiveModelAudioInputDecision(selected.model) !== false
-  ) {
-    selected.model = {
-      ...selected.model,
-      inference: { ...asOptionalRecord(selected.model.inference), audioInput: false },
-    };
+  if (entry.chat !== false && entry.audioDecision !== undefined) {
+    const currentDecision = readLiveModelAudioInputDecision(selected.model);
+    if (!entry.audioDecision && currentDecision !== false) {
+      selected.model = {
+        ...selected.model,
+        inference: { ...asOptionalRecord(selected.model.inference), audioInput: false },
+      };
+    } else if (entry.audioDecision && currentDecision === undefined) {
+      selected.model = {
+        ...selected.model,
+        inference: { ...asOptionalRecord(selected.model.inference), audioInput: true },
+      };
+    }
   }
   return selected;
 }
@@ -503,7 +500,8 @@ export function readLiveModelAudioInputDecision(row: unknown): boolean | undefin
   if (!record) {
     return undefined;
   }
-  if (asOptionalRecord(record.inference)?.audioInput === false) {
+  const recordInference = asOptionalRecord(record.inference);
+  if (recordInference?.audioInput === false) {
     return false;
   }
   const capabilities = asOptionalRecord(record.capabilities);
@@ -520,7 +518,7 @@ export function readLiveModelAudioInputDecision(row: unknown): boolean | undefin
   if (modalities.length > 0) {
     return modalities.includes("audio");
   }
-  return listedAudio;
+  return listedAudio ?? (recordInference?.audioInput === true ? true : undefined);
 }
 
 export function applyAudioInputModality(
@@ -816,16 +814,25 @@ export function buildOpenAICompatibleLiveModels(
   });
   const byId = new Map(models.map((model) => [model.id, model]));
   for (const [id, model] of byId) {
+    const decision = eligibleCapabilities.get(id)?.audioDecision;
     if (
-      model.inference?.chat !== false &&
-      eligibleCapabilities.get(id)?.audioDecision === false &&
-      model.inference?.audioInput !== false &&
-      modelTransportRoutesPhysicallyMatch(fallback, model)
+      model.inference?.chat === false ||
+      decision === undefined ||
+      !modelTransportRoutesPhysicallyMatch(fallback, model)
     ) {
+      continue;
+    }
+    const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
+    if (!decision && model.inference?.audioInput !== false) {
       byId.set(id, {
         ...model,
         input: applyAudioInputModality(model.input, false, true),
         inference: { ...model.inference, chat: true, audioInput: false },
+      });
+    } else if (decision && routeAllowsAudio && !model.input.includes("audio")) {
+      byId.set(id, {
+        ...model,
+        input: applyAudioInputModality(model.input, true),
       });
     }
   }
@@ -895,6 +902,8 @@ export function projectUpstreamProviderCatalogModel(params: {
   if (Array.isArray(modalities?.input) && modalities.input.includes("image")) {
     input.push("image");
   }
+  const explicitAudioDenial =
+    readLiveModelAudioCapability(asOptionalRecord(model.capabilities)) === false;
   if (chat && api !== "anthropic-messages" && readLiveModelAudioInputDecision(model) === true) {
     input.push("audio");
   }
@@ -919,14 +928,19 @@ export function projectUpstreamProviderCatalogModel(params: {
       : undefined;
   const contextTokens = readLiveModelCatalogPositiveSafeIntegerField(limit, "input");
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(model, "parameterCount");
+  const inference = !chat
+    ? { chat: false }
+    : unlikely
+      ? explicitAudioDenial
+        ? { ...UNLIKELY_CHAT_INFERENCE, audioInput: false }
+        : UNLIKELY_CHAT_INFERENCE
+      : explicitAudioDenial
+        ? { chat: true, audioInput: false }
+        : undefined;
   return {
     id,
     name: readLiveModelCatalogStringField(model, "name") ?? id,
-    ...(!chat
-      ? { inference: { chat: false } }
-      : unlikely
-        ? { inference: UNLIKELY_CHAT_INFERENCE }
-        : {}),
+    ...(inference ? { inference } : {}),
     ...(parameterCount !== undefined ? { parameterCount } : {}),
     provider: params.providerId,
     api,

@@ -449,4 +449,22 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     expect(map.get("vendor/dup-omni")?.inference).toMatchObject({ chat: true, audioInput: false });
     expect(map.get("vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
   }
+
+  const grantRow = {
+    id: "vendor/dup-grant",
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  const omittedRow = {
+    id: "vendor/dup-grant",
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [grantRow, omittedRow],
+    [omittedRow, grantRow],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.input).toEqual(["text", "audio"]);
+  }
 });

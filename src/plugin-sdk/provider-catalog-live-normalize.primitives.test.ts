@@ -278,6 +278,27 @@ describe("live model catalog primitive fields", () => {
       expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
     }
 
+    const ordinaryGrant = {
+      id: "opencode/unknown-grant",
+      capabilities: { completion_chat: true },
+      input_modalities: ["text", "audio"],
+    };
+    const ordinaryOmitted = {
+      id: "opencode/unknown-grant",
+      capabilities: { completion_chat: true },
+    };
+    for (const pair of [
+      [ordinaryGrant, ordinaryOmitted],
+      [ordinaryOmitted, ordinaryGrant],
+    ]) {
+      const [reconciled] = buildOpenAICompatibleLiveModels(pair, {
+        api: "openai-completions",
+        baseUrl: "https://opencode.ai/zen/v1",
+        models: [],
+      });
+      expect(reconciled?.input).toEqual(["text", "audio"]);
+    }
+
     const peerConflicted = buildOpenAICompatibleLiveModels(
       [
         {

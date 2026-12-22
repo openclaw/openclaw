@@ -407,7 +407,7 @@ it("reconciles live audio additions and denials on known snapshot rows without a
   ).toEqual(["text", "image", "audio"]);
 });
 
-it("preserves weak chatEvidence when snapshot reconciliation only denies audio", () => {
+it("preserves weak chatEvidence when snapshot reconciliation only denies audio", async () => {
   const seeded = project({
     id: "future-embedding",
     name: "Future Embedding",
@@ -488,4 +488,67 @@ it("preserves weak chatEvidence when snapshot reconciliation only denies audio",
   expect(
     projectProviderCatalogSnapshotRows([{ id: "dup-omni", active: false }], dupSnapshot),
   ).toEqual([]);
+
+  const upstreamDenied = project({
+    id: "upstream-denied-audio",
+    name: "Upstream Denied Audio",
+    limit: { context: 32_768, output: 4_096 },
+    modalities: { input: ["text", "image", "audio"], output: ["text"] },
+    capabilities: { audio_input: { supported: false } },
+  });
+  assert(upstreamDenied);
+  expect(upstreamDenied.input).toEqual(["text", "image"]);
+  expect(upstreamDenied.inference).toEqual({ chat: true, audioInput: false });
+  const deniedSnapshot = new Map([[upstreamDenied.id.toLowerCase(), { model: upstreamDenied }]]);
+  const [idOnlyProjected] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-denied-audio" }],
+    deniedSnapshot,
+  );
+  expect(idOnlyProjected?.inference).toEqual({ chat: true, audioInput: false });
+
+  const { resolveAttemptProviderInput } = await import("../agents/model-input.js");
+  assert(idOnlyProjected);
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "opencode",
+        id: "upstream-denied-audio",
+        api: idOnlyProjected.api,
+        baseUrl: idOnlyProjected.baseUrl,
+        input: ["text", "image"],
+      },
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: idOnlyProjected.api,
+              baseUrl: idOnlyProjected.baseUrl,
+              models: [
+                {
+                  id: "upstream-denied-audio",
+                  name: "Upstream Denied Audio",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [idOnlyProjected],
+        routeVariants: [idOnlyProjected],
+      },
+    ),
+  ).toBeUndefined();
+
+  const [liveGranted] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-denied-audio", input_modalities: ["text", "audio"] }],
+    deniedSnapshot,
+  );
+  expect(liveGranted?.input).toEqual(["text", "image", "audio"]);
+  expect(liveGranted?.inference?.audioInput).toBeUndefined();
 });

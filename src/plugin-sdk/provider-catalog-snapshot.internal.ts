@@ -114,32 +114,45 @@ export function projectProviderCatalogSnapshotRows(
             : audioDecision === false
               ? applyAudioInputModality(entry.model.input, false, true)
               : entry.model.input;
-      const { chatEvidence: _guess, ...strippedInference } = entry.model.inference ?? {};
       const audioDenied = effectiveChat && audioDecision === false;
+      const clearStaleAudioDenial =
+        effectiveChat &&
+        routeAllowsAudio &&
+        audioDecision === true &&
+        entry.model.inference?.audioInput === false;
       const inferenceChanged =
-        chat !== undefined || (audioDenied && entry.model.inference?.audioInput !== false);
-      const nextInference = !inferenceChanged
-        ? undefined
-        : chat !== undefined
-          ? {
-              ...strippedInference,
-              chat: effectiveChat,
-              ...(audioDenied ? { audioInput: false } : {}),
-            }
-          : {
-              ...entry.model.inference,
-              chat: effectiveChat,
-              audioInput: false,
-            };
-      models.push(
-        !inferenceChanged && nextInput === entry.model.input
-          ? entry.model
-          : {
-              ...entry.model,
-              ...(nextInput !== entry.model.input ? { input: nextInput } : {}),
-              ...(nextInference ? { inference: nextInference } : {}),
-            },
-      );
+        chat !== undefined ||
+        (audioDenied && entry.model.inference?.audioInput !== false) ||
+        clearStaleAudioDenial;
+      let nextInference = entry.model.inference;
+      if (inferenceChanged) {
+        const base = { ...entry.model.inference };
+        if (chat !== undefined) {
+          delete base.chatEvidence;
+        }
+        if (audioDenied) {
+          base.audioInput = false;
+        } else if (clearStaleAudioDenial) {
+          delete base.audioInput;
+        }
+        nextInference =
+          effectiveChat &&
+          chat === undefined &&
+          base.chatEvidence === undefined &&
+          base.audioInput === undefined
+            ? undefined
+            : { ...base, chat: effectiveChat };
+      }
+      if (!inferenceChanged && nextInput === entry.model.input) {
+        models.push(entry.model);
+      } else {
+        const { inference: _existingInference, ...modelWithoutInference } = entry.model;
+        models.push({
+          ...modelWithoutInference,
+          ...(nextInput !== entry.model.input ? { input: nextInput } : {}),
+          ...(nextInference ? { inference: nextInference } : {}),
+        });
+      }
     }
   }
   return models;

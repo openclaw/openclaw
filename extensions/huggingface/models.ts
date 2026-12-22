@@ -3,6 +3,7 @@ import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
   buildOpenAICompatibleLiveModels,
+  collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
   readLiveModelAudioInputDecision,
   readLiveModelCatalogPositiveSafeIntegerField,
@@ -155,6 +156,9 @@ export async function discoverHuggingfaceModels(
       const catalogById = new Map(
         HUGGINGFACE_MODEL_CATALOG.map((model) => [model.id, model] as const),
       );
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
+        readLiveModelCatalogStringField(row, "id"),
+      );
       const selected = new Map<string, HFModelEntry>();
       for (const row of rows) {
         const entry = row as HFModelEntry | undefined;
@@ -168,26 +172,24 @@ export async function discoverHuggingfaceModels(
         const first = selected.get(id);
         if (!first) {
           selected.set(id, entry);
-        } else {
-          let next = first;
-          if (
-            readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
-            readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
-          ) {
-            // Keep the router's first metadata, but never choose a size class by row order.
-            next = { ...next, parameterCount: undefined };
-          }
-          if (
-            readLiveModelChatCapability(first) !== false &&
-            readLiveModelChatCapability(entry) !== false &&
-            readLiveModelAudioInputDecision(entry) === false &&
-            readLiveModelAudioInputDecision(next) !== false
-          ) {
-            next = { ...next, inference: { ...next.inference, audioInput: false } };
-          }
-          if (next !== first) {
-            selected.set(id, next);
-          }
+        } else if (
+          readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
+          readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
+        ) {
+          // Keep the router's first metadata, but never choose a size class by row order.
+          selected.set(id, { ...first, parameterCount: undefined });
+        }
+      }
+      for (const [id, entry] of selected) {
+        const decision = eligibleCapabilities.get(id)?.audioDecision;
+        if (decision === undefined || readLiveModelChatCapability(entry) === false) {
+          continue;
+        }
+        const currentDecision = readLiveModelAudioInputDecision(entry);
+        if (!decision && currentDecision !== false) {
+          selected.set(id, { ...entry, inference: { ...entry.inference, audioInput: false } });
+        } else if (decision && currentDecision === undefined) {
+          selected.set(id, { ...entry, inference: { ...entry.inference, audioInput: true } });
         }
       }
       // Only bundled IDs have trusted defaults. Classify the selected listing
