@@ -3463,7 +3463,8 @@ async function checkMemberAndNodeGrants(
       const admitted = admitRecordedOpenClawIdPrincipal(saved);
       expect(admitted).toEqual(saved);
       const { membership } = (await service.liveAuthority())!;
-      const head = await membership.list(owner, guard);
+      // Reconciliation can still be saving the claw, which makes a concurrent read ask for a retry.
+      const head = await vi.waitFor(() => membership.list(owner, guard));
       await membership.mutate(
         owner,
         {
