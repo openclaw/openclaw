@@ -47,6 +47,20 @@ it.each([16, 2 * 1024 * 1024])(
   },
 );
 
+it("reports the send callback error after a synchronous launch", async () => {
+  const sent = createDeferredCore<(error: Error | null) => void>();
+  const sender = createBrokerSender((_frame, _handle, acknowledge) => {
+    sent.resolve(acknowledge);
+    return false;
+  });
+  const error = new Error("send failed");
+  const pending = sender({ type: "launch" }, undefined, (launch) => launch());
+  const rejected = expect(pending).rejects.toBe(error);
+  const acknowledge = await sent.promise;
+  acknowledge(error);
+  await rejected;
+});
+
 it("reclaims abandoned frame capacity when the serialized producer starts another message", async () => {
   const receiver = createBrokerReceiver();
   receiver.receive({

@@ -36,7 +36,9 @@ export function createBrokerSender(send: IpcSender) {
   ) =>
     new Promise<void>((resolve, reject) => {
       try {
-        const launch = () => send(message, handle, (error) => (error ? reject(error) : resolve()));
+        const launch = () => {
+          send(message, handle, (error) => (error ? reject(error) : resolve()));
+        };
         if (initiateSpawn) {
           void initiateSpawn(launch)?.catch(reject);
         } else {
