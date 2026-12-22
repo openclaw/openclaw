@@ -672,6 +672,9 @@ try {
   assert(fs.readlinkSync(currentPath).includes(`${versions[1]}-`));
   record("second-update-pruned", { retained: secondReleases });
   await stop(restarted);
+  assert.equal(fileHash(leftoverAgentDatabase), leftoverHash);
+  // Backup rejects this stub because it has no ownership metadata.
+  fs.rmSync(leftoverAgentDatabase);
   const backupPath = path.join(root, "node-backup.tar.gz");
   await command(
     "node-backup-create",
