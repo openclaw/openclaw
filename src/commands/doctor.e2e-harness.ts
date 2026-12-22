@@ -610,6 +610,7 @@ beforeEach(() => {
   createConfigIO.mockReset().mockImplementation(() => ({
     configPath: "/tmp/openclaw.json",
     readConfigFileSnapshot: legacyReadConfigFileSnapshot,
+    readConfigShrinkNotice: async () => null,
   }));
   runExec.mockReset().mockResolvedValue({ stdout: "", stderr: "" });
   runCommandWithTimeout.mockReset().mockResolvedValue(createCommandWithTimeoutResult());

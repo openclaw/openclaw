@@ -235,6 +235,7 @@ vi.mock("./doctor/shared/startup-plugin-convergence-plan.js", () => ({
   planStartupPluginConvergence,
 }));
 
+// mock-isolation: supply synthetic config snapshots without reading operator config.
 vi.mock("../config/io.js", () => ({
   createConfigIO: () => ({ readConfigShrinkNotice: async () => null }),
   readConfigFileSnapshot,
