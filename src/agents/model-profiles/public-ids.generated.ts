@@ -32,6 +32,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/kimi-k3",
   "openclaw/kimi-k3-256k",
   "openclaw/kimi-k3-1-pro",
+  "openclaw/kimi-k3-2-flash",
   "openclaw/kimi-coding",
   "openclaw/ollama-cloud-thinking",
   "openclaw/zai-glm-binary",

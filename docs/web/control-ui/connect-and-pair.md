@@ -29,7 +29,7 @@ old device token does not replace browser pairing.
 
 ## Device pairing (first connection)
 
-After gateway auth succeeds, connecting from a new browser or device usually requires a **one-time pairing approval**, shown as `disconnected (1008): pairing required`. On the Gateway host, `openclaw dashboard` is the preferred owner path: it opens a short-lived, single-use pairing link and leaves that exact signed browser with a durable administrator credential. Opening a fresh link in the same browser also repairs a previously limited credential; another browser profile cannot inherit or replay the grant.
+After authentication, new browsers or devices usually need **one-time pairing approval** (`disconnected (1008): pairing required`). Owners should run `openclaw dashboard` on the Gateway host. Its short-lived, single-use link grants that signed browser a persistent administrator credential or repairs limited access. Other profiles cannot inherit or replay it.
 
 <Steps>
   <Step title="List pending requests">
@@ -46,7 +46,7 @@ After gateway auth succeeds, connecting from a new browser or device usually req
 
 <a id="sign-in-with-the-gateway-secret" />
 
-If the Gateway runs under a named CLI profile, use that profile on the host. For example, for a Gateway started with `--profile work`, run `openclaw --profile work devices approve <requestId>` to approve the browser or `openclaw --profile work gateway auth-token --show` to retrieve its token. Without `--profile`, a fresh shell targets the default profile.
+Match the Gateway’s CLI profile on the host. For `--profile work`, approve with `openclaw --profile work devices approve <requestId>` or retrieve the token with `openclaw --profile work gateway auth-token --show`. Without `--profile`, fresh shells target the default profile.
 
 Keep the page open while approval is pending. It waits for the decision and connects on its own once the request is approved; **Check now** lets you retry immediately.
 

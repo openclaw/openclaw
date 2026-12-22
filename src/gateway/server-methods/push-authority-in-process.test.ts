@@ -25,6 +25,7 @@ vi.mock("../../infra/push-apns.js", () => ({
   sendApnsAlert: vi.fn(),
   shouldClearStoredApnsRegistration: vi.fn(),
 }));
+// mock-isolation: Drive subscription registration with the fixture's gate instead of real push storage.
 vi.mock("../../infra/push-web.js", () => ({
   WebPushSubscriptionBindingError: class extends Error {},
   clearBoundWebPushSubscription: vi.fn(),
