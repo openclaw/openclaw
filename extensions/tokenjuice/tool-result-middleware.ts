@@ -121,10 +121,11 @@ function normalizeDetails(
     metadata.timedOut === true ||
     Boolean(metadata.error) ||
     (typeof rawExitCode === "number" && Number.isFinite(rawExitCode) && rawExitCode !== 0);
-  const exitCode =
-    typeof rawExitCode === "number" && Number.isFinite(rawExitCode) ? rawExitCode : failed ? 1 : 0;
   metadata.status = failed ? "failed" : "completed";
-  metadata.exitCode = exitCode;
+  if (typeof rawExitCode !== "number" || !Number.isFinite(rawExitCode)) {
+    // Tokenjuice keeps failed output intact when no exit code was observed.
+    metadata.exitCode = failed ? null : 0;
+  }
   return metadata;
 }
 

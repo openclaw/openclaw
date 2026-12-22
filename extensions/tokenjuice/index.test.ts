@@ -192,7 +192,8 @@ describe("tokenjuice plugin", () => {
   });
 
   it.each([
-    ["error value", { error: "command failed" }, "failed", 1],
+    ["error without an exit code", { error: "command failed" }, "failed", null],
+    ["reported failure", { exitCode: 2 }, "failed", 2],
     ["successful exit code", { exitCode: 0 }, "completed", 0],
   ])("normalizes bash details with a %s", async (_label, existingDetails, status, exitCode) => {
     const { received } = await applyBashResult(existingDetails);

@@ -122,6 +122,11 @@ it("preserves the original result when the packaged reducer hits a malformed pro
 
 it.each([
   {
+    label: "failure without an exit code",
+    suffix: "",
+    details: { error: "command failed" },
+  },
+  {
     label: "timeout guidance",
     suffix: "Command timed out. Verify the resulting state before retrying.",
     details: { status: "failed", exitCode: null, timedOut: true, exitReason: "overall-timeout" },
@@ -135,7 +140,7 @@ it.each([
       spill: { path: "/workspace/tokenjuice/full-output.txt" },
     },
   },
-])("keeps the host's original $label out of the packaged reducer", async ({ details, suffix }) => {
+])("preserves the original $label with the packaged reducer", async ({ details, suffix }) => {
   const original = {
     content: [{ type: "text" as const, text: raw + suffix }],
     details: { ...details, aggregated: raw },
