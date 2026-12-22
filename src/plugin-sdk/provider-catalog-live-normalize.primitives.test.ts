@@ -144,5 +144,26 @@ describe("live model catalog primitive fields", () => {
     });
     expect(deniedById.get("vendor/claude-v2")?.api).toBe("anthropic-messages");
     expect(deniedById.get("vendor/claude-v2")?.input).toEqual(["text", "image"]);
+
+    const peerConflicted = buildOpenAICompatibleLiveModels(
+      [
+        {
+          id: "shared-proxy-model",
+          context_window: 32_000,
+          input_modalities: ["text", "image", "audio"],
+        },
+        {
+          id: "shared-proxy-model",
+          context_window: 128_000,
+          capabilities: { audio_input: { supported: false } },
+        },
+      ],
+      { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+      undefined,
+      undefined,
+      "account",
+    );
+    expect(peerConflicted[0]?.input).toEqual(["text", "image"]);
+    expect(peerConflicted[0]?.inference).toMatchObject({ chat: true, audioInput: false });
   });
 });

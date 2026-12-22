@@ -407,6 +407,19 @@ export function projectLiveCatalogRow({
     const { parameterCount: _count, ...model } = selected.model;
     selected.model = model;
   }
+  if (
+    entry.peers?.some((peer) => readLiveModelAudioInputDecision(peer) === false) &&
+    readLiveModelAudioInputDecision(selected.model) !== false
+  ) {
+    const capabilities = asOptionalRecord(selected.model.capabilities);
+    selected.model = {
+      ...selected.model,
+      capabilities: {
+        ...capabilities,
+        audio_input: { ...asOptionalRecord(capabilities?.audio_input), supported: false },
+      },
+    };
+  }
   return selected;
 }
 
@@ -531,6 +544,7 @@ function buildOpenAICompatibleLiveModel(
     ["input_modalities", "inputModalities", "input"],
   );
   const audioDecision = readLiveModelAudioInputDecision(record);
+  const explicitAudioCapability = readLiveModelAudioCapability(capabilities);
   const exactRouteAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
   const allowExactAudio = chat && exactRouteAllowsAudio && audioDecision === true;
 
@@ -538,26 +552,33 @@ function buildOpenAICompatibleLiveModel(
   if (exact && metadataPolicy !== "account") {
     const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
-    const exactInput = applyAudioInputModality(
-      exact.input,
-      allowExactAudio,
-      audioDecision === false,
-    );
-    const audioDenied = audioDecision === false;
-    const classified =
+    const exactInput = Array.isArray(exact.input)
+      ? applyAudioInputModality(exact.input, allowExactAudio, audioDecision === false)
+      : undefined;
+    const audioDenied =
+      chat &&
+      (explicitAudioCapability === false ||
+        (audioDecision === false && Array.isArray(exact.input) && exact.input.includes("audio")));
+    const inferenceChanged =
       chat !== (exact.inference?.chat ?? true) ||
-      (audioDenied && exact.inference?.audioInput !== false) ||
+      (audioDenied && exact.inference?.audioInput !== false);
+    const classified =
+      inferenceChanged ||
       contextWindow !== exact.contextWindow ||
       resolvedParameterCount !== exact.parameterCount ||
       exactInput !== exact.input
         ? {
             ...exact,
-            input: exactInput,
-            inference: {
-              ...exact.inference,
-              chat,
-              ...(audioDenied ? { audioInput: false } : {}),
-            },
+            ...(exactInput !== undefined ? { input: exactInput } : {}),
+            ...(inferenceChanged
+              ? {
+                  inference: {
+                    ...exact.inference,
+                    chat,
+                    ...(audioDenied ? { audioInput: false } : {}),
+                  },
+                }
+              : {}),
             ...(contextWindow !== undefined ? { contextWindow } : {}),
             ...(resolvedParameterCount !== undefined
               ? { parameterCount: resolvedParameterCount }
@@ -642,7 +663,7 @@ function buildOpenAICompatibleLiveModel(
         ? UNLIKELY_CHAT_INFERENCE
         : exact?.inference;
   const inference =
-    audioDecision === false ? { ...baseInference, chat, audioInput: false } : baseInference;
+    chat && audioDecision === false ? { ...baseInference, chat, audioInput: false } : baseInference;
 
   const discovered = {
     reasoning: configured?.reasoning ?? reasoning,

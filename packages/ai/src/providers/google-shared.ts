@@ -76,7 +76,7 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
 } {
   const {
     abortSignal: _abortSignal,
-    httpOptions: _httpOptions,
+    httpOptions,
     systemInstruction,
     tools,
     toolConfig,
@@ -85,13 +85,19 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
     labels,
     ...generationConfig
   } = requestParams.config ?? {};
+  const extraBody =
+    httpOptions?.extraBody &&
+    typeof httpOptions.extraBody === "object" &&
+    !Array.isArray(httpOptions.extraBody)
+      ? httpOptions.extraBody
+      : undefined;
   const wire: { contents?: unknown; [key: string]: unknown } = {
     contents: requestParams.contents,
   };
   if (systemInstruction !== undefined) {
     wire.systemInstruction =
       typeof systemInstruction === "string"
-        ? { parts: [{ text: systemInstruction }] }
+        ? { role: "user", parts: [{ text: systemInstruction }] }
         : systemInstruction;
   }
   if (tools !== undefined) {
@@ -109,10 +115,10 @@ function toGoogleSdkWireEnvelope(requestParams: GenerateContentParameters): {
   if (labels !== undefined) {
     wire.labels = labels;
   }
-  if (Object.keys(generationConfig).length > 0) {
+  if (requestParams.config !== undefined) {
     wire.generationConfig = generationConfig;
   }
-  return wire;
+  return extraBody ? { ...wire, ...extraBody } : wire;
 }
 
 function enforceGoogleSdkAudioBudget(

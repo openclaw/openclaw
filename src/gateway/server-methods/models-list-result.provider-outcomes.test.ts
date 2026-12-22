@@ -992,3 +992,150 @@ it("publishes discovered audio inputs in models.list without widening runtime in
     models: [{ provider, id, input: ["text", "image", "audio"] }],
   });
 });
+
+it("preserves same-route live audio additions and denials over manifest catalog metadata", async () => {
+  const provider = "clawrouter";
+  const addedId = "openai/live-audio-added";
+  const deniedId = "openai/live-audio-denied";
+  const baseUrl = "https://router.example/v1";
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: provider,
+        providers: [provider],
+        modelCatalog: {
+          discovery: { clawrouter: "runtime" },
+          providers: {
+            clawrouter: {
+              api: "openai-responses",
+              baseUrl,
+              models: [
+                {
+                  id: addedId,
+                  name: "Live Audio Added",
+                  reasoning: false,
+                  input: ["text", "image"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 128_000,
+                  maxTokens: 8192,
+                },
+                {
+                  id: deniedId,
+                  name: "Live Audio Denied",
+                  reasoning: false,
+                  input: ["text", "image"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 128_000,
+                  maxTokens: 8192,
+                },
+              ],
+            },
+          },
+        },
+      },
+    ],
+  });
+  const registry = ModelRegistry.fromCapturedSources(
+    AuthStorage.inMemory(),
+    "/unused/models.json",
+    {
+      modelsJsonContents: null,
+      pluginMetadataSnapshot: metadata,
+      pluginCatalogs: [
+        {
+          pluginId: provider,
+          contents: JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: {
+              clawrouter: {
+                api: "openai-responses",
+                baseUrl,
+                models: [
+                  { id: addedId, input: ["text", "image", "audio"] },
+                  {
+                    id: deniedId,
+                    input: ["text", "image"],
+                    inference: { chat: true, audioInput: false },
+                  },
+                ],
+              },
+            },
+          }),
+        },
+      ],
+    },
+  );
+  const snapshot = await buildPreparedModelCatalogSnapshot({
+    config: {},
+    agentDir: "/unused",
+    authCredentials: {},
+    models: registry.getAll(),
+    metadataSnapshot: metadata,
+    includeProviderPluginAugmentation: false,
+    providerOutcomes: [{ provider, status: "ready" }],
+  });
+  const byId = new Map(snapshot.entries.map((entry) => [entry.id, entry]));
+  expect(byId.get(addedId)?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get(deniedId)?.input).toEqual(["text", "image"]);
+  expect(byId.get(deniedId)?.inference).toMatchObject({ chat: true, audioInput: false });
+});
+
+it("resolves attempt audio denial from the matching physical route variant even with configured text/image inputs", async () => {
+  const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+  const provider = "openai";
+  const id = "gpt-6.3-astra";
+  const cfg = {
+    models: {
+      providers: {
+        openai: {
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          models: [
+            {
+              id,
+              name: "GPT-6.3 Astra",
+              reasoning: true,
+              input: ["text", "image"],
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+              contextWindow: 128_000,
+              maxTokens: 8192,
+            },
+          ],
+        },
+      },
+    },
+  } as OpenClawConfig;
+  const otherVariant = {
+    provider,
+    id,
+    name: "GPT-6.3 Astra",
+    api: "openai-completions" as const,
+    baseUrl: "https://other.example/v1",
+    input: ["text", "image", "audio"] as ("text" | "image" | "audio")[],
+  };
+  const deniedVariant = {
+    provider,
+    id,
+    name: "GPT-6.3 Astra",
+    api: "openai-responses" as const,
+    baseUrl: "https://api.openai.com/v1",
+    input: ["text", "image"] as ("text" | "image")[],
+    inference: { chat: true, audioInput: false },
+  };
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider,
+        id,
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+        input: ["text", "image"],
+      },
+      cfg,
+      {
+        entries: [otherVariant],
+        routeVariants: [otherVariant, deniedVariant],
+      },
+    ),
+  ).toBeUndefined();
+});

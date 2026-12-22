@@ -205,7 +205,7 @@ export function resolveAttemptProviderInput(
       ? endpoint.modalities
       : undefined;
     let inference = model.inference;
-    if (!model[endpointInput] && !endpoint.modalities && model.baseUrl && admitted) {
+    if (!model[endpointInput] && model.baseUrl && admitted) {
       const entry = findSelectedCatalogEntry({
         catalog: admitted.entries,
         provider: model.provider,
@@ -217,10 +217,20 @@ export function resolveAttemptProviderInput(
           entry,
           routeVariants: admitted.routeVariants,
           runtimeId: OPENCLAW_AGENT_RUNTIME_ID,
-        }).entry;
-      if (row?.api && row.baseUrl && modelTransportRoutesPhysicallyMatch(model, row)) {
-        modalities = row.input;
-        inference = row.inference ?? inference;
+        }).variants.find(
+          (variant) =>
+            variant.api && variant.baseUrl && modelTransportRoutesPhysicallyMatch(model, variant),
+        );
+      if (row) {
+        if (!endpoint.modalities) {
+          modalities = row.input;
+        }
+        if (!modalities?.includes("audio")) {
+          inference =
+            inference?.audioInput === false || row.inference?.audioInput === false
+              ? { ...row.inference, ...inference, audioInput: false }
+              : (row.inference ?? inference);
+        }
       }
     }
     if (

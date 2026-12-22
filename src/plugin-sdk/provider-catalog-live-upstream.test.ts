@@ -406,3 +406,49 @@ it("reconciles live audio additions and denials on known snapshot rows without a
     }),
   ).toEqual(["text", "image", "audio"]);
 });
+
+it("preserves weak chatEvidence when snapshot reconciliation only denies audio", () => {
+  const seeded = project({
+    id: "future-embedding",
+    name: "Future Embedding",
+    limit: { context: 8_192, output: 1_024 },
+    modalities: { input: ["text"], output: ["text"] },
+  });
+  assert(seeded);
+  const snapshot = new Map([
+    [
+      seeded.id.toLowerCase(),
+      {
+        model: {
+          ...seeded,
+          inference: { chat: true, chatEvidence: "unlikely" as const },
+        },
+      },
+    ],
+  ]);
+
+  const [audioDeniedOnly] = projectProviderCatalogSnapshotRows(
+    [{ id: "future-embedding", input_modalities: ["text"] }],
+    snapshot,
+  );
+  expect(audioDeniedOnly?.inference).toEqual({
+    chat: true,
+    chatEvidence: "unlikely",
+    audioInput: false,
+  });
+
+  const [explicitChat] = projectProviderCatalogSnapshotRows(
+    [
+      {
+        id: "future-embedding",
+        input_modalities: ["text"],
+        output_modalities: ["text"],
+      },
+    ],
+    snapshot,
+  );
+  expect(explicitChat?.inference).toEqual({
+    chat: true,
+    audioInput: false,
+  });
+});
