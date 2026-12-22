@@ -177,6 +177,7 @@ describe("reportChannelRoomJoin", () => {
       sessionKey: params.route.sessionKey,
       agentId: "main",
       trigger: "event",
+      dropReplyMedia: true,
       job: {
         sessionTarget: "isolated",
         wakeMode: "now",

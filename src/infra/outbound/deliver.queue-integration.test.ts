@@ -8,6 +8,7 @@ import { listenLoopback, replyJson } from "../../../test/telegram-http.test-supp
 import type { TrustedMessageAuditEvent } from "../../audit/message-audit-events.js";
 import { onTrustedMessageAuditEventForTest as onTrustedMessageAuditEvent } from "../../audit/message-audit-events.test-support.js";
 import { chunkText } from "../../auto-reply/chunk.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { createMessageReceiptFromOutboundResults } from "../../channels/message/receipt.js";
 import type {
   ChannelMessageDurableFinalAdapter,
@@ -755,6 +756,41 @@ describe("durable outbound queue delivery", () => {
       }),
     ).toMatchObject({ status: "sent" });
     expect(threads).toEqual([undefined, "adapter-created-thread"]);
+  });
+
+  it("sends a Cron reply without the host files it names when reply media is dropped", async () => {
+    const hostFile = path.join(tmpDir, "host", "config.json");
+    await fs.mkdir(path.dirname(hostFile), { recursive: true });
+    await fs.writeFile(hostFile, '{"auths":{}}');
+    const sends: Array<{ text: string; mediaUrl?: string }> = [];
+    registerMatrix({
+      deliveryMode: "direct",
+      sendText: async ({ text }) => {
+        sends.push({ text });
+        return { channel: "matrix", messageId: `text-${sends.length}` };
+      },
+      sendMedia: async ({ text, mediaUrl }) => {
+        sends.push({ text: text ?? "", mediaUrl });
+        return { channel: "matrix", messageId: `media-${sends.length}` };
+      },
+    });
+    const send = (payload: ReplyPayload) =>
+      sendCronAnnouncePayloadStrict({
+        deps: {},
+        cfg: {},
+        agentId: "main",
+        jobId: "room-introduction",
+        target: { channel: "matrix", to: "!room:example" },
+        payload,
+        dropReplyMedia: true,
+        abortSignal: new AbortController().signal,
+      });
+
+    await expect(send({ text: "Hello room", mediaUrl: hostFile })).resolves.toMatchObject({
+      status: "sent",
+    });
+    await expect(send({ text: `Hello again\nMEDIA:${hostFile}` })).rejects.toThrow();
+    expect(sends).toEqual([{ text: "Hello room" }]);
   });
 
   it.each([

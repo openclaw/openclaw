@@ -1,5 +1,4 @@
-/** Channel notifications share outbound's durable send and conversation-write owner. */
-import type { ReplyPayload } from "../auto-reply/reply-payload.js";
+import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
 import { createChannelReplyTransform } from "../channels/message/reply-transform.js";
@@ -66,6 +65,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   payload: ReplyPayload | ReplyPayload[];
   /** The isolated finalizer already selected the visible reply lanes. */
   admittedReasoning?: true;
+  dropReplyMedia?: true;
   abortSignal: AbortSignal;
   bestEffort?: boolean;
   tts?: { auto?: TtsAutoMode };
@@ -89,8 +89,19 @@ export async function sendCronAnnouncePayloadStrict(params: {
     accountId: delivery.accountId,
     messaging: getLoadedChannelPluginForRead(channelId)?.messaging,
   });
+  const sourcePayloads = Array.isArray(params.payload) ? params.payload : [params.payload];
   const normalized = normalizeDirectCronDeliveryPayloads({
-    deliveryPayloads: Array.isArray(params.payload) ? params.payload : [params.payload],
+    deliveryPayloads: params.dropReplyMedia
+      ? sourcePayloads.map((source) => {
+          const {
+            mediaUrl: _url,
+            mediaUrls: _urls,
+            attachments: _attachments,
+            ...payload
+          } = source;
+          return copyReplyPayloadMetadata(source, payload);
+        })
+      : sourcePayloads,
     channelTransform: transform ? { apply: transform } : undefined,
   });
   if (normalized.kind === "suppress") {
@@ -172,6 +183,8 @@ export async function sendCronAnnouncePayloadStrict(params: {
           threadId: delivery.threadId,
           payloads,
           session,
+          // Media paths still named in the text resolve against Gateway-managed media only.
+          ...(params.dropReplyMedia ? { mediaAccess: { localRoots: [] } } : {}),
           transcriptRoute: params.transcriptRoute,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
           // Completion rows name the run that produced them; alerts have no run result.
