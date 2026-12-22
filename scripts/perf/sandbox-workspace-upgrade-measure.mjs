@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
 import { Worker } from "node:worker_threads";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
+import { assertSandboxUpgradeProjectFiles } from "./sandbox-workspace-upgrade-integrity.mjs";
 
 const { values } = parseArgs({
   options: {
@@ -755,7 +756,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     assert.throws(readPrivateMarker);
   }
   assert.equal(await fs.readFile(path.join(privatePath, "private-marker"), "utf8"), "private-data");
-  assert.equal((await fs.readdir(path.join(workspacePath, "project"))).length, files);
+  await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
   assertPrivateRuntimes(privateRuntimes, "cutover");
   const targetPath = path.join(workspacePath, "large.dat");
   const target = await fs.stat(targetPath, { bigint: true });
@@ -843,6 +844,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     "shared-notes",
   );
   const restartFilesMs = performance.now() - restartFilesStarted;
+  await assertSandboxUpgradeProjectFiles(path.join(workspacePath, "project"), files);
   assertPrivateRuntimes(privateRuntimes, "restart");
   let workspacePreparation;
   if (arm === "after" && values["assert-preparation-status"]) {

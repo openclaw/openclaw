@@ -1,0 +1,16 @@
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+export async function assertSandboxUpgradeProjectFiles(directory, count) {
+  const names = Array.from({ length: count }, (_, index) => `file-${index}`);
+  assert.deepEqual(
+    (await fs.readdir(directory)).sort(),
+    names.toSorted(),
+    "Project files changed",
+  );
+  for (let index = 0; index < count; index++) {
+    const name = `file-${index}`;
+    assert.equal(await fs.readFile(path.join(directory, name), "utf8"), `value-${index}`, name);
+  }
+}
