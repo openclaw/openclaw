@@ -1,4 +1,3 @@
-import type { ChatBackgroundResult } from "../../../../packages/gateway-protocol/src/schema/chat-background.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
@@ -33,7 +32,6 @@ import {
   getAcceptedChatHistorySession,
   isChatSessionProvenAbsent,
 } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
 import { ChatPaneModelControl } from "./chat-pane-model-control.tsx";
 import { mutateChatPendingInput } from "./chat-pending-inputs.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
@@ -656,27 +654,17 @@ export function createChatPaneSessionActionCallbacks(params: {
       params: { sessionKey, sessionId, runId: id, agentId },
     }).allowed;
   const request = async (method: "chat.background" | "chat.abort", id: string) => {
-    if (!client || !sessionId || !ownsActionTarget() || !canRequest(method, id)) {
-      return;
-    }
-    const target = { sessionKey, sessionId, runId: id, ...(agentId ? { agentId } : {}) };
-    try {
-      if (method === "chat.background") {
-        const result = await client.request<ChatBackgroundResult>(method, target);
-        if (!result.moved && ownsActionTarget()) {
-          params.onDenied(t("chat.background.unavailable"));
-        }
-      } else {
-        await client.request(method, { ...target, userInitiated: true });
-      }
-    } catch (error) {
-      if (ownsActionTarget()) {
-        state.setRecoverableChatError(formatUiError(error), error);
-      }
-    }
-    if (ownsActionTarget()) {
-      await loadChatHistory(state, { deferBranches: true });
-    }
+    const { requestBackgroundAction } = await import("./components/chat-background-requests.tsx");
+    await requestBackgroundAction({
+      state,
+      method,
+      runId: id,
+      sessionId,
+      agentId,
+      ownsActionTarget,
+      canRequest,
+      onDenied: params.onDenied,
+    });
   };
   return {
     backgroundRuns,
@@ -690,13 +678,7 @@ export function createChatPaneSessionActionCallbacks(params: {
         : undefined,
     onStopBackground:
       sessionId && background && canRequest("chat.abort", background.runId)
-        ? async (id) => {
-            if (
-              chatBackgroundRuns(state)?.some((run) => run.runId === id && run.canStop !== false)
-            ) {
-              await request("chat.abort", id);
-            }
-          }
+        ? (id) => request("chat.abort", id)
         : undefined,
     onQueueCopy: (id) =>
       void mutateChatPendingInput(state, {
