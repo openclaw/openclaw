@@ -40,7 +40,10 @@ import { composeSessionSourceAssertion } from "../config/sessions/session-source
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { triggerSessionPatchHook } from "../gateway/session-patch-hooks.js";
-import { shouldClearSessionModelPin } from "../gateway/session-utils-model-selection.js";
+import {
+  resolveSessionChannelModelRef,
+  shouldClearSessionModelPin,
+} from "../gateway/session-utils-model-selection.js";
 import { resolveSessionWorkerPlacementContext } from "../gateway/session-worker-placement-context.js";
 import { resolveDevicePlacementRuntimeSwitchError } from "../gateway/worker-environments/device-placement-eligibility.js";
 import {
@@ -177,7 +180,7 @@ export async function applySessionModelSelectionInternal(
         : undefined,
       agentId: params.agentId,
     });
-  const selectedRef = resetToDefault
+  const configuredRef = resetToDefault
     ? resolveOperatorModelDefault({
         cfg: params.cfg,
         agentId: params.agentId,
@@ -186,6 +189,14 @@ export async function applySessionModelSelectionInternal(
         allows: policy.allows,
       })
     : params.request;
+  const selectedRef = resetToDefault
+    ? (resolveSessionChannelModelRef({
+        ...params,
+        entry: startingEntry,
+        agentPolicy: policy,
+        operatorPolicy: operatorAuthority?.modelPolicy,
+      }) ?? configuredRef)
+    : configuredRef;
   const validateOperatorSelection = () => {
     try {
       assertOperatorModelAllowed(operatorAuthority, selectedRef);
@@ -195,7 +206,7 @@ export async function applySessionModelSelectionInternal(
     }
   };
   const operatorError = validateOperatorSelection();
-  if (operatorError || !selectedRef) {
+  if (operatorError || !selectedRef || !configuredRef) {
     return {
       status: "rejected",
       reason: "not-allowed",
@@ -455,7 +466,7 @@ export async function applySessionModelSelectionInternal(
     (!request.isDefault || params.stickyModelSelectionTarget)
       ? persistStickyModelSelectionBestEffort({
           agentId: params.agentId,
-          model: effectiveModelRef,
+          model: `${configuredRef.provider}/${configuredRef.model}`,
           target: params.stickyModelSelectionTarget ?? "effective",
         })
       : undefined;

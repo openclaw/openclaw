@@ -1071,6 +1071,51 @@ test.each(["ambient", "stored", "legacy-token"] as const)(
   },
 );
 
+test("reads private backgrounds under the native sign-in used over Serve", async () => {
+  const login = "background@example.com";
+  testTailscaleWhois.value = { login, name: "Background reader" };
+  await configureTailscale();
+  await withIdentityServer(async ({ server, tailscale }) => {
+    const { host, port } = tailscaleEndpoint(server);
+    const headers = {
+      origin: BROWSER_ORIGIN,
+      "x-forwarded-for": "100.64.0.1",
+      "x-forwarded-proto": "https",
+      "x-forwarded-host": "gateway.tailnet.ts.net",
+      "tailscale-user-login": login,
+    };
+    const imageBase64 = readFileSync(
+      new URL("../../test/fixtures/media/roof-camera-sky.jpg", import.meta.url),
+      "base64",
+    );
+    for (const token of ["secret", undefined]) {
+      const { ws, connected } = await tailscale(login, {
+        client: { id: "openclaw-macos", mode: "ui", platform: "macOS", version: "1.0.0" },
+        scopes: READ_WRITE,
+        token,
+      });
+      const deviceToken = responseAuth(connected)?.deviceToken;
+      const upload = await rpcReq<{ asset: { assetId: string } }>(ws, "users.background.upload", {
+        expectedAssetId: null,
+        expectedPreference: null,
+        imageBase64,
+      });
+      if (!deviceToken || !upload.payload?.asset) {
+        throw new Error("Expected a paired device and a saved background");
+      }
+      const url = `http://${host}:${port}/__openclaw__/users/background/${upload.payload.asset.assetId}`;
+      const read = () =>
+        fetch(url, { headers: { ...headers, authorization: `Bearer ${deviceToken}` } });
+      expect((await read()).status).toBe(200);
+      if (!token) {
+        expect((await fetch(url, { headers })).status).toBe(403);
+        testTailscaleWhois.value = { login: "other@example.com", name: "Other reader" };
+        expect((await read()).status).toBe(401);
+      }
+    }
+  });
+});
+
 test("keeps a native device-token reconnect within its device and identity grants", async () => {
   const login = "native-person@example.com";
   testTailscaleWhois.value = { login, name: "Native Person" };

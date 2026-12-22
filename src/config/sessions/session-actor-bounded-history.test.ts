@@ -21,7 +21,7 @@ function hotState(lastSeq: number): SessionActorHotState {
     hasBoard: false,
     participants: [],
     members: [],
-    pendingInputs: [],
+    hasUnconsumedInputs: false,
     completionKeys: [],
     transcript: {
       watermark: { generation: "generation", maxSeq: lastSeq },

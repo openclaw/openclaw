@@ -221,6 +221,19 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     }
   });
 
+  const drainAfterFlood = async () => {
+    http.respondToCall = undefined;
+    await vi.advanceTimersByTimeAsync(601_000);
+    await drainPendingDeliveries({
+      drainKey: "telegram:flood-test",
+      logLabel: "flood test drain",
+      stateDir: http.state.stateDir,
+      cfg: { channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
+      log: { info: () => {}, warn: () => {}, error: () => {} },
+      selectEntry: () => ({ match: true, bypassBackoff: true }),
+    });
+  };
+
   it("keeps a flood-refused final queued for recovery without a resend notice", async () => {
     const { manager, dispatch } = await transcriptCase("flood-refused-final");
     http.respondToCall = (call) =>
@@ -246,16 +259,7 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(entry).toMatchObject({ attemptCount: 1, lastError: expect.stringContaining("429") });
     expect(entry?.recoveryState).toBeUndefined();
     expect(entry?.platformSendAttemptId).toBeUndefined();
-    http.respondToCall = undefined;
-    await vi.advanceTimersByTimeAsync(601_000);
-    await drainPendingDeliveries({
-      drainKey: "telegram:flood-test",
-      logLabel: "flood test drain",
-      stateDir: http.state.stateDir,
-      cfg: { channels: { telegram: { botToken: http.token, apiRoot: http.apiRoot } } },
-      log: { info: () => {}, warn: () => {}, error: () => {} },
-      selectEntry: () => ({ match: true, bypassBackoff: true }),
-    });
+    await drainAfterFlood();
     expect(http.texts().filter((text) => notice.test(text) || text === recoveredAnswer)).toEqual([
       recoveredAnswer,
     ]);
@@ -342,6 +346,94 @@ describe("Telegram transcript-backed answer recovery through HTTP", () => {
     expect(http.texts().filter(Boolean)).toEqual([shortened, recoveredAnswer]);
     expect(visibleMessages.get(previewId!)).toBe(shortened);
     expect(await uploadTexts()).toEqual(["Attachment belonging only to the earlier answer.\n"]);
+  });
+
+  it("sends the whole reply once when Telegram rejects the early copy", async () => {
+    const { workspace, cfg, dispatch } = await transcriptCase("rejected-early-reply");
+    const source = path.join(workspace, "report.txt");
+    await fs.writeFile(source, "Report\n");
+    let documents = 0;
+    http.respondToCall = (call) =>
+      call.method === "sendDocument" && ++documents === 1
+        ? { error_code: 400, description: "Bad Request: DOCUMENT_INVALID" }
+        : undefined;
+    const reply = { text: "Here is the report.", mediaUrls: [source] };
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      cfg,
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ ...reply });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        const queuedFinal = dispatcher.sendFinalReply({ ...reply });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
+    expect(documents).toBe(2);
+    expect(await uploadTexts()).toEqual(["Report\n"]);
+    expect(http.texts().filter(Boolean)).toEqual(["Here is the report."]);
+  });
+
+  it("queues the final when a long rate limit rejects its early copy", async () => {
+    const { manager, dispatch } = await transcriptCase("flood-refused-early-reply");
+    http.respondToCall = (call) =>
+      call.method === "sendMessage"
+        ? {
+            error_code: 429,
+            description: "Too Many Requests: retry after 600",
+            parameters: { retry_after: 600 },
+          }
+        : undefined;
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ text: recoveredAnswer });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        manager.appendMessage(assistant(recoveredAnswer));
+        manager.flushPendingPersistence();
+        const queuedFinal = dispatcher.sendFinalReply({ text: recoveredAnswer });
+        return { queuedFinal, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 1, failedAfterSend: 0 });
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toHaveLength(1);
+    await drainAfterFlood();
+    expect(http.texts().filter((text) => text === recoveredAnswer)).toEqual([recoveredAnswer]);
+    expect(readQueuedDeliveryEntriesForTest(http.state.stateDir)).toEqual([]);
+  });
+
+  it.each([
+    {
+      name: "its second part is rejected",
+      text: `${"First part. ".repeat(330)}\n\n${"Second part. ".repeat(100)}`,
+      failAt: 2,
+      respond: () => ({ error_code: 403, description: "Forbidden: bot was blocked by the user" }),
+    },
+    {
+      name: "the connection drops",
+      text: recoveredAnswer,
+      failAt: 1,
+      respond: () => {
+        throw Object.assign(new Error("socket closed after request"), { code: "ECONNRESET" });
+      },
+    },
+  ])("does not report an early reply as unsent when $name", async ({ text, failAt, respond }) => {
+    const { dispatch } = await transcriptCase("possibly-sent-early-reply");
+    let attempts = 0;
+    http.respondToCall = (call) =>
+      call.method === "sendMessage" && ++attempts === failAt ? respond() : undefined;
+    let early: unknown;
+    await dispatch(async () => undefined, {
+      allowErrors: true,
+      producer: async ({ dispatcher }) => {
+        dispatcher.sendBlockReply({ text });
+        early = ((await dispatcher.waitForIdle()) || undefined)?.counts.block;
+        return { queuedFinal: false, counts: dispatcher.getQueuedCounts() };
+      },
+    });
+    expect(early).toMatchObject({ failedBeforeSend: 0, failedAfterSend: 1 });
   });
 
   it("deduplicates only accepted source aliases after a partial block and recovered final", async () => {

@@ -1,6 +1,7 @@
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
 import {
   resolveOpenAIModelReasoningEfforts,
@@ -63,6 +64,21 @@ export type ResolvedOpenAICompletionsCompat = Omit<
     thinkingOffControlUndeclared: boolean;
     seedField?: OpenAICompletionsSeedField;
   };
+
+export function allowsNativeToolReplay(
+  supportsTools: unknown,
+  strictMessageKeys?: boolean,
+): boolean {
+  return supportsTools !== false && !strictMessageKeys;
+}
+
+export function canReplayCompletionsTools(model: Pick<Model, "api" | "compat">): boolean {
+  if (model.api !== "openai-completions") {
+    return false;
+  }
+  const compat = isRecord(model.compat) ? model.compat : undefined;
+  return allowsNativeToolReplay(compat?.supportsTools, compat?.strictMessageKeys === true);
+}
 
 function isDefaultRouteProvider(provider: string | undefined, ...ids: string[]) {
   return provider !== undefined && ids.includes(provider);
@@ -207,8 +223,7 @@ export function detectOpenAICompletionsCompat(
   const publicOpenAIRoute =
     endpointClass === "openai-public" ||
     (isDefaultRoute && isDefaultRouteProvider(provider, "openai"));
-  const usesConfiguredNonOpenAIEndpoint =
-    endpointClass !== "default" && endpointClass !== "openai-public";
+  const usesConfiguredNonOpenAIEndpoint = !isDefaultRoute && !publicOpenAIRoute;
   const isMoonshot = knownProviderFamily === "moonshot" || endpointClass === "moonshot-native";
   const isModelStudioEndpoint = endpointClass === "modelstudio-native";
   const isModelStudioFamily = knownProviderFamily === "modelstudio" || isModelStudioEndpoint;
@@ -315,9 +330,7 @@ export function detectOpenAICompletionsCompat(
     cacheControlSystemOnly: isOpenRouterGemini,
     cacheControlSharedSystem: isOpenRouterAnthropic,
     sessionAffinityFormat: isOpenRouterLike ? "openrouter" : "openai",
-    returnsTruncatedOutput:
-      usesConfiguredNonOpenAIEndpoint ||
-      (isDefaultRoute && !isDefaultRouteProvider(provider, "openai")),
+    returnsTruncatedOutput: !publicOpenAIRoute,
     supportsLongCacheRetention:
       !isOpenRouterGemini &&
       !isModelStudioLike &&
