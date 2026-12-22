@@ -15,10 +15,7 @@ import {
   supportsClaudeAdaptiveThinking,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { resolveAnthropicThinkingEffort } from "openclaw/plugin-sdk/provider-stream-shared";
-import {
-  buildGuardedModelFetch,
-  copyProviderAcceptanceObserver,
-} from "openclaw/plugin-sdk/provider-transport-runtime";
+import { copyProviderAcceptanceObserver } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { MANTLE_CLAUDE_DEFAULT_THINKING_LEVEL } from "./model-profiles/claude-effort.generated.js";
 
 const MANTLE_ANTHROPIC_BETA = "fine-grained-tool-streaming-2025-05-14";
@@ -129,20 +126,28 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       : trimmed.endsWith("/v1")
         ? `${trimmed.slice(0, -"/v1".length)}/anthropic`
         : `${trimmed}/anthropic`;
-    const client = new Anthropic({
-      apiKey: null,
-      authToken: apiKey,
-      baseURL,
-      dangerouslyAllowBrowser: true,
-      defaultHeaders: {
-        accept: "application/json",
-        "anthropic-dangerous-direct-browser-access": "true",
-        "anthropic-beta": MANTLE_ANTHROPIC_BETA,
-        ...model.headers,
-        ...options?.headers,
-      },
-      fetch: buildGuardedModelFetch(model),
-    });
+    const createClient = ({
+      fetch,
+      maxRetries,
+    }: {
+      fetch: typeof globalThis.fetch | undefined;
+      maxRetries: number;
+    }) =>
+      new Anthropic({
+        apiKey: null,
+        authToken: apiKey,
+        baseURL,
+        dangerouslyAllowBrowser: true,
+        defaultHeaders: {
+          accept: "application/json",
+          "anthropic-dangerous-direct-browser-access": "true",
+          "anthropic-beta": MANTLE_ANTHROPIC_BETA,
+          ...model.headers,
+          ...options?.headers,
+        },
+        fetch,
+        maxRetries,
+      });
     const base = copyProviderAcceptanceObserver(options, {
       ...(requiresClaudeDefaultSampling(model) ? {} : { temperature: options?.temperature }),
       ...resolveMantleReply(model, options),
@@ -155,6 +160,6 @@ export function createMantleAnthropicStreamFn(): StreamFn {
       maxRetryDelayMs: options?.maxRetryDelayMs,
       metadata: options?.metadata,
     });
-    return stream(messagesModel, context, { ...base, client });
+    return stream(messagesModel, context, { ...base, createClient });
   };
 }

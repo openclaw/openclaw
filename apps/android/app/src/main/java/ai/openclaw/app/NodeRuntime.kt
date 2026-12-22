@@ -160,14 +160,18 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -192,6 +196,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -1152,6 +1157,23 @@ class NodeRuntime internal constructor(
     val realtime: VoiceE2eSliceResult?,
   )
 
+  data class DesktopCommandPresentation(
+    val id: String =
+      java.util.UUID
+        .randomUUID()
+        .toString(),
+    val sourceID: String?,
+    val open: Boolean,
+    val sessionKey: String,
+    val agentId: String,
+    val page: GatewayControlPage,
+    val selectionGeneration: Long,
+  )
+
+  private val _desktopCommands =
+    MutableSharedFlow<DesktopCommandPresentation>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+  val desktopCommands: SharedFlow<DesktopCommandPresentation> = _desktopCommands.asSharedFlow()
+
   private val _gatewayControlPage = MutableStateFlow<GatewayControlPage?>(null)
   val gatewayControlPage: StateFlow<GatewayControlPage?> = _gatewayControlPage.asStateFlow()
   private val _desktopObserveAvailable = MutableStateFlow(false)
@@ -1171,6 +1193,9 @@ class NodeRuntime internal constructor(
     operatorScopes
       .map { scopes -> scopes.any { it == OperatorAdminScope } }
       .stateIn(scope, SharingStarted.Eagerly, false)
+
+  private val _operatorRoleAllowsAdmin = MutableStateFlow<Boolean?>(null)
+  val operatorRoleAllowsAdmin: StateFlow<Boolean?> = _operatorRoleAllowsAdmin.asStateFlow()
 
   private val _pendingGatewayTrust = MutableStateFlow<GatewayTrustPrompt?>(null)
   val pendingGatewayTrust: StateFlow<GatewayTrustPrompt?> = _pendingGatewayTrust.asStateFlow()
@@ -1454,6 +1479,7 @@ class NodeRuntime internal constructor(
         _gatewayUpdateAvailable.value = hello.updateAvailable
         val operatorScopes = normalizeOperatorScopes(hello.authScopes)
         _operatorScopes.value = operatorScopes
+        _operatorRoleAllowsAdmin.value = hello.authRoleAllowsAdmin
         chat.setReactionAccess(
           ChatReactionAccess(role = hello.authRole, scopes = operatorScopes.toSet(), sessionCap = hello.authSessionCap),
         )
@@ -1809,6 +1835,7 @@ class NodeRuntime internal constructor(
     replaceGatewayCapabilities(null)
     _gatewayControlPage.value = _gatewayControlPage.value?.copy(browserFocusAvailable = false)
     _operatorScopes.value = emptyList()
+    _operatorRoleAllowsAdmin.value = null
     chat.setReactionAccess(ChatReactionAccess())
     _devicePairingCapabilities.value = GatewayDevicePairingCapabilities()
     _gatewayAccentArgb.value = null
@@ -6122,6 +6149,30 @@ class NodeRuntime internal constructor(
     payloadJson: String?,
   ) {
     val wearGatewayRoute = if (event == "chat") operatorSession.currentEndpointStableId()?.let(::wearSha256Hex) else null
+    if (event == "ui.command" && operatorConnected && _isForeground.value) {
+      val payload = parseJsonParamsObject(payloadJson)
+      val command = payload?.get("command") as? JsonObject
+      val sourceID = command?.get("environmentId").asJsonStringOrNull()?.takeIf { it.isNotBlank() }
+      val open = (command?.get("open") as? JsonPrimitive)?.booleanOrNull
+      val sessionKey = payload.nonBlankString("sessionKey")
+      val agentId = payload.nonBlankString("agentId")
+      val page = _gatewayControlPage.value
+      if (command.nonBlankString("kind") == "panel" && command.nonBlankString("panel") == "desktop" &&
+        open != null && (!open || sourceID != null) && page != null &&
+        sessionKey != null && agentId != null && chat.matchesDesktopCommand(sessionKey, agentId)
+      ) {
+        _desktopCommands.tryEmit(
+          DesktopCommandPresentation(
+            sourceID = sourceID,
+            open = open,
+            sessionKey = sessionKey,
+            agentId = agentId,
+            page = page,
+            selectionGeneration = chat.selectionGeneration.value,
+          ),
+        )
+      }
+    }
     if (event == "update.available") {
       _gatewayUpdateAvailable.value = parseGatewayUpdateAvailable(payloadJson)
     }

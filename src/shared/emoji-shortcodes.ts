@@ -283,7 +283,7 @@ function stripMarkdownContainers(
   };
 }
 
-export function isPlainEmojiLiteralContext(value: string, start: number, caret: number): boolean {
+function isPlainEmojiLiteralContext(value: string, start: number, caret: number): boolean {
   const trimmedStart = value.trimStart();
   if (trimmedStart.startsWith("/") || trimmedStart.startsWith("!")) {
     return true;
