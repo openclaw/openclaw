@@ -24,22 +24,21 @@ import {
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { classifyTranscriptForModel } from "../../shared/transcript-model-context.js";
 import { isExcludedFromModelReplay } from "../../shared/transcript-only-openclaw-assistant.js";
 import {
   resolveAdmittedRunActiveAssertion,
   type AdmittedRunContext,
 } from "../admitted-run-context.js";
 import { projectPersistedSenderContext } from "../embedded-agent-runner/run/attempt-history.js";
-import { estimateToolResultTextChars } from "../embedded-agent-runner/tool-result-text-budget.js";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../harness/hook-history.js";
-import { isOpenClawRuntimeContextCustomMessage } from "../internal-runtime-context.js";
-import { wrapUntrustedPromptDataBlock } from "../sanitize-for-prompt.js";
 import {
   SessionManager,
   type SessionEntry,
   type SessionMessageEntry,
 } from "../sessions/session-manager.js";
 import { cliBackendLog } from "./log.js";
+import { coerceHistoryText, renderCliDurableContext } from "./session-history-durable.js";
 import type { CliReusableSession } from "./types.js";
 
 const MAX_CLI_SESSION_HISTORY_BYTES = 5 * 1024 * 1024;
@@ -50,9 +49,6 @@ const MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS = 256 * 1024;
 const CLI_SESSION_RESEED_HISTORY_CONTEXT_SHARE = 0.08;
 const CHARS_PER_TOKEN_ESTIMATE = 4;
 const MAX_CLI_SESSION_HISTORY_EVENTS = 10_000;
-const MAX_CLI_DURABLE_CONTEXT_CHARS = 2_000;
-const CLI_DURABLE_CONTEXT_OMISSION = "[Session notes truncated; earlier notes may be omitted.]";
-// Newest exchanges win; older ones stay readable through the session's own history.
 const MAX_CLI_SESSION_UNSEEN_TURNS = 8;
 
 type CliSessionHistoryParams = {
@@ -86,25 +82,6 @@ export function resolveAutoCliSessionReseedHistoryChars(contextWindowTokens: num
     MAX_CLI_SESSION_RESEED_HISTORY_CHARS,
     Math.min(MAX_AUTO_CLI_SESSION_RESEED_HISTORY_CHARS, contextShareChars),
   );
-}
-
-function coerceHistoryText(content: unknown): string {
-  if (typeof content === "string") {
-    return content.trim();
-  }
-  if (!Array.isArray(content)) {
-    return "";
-  }
-  return content
-    .flatMap((block) => {
-      if (!block || typeof block !== "object") {
-        return [];
-      }
-      const text = (block as { text?: unknown }).text;
-      return typeof text === "string" && text.trim().length > 0 ? [text.trim()] : [];
-    })
-    .join("\n")
-    .trim();
 }
 
 function renderHistoryMessage(entry: CliSessionReseedMessage): string | undefined {
@@ -415,53 +392,6 @@ export async function loadCliSessionContextEngineMessages(
   return messages;
 }
 
-function renderCliDurableContext(messages: ReturnType<typeof buildSessionContext>["messages"]) {
-  const notes = messages.flatMap((message) => {
-    if (
-      message.role !== "custom" ||
-      message.excludeFromContext === true ||
-      isOpenClawRuntimeContextCustomMessage(message)
-    ) {
-      return [];
-    }
-    const text = coerceHistoryText(message.content);
-    return text ? [text] : [];
-  });
-  const render = (selected: string[], omitted: boolean) =>
-    wrapUntrustedPromptDataBlock({
-      label: "Saved session notes (historical reference; may repeat)",
-      text: [...selected, ...(omitted ? [CLI_DURABLE_CONTEXT_OMISSION] : [])].join("\n\n"),
-    });
-  const selected: string[] = [];
-  for (let index = notes.length - 1; index >= 0; index--) {
-    const note = notes[index]!;
-    const candidate = render([note, ...selected], index > 0);
-    if (estimateToolResultTextChars(candidate) <= MAX_CLI_DURABLE_CONTEXT_CHARS) {
-      selected.unshift(note);
-      continue;
-    }
-    if (selected.length > 0) {
-      return render(selected, true);
-    }
-    // Escaping changes costs; search Unicode-safe prefixes under the rendered cap.
-    let low = 0;
-    let high = note.length;
-    let rendered = render([], true);
-    while (low <= high) {
-      const midpoint = Math.floor((low + high) / 2);
-      const prefix = render([sliceUtf16Safe(note, 0, midpoint)], true);
-      if (estimateToolResultTextChars(prefix) <= MAX_CLI_DURABLE_CONTEXT_CHARS) {
-        rendered = prefix;
-        low = midpoint + 1;
-      } else {
-        high = midpoint - 1;
-      }
-    }
-    return rendered;
-  }
-  return selected.length > 0 ? render(selected, false) : undefined;
-}
-
 type CliTurnKind = "ordinary" | "preserved" | "background";
 type CliReply = {
   index: number;
@@ -506,6 +436,7 @@ function renderCliPreservedTurns(
   entries: SessionEntry[],
   replies: CliReply[],
   params: Parameters<typeof loadCliSessionPromptContext>[0],
+  currentTurn: unknown,
 ): string | undefined {
   const cursor = params.cliSessionBinding?.transcriptCursor;
   const currentUserEntryId = params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId;
@@ -527,7 +458,12 @@ function renderCliPreservedTurns(
     replies.filter((reply) => reply.kind === "background").map((reply) => entries[reply.index]),
   );
   const eligible = new Set(Array.from(iterateSessionContextEntries(entries), ({ entry }) => entry));
-  const turns = entries.slice(since + 1).flatMap((entry) => {
+  const unseen = entries.slice(since + 1);
+  const rows = classifyTranscriptForModel(
+    unseen.map((entry) => (entry.type === "message" ? entry.message : undefined)),
+    currentTurn,
+  );
+  const turns = unseen.flatMap((entry, index) => {
     if (
       entry.type !== "message" ||
       !eligible.has(entry) ||
@@ -541,10 +477,14 @@ function renderCliPreservedTurns(
     const metadata = readTranscriptRunMetadata(message);
     if (
       (message.role !== "user" && message.role !== "assistant") ||
-      isExcludedFromModelReplay(message) ||
+      (isExcludedFromModelReplay(message) && typeof rows[index] !== "object") ||
       (cursor && (metadata?.runId === cursor.runId || metadata?.steerTargetRunId === cursor.runId))
     ) {
       return [];
+    }
+    const row = rows[index];
+    if (typeof row === "object") {
+      return [{ role: row.role, content: coerceHistoryText(row.content) }];
     }
     const provenance = normalizeInputProvenance(
       "provenance" in message ? message.provenance : undefined,
@@ -643,8 +583,14 @@ export async function loadCliSessionPromptContext(
     !params.cliSessionBinding?.forkNextResume &&
     params.rawTranscriptReseedReason !== "auth-profile" &&
     params.rawTranscriptReseedReason !== "auth-epoch"
-      ? renderCliPreservedTurns(entries, replies, params)
+      ? renderCliPreservedTurns(
+          entries,
+          replies,
+          params,
+          await params.userTurnTranscriptRecorder?.resolveMessage(),
+        )
       : undefined;
+  assertActive?.();
   let sessionGapContext: string | undefined;
   if (
     params.provider === "claude-cli" &&
