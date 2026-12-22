@@ -2,6 +2,7 @@ import {
   projectSessionTerminalReplyMessage,
   readAssistantStreamSegmentIdentity,
   readSessionMessageIdentity,
+  type SessionProjectionEntry,
 } from "@openclaw/gateway-client/browser";
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
@@ -15,9 +16,13 @@ import {
   trimAccumulatedStreamPrefix,
 } from "../../lib/chat/chat-types.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
+import { resolveMessageRole } from "../../lib/chat/message-normalizer.ts";
+import { hasTerminalRunOutcome, resolveAssistantReplyPhase } from "./chat-assistant-reply.ts";
 import { isKeyedAssistantStreamFallbackMessage } from "./chat-thread-run-identity.ts";
 import {
+  knownStreamCausalInterval,
   lastUserMessageIndex,
+  persistedSteerTargetRunId,
   streamCausalInsertIndex,
   streamCausalInterval,
   type StreamCausalBoundaryState,
@@ -30,6 +35,13 @@ import {
   resolveLiveToolStreamRefs,
   resolveMatchingLiveToolIdentity,
 } from "./tool-stream-identity.ts";
+
+export type StreamSettlement = {
+  sessionKey: string;
+  runId: string | null;
+  phase: "done" | "interrupted";
+  pendingReply?: { prefix: string | null; seq?: number };
+};
 
 type StreamReconciliationState = StreamCausalBoundaryState &
   ToolStreamState & {
@@ -61,11 +73,99 @@ type MaterializeVisibleStreamOptions = {
   isHiddenStreamText: StreamVisibility;
 };
 
-export function appendTerminalAssistantMessage(messages: unknown[], message: unknown): unknown[] {
+export function unkeyedStreamFallback(message: unknown, runId: string) {
+  const fallback = asNullableRecord(asNullableRecord(message)?.openclawStreamFallback);
+  return fallback?.runId === runId && !fallback.itemId ? fallback : null;
+}
+
+// A full history can identify a finished turn only on the session row. Accept
+// its untagged reply after the matching prompt, or in a previously empty chat.
+export function hasUnscopedHistoryReply(
+  messages: unknown[],
+  previous: unknown[],
+  runId: string,
+): boolean {
+  const message = messages.at(-1);
+  const identity = readSessionMessageIdentity(message);
+  if (
+    identity?.role !== "assistant" ||
+    identity.runId ||
+    identity.isImported ||
+    isToolPreamble(message, runId) ||
+    resolveAssistantReplyPhase(message) === "commentary" ||
+    !extractText(message)?.trim()
+  ) {
+    return false;
+  }
+  const interval = knownStreamCausalInterval(messages, runId);
+  return interval
+    ? interval.end === messages.length
+    : lastUserMessageIndex(messages) < 0 &&
+        (!previous.length || Boolean(unkeyedStreamFallback(previous[0], runId)));
+}
+
+function isToolPreamble(message: unknown, runId: string) {
+  return resolveMessageRole(message) === "toolResult" && !hasTerminalRunOutcome(message, runId);
+}
+
+export function isSavedStreamReply({ identity, message }: SessionProjectionEntry, runId: string) {
+  return (
+    identity?.role === "assistant" &&
+    identity.runId === runId &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    resolveAssistantReplyPhase(message) !== "commentary"
+  );
+}
+
+export function pendingStreamReply(
+  entries: readonly SessionProjectionEntry[],
+  runId: string,
+  prefix: string | null,
+  stream?: string | null,
+): { prefix: string | null } | null {
+  const latest = entries.findLast((entry) => isSavedStreamReply(entry, runId));
+  if (!latest) {
+    return { prefix };
+  }
+  const saved = extractText(latest.message);
+  if (
+    saved &&
+    stream?.trim() &&
+    saved !== stream &&
+    asNullableRecord(latest.message)?.stopReason === "toolUse"
+  ) {
+    return { prefix: prefix ?? saved };
+  }
+  return isToolPreamble(latest.message, runId) ||
+    (saved && prefix?.includes(saved) && !hasTerminalRunOutcome(latest.message, runId))
+    ? { prefix: prefix ?? saved }
+    : null;
+}
+
+export function appendTerminalAssistantMessage(
+  messages: unknown[],
+  message: unknown,
+  options?: { persistedRunId: string },
+): unknown[] {
   const identity = readSessionMessageIdentity(message);
   const terminalRunId =
-    (identity?.role === "assistant" ? identity.runId : null) ?? readLiveTerminalRunId(message);
+    options?.persistedRunId ??
+    (identity?.role === "assistant" ? identity.runId : null) ??
+    readLiveTerminalRunId(message);
   const interval = streamCausalInterval(messages, terminalRunId ?? undefined);
+  if (options) {
+    const savedIndex = messages.indexOf(message);
+    // Without a prompt the first tagged row may be the draft just after its saved reply.
+    if (!identity?.runId && savedIndex >= 0) {
+      interval.start = Math.min(interval.start, savedIndex);
+    }
+    if (savedIndex < interval.start || savedIndex >= interval.end) {
+      return messages;
+    }
+  }
+  const savedPreamble = options && isToolPreamble(message, options.persistedRunId);
+  const replacesCurrent = !savedPreamble && resolveAssistantReplyPhase(message) !== "commentary";
   const terminalText = extractText(projectSessionTerminalReplyMessage(message))?.trim() ?? "";
   const retained = messages.slice(0, interval.start);
   let insertion: number | undefined;
@@ -73,12 +173,40 @@ export function appendTerminalAssistantMessage(messages: unknown[], message: unk
   let tail = terminalText;
   for (let index = interval.start; index < interval.end; index++) {
     const existing = messages[index];
+    if (options && existing === message) {
+      continue;
+    }
     const fallback = asNullableRecord(asNullableRecord(existing)?.openclawStreamFallback);
-    if (fallback && !normalizeOptionalString(fallback.itemId)) {
+    if (
+      fallback &&
+      !normalizeOptionalString(fallback.itemId) &&
+      (!options ||
+        (fallback.runId === options.persistedRunId &&
+          (typeof fallback.afterSequence !== "number" ||
+            !identity?.runId ||
+            (identity?.sequence != null && identity.sequence > fallback.afterSequence))))
+    ) {
+      const text = extractText(existing)?.trim();
       if (fallback.source === "current") {
+        if (replacesCurrent && terminalRunId && fallback.runId === terminalRunId) {
+          insertion ??= retained.length;
+          continue;
+        }
+        // Without a tool-start event the preamble may still be part of the answer.
+        if (savedPreamble && terminalText && text?.startsWith(terminalText)) {
+          insertion ??= retained.length;
+          const rest = trimAccumulatedStreamPrefix(text, terminalText);
+          if (rest) {
+            retained.push({
+              ...asNullableRecord(existing),
+              content: [{ type: "text", text: rest }],
+              openclawStreamFallback: { ...fallback, afterSequence: identity?.sequence },
+            });
+          }
+          continue;
+        }
         soleCurrent = soleCurrent === undefined ? retained.length : null;
       }
-      const text = extractText(existing)?.trim();
       if (text && tail.startsWith(text)) {
         insertion ??= retained.length;
         tail = tail.slice(text.length).trimStart();
@@ -87,10 +215,16 @@ export function appendTerminalAssistantMessage(messages: unknown[], message: unk
     }
     retained.push(existing);
   }
+  if (options && insertion === undefined) {
+    return messages;
+  }
   if (insertion === undefined && soleCurrent != null) {
     retained[soleCurrent] = message;
   } else {
-    retained.splice(insertion ?? retained.length, 0, message);
+    const steer = terminalRunId
+      ? retained.findLastIndex((entry) => persistedSteerTargetRunId(entry) === terminalRunId)
+      : -1;
+    retained.splice(Math.max(insertion ?? retained.length, steer + 1), 0, message);
   }
   return retained.concat(messages.slice(interval.end));
 }
@@ -345,23 +479,32 @@ export function materializeVisibleStreamState(
             messageTimestampMs,
           )
         : interval.end;
-    let afterSequence: number | null | undefined;
-    for (let i = insertIndex - 1; i >= 0 && afterSequence == null; i--) {
-      afterSequence = readSessionMessageIdentity(nextMessages[i])?.sequence;
-    }
-    const streamMessage = {
-      role: "assistant",
-      content: [{ type: "text", text: part.text }],
-      timestamp: part.timestamp,
-      openclawStreamFallback: {
-        replacementText: part.replacementText,
-        source: part.source,
-        ...(part.itemId ? { itemId: part.itemId } : {}),
-        ...(part.runId ? { runId: part.runId } : {}),
-        ...(afterSequence == null ? {} : { afterSequence }),
-      },
-    };
+    const streamMessage = createStreamFallback(nextMessages, insertIndex, part);
     nextMessages = nextMessages.toSpliced(insertIndex, 0, streamMessage);
   }
   return nextMessages;
+}
+
+export function createStreamFallback(
+  messages: unknown[],
+  insertIndex: number,
+  part: VisibleAssistantStreamPart,
+) {
+  let afterSequence: number | null | undefined;
+  for (let i = insertIndex - 1; i >= 0 && afterSequence == null; i--) {
+    afterSequence = readSessionMessageIdentity(messages[i])?.sequence;
+  }
+  return {
+    role: "assistant",
+    content: [{ type: "text", text: part.text }],
+    timestamp: part.timestamp,
+    openclawStreamFallback: {
+      replacementText: part.replacementText,
+      source: part.source,
+      ...(part.itemId ? { itemId: part.itemId } : {}),
+      ...(part.toolCallId ? { toolCallId: part.toolCallId } : {}),
+      ...(part.runId ? { runId: part.runId } : {}),
+      ...(afterSequence == null ? {} : { afterSequence }),
+    },
+  };
 }

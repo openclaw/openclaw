@@ -132,6 +132,7 @@ suite.define(() => {
         }
         expect(await historyReads()).toHaveLength(baseline + 1);
         expect(await result.count()).toBe(1);
+        expect(await page.locator(".chat-group.assistant .chat-text").count()).toBe(1);
         expect(await gateway.getSocketCount()).toBe(sockets);
       });
     },
@@ -181,6 +182,9 @@ suite.define(() => {
       await page.locator(".chat-group.user").getByText(followUp, { exact: true }).waitFor();
       await page.locator(".chat-group.assistant").getByText(reply, { exact: true }).waitFor();
       expect(await page.locator(".chat-queue__item").count()).toBe(0);
+      expect(
+        await page.locator(".chat-group.assistant").getByText(reply, { exact: true }).count(),
+      ).toBe(1);
       expect(
         await page.getByText("Working on the previous request.", { exact: true }).count(),
       ).toBe(0);

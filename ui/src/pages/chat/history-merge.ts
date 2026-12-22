@@ -1,5 +1,6 @@
 import {
   createSessionProjection,
+  readAssistantStreamSegmentIdentity,
   readSessionMessageIdentity,
   reduceSessionProjection,
   type SessionMessageIdentity,
@@ -37,7 +38,13 @@ import type { ChatHistoryCursor } from "./chat-history-pagination.ts";
 import { matchesCompactionOperation } from "./chat-progress.ts";
 import { reconcileChatReasoning, type ChatReasoningHost } from "./chat-reasoning.ts";
 import { isPendingSendMessage, transcriptMessageSourceKey } from "./chat-thread-item-identity.ts";
-import { steerTargetRunId } from "./stream-causal-boundary.ts";
+import { steerTargetRunId, streamCausalInterval } from "./stream-causal-boundary.ts";
+import {
+  appendTerminalAssistantMessage,
+  pendingStreamReply,
+  unkeyedStreamFallback,
+  type StreamSettlement,
+} from "./stream-reconciliation.ts";
 import type {
   ChatContextHandoff,
   CompactionStatus,
@@ -63,6 +70,7 @@ type ChatSessionProjectionOwner = ChatComposerScope &
   ChatReasoningHost & {
     sessionKey: string;
     chatMessages: unknown[];
+    lastLocalTerminalReconcile?: StreamSettlement | null;
     chatRunId?: string | null;
     chatHistoryCursor?: ChatHistoryCursor;
     chatSubmissions?: ApplicationChatSubmissions;
@@ -1025,10 +1033,10 @@ export function reduceChatSessionProjection(
       projection = { ...projection, entries, messages: entries.map((entry) => entry.message) };
     }
   }
-  if (
+  const receivedMessages =
     projection.messages !== current.messages &&
-    (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted")
-  ) {
+    (preparedEvent.type === "snapshotLoaded" || preparedEvent.type === "messagePersisted");
+  if (receivedMessages) {
     settleChatFailureEvidence(
       owner,
       scope.sessionKey ?? owner.sessionKey,
@@ -1038,5 +1046,49 @@ export function reduceChatSessionProjection(
     );
   }
   publishChatSessionProjection(owner, projection);
+  // Live messages, cursor updates and full snapshots can all carry the same
+  // receipt. Resolve any remaining provisional parts against the accepted rows.
+  const recent = owner.lastLocalTerminalReconcile;
+  if (
+    receivedMessages &&
+    recent?.phase === "done" &&
+    recent.runId &&
+    recent.sessionKey === owner.sessionKey &&
+    current.entries.some(
+      ({ identity, message }) =>
+        identity?.runId === recent.runId && asNullableRecord(message)?.openclawStreamFallback,
+    )
+  ) {
+    let messages = owner.chatMessages;
+    for (const { identity, message } of projection.entries) {
+      if (
+        identity?.role === "assistant" &&
+        identity.runId === recent.runId &&
+        identity.id &&
+        !identity.isImported &&
+        !readAssistantStreamSegmentIdentity(message)
+      ) {
+        messages = appendTerminalAssistantMessage(messages, message, {
+          persistedRunId: recent.runId,
+        });
+      }
+    }
+    // A partial history receipt can match both the leading text and its
+    // unsaved tail by run ID. Retain the tail until the answer itself arrives.
+    const prefix = recent.pendingReply?.prefix;
+    if (prefix && pendingStreamReply(projection.entries, recent.runId, prefix)) {
+      const runId = recent.runId;
+      const isCurrent = (message: unknown) =>
+        unkeyedStreamFallback(message, runId)?.source === "current";
+      const held = current.messages.findLast(isCurrent);
+      if (held && !messages.some(isCurrent)) {
+        const { end } = streamCausalInterval(messages, recent.runId);
+        messages = messages.toSpliced(end, 0, held);
+      }
+    }
+    if (messages !== owner.chatMessages) {
+      return publishChatSessionProjectionMessages(owner, messages, { scope });
+    }
+  }
   return projection;
 }

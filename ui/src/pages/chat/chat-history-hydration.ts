@@ -66,6 +66,8 @@ import { readChatHistoryCursor, readChatHistoryState } from "./session-message-c
 import { retainPersistedStreamPrefix } from "./stream-causal-boundary.ts";
 import {
   historyReplacedVisibleStream,
+  hasUnscopedHistoryReply,
+  appendTerminalAssistantMessage,
   visibleAssistantStreamParts,
   visibleCurrentAssistantStreamTail,
 } from "./stream-reconciliation.ts";
@@ -612,6 +614,28 @@ export async function hydrateChatHistory(
 
     applyRun(historyProjection.runs, resetStream, observedRunActivity);
     switchTiming?.finish("ok");
+
+    const settled = state.lastLocalTerminalReconcile;
+    const runId = settled?.runId;
+    if (
+      runId &&
+      settled.phase === "done" &&
+      settled.sessionKey === state.sessionKey &&
+      !res.inFlightRun &&
+      res.sessionInfo?.lastRunId === runId &&
+      res.sessionInfo.status === "done" &&
+      hasUnscopedHistoryReply(visibleMessages, previousMessages, runId)
+    ) {
+      state.lastLocalTerminalReconcile = { ...settled, pendingReply: undefined };
+      const reconciled = appendTerminalAssistantMessage(
+        state.chatMessages,
+        visibleMessages.at(-1),
+        { persistedRunId: runId },
+      );
+      if (reconciled !== state.chatMessages) {
+        publishChatSessionProjectionMessages(state, reconciled);
+      }
+    }
 
     return res;
   } catch (err) {

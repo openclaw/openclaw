@@ -18,7 +18,6 @@ import {
   resolveUiDefaultAgentId,
   uiConversationMatches,
 } from "../../lib/sessions/session-key.ts";
-import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -41,12 +40,17 @@ import {
 } from "./run-lifecycle.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
 import {
-  knownStreamCausalInterval,
   persistedSteerTargetRunId,
   replaceChatStream,
+  retainPersistedStreamPrefix,
+  streamCausalInterval,
 } from "./stream-causal-boundary.ts";
 import {
   appendTerminalAssistantMessage,
+  createStreamFallback,
+  isSavedStreamReply,
+  pendingStreamReply,
+  unkeyedStreamFallback,
   terminalMessageReplacesVisibleStream,
 } from "./stream-reconciliation.ts";
 import {
@@ -99,42 +103,6 @@ function resolveGatewayErrorText(
   }
   const messageText = message ? extractText(message)?.trim() : null;
   return messageText || "chat error";
-}
-
-function provisionalReply(message: unknown, runId: string) {
-  const fallback = asRecord(asRecord(message)?.openclawStreamFallback);
-  return fallback?.runId === runId && !fallback.itemId ? fallback : null;
-}
-
-function replaceProvisionalReply(
-  messages: unknown[],
-  runId: string,
-  replacement: unknown,
-  final = false,
-) {
-  let tail = final ? extractText(replacement)?.trim() : null;
-  let insertion: number | undefined;
-  const retained = messages.filter((message, index) => {
-    const part = provisionalReply(message, runId);
-    if (!part) {
-      return true;
-    }
-    if (final && part.source !== "current") {
-      const text = extractText(message)?.trim();
-      if (!text || !tail?.startsWith(text)) {
-        return true;
-      }
-      tail = tail.slice(text.length).trimStart();
-    }
-    insertion ??= index;
-    return false;
-  });
-  if (replacement) {
-    const at = insertion ?? knownStreamCausalInterval(messages, runId)?.end ?? retained.length;
-    const steer = retained.findLastIndex((message) => persistedSteerTargetRunId(message) === runId);
-    retained.splice(Math.max(at, steer + 1), 0, replacement);
-  }
-  return retained;
 }
 
 export function handleChatGatewayEvent(
@@ -304,6 +272,12 @@ export function handleChatGatewayEvent(
       },
     });
   };
+  if (payload.runId && state.chatRunId && state.chatRunId !== payload.runId) {
+    const previous = getChatSessionProjection(state, scope);
+    if (previous.messages.length !== state.chatMessages.length) {
+      publishChatSessionProjectionMessages(state, state.chatMessages, { scope });
+    }
+  }
   const projectedRun =
     payload.runId && payload.state !== "status"
       ? reduceSessionProjectionRunEvent(
@@ -313,8 +287,89 @@ export function handleChatGatewayEvent(
           eventSeq,
         )
       : null;
+  const previousRun = projectedRun?.previousRun;
+  const wasTerminal = previousRun && previousRun.status !== "streaming";
+  const settled = state.lastLocalTerminalReconcile;
+  // Session rows (including history) may finish the run before chat.final.
+  const pending = settled?.pendingReply;
+  const awaitingFinal =
+    pending &&
+    settled.runId === payload.runId &&
+    uiConversationMatches(state, state.sessionKey, settled.sessionKey, settled.agentId);
+  if (awaitingFinal && payload.state === "delta" && payload.runId && !activeRunMatches) {
+    const { runId, seq } = payload;
+    const lastSeq = pending.seq ?? previousRun?.seq;
+    if (
+      !projectedRun ||
+      payload.message == null ||
+      (seq !== undefined && lastSeq !== undefined && seq < lastSeq)
+    ) {
+      return null;
+    }
+    const { entries } = projectedRun.projection;
+    const reply = pendingStreamReply(entries, runId, pending.prefix);
+    if (!reply) {
+      return null;
+    }
+    const replacementText = extractText(payload.message) ?? "";
+    const { prefix } = reply;
+    let text = replacementText;
+    const messages: unknown[] = [];
+    const saved = new Set(
+      entries.filter((entry) => isSavedStreamReply(entry, runId)).map((entry) => entry.message),
+    );
+    for (const message of state.chatMessages) {
+      const part = unkeyedStreamFallback(message, runId);
+      if (
+        part &&
+        (part.source === "current" ||
+          (payload.replace &&
+            typeof part.replacementText === "string" &&
+            (!replacementText.startsWith(part.replacementText) || !part.toolCallId)))
+      ) {
+        continue;
+      }
+      messages.push(message);
+      // A steer can separate a saved preamble from a provisional one. Consume
+      // each retained part in place, even if only the first part still matches.
+      if (text && prefix && (part || saved.has(message))) {
+        const opening = extractText(message);
+        if (opening && prefix.includes(opening)) {
+          text = trimAccumulatedStreamPrefix(text, opening);
+        }
+      }
+    }
+    const visible = text.trim() && !isHiddenAssistantStreamText(text);
+    if (!visible && !payload.replace) {
+      return null;
+    }
+    if (visible) {
+      const { end } = streamCausalInterval(messages, runId);
+      messages.splice(
+        end,
+        0,
+        createStreamFallback(messages, end, {
+          source: "current",
+          runId,
+          text,
+          replacementText,
+          timestamp: Date.now(),
+        }),
+      );
+    }
+    // Republishing a streaming run here invalidates the in-flight history read.
+    state.lastLocalTerminalReconcile = {
+      ...settled,
+      pendingReply: { prefix, seq: seq ?? lastSeq },
+    };
+    publishChatSessionProjectionMessages(state, messages, { scope });
+    return null;
+  }
   if (projectedRun) {
     publishChatSessionProjection(state, projectedRun.projection);
+    if (awaitingFinal && payload.state !== "delta") {
+      state.lastLocalTerminalReconcile = { ...settled, pendingReply: undefined };
+    }
   }
   const terminalRunId = payload.runId ?? state.chatRunId;
   const reconcileOwnedTerminalRun = () => {
@@ -365,12 +420,7 @@ export function handleChatGatewayEvent(
       armLocalTerminalReconcile: hadActiveRunBeforeEvent && activeRunMatches,
     });
   };
-  const previousTerminalRun = projectedRun?.previousRun;
-  if (
-    previousTerminalRun &&
-    previousTerminalRun.status !== "streaming" &&
-    projectedRun.currentRun?.status !== "streaming"
-  ) {
+  if (wasTerminal && projectedRun.currentRun?.status !== "streaming") {
     if (payload.state === "delta") {
       return null;
     }
@@ -384,7 +434,7 @@ export function handleChatGatewayEvent(
         !payload.suppressErrorNotice &&
         diagnosticOwnerRunId === payload.runId &&
         payload.errorMessage?.trim() &&
-        (projectedRun.currentRun?.errorMessage !== previousTerminalRun.errorMessage ||
+        (projectedRun.currentRun?.errorMessage !== previousRun.errorMessage ||
           (errorKind && state.chatRunError?.kind !== errorKind) ||
           (errorKind === "auth_refresh" && state.chatRunError?.provider !== recoveryProvider))
       ) {
@@ -401,86 +451,15 @@ export function handleChatGatewayEvent(
       (payload.state === "final" &&
         (!incomingFinal ||
           isAssistantHeartbeatAckForDisplay(incomingFinal) ||
-          (!hasPrivateDisplay &&
-            hasSessionProjectionAcceptedFinal(previousTerminalRun, incomingFinal))))
+          (!hasPrivateDisplay && hasSessionProjectionAcceptedFinal(previousRun, incomingFinal))))
     ) {
       reconcileOwnedTerminalRun();
       return payload.state;
     }
   }
   if (
-    payload.state === "delta" &&
-    state.chatRunId !== payload.runId &&
-    payload.runId &&
-    state.lastLocalTerminalReconcile?.replyPrefix !== undefined &&
-    state.lastLocalTerminalReconcile.runId === payload.runId
-  ) {
-    const runId = payload.runId;
-    const index = state.chatMessages.findLastIndex(
-      (message) => provisionalReply(message, runId)?.source === "current",
-    );
-    const current = asRecord(state.chatMessages[index]);
-    const fallback = provisionalReply(current, runId);
-    if (
-      payload.replace &&
-      state.chatMessages.some((message) => provisionalReply(message, runId)?.source === "segment")
-    ) {
-      state.lastLocalTerminalReconcile.replyPrefix.current =
-        state.lastLocalTerminalReconcile.replyPrefix.saved;
-    }
-    const replacementText = extractText(payload.message) ?? "";
-    const text = trimAccumulatedStreamPrefix(
-      replacementText,
-      state.lastLocalTerminalReconcile.replyPrefix.current,
-    );
-    if (text.trim() && !isHiddenAssistantStreamText(text)) {
-      if (
-        index < 0 &&
-        state.chatMessages.some(
-          (message) => transcriptRunId(message) === runId && hasTerminalRunOutcome(message, runId),
-        )
-      ) {
-        return null;
-      }
-      const interval = index < 0 ? knownStreamCausalInterval(state.chatMessages, runId) : null;
-      if (index < 0 && state.chatRunId && !interval) {
-        return null;
-      }
-      const insertAt = index < 0 ? (interval?.end ?? state.chatMessages.length) : index;
-      let afterSequence = fallback?.afterSequence;
-      for (let i = insertAt - 1; i >= 0 && afterSequence == null; i--) {
-        afterSequence = readSessionMessageIdentity(state.chatMessages[i])?.sequence;
-      }
-      const updated = {
-        ...current,
-        role: "assistant",
-        content: [{ type: "text", text }],
-        openclawStreamFallback: {
-          ...fallback,
-          source: "current",
-          runId,
-          replacementText,
-          ...(afterSequence == null ? {} : { afterSequence }),
-        },
-      };
-      const messages = payload.replace
-        ? replaceProvisionalReply(state.chatMessages, runId, updated)
-        : state.chatMessages.toSpliced(insertAt, index < 0 ? 0 : 1, updated);
-      publishChatSessionProjectionMessages(state, messages, { scope });
-    } else if (payload.replace) {
-      publishChatSessionProjectionMessages(
-        state,
-        replaceProvisionalReply(state.chatMessages, runId, null),
-        { scope },
-      );
-    }
-    return "delta";
-  }
-  if (
     !state.chatRunId &&
-    (!previousTerminalRun ||
-      previousTerminalRun.status === "streaming" ||
-      projectedRun?.currentRun?.status === "streaming") &&
+    (!wasTerminal || projectedRun?.currentRun?.status === "streaming") &&
     typeof payload.runId === "string" &&
     (payload.state !== "status" || isPendingLocalChatRun(state, payload.runId))
   ) {
@@ -492,30 +471,6 @@ export function handleChatGatewayEvent(
       state.chatRunError = null;
       state.chatStreamStartedAt ??= Date.now();
     }
-  }
-
-  if (state.chatRunId && payload.runId !== state.chatRunId) {
-    if (payload.state === "final") {
-      const finalMessage = normalizedFinalMessage;
-      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        const runId = payload.runId;
-        publishVisibleTerminal(
-          finalMessage,
-          runId
-            ? replaceProvisionalReply(
-                state.chatMessages,
-                runId,
-                rememberLiveTerminalRun(finalMessage, runId),
-                true,
-              )
-            : [...state.chatMessages, finalMessage],
-          runId,
-        );
-        return null;
-      }
-      return "final";
-    }
-    return null;
   }
 
   if (activeRunMatches && displayMessage !== incoming.message) {
@@ -540,6 +495,27 @@ export function handleChatGatewayEvent(
       terminalRunId,
     );
   };
+  if (state.chatRunId && payload.runId !== state.chatRunId) {
+    if (payload.state === "final") {
+      const finalMessage = normalizedFinalMessage;
+      if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
+        const runId = payload.runId;
+        if (
+          runId &&
+          (awaitingFinal ||
+            state.chatMessages.some((message) => unkeyedStreamFallback(message, runId)))
+        ) {
+          publishTerminalStream(finalMessage, state.chatMessages);
+        } else {
+          publishVisibleTerminal(finalMessage, [...state.chatMessages, finalMessage], runId);
+        }
+        return null;
+      }
+      return "final";
+    }
+    return null;
+  }
+
   const publishInterruptedStream = () => {
     publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
     rememberLiveTerminalRun(
@@ -579,6 +555,32 @@ export function handleChatGatewayEvent(
 
   if (payload.state === "delta") {
     const next = payload.message == null ? null : (extractText(payload.message) ?? "");
+    let resumedPrefix: string | undefined;
+    if (
+      payload.runId &&
+      next !== null &&
+      (previousRun?.status === "error" ||
+        (payload.replace && settled?.phase === "interrupted" && settled.runId === payload.runId))
+    ) {
+      const { runId } = payload;
+      const retracted = payload.replace && (!next.trim() || isHiddenAssistantStreamText(next));
+      const retained = state.chatMessages.filter((message) => {
+        const part = unkeyedStreamFallback(message, runId);
+        if (!part) {
+          return true;
+        }
+        if (retracted || part.source !== "segment") {
+          return false;
+        }
+        if (typeof part.replacementText === "string" && next.startsWith(part.replacementText)) {
+          resumedPrefix = part.replacementText;
+        }
+        return true;
+      });
+      if (retained.length !== state.chatMessages.length) {
+        publishChatSessionProjectionMessages(state, retained, { scope });
+      }
+    }
     if (
       payload.runId &&
       payload.runId === state.chatRunId &&
@@ -604,25 +606,15 @@ export function handleChatGatewayEvent(
       } else if (!hidden) {
         state.chatStream = next;
       }
+      if (resumedPrefix) {
+        retainPersistedStreamPrefix(state, resumedPrefix);
+      }
     }
   } else if (payload.state === "final") {
     if (!authoritativeTerminalMatches || hasPrivateDisplay) {
       const finalMessage = normalizedFinalMessage;
       if (finalMessage && !isAssistantHeartbeatAckForDisplay(finalMessage)) {
-        if (
-          payload.runId &&
-          state.lastLocalTerminalReconcile?.runId === payload.runId &&
-          state.lastLocalTerminalReconcile.replyPrefix !== undefined
-        ) {
-          const live = rememberLiveTerminalRun(finalMessage, payload.runId);
-          publishVisibleTerminal(
-            finalMessage,
-            replaceProvisionalReply(state.chatMessages, payload.runId, live, true),
-            payload.runId,
-          );
-        } else {
-          publishTerminalStream(finalMessage, materializeVisibleStream());
-        }
+        publishTerminalStream(finalMessage, materializeVisibleStream());
       } else {
         publishChatSessionProjectionMessages(state, materializeVisibleStream(), { scope });
       }
