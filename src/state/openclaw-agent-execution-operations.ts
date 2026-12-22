@@ -355,9 +355,21 @@ async function loadAgentArchiveOperations() {
 }
 
 async function loadSessionColdOperations() {
-  const { prepareColdSweepNavigationInDatabase, sweepSessionColdInTransaction } =
-    await import("../config/sessions/session-cold-storage-worker.js");
+  const {
+    prepareColdSweepNavigationInDatabase,
+    sweepSessionColdInTransaction,
+    writeSessionColdCleanupMarksInTransaction,
+  } = await import("../config/sessions/session-cold-storage-worker.js");
   return {
+    "session.cold.markCleanup": (
+      verdicts: Parameters<typeof writeSessionColdCleanupMarksInTransaction>[1],
+      { writeTransaction, admit },
+    ) =>
+      writeTransaction("session.cold.markCleanup", "Cold transcript cleanup", (database) => {
+        writeSessionColdCleanupMarksInTransaction(database, verdicts);
+        admit("commit");
+        return true;
+      }),
     "session.cold.sweep": (
       input: { sessionId: string; afterSeq?: number; maxRows: number },
       { open, writeTransaction, admit },
@@ -599,6 +611,7 @@ export function createAgentWorkerOperationLoaders(
     "trajectory.archive.ack": loadAgentTrajectoryOperations,
     "session.archives.preparePublication": loadAgentArchiveOperations,
     "session.archives.recordPublication": loadAgentArchiveOperations,
+    "session.cold.markCleanup": loadSessionColdOperations,
     "session.cold.sweep": loadSessionColdOperations,
     "session.transcript.initialize": loadAgentTranscriptOperations,
     "session.transcript.rawDelta.read": loadAgentTranscriptReadOperations,

@@ -4,6 +4,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import * as snapshots from "../../infra/sqlite-transaction.js";
+import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import {
   closeOpenClawAgentDatabasesAsync,
@@ -232,6 +234,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     seedFileArchives(fixture, archiveIds("discovery", 200));
     const observed = observeCleanupDiscovery();
     const mutations = vi.spyOn(coldMutations, "runColdMutation");
+    const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     const verdicts = () =>
       mutations.mock.calls.flatMap(([plan]) =>
         plan.kind === "cold-maintain" ? [plan.cleanupMarks?.verdicts.length ?? 0] : [],
@@ -241,6 +244,7 @@ describe("cold cleanup discovery after a clean pass", () => {
     expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
     expect(observed.scans).toEqual([128, 73]);
     expect(verdicts()).toEqual([128, 73]);
+    expect(workers).not.toHaveBeenCalled();
     expect(
       fixture
         .database()
@@ -266,6 +270,37 @@ describe("cold cleanup discovery after a clean pass", () => {
     expect(observed.passes.map(({ archives }) => archives)).toEqual([128, 73]);
     expect(observed.scans).toEqual([0, 1]);
     expect(leftoverPayload(fixture, "discovery-0150")).toBeNull();
+  });
+
+  it("rolls back clean marks if maintenance is retired at commit and retries the same page", async () => {
+    const fixture = await createFixture("retired");
+    seedFileArchives(fixture, archiveIds("retired", 3));
+    const verified = () =>
+      fixture
+        .database()
+        .prepare("SELECT count(verified_rule) AS count FROM session_transcript_cold_cleanup_marks")
+        .get();
+    let retired = false;
+    const probe = sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+      if (request.stage === "commit") {
+        retired = true;
+      }
+      admit(request, grant);
+    });
+    await expect(
+      runSessionColdStorageMaintenance({
+        config: maintenanceConfig(fixture.options.path),
+        assertCurrent() {
+          if (retired) {
+            throw new Error("cleanup retired at commit");
+          }
+        },
+      }),
+    ).rejects.toThrow("cleanup retired at commit");
+    probe.mockRestore();
+    expect(verified()).toEqual({ count: 0 });
+    await fixture.maintain();
+    expect(verified()).toEqual({ count: 4 });
   });
 
   it("creates the mark table on first use in a store upgraded without it", async () => {

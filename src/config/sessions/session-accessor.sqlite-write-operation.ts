@@ -40,6 +40,7 @@ export type SqliteSessionWriteOperation =
   | "session.reclamation.prepare"
   | "session.reclamation.retain"
   | "session.reclamation.worker-commit"
+  | "session.cold.markCleanup"
   | "session.cold.sweep"
   | "session.transcript.batch"
   | "session.transcript.branch"

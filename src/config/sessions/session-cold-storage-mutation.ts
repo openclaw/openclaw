@@ -145,7 +145,29 @@ export async function runColdMutation(
             source,
             signal,
           );
-        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+        if (plan.kind === "cold-maintain" && (!plan.cleanupMarks || execution)) {
+          if (plan.cleanupMarks && execution) {
+            const { verdicts } = plan.cleanupMarks;
+            const admitted = createSessionWorkerExecutionSource(
+              assertAllowed,
+              "Cold transcript cleanup retired",
+              source.readCustody,
+            );
+            const marked = await runExclusiveSqliteSessionWrite(
+              plan.databaseOptions,
+              () =>
+                execution.runExisting(admitted, (worker) =>
+                  worker.execute({ type: "session.cold.markCleanup", input: verdicts }, { signal }),
+                ),
+              "session.cold.markCleanup",
+              { kind: plan.kind },
+              cleanupBudget ?? "worker",
+              signal,
+            );
+            if (!marked) {
+              throw new Error("Cold transcript cleanup lost its database");
+            }
+          }
           await reclaimFreePages();
           return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
         }
