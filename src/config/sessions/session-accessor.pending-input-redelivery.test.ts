@@ -120,6 +120,7 @@ const attempt = (
   text = "what is in this photo?",
   reclaimCancelledSourceTurn = true,
   messageId = "42",
+  senderId?: string,
 ) => {
   const recorder = createUserTurnTranscriptRecorder({
     reclaimCancelledSourceTurn,
@@ -130,6 +131,7 @@ const attempt = (
     }),
     input: {
       text,
+      ...(senderId ? { sender: { id: senderId } } : {}),
       idempotencyKey: buildChannelSourceTurnId({
         provider,
         conversationId: "111",
@@ -140,8 +142,13 @@ const attempt = (
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
-const failFirstAppend = async (media?: MediaFact[], endCause?: "user-stop", reclaim = true) => {
-  const original = attempt("ingress-attempt-1", media, undefined, reclaim);
+const failFirstAppend = async (
+  media?: MediaFact[],
+  endCause?: "user-stop",
+  reclaim = true,
+  text?: string,
+) => {
+  const original = attempt("ingress-attempt-1", media, text, reclaim);
   expect(await original.stage()).toBe(true);
   transcriptFault.enable();
   const failure = await original.recorder.persistApproved().catch((error: unknown) => error);
@@ -244,6 +251,82 @@ it("rejects changed bytes, order, metadata, quote or caption without modifying t
   const retry = await answer([a, b, quote]);
   await retry.recorder.persistApproved();
   await settleUserTurnPendingInput(retry.recorder);
+});
+
+const voice = async (bytes = "OggS") => {
+  const saved = await saveMediaBuffer(Buffer.from(bytes), "audio/ogg", "inbound");
+  return {
+    path: saved.path,
+    url: saved.path,
+    kind: "audio",
+    contentType: "audio/ogg",
+    transcribed: true,
+  } as const;
+};
+
+it("keeps the accepted voice transcript when redelivery transcribes the same audio differently", async () => {
+  const original = await voice();
+  const first = "Transcript:\nCheck the booking";
+  const changed = "Transcript:\nCheck the booking.";
+  const receipt = await failFirstAppend([original], undefined, true, first);
+  await unlink(original.path);
+  const fresh = await voice();
+  const restore = vi.fn();
+  const voiceRedelivery = { transcript: "Check the booking.", restore };
+  const stageVoice = (runId: string, media: MediaFact, text = changed, senderId?: string) => {
+    const { recorder } = attempt(runId, [media], text, true, "42", senderId);
+    return recorder.stageApproved!({ runId, assertCurrent: () => {}, voiceRedelivery });
+  };
+  await expect(stageVoice("other-audio", await voice("abcd"))).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("caption", fresh, changed + "\n\nTyped caption")).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(attempt("unmarked", [fresh], changed).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("metadata", { ...fresh, fileName: "changed.ogg" })).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  await expect(stageVoice("different-sender", fresh, changed, "another-sender")).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(restore).not.toHaveBeenCalled();
+  expect(storedRow()).toEqual(receipt);
+  const retry = attempt("retry", [fresh], changed);
+  expect(
+    await retry.recorder.stageApproved!({
+      runId: "retry",
+      assertCurrent: () => {},
+      voiceRedelivery,
+    }),
+  ).toBe(true);
+  expect(restore).toHaveBeenCalledExactlyOnceWith("Check the booking");
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+  const events = (await loadTranscriptEvents(scope())).filter(
+    (event) => isRecord(event) && event.type === "message",
+  );
+  expect(events).toMatchObject([
+    { message: { content: first, __openclaw: { media: [{ path: fresh.path }] } } },
+  ]);
+});
+
+it("does not restore a voice transcript after an explicit stop", async () => {
+  const media = [await voice()];
+  const receipt = await failFirstAppend(media, "user-stop", true, "Transcript:\nStop here");
+  const retry = attempt("retry", media, "Transcript:\nStop here.");
+  const restore = vi.fn();
+  await expect(
+    retry.recorder.stageApproved!({
+      runId: "retry",
+      assertCurrent: () => {},
+      voiceRedelivery: { transcript: "Stop here.", restore },
+    }),
+  ).rejects.toThrow("idempotency key conflicts");
+  expect(restore).not.toHaveBeenCalled();
+  expect(storedRow()).toEqual(receipt);
 });
 
 it("never reopens a stopped media source turn", async () => {
