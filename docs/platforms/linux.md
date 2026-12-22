@@ -346,9 +346,9 @@ TimeoutStopSec=90
 Use `330` for the full drain at the cost of slower shutdowns. Then run
 `sudo systemctl daemon-reload`.
 
-WSL forces shutdown after 10 seconds by default. Set `initTimeout` in
-`/etc/wsl.conf` to at least `90000` ms for 90 seconds or `330000` for the full
-drain. Changes apply on the next start:
+WSL defaults to 10 seconds. In `/etc/wsl.conf`, set `initTimeout` to `90000` ms
+for 90 seconds or `330000` for 330 seconds. Changes apply on restart. Windows
+can stop the VM sooner.
 
 ```ini
 [boot]
