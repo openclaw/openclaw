@@ -11,6 +11,8 @@ Tailscale Serve gives your Gateway one HTTPS URL, `https://<host>.<tailnet>.ts.n
 
 If you need a public URL, use [Tailscale Funnel](/gateway/tailscale#public-internet-funnel-%2B-shared-password) instead. Funnel is public, and OpenClaw requires password auth for it.
 
+Using Headscale or your own HTTPS certificate? Follow [Headscale and external HTTPS](/gateway/tailscale#headscale-and-external-https) for a private reverse-proxy setup.
+
 ## Before you begin
 
 You need:
