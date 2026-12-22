@@ -310,6 +310,7 @@ it.runIf(process.platform === "linux").each(["native", "unsupported"] as const)(
     const movedDirectories = [...directoryResults.values()].filter(
       ({ transition }) => transition === "committed",
     ).length;
+    expect(movedDirectories).toBe(publicationMode === "native" ? 2 : 0);
     expect(legacyPublications).toHaveLength(16 - 4 * movedDirectories);
     expect(imported.totals).toMatchObject({
       issues: 0,
