@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, beforeAll, expect, it } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesItem } from "../../test/helpers/openai-responses-item.test-support.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
@@ -18,6 +18,7 @@ import { buildMockOpenAiResponsesProvider } from "./test-openai-responses-model.
 
 const PROVIDER_TIMEOUT_SECONDS: number | undefined = 2;
 const TURN_TIMEOUT_MS = 90_000;
+const GATEWAY_STARTUP_TIMEOUT_MS = 180_000;
 const PRIMARY = "silent-primary";
 const BACKUP = "steady-backup";
 const ANSWER = "The note was saved once.";
@@ -27,6 +28,10 @@ type Scenario = {
   route: "chat" | "scheduled";
   toolOutlivesRun?: boolean;
 };
+
+beforeAll(async () => {
+  await import("./server-start.js");
+}, GATEWAY_STARTUP_TIMEOUT_MS);
 
 afterEach(resetGatewayTestState);
 
@@ -209,11 +214,11 @@ async function runSilentTurn(scenario: Scenario, signal: AbortSignal) {
 
 it.each(["chat", "scheduled"] as const)(
   "finishes a %s turn on the backup when the model goes silent after a tool",
-  { timeout: TURN_TIMEOUT_MS + 60_000 },
+  { timeout: TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS },
   async (route) => {
     const outcome = await runSilentTurn(
       { route, backup: "answers" },
-      AbortSignal.timeout(TURN_TIMEOUT_MS + 30_000),
+      AbortSignal.timeout(TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS),
     );
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY, PRIMARY, PRIMARY, BACKUP]);
@@ -225,11 +230,11 @@ it.each(["chat", "scheduled"] as const)(
 
 it.each(["silent", "none"] as const)(
   "stops with one plain sentence when every model stays silent (backup: %s)",
-  { timeout: TURN_TIMEOUT_MS + 60_000 },
+  { timeout: TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS },
   async (backup) => {
     const outcome = await runSilentTurn(
       { route: "chat", backup },
-      AbortSignal.timeout(TURN_TIMEOUT_MS + 30_000),
+      AbortSignal.timeout(TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS),
     );
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual(
@@ -246,11 +251,11 @@ it.each(["silent", "none"] as const)(
 
 it(
   "does not replay or hand off a tool whose outcome is unknown",
-  { timeout: TURN_TIMEOUT_MS + 60_000 },
+  { timeout: TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS },
   async () => {
     const outcome = await runSilentTurn(
       { route: "chat", backup: "answers", toolOutlivesRun: true },
-      AbortSignal.timeout(TURN_TIMEOUT_MS + 30_000),
+      AbortSignal.timeout(TURN_TIMEOUT_MS + GATEWAY_STARTUP_TIMEOUT_MS),
     );
     expect(outcome.effects).toEqual(["ran"]);
     expect(outcome.models).toEqual([PRIMARY]);
