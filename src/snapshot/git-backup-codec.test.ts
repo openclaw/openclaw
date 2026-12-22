@@ -26,6 +26,24 @@ const restore = (
   target = targetPath,
 ) => restoreGitBackupDirectory({ sourcePath: outputPath, targetPath: target, expectedIdentity });
 
+it("restores only the generic store schema even when table names overlap the agent schema", async () => {
+  withDatabase(sourcePath, (source) => {
+    source.exec(`
+      PRAGMA user_version = 1;
+      CREATE TABLE conversations(id INTEGER PRIMARY KEY, subject TEXT NOT NULL);
+      INSERT INTO conversations VALUES (7, 'Renewal');
+    `);
+  });
+  const identity = { role: "generic", id: "crm" } as const;
+  await dump(identity);
+  await restore(identity);
+  expectDatabaseRows(targetPath, {
+    "SELECT type, name FROM sqlite_master": [{ type: "table", name: "conversations" }],
+    "SELECT * FROM conversations": [{ id: 7, subject: "Renewal" }],
+    "PRAGMA user_version": [{ user_version: 1 }],
+  });
+});
+
 it("restores historical agent data without migration and rejects incompatible version manifests", async () => {
   // Latest stable 2026.10.2 persisted schema 24; pin the shipped data contract.
   const version = 24;

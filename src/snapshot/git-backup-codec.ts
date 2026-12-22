@@ -34,6 +34,7 @@ import {
 } from "../state/openclaw-state-db-schema-version.js";
 import { getOpenClawStateRuntimeSchema } from "../state/openclaw-state-schema-compatibility.js";
 import { gitBackupRedaction, redactGitBackupRow } from "./git-backup-sanitizer.js";
+import { decodeSqliteValue } from "./git-backup-value.js";
 import { hashSnapshotArtifact } from "./manifest.js";
 import { buildSnapshotValidator } from "./openclaw-snapshot-copy.js";
 import { assertFreshRestoreTarget, assertNoSqliteSidecarsSync } from "./restore-paths.js";
@@ -443,27 +444,6 @@ function schemaObjectName(statement: string, kind: "table" | "virtual"): string 
   return match?.[1] ? unquoteSqlIdentifier(match[1]) : undefined;
 }
 
-function decodeSqliteValue(value: unknown): null | string | number | bigint | Buffer {
-  if (value === null || typeof value === "string" || typeof value === "number") {
-    return value;
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Git backup row contains an invalid encoded value.");
-  }
-  const record = value as Record<string, unknown>;
-  if (Object.keys(record).length === 1 && typeof record.$int === "string") {
-    return BigInt(record.$int);
-  }
-  if (
-    Object.keys(record).length === 1 &&
-    typeof record.$hex === "string" &&
-    /^(?:[a-f0-9]{2})*$/u.test(record.$hex)
-  ) {
-    return Buffer.from(record.$hex, "hex");
-  }
-  throw new Error("Git backup row contains an invalid encoded object.");
-}
-
 function validateRestoredOwner(
   database: DatabaseSync,
   databasePath: string,
@@ -675,8 +655,11 @@ export async function restoreGitBackupDirectory(params: {
     const ownerSchema =
       restoreIdentity.role === "global"
         ? getOpenClawStateRuntimeSchema({ includeVersionLazyAdditiveTables: false })
-        : getOpenClawAgentMigrationSchema(manifest.userVersion);
+        : restoreIdentity.role === "agent"
+          ? getOpenClawAgentMigrationSchema(manifest.userVersion)
+          : undefined;
     if (
+      ownerSchema &&
       restoreIdentity.role === "global" &&
       readStateSchemaContentVersion(database) < OPENCLAW_STATE_SCHEMA_VERSION
     ) {
@@ -688,10 +671,10 @@ export async function restoreGitBackupDirectory(params: {
           database.exec(extractSqliteTableSchema(ownerSchema, table));
         }
       }
-    } else {
+    } else if (ownerSchema) {
       database.exec(ownerSchema);
     }
-    if (restoreIdentity.role === "agent") {
+    if (restoreIdentity.role === "agent" && ownerSchema) {
       // Index definitions can improve without a schema-version bump. Normalize
       // derived indexes only in private staging; rows and version markers stay intact.
       repairCanonicalSqliteIndexes(database, stagedPath, ownerSchema);
