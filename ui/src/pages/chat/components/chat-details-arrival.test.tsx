@@ -624,7 +624,7 @@ it("does not resume edited, independently re-paused, or newly restricted jobs", 
     job.configRevision = "after-pause";
     return job;
   });
-  const { gateway } = automationGateway(request, ["operator.write"]);
+  const { gateway, publish } = automationGateway(request, ["operator.write"]);
   const view = mountDetails({ pullRequestsGateway: gateway });
   await advance();
   view.getByRole("button", { name: /Pause all/ }).click();
@@ -648,7 +648,14 @@ it("does not resume edited, independently re-paused, or newly restricted jobs", 
   ).toEqual([{ id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
   expect(view.getByRole("alert").textContent).toMatch(/resume/);
   const restricted = jobs.find((job) => job.id === "restricted")!;
+  jobs.splice(jobs.indexOf(restricted), 1);
+  publish({ ...gateway.snapshot, client: createTestGatewayClient(request) });
+  await advance();
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
   restricted.canManage = true;
+  jobs.push(restricted);
+  publish({ ...gateway.snapshot, client: createTestGatewayClient(request) });
+  await advance();
   request.mockClear();
   view.getByRole("button", { name: /Resume/ }).click();
   await advance();

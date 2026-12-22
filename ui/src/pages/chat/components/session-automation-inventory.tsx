@@ -49,18 +49,11 @@ function sessionPauses(scope: ReturnType<typeof gatewayPresentationScope>, key: 
       if (!group) {
         return;
       }
-      const missing = new Set(group.keys());
       for (const job of rows) {
-        if (
-          !job.enabled &&
-          !job.autoDisabled &&
-          group.get(job.id)?.updatedAtMs === job.updatedAtMs
-        ) {
-          missing.delete(job.id);
+        const saved = group.get(job.id);
+        if (saved && (job.enabled || job.autoDisabled || saved.updatedAtMs !== job.updatedAtMs)) {
+          forget(job.id);
         }
-      }
-      for (const id of missing) {
-        forget(id);
       }
     },
   };
@@ -277,7 +270,14 @@ export function createSessionAutomationInventory(
       return false;
     }
     if (action === "resume") {
-      return Boolean(pausedTogether?.jobs()?.size);
+      const group = pausedTogether?.jobs();
+      return Boolean(
+        group &&
+        sessionJobs()?.some(
+          (job) =>
+            !job.enabled && !job.autoDisabled && group.get(job.id)?.updatedAtMs === job.updatedAtMs,
+        ),
+      );
     }
     return (
       sessionJobs()?.some(
