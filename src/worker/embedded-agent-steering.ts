@@ -21,6 +21,7 @@ type WorkerTurnSteeringInput =
       steerIdentity: string;
       text: string;
       runtimeContext?: RuntimeContextFragment[];
+      steeringTiming?: "after-tool";
     }
   | { kind: "withdraw"; steerIdentity: string };
 
@@ -66,6 +67,7 @@ export function createWorkerTurnSteeringSource(params: {
             kind: "steer",
             steerIdentity: payload.steerIdentity,
             text: "text" in payload ? payload.text : "",
+            ...("steeringTiming" in payload ? { steeringTiming: payload.steeringTiming } : {}),
             ...("runtimeContext" in payload && payload.runtimeContext
               ? { runtimeContext: payload.runtimeContext }
               : {}),
@@ -191,6 +193,7 @@ export async function runSteerableWorkerPrompt(
           states.set(steerIdentity, "queued");
           receipt?.(steerIdentity, "queued");
         },
+        input.steeringTiming,
       )
       .catch((error: unknown) => {
         // Queued then unconfirmed: its committed row or the terminal decides the outcome.

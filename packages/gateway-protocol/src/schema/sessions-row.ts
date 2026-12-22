@@ -179,6 +179,8 @@ export const SessionRowSchema = Type.Object(
     archiveReason: Type.Optional(SessionEntryArchiveReasonSchema),
     pinned: Type.Optional(Type.Boolean()),
     sidebarRoot: Type.Optional(Type.Boolean()),
+    sidebarParentHidden: Type.Optional(Type.Boolean()),
+    sidebarParentKey: Type.Optional(Type.String()),
     pinnedAt: Type.Optional(Type.Number()),
     snoozedUntil: Type.Optional(Type.Number()),
     snoozedAt: Type.Optional(Type.Number()),
@@ -204,6 +206,12 @@ export const SessionRowSchema = Type.Object(
     controlOwnerSessionKey: Type.Optional(Type.String()),
     childOwnerSessionKeys: Type.Optional(Type.Array(NonEmptyString, { maxItems: 2 })),
     childSessions: Type.Optional(Type.Array(Type.String())),
+    sidebarMoves: Type.Optional(
+      Type.Object(
+        { added: Type.Array(Type.String()), removed: Type.Array(Type.String()) },
+        { additionalProperties: false },
+      ),
+    ),
     forkedFromParent: Type.Optional(Type.Boolean()),
     spawnDepth: Type.Optional(Type.Number()),
     subagentRole: Type.Optional(Type.Union([Type.Literal("orchestrator"), Type.Literal("leaf")])),
@@ -262,7 +270,11 @@ export const SessionRowSchema = Type.Object(
       ]),
     ),
     createdSurface: Type.Optional(
-      Type.Union([Type.Literal("plugin-dock"), Type.Literal("github-publication")]),
+      Type.Union([
+        Type.Literal("plugin-dock"),
+        Type.Literal("github-publication"),
+        Type.Literal("side-chat"),
+      ]),
     ),
     createdActor: Type.Optional(SessionCreatedActorSchema),
     owner: Type.Optional(SessionOwnerSchema),

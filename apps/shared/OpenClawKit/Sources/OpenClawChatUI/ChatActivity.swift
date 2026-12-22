@@ -48,7 +48,8 @@ struct ChatActivityChild: Equatable, Identifiable {
         default: break
         }
         if row.subagentRunState == "paused" { return row.hasActiveRun == true ? .working : .waiting }
-        if row.status == "waiting" || row.status == "paused" { return .waiting }
+        if row.status == "waiting" || row.status == "paused" ||
+            (row.hasActiveRun != true && row.yieldWaitReasons?.isEmpty == false) { return .waiting }
         switch row.status {
         case "done", "completed":
             if row.hasActiveRun == true || row.subagentRunState == "active" { return .working }
@@ -112,6 +113,12 @@ struct ChatActivityChild: Equatable, Identifiable {
 /// Membership belongs to the current chat, not to the last page of the session picker.
 struct ChatActivityChildren {
     enum Load { case pending, complete, failed }
+    enum Source: Equatable {
+        case partial
+        case complete
+        case event(starting: String?)
+    }
+
     var load: Load = .pending
     var completedRequest: OpenClawChatViewModel.ActivityChildrenRequest?
     var revision = 0
@@ -125,7 +132,7 @@ struct ChatActivityChildren {
         page: [OpenClawChatSessionEntry],
         parentKey: String,
         advertised: [String],
-        retainingDerivedTitles: Bool = true)
+        source: Source = .partial)
     {
         let keys = Set(advertised)
         for row in page where row.key != parentKey {
@@ -133,13 +140,13 @@ struct ChatActivityChildren {
                 ?? (keys.contains(row.key) || self.rows[row.key] != nil)
             if belongs || self.rows[row.key] != nil {
                 var row = row
-                if retainingDerivedTitles, row.derivedTitle == nil, let held = self.rows[row.key],
+                if source == .partial, row.derivedTitle == nil, let held = self.rows[row.key],
                    let id = row.sessionId, id == held.sessionId,
                    row.label == held.label, row.displayName == held.displayName, row.subject == held.subject
                 {
                     row.derivedTitle = held.derivedTitle
                 }
-                self.accept(row, belongs: belongs, fromPage: true)
+                self.accept(row, belongs: belongs, source: source)
             }
         }
         // Absence from a bounded page is not a deletion.
@@ -151,7 +158,7 @@ struct ChatActivityChildren {
             self.rows = self.rows.filter { keys.contains($0.key) }
         }
         for row in list.rows {
-            self.accept(row, belongs: true)
+            self.accept(row, belongs: true, source: list.isComplete ? .complete : .partial)
         }
         self.load = list.isComplete ? .complete : .failed
     }
@@ -160,27 +167,103 @@ struct ChatActivityChildren {
         self.rows.removeValue(forKey: key)
     }
 
-    private mutating func accept(_ row: OpenClawChatSessionEntry, belongs: Bool, fromPage: Bool = false) {
+    private mutating func accept(_ row: OpenClawChatSessionEntry, belongs: Bool, source: Source) {
         var row = row
         var knownChild = false
-        if let held = self.rows[row.key], held.sessionId == row.sessionId {
+        if let held = self.rows[row.key], row.sessionId == nil || held.sessionId == row.sessionId {
             if let previous = held.updatedAt, let incoming = row.updatedAt, previous > incoming { return }
             if belongs, !row.isArchived, row.swarmGroupId == nil {
-                if let start = held.startedAt, let incoming = row.startedAt, incoming < start,
-                   let end = row.endedAt, end < start { return }
-                knownChild = fromPage && held.sessionId != nil
-                if knownChild, row.subagentRunState == nil {
-                    let sameTurn = row.startedAt == held.startedAt && row.endedAt == held.endedAt &&
-                        row.status == held.status && row.hasActiveRun == held.hasActiveRun
-                    if sameTurn || held.subagentRunState == "paused" {
-                        row.subagentRunState = held.subagentRunState
-                    }
-                }
+                knownChild = source != .complete && held.sessionId != nil
+                guard let merged = Self.reconcile(row, with: held, source: source) else { return }
+                row = merged
             }
         }
         let isSubagent = knownChild || row.subagentRunState != nil || row.classification == "subagent" ||
             ChatSessionSidebarModel.isSidebarRun(row.key)
         self.rows[row.key] = belongs && isSubagent && !row.isArchived && row.swarmGroupId == nil ? row : nil
+    }
+
+    private static func reconcile(
+        _ row: OpenClawChatSessionEntry,
+        with held: OpenClawChatSessionEntry,
+        source: Source) -> OpenClawChatSessionEntry?
+    {
+        if let start = held.startedAt {
+            if let end = row.endedAt, end < start { return nil }
+            if let incoming = row.startedAt, incoming < start, row.endedAt == nil { return nil }
+        }
+        var row = row
+        row.sessionId = row.sessionId ?? held.sessionId
+        row.createdAt = row.createdAt ?? held.createdAt
+        let previous = ChatActivityChild.state(of: held)
+        let incoming = ChatActivityChild.state(of: row)
+        if previous.isFinished {
+            return Self.afterCompletion(row, state: incoming, previous: held, source: source)
+        }
+        if held.status == "queued", held.startedAt == nil, let previousEnd = held.endedAt {
+            if incoming.isFinished, let end = row.endedAt, end <= previousEnd { return nil }
+            if !incoming.isFinished, (row.startedAt ?? 0) <= previousEnd {
+                guard row.status == "queued" else { return nil }
+                row.startedAt = nil
+                row.endedAt = previousEnd
+                row.runtimeMs = nil
+                row.lastRunId = nil
+            }
+        }
+        if incoming.isFinished, let last = row.lastRunId, let ids = held.activeRunIds,
+           !ids.isEmpty, !ids.contains(last),
+           held.startedAt == nil || row.startedAt == nil || row.startedAt == held.startedAt { return nil }
+        row.startedAt = row.startedAt ?? held.startedAt
+        if source == .partial, row.status == "queued", held.status == "queued", row.startedAt == held.startedAt {
+            row.activeRunIds = row.activeRunIds ?? held.activeRunIds
+        }
+        if source != .complete, row.subagentRunState == nil {
+            if held.subagentRunState == "paused" || row.hasActiveSubagentRun == nil {
+                row.subagentRunState = held.subagentRunState
+            }
+            if row.startedAt == held.startedAt, row.hasActiveSubagentRun == nil {
+                row.hasActiveSubagentRun = held.hasActiveSubagentRun
+                if incoming == .done, previous == .waiting || previous == .queued {
+                    row.yieldWaitReasons = row.yieldWaitReasons ?? held.yieldWaitReasons
+                    if row.endedAt == nil, row.lastRunId == nil { row.status = held.status }
+                }
+            }
+        }
+        if row.lastRunId == nil, let ids = held.activeRunIds, ids.count == 1,
+           ChatActivityChild.state(of: row).isFinished { row.lastRunId = ids.first }
+        return row
+    }
+
+    private static func afterCompletion(
+        _ row: OpenClawChatSessionEntry,
+        state: ChatActivityChild.State,
+        previous: OpenClawChatSessionEntry,
+        source: Source) -> OpenClawChatSessionEntry?
+    {
+        var row = row
+        if state.isFinished {
+            row.startedAt = row.startedAt ?? previous.startedAt
+            if row.startedAt == previous.startedAt {
+                row.lastRunId = row.lastRunId ?? previous.lastRunId
+                row.endedAt = row.endedAt ?? previous.endedAt
+            }
+            return row
+        }
+        let activeIDs = row.activeRunIds ?? []
+        if let last = previous.lastRunId, activeIDs.contains(last) { return nil }
+        let boundary = previous.endedAt ?? previous.startedAt ?? previous.updatedAt
+        if (row.startedAt ?? 0) <= (boundary ?? .greatestFiniteMagnitude) {
+            if activeIDs.isEmpty {
+                guard source == .complete, row.status == "queued", row.hasActiveRun == true else { return nil }
+            } else if previous.lastRunId == nil {
+                guard case let .event(starting: id?) = source, activeIDs.contains(id) else { return nil }
+            }
+            row.startedAt = nil
+        }
+        row.endedAt = row.status == "queued" && row.startedAt == nil ? previous.endedAt : nil
+        row.runtimeMs = nil
+        row.lastRunId = nil
+        return row
     }
 }
 

@@ -4,7 +4,17 @@ import type OpenAI from "openai";
 import { getEnvApiKey } from "../env-api-keys.js";
 import { getAiTransportHost } from "../host.js";
 import { codeModeToolSurfaceObserver, providerToolResultObserver } from "../provider-options.js";
-import { PROVIDER_STATE_SCOPE, PROVIDER_STATE_SOURCE } from "../provider-types.js";
+import {
+  projectProviderMessages,
+  supportsResponsesAudioInput,
+} from "../provider-transcript-transform.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  PROVIDER_STATE_SCOPE,
+  PROVIDER_STATE_SOURCE,
+  resolveProviderContext,
+} from "../provider-types.js";
 import { resolveAzureDeploymentNameFromMap } from "../providers/azure-deployment-map.js";
 import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
@@ -34,7 +44,10 @@ import {
   safeDebugValue,
   summarizeResponsesPayload,
 } from "./openai-responses-debug.js";
-import { supportsNativeOpenAIResponsesEndpoint } from "./openai-responses-endpoint.js";
+import {
+  supportsNativeOpenAIResponsesEndpoint,
+  hasPersistentReasoningRoute,
+} from "./openai-responses-endpoint.js";
 import {
   isTimingItem,
   preserveCompactedTransition,
@@ -236,17 +249,12 @@ function createResponsesTransportExecutor(config: {
             delete params.top_p;
           }
           params = sanitizeResponsesImagePayload(params);
-          if (
-            !persistent &&
-            nativeEndpoint &&
-            Array.isArray(params.input) &&
-            params.input.some(isTimingItem)
-          ) {
+          if (!persistent && Array.isArray(params.input) && params.input.some(isTimingItem)) {
             params.input = params.input.filter((item) => !isTimingItem(item));
           }
           if (persistent) {
             if (
-              !nativeEndpoint ||
+              (!nativeEndpoint && !hasPersistentReasoningRoute(model)) ||
               params.model !== model.id ||
               params.previous_response_id ||
               params.multi_agent?.enabled ||
@@ -255,7 +263,7 @@ function createResponsesTransportExecutor(config: {
               "background" in params
             ) {
               throw new Error(
-                "Persistent requires direct GPT-6.3 Astra Responses. Choose a fixed effort for this route.",
+                "Persistent requires a supported GPT-6.3 Astra Responses route. Choose a fixed effort instead.",
               );
             }
             Object.assign(params, {
@@ -296,11 +304,27 @@ function createResponsesTransportExecutor(config: {
           }
           return params;
         };
-        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, requestContext = context) =>
+        let requestContext = context;
+        if (
+          responsesOptions?.[PROVIDER_CONTEXT_HANDOFF] &&
+          supportsResponsesAudioInput(model.api, responsesOptions[PROVIDER_MODEL_INPUT])
+        ) {
+          const providerContext = await resolveProviderContext(context, responsesOptions);
+          if (providerContext !== context) {
+            requestContext = {
+              ...providerContext,
+              messages: projectProviderMessages(providerContext.messages, {
+                ...model,
+                input: responsesOptions[PROVIDER_MODEL_INPUT] ?? model.input,
+              }),
+            };
+          }
+        }
+        const buildRequest = (replayMode?: OpenAIResponsesReplayMode, source = requestContext) =>
           prepareRequest(
             config.buildRequest(
               model,
-              requestContext,
+              source,
               responsesOptions,
               turnState?.metadata,
               replayMode,
@@ -325,6 +349,7 @@ function createResponsesTransportExecutor(config: {
           headers: httpHeaders,
           request: params,
           resumingTool: context.messages.at(-1)?.role === "toolResult",
+          signal: options?.signal,
           missingDeadline: responsesOptions?.missingCompactedDeadline,
           messages: context.messages,
         });
@@ -396,6 +421,7 @@ function createResponsesTransportExecutor(config: {
             continuationClaim?.request ??
             params) as typeof params,
           initialAttemptKind: NonNullable<ResponsesStreamParams["initialAttemptKind"]> = "initial",
+          initialTierCeiling?: ResponsesStreamParams["initialTierCeiling"],
         ): Promise<AsyncIterable<unknown>> => {
           requestSignal = firstEvent.signal;
           const missingDeadline = responsesOptions?.missingCompactedDeadline;
@@ -423,6 +449,8 @@ function createResponsesTransportExecutor(config: {
               : encodeBody,
             observePrompt,
             initialAttemptKind,
+            initialTierCeiling,
+            onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
             preserveReasoningChain: Boolean(persistentClaim),
             buildFullHistoryRequest: () => buildRequest(),
             buildItemConflictRequest,
@@ -506,8 +534,8 @@ function createResponsesTransportExecutor(config: {
               steeringInput: (messages) =>
                 projectResponsesSteeringInput(params, () =>
                   buildRequest(undefined, {
-                    ...context,
-                    messages: [...context.messages, ...messages],
+                    ...requestContext,
+                    messages: [...requestContext.messages, ...messages],
                   }),
                 ),
             });
@@ -607,13 +635,14 @@ function createResponsesTransportExecutor(config: {
             throw new Error(output.errorMessage ?? "An unknown error occurred");
           }
           const admitted = transport === "websocket" ? websocketBaseline : continuationBaseline;
-          if (terminal && admitted && nativeEndpoint) {
+          if (terminal && admitted && (nativeEndpoint || persistent)) {
             recordResponsesReasoningState(
               output,
               model,
               responsesOptions,
               admitted,
               terminal.output,
+              continuationClaim?.prefixFingerprint,
             );
           }
           const stored = terminal && persistentClaim?.commit(terminal);

@@ -84,6 +84,7 @@ export function collectPluginSchemaMetadataCore(
       id: record.id,
       name: record.name,
       description: record.description,
+      configArgvPaths: record.configContracts?.argvPaths,
       configSecretInputPaths: record.configContracts?.secretInputs?.paths.map(
         (entry) => entry.path,
       ),

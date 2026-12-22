@@ -8,6 +8,7 @@ import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import { assignProviderModelOrder } from "./model-catalog-order.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { loadManifestModelCatalog } from "./model-catalog.js";
+import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { modelTransportRoutesMatch } from "./model-compat-catalog.js";
 import { buildConfiguredModelCatalog } from "./model-selection-shared.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
@@ -38,7 +39,7 @@ export function prepareCapturedRuntimeFacts(params: ConfiguredRuntimeFactsInput)
 function prepareRuntimeFacts(
   params: ConfiguredRuntimeFactsInput,
   includeCapturedRows: boolean,
-): PreparedModelRuntimeCatalogFacts {
+): PreparedModelRuntimeCatalogFacts & { configuredCatalog: ModelCatalogSnapshot } {
   const templateModelRegistry = params.templateModelRegistry;
   const replace = params.agentFacts.input.config.models?.mode === "replace";
   const keyOf = createModelCatalogIdentityKeyResolver();
@@ -91,6 +92,7 @@ function prepareRuntimeFacts(
   const facts = {
     templateModelRegistry,
     modelCatalog,
+    configuredCatalog: modelCatalog,
     configuredRuntimeModels: params.configuredRuntimeModels,
   };
   if (!includeCapturedRows || replace) {

@@ -474,9 +474,13 @@ export function dispatchAgentRunFromGateway(params: {
         ...(inputProcessingCompleted ? { inputProcessingCompleted: true } : {}),
       };
       const persistTerminalDedupe = () => {
+        const assignment = registeredRunEntry?.adapter.workerAssignment;
         publishReplay({
           ts: Date.now(),
           ok: true,
+          ...(assignment && responseStatus === "ok" && !result?.meta?.yielded
+            ? { workerResult: assignment }
+            : {}),
           payload,
         });
       };

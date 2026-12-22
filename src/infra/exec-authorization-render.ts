@@ -150,7 +150,9 @@ function replacementForCandidate(params: {
   if (!shouldRewrite) {
     return null;
   }
-  const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment);
+  const plannedArgv = resolvePlannedSegmentArgv(params.candidate.sourceSegment, {
+    safeBin: params.satisfiedBy === "safeBins",
+  });
   if (!plannedArgv) {
     return { ok: false, reason: "segment execution plan unavailable" };
   }

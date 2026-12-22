@@ -4,17 +4,24 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { Result } from "@openclaw/normalization-core/result";
 import { cloneEnvWithPlatformSemantics } from "../../config/config-env-vars.js";
 import {
+  getDatabaseEngineInput,
   getDatabaseEngineSelection,
   withDatabaseEngineSelection,
 } from "../../infra/database-engine/context.js";
 import { captureSqliteAuthSchema } from "../../infra/sqlite-readonly-auth-schema.js";
+import { resolveSqliteInspectionSignal } from "../../infra/sqlite-readonly-worker-context.js";
 import { runSqliteReadOnlyWorker } from "../../infra/sqlite-readonly-worker.js";
+import { lendReusableSqliteSnapshot } from "../../infra/sqlite-snapshot-reuse.js";
 import { getArtifactPreservingSqliteRead } from "../../infra/sqlite-snapshot-source.js";
 import {
+  assertDatabasePathIdentityAsync,
   inspectDatabasePathIdentity,
   type DatabasePathIdentity,
 } from "../../infra/sqlite-worker-identity.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
+import { isUpdateRehearsalPrivateDatabase } from "../../infra/update-rehearsal-paths.js";
+import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
+import { artifactPreservingReads } from "../../state/artifact-preserving-state-reads.js";
 import { withFreshOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import {
   registerOpenClawAgentDatabaseAsyncResource,
@@ -27,6 +34,7 @@ import {
   hasActiveOpenClawStateDatabaseReadSnapshot,
   isArtifactPreservingStateRead,
 } from "../../state/openclaw-state-db-readonly.js";
+import { readCustodiedDrainedSqliteSource } from "../../state/openclaw-state-maintenance-context.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
@@ -71,6 +79,12 @@ const missing: AuthProfileRowRead = {
   cacheable: false,
 };
 
+const unreadable: AuthProfileRowRead = {
+  store: { status: "unreadable" },
+  state: { status: "unreadable" },
+  cacheable: false,
+};
+
 function isInspection(value: unknown): value is PersistedAuthProfileStoreInspection {
   return (
     isRecord(value) &&
@@ -80,6 +94,14 @@ function isInspection(value: unknown): value is PersistedAuthProfileStoreInspect
         (value.reason === "database" || value.reason === "table" || value.reason === "row")))
   );
 }
+
+const inspectionRowFacts = new WeakMap<
+  Exclude<ReturnType<typeof artifactPreservingReads.getStore>, false | undefined>,
+  {
+    closed: boolean;
+    fact?: { sourceKey: string; identity: DatabasePathIdentity; rows: AuthProfileRowRead };
+  }
+>();
 
 export async function prepareAgentAuthProfileRowsRead(options: {
   databasePath: string;
@@ -95,7 +117,7 @@ export async function prepareAgentAuthProfileRowsRead(options: {
   captureCredentialAuthority: (
     profileId: string | undefined,
   ) => ReturnType<typeof captureAuthProfileCredentialAuthority> | undefined;
-  read: () => Promise<AuthProfileRowRead>;
+  read: (options?: { reuseInspection?: true }) => Promise<AuthProfileRowRead>;
   track: <T>(operation: Promise<T>) => Promise<T>;
   assertCurrent: () => void;
   dispose: () => Promise<void>;
@@ -209,16 +231,16 @@ export async function prepareAgentAuthProfileRowsRead(options: {
   const readRows = async (): Promise<AuthProfileRowRead> => {
     assertCurrent();
     if (!identity) {
-      return {
-        store: { status: "unreadable" },
-        state: { status: "unreadable" },
-        cacheable: false,
-      } satisfies AuthProfileRowRead;
+      return unreadable;
     }
     if (!identity.key.startsWith("file:")) {
       return missing;
     }
     const inspection = getArtifactPreservingSqliteRead(databasePath);
+    if (inspection) {
+      await assertDatabasePathIdentityAsync(databasePath, identity);
+      assertCurrent();
+    }
     const rows = postgres
       ? await readAgentAuthProfileRows(
           { path: databasePath, agentId, env },
@@ -234,12 +256,75 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           env,
           signal: controller.signal,
         });
-    controller.signal.throwIfAborted();
+    if (inspection) {
+      await assertDatabasePathIdentityAsync(databasePath, identity);
+    }
+    resolveSqliteInspectionSignal(controller.signal)?.throwIfAborted();
     assertCurrent();
     if (!isInspection(rows.store) || !isInspection(rows.state)) {
       throw new Error("Auth profile reader returned invalid inspection rows");
     }
-    return { store: rows.store, state: rows.state, cacheable: rows.cacheable };
+    return { store: rows.store, state: rows.state, cacheable: inspection ? false : rows.cacheable };
+  };
+  const readInspectionRows = async (): Promise<AuthProfileRowRead> => {
+    const signal = resolveSqliteInspectionSignal(controller.signal) ?? controller.signal;
+    signal.throwIfAborted();
+    assertCurrent();
+    const scope = artifactPreservingReads.getStore();
+    if (
+      !scope ||
+      !identity?.key.startsWith("file:") ||
+      getDatabaseEngineInput("agent") ||
+      !isArtifactPreservingStateRead("agent", databasePath) ||
+      isUpdateRehearsalPrivateDatabase(databasePath, process.env) ||
+      readCustodiedDrainedSqliteSource(databasePath)
+    ) {
+      return readRows();
+    }
+    let cell = inspectionRowFacts.get(scope);
+    if (!cell) {
+      cell = { closed: false };
+      inspectionRowFacts.set(scope, cell);
+      const registeredCell = cell;
+      scope.readers.add(() => {
+        registeredCell.closed = true;
+        registeredCell.fact = undefined;
+      });
+    }
+    const assertInspectionCurrent = () => {
+      signal.throwIfAborted();
+      assertCurrent();
+      if (cell.closed) {
+        throw new Error("Auth profile inspection scope closed");
+      }
+    };
+    assertInspectionCurrent();
+    const sourceKey = JSON.stringify([
+      databasePath,
+      agentId,
+      captured.ok && captured.value.admission.identity,
+    ]);
+    const fact = cell.fact;
+    if (fact?.sourceKey === sourceKey) {
+      if (
+        identity.key !== fact.identity.key ||
+        (fact.identity.birthtime !== undefined && identity.birthtime !== fact.identity.birthtime)
+      ) {
+        throw new Error("SQLite database file identity changed during inspection");
+      }
+      await assertDatabasePathIdentityAsync(databasePath, fact.identity);
+      assertInspectionCurrent();
+      return fact.rows;
+    }
+    await assertDatabasePathIdentityAsync(databasePath, identity);
+    assertInspectionCurrent();
+    const rows = await readRows();
+    await assertDatabasePathIdentityAsync(databasePath, identity);
+    assertInspectionCurrent();
+    if (!cell.fact && rows.store.status !== "unreadable" && rows.state.status !== "unreadable") {
+      cell.fact = { sourceKey, identity, rows: freezeJsonSnapshot(rows) };
+    }
+    return rows;
   };
   if (options.agentId === undefined) {
     try {
@@ -327,10 +412,14 @@ export async function prepareAgentAuthProfileRowsRead(options: {
           )
         : undefined;
     },
-    read: () =>
+    read: (readOptions) =>
       closed
         ? Promise.reject(new Error("Auth profile read owner closed"))
-        : track(cachedReader.read()),
+        : track(
+            readOptions?.reuseInspection && !postgres && isArtifactPreservingStateRead("agent")
+              ? readInspectionRows()
+              : cachedReader.read(),
+          ),
     track,
     assertCurrent,
     dispose,
@@ -467,12 +556,20 @@ export async function readAuthProfileSources(
     context.maintenanceScope?.assertAdmission();
     options.assertCurrent?.();
   };
+  const lent =
+    options.artifactPreserving && sources.some((source) => source.kind === "shared-state")
+      ? lendReusableSqliteSnapshot(context.admission.databasePath)
+      : undefined;
   const result = await runOpenClawStateWorkerOperation(
     context,
     async (scope) => {
       await scope.execute({
         type: "authProfiles.readSources",
-        input: { artifactPreserving: options.artifactPreserving ?? false, sources },
+        input: {
+          artifactPreserving: options.artifactPreserving ?? false,
+          sources,
+          snapshot: lent?.image,
+        },
       });
       return true;
     },
@@ -516,7 +613,7 @@ export async function readAuthProfileSources(
         }),
       }),
     },
-  );
+  ).finally(() => lent?.release());
   assertCurrent();
   if (result && !rows) {
     throw new Error("Auth profile read completed without its rows");

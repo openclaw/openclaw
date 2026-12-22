@@ -43,6 +43,12 @@ export {
 
 export {
   type ContextHandoffRecord,
+  emitContextHandoff,
   selectNativeSwitchHistory,
   withContextHandoff,
 } from "../agents/harness/context-handoff.js";
+export {
+  createTranscriptModelProjector,
+  projectTranscriptForModel,
+  type TranscriptModelOptions,
+} from "../shared/transcript-model-context.js";

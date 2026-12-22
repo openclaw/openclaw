@@ -27,6 +27,8 @@ export type WorkspaceSkillSourceRequest = {
 export type WorkspaceSkillSource = {
   dir: string;
   source: string;
+  pluginId?: string;
+  otherOwnerDirs?: string[];
   worktree?: boolean;
   tier: "extra" | "bundled" | "workshop" | "managed" | "personal" | "workspace";
   rejectHardlinks?: boolean;

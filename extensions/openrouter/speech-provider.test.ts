@@ -41,6 +41,27 @@ function mockAudioResponse() {
   });
 }
 
+async function withSpeechDefaults(
+  overrides: { voice?: string; outputFormat?: string },
+  check: (provider: ReturnType<typeof buildOpenRouterSpeechProvider>) => Promise<void>,
+) {
+  vi.resetModules();
+  vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => {
+    const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+    return {
+      ...actual,
+      OPENROUTER_SPEECH_DEFAULTS: { ...actual.OPENROUTER_SPEECH_DEFAULTS, ...overrides },
+    };
+  });
+  try {
+    const { default: catalog } = await import("./capability-catalog.js");
+    await check(expectDefined(catalog.speechProviders[0], "OpenRouter speech provider"));
+  } finally {
+    vi.doUnmock("./model-profiles/speech.generated.js");
+    vi.resetModules();
+  }
+}
+
 function expectDestination(url: string) {
   const request = requireFirstPostJsonRecordRequest(
     postJsonRequestMock,
@@ -78,14 +99,7 @@ describe("openrouter speech provider", () => {
   });
 
   it("uses the generated voice for catalog discovery and synthesis", async () => {
-    vi.resetModules();
-    vi.doMock("./model-profiles/speech.generated.js", async (importOriginal) => ({
-      ...(await importOriginal<typeof import("./model-profiles/speech.generated.js")>()),
-      OPENROUTER_SPEECH_DEFAULTS: { voice: "af_bella" },
-    }));
-    try {
-      const { default: catalog } = await import("./capability-catalog.js");
-      const provider = expectDefined(catalog.speechProviders[0], "OpenRouter speech provider");
+    await withSpeechDefaults({ voice: "af_bella" }, async (provider) => {
       expect(provider.voices).toEqual(["af_bella"]);
       expect(await provider.listVoices?.({})).toEqual([{ id: "af_bella", name: "af_bella" }]);
       const providerConfig = expectDefined(
@@ -113,10 +127,77 @@ describe("openrouter speech provider", () => {
         response_format: "mp3",
       });
       expect(result).toMatchObject({ fileExtension: ".mp3", voiceCompatible: true });
-    } finally {
-      vi.doUnmock("./model-profiles/speech.generated.js");
-      vi.resetModules();
-    }
+    });
+  });
+
+  it("uses the generated format only when speech and Talk leave it unset", async () => {
+    await withSpeechDefaults({ outputFormat: "pcm" }, async (provider) => {
+      const ctx = { cfg: {}, timeoutMs: 1_000 };
+      const direct = { apiKey: "sk-test", responseFormat: " MP3 " };
+      const baseTtsConfig = { providers: { openrouter: direct } };
+      const resolveTalk = (responseFormat: string) =>
+        expectDefined(
+          provider.resolveTalkConfig?.({
+            ...ctx,
+            baseTtsConfig,
+            talkProviderConfig: { responseFormat },
+          }),
+          "OpenRouter Talk config",
+        );
+      const config = expectDefined(
+        provider.resolveConfig?.({
+          ...ctx,
+          rawConfig: { providers: { openrouter: { apiKey: "sk-test" } } },
+        }),
+        "OpenRouter speech config",
+      );
+      expect(config.responseFormat).toBeUndefined();
+      const inherited = resolveTalk(" ");
+      expect(inherited.responseFormat).toBe("mp3");
+      const explicit = resolveTalk(" PCM ");
+      expect(explicit.responseFormat).toBe("pcm");
+      for (const [target, providerConfig, expected] of [
+        ["audio-file", config, "pcm"],
+        ["voice-note", config, "pcm"],
+        ["audio-file", { ...direct, responseFormat: " " }, "pcm"],
+        ["audio-file", direct, "mp3"],
+        ["voice-note", direct, "mp3"],
+        ["voice-note", inherited, "mp3"],
+        ["audio-file", explicit, "pcm"],
+      ] as const) {
+        postJsonRequestMock.mockClear();
+        mockAudioResponse();
+        const result = await provider.synthesize({ ...ctx, text: "hello", target, providerConfig });
+        expect(postJsonRequestMock).toHaveBeenCalledOnce();
+        const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "speech request");
+        expect(body).toMatchObject({ voice: "af_alloy", response_format: expected });
+        expect(result).toMatchObject({
+          outputFormat: expected,
+          fileExtension: `.${expected}`,
+          voiceCompatible: expected === "mp3",
+        });
+      }
+    });
+  });
+
+  it("rejects unsupported formats before sending a speech request", async () => {
+    const provider = buildOpenRouterSpeechProvider();
+    const ctx = { cfg: {}, timeoutMs: 1_000 };
+    const providerConfig = { apiKey: "sk-test", responseFormat: " WAV " };
+    const rawConfig = { providers: { openrouter: providerConfig } };
+    const error = "Invalid OpenRouter speech responseFormat: wav";
+    expect(() => provider.resolveConfig?.({ ...ctx, rawConfig })).toThrow(error);
+    expect(() =>
+      provider.resolveTalkConfig?.({
+        ...ctx,
+        baseTtsConfig: {},
+        talkProviderConfig: providerConfig,
+      }),
+    ).toThrow(error);
+    await expect(
+      provider.synthesize({ ...ctx, text: "hello", target: "voice-note", providerConfig }),
+    ).rejects.toThrow(error);
+    expect(postJsonRequestMock).not.toHaveBeenCalled();
   });
 
   it.each([

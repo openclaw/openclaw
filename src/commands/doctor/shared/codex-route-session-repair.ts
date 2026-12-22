@@ -12,9 +12,11 @@ import {
   loadPersistedAuthProfileStore,
   loadPersistedSharedAuthProfileStore,
 } from "../../../agents/auth-profiles/persisted.js";
+import { splitTrailingAuthProfile } from "../../../agents/model-ref-profile.js";
 import { isLegacyCodexProviderId } from "../../../config/legacy-codex-provider.js";
 import {
   applySessionEntryReplacements,
+  loadSessionEntryReadOnly,
   scanDoctorSessionEntriesStrict,
   scanDoctorSessionEntriesTolerant,
 } from "../../../config/sessions/session-accessor.js";
@@ -52,6 +54,15 @@ import {
   type LegacyCodexModelIdentity,
 } from "./codex-route-model-ref.js";
 import type { CodexSessionRouteRepairSummary } from "./codex-route-types.js";
+import {
+  createGoogleAdaptiveRouteResolver,
+  preloadGoogleAdaptiveAuthStores,
+  type GoogleAdaptiveRouteResolver,
+} from "./google-adaptive-route.js";
+import {
+  repairGoogleAdaptiveSessionEntry,
+  type GoogleAdaptiveSessionDefaultModel,
+} from "./google-adaptive-session-repair.js";
 import { migrateLegacyClaudeSessionField } from "./legacy-cli-session-binding.js";
 import {
   migrateLegacyRuntimeModelRef,
@@ -260,7 +271,15 @@ function repairCodexSessionStoreRoutes(params: {
   authProfileIdMap?: ReadonlyMap<string, string>;
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
+  googleAdaptiveInheritedOnly?: boolean;
   retirement?: SessionModelRetirement;
+  googleDefaultModelRef?: GoogleAdaptiveSessionDefaultModel;
+  cfg?: OpenClawConfig;
+  preMigrationCfg?: OpenClawConfig;
+  env?: NodeJS.ProcessEnv;
+  agentId?: string;
+  resolveGoogleAdaptiveRoute?: GoogleAdaptiveRouteResolver;
+  loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   providerRenames?: readonly ProviderRename[];
   warnings?: string[];
   onConstrainedSelection?: () => void;
@@ -277,6 +296,26 @@ function repairCodexSessionStoreRoutes(params: {
       entry.authProfileOverride
     ) {
       params.onConstrainedSelection?.();
+    }
+    if (params.googleAdaptiveInheritedOnly) {
+      if (
+        !isValidAgentHarnessSessionStoreEntry(sessionKey, entry) &&
+        repairGoogleAdaptiveSessionEntry(entry, {
+          sessionKey,
+          agentId: params.agentId ?? params.retirement?.agentId,
+          defaultModelRef: params.googleDefaultModelRef ?? params.retirement?.defaultModelRef,
+          cfg: params.cfg,
+          preMigrationCfg: params.preMigrationCfg,
+          env: params.env,
+          inheritedOnly: true,
+          resolveRoute: params.resolveGoogleAdaptiveRoute,
+          loadSessionEntry: (key) => params.store[key] ?? params.loadSessionEntry?.(key),
+        })
+      ) {
+        entry.updatedAt = now;
+        sessionKeys.push(sessionKey);
+      }
+      continue;
     }
     if (params.authProfileOnly) {
       if (
@@ -372,6 +411,16 @@ function repairCodexSessionStoreRoutes(params: {
           params.retirement.warnings,
         )
       : false;
+    const changedGoogleAdaptive = repairGoogleAdaptiveSessionEntry(entry, {
+      sessionKey,
+      agentId: params.agentId ?? params.retirement?.agentId,
+      defaultModelRef: params.googleDefaultModelRef ?? params.retirement?.defaultModelRef,
+      cfg: params.cfg,
+      preMigrationCfg: params.preMigrationCfg,
+      env: params.env,
+      resolveRoute: params.resolveGoogleAdaptiveRoute,
+      loadSessionEntry: (key) => params.store[key] ?? params.loadSessionEntry?.(key),
+    });
     if (
       !changedProviderRoute &&
       !changedModelRoute &&
@@ -381,6 +430,7 @@ function repairCodexSessionStoreRoutes(params: {
       !changedCodexHarness &&
       !changedAuthProfile &&
       !changedRetiredModel &&
+      !changedGoogleAdaptive &&
       !changedCliBinding
     ) {
       continue;
@@ -467,6 +517,7 @@ function resolveVerifiedSessionAuthProfileIdMap(params: {
 
 export async function maybeRepairCodexSessionRoutes(params: {
   cfg: OpenClawConfig;
+  preMigrationCfg?: OpenClawConfig;
   retiredModelRefConfig?: Pick<OpenClawConfig, "agents" | "models">;
   modelReplacements?: readonly import("./model-replacement.js").DoctorModelReplacement[];
   env?: NodeJS.ProcessEnv;
@@ -474,6 +525,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   canonicalizeModelAliasesOnly?: boolean;
   authProfileOnly?: boolean;
   providerRenameOnly?: boolean;
+  googleAdaptiveInheritedOnly?: boolean;
   blockedModelIdentities?: ReadonlySet<LegacyCodexModelIdentity>;
   authProfileIdMap?: ReadonlyMap<string, string>;
   providerRenames?: readonly ProviderRename[];
@@ -495,7 +547,7 @@ export async function maybeRepairCodexSessionRoutes(params: {
   );
   const providerRenames = params.providerRenames;
   const resolveRetired =
-    authProfileOnly || params.providerRenameOnly
+    authProfileOnly || params.providerRenameOnly || params.googleAdaptiveInheritedOnly
       ? undefined
       : createRetiredModelRefRepairResolver({
           cfg: params.cfg,
@@ -507,6 +559,16 @@ export async function maybeRepairCodexSessionRoutes(params: {
           agentIds: [...new Set(sessionTargets.map((target) => target.agentId))],
         });
   const canonicalize = createModelAliasCanonicalizer(params.cfg, params.modelReplacements ?? []);
+  const googleAuthStores = await preloadGoogleAdaptiveAuthStores(
+    params.cfg,
+    env,
+    sessionTargets.map((target) => target.agentId),
+  );
+  const resolveGoogleAdaptiveRoute = createGoogleAdaptiveRouteResolver({
+    cfg: params.cfg,
+    env,
+    authStores: googleAuthStores,
+  });
   if (isArtifactPreservingStateRead("agent")) {
     for (const target of sessionTargets) {
       const sqlite = await prepareSqliteTargetFromSessionStorePath(target.storePath, {
@@ -519,21 +581,29 @@ export async function maybeRepairCodexSessionRoutes(params: {
     }
   }
   const targets = sessionTargets.flatMap((target) => {
-    const defaultModelRef = resolveRetired
-      ? resolveAgentEffectiveModelPrimary(params.cfg, target.agentId)
+    const rawDefaultModelRef = resolveAgentEffectiveModelPrimary(params.cfg, target.agentId);
+    const resolvedDefaultModelRef = rawDefaultModelRef
+      ? resolveRuntimeModelRef({
+          cfg: params.cfg,
+          modelRef: rawDefaultModelRef,
+          agentId: target.agentId,
+        })
       : undefined;
+    const rawDefaultProfile = rawDefaultModelRef
+      ? splitTrailingAuthProfile(rawDefaultModelRef.trim()).profile
+      : undefined;
+    const googleDefaultModelRef: GoogleAdaptiveSessionDefaultModel | undefined =
+      resolvedDefaultModelRef
+        ? rawDefaultProfile && !splitTrailingAuthProfile(resolvedDefaultModelRef).profile
+          ? `${resolvedDefaultModelRef}@${rawDefaultProfile}`
+          : resolvedDefaultModelRef
+        : rawDefaultModelRef;
     const retirement = resolveRetired
       ? {
           agentId: target.agentId,
           resolve: resolveRetired,
           warnings,
-          defaultModelRef: defaultModelRef
-            ? resolveRuntimeModelRef({
-                cfg: params.cfg,
-                modelRef: defaultModelRef,
-                agentId: target.agentId,
-              })
-            : undefined,
+          defaultModelRef: resolvedDefaultModelRef,
         }
       : undefined;
     const sessionScope = {
@@ -578,7 +648,15 @@ export async function maybeRepairCodexSessionRoutes(params: {
         authProfileIdMap,
         authProfileOnly,
         providerRenameOnly: params.providerRenameOnly,
+        googleAdaptiveInheritedOnly: params.googleAdaptiveInheritedOnly,
         retirement,
+        googleDefaultModelRef,
+        cfg: params.cfg,
+        preMigrationCfg: params.preMigrationCfg,
+        env,
+        agentId: target.agentId,
+        resolveGoogleAdaptiveRoute,
+        loadSessionEntry: (key) => loadSessionEntryReadOnly({ ...sessionScope, sessionKey: key }),
         providerRenames,
         warnings,
         onConstrainedSelection: () => {

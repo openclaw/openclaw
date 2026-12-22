@@ -255,6 +255,7 @@ describe("agents set-identity command", () => {
 
   it.each([
     { agent: "агент✨", name: "Ghost", json: true },
+    { agent: "ops 中文", name: "Ghost", json: true },
     { agent: "main", identityFile: "/missing/IDENTITY.md" },
   ])("rejects unknown agent $agent before reading or writing identity", async (options) => {
     setAgents({ entries: { ops: {} } });

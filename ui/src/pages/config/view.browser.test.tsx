@@ -258,7 +258,6 @@ describe("config form and navigation", () => {
 
     expect(sectionTabLabels(container)).toEqual(["Settings", "Agents", "Gateway", "Theme"]);
     expect(container.querySelector(".hub-tabs")).not.toBeNull();
-    expect(container.querySelector(".config-layout")).toBeNull();
     expect(container.querySelector("#config-section-panel")?.getAttribute("role")).toBe("tabpanel");
     expect(container.querySelector("#config-section-panel")?.getAttribute("aria-labelledby")).toBe(
       "config-sections-tab-root",

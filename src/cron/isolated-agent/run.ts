@@ -10,6 +10,7 @@ import {
 } from "../../agents/prepared-model-runtime-generation-scope.js";
 import {
   createAgentRunDirectAbortError,
+  isAgentRunDirectAbortReason,
   isAgentRunRestartAbortReason,
   readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
@@ -20,7 +21,6 @@ import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
 import {
   assertAgentRunLifecycleGenerationCurrent,
   getAgentEventLifecycleGeneration,
-  onAgentEventForRun,
   withAgentRunLifecycleGeneration,
 } from "../../infra/agent-events.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
@@ -61,7 +61,6 @@ import {
   resolveCronAgentErrorClassification,
   resolveCronAgentTerminalOutcome,
 } from "../run-error-reason.js";
-import { createCronScriptEvidenceCollector, scriptEvidenceDefinition } from "../script-offer.js";
 import {
   normalizeCronRunErrorText,
   resolveCronAbortReasonText,
@@ -138,12 +137,16 @@ async function runCronIsolatedAgentTurnInTrace(
     preparation = await prepareCronRunContext({
       input: { ...params, abortSignal },
       isFastTestEnv,
-      onLifecycleInterrupt: (reason) =>
-        lifecycleAbortController.abort(
+      onLifecycleInterrupt: (reason) => {
+        const error =
           reason instanceof Error
             ? reason
-            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason)),
-        ),
+            : createAgentRunDirectAbortError(readAgentRunAbortCause(reason));
+        if (!abortSignal.aborted && isAgentRunDirectAbortReason(error)) {
+          params.onSessionAbort?.(error);
+        }
+        lifecycleAbortController.abort(error);
+      },
       runPrepared: runPreparedCronTurn,
     });
   } catch (err) {
@@ -374,14 +377,17 @@ async function runCronIsolatedAgentTurnInTrace(
 
             let outcome: "completed" | "error" = "completed";
             let outcomeError: string | undefined;
+            let interruptedByRestart = false;
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
+            let hadPotentialSideEffects = false;
             let promptAdmission:
               | Parameters<CronRunExecutionParams["onPromptAdmission"]>[0]
               | undefined;
             let usage: RunCronAgentTurnResult["usage"];
             let usageSettlement: Promise<void> | undefined;
+            let basePersisted = false;
             const settleUsage = async (contextTokens?: number) => {
               usageSettlement ??= (async () => {
                 usage = applyCronRunUsage(prepared.context, completedPromptRuns);
@@ -391,7 +397,8 @@ async function runCronIsolatedAgentTurnInTrace(
                   contextTokens,
                 });
                 await prepared.context.persistSessionEntry();
-                await prepared.context.runContinuationSession?.seal({ basePersisted: true });
+                basePersisted = true;
+                await prepared.context.runContinuationSession?.sync();
               })();
               await usageSettlement;
               return usage;
@@ -468,6 +475,13 @@ async function runCronIsolatedAgentTurnInTrace(
                   onLaneWait: params.onLaneWait,
                   onPromptCompleted: (runs) => {
                     completedPromptRuns = runs;
+                    if (
+                      !hadPotentialSideEffects &&
+                      runs.at(-1)?.runResult.meta?.hadPotentialSideEffects
+                    ) {
+                      hadPotentialSideEffects = true;
+                      params.onPotentialSideEffects?.();
+                    }
                   },
                   abortReason,
                   isAborted,
@@ -479,25 +493,9 @@ async function runCronIsolatedAgentTurnInTrace(
                   executionIdentity: params.executionIdentity,
                   admissionSource: params.admissionSource,
                 });
-              const evidence =
-                params.job.payload.kind === "agentTurn"
-                  ? createCronScriptEvidenceCollector(scriptEvidenceDefinition(params.job.payload))
-                  : undefined;
-              const stopEvidence = onAgentEventForRun(runId, ({ stream, data }) => {
-                if (stream !== "tool" || typeof data.toolCallId !== "string") {
-                  return;
-                }
-                if (data.phase === "start" && typeof data.name === "string") {
-                  evidence?.started(data.toolCallId, data.name, data.args);
-                } else if (data.phase === "result" && data.isError !== true) {
-                  evidence?.finished(data.toolCallId, data.result);
-                }
-              });
-              const execution = await prepared.context.sessionPreparationEffect
-                .run(() =>
-                  withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
-                )
-                .finally(stopEvidence);
+              const execution = await prepared.context.sessionPreparationEffect.run(() =>
+                withAgentRunLifecycleGeneration(runLifecycleGeneration, executeAdmittedCronRun),
+              );
               if (ownReplyOperation) {
                 finishReplyOperationBackend(ownReplyOperation);
               }
@@ -536,6 +534,7 @@ async function runCronIsolatedAgentTurnInTrace(
               if (finalized.status === "error") {
                 outcome = "error";
                 outcomeError = finalized.error;
+                finalized.hadPotentialSideEffects = hadPotentialSideEffects;
                 const runError = execution.runResult.meta?.error;
                 finalized.errorClassification = resolveCronAgentErrorClassification(
                   terminalOutcome,
@@ -556,11 +555,29 @@ async function runCronIsolatedAgentTurnInTrace(
                   finalized.rateLimitResetAt = runError.rateLimitResetAt;
                 }
               }
+              if (finalized.result && automationRun?.checks) {
+                finalized.checks = automationRun.checks;
+              }
               const delayMs = consumeCronNextCheckProposal(runId, params.job.id);
-              const withEvidence = { ...finalized, scriptEvidence: evidence?.evidence() };
+              if (finalized.status === "ok" && params.onRunCompleted) {
+                const { operatorAuthority } = prepared.context;
+                try {
+                  params.onRunCompleted({
+                    job: params.job,
+                    cfg: prepared.context.cfgWithAgentDefaults,
+                    agentId: prepared.context.agentId,
+                    agentSessionKey: prepared.context.agentSessionKey,
+                    runSessionKey: prepared.context.runSessionKey,
+                    operatorAuthority,
+                    release: operatorAuthority?.retain?.() ?? (() => {}),
+                  });
+                } catch (error) {
+                  logWarn(`[cron:${params.job.id}] automation review skipped: ${String(error)}`);
+                }
+              }
               return finalized.status !== "ok" || delayMs === undefined
-                ? withEvidence
-                : { ...withEvidence, nextCheck: { delayMs } };
+                ? finalized
+                : { ...finalized, nextCheck: { delayMs } };
             } catch (err) {
               terminalOutcome ??= resolveCronAgentTerminalOutcome({
                 phase: "error",
@@ -570,7 +587,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 signal: abortSignal,
               });
               lifecycle.emit("error", err, resolveUnstartedTerminalMetadata());
-              const interruptedByRestart =
+              interruptedByRestart =
                 resolveAgentRunErrorLifecycleFields(err, abortSignal).stopReason === "restart";
               await promptAdmission?.finish();
               consumeCronNextCheckProposal(runId, params.job.id);
@@ -647,6 +664,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 ...(terminalAuthRecovery ? { terminalAuthRecovery } : {}),
                 executionStarted,
                 usage,
+                hadPotentialSideEffects,
                 ...(admissionDisposition ? { admissionDisposition } : {}),
                 provider: prepared.context.liveSelection.provider,
                 model: prepared.context.liveSelection.model,
@@ -660,8 +678,17 @@ async function runCronIsolatedAgentTurnInTrace(
               });
             } finally {
               await promptAdmission?.finish();
+              const retainForRestart =
+                params.trigger === "cron" &&
+                !params.manualRun &&
+                (interruptedByRestart ||
+                  resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
+                    "restart") &&
+                !params.job.state?.restartRetryConsumed;
               try {
-                await prepared.context.runContinuationSession?.seal();
+                await prepared.context.runContinuationSession?.seal({
+                  basePersisted: basePersisted && !retainForRestart,
+                });
               } catch (sealError) {
                 logWarn(
                   `[cron:${params.job.id}] Failed to seal run continuation during cleanup: ${String(sealError)}`,
@@ -691,7 +718,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 });
               } finally {
                 try {
-                  if (!cronRunSessionCleanupHandled) {
+                  if (!cronRunSessionCleanupHandled && !retainForRestart) {
                     await cleanupCronRunSessionAfterRun({
                       job: params.job,
                       agentSessionKey: prepared.context.agentSessionKey,

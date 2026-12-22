@@ -5,6 +5,7 @@ import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.j
 import { resolveSessionStorePathForScope } from "../../config/sessions/session-store-path.js";
 import { REQUEST } from "./placement-dispatch-test-fixtures.js";
 import { createWorkerPlacementIdleSweep } from "./placement-idle-sweep.js";
+import { placementTurnOwner } from "./placement-record.js";
 import {
   ORIGINAL_RESOURCE,
   RETAINED_SELECTOR,
@@ -78,6 +79,7 @@ describe("configured repository disk activation", () => {
     expect(active.state).toBe("active");
     expect(await f.placements.getAsync(REQUEST.sessionId)).toMatchObject({
       state: "active",
+      executionMode: "remote-exec",
       environmentId: active.environmentId,
       activeOwnerEpoch: active.activeOwnerEpoch,
     });
@@ -113,11 +115,7 @@ describe("configured repository disk activation", () => {
       ...REQUEST,
       claimId: "configured-disk-turn",
       runId: "configured-disk-turn",
-      owner: {
-        kind: "worker",
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-      },
+      owner: placementTurnOwner(active),
     });
     await f.placements.markWorkspaceResultPending(turnClaim);
     expect(await f.placements.listPendingWorkspaceResultsAsync()).toMatchObject([
@@ -212,11 +210,7 @@ describe("configured repository disk activation", () => {
       ...REQUEST,
       claimId: "unaccepted-mirrored-turn",
       runId: "unaccepted-mirrored-turn",
-      owner: {
-        kind: "worker",
-        environmentId: active.environmentId,
-        ownerEpoch: active.activeOwnerEpoch,
-      },
+      owner: placementTurnOwner(active),
     });
     await f.placements.markWorkspaceResultPending(claim);
     const pending = await f.placements.listPendingWorkspaceResultsAsync();

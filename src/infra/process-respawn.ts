@@ -127,7 +127,9 @@ export function registerGatewayRuntimeRecovery(params: {
       : true;
   const previousShutdown =
     params.ownsProcessLifecycle && decision.mode === "supervised"
-      ? Promise.resolve().then(() => readGatewayLastShutdownAsync())
+      ? Promise.resolve().then(() =>
+          readGatewayLastShutdownAsync(undefined, { plannedRestartOnly: true }),
+        )
       : Promise.resolve(undefined);
   const history = previousShutdown.then(
     (shutdown) => ({ shutdown }),

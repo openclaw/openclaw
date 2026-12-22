@@ -129,6 +129,29 @@ After an explicit **Grant** request, OpenClaw checks ScreenCaptureKit as well as
 
 If access still appears missing, quit and reopen OpenClaw from the same app path. Some macOS permission changes require an app restart before capture works. If both release and development builds are installed, grant access to the build you are actually running: approving `/Applications/OpenClaw.app` does not grant access to a development build with a different bundle identifier.
 
+## Apple Events Automation
+
+If an agent cannot control Mail, check which app macOS names in the permission
+prompt. If no prompt appears, open **System Settings → Privacy & Security → Automation**
+and expand the requesting app. Enabling **Mail** under **OpenClaw** covers requests
+from OpenClaw. A separate node service may appear under a different name.
+
+A [headless node](/nodes/node-host#headless-node-host-cross-platform) runs
+commands itself by default. If macOS names a shared `node` executable, granting
+it access can also let other scripts using that executable control Mail. Prefer
+[execution through the signed app](/platforms/mac/xpc).
+
+Ask the agent to run this command on the same Mac node that had the problem.
+It requests Mail's version without reading messages.
+
+```sh
+/usr/bin/osascript -e 'tell application id "com.apple.mail" to get version'
+```
+
+A version number confirms that Mail answered that request. Running the command
+in Terminal tests a different requester. This check needs no Full Disk Access.
+Reading the Mail folder directly is a separate operation.
+
 ## Accessibility grants for Node and CLI runtimes
 
 Prefer granting Accessibility to OpenClaw.app, Peekaboo.app, or another signed helper with its own bundle identifier instead of a generic `node` binary.

@@ -33,22 +33,8 @@ private actor LegacyForkTransportState {
     }
 }
 
-private final class LegacyForkTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class LegacyForkTransport: @unchecked Sendable, CancellingChatTransportStub {
     let state = LegacyForkTransportState()
-
-    func requestHistory(sessionKey _: String) async throws -> OpenClawChatHistoryPayload {
-        throw CancellationError()
-    }
-
-    func sendMessage(
-        sessionKey _: String,
-        message _: String,
-        thinking _: String,
-        idempotencyKey _: String,
-        attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-    {
-        throw CancellationError()
-    }
 
     func forkSession(parentKey: String) async throws -> String {
         await self.state.record(parentKey)
@@ -57,10 +43,6 @@ private final class LegacyForkTransport: @unchecked Sendable, OpenClawChatTransp
 
     func requestHealth(timeoutMs _: Int) async throws -> Bool {
         false
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
     }
 }
 
@@ -181,7 +163,7 @@ private struct SessionActionCompletionGate: Sendable {
     }
 }
 
-private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTransport {
+private final class SessionActionTransport: @unchecked Sendable, ChatTransportStub {
     private let state = SessionActionTransportState()
     private let createGate: SessionActionCompletionGate?
     private let resetGate: SessionActionCompletionGate?
@@ -197,6 +179,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
     private let forkAtMessageSessionKey: String
     private let forkAtMessageEditorText: String?
     private let forkAtMessageEditorAttachments: [OpenClawChatEditorAttachment]?
+    private let forkAtMessageAttachmentsIncomplete: Bool
     private let branches: [OpenClawChatSessionBranch]
     private let branchListResponses: [[OpenClawChatSessionBranch]]
     private let branchListFailureIndices: Set<Int>
@@ -221,6 +204,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         forkAtMessageSessionKey: String = "forked-at-message",
         forkAtMessageEditorText: String? = "forked draft",
         forkAtMessageEditorAttachments: [OpenClawChatEditorAttachment]? = nil,
+        forkAtMessageAttachmentsIncomplete: Bool = false,
         branches: [OpenClawChatSessionBranch] = [],
         branchListResponses: [[OpenClawChatSessionBranch]] = [],
         branchListFailureIndices: Set<Int> = [],
@@ -244,6 +228,7 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         self.forkAtMessageSessionKey = forkAtMessageSessionKey
         self.forkAtMessageEditorText = forkAtMessageEditorText
         self.forkAtMessageEditorAttachments = forkAtMessageEditorAttachments
+        self.forkAtMessageAttachmentsIncomplete = forkAtMessageAttachmentsIncomplete
         self.branches = branches
         self.branchListResponses = branchListResponses
         self.branchListFailureIndices = branchListFailureIndices
@@ -311,7 +296,8 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         return OpenClawChatForkAtMessageResponse(
             sessionKey: self.forkAtMessageSessionKey,
             editorText: self.forkAtMessageEditorText,
-            editorAttachments: self.forkAtMessageEditorAttachments)
+            editorAttachments: self.forkAtMessageEditorAttachments,
+            editorAttachmentsIncomplete: self.forkAtMessageAttachmentsIncomplete)
     }
 
     func listSessionBranches(
@@ -443,14 +429,6 @@ private final class SessionActionTransport: @unchecked Sendable, OpenClawChatTra
         await self.state.recordDelete(key)
     }
 
-    func requestHealth(timeoutMs _: Int) async throws -> Bool {
-        true
-    }
-
-    func events() -> AsyncStream<OpenClawChatTransportEvent> {
-        AsyncStream { $0.finish() }
-    }
-
     func forkedParentKeys() async -> [String] {
         await self.state.forkedParentKeys
     }
@@ -565,7 +543,7 @@ struct ChatViewModelSessionActionTests {
     @Test func `batch mutation includes selected server-search entry outside live roster`() async {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        let searchResult = self.entry(key: "older-search-result")
+        let searchResult = OpenClawChatSessionEntry(key: "older-search-result")
 
         let result = await viewModel.performSessionBatch(sessions: [searchResult], action: .pin)
 
@@ -580,8 +558,8 @@ struct ChatViewModelSessionActionTests {
 
         let result = await viewModel.performSessionBatch(
             sessions: [
-                self.entry(key: "durable", sessionId: "session-durable"),
-                self.entry(key: "missing"),
+                OpenClawChatSessionEntry(key: "durable", sessionId: "session-durable"),
+                OpenClawChatSessionEntry(key: "missing"),
             ],
             action: .archive)
 
@@ -630,7 +608,7 @@ struct ChatViewModelSessionActionTests {
             preview: nil)]
 
         let result = await viewModel.performSessionBatch(
-            sessions: [self.entry(key: "worker")],
+            sessions: [OpenClawChatSessionEntry(key: "worker")],
             action: .delete)
 
         #expect(result.succeededKeys.isEmpty)
@@ -840,7 +818,7 @@ struct ChatViewModelSessionActionTests {
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
         // Roster entries must not decide the current agent: "main" is unscoped and
         // no active agent is set, so agent selection crosses an ownership boundary.
-        viewModel.sessions = [self.entry(key: "agent:worker:main")]
+        viewModel.sessions = [OpenClawChatSessionEntry(key: "agent:worker:main")]
         let lease = try await viewModel.newSessionRouteLease()
 
         await viewModel.startNewSession(
@@ -1382,6 +1360,7 @@ struct ChatViewModelSessionActionTests {
 
     @Test func `fork at message switches and seeds editor`() async {
         let imageData = Data("forked image".utf8)
+        let documentData = Data(repeating: 0x41, count: 6 * 1024 * 1024)
         let transport = SessionActionTransport(
             forkAtMessageSessionKey: "agent:main:forked",
             forkAtMessageEditorText: "continue here",
@@ -1389,20 +1368,45 @@ struct ChatViewModelSessionActionTests {
                 mimeType: "image/webp",
                 data: imageData.base64EncodedString()), OpenClawChatEditorAttachment(
                 mimeType: "application/pdf",
-                data: Data("%PDF-1.4".utf8).base64EncodedString(),
-                fileName: "report.pdf")])
+                data: documentData.base64EncodedString(),
+                fileName: "report.pdf")],
+            forkAtMessageAttachmentsIncomplete: true)
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
 
         await viewModel.forkAtMessage(self.userMessage(entryID: "message-42"))
 
         #expect(viewModel.sessionKey == "agent:main:forked")
         #expect(viewModel.input == "continue here")
+        #expect(viewModel.composerNotice == String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending."))
         #expect(viewModel.attachments.count == 2)
         #expect(viewModel.attachments.first?.data == imageData)
         #expect(viewModel.attachments.first?.mimeType == "image/webp")
         #expect(viewModel.attachments.last?.fileName == "report.pdf")
-        #expect(viewModel.attachments.last?.data == Data("%PDF-1.4".utf8))
+        #expect(viewModel.attachments.last?.data == documentData)
         #expect(await transport.forkedMessages().map { [$0.sessionKey, $0.entryID] } == [["main", "message-42"]])
+    }
+
+    @Test func `editor restore keeps the image that fits and warns on its draft`() {
+        let image = Data(repeating: 0x41, count: 5_000_000)
+        let larger = Data(repeating: 0x41, count: 5_000_001)
+        let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: SessionActionTransport())
+        viewModel.restoreEditorAttachments([
+            OpenClawChatEditorAttachment(
+                mimeType: "image/png",
+                data: image.base64EncodedString(),
+                fileName: "within.png"),
+            OpenClawChatEditorAttachment(
+                mimeType: "image/png",
+                data: larger.base64EncodedString(),
+                fileName: "above.png"),
+        ])
+        #expect(viewModel.attachments.map(\.fileName) == ["within.png"])
+        #expect(viewModel.attachments.first?.data == image)
+        #expect(viewModel.composerNotice == String(
+            localized: "An attachment could not be loaded. Review the message and reattach the file before sending."))
+        viewModel.input = "Another draft"
+        #expect(viewModel.composerNotice == nil)
     }
 
     @Test func `fork at message completion does not override newer navigation`() async {
@@ -1475,7 +1479,7 @@ struct ChatViewModelSessionActionTests {
     @Test func `fork routes active sessions through the completed-message boundary`() async {
         let transport = SessionActionTransport()
         let viewModel = OpenClawChatViewModel(sessionKey: "main", transport: transport)
-        viewModel.sessions = [self.entry(key: "main", hasActiveRun: true)]
+        viewModel.sessions = [OpenClawChatSessionEntry(key: "main", hasActiveRun: true)]
 
         await viewModel.forkSession(key: "main")
 
@@ -1561,34 +1565,6 @@ extension ChatViewModelSessionActionTests {
                 updatedAt: nil,
                 active: activeLeafEntryID == "leaf-new"),
         ]
-    }
-
-    private func entry(
-        key: String,
-        sessionId: String? = nil,
-        hasActiveRun: Bool? = nil) -> OpenClawChatSessionEntry
-    {
-        OpenClawChatSessionEntry(
-            key: key,
-            kind: nil,
-            displayName: nil,
-            surface: nil,
-            subject: nil,
-            room: nil,
-            space: nil,
-            updatedAt: nil,
-            sessionId: sessionId,
-            systemSent: nil,
-            abortedLastRun: nil,
-            thinkingLevel: nil,
-            verboseLevel: nil,
-            inputTokens: nil,
-            outputTokens: nil,
-            totalTokens: nil,
-            modelProvider: nil,
-            model: nil,
-            contextTokens: nil,
-            hasActiveRun: hasActiveRun)
     }
 }
 

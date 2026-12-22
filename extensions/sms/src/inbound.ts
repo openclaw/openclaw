@@ -2,7 +2,7 @@ import type { ChannelIngressContextBinding } from "openclaw/plugin-sdk/channel-i
 import { createChannelPairingChallengeIssuer } from "openclaw/plugin-sdk/channel-pairing";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
-import { normalizeSmsPhoneNumber } from "./phone.js";
+import { looksLikeSmsPhoneNumber, normalizeSmsPhoneNumber } from "./phone.js";
 import { sendSmsTextChunks } from "./send.js";
 import type { ResolvedSmsAccount, SmsInboundMessage } from "./types.js";
 
@@ -30,6 +30,7 @@ export async function dispatchSmsInboundEvent(params: {
   log?: SmsLog;
 }): Promise<void> {
   const from = normalizeSmsPhoneNumber(params.msg.from);
+  const replyable = looksLikeSmsPhoneNumber(from);
   async function authorizeSmsSender(contextBinding?: ChannelIngressContextBinding) {
     const { cfg, account, channelRuntime } = params;
     const rawBody = params.msg.body;
@@ -53,7 +54,8 @@ export async function dispatchSmsInboundEvent(params: {
         id: from,
       },
       contextBinding,
-      event: { mayPair: true },
+      // A sender ID cannot receive the pairing code, so it never takes a pending pairing slot.
+      event: { mayPair: replyable },
       dmPolicy: account.dmPolicy,
       allowFrom: account.allowFrom,
       command: commandRequested
@@ -98,6 +100,10 @@ export async function dispatchSmsInboundEvent(params: {
       return;
     }
     params.log?.warn?.(`SMS sender ${from} is not authorized`);
+    return;
+  }
+  if (!replyable) {
+    params.log?.warn?.(`SMS sender ${from} is a sender ID that cannot receive replies; skipped`);
     return;
   }
 

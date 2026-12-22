@@ -762,9 +762,7 @@ enum ChatMarkdownInlineChips {
                 } else if let asset {
                     hasChip = true
                     let intent = attributed[range].runs.first?.inlinePresentationIntent
-                    var linkedFont = self.isCode(intent) ? font.monospaced() : font
-                    if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
-                    if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+                    let linkedFont = self.linkedFont(font, intent: intent)
                     prefix = ChatInlineGlyph.text(
                         for: asset,
                         font: linkedFont,
@@ -774,19 +772,7 @@ enum ChatMarkdownInlineChips {
                         + SwiftUI.Text(verbatim: "\u{00A0}")
                 }
                 if fileLabels != nil, kind != nil || session == true {
-                    var label = AttributedString(attributed[range])
-                    if let githubInk {
-                        if let slash = label.characters.firstIndex(of: "/") {
-                            label = AttributedString(label[label.characters.index(after: slash)...])
-                        }
-                        label.foregroundColor = githubInk
-                    }
-                    label.underlineStyle = nil
-                    let followsPunctuation = range.upperBound < attributed.endIndex &&
-                        attributed.characters[range.upperBound].isPunctuation
-                    if let last = label.characters.indices.last {
-                        label[last...].kern = followsPunctuation ? 1 : 4
-                    }
+                    let label = self.resourceLabel(in: attributed, range: range, githubInk: githubInk)
                     slice = (Text(verbatim: "\u{202F}") + prefix + Text(label).fontWeight(.medium))
                         .customAttribute(ChatInlineResourceMark(link: link, isGitHub: githubInk != nil))
                     prefix = Text(verbatim: "")
@@ -803,6 +789,39 @@ enum ChatMarkdownInlineChips {
         }
         return hasChip ? text : self.codeMarkedText(attributed)
     }
+
+    private static func linkedFont(
+        _ font: Font,
+        intent: InlinePresentationIntent?) -> Font
+    {
+        var linkedFont = self.isCode(intent) ? font.monospaced() : font
+        if intent?.contains(.stronglyEmphasized) == true { linkedFont = linkedFont.bold() }
+        if intent?.contains(.emphasized) == true { linkedFont = linkedFont.italic() }
+        return linkedFont
+    }
+
+    #if os(iOS)
+    private static func resourceLabel(
+        in attributed: AttributedString,
+        range: Range<AttributedString.Index>,
+        githubInk: Color?) -> AttributedString
+    {
+        var label = AttributedString(attributed[range])
+        if let githubInk {
+            if let slash = label.characters.firstIndex(of: "/") {
+                label = AttributedString(label[label.characters.index(after: slash)...])
+            }
+            label.foregroundColor = githubInk
+        }
+        label.underlineStyle = nil
+        let followsPunctuation = range.upperBound < attributed.endIndex &&
+            attributed.characters[range.upperBound].isPunctuation
+        if let last = label.characters.indices.last {
+            label[last...].kern = followsPunctuation ? 1 : 4
+        }
+        return label
+    }
+    #endif
 
     static func codeMarkedText(_ attributed: AttributedString) -> SwiftUI.Text {
         #if os(iOS)

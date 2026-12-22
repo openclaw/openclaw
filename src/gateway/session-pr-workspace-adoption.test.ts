@@ -17,7 +17,7 @@ import {
   runningSession,
 } from "../agents/bash-tools.lifecycle.test-support.js";
 import { createProcessTool } from "../agents/bash-tools.process.js";
-import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-truncation.js";
+import { truncateOversizedToolResultsInSessionManager } from "../agents/embedded-agent-runner/tool-result-transcript-truncation.test-support.js";
 import type { PreparedGitHubPublicationIdentity } from "../agents/github-tool-identity.types.js";
 import * as sandboxContext from "../agents/sandbox/context.js";
 import { createSandboxTestContext } from "../agents/sandbox/test-fixtures.js";
@@ -553,7 +553,7 @@ function stubPullRequestPreparation(sessionKey: string) {
   vi.spyOn(availability, "prepareCurrentGitHubPublicationIdentity").mockResolvedValue(identity);
   vi.spyOn(availability, "matchesCurrentGitHubPublicationIdentity").mockReturnValue(true);
   vi.spyOn(preflight, "assertExistingPullRequestWriteAccess").mockResolvedValue(undefined);
-  const resolveSandbox = vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
+  vi.spyOn(sandboxContext, "resolveSandboxContext").mockImplementation(
     async (params) =>
       ({
         ...createSandboxTestContext({
@@ -584,7 +584,7 @@ function stubPullRequestPreparation(sessionKey: string) {
         review: { mode: "local", base: "b".repeat(40) },
       };
     });
-  return { resolveSandbox, integrate };
+  return { integrate };
 }
 
 function createPreparationContext(cfg: OpenClawConfig) {

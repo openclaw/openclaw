@@ -24,29 +24,23 @@ claims and relationships require it.
 For a file already acquired in the host-selected workspace, prefer
 `knowledge_attach_file`. Supply `filePath`, its observed SHA-256 as `sha256`, a
 fresh request UUID, filename, attribution, and the observed `expectedVaultId`.
-The plugin streams bounded chunks internally and returns only the attachment
-receipt; the model does not copy or generate encoded source bytes. Retry with
-the identical arguments after an interruption. The source must remain unchanged.
+The plugin streams the file and returns the attachment receipt. Retry with the
+identical arguments after an interruption; the source must remain unchanged.
 
-This operation accepts only regular files within the active host workspace
-(`fsPolicy.root` when pinned), rejects symbolic links and hardlinks, and is not
-available for sandbox paths or operator actions. It does not grant arbitrary
-Gateway-file access. Remote and sandbox clients must chain authorized
-file-reading results directly into `knowledge_attach` programmatically, without
-printing or regenerating base64 through the model. File errors name the authorized
-workspace and distinguish missing or unreadable files from boundary or alias
-failures. Paths outside that workspace get the same error whether they exist
-or not.
+It accepts only regular files within the active host workspace (`fsPolicy.root`
+when pinned), rejects symbolic links and hardlinks, and is not available for
+sandbox paths or operator actions. Remote and sandbox clients must pass
+authorized file-reading results directly into `knowledge_attach`
+programmatically, without regenerating base64 through the model.
 
 `knowledge_attach` uploads bytes in sequential chunks of at most 48 KiB decoded,
 with a stable request UUID and unchanging filename, media type, and attribution.
 The chunk size bounds each call, not the file.
 
-- Chunks are journaled in the store's `state.sqlite`. Retries compare offset,
-  hash, size, final flag, and metadata.
+- Retry identical chunks after an interruption.
 - The final chunk installs the complete original at
   `<partition>/artifacts/<requestId>/<filename>` without overwriting an existing
-  file. Only chunk hashes and receipts stay in SQLite.
+  file.
 - Uploading does not publish a page. Append the returned evidence with
   `knowledge_save_page` `attachments`; revision checks still apply.
 - Failed or discarded page saves do not delete uploaded originals. There is no
@@ -57,8 +51,8 @@ decoded; follow `nextOffset`. Downloads require a matching reference and hash on
 a record in the authorized partition.
 
 No tool accepts an arbitrary host path. Retained-file reads reject symlinks,
-hardlinks, unsafe paths, non-regular files, and files that change while being read.
-Originals are hashed with streaming reads.
+hardlinks, unsafe paths, non-regular files, and files that change while being
+read.
 
 PDFs and media are retained and downloadable. Knowledge does not extract text,
 run OCR, or transcribe. The Control UI offers downloads from **File details →
@@ -80,8 +74,8 @@ evidence:
 ```
 
 A citation's `attribution` overrides the source attribution for that passage
-only. Resolution happens after partition authorization; a digest is an identity,
-not an access credential. Copying a record alone does not copy its source.
+only. A digest is an identity, not an access credential. Copying a record alone
+does not copy its source.
 
 Back up descriptor sidecars together with originals and record history.
 Removing a citation never deletes a descriptor or original.
@@ -115,6 +109,5 @@ complete page, its Timeline, annotations, and relevant source passages first.
 
 Claims and relationships change support through
 [corrections](/plugins/knowledge/corrections) or `knowledge_annotate`, not this
-tool. `expanded` writes full evidence fields as a new revision; it is a data
-format choice, not a plugin downgrade path. There is no automatic bulk migration,
-citation pruning, or source deletion.
+tool. `expanded` writes full evidence fields as a new revision. There is no
+automatic bulk migration, citation pruning, or source deletion.

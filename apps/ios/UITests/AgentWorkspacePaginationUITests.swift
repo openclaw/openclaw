@@ -19,17 +19,8 @@ final class AgentWorkspacePaginationUITests: XCTestCase {
             "--openclaw-appearance", "light", "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setup = app.textFields["Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 5))
-        setup.tap()
-        setup.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
         app.buttons["RootTabs.Sidebar.Show"].tap()
         let files = app.buttons["RootTabs.Sidebar.Destination.files"]
         XCTAssertTrue(files.waitForExistence(timeout: 10))

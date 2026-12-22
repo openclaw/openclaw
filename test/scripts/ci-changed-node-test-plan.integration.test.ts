@@ -72,20 +72,41 @@ it("keeps the hybrid hourly plan within the main-tier cap", () => {
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME_POLICY", "bun-all");
   vi.stubEnv("OPENCLAW_CI_TEST_RUNTIME", "");
   const workerRows = createNodeWorkerE2eTestShards();
-  const hourly = [
-    ...createNodeTestShardBundles({
-      runnerBackend: "hybrid",
-      compactMode: "pull-request",
-      compactNodeJobCap: 77 - workerRows.length,
-      mainValidation: true,
-      includeProofTests: true,
-      includeReleaseOnlyToolingShards: true,
-      includePrExemptRuntimeTests: true,
-      includeReleaseOnlyRuntimeTests: false,
-      includeReleaseOnlyPluginShards: false,
-    }),
-    ...workerRows,
-  ];
+  const plannerProofPattern = /^test\/scripts\/ci-changed-node-test-plan(?:\.[^/]+)?\.test\.ts$/u;
+  const plannerProofSource = plannerProofPattern.source;
+  // oxlint-disable-next-line typescript/unbound-method -- Forward with the original receiver below.
+  const testPattern = RegExp.prototype.test;
+  let plannerFileChecks = 0;
+  // oxlint-disable-next-line eslint/no-extend-native -- Count synchronous work without retaining every regex call in a spy.
+  RegExp.prototype.test = function (this: RegExp, value: string) {
+    if (this.source === plannerProofSource && this.flags === "u") {
+      plannerFileChecks += 1;
+    }
+    return testPattern.call(this, value);
+  };
+  const hourly = (() => {
+    try {
+      return [
+        ...createNodeTestShardBundles({
+          runnerBackend: "hybrid",
+          compactMode: "pull-request",
+          compactNodeJobCap: 77 - workerRows.length,
+          mainValidation: true,
+          includeProofTests: true,
+          includeReleaseOnlyToolingShards: true,
+          includePrExemptRuntimeTests: true,
+          includeReleaseOnlyRuntimeTests: false,
+          includeReleaseOnlyPluginShards: false,
+        }),
+        ...workerRows,
+      ];
+    } finally {
+      // oxlint-disable-next-line eslint/no-extend-native -- Restore the instrumented method even when planning throws.
+      RegExp.prototype.test = testPattern;
+    }
+  })();
+  expect(plannerFileChecks).toBeGreaterThan(0);
+  expect(plannerFileChecks).toBeLessThan(100_000);
   expect(hourly.filter((job) => !job.requiresDist).length).toBeLessThanOrEqual(77);
   expect(hourly.length).toBeLessThanOrEqual(79);
   expect(

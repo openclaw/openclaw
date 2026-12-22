@@ -112,6 +112,7 @@ import { groupBy } from "./group-by.mts";
 import { isStripeEligibleTestFile, listTrackedTestFiles } from "./list-test-files.mts";
 import { isExclusiveCiTestConfig } from "./local-check-runtime.mts";
 import { readPositiveEnvInt } from "./numeric-options.mjs";
+import { WORKFLOW_PLANNING_TEST_FILES } from "./tooling-test-inventory.mts";
 import {
   listVitestRuntimeConsumerFiles,
   mergeVitestPretestBuildModes,
@@ -171,6 +172,7 @@ type NodeTestPlanOptions = RuntimeTestSelection & {
   compactNodeJobCap?: number;
   mainValidation?: boolean;
   runnerBackend?: string;
+  requestedConfig?: string;
 };
 
 export type NodeTestVolumeContext = {
@@ -178,7 +180,7 @@ export type NodeTestVolumeContext = {
   readonly runtimePolicy: CiTestRuntimePolicy;
   readonly eligibility: Readonly<RuntimeTestSelection>;
   readonly environment?: Readonly<Record<string, string | undefined>>;
-  readonly fullPlan?: () => readonly (NodeTestShard | CompactNodeTestShard)[];
+  readonly fullPlan?: (config: string) => readonly (NodeTestShard | CompactNodeTestShard)[];
 };
 
 const volumeDigest = (value: unknown) =>
@@ -234,32 +236,34 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
   };
   const baselines = new Map<string, Map<string, RuntimeBaseline>>();
   const unknownProfiles = new Set<string>();
-  const pendingProfiles = new Map<string, NodeTestShardGroup[]>();
-  let groups: NodeTestShardGroup[] = [];
-  try {
-    const resolved: NodeTestShardGroup[] = [];
-    for (const job of valid ? (context.fullPlan?.() ?? []) : []) {
-      for (const group of job.groups ??
-        ("configs" in job ? [{ ...job, shard_name: job.shardName }] : [])) {
-        resolved.push({ ...group, env: { ...job.env, ...group.env } });
-      }
-    }
-    groups = resolved;
-  } catch {}
-  for (const group of groups) {
-    for (const config of group.configs) {
-      const profile = profileFor(config, group);
-      const matchingGroups = pendingProfiles.get(profile) ?? [];
-      matchingGroups.push(group);
-      pendingProfiles.set(profile, matchingGroups);
-    }
-  }
+  const preparedProfiles = new Set<string>();
   const prepareBaseline = (config: string, profile: string) => {
-    const matchingGroups = pendingProfiles.get(profile);
-    if (!matchingGroups) {
+    if (!valid || preparedProfiles.has(profile)) {
       return;
     }
-    pendingProfiles.delete(profile);
+    preparedProfiles.add(profile);
+    const matchingGroups: NodeTestShardGroup[] = [];
+    try {
+      for (const job of context.fullPlan?.(config) ?? []) {
+        for (const group of job.groups ??
+          ("configs" in job ? [{ ...job, shard_name: job.shardName }] : [])) {
+          const merged = {
+            ...group,
+            env: {
+              OPENCLAW_E2E_USE_PREBUILT_DIST: job.pretestBuildMode === "private-qa" ? "1" : "",
+              ...job.env,
+              ...group.env,
+            },
+          };
+          if (merged.configs.includes(config) && profileFor(config, merged) === profile) {
+            matchingGroups.push(merged);
+          }
+        }
+      }
+    } catch {
+      unknownProfiles.add(profile);
+      return;
+    }
     for (const group of matchingGroups) {
       try {
         const entries = project(config, group);
@@ -288,9 +292,13 @@ export function prepareNodeTestVolumes(context: NodeTestVolumeContext) {
     revision: context.revision,
     policy: context.runtimePolicy,
     entries: group.configs.flatMap((config) => {
+      const selections = project(config, group, targets);
+      if (!selections?.some((selection) => selection && selection.files.length > 0)) {
+        return [];
+      }
       const profile = profileFor(config, group);
       prepareBaseline(config, profile);
-      return (project(config, group, targets) ?? []).flatMap((selection) => {
+      return selections.flatMap((selection) => {
         if (!selection || selection.files.length === 0) {
           return [];
         }
@@ -648,27 +656,21 @@ const COMPACT_HYBRID_GROUP_SECONDS_HINTS = new Map<string, number>([
 
 const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/infra/sqlite-readonly-location.copy.test.ts", 0.852],
-  ["src/infra/sqlite-snapshot-staging-cancelled-owner.test.ts", 0.368],
   ["src/infra/sqlite-worker-client.test.ts", 0.379],
   ["src/infra/sqlite-worker-store.generation.test.ts", 2.427],
   ["src/infra/state-migrations.caller-mode.refusal.test.ts", 20.635],
   ["src/infra/state-migrations.media-persistence.canonical-archives.test.ts", 9.166],
   ["src/infra/state-migrations.retained-deleted-agent.test.ts", 36.507],
-  ["src/channels/message/ingress-drain.async-work.test.ts", 2.656],
   ["src/tui/tui-last-session.test.ts", 5.299],
-  ["src/worker/worker.chat-abort.test.ts", 15.867],
   ["src/agents/bash-tools.exec-background-followup.test.ts", 2.969],
   ["src/agents/subagents/registry/subagent-registry.persistence.test.ts", 23.639],
   ["src/auto-reply/reply/session.acp-reset-routing.test.ts", 8.938],
-  ["src/templates/package-update.test.ts", 4.164],
-  ["src/cli/update-cli.git-service.test.ts", 24.578],
   ["src/flows/doctor-health.fleet-preflight.test.ts", 8.648],
   ["src/agents/embedded-agent-runner/compact.delegate.test.ts", 16.151],
   ["src/cli/plugins-cli.update.test.ts", 9.511],
   ["src/state/openclaw-agent-participants-migration.test.ts", 9.279],
   ["src/agents/tools/transcripts-tool.selection.test.ts", 14.535],
   ["test/runtime-agent.codex-initialization.integration.test.ts", 45.303],
-  ["src/tasks/task-executor.test.ts", 7.528],
   ["src/agents/agent-harness-native-custody.test.ts", 27.986],
   ["src/system-agent/setup-inference-activate.test.ts", 69.039],
   ["src/plugins/install-record-commit.retention.test.ts", 7.563],
@@ -676,7 +678,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/agents/tools-effective-inventory.cold-provider.test.ts", 9.37],
   ["src/meeting-bot/participation.capacity-race.test.ts", 0.909],
   ["test/imessage-reply-alias.integration.test.ts", 6.901],
-  ["test/plugins/memory-dreaming-cron.test.ts", 2.991],
   ["src/config/sessions/session-accessor.sqlite-history-query-plan.test.ts", 5.374],
 ]);
 const STORAGE_WRAPPER_SECONDS = 20;
@@ -1607,7 +1608,7 @@ function createAgentCoreSplitShards(): NodeTestSplitShard[] {
     resolveAgentCoreShardName,
   );
 
-  const sharedShards = [
+  return [
     "agentic-agents-core-auth",
     "agentic-agents-core-models",
     "agentic-agents-core-tools",
@@ -1632,22 +1633,6 @@ function createAgentCoreSplitShards(): NodeTestSplitShard[] {
       }));
     })
     .filter((shard) => shard.includePatterns.length > 0);
-
-  return [
-    ...sharedShards,
-    {
-      configs: [agentVitestProjectOwners.spawnProductionBoundary.config],
-      includePatterns: agentVitestProjectOwners.spawnProductionBoundary.include,
-      requiresDist: false,
-      shardName: "agentic-agents-core-spawn-production-boundary",
-    },
-    {
-      configs: [agentVitestProjectOwners.coreIsolated.config],
-      includePatterns: agentVitestProjectOwners.coreIsolated.include,
-      requiresDist: false,
-      shardName: "agentic-agents-core-isolated",
-    },
-  ];
 }
 
 function resolveGatewayStartupShardName(file: string): string {
@@ -1928,26 +1913,14 @@ function createUnitFastSplitShards(): NodeTestSplitShard[] {
   const stripeFiles = getUnitFastTestFiles().filter(
     (file) => !timerTestFiles.has(file) && !isolatedTestFiles.has(file),
   );
-  return [
-    ...createStripedBatches(stripeFiles, UNIT_FAST_NODE_TEST_STRIPES, stripeFileWeight).map(
-      (includePatterns, index) => ({
-        shardName: `core-unit-fast-${index + 1}`,
-        configs: ["test/vitest/vitest.unit-fast.config.ts"],
-        includePatterns,
-        requiresDist: false,
-      }),
-    ),
-    {
-      shardName: "core-unit-fast-isolated",
-      configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
+  return createStripedBatches(stripeFiles, UNIT_FAST_NODE_TEST_STRIPES, stripeFileWeight).map(
+    (includePatterns, index) => ({
+      shardName: `core-unit-fast-${index + 1}`,
+      configs: ["test/vitest/vitest.unit-fast.config.ts"],
+      includePatterns,
       requiresDist: false,
-    },
-    {
-      shardName: "core-unit-fast-fake-timers",
-      configs: ["test/vitest/vitest.unit-fast-fake-timers.config.ts"],
-      requiresDist: false,
-    },
-  ];
+    }),
+  );
 }
 
 function createToolingSplitShards(): NodeTestSplitShard[] {
@@ -1960,24 +1933,17 @@ function createToolingSplitShards(): NodeTestSplitShard[] {
       (mode ? VITEST_PRETEST_BUILD_SECONDS[mode] : 0)
     );
   };
-  return [
-    ...createStripedBatches(
-      files,
-      COMPACT_TOOLING_NODE_TEST_GROUPS,
-      (file) => toolingBatchWeight([file]),
-      toolingBatchWeight,
-    ).map((includePatterns, index) => ({
-      shardName: `core-tooling-${index + 1}`,
-      configs: [TOOLING_CONFIG],
-      includePatterns,
-      requiresDist: false,
-    })),
-    {
-      shardName: "core-tooling-isolated",
-      configs: ["test/vitest/vitest.tooling-docker.config.ts", TOOLING_ISOLATED_CONFIG],
-      requiresDist: false,
-    },
-  ];
+  return createStripedBatches(
+    files,
+    COMPACT_TOOLING_NODE_TEST_GROUPS,
+    (file) => toolingBatchWeight([file]),
+    toolingBatchWeight,
+  ).map((includePatterns, index) => ({
+    shardName: `core-tooling-${index + 1}`,
+    configs: [TOOLING_CONFIG],
+    includePatterns,
+    requiresDist: false,
+  }));
 }
 
 function createStripedSplitShards(params: {
@@ -1998,7 +1964,7 @@ function createStripedSplitShards(params: {
   );
 }
 
-function createCoreUnitSrcSecuritySplitShards(): NodeTestSplitShard[] {
+function createCoreUnitSrcSplitShards(): NodeTestSplitShard[] {
   const unitFastFiles = new Set(getUnitFastTestFiles());
   const files = filterUnitConfigTestFiles(
     listTrackedTestFiles("src").filter(
@@ -2008,23 +1974,15 @@ function createCoreUnitSrcSecuritySplitShards(): NodeTestSplitShard[] {
         !file.startsWith("src/security/"),
     ),
   );
-  return [
-    ...createStripedSplitShards({
-      configs: ["test/vitest/vitest.unit-src.config.ts"],
-      files,
-      shardName: "core-unit-src-security",
-      stripeCount: CORE_UNIT_SRC_SECURITY_STRIPES,
-    }),
-    {
-      configs: ["test/vitest/vitest.unit-security.config.ts"],
-      includeExternalConfigs: true,
-      requiresDist: false,
-      shardName: "core-unit-src-security-support",
-    },
-  ];
+  return createStripedSplitShards({
+    configs: ["test/vitest/vitest.unit-src.config.ts"],
+    files,
+    shardName: "core-unit-src-security",
+    stripeCount: CORE_UNIT_SRC_SECURITY_STRIPES,
+  });
 }
 
-function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
+function createCoreRuntimeUiSplitShards(): NodeTestSplitShard[] {
   const unitFastFiles = new Set(getUnitFastTestFiles());
   const separateUiFiles = new Set([...getUiIsolatedTestFiles(), ...getUiTimingTestFiles()]);
   const files = [
@@ -2036,26 +1994,12 @@ function createCoreRuntimeMediaUiSplitShards(): NodeTestSplitShard[] {
       !separateUiFiles.has(file) &&
       !isUiBrowserTestFile(file),
   );
-  return [
-    ...createStripedSplitShards({
-      configs: ["test/vitest/vitest.ui.config.ts"],
-      files,
-      shardName: "core-runtime-media-ui",
-      stripeCount: CORE_RUNTIME_MEDIA_UI_STRIPES,
-    }),
-    {
-      configs: [
-        "test/vitest/vitest.media.config.ts",
-        "test/vitest/vitest.media-understanding.config.ts",
-        "test/vitest/vitest.tui.config.ts",
-        "test/vitest/vitest.ui-isolated.config.ts",
-        "test/vitest/vitest.ui-timing.config.ts",
-        "test/vitest/vitest.wizard.config.ts",
-      ],
-      requiresDist: false,
-      shardName: "core-runtime-media-ui-support",
-    },
-  ];
+  return createStripedSplitShards({
+    configs: ["test/vitest/vitest.ui.config.ts"],
+    files,
+    shardName: "core-runtime-media-ui",
+    stripeCount: CORE_RUNTIME_MEDIA_UI_STRIPES,
+  });
 }
 
 function partitionRuntimeTestFiles(configs: string[], files: string[]) {
@@ -2138,10 +2082,56 @@ const AGENTS_EMBEDDED_NODE_TEST_SHARD: NodeTestSplitShard = {
   requiresDist: false,
 };
 
-const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTestSplitShard[])>([
-  ["core-unit-fast", createUnitFastSplitShards],
-  ["core-tooling", createToolingSplitShards],
-  ["core-unit-src", createCoreUnitSrcSecuritySplitShards],
+type NodeTestSplitSource =
+  | NodeTestSplitShard
+  | {
+      configs: string[];
+      shards: NodeTestSplitShard[] | (() => NodeTestSplitShard[]);
+    };
+
+const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitSource[]>([
+  [
+    "core-unit-fast",
+    [
+      { configs: ["test/vitest/vitest.unit-fast.config.ts"], shards: createUnitFastSplitShards },
+      {
+        shardName: "core-unit-fast-isolated",
+        configs: ["test/vitest/vitest.unit-fast-isolated.config.ts"],
+        requiresDist: false,
+      },
+      {
+        shardName: "core-unit-fast-fake-timers",
+        configs: ["test/vitest/vitest.unit-fast-fake-timers.config.ts"],
+        requiresDist: false,
+      },
+    ],
+  ],
+  [
+    "core-tooling",
+    [
+      { configs: [TOOLING_CONFIG], shards: createToolingSplitShards },
+      {
+        shardName: "core-tooling-isolated",
+        configs: ["test/vitest/vitest.tooling-docker.config.ts", TOOLING_ISOLATED_CONFIG],
+        requiresDist: false,
+      },
+    ],
+  ],
+  [
+    "core-unit-src",
+    [
+      {
+        configs: ["test/vitest/vitest.unit-src.config.ts"],
+        shards: createCoreUnitSrcSplitShards,
+      },
+      {
+        configs: ["test/vitest/vitest.unit-security.config.ts"],
+        includeExternalConfigs: true,
+        requiresDist: false,
+        shardName: "core-unit-src-security-support",
+      },
+    ],
+  ],
   ["core-unit-security", []],
   [
     "core-unit-support",
@@ -2155,14 +2145,14 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
   ],
   [
     "core-runtime",
-    () => [
+    [
       {
         shardName: "core-runtime-hooks",
         configs: ["test/vitest/vitest.hooks.config.ts"],
         requiresDist: false,
         runner: "blacksmith-4vcpu-ubuntu-2404",
       },
-      ...createInfraSplitShards(),
+      { configs: ["test/vitest/vitest.infra.config.ts"], shards: createInfraSplitShards },
       {
         shardName: "core-runtime-secrets",
         configs: ["test/vitest/vitest.secrets.config.ts"],
@@ -2170,17 +2160,25 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         runner: "blacksmith-4vcpu-ubuntu-2404",
       },
       {
-        shardName: "core-runtime-infra-process",
         configs: ["test/vitest/vitest.logging.config.ts", "test/vitest/vitest.process.config.ts"],
-        includePatterns: ["src/logging", "src/process"].flatMap((root) =>
-          listScopedOwnerTestFiles({
-            root,
-            include: [`${root}/**/*.test.ts`],
-            exclude: [...databaseWorkerCoreTestFiles],
-          }),
-        ),
-        requiresDist: false,
-        runner: "blacksmith-4vcpu-ubuntu-2404",
+        shards: () => [
+          {
+            shardName: "core-runtime-infra-process",
+            configs: [
+              "test/vitest/vitest.logging.config.ts",
+              "test/vitest/vitest.process.config.ts",
+            ],
+            includePatterns: ["src/logging", "src/process"].flatMap((root) =>
+              listScopedOwnerTestFiles({
+                root,
+                include: [`${root}/**/*.test.ts`],
+                exclude: [...databaseWorkerCoreTestFiles],
+              }),
+            ),
+            requiresDist: false,
+            runner: "blacksmith-4vcpu-ubuntu-2404",
+          },
+        ],
       },
       {
         shardName: "core-runtime-config",
@@ -2189,7 +2187,19 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         runner: "blacksmith-4vcpu-ubuntu-2404",
       },
       TUI_PTY_NODE_TEST_SHARD,
-      ...createCoreRuntimeMediaUiSplitShards(),
+      { configs: ["test/vitest/vitest.ui.config.ts"], shards: createCoreRuntimeUiSplitShards },
+      {
+        configs: [
+          "test/vitest/vitest.media.config.ts",
+          "test/vitest/vitest.media-understanding.config.ts",
+          "test/vitest/vitest.tui.config.ts",
+          "test/vitest/vitest.ui-isolated.config.ts",
+          "test/vitest/vitest.ui-timing.config.ts",
+          "test/vitest/vitest.wizard.config.ts",
+        ],
+        requiresDist: false,
+        shardName: "core-runtime-media-ui-support",
+      },
       {
         shardName: "core-runtime-shared",
         configs: [
@@ -2199,12 +2209,12 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         ],
         requiresDist: false,
       },
-      ...createCronSplitShards(),
+      { configs: ["test/vitest/vitest.cron.config.ts"], shards: createCronSplitShards },
     ],
   ],
   [
     "auto-reply",
-    () => [
+    [
       {
         shardName: "auto-reply-core-top-level",
         configs: [
@@ -2213,13 +2223,19 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         ],
         requiresDist: false,
       },
-      ...createAutoReplyReplySplitShards(),
+      {
+        configs: ["test/vitest/vitest.auto-reply-reply.config.ts"],
+        shards: createAutoReplyReplySplitShards,
+      },
     ],
   ],
   [
     "agentic",
-    () => [
-      ...createGatewayServerSplitShards(),
+    [
+      {
+        configs: ["test/vitest/vitest.gateway-server.config.ts"],
+        shards: createGatewayServerSplitShards,
+      },
       {
         shardName: "agentic-gateway-server-isolated",
         configs: [
@@ -2246,8 +2262,23 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         ],
         requiresDist: false,
       },
-      ...createAgenticCommandSplitShards(resolveTestFilesBuildMode),
-      ...createAgentCoreSplitShards(),
+      {
+        configs: ["test/vitest/vitest.commands.config.ts"],
+        shards: () => createAgenticCommandSplitShards(resolveTestFilesBuildMode),
+      },
+      { configs: [agentVitestProjectOwners.core.config], shards: createAgentCoreSplitShards },
+      {
+        configs: [agentVitestProjectOwners.spawnProductionBoundary.config],
+        includePatterns: agentVitestProjectOwners.spawnProductionBoundary.include,
+        requiresDist: false,
+        shardName: "agentic-agents-core-spawn-production-boundary",
+      },
+      {
+        configs: [agentVitestProjectOwners.coreIsolated.config],
+        includePatterns: agentVitestProjectOwners.coreIsolated.include,
+        requiresDist: false,
+        shardName: "agentic-agents-core-isolated",
+      },
       AGENTS_EMBEDDED_NODE_TEST_SHARD,
       {
         shardName: "agentic-agents-support",
@@ -2259,7 +2290,7 @@ const SPLIT_NODE_SHARDS = new Map<string, NodeTestSplitShard[] | (() => NodeTest
         configs: [agentVitestProjectOwners.tools.config],
         requiresDist: false,
       },
-      ...createAgenticGatewayCoreSplitShards(),
+      { configs: GATEWAY_CORE_NODE_TEST_CONFIGS, shards: createAgenticGatewayCoreSplitShards },
       {
         shardName: "agentic-gateway-methods",
         configs: [
@@ -2289,16 +2320,13 @@ const canonicalNodeTestOwners = fullSuiteVitestShards.map((shard) => ({
   ...shard,
   projects: [...shard.projects],
 }));
-const canonicalMetadataConfigs = new Map<string, ReadonlySet<string>>();
+const canonicalMetadataRequirements = new Map<string, boolean>();
 type CanonicalTargetInventory = {
   configsByFile: Map<string, Set<string>>;
   configs: Set<string>;
   completeConfigs: Set<string>;
 };
-const canonicalTargetInventories = new Map<
-  (typeof canonicalNodeTestOwners)[number] | undefined,
-  CanonicalTargetInventory
->();
+const canonicalTargetInventories = new Map<string | undefined, CanonicalTargetInventory>();
 
 export function resolveCanonicalTargetInventory(requestedConfig?: string) {
   const complete = canonicalTargetInventories.get(undefined);
@@ -2309,7 +2337,8 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     ? canonicalNodeTestOwners.filter((owner) => owner.projects.includes(requestedConfig))
     : [];
   const owner = matchingOwners.length === 1 ? matchingOwners[0] : undefined;
-  const cached = canonicalTargetInventories.get(owner);
+  const cacheKey = owner ? requestedConfig : undefined;
+  const cached = canonicalTargetInventories.get(cacheKey);
   if (cached) {
     return cached;
   }
@@ -2317,6 +2346,7 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
   const configs = new Set<string>();
   const incompleteConfigs = new Set<string>();
   for (const shard of createNodeTestShardsForOwners(owner ? [owner] : canonicalNodeTestOwners, {
+    ...(owner ? { requestedConfig } : {}),
     includeReleaseOnlyPluginShards: true,
     includeReleaseOnlyToolingShards: true,
     includeProofTests: false,
@@ -2324,6 +2354,9 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     const envelope = shard.includePatterns ?? listWholeConfigFiles(shard.shardName);
     const included = envelope ? new Set(envelope) : undefined;
     for (const config of shard.configs) {
+      if (owner && config !== requestedConfig) {
+        continue;
+      }
       configs.add(config);
       const files =
         listNodeTestConfigFiles(config) ?? (shard.configs.length === 1 ? envelope : undefined);
@@ -2346,7 +2379,7 @@ export function resolveCanonicalTargetInventory(requestedConfig?: string) {
     configs,
     completeConfigs: new Set([...configs].filter((config) => !incompleteConfigs.has(config))),
   };
-  canonicalTargetInventories.set(owner, inventory);
+  canonicalTargetInventories.set(cacheKey, inventory);
   return inventory;
 }
 
@@ -2419,14 +2452,22 @@ export function resolveCanonicalNodeTestConfig(
   return undefined;
 }
 
-function resolveSplitNodeShards(name: string): NodeTestSplitShard[] | undefined {
-  const entry = SPLIT_NODE_SHARDS.get(name);
-  if (typeof entry !== "function") {
-    return entry;
-  }
-  const shards = entry();
-  SPLIT_NODE_SHARDS.set(name, shards);
-  return shards;
+function resolveSplitNodeShards(
+  name: string,
+  requestedConfig?: string,
+): NodeTestSplitShard[] | undefined {
+  return SPLIT_NODE_SHARDS.get(name)?.flatMap((source) => {
+    if (requestedConfig && !source.configs.includes(requestedConfig)) {
+      return [];
+    }
+    if (!("shards" in source)) {
+      return [source];
+    }
+    if (typeof source.shards === "function") {
+      source.shards = source.shards();
+    }
+    return source.shards;
+  });
 }
 
 export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean {
@@ -2451,23 +2492,23 @@ export function nodeTestConfigRequiresCanonicalMetadata(config: string): boolean
   ) {
     return false;
   }
-  return owners.some((owner) => {
-    let configs = canonicalMetadataConfigs.get(owner.name);
-    if (!configs) {
-      configs = new Set(
-        createNodeTestShardsForOwners([owner], { includeReleaseOnlyPluginShards: false })
-          .filter(
-            (shard) =>
-              shard.env ||
-              shard.shardName.startsWith("core-tooling") ||
-              shard.configs.some(isExclusiveCiTestConfig),
-          )
-          .flatMap((shard) => shard.configs),
-      );
-      canonicalMetadataConfigs.set(owner.name, configs);
-    }
-    return configs.has(config);
-  });
+  const cached = canonicalMetadataRequirements.get(config);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const required = owners.some((owner) =>
+    createNodeTestShardsForOwners([owner], {
+      requestedConfig: config,
+      includeReleaseOnlyPluginShards: false,
+    }).some(
+      (shard) =>
+        shard.env ||
+        shard.shardName.startsWith("core-tooling") ||
+        shard.configs.some(isExclusiveCiTestConfig),
+    ),
+  );
+  canonicalMetadataRequirements.set(config, required);
+  return required;
 }
 
 function formatNodeTestShardCheckName(shardName: string): string {
@@ -2496,17 +2537,7 @@ function createNodeTestShardsForOwners(
     options.includePrExemptRuntimeTests !== undefined &&
     isPrExemptRuntimeTestFile(file) &&
     isRuntimeTestFileIncluded(file, options);
-  const changedTestPlans = includeReleaseOnlyPluginShards
-    ? []
-    : (preparedChangedTestPlans ??
-      (options.changedPaths ?? [])
-        .filter(
-          (file) =>
-            isTestFileTarget(file) &&
-            !file.endsWith(".live.test.ts") &&
-            statSync(file, { throwIfNoEntry: false })?.isFile(),
-        )
-        .flatMap((file) => buildVitestRunPlans([file])));
+  let changedTestPlans = preparedChangedTestPlans;
 
   return owners.flatMap((shard) => {
     if (
@@ -2527,13 +2558,16 @@ function createNodeTestShardsForOwners(
     const splitShards =
       toolingOnly && shard.name === "core-runtime"
         ? [TUI_PTY_NODE_TEST_SHARD]
-        : resolveSplitNodeShards(shard.name);
+        : resolveSplitNodeShards(shard.name, options.requestedConfig);
     if (splitShards) {
       return splitShards.flatMap((splitShard) => {
         const splitConfigs = splitShard.includeExternalConfigs
           ? splitShard.configs
           : splitShard.configs.filter((config) => configs.includes(config));
-        if (splitConfigs.length === 0) {
+        if (
+          splitConfigs.length === 0 ||
+          (options.requestedConfig && !splitConfigs.includes(options.requestedConfig))
+        ) {
           return [];
         }
 
@@ -2592,6 +2626,14 @@ function createNodeTestShardsForOwners(
           RELEASE_ONLY_PLUGIN_SHARDS.has(splitShard.shardName) &&
           !includeReleaseOnlyPluginShards
         ) {
+          changedTestPlans ??= (options.changedPaths ?? [])
+            .filter(
+              (file) =>
+                isTestFileTarget(file) &&
+                !file.endsWith(".live.test.ts") &&
+                statSync(file, { throwIfNoEntry: false })?.isFile(),
+            )
+            .flatMap((file) => buildVitestRunPlans([file]));
           const files = includePatterns ?? listWholeConfigFiles(splitShard.shardName) ?? [];
           includePatterns = [
             ...new Set([
@@ -2631,6 +2673,9 @@ function createNodeTestShardsForOwners(
       });
     }
 
+    if (options.requestedConfig && !configs.includes(options.requestedConfig)) {
+      return [];
+    }
     const pretestBuildMode = resolveVitestPretestBuildMode([{ configs }]);
     return [
       {
@@ -2668,7 +2713,7 @@ export function createVitestCacheWarmGroups(
         configs: ["test/vitest/vitest.tooling.config.ts"],
         includePatterns: [
           "test/scripts/ci-workflow-guards.test.ts",
-          "test/scripts/ci-workflow-planning.test.ts",
+          ...WORKFLOW_PLANNING_TEST_FILES,
           "test/scripts/ci-workflow-evidence.test.ts",
           "test/scripts/ci-run-node-test-shard.test.ts",
         ],
@@ -2830,23 +2875,24 @@ function createStripedBatches<T>(
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
   for (const entry of entries) {
-    const nextWeight = (batch: (typeof batches)[number]) =>
-      weightForBatch
-        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
-        : batch.totalWeight + entry.weight;
     let target: (typeof batches)[number] | undefined;
+    let targetWeight = 0;
     for (const batch of batches) {
       if (batch.entries.length >= maxBatchEntries) {
         continue;
       }
-      if (!target || nextWeight(batch) < nextWeight(target)) {
+      const weight = weightForBatch
+        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
+        : batch.totalWeight + entry.weight;
+      if (!target || weight < targetWeight) {
         target = batch;
+        targetWeight = weight;
       }
     }
     if (!target) {
       throw new Error("striped batch capacity exhausted");
     }
-    target.totalWeight = nextWeight(target);
+    target.totalWeight = targetWeight;
     target.entries.push(entry);
   }
   return batches.map((batch) =>
@@ -2918,13 +2964,24 @@ export function createNodeTestShardBundles(
 export function createNodeTestShardBundles(options?: NodeTestPlanOptions): NodeTestShard[];
 export function createNodeTestShardBundles(
   options: NodeTestPlanOptions = {},
-): NodeTestShard[] | CompactNodeTestShard[] {
+): Array<NodeTestShard | CompactNodeTestShard> {
+  return createNodeTestShardBundlesImpl(options);
+}
+
+function createNodeTestShardBundlesImpl(
+  options: NodeTestPlanOptions,
+  projectSelectedOwners = false,
+  preparedSource?: NodeTestShard[],
+): Array<NodeTestShard | CompactNodeTestShard> {
   if (options.runnerBackend === "boat") {
-    const jobs = createNodeTestShardBundles({ ...options, runnerBackend: "hybrid" });
+    const jobs = createNodeTestShardBundlesImpl(
+      { ...options, runnerBackend: "hybrid" },
+      projectSelectedOwners,
+    );
     const compact = options.compactMode !== undefined || options.compact === true;
-    return routeBoatNodeTestJobs(
+    return routeBoatNodeTestJobs<NodeTestShard | CompactNodeTestShard>(
       jobs,
-      compact
+      compact && !projectSelectedOwners
         ? Math.min(
             COMPACT_NODE_TEST_JOB_CAP,
             (options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP) +
@@ -2938,15 +2995,16 @@ export function createNodeTestShardBundles(
   if (compactMode !== undefined) {
     return applyNativeSoloTimings(
       createCompactNodeTestShardBundles(
-        createNodeTestShards({ ...options, includeReleaseOnlyToolingShards: true }),
-        { ...options, compactMode },
+        preparedSource ??
+          createNodeTestShards({ ...options, includeReleaseOnlyToolingShards: true }),
+        { ...options, compactMode, projectSelectedOwners },
         compactMode,
       ),
       options.runnerBackend,
     );
   }
 
-  const shards = createNodeTestShards(options);
+  const shards = preparedSource ?? createNodeTestShards(options);
   const unbundled: NodeTestShard[] = [];
   const groups = new Map<
     string,
@@ -3078,6 +3136,76 @@ export function createNodeTestShardBundles(
       ? packHostedReleaseShards(full.flatMap(splitHostedReleaseShard))
       : full
   ).toSorted(compareFullNodeTestAdmissionOrder);
+}
+
+export function createNodeTestVolumeBaseline(options: NodeTestPlanOptions) {
+  type Jobs = ReturnType<typeof createNodeTestShardBundlesImpl>;
+  const projections = new Map<string, Jobs>();
+  let complete: { jobs: Jobs } | { error: unknown } | undefined;
+  return (requestedConfig: string): Jobs => {
+    const cached = projections.get(requestedConfig);
+    if (cached) {
+      return cached;
+    }
+    const scopedOptions = { ...options, requestedConfig };
+    const compactMode = options.compactMode ?? (options.compact ? "pull-request" : undefined);
+    if (
+      compactMode &&
+      (options.runnerBackend === undefined ||
+        options.runnerBackend === "blacksmith" ||
+        options.runnerBackend === "hybrid")
+    ) {
+      const source = createNodeTestShards({
+        ...scopedOptions,
+        includeReleaseOnlyToolingShards: true,
+      });
+      if (source.every((shard) => !shard.pretestBuildMode)) {
+        const scoped = createNodeTestShardBundlesImpl(scopedOptions, true, source);
+        if (
+          scoped.every(
+            (job) => !job.pretestBuildMode && job.groups?.every((group) => !group.pretestBuildMode),
+          ) &&
+          (options.runnerBackend !== "hybrid" ||
+            scoped.every((job) =>
+              job.groups?.every(
+                (group) =>
+                  !group.requiresDist &&
+                  !isExclusiveCompactGroup(group) &&
+                  [
+                    DEFAULT_NODE_TEST_RUNNER,
+                    BUNDLED_NODE_TEST_RUNNER,
+                    EXTRA_LARGE_NODE_TEST_RUNNER,
+                  ].includes(group.runner),
+              ),
+            ))
+        ) {
+          projections.set(requestedConfig, scoped);
+          return scoped;
+        }
+      }
+    }
+    if (!complete) {
+      try {
+        complete = {
+          jobs: createNodeTestShardBundlesImpl({ ...options, requestedConfig: undefined }, true),
+        };
+      } catch (error) {
+        complete = { error };
+      }
+    }
+    if ("error" in complete) {
+      throw complete.error;
+    }
+    const projected = complete.jobs.flatMap((job): Jobs => {
+      if (!job.groups) {
+        return "configs" in job && job.configs.includes(requestedConfig) ? [job] : [];
+      }
+      const groups = job.groups.filter((group) => group.configs.includes(requestedConfig));
+      return groups.length ? [{ ...job, groups }] : [];
+    });
+    projections.set(requestedConfig, projected);
+    return projected;
+  };
 }
 
 const HOSTED_RELEASE_JOB_SECONDS = 720;
@@ -4198,7 +4326,11 @@ export function createSelectedNodeTestShardBundles(
   const groupSeconds = new Map<NodeTestShardGroup, number>();
   const full =
     selected.size > tooling.size
-      ? createCompactNodeTestShardBundles(shards, { ...options, groupSeconds }, "pull-request")
+      ? createCompactNodeTestShardBundles(
+          shards,
+          { ...options, groupSeconds, projectSelectedOwners: true },
+          "pull-request",
+        )
       : [];
   const canonicalGroups = full.flatMap((shard) => shard.groups);
   const describeVolume = options.volumeContext
@@ -4252,6 +4384,19 @@ export function createSelectedNodeTestShardBundles(
         canonicalFamilies.set(group, compactStripeFamily(group));
         return [group];
       }
+      const inheritedWorkers = shard.env?.OPENCLAW_VITEST_MAX_WORKERS;
+      const groupEnv =
+        inheritedWorkers !== undefined
+          ? {
+              ...group.env,
+              OPENCLAW_VITEST_MAX_WORKERS: String(
+                Math.min(
+                  Number(inheritedWorkers),
+                  Number(group.env?.OPENCLAW_VITEST_MAX_WORKERS ?? inheritedWorkers),
+                ),
+              ),
+            }
+          : group.env;
       const includePatterns =
         group.includePatterns?.filter((file) => files.includes(file)) ?? files;
       const inventory =
@@ -4276,7 +4421,7 @@ export function createSelectedNodeTestShardBundles(
         parseCompactSplitTimingKey(canonicalTimingKey)?.parentShardName ?? canonicalTimingKey;
       const { timingKeys } = createCompactSplitTimingGeneration({
         configs: selectedConfigs,
-        env: group.env,
+        env: groupEnv,
         parentShardName: timingParent.startsWith("changed-")
           ? timingParent
           : `changed-${timingParent}`,
@@ -4284,6 +4429,7 @@ export function createSelectedNodeTestShardBundles(
       });
       const projectedGroup = {
         ...group,
+        env: groupEnv,
         configs: selectedConfigs,
         includePatterns,
         pretestBuildMode: resolveTestFilesBuildMode(includePatterns),
@@ -4305,7 +4451,10 @@ export function createSelectedNodeTestShardBundles(
       groups.every(
         (group) =>
           group.env?.OPENCLAW_VITEST_MAX_WORKERS !== undefined &&
-          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <= Number(env.OPENCLAW_VITEST_MAX_WORKERS),
+          Number(group.env.OPENCLAW_VITEST_MAX_WORKERS) <=
+            Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity) &&
+          (group.fallbackMaxWorkers === undefined ||
+            group.fallbackMaxWorkers <= Number(env.OPENCLAW_VITEST_MAX_WORKERS ?? Infinity)),
       )
     ) {
       delete env.OPENCLAW_VITEST_MAX_WORKERS;
@@ -4522,6 +4671,7 @@ export function packCompactNodeTestJobsToCapacity(
     mainValidation?: boolean;
     estimateGroupSeconds: (group: NodeTestShardGroup) => number;
     canShare?: (groups: NodeTestShardGroup[], timeoutMinutes: number) => boolean;
+    projectSelectedOwners?: boolean;
   },
 ): CompactNodeTestShard[] {
   if (jobs.length <= options.compactJobCap) {
@@ -4604,6 +4754,9 @@ export function packCompactNodeTestJobsToCapacity(
       }
     }
     if (!best) {
+      if (options.projectSelectedOwners) {
+        break;
+      }
       throw new Error(
         `compact ${options.runnerBackend} node test plan exceeds ${options.compactJobCap} jobs (${packed.length} planned): no compatible bundles fit the existing limits`,
       );
@@ -4617,6 +4770,7 @@ export function packCompactNodeTestJobsToCapacity(
 function routeRunsOnJobs(
   jobs: CompactNodeTestShard[],
   compactNodeJobCap: number,
+  projectSelectedOwners = false,
 ): CompactNodeTestShard[] {
   const cronGroups: NodeTestShardGroup[] = [];
   const cronTimeouts: number[] = [];
@@ -4675,7 +4829,7 @@ function routeRunsOnJobs(
     COMPACT_NODE_TEST_JOB_CAP,
     compactNodeJobCap + routed.filter((job) => job.requiresDist).length,
   );
-  if (routed.length > jobCap) {
+  if (!projectSelectedOwners && routed.length > jobCap) {
     throw new Error(
       `compact runson node test plan exceeds ${jobCap} jobs (${routed.length} planned)`,
     );
@@ -4688,6 +4842,7 @@ function createCompactNodeTestShardBundles(
   options: NodeTestPlanOptions & {
     groupSeconds?: Map<NodeTestShardGroup, number>;
     hostedTimeScale?: number;
+    projectSelectedOwners?: boolean;
   },
   compactMode: CompactNodeTestPlanMode,
   selectedToolingFiles?: ReadonlySet<string>,
@@ -4709,6 +4864,7 @@ function createCompactNodeTestShardBundles(
         prioritizeSerialGateway,
       ),
       options.compactNodeJobCap ?? COMPACT_NODE_TEST_JOB_CAP,
+      options.projectSelectedOwners,
     );
   }
   const fullHostedInventory =
@@ -4968,12 +5124,21 @@ function createCompactNodeTestShardBundles(
 
   const stripeFacts = new Map<
     NodeTestShardGroup,
-    CompactGroupPrice & { family: string | undefined }
+    CompactGroupPrice & {
+      family: string | undefined;
+      toolingSecondsLimit: number;
+      parallel: boolean;
+      tooling: boolean;
+      serialCli: boolean;
+      hostedBuild: boolean;
+      exclusiveConfig: boolean;
+    }
   >();
   const prepareStripe = (group: NodeTestShardGroup) => {
     let facts = stripeFacts.get(group);
     if (!facts) {
       const planned = plannedGroupPrices.get(compactGroupTimingKey(group));
+      const tooling = isParallelToolingGroup(group);
       const seconds = Math.max(
         planned?.seconds ?? 0,
         estimateCompactStripeSeconds(group, options.runnerBackend, stripeTimingCache),
@@ -4995,6 +5160,17 @@ function createCompactNodeTestShardBundles(
             )
           : seconds,
         family: compactStripeFamily(group),
+        parallel: isParallelCompactGroup(group),
+        tooling,
+        serialCli:
+          !group.requiresDist &&
+          !group.pretestBuildMode &&
+          COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(group.shard_name),
+        hostedBuild: group.pretestBuildMode !== undefined && !group.requiresDist,
+        exclusiveConfig: group.configs.some(isExclusiveCiTestConfig),
+        toolingSecondsLimit: tooling
+          ? compactToolingTestSecondsLimit([group], options.runnerBackend, options.mainValidation)
+          : Infinity,
         ...(priceRetry
           ? {
               retrySeconds: Math.max(
@@ -5009,10 +5185,11 @@ function createCompactNodeTestShardBundles(
     return facts;
   };
   const estimateStripeSeconds = (group: NodeTestShardGroup) => prepareStripe(group).seconds;
-  const estimateBinSeconds = (groups: NodeTestShardGroup[]) => {
+  const estimateBinSeconds = (groups: NodeTestShardGroup[], stripeSeconds?: number) => {
     const mode = mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode));
     return (
-      groups.reduce((seconds, group) => seconds + estimateStripeSeconds(group), 0) +
+      (stripeSeconds ??
+        groups.reduce((seconds, group) => seconds + estimateStripeSeconds(group), 0)) +
       compactPreparationSeconds(mode, options.runnerBackend)
     );
   };
@@ -5038,21 +5215,38 @@ function createCompactNodeTestShardBundles(
     group.configs.includes(TOOLING_CONFIG) &&
     runnerRank(group) >= 0;
   const hasDistinctStripeFamilies = (groups: NodeTestShardGroup[]) => {
-    const families = groups
-      .map((group) => prepareStripe(group).family)
-      .filter((family): family is string => family !== undefined);
-    return new Set(families).size === families.length;
+    const families = new Set<string>();
+    for (const group of groups) {
+      const family = prepareStripe(group).family;
+      if (family !== undefined) {
+        if (families.has(family)) {
+          return false;
+        }
+        families.add(family);
+      }
+    }
+    return true;
   };
   const admitsCompactBin = (
     groups: NodeTestShardGroup[],
     secondsCap: number,
     seconds = estimateBinSeconds,
-    { sharedFamily = false, parallel = false } = {},
+    {
+      sharedFamily = false,
+      parallel = false,
+      distinctFamilies,
+      stripeSeconds,
+    }: {
+      sharedFamily?: boolean;
+      parallel?: boolean;
+      distinctFamilies?: boolean;
+      stripeSeconds?: number;
+    } = {},
   ) =>
     groups.length > 0 &&
-    (sharedFamily || hasDistinctStripeFamilies(groups)) &&
+    (sharedFamily || (distinctFamilies ?? hasDistinctStripeFamilies(groups))) &&
     (parallel || groups.length <= COMPACT_NODE_TEST_JOB_GROUPS) &&
-    seconds(groups) <= secondsCap &&
+    seconds(groups, stripeSeconds) <= secondsCap &&
     fitsRetryDeadline(groups) &&
     (!parallel ||
       estimateParallelTestSeconds(groups, estimateStripeSeconds) <=
@@ -5108,33 +5302,46 @@ function createCompactNodeTestShardBundles(
         return false;
       }
       const combined = [...candidate, group];
-      const sharesSerialCliBudget =
-        options.runnerBackend === "hybrid" &&
-        combined.every(
-          (entry) =>
-            !entry.requiresDist &&
-            !entry.pretestBuildMode &&
-            COMPACT_SERIAL_CLI_GROUP_NAME_RE.test(entry.shard_name) &&
-            estimateBinSeconds([entry]) <= COMPACT_EXCLUSIVE_JOB_SECONDS,
-        );
-      const sharesHostedBuild =
-        options.runnerBackend === "github" &&
-        combined.every((entry) => entry.pretestBuildMode !== undefined && !entry.requiresDist);
+      let sharesSerialCliBudget = options.runnerBackend === "hybrid";
+      let sharesHostedBuild = options.runnerBackend === "github";
+      let allTooling = true;
+      let toolingSecondsLimit = Infinity;
+      let parallelEligible = usesBlacksmithRunner;
+      let maximumStripeSeconds = 0;
+      let exclusiveConfig = false;
+      const families = new Set<string>();
+      let distinctFamilies = true;
+      let stripeSeconds = 0;
+      for (const entry of combined) {
+        const facts = prepareStripe(entry);
+        stripeSeconds += facts.seconds;
+        if (distinctFamilies && facts.family !== undefined) {
+          if (families.has(facts.family)) {
+            distinctFamilies = false;
+          } else {
+            families.add(facts.family);
+          }
+        }
+        sharesSerialCliBudget &&= facts.serialCli && facts.seconds <= COMPACT_EXCLUSIVE_JOB_SECONDS;
+        sharesHostedBuild &&= facts.hostedBuild;
+        allTooling &&= facts.tooling;
+        toolingSecondsLimit = Math.min(toolingSecondsLimit, facts.toolingSecondsLimit);
+        parallelEligible &&= facts.parallel;
+        maximumStripeSeconds = Math.max(maximumStripeSeconds, facts.seconds);
+        exclusiveConfig ||= facts.exclusiveConfig;
+      }
       const serialSecondsCap = sharesSerialCliBudget
         ? COMPACT_HYBRID_SERIAL_CLI_JOB_SECONDS
-        : combined.every(isParallelToolingGroup)
-          ? compactToolingTestSecondsLimit(combined, options.runnerBackend, options.mainValidation)
+        : allTooling
+          ? toolingSecondsLimit
           : exclusive && !sharesHostedBuild
             ? hostedSeconds(COMPACT_EXCLUSIVE_JOB_SECONDS)
             : usesExpandedRunnerProfile(options.runnerBackend)
               ? hostedSeconds(COMPACT_EXPANDED_NODE_TEST_JOB_SECONDS)
               : resolveCiNodeTestRunnerClass(group.runner).secondsCap;
-      const parallel =
-        usesBlacksmithRunner &&
-        combined.every(isParallelCompactGroup) &&
-        combined.every((entry) => estimateBinSeconds([entry]) <= serialSecondsCap);
+      const parallel = parallelEligible && maximumStripeSeconds <= serialSecondsCap;
       const secondsCap = parallel
-        ? combined.some((entry) => entry.configs.some(isExclusiveCiTestConfig))
+        ? exclusiveConfig
           ? COMPACT_SERIAL_NODE_TEST_JOB_SECONDS
           : COMPACT_PARALLEL_NODE_TEST_JOB_SECONDS
         : serialSecondsCap;
@@ -5142,7 +5349,12 @@ function createCompactNodeTestShardBundles(
         combined,
         Math.min(secondsCap, maximumInitialBinSeconds),
         estimateBinSeconds,
-        { sharedFamily: sharesSerialCliBudget, parallel },
+        {
+          sharedFamily: sharesSerialCliBudget,
+          parallel,
+          distinctFamilies,
+          stripeSeconds,
+        },
       );
     };
     const bins = packNodeTestGroups(anchorGroups, canShareCompactJob, true);
@@ -5612,8 +5824,9 @@ function createCompactNodeTestShardBundles(
         mainValidation: options.mainValidation,
         estimateGroupSeconds: estimateStripeSeconds,
         canShare: fitsRetryDeadline,
+        projectSelectedOwners: options.projectSelectedOwners,
       });
-    } else {
+    } else if (!options.projectSelectedOwners) {
       throw new Error(
         `compact ${options.runnerBackend ?? "blacksmith"} node test plan exceeds ${compactJobCap} jobs (${measuredJobs.length} planned)`,
       );

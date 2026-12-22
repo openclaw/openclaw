@@ -86,13 +86,12 @@ function acceptedCaller(fixture: RecoveryFixture) {
   };
   return {
     ...caller,
-    capture: (invocationAuthority?: { assertCurrent: () => void }) =>
+    capture: () =>
       prepareGatewayOperatorRunAuthority({
         client: captureAgentTurnPrincipal(fixture.client),
         context: fixture.context,
         sourceAuthority: null,
         hasCurrentClientAuthority: caller.isCurrent,
-        invocationAuthority,
       }),
   };
 }

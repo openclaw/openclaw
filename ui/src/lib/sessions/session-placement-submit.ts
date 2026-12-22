@@ -15,7 +15,7 @@ import {
   startSessionPlacementInitialTurn,
 } from "./session-placement-startup.ts";
 
-export type SessionPlacementDraftAdvanceResult =
+type SessionPlacementDraftAdvanceResult =
   | { status: "started"; messageId: string }
   | { status: "pending"; recovery: SessionPlacementPendingRecovery; retryAfterMs: number }
   | { status: "paused"; recovery: SessionPlacementPausedRecovery }

@@ -140,6 +140,12 @@ const catalog = {
         "This browser can’t use the microphone right now. If another app is using it, close that app and try again.",
       microphoneStopped: "Microphone input stopped. Choose an available input and start again.",
       microphoneFallback: "Microphone {number}",
+      recordAudio: "Record audio",
+      recordingMainChatOnly:
+        "Side chat cannot send recordings. Remove the command to send this recording in the main chat.",
+      recordingAudio: "Recording…",
+      stopRecording: "Stop recording",
+      recordingLimit: "Recording stopped at the attachment size limit.",
       microphoneInput: "Microphone input",
       microphoneOptions: "Microphone options",
       microphoneAppliesNextSession: "Changes apply when you start your next Talk session.",
@@ -187,6 +193,10 @@ const catalog = {
     },
     queue: {
       storageFailed: "Couldn’t save this message. Free browser storage or reconnect to send it.",
+      cleanupFailed:
+        "The Gateway accepted this message, but browser cleanup could not be confirmed. Reload, then review your saved messages.",
+      verificationFailed:
+        "Couldn’t check saved messages in this browser. Reload and review them before sending again.",
       removeFailed:
         "Couldn’t confirm that your browser removed this message. If Remove is still available, try it again.",
       discardFailed:
@@ -208,6 +218,10 @@ const catalog = {
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
+      destinationMismatch:
+        "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      recordingDestinationUnknown:
+        "Chat couldn’t verify this recording’s destination. Choose Play to listen or Retry to send it here.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:
@@ -223,7 +237,8 @@ const catalog = {
       steer: "Steer",
       steerQueuedMessage: "Steer queued message",
       resume: "Resume",
-      clearPaused: "Clear",
+      resumePaused: "Resume paused",
+      clearPaused: "Clear paused",
       clearPausedQueue: "Clear paused messages",
       removeQueuedMessage: "Remove queued message",
       reorderQueuedMessage: "Reorder queued message with the arrow keys",
@@ -237,9 +252,10 @@ const catalog = {
         blockedByReview:
           "Queue paused. Review or discard the earlier held message in the conversation.",
         pausedByStop: "Queue paused",
+        somePausedByStop: "{count} paused",
+        paused: "Paused",
         pausedByStopReason: "You requested a stop",
         runningCommand: "Running command",
-        sending: "Sending…",
         waitingToSend: "Waiting to send",
         waitingForReconnect: "Waiting for reconnect",
         needsReview: "Needs review",
@@ -301,30 +317,11 @@ const catalog = {
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
-    outboxRecoveryReviewTitle: "Review in this session?",
-    outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
-    outboxRecoveryRestore: "Restore",
-    outboxRecoveryConflict:
-      "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
-    outboxRecoveryFull:
-      "There are more saved messages than we can show. Review or delete the copies below to make room. The remaining messages are still saved in this browser.",
-    outboxRecoveryDraft: "Draft",
-    outboxRecoveryQueued: "Unsent",
-    outboxRecoverySource: "from {chat}",
-    outboxRecoveryUpdated: "Last updated {time}",
-    outboxRecoveryGoal: "Includes an unsent goal change",
-    outboxRecoveryReply: "Reply to: {text}",
-    outboxRecoveryAttachments: "Attachments: {files}",
+    outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
-    outboxRecoveryDelete: "Delete",
-    outboxRecoveryDeleteTitle: "Delete this saved copy?",
-    outboxRecoveryDeleteConfirm:
-      "This removes the draft and any saved messages or attachments shown with it from this browser. It cannot be undone. Messages already sent to a session won’t be deleted.",
-    outboxRecoveryDeleteConflict:
-      "This saved copy changed while you were reviewing it. Nothing was deleted. Reload and review it again.",
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",
@@ -362,7 +359,7 @@ const catalog = {
       unavailable: "Unavailable",
       retryFor: "{action} {name}",
       failureDeliveryFailed: "OpenClaw couldn’t deliver this file. Ask the agent to send it again.",
-      failureFileTooLarge: "Too large to attach. Look for this file in Files.",
+      failureFileTooLarge: "This file is too large to attach.",
       findInFiles: "Find in Files",
       findInFilesFor: "Find {name} in Files",
       showInChatFor: "Show {name} in chat",

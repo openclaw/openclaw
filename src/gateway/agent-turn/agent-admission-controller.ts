@@ -3,9 +3,8 @@ import {
   AGENT_RUN_RESTART_ABORT_STOP_REASON,
   isAgentRunRestartAbortReason,
 } from "../../agents/run-termination.js";
-import { normalizeStoreSessionKey } from "../../config/sessions/store-entry.js";
+import { sessionStoreWriterIdentities } from "../../config/sessions/store-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   beginSessionEffect,
   captureSessionTarget,
@@ -208,10 +207,7 @@ export function createAgentAdmissionController(params: {
         sourceInput: admittedRunAbort?.entry?.input,
         isSettling,
         getAbortReason,
-        storeWriterIdentities:
-          parseAgentSessionKey(sessionKey) && normalizeStoreSessionKey(sessionKey) === sessionKey
-            ? [sessionKey]
-            : undefined,
+        storeWriterIdentities: sessionStoreWriterIdentities(sessionKey),
         assertAllowed: () => {
           assertAllowed(false);
         },

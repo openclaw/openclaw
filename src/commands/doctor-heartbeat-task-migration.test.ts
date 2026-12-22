@@ -130,7 +130,7 @@ tasks:
       heartbeatTaskState: { inbox: nowMs - 30 * 60_000 },
     },
   );
-  return { cfg, env, monitor, nowMs, session, storePath };
+  return { cfg, env, monitor, nowMs, storePath };
 }
 
 async function createExistingInboxJob(fixture: Awaited<ReturnType<typeof createFixture>>) {
