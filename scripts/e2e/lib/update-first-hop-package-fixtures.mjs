@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -10,6 +11,7 @@ import { resolveNpmJsonEntries } from "../../lib/npm-json-output.mts";
 import {
   createPackageDistContentInventoryEntry,
   PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
+  PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
   parsePackageDistContentInventory,
 } from "../../lib/package-dist-inventory-contract.mts";
 import {
@@ -349,6 +351,60 @@ export function packFirstHopUpdateFixture(
   };
 }
 
+const sealedWorkers = [
+  "dist/managed-handoff-runtime.mjs",
+  "dist/package-update-activation-recovery.mjs",
+  "dist/managed-handoff-postgres-bridge.worker.mjs",
+];
+
+function packWorkerFreeFixture(candidateTarball, outputTarball) {
+  const receipt = packTransformedFixture(candidateTarball, outputTarball, (root) => {
+    const paths = resolveFixturePaths(root);
+    const inventory = readJson(paths.inventory);
+    const contentFile = path.join(root, PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH);
+    const content = readJson(contentFile);
+    const entries = parsePackageDistContentInventory(content);
+    const present = sealedWorkers.filter((file) => fs.existsSync(path.join(root, file)));
+    assert.ok(
+      present.length === 0 || present.length === sealedWorkers.length,
+      "partial sealed worker set",
+    );
+    for (const names of [inventory, entries.map((entry) => entry.path)]) {
+      assert.deepEqual(
+        names.filter((name) => sealedWorkers.includes(name)).toSorted(),
+        present.toSorted(),
+        "sealed worker inventory mismatch",
+      );
+    }
+    if (present.length) {
+      for (const file of present) {
+        fs.unlinkSync(path.join(root, file));
+      }
+      writeJson(
+        paths.inventory,
+        inventory.filter((name) => !present.includes(name)),
+      );
+      writeJson(
+        contentFile,
+        content.filter((entry) => !present.includes(entry.path)),
+      );
+    }
+    return { removedSealedWorkers: present };
+  });
+  const expected = receipt.removedSealedWorkers.length
+    ? [
+        ...sealedWorkers,
+        PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
+        PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH,
+      ]
+    : [];
+  assert.deepEqual(
+    receipt.members.changes.map((change) => change.path).toSorted(),
+    expected.toSorted(),
+  );
+  return receipt;
+}
+
 function packNegativeUpdateFixture(candidateTarball, outputTarball, expectedMissingChunk = "") {
   return {
     method: "candidate-missing-compatibility-fixture",
@@ -483,6 +539,7 @@ function main() {
   }
   const packers = {
     "first-hop-tarball": packFirstHopUpdateFixture,
+    "worker-free-tarball": packWorkerFreeFixture,
     "negative-tarball": packNegativeUpdateFixture,
     "future-tarball": packFutureUpdateFixture,
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
@@ -504,7 +561,7 @@ function main() {
   }
   if (!packageRoot || (mode !== "negative" && mode !== "future")) {
     throw new Error(
-      "usage: update-first-hop-package-fixtures.mjs pack-filename <npm-pack.json> OR <negative|future> <package-root> OR <first-hop-tarball|negative-tarball|future-tarball|unsupported-admission-tarball|future-plugin-tarball|future-runtime-tarball> <source.tgz> <new-output.tgz> [sequence0–9]",
+      "usage: update-first-hop-package-fixtures.mjs pack-filename <npm-pack.json> OR <negative|future> <package-root> OR <first-hop-tarball|worker-free-tarball|negative-tarball|future-tarball|unsupported-admission-tarball|future-plugin-tarball|future-runtime-tarball> <source.tgz> <new-output.tgz> [sequence0–9]",
     );
   }
   if (mode === "negative") {

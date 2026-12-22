@@ -71,8 +71,15 @@ PACKAGE_TGZ="$(
 )"
 
 
+# Apply the same worker removal before deriving either historical alias control.
+first_hop_input="$PACKAGE_TGZ"
+if [ "$SCENARIO" != "missing-load-path" ]; then
+  first_hop_input="$FIXTURE_ROOT/worker-free.tgz"
+  node "$FIXTURE_HELPER" worker-free-tarball "$PACKAGE_TGZ" "$first_hop_input" \
+    >"$ARTIFACT_DIR/worker-free-fixture.json"
+fi
 FIRST_HOP_TGZ="$FIXTURE_ROOT/first-hop.tgz"
-node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 \
+node "$FIXTURE_HELPER" first-hop-tarball "$first_hop_input" "$FIRST_HOP_TGZ" 0 \
   >"$ARTIFACT_DIR/first-hop-fixture.json"
 node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 \
   >"$ARTIFACT_DIR/second-hop-fixture.json"
