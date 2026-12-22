@@ -12,6 +12,7 @@ import {
   assertNoActiveSqliteReaders,
   readSqliteReaderDiagnosticsForPath,
   retainSqliteReader,
+  sqliteReaderDatabasePathKey,
   withSqliteReaderOwner,
 } from "./sqlite-reader-lifecycle.js";
 import { runSqliteDeferredTransactionSync } from "./sqlite-transaction.js";
@@ -313,7 +314,7 @@ it("observes native transaction state without claiming custody and publishes che
   );
   const seen: SqliteWalCheckpointSnapshot[] = [];
   const unsubscribe = onSqliteWalCheckpoint((observation) => {
-    if (observation.databasePath === databasePath) {
+    if (observation.databasePath === sqliteReaderDatabasePathKey(databasePath)) {
       expect(maintenance.health?.state).toBe(observation.health.state);
       seen.push({ health: observation.health, observedAtNs: observation.observedAtNs });
     }
