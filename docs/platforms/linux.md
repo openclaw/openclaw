@@ -346,6 +346,16 @@ TimeoutStopSec=90
 Use `330` for the full drain at the cost of slower shutdowns. Then run
 `sudo systemctl daemon-reload`.
 
+On WSL, also raise `initTimeout` in `/etc/wsl.conf`. WSL powers off the distro when
+it expires, after 10 seconds by default. The value is in milliseconds and applies
+the next time the distro starts:
+
+```ini
+[boot]
+systemd=true
+initTimeout=90000
+```
+
 ### distrobox and Toolbx
 
 When a distrobox or Toolbx container shares the host's systemd user manager, a
