@@ -325,7 +325,7 @@ async function resolveGatewayHealthProbeAuth(
 }
 
 /** Runs local non-interactive setup from config mutation through health verification. */
-export async function runNonInteractiveLocalSetup(params: {
+export async function commitNonInteractiveLocalSetup(params: {
   opts: OnboardOptions;
   runtime: RuntimeEnv;
   baseConfig: OpenClawConfig;
@@ -354,7 +354,7 @@ export async function runNonInteractiveLocalSetup(params: {
       runtime,
       "An agent roster already exists. Use `openclaw agents team create` to add a team.",
     );
-    return;
+    return undefined;
   }
   const firstAgentName = opts.agentName ?? (opts.team ? "coordinator" : "main");
   const workspaceConflict = resolveOnboardingWorkspaceConflict(
@@ -411,7 +411,7 @@ export async function runNonInteractiveLocalSetup(params: {
       `Flags: ${inferredAuthChoice.matches.map((match) => match.label).join(", ")}`,
     ].join("\n");
     rejectOnboardingOption(opts, runtime, message);
-    return;
+    return undefined;
   }
   const authChoice = opts.authChoice ?? inferredAuthChoice?.choice ?? "skip";
 
@@ -424,7 +424,7 @@ export async function runNonInteractiveLocalSetup(params: {
     defaultPort: resolveGatewayPort(baseConfig),
   });
   if (!gatewayResult) {
-    return;
+    return undefined;
   }
   nextConfig = gatewayResult.nextConfig;
   // Preserve existing skill install config when the operator opted out of the
@@ -468,7 +468,7 @@ export async function runNonInteractiveLocalSetup(params: {
       target: authTarget,
     });
     if (!nextConfigAfterAuth) {
-      return;
+      return undefined;
     }
     nextConfig = nextConfigAfterAuth;
   }
@@ -513,7 +513,13 @@ export async function runNonInteractiveLocalSetup(params: {
   const { initializeFreshDaemonRuntimePinMigration } =
     await import("../../infra/state-migrations.daemon-runtime-pins.js");
   initializeFreshDaemonRuntimePinMigration(process.env);
+  return { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget };
+}
 
+export async function finishNonInteractiveLocalSetup(
+  setup: NonNullable<Awaited<ReturnType<typeof commitNonInteractiveLocalSetup>>>,
+) {
+  const { opts, runtime, mode, nextConfig, gatewayResult, authChoice, finalTarget } = setup;
   const daemonRuntimeRaw = opts.daemonRuntime ?? DEFAULT_GATEWAY_DAEMON_RUNTIME;
   let daemonInstallStatus: Parameters<
     typeof logNonInteractiveOnboardingFailure

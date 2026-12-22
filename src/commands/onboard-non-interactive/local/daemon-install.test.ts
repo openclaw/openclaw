@@ -2,7 +2,11 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { removeProviderAuthProfilesWithLock } from "../../../agents/auth-profiles/profiles.js";
 import type { OpenClawConfig } from "../../../config/config.js";
+import { assertNoOpenClawAgentDatabaseLeasesReadOnly } from "../../../state/openclaw-agent-db-lease-inspection.js";
+import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { createThrowingRuntime } from "../../onboard-non-interactive.test-helpers.js";
 import { installGatewayDaemonNonInteractive } from "./daemon-install.js";
 
 const readDaemonRuntimePinForInstall = vi.hoisted(() =>
@@ -64,6 +68,25 @@ describe("installGatewayDaemonNonInteractive", () => {
       programArguments: ["openclaw", "gateway", "run"],
       workingDirectory: "/tmp",
       environment: {},
+    });
+  });
+
+  it("releases the provider setup database before the service starts Gateway Doctor", async () => {
+    await withOpenClawTestState({ scenario: "empty" }, async (state) => {
+      await removeProviderAuthProfilesWithLock({
+        agentDir: state.agentDir(),
+        provider: "llama-cpp",
+        profileIds: ["llama-cpp:default"],
+      });
+      serviceInstall.mockImplementationOnce(() => assertNoOpenClawAgentDatabaseLeasesReadOnly());
+
+      await installGatewayDaemonNonInteractive({
+        nextConfig: {},
+        opts: { installDaemon: true },
+        runtime: createThrowingRuntime(),
+        port: 18789,
+      });
+      expect(serviceInstall).toHaveBeenCalledOnce();
     });
   });
 
