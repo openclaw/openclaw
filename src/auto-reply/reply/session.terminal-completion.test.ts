@@ -69,7 +69,7 @@ describe("terminal completion session reuse", () => {
       expect(result.abortedLastRun).toBe(false);
       expect(entry).toMatchObject(retained);
       expect(entry?.status).toBeUndefined();
-      expect(entry?.abortedLastRun).toBe(false);
+      expect(entry?.abortedLastRun).toBeUndefined();
       expect(await loadTranscriptEvents(scope)).toEqual(transcriptBefore);
     },
   );
