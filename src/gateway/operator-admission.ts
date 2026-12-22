@@ -68,9 +68,8 @@ import {
   prepareDeviceTokenBindingLookup,
 } from "./openclaw-id/device-token-binding.js";
 import {
+  admitRecordedOpenClawIdPrincipal,
   browserChannelGuard,
-  isOpenClawIdScheduledPrincipalCurrent,
-  isOpenClawIdTunnelPrincipalCurrent,
   readOpenClawIdTunnelPrincipal,
   openclawIdSubjectRolePolicy,
   prepareOpenClawIdTunnelPrincipalLookup,
@@ -497,7 +496,7 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
   const live = facts.kind === "live" ? facts.authority : undefined;
   const snapshot = facts.kind === "live" ? facts.authority : facts.snapshot;
   const gateway = facts.kind === "gateway" ? facts.snapshot : undefined;
-  const principal =
+  let principal =
     live?.openclawIdPrincipal ??
     (facts.kind === "recorded" ? facts.snapshot.openclawIdPrincipal : gateway?.openclawIdPrincipal);
   const device = gateway?.device ?? live?.device;
@@ -525,16 +524,15 @@ export function decideOperatorAdmission(facts: Facts, prepared: PreparedOperator
           }
           throw new OperatorRefusalError("sign-in-ended");
         }
-        const current =
-          facts.originStartGrant === "operator.cron"
-            ? isOpenClawIdScheduledPrincipalCurrent(principal)
-            : isOpenClawIdTunnelPrincipalCurrent(principal);
-        if (current === null) {
+        // The turn was admitted on its live channel; work it starts depends only on the grant.
+        const admitted = admitRecordedOpenClawIdPrincipal(principal);
+        if (admitted === null) {
           throw new GatewayOperatorAccessUnavailableError();
         }
-        if (!current) {
+        if (!admitted) {
           throw new OperatorRefusalError("sign-in-ended");
         }
+        principal = admitted;
       } catch (error) {
         if (
           error instanceof OperatorRefusalError ||

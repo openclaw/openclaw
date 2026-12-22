@@ -23,6 +23,16 @@ type GeneratedVideoResponseFactory = (params: {
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
 
+function canShareVideoUrl(value: string): boolean {
+  const url = URL.parse(value);
+  if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
+    return false;
+  }
+  return !Array.from(url.searchParams.keys()).some((name) =>
+    /^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name),
+  );
+}
+
 export async function readGeneratedVideoAsset(
   response: Response,
   params: {
@@ -56,7 +66,7 @@ export async function readGeneratedVideoAsset(
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
-    if (exceededMaxBytes && params.overflowUrl) {
+    if (exceededMaxBytes && params.overflowUrl && canShareVideoUrl(params.overflowUrl)) {
       return { url: params.overflowUrl, ...asset };
     }
     throw error;
@@ -78,6 +88,7 @@ export async function downloadGeneratedVideoAsset(params: {
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
   fetchResponse?: GeneratedVideoResponseFactory;
+  overflowUrl?: string;
 }): Promise<GeneratedVideoAsset> {
   const deadline = createProviderOperationDeadline({
     timeoutMs: params.timeoutMs,
@@ -102,6 +113,7 @@ export async function downloadGeneratedVideoAsset(params: {
       label: params.label,
       maxBytes: params.maxBytes,
       index: params.index,
+      overflowUrl: params.fetchResponse ? params.overflowUrl : params.url,
       validateBinaryResponse: params.validateBinaryResponse,
       readOptions: {
         chunkTimeoutMs: params.chunkTimeoutMs,

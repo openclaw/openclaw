@@ -30,6 +30,7 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
   allowTextRecovery?: boolean;
+  onOpenHelper?: (sessionKey: string) => void;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
@@ -307,6 +308,19 @@ function OrdinaryNotice(props: ChatNoticeProps) {
       <Show when={props.item.text}>
         <NoticeBody text={props.item.text} />
       </Show>
+      <Show when={props.onOpenHelper && props.item.helperSessionKey}>
+        {(sessionKey) => (
+          <div class="chat-notice__actions">
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => props.onOpenHelper?.(sessionKey())}
+            >
+              {t("chat.systemNotice.viewTaskUpdate")}
+            </button>
+          </div>
+        )}
+      </Show>
       <Show when={props.item.retiredPendingInput}>
         {(retired) => (
           <Show when={props.recovery?.onDismissPendingInput}>
@@ -338,6 +352,7 @@ export function ChatNoticeDetails(props: ChatNoticeProps) {
         <OrdinaryNotice
           item={props.item}
           recovery={props.recovery}
+          onOpenHelper={props.onOpenHelper}
           modelCatalog={props.modelCatalog}
         />
       }
