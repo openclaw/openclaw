@@ -82,6 +82,7 @@ const enModelControls = {
       contextWindowAria: "Context window: {state}",
       contextActiveAndMax: "{active} active · {maximum} max",
       chatOnly: "No tools",
+      audioInput: "Audio input",
       chatOnlyHelp: "No file, command, or browser access. Choose another model to use tools.",
       refreshingSettings: "Refreshing session settings…",
       thinkingPermissionDenied: "You need write access to this session to change Effort.",

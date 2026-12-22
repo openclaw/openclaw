@@ -241,6 +241,7 @@ connection's initial model snapshot.
 | `openclaw_sessions_list_requests_total`       | `client_kind`, `source`; `caller_source` (UI caller tag or `unspecified`); `row_mode` (`full`, `compact`, `dashboard`, `sidebar`, `other`); `filter` (`search`, `children`, `owner`, `involving`, `active`, `general`) |
 | `openclaw_sessions_list_response_bytes_total` | Same labels plus `rows_outcome` (`unchanged`, `delta`, `full-no-base`, `full-with-base`, `not-sidebar`)                                                                                                                |
 | `openclaw_chat_history_requests_total`        | `client_kind`, `source`; `shape` (`receipt`, `pending`, `older`, `cursor`, `anchor`, `tail`); `limit_bucket` (`<=20`, `<=80`, `<=200`, `>200`; default 200); `outcome` (`delta`, `reset`, `page`)                      |
+| `openclaw_chat_history_resets_total`          | `shape`; `reason` (`transcript-edit`, `invalid-cursor`, `missing-transcript`, `unsupported`, `too-large`, `history-marker`, `display-refresh`, `pending-error`, `unknown`)                                             |
 | `openclaw_cron_list_requests_total`           | `source`; `scope` (`session`, `agent`, `global`); `compact` (`true`, `false`); `page` (`first`, `append`)                                                                                                              |
 
 `scope` records which parameter is present, not the authorized result. When
@@ -441,7 +442,7 @@ Enabling Prometheus alone exports core metrics, not every plugin's metrics. To a
 }
 ```
 
-This controls plugin-published metrics, not core measurements or a plugin's own HTTP routes. Anyone who can read the shared scrape can read these metrics; don't put secrets or personal identifiers in labels. The opt-in does not enable the plugin or an exporter. An opted-in plugin can register before Prometheus starts. Samples recorded with no listener are discarded, not buffered. Starting or stopping the exporter does not require the producer to restart. Today only `diagnostics-prometheus` exports these families.
+This opt-in covers plugin-published metrics only. Core measurements and plugin HTTP routes are unaffected. All scrape readers see these metrics, so exclude secrets and personal identifiers from labels. Enable the plugin and exporter separately. Plugins can register early and keep running across exporter restarts. Samples without listeners are discarded. Only `diagnostics-prometheus` exports these families.
 
 Plugin code can use the optional API:
 
@@ -461,20 +462,20 @@ metrics?.counter("retain_total").inc({ outcome: "ok" });
 metrics?.histogram("recall_seconds").observe({}, 0.12);
 ```
 
-- The host prefixes every family with `openclaw_plugin_<plugin id>_`; non `[a-z0-9_]` characters in the id become `_`. The example above exports `openclaw_plugin_my_plugin_retain_total` for a plugin with id `my-plugin`. Two plugins cannot register the same exported name, and a histogram also reserves its `_bucket`, `_sum` and `_count` names, so no other family (from the same plugin or another) can use them.
+- The host prefixes families with `openclaw_plugin_<plugin id>_`, replacing ID characters outside `[a-z0-9_]` with `_`. For `my-plugin`, the example exports `openclaw_plugin_my_plugin_retain_total`. Names must be unique across all plugins and families, including reserved histogram suffixes `_bucket`, `_sum` and `_count`.
 - Names match `[a-z][a-z0-9_]*`, counters end in `_total`, label names are declared up front, and histogram buckets are finite and strictly ascending. `register()` throws on an invalid declaration, so the error shows up when the plugin loads.
 - Every sample must carry exactly the declared labels. A sample with other labels is dropped and the plugin logger warns once per family. Label values that fail the low-cardinality policy (`[A-Za-z0-9_.:-]`, up to 120 characters) are exported as `other`.
 - A counter `inc(labels, 0)` exports that label set at 0 before its first event, so `rate()`, `increase()` and `absent()` can tell an idle label set from a missing one. On an existing label set it changes nothing. The label set counts against the family limit like any other.
-- Plugin families use the shared total capacity, each family keeps at most 128 label sets, and drops appear in `openclaw_prometheus_family_series_dropped_total{family="openclaw_plugin_..."}`. All families compete for actual retained entries; unused per-family capacity is not withheld.
+- Families share capacity without reservations, up to 128 label sets per family. See `openclaw_prometheus_family_series_dropped_total{family="openclaw_plugin_..."}` for drops.
 - Samples are recorded only while the exporter runs and reset when it stops, like core metrics. Record from runtime paths (routes, services, hooks): the exporter starts after plugins register.
-- Samples are accepted only while the recording plugin instance is the published one. During a reload the replacement instance can register the same families without disturbing the live one, but samples it records before the reload commits (from `register()` or a service start) are dropped, and the live instance keeps recording. If the reload fails and the previous instance is restored, its families and recorders keep working without registering again.
-- Calling `register()` again from the same instance replaces that instance's families: a family left out disappears from the next scrape, and recorders from the earlier call stop recording. A family whose type, help, labels or buckets changed across a reload starts over under its new shape once the reload commits: when the previous instance is disposed, or at the first new sample, whichever comes first.
+- Only published instances record samples. During reload, the replacement can register identical families, but OpenClaw discards its samples (including from `register()` and service startup) until commit. The previous instance continues recording and needs no re-registration after rollback.
+- Repeating `register()` replaces all families for that instance. Omitted families disappear next scrape and previous recorders stop. Changes to type, help, labels or buckets reset the family after reload commits, on previous instance disposal or the first new sample, whichever comes first.
 - When a plugin instance is disposed (disabled, uninstalled, or replaced by a committed reload), the families no other instance of that plugin still declares are dropped from the scrape and their names are released. Its retained recorders stop recording, and `register()` on its retained `api.metrics` throws.
 - The TypeScript type is `NonNullable<OpenClawPluginApi["metrics"]>`; the SDK exports no separate name for it.
 
 ## Label policy
 
-Prometheus labels stay bounded and low-cardinality. The exporter does not emit raw diagnostic identifiers such as `runId`, `sessionKey`, `sessionId`, `callId`, `toolCallId`, message IDs, chat IDs, or provider request IDs. Label values that fail OpenClaw's low-cardinality character policy are replaced with `unknown`, `other`, or `none`, depending on the metric. Labels that look like scoped agent session keys are also replaced with `unknown`.
+Prometheus omits raw diagnostic identifiers including `runId`, `sessionKey`, `sessionId`, `callId`, `toolCallId`, message IDs, chat IDs and provider request IDs. The exporter replaces labels outside its low-cardinality character policy with `unknown`, `other` or `none` by metric. Scoped agent session keys use the same metric-specific fallback.
 
 Prometheus output never contains:
 

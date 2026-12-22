@@ -158,8 +158,10 @@ optional `subject`, an optional `about`, an `origin` of `source` (default) or
 `user_belief`, and optional dates. Agent inference is rejected.
 
 For user quotes, pass the speaker’s name as `attribution` and copy their words
-from the active message, including steering received during the turn. When
-punctuation or spacing differs, Knowledge retains the original passage. An item
+from any message they sent during the current turn, including steering. When
+punctuation or spacing differs, Knowledge retains the original passage. Copy
+numbers and dates whole and as written: neither `$1200` nor `$1` matches
+`$1,200`. An item
 marked `user_belief` always needs the user's own words. Each accepted item keeps
 its supplied `text` as the claim body.
 

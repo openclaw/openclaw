@@ -238,9 +238,6 @@ export function projectSessionTree(params: {
           child.hasRunningDescendant ||
           (child.status !== "queued" && childShowsParentWorking(child)),
       ),
-      containsActiveDescendant: children.some(
-        (child) => child.active || child.visuallyActive || child.containsActiveDescendant,
-      ),
       workspaceConflictCount: workspaceConflictCount || undefined,
       runningChildCount: Math.max(summary.runningChildCount, hasUnloadedDescendantRun ? 1 : 0),
     };

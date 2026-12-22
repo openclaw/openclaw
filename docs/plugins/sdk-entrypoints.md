@@ -19,6 +19,8 @@ All plugin APIs are [experimental](/plugins/sdk-overview#api-stability), includi
 | `PluginHookBeforeModelRequestEvent`, `PluginHookBeforeModelRequestResult`                    | [Model request hooks](/plugins/hooks/prompt-and-session#final-model-request-policy) |
 | `PluginMetricFamilyDeclaration`, `PluginMetricLabels`, `PluginMetrics`, `PluginMetricFamily` | [Plugin metrics](/gateway/prometheus#plugin-metric-families)                        |
 
+`gateway-config-runtime.resolveLocalHostIdentityV1()` returns the durable non-secret identity of the local credential owner. It uses the existing device-identity owner and does not expose key material. Versioned browser CDP discovery returns this identity so clients can retain protocol requirements across relay-key rotation.
+
 Gateway adapters publish to GitHub through `GatewayRequestHandlerOptions.context.githubPublicationService` (`core` or `gateway-runtime`). Prepare capabilities with `prepareGitHubPublicationRequesterV2` or `preparePersonalGitHubSessionActionV2` from `gateway-runtime`, and release them when the operation settles. See the [GitHub publication method mapping](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations).
 
 <Tip>

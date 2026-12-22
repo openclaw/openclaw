@@ -7,7 +7,6 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as cliShim from "../infra/openclaw-cli-shim.js";
 import { createDiagnosticLogRecordCapture } from "../logging/test-helpers/diagnostic-log-capture.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
-import { escapeRegExp } from "../shared/regexp.js";
 import {
   resolveManagedGitHubProfileDir,
   writeManagedGitHubProfileFiles,
@@ -16,7 +15,6 @@ import { registerSandboxBackend } from "./sandbox/backend.js";
 import type { CreateSandboxBackendParams } from "./sandbox/backend.types.js";
 import { resolveSandboxContext } from "./sandbox/context.js";
 import { resolvePreparedSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
-import type { SandboxContext } from "./sandbox/types.js";
 import { resolveSandboxMountSelection } from "./sandbox/workspace-mounts.js";
 
 const backend = vi.hoisted(() =>
@@ -123,19 +121,6 @@ function resolve(config: OpenClawConfig, agentId = "release", required = false, 
   });
 }
 
-function documentationMount(sandbox: SandboxContext) {
-  const directory = path.join(
-    expectDefined(sandbox.skillsWorkspaceDir, "skills workspace"),
-    ".openclaw/sandbox-docs",
-  );
-  return {
-    hostPath: expect.stringMatching(
-      new RegExp(`^${escapeRegExp(directory + path.sep)}[a-f0-9]{64}$`),
-    ),
-    containerPath: path.posix.join(sandbox.containerWorkdir, ".openclaw/sandbox-docs"),
-  };
-}
-
 it.each([false, true])("isolates read-only identity (role required=%s)", async (required) => {
   const { config, profileDir } = await fixture({ required, allowInSandbox: true });
   const sandbox = expectDefined(await resolve(config, "release", required), "sandbox");
@@ -148,7 +133,6 @@ it.each([false, true])("isolates read-only identity (role required=%s)", async (
   });
   expect(sandbox.readOnlyResourceMounts).toEqual([
     { hostPath: await fs.realpath(profileDir), containerPath: "/openclaw/github" },
-    documentationMount(sandbox),
   ]);
   const mounts = resolveSandboxMountSelection({
     workspaceDir: sandbox.workspaceDir,
@@ -162,9 +146,9 @@ it.each([false, true])("isolates read-only identity (role required=%s)", async (
     expect.objectContaining({ containerPath: "/openclaw/github", readOnly: true }),
   );
   expect(mounts.custom).toEqual([]);
-  const sibling = expectDefined(await resolve(config, "other", required), "sibling sandbox");
-  expect(sibling.docker.env).not.toHaveProperty("GH_CONFIG_DIR");
-  expect(sibling.readOnlyResourceMounts).toEqual([documentationMount(sibling)]);
+  const sibling = await resolve(config, "other", required);
+  expect(sibling?.docker.env).not.toHaveProperty("GH_CONFIG_DIR");
+  expect(sibling?.readOnlyResourceMounts).toBeUndefined();
   if (required) {
     await resolve(config, "release", true, "bob");
     expect(new Set(backend.mock.calls.map(([params]) => params.scopeKey)).size).toBe(3);
@@ -188,9 +172,9 @@ it("rejects shared identity before provisioning and warns once with the agent", 
 
 it("keeps identity absent without allowInSandbox opt-in", async () => {
   const { config } = await fixture({ allowInSandbox: undefined });
-  const sandbox = expectDefined(await resolve(config), "sandbox");
-  expect(sandbox.docker.env).not.toHaveProperty("GH_CONFIG_DIR");
-  expect(sandbox.readOnlyResourceMounts).toEqual([documentationMount(sandbox)]);
+  const sandbox = await resolve(config);
+  expect(sandbox?.docker.env).not.toHaveProperty("GH_CONFIG_DIR");
+  expect(sandbox?.readOnlyResourceMounts).toBeUndefined();
 });
 
 it.skipIf(process.platform === "win32")(
@@ -204,7 +188,6 @@ it.skipIf(process.platform === "win32")(
     expect(sandbox.docker.env).not.toHaveProperty("GH_CONFIG_DIR");
     expect(sandbox.readOnlyResourceMounts).toEqual([
       { hostPath: gitBinDir, containerPath: "/openclaw/git-tools" },
-      documentationMount(sandbox),
     ]);
     const mounts = resolveSandboxMountSelection({
       workspaceDir: sandbox.workspaceDir,

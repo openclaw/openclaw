@@ -210,7 +210,7 @@ describe("kimi tool-call markup wrapper", () => {
     expectPayload({ modelId, api: "openai-completions" }, { thinking: { type: "disabled" } });
   });
 
-  it.each(["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed"])(
+  it.each(["k3", "k3-256k", "k3.1-pro", "k3.1-pro-highspeed", "k3.2-flash"])(
     "isolates %s policy and default effort",
     async (changedId) => {
       vi.resetModules();
@@ -229,12 +229,14 @@ describe("kimi tool-call markup wrapper", () => {
         const compact = changedId === "k3-256k" ? "low" : "high";
         const pro = changedId === "k3.1-pro" ? "low" : "high";
         const fast = changedId === "k3.1-pro-highspeed" ? "low" : "high";
+        const flash = changedId === "k3.2-flash" ? "low" : "high";
         for (const [modelId, defaultLevel, effort] of [
           ["k3", standard, standard],
           ["k3[1m]", standard, standard],
           ["k3-256k", compact, compact],
           ["k3.1-pro", pro, pro],
           ["k3.1-pro-highspeed", fast, fast],
+          ["k3.2-flash", flash, flash],
           ["kimi-k3", "off", "high"],
         ] as const) {
           const route = { provider: "kimi", modelId };
@@ -290,6 +292,10 @@ describe("kimi tool-call markup wrapper", () => {
     ["k3-256k", "max", "off", undefined],
     ["k3.1-pro", "off", undefined, "high"],
     ["k3.1-pro-highspeed", "off", undefined, "high"],
+    ["k3.2-flash", "off", undefined, "high"],
+    ["k3.1-pro", "low", "off", "low"],
+    ["k3.2-flash", "off", "off", "high"],
+    ["k3.2-flash", "max", "off", "max"],
     ["k3", "off", "enabled", "high"],
   ] as const)(
     "maps %s session %s / explicit %s to effort %s",
