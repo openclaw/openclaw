@@ -209,30 +209,43 @@ describe("GitHub publication index update", () => {
       const packets = testState.path("fetch.packet");
       let fetches = 0;
       let allowFetch = false;
-      const run: typeof runPublicationCommand = async (argv, options) => {
-        if (argv.includes("fetch")) {
+      const remote = "https://github.com/example/project.git";
+      const native = exec.runCommandBuffered;
+      const transport = vi
+        .spyOn(exec, "runCommandBuffered")
+        .mockImplementation(async (argv, options) => {
+          if (!argv.includes("fetch")) {
+            return native(argv, options);
+          }
+          expect(argv[argv.indexOf("--") + 1]).toBe(remote);
+          expect(options?.env?.GIT_ALLOW_PROTOCOL).toBe("https");
+          expect(allowFetch).toBe(true);
           fetches++;
-        }
-        const args = argv.map((arg) => arg.replace("https://github.com/example/project.git", url));
-        if (mode === "contents" && argv.includes("--stdin")) {
-          // A concurrent preparation has already completed this captured content batch.
-          const hydrated = await runPublicationCommand(args, {
+          const args = argv.map((arg) => (arg === remote ? url : arg));
+          const env = { ...options?.env, GIT_ALLOW_PROTOCOL: "file" };
+          if (mode === "contents" && argv.includes("--stdin")) {
+            // A concurrent preparation has already completed this captured content batch.
+            const hydrated = await native(args, { ...options, env });
+            expect(hydrated.code).toBe(0);
+            await fs.writeFile(packets, "");
+          }
+          return native(args, {
             ...options,
-            env: { ...options?.env, GIT_ALLOW_PROTOCOL: "file" },
+            env: { ...env, GIT_TRACE_PACKET: packets, GIT_TRACE_PACK_ACCESS: accesses },
           });
-          expect(hydrated.code).toBe(0);
-          await fs.writeFile(packets, "");
-        }
-        return await runPublicationCommand(args, {
-          ...options,
-          env: {
-            ...options?.env,
-            GIT_ALLOW_PROTOCOL: allowFetch ? "file" : "",
-            GIT_TRACE_PACKET: packets,
-            GIT_TRACE_PACK_ACCESS: accesses,
-          },
         });
-      };
+      onTestFinished(() => transport.mockRestore());
+      const run: typeof runPublicationCommand = (argv, options) =>
+        runPublicationCommand(
+          argv.map((arg) => (arg === `remote.${remote}.promisor` ? `remote.${url}.promisor` : arg)),
+          {
+            ...options,
+            env: {
+              ...options?.env,
+              GIT_ALLOW_PROTOCOL: allowFetch && argv.includes("fetch") ? "https" : "",
+            },
+          },
+        );
       const prepare = (sha: string, contents = false) =>
         requireGitHubPublicationCommit(
           run,
