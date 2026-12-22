@@ -195,6 +195,7 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       await fs.rename(archive, hidden);
       await expect(f.run()).rejects.toThrow("unavailable");
       const workspaceDir = tempDirs.make("history-note-");
+      const noteWork = new MemoryScribeWork(["sessions", "memory-md"]);
       await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Keep the blue notebook.\n");
       await expect(
         withMemoryOperatorRequest(cfg, () =>
@@ -206,13 +207,15 @@ it("keeps failed and disappeared partial history pending through the scribe bind
                 ...f.tool.tool,
                 workspaceDir,
                 toolBindings: {
-                  knowledge_scribe: { kind: "memory", sources: ["sessions", "memory-md"] },
+                  knowledge_scribe: { kind: "memory", sources: noteWork.sources },
+                  knowledge_memory_import_progress: noteWork.observe,
                 },
               },
             },
           ),
         ),
       ).resolves.toMatchObject({ files: [{ path: "MEMORY.md" }] });
+      expect(noteWork.report()).toMatch(/^Scribe status: needs attention.*past conversations/u);
       expect(work.report()).toMatch(/^Scribe status: needs attention/);
       await fs.rename(hidden, archive);
       const publications = (await f.service.history({}, f.tool)).mutations;
