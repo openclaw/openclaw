@@ -132,6 +132,7 @@ export async function prepareConfigOwnerChange(
 function formatArrayReplacePath(base: unknown, path: readonly string[]): string | undefined {
   let current: unknown = base;
   let formatted: string | undefined;
+  let propertyPath: string | undefined;
   for (const segment of path) {
     if (Array.isArray(current)) {
       const index = parseConfigPathArrayIndex(segment);
@@ -147,11 +148,12 @@ function formatArrayReplacePath(base: unknown, path: readonly string[]): string 
     }
     current = current[segment];
     formatted = formatConfigPatchPath(formatted, segment);
+    propertyPath = formatted;
   }
-  if (!Array.isArray(current) || !formatted) {
+  if (!Array.isArray(current) || !propertyPath) {
     return undefined;
   }
-  return formatted.replace(/(?:\[\])+$/, "") || undefined;
+  return propertyPath.endsWith("[]") ? `${propertyPath}[]` : propertyPath;
 }
 
 function buildConfigOwnerPatch(

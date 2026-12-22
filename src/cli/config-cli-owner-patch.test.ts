@@ -1,5 +1,6 @@
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { normalizeConfigPatchReplacePaths } from "../config/patch-replace-paths.js";
 import { resolveConfigPath } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { withDatabaseEngineSelection } from "../infra/database-engine/context.js";
@@ -95,6 +96,21 @@ describe("bindConfigOwner", () => {
         next: JSON.parse('{"gateway":{"remote":{"url":null}}}'),
       }),
     ).rejects.toThrow("cannot be expressed as a Gateway config patch");
+  });
+
+  it("preserves a literal [] suffix when the Gateway normalizes replacement intent", async () => {
+    const cfg = (rules: unknown): OpenClawConfig => ({
+      agents: { entries: { main: { params: { "rules[]": rules } } } },
+    });
+    const request = await commitThroughOwner(
+      { previous: cfg(["x"]), next: cfg({ mode: "all" }) },
+      {},
+      {},
+      [["agents", "entries", "main", "params", "rules[]"]],
+    );
+    expect([...normalizeConfigPatchReplacePaths(request.replacePaths)]).toEqual([
+      "agents.entries.main.params.rules[]",
+    ]);
   });
 
   it("normalizes and deduplicates array replace paths after checking final values", async () => {
