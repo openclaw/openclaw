@@ -389,3 +389,60 @@ it.for(["default", "explicit"] as const)(
       },
     ),
 );
+
+it("settles an already consumed result when requester recovery is refused", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      physicalAgentId: "main",
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+    };
+    const sessionKey = "agent:main:dashboard:two-children";
+    const entry = { sessionId: "two-children", lifecycleRevision: "rev", updatedAt: 1 };
+    replaceSessionEntrySync({ ...target, sessionKey }, entry);
+    const [refused, legacy] = (["refused", "legacy"] as const).map((name) =>
+      createSubagentRunRecord({
+        runId: `${name}-child`,
+        childSessionKey: `agent:main:subagent:${name}`,
+        requesterSessionKey: sessionKey,
+        requesterAgentId: "main",
+        requesterStorePath: target.storePath,
+        completionRequesterSessionId: entry.sessionId,
+        completionRequesterLifecycleRevision: entry.lifecycleRevision,
+        expectsCompletionMessage: true,
+        spawnMode: "session",
+        completionTarget: "parent",
+        endedAt: 1,
+        delivery: { status: "pending" },
+        // A source that current policy refuses, for example a revoked device.
+        ...(name === "refused" ? { requesterOperatorSource: { kind: "unavailable" } } : {}),
+      }),
+    );
+    refused!.requesterSettleWake = {
+      status: "dispatching",
+      attemptCount: 1,
+      batchRunIds: [refused!.runId],
+    };
+    refused!.delivery = {
+      status: "pending",
+      requesterDelivery: { state: "consumed", runId: "announce:requester-settle:main:consumed" },
+    };
+    for (const child of [refused!, legacy!]) {
+      subagentRuns.set(child.runId, child);
+      subagentRuns.retireCompletionAuthority(child);
+    }
+    try {
+      saveSubagentRegistryChangesToSqlite(subagentRuns, [refused!.runId, legacy!.runId]);
+      const context = createContext();
+      context.resolveGatewayContext = () => context;
+      const restart = { context, signal: new AbortController().signal, log: { warn: vi.fn() } };
+      const stores = await prepareRestartStores(restart, [target]);
+      await prepareRestartCompletionCustody(restart, stores![0]!);
+      expect(subagentRuns.get(refused!.runId)?.delivery?.status).toBe("delivered");
+      expect(subagentRuns.isCompletionAuthorityRetired(legacy!)).toBe(false);
+    } finally {
+      subagentRuns.delete(refused!.runId);
+      subagentRuns.delete(legacy!.runId);
+    }
+  }));

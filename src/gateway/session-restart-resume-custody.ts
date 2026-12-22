@@ -1,18 +1,29 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
+import { mutateRequesterCompletionBatch } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import { hasConsumedRequesterInput } from "../agents/subagents/registry/subagent-delivery-state.js";
 import {
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { resumeSubagentRun } from "../agents/subagents/registry/subagent-registry.js";
-import { owesRequesterCompletion } from "../agents/subagents/registry/subagent-requester-settle-identity.js";
-import { isYieldedSubagentRun } from "../agents/subagents/registry/subagent-run-liveness.js";
+import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
+import {
+  isRequesterSettleWakeForRun,
+  owesRequesterCompletion,
+} from "../agents/subagents/registry/subagent-requester-settle-identity.js";
+import {
+  isRequesterSettleMemberReady,
+  isYieldedSubagentRun,
+} from "../agents/subagents/registry/subagent-run-liveness.js";
 import { readSessionSubmittedInput } from "../config/sessions/session-pending-input-source.js";
 import type { PendingInputScope } from "../config/sessions/session-pending-input-store.js";
+import { matchesPersistedClientRunId } from "../config/sessions/terminal-status.js";
 import {
   acquireTranscriptLease,
   type TranscriptLease,
 } from "../config/sessions/transcript-lease.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
+import { GatewayOperatorRecoveryAuthorizationError } from "../infra/restart-recovery-errors.js";
 import {
   bindGatewayContextResolver,
   withPluginRuntimeGatewayContextResolver,
@@ -136,6 +147,67 @@ async function recoverRequesterCompletionCustody(params: {
       { env: params.env },
     );
     const requester = target;
+    const assertRequesterCurrent = () => {
+      assertCurrent();
+      requester.assertCurrent();
+    };
+    const runsById = new Map(pending.map((child) => [child.runId, child]));
+    const recoverConsumption = async (child: SubagentRunRecord) => {
+      if (hasConsumedRequesterInput(child)) {
+        return true;
+      }
+      const wake = child.requesterSettleWake;
+      const runId = child.delivery?.requesterDelivery?.runId ?? wake?.privateInput?.runId;
+      if (
+        !runId ||
+        !wake?.batchRunIds?.length ||
+        !isRequesterSettleWakeForRun({
+          entry: child,
+          requesterSessionKey: sessionKey,
+          requesterAgentId: agentId,
+          runId,
+          runsById,
+        })
+      ) {
+        return false;
+      }
+      const batch: SubagentRunRecord[] = [];
+      for (const id of wake.batchRunIds) {
+        const member = runsById.get(id);
+        const receipt =
+          member?.delivery?.requesterDelivery?.runId ??
+          member?.requesterSettleWake?.privateInput?.runId;
+        if (
+          !member ||
+          !isRequesterSettleMemberReady(member) ||
+          !receipt ||
+          !matchesPersistedClientRunId(receipt, runId)
+        ) {
+          return false;
+        }
+        batch.push(member);
+      }
+      const input = await readSessionSubmittedInput(
+        { agentId, sessionKey, sessionId: entry.sessionId, storePath, env: params.env },
+        `${runId}:user`,
+        { includeSource: true },
+      );
+      const source = input?.message.provenance;
+      if (
+        input?.source !== "transcript" ||
+        source?.kind !== "inter_session" ||
+        source.sourceTool !== "subagent_settle" ||
+        !batch.some((member) => member.childSessionKey === source.sourceSessionKey)
+      ) {
+        return false;
+      }
+      const result = await mutateRequesterCompletionBatch({
+        entries: batch,
+        operation: { kind: "requesterDelivery", fact: { state: "consumed", runId } },
+        assertCurrent: assertRequesterCurrent,
+      });
+      return result.applied === true;
+    };
     for (const child of pending) {
       let authority: { authority: AdmittedRunOperatorAuthority; release: () => void } | undefined;
       try {
@@ -184,8 +256,23 @@ async function recoverRequesterCompletionCustody(params: {
         recovered.push(child.runId);
       } catch (error) {
         // Shutdown or a changed requester chat stops every child; one refused source stops one.
-        assertCurrent();
-        requester.assertCurrent();
+        assertRequesterCurrent();
+        const refusedRecovery =
+          child.requesterOperatorSource?.kind === "unavailable" ||
+          error instanceof GatewayOperatorRecoveryAuthorizationError;
+        if (
+          refusedRecovery &&
+          child.requesterSettleWake &&
+          isRequesterSettleMemberReady(child) &&
+          (await recoverConsumption(child))
+        ) {
+          await mutateRequesterCompletionBatch({
+            entries: [child],
+            operation: { kind: "settle", outcome: { delivered: true, path: "direct" } },
+            assertCurrent: assertRequesterCurrent,
+          });
+          continue;
+        }
         log.warn(
           `Restart completion recovery failed for ${child.runId} in ${sessionKey}: ${String(error)}`,
         );
