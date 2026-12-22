@@ -237,7 +237,8 @@ export function reconcileCronOperatorSource(params: {
     !job.enabled &&
     previous.executionRevision !== executionRevision &&
     isDeepStrictEqual(source, previous.source) &&
-    executionRevision === resolveCronOperatorExecutionRevision(previousJob)
+    executionRevision === resolveCronOperatorExecutionRevision(previousJob) &&
+    !resolveCronExecutionChanges(previousJob, job).executionChanged
   ) {
     job.operatorSource = previous;
     return;

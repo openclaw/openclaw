@@ -152,7 +152,7 @@ it.each([false, true])(
     };
     const reconcile = () =>
       reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" });
-    expect(reconcile).toThrow(participant ? /participant/i : /original requester/i);
+    expect(reconcile).toThrow(/original requester/i);
     expect(job.operatorSource).toEqual(source);
   },
 );
@@ -175,4 +175,23 @@ it("pauses a stale ordinary source without renewing its execution seal", () => {
     defaultAgentId: "main",
   });
   expect(job.operatorSource).toEqual(source);
+});
+
+it("refuses executable state edits hidden in a stale-source pause", () => {
+  const source = createTestCronOperatorSource("agent:main:stale");
+  source.executionRevision = "stale";
+  const previousJob: CronStoredJob = {
+    ...toolJob(["read"]),
+    enabled: true,
+    operatorSource: source,
+    state: { triggerState: { instruction: "original" } },
+  };
+  const job = {
+    ...previousJob,
+    enabled: false,
+    state: { triggerState: { instruction: "changed" } },
+  };
+  expect(() => reconcileCronOperatorSource({ job, previousJob, defaultAgentId: "main" })).toThrow(
+    "original requester",
+  );
 });
