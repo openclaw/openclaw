@@ -3,6 +3,10 @@ import {
   isOpenClawRuntimeContextCustomMessage,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import {
+  HISTORY_RECOVERY_CONTEXT,
+  HISTORY_RECOVERY_CONTEXT_KEY,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import type { ImageContent } from "openclaw/plugin-sdk/llm";
 import { asFiniteNumber, asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sliceUtf16Safe, truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
@@ -11,6 +15,7 @@ import { confirmedSourceReplyTexts } from "./confirmed-source-reply-history.js";
 
 type CodexContextProjection = {
   developerInstructionAddition?: string;
+  historyRecovery?: true;
   promptText: string;
   promptContextRange?: CodexProjectedContextRange;
   imageGroups?: CodexProjectedImageGroup[];
@@ -110,6 +115,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
   currentUserTurnIdempotencyKey?: string;
   currentUserMessage?: AgentMessage;
   imageHistory?: "none" | "latest-turn";
+  historyRecovery?: boolean;
 }): Promise<CodexContextProjection> {
   const prompt = params.prompt.trim();
   const maxRenderedContextChars = normalizeRenderedContextMaxChars(params.maxRenderedContextChars);
@@ -126,7 +132,12 @@ export async function projectContextEngineAssemblyForCodex(params: {
       params.sourceReplyHistory ?? params.assembledMessages,
     ),
   };
-  const tail: Array<{ text: string; separatorLength: number; images?: ImageContent[] }> = [];
+  const tail: Array<{
+    text: string;
+    separatorLength: number;
+    role: AgentMessage["role"];
+    images?: ImageContent[];
+  }> = [];
   let retainedImageChars = 0;
   let totalChars = 0;
   let retainedChars = 0;
@@ -185,6 +196,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
       tail.push({
         text: retained,
         separatorLength: separator.length,
+        role: message.role,
         ...(imagesFit && files?.images.length && retained.length === chunk.length
           ? { images: files.images }
           : {}),
@@ -195,11 +207,48 @@ export async function projectContextEngineAssemblyForCodex(params: {
   }
   const ordered = tail.toReversed();
   const retainedContext = ordered.map((entry) => entry.text).join("");
-  const fitted = truncateOlderContext(
+  let fitted = truncateOlderContext(
     retainedContext,
     maxRenderedContextChars - retainedImageChars,
     totalChars,
   );
+  let recovery = false;
+  const hasSummary = messages.some((message) => message.role === "compactionSummary");
+  const guidanceBytes =
+    Buffer.byteLength(
+      JSON.stringify({ [HISTORY_RECOVERY_CONTEXT_KEY]: HISTORY_RECOVERY_CONTEXT }),
+    ) +
+    2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
+    16;
+  if (
+    params.historyRecovery &&
+    (totalChars > maxRenderedContextChars - retainedImageChars || hasSummary)
+  ) {
+    const summaries = ordered.filter((entry) => entry.role === "compactionSummary");
+    const summariesFit =
+      !hasSummary ||
+      (summaries.length ===
+        messages.filter((message) => message.role === "compactionSummary").length &&
+        summaries.every((entry) => fitted.text.includes(entry.text)));
+    const budget = maxRenderedContextChars - retainedImageChars - guidanceBytes;
+    const candidate = truncateOlderContext(retainedContext, budget, totalChars);
+    const lastUser = ordered.findLastIndex((entry) => entry.role === "user");
+    const lastTurn = ordered
+      .slice(Math.max(0, lastUser))
+      .map((entry) => entry.text)
+      .join("");
+    if (
+      budget > 0 &&
+      summariesFit &&
+      candidate.text.endsWith(lastTurn) &&
+      ordered
+        .filter((entry) => entry.role === "compactionSummary")
+        .every((entry) => candidate.text.includes(entry.text))
+    ) {
+      fitted = candidate;
+      recovery = true;
+    }
+  }
   const imageGroups: CodexProjectedImageGroup[] = [];
   let offset = 0;
   for (const entry of ordered) {
@@ -242,6 +291,7 @@ export async function projectContextEngineAssemblyForCodex(params: {
     ...(params.systemPromptAddition?.trim()
       ? { developerInstructionAddition: params.systemPromptAddition.trim() }
       : {}),
+    ...(recovery ? { historyRecovery: true as const } : {}),
     promptText,
     ...(promptContextRange ? { promptContextRange } : {}),
     ...(context.imageGroups.length && promptPrefix

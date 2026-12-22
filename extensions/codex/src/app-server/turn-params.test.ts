@@ -107,6 +107,19 @@ it("refreshes and clears presence without rewriting native turn input", async ()
     expect(turn.input).toEqual(textInput(params.prompt));
   }
 });
+it("withdraws recovery guidance on the next ordinary turn", async () => {
+  const params = paramsForTurn();
+  const active = await buildTurnStartParams(params, turnOptions({ historyRecovery: true }));
+  const inactive = await buildTurnStartParams(params, turnOptions({ historyRecovery: false }));
+  expect(active.additionalContext?.openclaw_history_recovery?.value).toContain(
+    'sessionKey: "current"',
+  );
+  expect(inactive.additionalContext?.openclaw_history_recovery).toEqual(
+    application("Any earlier OpenClaw history-recovery guidance does not apply to this turn."),
+  );
+  expect(inactive.input).toEqual(active.input);
+});
+
 it("uses the configured user timezone on every turn without changing cron input", async () => {
   const clock = vi.spyOn(Date, "now").mockReturnValue(Date.parse("2026-09-02T00:30:00.000Z"));
   const params = paramsForTurn(
@@ -123,6 +136,9 @@ it("uses the configured user timezone on every turn without changing cron input"
   expect(firstTurn.input).toEqual(textInput("run exactly"));
   expect(firstTurn.additionalContext).toEqual({
     openclaw_active_computer: activeComputer,
+    openclaw_history_recovery: application(
+      "Any earlier OpenClaw history-recovery guidance does not apply to this turn.",
+    ),
     openclaw_source_delivery: sourceDelivery,
     openclaw_temporal_context: application(
       "## Temporal Context\nCurrent date: 2026-09-01\nTime zone: America/Los_Angeles\nFor the exact current time, use `session_status`.",

@@ -160,6 +160,7 @@ async function prepare(native = createNativeThread(), usesSupervisionConnection 
     prompt: {
       turnState,
       contextImageGroups: [],
+      historyRecoveryAvailable: () => false,
       buildRenderedCodexInstructions: () => "developer instructions",
       refreshWorkspaceReferences: (include: boolean) => {
         turnState.codexTurnPromptText = include ? "workspace reference\nuser input" : "user input";

@@ -211,6 +211,7 @@ export async function prepareCodexAttemptTurnRequest(
       promptText: turnState.codexTurnPromptText,
       historyProvenancePrefix: nativeHistoryProvenancePrefix,
       contextImageGroups: prompt.contextImageGroups,
+      historyRecovery: prompt.historyRecoveryAvailable(),
       explicitSkillInputs,
       sandboxPolicy: resourceState.codexSandboxPolicy,
       environmentSelection: resourceState.codexEnvironmentSelection,

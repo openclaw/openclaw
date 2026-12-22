@@ -55,11 +55,14 @@ export type AgentHarnessHostCapabilities = Readonly<{
   version: 1;
   readOnly?: boolean;
   assertActive: () => void;
+  canSearchCurrentSessionHistory?: (sessionKey: string | undefined) => boolean;
   prepareBoundedSeed?: (
     request: Readonly<{
       assertCurrent: () => void;
       signal?: AbortSignal;
       tokenBudget?: number;
+      availableTools?: ReadonlySet<string>;
+      onRecoveryGuidance?: (source: "bounded" | "checkpoint") => void;
     }>,
   ) => Promise<readonly AgentMessage[]>;
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;

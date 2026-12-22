@@ -21,6 +21,12 @@ import { requireCompactionWriterEntry } from "../embedded-agent-runner/compactio
 import { log } from "../embedded-agent-runner/logger.js";
 import { attachCompactionAccountingRecorder } from "../embedded-agent-runner/run/compaction-accounting-bridge.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
+import {
+  HISTORY_RECOVERY_CONTEXT,
+  HISTORY_RECOVERY_CONTEXT_KEY,
+  HISTORY_RECOVERY_GUIDANCE,
+  hasHistoryRecoveryTools,
+} from "../sessions/compaction/history-recovery.js";
 import { createCompactionRequestBudget } from "../sessions/compaction/request-budget.js";
 import { readSessionManagerContextAsync } from "../sessions/session-manager-incognito.js";
 import type {
@@ -68,6 +74,14 @@ export function bindBoundedSeed(
   };
   const prepareMedia = media?.capabilities.prepareContextMedia;
   const preparedMedia = new WeakMap<AgentMessage, AgentHarnessContextMedia>();
+  const guidanceBytes =
+    Buffer.byteLength(
+      JSON.stringify({ [HISTORY_RECOVERY_CONTEXT_KEY]: HISTORY_RECOVERY_CONTEXT }),
+    ) +
+    2 * HISTORY_RECOVERY_CONTEXT_KEY.length +
+    16;
+  const guidanceTokens =
+    estimateTokens({ role: "user", content: HISTORY_RECOVERY_GUIDANCE, timestamp: 0 }) + 32;
   const assertSource = () => {
     assertActive();
     attempt.abortSignal?.throwIfAborted();
@@ -77,6 +91,8 @@ export function bindBoundedSeed(
     assertCurrent,
     signal: callerSignal,
     tokenBudget: requestedTokenBudget,
+    availableTools,
+    onRecoveryGuidance,
   }) => {
     const signal = combineSignals(callerSignal, attempt.abortSignal);
     const assert = () => {
@@ -122,6 +138,7 @@ export function bindBoundedSeed(
     let cut = 0;
     let retainedInputTokens = 0;
     let retainedHistoryTokens = 0;
+    let guidanceSource: "bounded" | "checkpoint" | undefined;
     const read = async () => {
       const snapshot = await readSessionManagerContextAsync(
         sessionTarget,
@@ -160,6 +177,7 @@ export function bindBoundedSeed(
       messages: AgentMessage[],
       seedFacts: NonNullable<SessionTranscriptContextSnapshot["seed"]>,
     ) => {
+      guidanceSource = undefined;
       cut = seedFacts.omittedCount;
       const history = activeCount ? messages.slice(0, -activeCount) : messages;
       const active = activeCount ? messages.slice(-activeCount) : [];
@@ -234,6 +252,32 @@ export function bindBoundedSeed(
         }
         retained = boundHistory();
         cut = seedFacts.omittedCount + history.length - retained.length;
+        if (hasHistoryRecoveryTools(availableTools)) {
+          const extraBytes = guidanceBytes;
+          const extraTokens = guidanceTokens;
+          const candidateBytes = bytes - extraBytes;
+          const candidateTokens = remainingTokens - extraTokens;
+          if (candidateBytes >= 2 && candidateTokens > 0) {
+            const candidate = boundContextEngineAssembly(
+              bounded,
+              candidateBytes,
+              candidateTokens,
+              additionalBytes,
+            ).messages;
+            const lastUser = retained.findLastIndex((message) => message.role === "user");
+            const recent = retained.slice(Math.max(0, lastUser));
+            if (
+              candidate.length === retained.length &&
+              retained.every((message, index) => candidate[index] === message) &&
+              recent.every((message) => candidate.includes(message))
+            ) {
+              guidanceSource = "bounded";
+              retainedHistoryTokens = Math.floor((bytes - extraBytes) / 4);
+              cut = seedFacts.omittedCount + history.length - candidate.length;
+              return [notice, ...prefix, ...candidate, ...active];
+            }
+          }
+        }
         return [notice, ...prefix, ...retained, ...active];
       }
       return activeCount ? [...retained, ...active] : retained;
@@ -338,6 +382,43 @@ export function bindBoundedSeed(
         `Older history omitted from new runtime thread: sessionId=${sessionId} sessionKey=${redactIdentifier(sessionKey)}`,
       );
       await emitCompactionProgress({ phase: "context_bounded", message: BOUNDED_CONTEXT_NOTICE });
+    }
+    if (
+      !guidanceSource &&
+      hasHistoryRecoveryTools(availableTools) &&
+      bounded.some((message) => message.role === "compactionSummary")
+    ) {
+      const mediaBytes = (message: AgentMessage) => {
+        const prepared = preparedMedia.get(message);
+        if (!prepared) {
+          return 0;
+        }
+        return (
+          Buffer.byteLength(prepared.text ?? "", "utf8") +
+          (prepared.text ? 2 : 0) +
+          prepared.images.reduce(
+            (bytes, image) =>
+              bytes +
+              Math.max(IMAGE_BLOCK_TOKENS * 4, Buffer.byteLength(JSON.stringify(image), "utf8")),
+            0,
+          )
+        );
+      };
+      const bytes =
+        Buffer.byteLength(JSON.stringify(bounded)) +
+        bounded.reduce((sum, message) => sum + mediaBytes(message), 0) +
+        guidanceBytes;
+      const tokens =
+        bounded.reduce(
+          (sum, message) => sum + estimateTokens(message) + Math.ceil(mediaBytes(message) / 4),
+          0,
+        ) + guidanceTokens;
+      if (bytes <= maxSeedBytes && tokens <= tokenBudget) {
+        guidanceSource = "checkpoint";
+      }
+    }
+    if (guidanceSource) {
+      onRecoveryGuidance?.(guidanceSource);
     }
     return bounded;
   };

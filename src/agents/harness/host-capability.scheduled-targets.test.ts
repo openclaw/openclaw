@@ -6,7 +6,10 @@ import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-
 
 const mocks = vi.hoisted(() => ({
   gatewayCalls: vi.fn<(method: string, params: Record<string, unknown>) => Promise<unknown>>(),
-  targets: new WeakMap<object, { boardSessionKey: string; assertCurrent: () => void }>(),
+  targets: new WeakMap<
+    object,
+    { boardSessionKey: string; assertCurrent: () => void; sessionReadAgentOnly?: true }
+  >(),
 }));
 
 vi.mock("../tools/in-process-gateway.js", async (importOriginal) => ({
@@ -75,4 +78,25 @@ it("points a Codex scheduled child's dashboard at its parent's board", async () 
 
 it("keeps the run session's board for Codex runs without a scheduled context", async () => {
   expect(await readBoardThroughHost()).toMatchObject({ sessionKey: RUN_KEY });
+});
+
+it("does not offer history search recovery when the scheduled read policy forbids search", async () => {
+  const host = await createAdmittedHostCapabilityTestFixture({
+    runId: "run-scoped-history",
+    agentId: "main",
+    sessionId: "run-session",
+    sessionKey: RUN_KEY,
+    cwd: "/attempt/worktree",
+    workspaceDir: "/workspace",
+  });
+  hosts.push(host);
+  expect(host.hostCapabilities.canSearchCurrentSessionHistory?.(RUN_KEY)).toBe(true);
+  expect(host.hostCapabilities.canSearchCurrentSessionHistory?.(PARENT_KEY)).toBe(false);
+  expect(host.hostCapabilities.canSearchCurrentSessionHistory?.(undefined)).toBe(false);
+  mocks.targets.set(host.admittedRunContext.operationalRunInstance, {
+    boardSessionKey: PARENT_KEY,
+    assertCurrent: () => {},
+    sessionReadAgentOnly: true,
+  });
+  expect(host.hostCapabilities.canSearchCurrentSessionHistory?.(RUN_KEY)).toBe(false);
 });

@@ -3,6 +3,10 @@ import {
   buildHarnessVisibleReplyGuidance,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  HISTORY_RECOVERY_CONTEXT,
+  HISTORY_RECOVERY_CONTEXT_KEY,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -89,6 +93,7 @@ export async function buildTurnStartParams(
     parentLocalEgress?: boolean;
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
+    historyRecovery?: boolean;
     messageToolAvailable?: boolean;
     taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
@@ -153,6 +158,12 @@ export async function buildTurnStartParams(
       ].join("\n"),
     },
   };
+  additionalContext[HISTORY_RECOVERY_CONTEXT_KEY] = options.historyRecovery
+    ? HISTORY_RECOVERY_CONTEXT
+    : {
+        kind: "application",
+        value: "Any earlier OpenClaw history-recovery guidance does not apply to this turn.",
+      };
   if (currentSender) {
     additionalContext.openclaw_current_sender = {
       kind: "untrusted",

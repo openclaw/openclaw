@@ -109,6 +109,20 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
     flattenCodexDynamicToolFunctions(toolBridge.availableSpecs)
       .map((tool) => tool.name)
       .filter(isNonEmptyString);
+  const availableRecoveryTools = () => {
+    if (!params.hostCapabilities.canSearchCurrentSessionHistory?.(contextSessionKey)) {
+      return new Set<string>();
+    }
+    const available = new Set(availableToolNames());
+    return new Set(
+      toolBridge.callableTools.map((tool) => tool.name).filter((name) => available.has(name)),
+    );
+  };
+  const historyRecovery = () => {
+    const tools = availableRecoveryTools();
+    return tools.has("sessions_search") && tools.has("sessions_history");
+  };
+  let turnHistoryRecovery = false;
   const nativeHistoryProvenancePrefix =
     params.trigger === "user" ? buildCodexHistoryProvenancePrefix(params) : undefined;
   const forkedSession =
@@ -238,8 +252,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       currentUserTurnIdempotencyKey,
       currentUserMessage: admittedMessage,
       imageHistory,
+      historyRecovery: historyRecovery(),
     });
     assertProjectionCurrent();
+    turnHistoryRecovery = projection.historyRecovery === true;
     contextImageGroups = projection.imageGroups ?? [];
     promptState.promptText = projection.promptText;
     promptState.promptContextRange = projection.promptContextRange;
@@ -253,6 +269,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
   const applySelectedHistoryProjection = async (
     decisionStartupBinding: typeof mutable.startupBinding,
   ) => {
+    turnHistoryRecovery = false;
     const promptBudget = configuredContextBudget
       ? {
           contextTokens: configuredContextBudget,
@@ -311,6 +328,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         runtimeParams,
         startupBinding: decisionStartupBinding,
         toolSpecs: toolBridge.specs,
+        availableRecoveryTools: availableRecoveryTools(),
+        onRecoveryGuidance: () => {
+          turnHistoryRecovery = true;
+        },
         hasContinuation: Boolean(params.continuation),
         continuationMessages: params.continuation?.messages,
         preserveToolPayload: preserveToolPayloads,
@@ -321,6 +342,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
           currentUserTurnIdempotencyKey,
           currentUserMessage: admittedMessage,
           imageHistory,
+          historyRecovery: historyRecovery(),
         },
         historyTokenBudget: historyBudget?.tokenBudget,
         switchHistory: selectSwitchView,
@@ -344,6 +366,10 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         assertCurrent: assertProjectionCurrent,
       });
       const { projectionDecision, projection } = history;
+      turnHistoryRecovery =
+        !configuredContextBudget &&
+        projectionDecision.project &&
+        projection.historyRecovery === true;
       const { contextEngineProjection } = history.promptState;
       preparedBootstrapProjection = history.preparedBootstrapProjection;
       contextEngineBootstrapPromptApplied = projectionDecision.project;
@@ -605,6 +631,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       }
       const projection = await preparedBootstrapProjection();
       assertProjectionCurrent();
+      turnHistoryRecovery = projection.historyRecovery === true;
       contextImageGroups = projection.imageGroups ?? [];
       promptState.promptText = projection.promptText;
       promptState.promptContextRange = projection.promptContextRange;
@@ -741,6 +768,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
       return contextHandoff;
     },
     nativeHistoryProvenancePrefix,
+    historyRecoveryAvailable: () => turnHistoryRecovery && historyRecovery(),
     turnState,
     refreshWorkspaceReferences: (include: boolean) => {
       turnState.codexTurnPromptText = decorateCodexTurnPromptText(turnState.promptBuild, include);

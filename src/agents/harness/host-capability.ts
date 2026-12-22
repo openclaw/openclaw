@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
+import { readScheduledToolTargets } from "../../cron/execution-context-registry.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
 import { emitAgentRunOutputTokens } from "../../infra/agent-events.js";
 import { getActiveDiagnosticTraceContext } from "../../infra/diagnostic-trace-context.js";
@@ -57,6 +58,10 @@ import {
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
 import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
+import {
+  getSessionReadInvocationPolicy,
+  resolveSessionReadInvocationPolicy,
+} from "../session-read-invocation-policy.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
@@ -625,6 +630,26 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     },
     ...(annotateCurrentUserTurn ? { annotateCurrentUserTurn } : {}),
     ...media.capabilities,
+    canSearchCurrentSessionHistory: (requestedSessionKey) => {
+      assertActive();
+      const policy = resolveSessionReadInvocationPolicy({
+        agentSessionKey: attempt.sessionKey,
+        runSessionKey: attempt.sessionKey,
+        runId: attempt.runId,
+        sessionReadScopeKey: attempt.sessionReadScopeKey,
+        toolBindings: attempt.toolBindings,
+        scheduledToolTargets: readScheduledToolTargets({ operationalRunInstance }),
+      });
+      const inherited = getSessionReadInvocationPolicy();
+      const current =
+        inherited?.sessionReadScopeKey ?? policy.sessionReadScopeKey ?? attempt.sessionKey;
+      return Boolean(
+        requestedSessionKey &&
+        current === requestedSessionKey &&
+        !policy.sessionReadAgentOnly &&
+        !inherited?.sessionReadAgentOnly,
+      );
+    },
     ...bindBoundedSeed(attempt, assertActive, withCaller, lifetime.signal, media),
     ...bindHarnessTrajectory(attempt, assertActive.assertScopeCurrent),
     preparedEnvironment: () => {

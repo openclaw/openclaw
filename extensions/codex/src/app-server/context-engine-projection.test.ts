@@ -3,6 +3,10 @@ import {
   IMAGE_BLOCK_TOKENS,
   type AgentMessage,
 } from "openclaw/plugin-sdk/agent-core";
+import {
+  HISTORY_RECOVERY_GUIDANCE,
+  LEGACY_HISTORY_RECOVERY_GUIDANCE,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import { describe, expect, it } from "vitest";
 import { makeTextToolResult } from "../../../test-support/message-fixtures.test-support.js";
 import {
@@ -43,6 +47,47 @@ function summaryMessages(type: "compaction" | "branch_summary", summary: string)
 }
 
 describe("projectContextEngineAssemblyForCodex", () => {
+  it("guides same-topic recall only for missing context and keeps the current request intact", async () => {
+    const recent = textMessage("user", "last visible turn");
+    const render = (
+      assembledMessages: AgentMessage[],
+      historyRecovery = true,
+      maxRenderedContextChars = 1024,
+    ) =>
+      projectContextEngineAssemblyForCodex({
+        assembledMessages,
+        historyRecovery,
+        maxRenderedContextChars,
+        prompt: "What should I change?",
+      });
+    const history = [textMessage("assistant", "old ".repeat(500)), recent];
+    const cut = await render(history);
+    expect(cut.historyRecovery).toBe(true);
+    expect(cut.promptText).not.toContain("sessions_search");
+    expect(cut.promptText).toContain("last visible turn");
+    expect(cut.promptText.endsWith("What should I change?")).toBe(true);
+    expect(cut.promptContextRange!.end - cut.promptContextRange!.start).toBeLessThanOrEqual(1024);
+    expect((await render(history, false)).historyRecovery).toBeUndefined();
+    expect((await render([recent])).historyRecovery).toBeUndefined();
+    const tiny = await render(history, true, 100);
+    expect(tiny.promptText).toContain("last visible turn");
+    expect(tiny.historyRecovery).toBeUndefined();
+    const replay = await render([...summaryMessages("compaction", "Stored checkpoint"), recent]);
+    expect(replay.promptText).toContain("Stored checkpoint");
+    expect(replay.historyRecovery).toBe(true);
+    for (const footer of [HISTORY_RECOVERY_GUIDANCE, LEGACY_HISTORY_RECOVERY_GUIDANCE]) {
+      const existing = await render([
+        ...summaryMessages("compaction", `Stored checkpoint\n\n${footer}`),
+        recent,
+      ]);
+      expect(existing.promptText).toContain("Stored checkpoint");
+      expect(existing.promptText.indexOf(footer)).toBeLessThan(
+        existing.promptText.indexOf("</conversation_context>"),
+      );
+      expect(existing.historyRecovery).toBe(true);
+    }
+  });
+
   it("omits native document images that exceed the context budget", async () => {
     const page = {
       type: "image" as const,

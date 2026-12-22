@@ -324,6 +324,143 @@ it.each<SeedCase>([
     }),
 );
 
+it("guides only the model on bounded same-topic recovery without losing the summary or recent turn", () =>
+  withOpenClawTestState({ label: "history-recovery" }, async (state) => {
+    const fixture = await seedFixture(state, "history-recovery");
+    const manager = await fixture.open();
+    await appendUser(manager, "Sunday dinner", 1);
+    const first = await appendUser(manager, "old".repeat(900), 2);
+    await appendUser(manager, "recent request", 3);
+    await manager.appendCompactionAsync("last good summary", first, 1000);
+    const events: unknown[] = [];
+    const onRecoveryGuidance = vi.fn();
+    const prepare = expectDefined(
+      fixture.bind({
+        config: seedConfig(1024, false),
+        onAgentEvent: (event) => {
+          events.push(event.data);
+        },
+      })?.prepareBoundedSeed,
+      "bounded seed",
+    );
+    const seed = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+      onRecoveryGuidance,
+    });
+    expect(Buffer.byteLength(JSON.stringify(seed))).toBeLessThanOrEqual(1024);
+    expect(JSON.stringify(seed)).not.toContain("sessions_search");
+    expect(seed).toContainEqual(expect.objectContaining({ summary: "last good summary" }));
+    expect(seed).toContainEqual(makeUserMessage("recent request", 3));
+    expect(events).toContainEqual({
+      phase: "context_bounded",
+      message: expect.stringContaining("resend"),
+    });
+    expect(JSON.stringify(events)).not.toContain("sessions_search");
+    expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("bounded");
+    const guidedEvents = [...events];
+    events.length = 0;
+    onRecoveryGuidance.mockClear();
+    const limited = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search"]),
+      onRecoveryGuidance,
+    });
+    expect(JSON.stringify(limited)).not.toContain("sessions_search");
+    expect(onRecoveryGuidance).not.toHaveBeenCalled();
+    expect(seed.slice(1)).toEqual(limited.slice(1));
+    expect(events).toEqual(guidedEvents);
+  }));
+
+it("does not cause compaction when guidance cannot fit beside retained turns", () =>
+  withOpenClawTestState({ label: "recovery-no-extra-compaction" }, async (state) => {
+    const fixture = await seedFixture(state, "recovery-no-extra-compaction");
+    const manager = await fixture.open();
+    await appendUser(manager, "old".repeat(1400), 1);
+    const recent = await appendUser(manager, "retained detail ".repeat(25), 2);
+    await manager.appendCompactionAsync("summary ".repeat(1024), recent, 2048);
+    await appendUser(manager, "latest request", 3);
+    const events: unknown[] = [];
+    const prepare = expectDefined(
+      fixture.bind({
+        config: seedConfig(1024),
+        onAgentEvent: (event) => {
+          events.push(event.data);
+        },
+      })?.prepareBoundedSeed,
+      "bounded seed",
+    );
+    vi.mocked(compactSession).mockReset();
+    const ordinary = await prepare({ assertCurrent: () => {} });
+    const ordinaryEvents = [...events];
+    events.length = 0;
+    const guided = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+    });
+    expect(guided).toEqual(ordinary);
+    expect(events).toEqual(ordinaryEvents);
+    expect(compactSession).not.toHaveBeenCalled();
+  }));
+
+it.each([false, true])("signals recovery for a saved checkpoint only (%s)", (checkpoint) =>
+  withOpenClawTestState({ label: "stored-checkpoint-guidance" }, async (state) => {
+    const fixture = await seedFixture(state, "stored-checkpoint");
+    const manager = await fixture.open();
+    const first = await appendUser(manager, "original question", 1);
+    if (checkpoint) {
+      await manager.appendCompactionAsync("older saved checkpoint", first, 100);
+    }
+    await appendUser(manager, "recent request", 2);
+    const prepare = expectDefined(
+      fixture.bind({ config: seedConfig(8192, false) })?.prepareBoundedSeed,
+      "seed",
+    );
+    const onRecoveryGuidance = vi.fn();
+    const seed = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+      onRecoveryGuidance,
+    });
+    expect(JSON.stringify(seed)).toContain("recent request");
+    if (checkpoint) {
+      expect(JSON.stringify(seed)).toContain("older saved checkpoint");
+      expect(onRecoveryGuidance).toHaveBeenCalledExactlyOnceWith("checkpoint");
+    } else {
+      expect(onRecoveryGuidance).not.toHaveBeenCalled();
+    }
+  }),
+);
+
+it("does not add checkpoint guidance when restored attachment text fills its allowance", () =>
+  withOpenClawTestState({ label: "checkpoint-media-guidance" }, async (state) => {
+    const fixture = await seedFixture(state, "checkpoint-media");
+    const manager = await fixture.open();
+    const first = await appendUser(manager, "original question", 1);
+    await manager.appendCompactionAsync("older saved checkpoint", first, 100);
+    await appendUser(manager, "recent request", 2);
+    const prepare = expectDefined(
+      fixture.bind({ config: seedConfig(8192, false), contextTokenBudget: 2048 }, undefined, {
+        capabilities: {
+          prepareContextMedia: async ({ message }) => ({
+            text: message.role === "user" ? "x".repeat(7700) : undefined,
+            images: [],
+          }),
+        },
+      })?.prepareBoundedSeed,
+      "media seed",
+    );
+    const onRecoveryGuidance = vi.fn();
+    const seed = await prepare({
+      assertCurrent: () => {},
+      availableTools: new Set(["sessions_search", "sessions_history"]),
+      onRecoveryGuidance,
+    });
+    expect(JSON.stringify(seed)).toContain("older saved checkpoint");
+    expect(JSON.stringify(seed)).toContain("recent request");
+    expect(onRecoveryGuidance).not.toHaveBeenCalled();
+  }));
+
 it.each([false, true])("preserves the admitted task only for a refresh seed (%s)", (refresh) =>
   withOpenClawTestState({ label: "native-refresh-seed" }, async (state) => {
     const fixture = await seedFixture(state, "refresh");

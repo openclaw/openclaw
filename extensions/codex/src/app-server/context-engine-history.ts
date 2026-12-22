@@ -3,7 +3,10 @@ import type {
   AgentMessage,
   ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
+import {
+  hasHistoryRecoveryTools,
+  type ContextHandoffRecord,
+} from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
   closeCodexStartupClientBestEffort,
@@ -78,6 +81,8 @@ export async function prepareCodexContextEngineHistory(params: {
   runtimeParams: CodexAttemptContext["runtime"]["runtimeParams"];
   startupBinding: CodexAttemptContext["runtime"]["connection"]["mutable"]["startupBinding"];
   toolSpecs: Parameters<typeof codexLegacyDynamicToolsFingerprint>[0];
+  availableRecoveryTools?: ReadonlySet<string>;
+  onRecoveryGuidance?: () => void;
   hasContinuation: boolean;
   continuationMessages: AgentMessage[] | undefined;
   preserveToolPayload: boolean;
@@ -186,18 +191,30 @@ export async function prepareCodexContextEngineHistory(params: {
       ? async (assertSeedCurrent: () => void) => {
           params.recordSwitch?.(undefined);
           const switched = await buildSwitchSeed(messages);
-          const items =
-            switched ??
-            (await buildSeed(
-              projectCodexModelHistory(
-                await prepareSeed({
-                  assertCurrent: assertSeedCurrent,
-                  signal: params.runtimeParams.abortSignal,
-                  tokenBudget: params.historyTokenBudget,
-                }),
-                projectionParams.currentUserMessage,
-              ).filter(includeMessage),
-            ));
+          if (switched) {
+            assertSeedCurrent();
+            return switched;
+          }
+          let recovery: "bounded" | "checkpoint" | undefined;
+          const seed = await prepareSeed({
+            assertCurrent: assertSeedCurrent,
+            signal: params.runtimeParams.abortSignal,
+            tokenBudget: params.historyTokenBudget,
+            availableTools: params.availableRecoveryTools,
+            onRecoveryGuidance: (source) => {
+              recovery = source;
+            },
+          });
+          const canGuide =
+            recovery !== undefined && hasHistoryRecoveryTools(params.availableRecoveryTools);
+          const items = await buildSeed(
+            projectCodexModelHistory(seed, projectionParams.currentUserMessage).filter(
+              includeMessage,
+            ),
+          );
+          if (canGuide) {
+            params.onRecoveryGuidance?.();
+          }
           assertSeedCurrent();
           return items;
         }
