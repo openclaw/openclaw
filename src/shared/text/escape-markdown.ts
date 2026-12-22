@@ -1,1 +1,1 @@
-export { escapeMarkdownText } from "@openclaw/normalization-core/markdown-plain-text";
+export { escapeMarkdownText } from "@openclaw/normalization-core/string-normalization";

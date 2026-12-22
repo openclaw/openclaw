@@ -1,4 +1,4 @@
-import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-plain-text";
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/string-normalization";
 import type { ChatSelectionAnnotation } from "./chat-types.ts";
 
 export function formatChatSelectionQuote(annotation: ChatSelectionAnnotation): string {

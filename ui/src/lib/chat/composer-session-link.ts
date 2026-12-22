@@ -1,4 +1,4 @@
-import { escapeChatMarkdownText } from "@openclaw/normalization-core/markdown-plain-text";
+import { escapeChatMarkdownText } from "@openclaw/normalization-core/string-normalization";
 import { pathForRoute } from "../../app-route-paths.ts";
 
 export function formatComposerSessionLink(title: string, key: string, basePath: string): string {
