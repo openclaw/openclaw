@@ -14,6 +14,7 @@ import {
 } from "../plugins/runtime/runtime-session-events.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
+import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
 import {
   enableProofSessionOrchestrator,
   expectProofIdle,
@@ -28,6 +29,19 @@ import {
 } from "./gateway.sessions-send-provenance.test-support.js";
 
 enableProofSessionOrchestrator("research");
+
+it("keeps the agent named by the worker-messages startup option", async () => {
+  await expect(
+    gateway.client.request("agents.delete", { agentId: "research", deleteFiles: true }),
+  ).rejects.toThrow(
+    'Agent "research" is required by --dangerously-allow-worker-messages-as-user and cannot be deleted. Restart the Gateway without that option, then retry.',
+  );
+  expect(readAgentDeletionJournal("research")).toBeUndefined();
+  await expect(gateway.client.request("agents.list", {})).resolves.toMatchObject({
+    agents: expect.arrayContaining([expect.objectContaining({ id: "research" })]),
+  });
+  expect(gatewayContext.isSessionOrchestrator?.("research")).toBe(true);
+});
 
 it("keeps only contained creation available after steering", async ({ signal }) => {
   const marker = "PROVENANCE_SOURCE_steered_creation";

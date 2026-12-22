@@ -322,6 +322,17 @@ original request ID instead of submitting again.
 
 ### Publish with your account
 
+Connect **My GitHub** once in **Settings → Profile → GitHub accounts**, then ask
+the agent to publish a PR as you. The agent supplies the title and description
+and calls `github_publish` with `publisher: "personal"`. By default, this prepares
+the PR without pushing or publishing: use **Publish as me** to publish the saved
+title and description. On **My GitHub**, enable **Allow conversational publishing**
+to let an explicit chat request publish without the button. This per-person setting
+is off by default. The Gateway uses the authenticated requesting person's connection,
+not the session creator's. A missing personal connection asks you to connect it; it
+never substitutes the shared account. Omitting `publisher`, or choosing `"shared"`,
+retains shared publication behavior.
+
 New publications create an open PR. Ask for a draft to use `draft: true` on `github_publish`; updates keep the PR's current state.
 
 | Publication      | Requires                                                                                                                                      |

@@ -16,7 +16,12 @@ import {
   reasoningTagTextPolicy,
   type OpenAICompletionsOptions,
 } from "../provider-options.js";
-import { resolveProviderContext } from "../provider-types.js";
+import {
+  PROVIDER_CONTEXT_HANDOFF,
+  PROVIDER_MODEL_INPUT,
+  resolveProviderContext,
+  type ProviderContext,
+} from "../provider-types.js";
 import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { buildCopilotDynamicHeaders } from "../providers/github-copilot-headers.js";
 import { finalizeOpenAICompletionsToolCalls } from "../providers/openai-completions-tool-calls.js";
@@ -263,10 +268,28 @@ export function createOpenAICompletionsTransportStreamFn(): StreamFn {
           ? { toolChoice: toOpenAIResponsesToolChoice(toolChoice) }
           : {}),
       };
-      return streamResponses(
-        getAiTransportHost().inheritManagedTransport(model, { ...model, api: "openai-responses" }),
+      const redirect = (prepared?: ProviderContext) => {
+        const routedOptions = prepared
+          ? { ...responsesOptions, [PROVIDER_CONTEXT_HANDOFF]: async () => prepared }
+          : responsesOptions;
+        return streamResponses(
+          getAiTransportHost().inheritManagedTransport(model, {
+            ...model,
+            api: "openai-responses",
+          }),
+          context,
+          routedOptions,
+        );
+      };
+      if (!completionsOptions?.[PROVIDER_MODEL_INPUT]?.includes("audio")) {
+        return redirect();
+      }
+      return streamOpenAICompletionsRequest(
+        model as Model<"openai-completions">,
         context,
-        responsesOptions,
+        completionsOptions,
+        "managed",
+        redirect,
       );
     }
     return streamOpenAICompletionsRequest(
@@ -292,6 +315,7 @@ export function streamOpenAICompletionsRequest(
   context: Context,
   options: OpenAICompletionsOptions | undefined,
   entry: "direct" | "simple" | "managed",
+  redirectText?: (prepared: ProviderContext) => ReturnType<StreamFn>,
 ) {
   // Raw provider callers own their explicit wire protocol. Simple requests
   // keep direct transport defaults but follow the model's tool capability.
@@ -304,6 +328,21 @@ export function streamOpenAICompletionsRequest(
     let firstEventAbort: ReturnType<typeof createFirstStreamEventAbortController> | undefined;
     try {
       const requestContext = await resolveProviderContext(context, options);
+      if (
+        redirectText &&
+        !requestContext.messages.some(
+          (message) =>
+            message.role === "user" &&
+            Array.isArray(message.content) &&
+            message.content.some((block) => block.type === "audio"),
+        )
+      ) {
+        const redirected = await redirectText(requestContext);
+        for await (const event of redirected) {
+          stream.push(event);
+        }
+        return;
+      }
       const { default: OpenAI } = await import("openai");
       const { createOpenAIProviderClient } = await import("../providers/openai-provider-client.js");
       const apiKey = options?.apiKey || getEnvApiKey(model.provider) || "";

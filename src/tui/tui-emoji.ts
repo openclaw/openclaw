@@ -6,10 +6,10 @@ import {
   type EmojiTarget,
 } from "../shared/emoji-shortcodes.js";
 
-export const TUI_EMOJI_MIN_AUTO_QUERY_LENGTH = 2;
+const TUI_EMOJI_MIN_AUTO_QUERY_LENGTH = 2;
 const TUI_EMOJI_MAX_SUGGESTIONS = 12;
 
-export type TuiEmojiLineTarget = {
+type TuiEmojiLineTarget = {
   target: EmojiTarget;
   lineStart: number;
   lineEnd: number;
@@ -35,7 +35,7 @@ function linesCursorToOffset(lines: readonly string[], cursorLine: number, curso
   };
 }
 
-export function findTuiEmojiTarget(
+function findTuiEmojiTarget(
   resolver: EmojiTargetResolver,
   lines: readonly string[],
   cursorLine: number,

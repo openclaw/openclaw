@@ -629,6 +629,7 @@ private func pendingHandoffDiagnostic(
         #expect(!withoutApprovalScope.scopesAreExplicit)
         #expect(withoutApprovalScope.caps == [
             OpenClawGatewayClientCapability.chatVideoUpload,
+            "ui-desktop-commands",
             OpenClawGatewayClientCapability.agentKind,
             OpenClawGatewayClientCapability.approvals,
             OpenClawGatewayClientCapability.inlineWidgets,

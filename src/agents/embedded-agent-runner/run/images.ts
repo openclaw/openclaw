@@ -8,9 +8,10 @@ import {
 import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import type {
-  ModelInputContent,
-  ProviderContext,
+import {
+  isMediaUserMessage,
+  type ModelInputContent,
+  type ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
@@ -685,13 +686,7 @@ async function materializePromptMediaMessages(
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
-  const activeUserIndex = messages.findLastIndex(
-    (message) =>
-      message.role === "user" &&
-      !message.runtimeContextCarrier &&
-      !message.runtimeContext &&
-      !message.operatorMessage,
-  );
+  const activeUserIndex = messages.findLastIndex(isMediaUserMessage);
   const newestFirst = options.provider && options.supportsNativeAudio;
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;

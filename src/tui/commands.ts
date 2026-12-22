@@ -99,5 +99,6 @@ export function helpText(options: SlashCommandOptions = {}): string {
     "Keyboard shortcuts:",
     "Enter: send message",
     "Shift+Enter or Ctrl+J: insert a newline",
+    "Ctrl+V or Alt+V: paste image from clipboard (or paste/drop image file paths)",
   ].join("\n");
 }
