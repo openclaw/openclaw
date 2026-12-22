@@ -598,3 +598,35 @@ it.each([
       }
     }),
 );
+
+it("keeps a parent request on its pinned model and restores backups for the next direct reply", () =>
+  withState(async (state) => {
+    const config = structuredClone(cfg);
+    config.agents!.entries = {
+      main: { model: { primary: "fixture/configured", fallbacks: ["fixture/z"] } },
+    };
+    await seedSession();
+    const queued = enqueue(state, "parent request", { config });
+    await patchSuccessfully(modelY, config);
+    const child = {
+      ...queued.run,
+      sessionKey: "agent:main:dashboard:child",
+      subagentSpawnLineage: true,
+    };
+    for (const inputProvenance of [
+      { kind: "inter_session", sourceTool: "sessions_spawn", sourceSessionKey: sessionKey },
+      { kind: "internal_system" },
+    ] as const) {
+      expect(resolveModelFallbackOptions({ ...child, inputProvenance })).toMatchObject({
+        model: "y",
+        modelFallbackAvailability: { kind: "disabled_by_model_selection_lock" },
+        fallbacksOverride: [],
+      });
+    }
+    expect(
+      resolveModelFallbackOptions({ ...child, inputProvenance: { kind: "external_user" } }),
+    ).toMatchObject({
+      model: "y",
+      fallbacksOverride: ["fixture/z"],
+    });
+  }));

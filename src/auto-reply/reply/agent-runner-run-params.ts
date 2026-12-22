@@ -17,7 +17,10 @@ import { followsSessionInferenceAccount } from "../../cron/inference-binding.js"
 import { resolveCronFallbacksOverride } from "../../cron/isolated-agent/run-fallback-policy.js";
 import { resolveCronScheduledToolPolicy } from "../../cron/scheduled-tool-policy.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import { isExecCompletionInputProvenance } from "../../sessions/input-provenance.js";
+import {
+  isExecCompletionInputProvenance,
+  isHostGeneratedInputProvenance,
+} from "../../sessions/input-provenance.js";
 import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { AgentFallbackCandidateCommonParams } from "./agent-runner-fallback-cycle.types.js";
 import type { FollowupRun } from "./queue.js";
@@ -58,7 +61,12 @@ export function resolveModelSelectionFallbackPolicy(
     agentId: run.agentId,
     sessionKey: run.sessionKey,
     selectedModel: { provider: run.provider, model: run.model },
-    modelSelectionLocked: run.modelSelectionLocked,
+    modelSelectionLocked:
+      run.modelSelectionLocked ||
+      (!automation &&
+        run.hasSessionModelOverride === true &&
+        run.modelOverrideSource === "user" &&
+        isHostGeneratedInputProvenance(run.inputProvenance)),
     ...(automation
       ? {
           hasSessionModelOverride: false,
