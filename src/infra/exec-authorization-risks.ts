@@ -107,7 +107,7 @@ export function hasUnquotedShellExpansionSource(value: string, zshEquals = false
     if (char === "{" || char === "*" || char === "?" || char === "[") {
       return true;
     }
-    atWordStart = false;
+    atWordStart = zshEquals && char === "=";
   }
   return false;
 }

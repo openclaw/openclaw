@@ -396,6 +396,8 @@ describe("mutable file operand binding", () => {
     ["gawk", "-F -f -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-Ffoo -f ./rules.awk", "rules.awk"],
     ["gawk", "-vfoo=1 -f ./rules.awk", "rules.awk"],
+    ["gawk", "-p -f ./rules.awk input.txt", "rules.awk"],
+    ["gawk", "-pe -f ./rules.awk input.txt", "rules.awk"],
     ["gawk", "-f './[ab].awk' input.txt", "[ab].awk"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename, prefix = "") => {
@@ -465,6 +467,9 @@ describe("mutable file operand binding", () => {
           "gawk -f ./rules --fiel -- -f ./lib input",
           "gawk -f ./rules -W file=./lib input",
           "gawk -f ./rules -Wfile=./lib input",
+          "gawk -p -f ./rules -pe -f ./lib input",
+          "gawk --debug=./lib -f ./rules input",
+          "gawk -D./lib -f ./rules input",
           "bash -lc 'gawk -e 1 ?fprog'",
           "sed --fil=./rules input",
           "bash -lc 'sed -f ./rules -e *.opt input'",
@@ -496,13 +501,19 @@ describe("mutable file operand binding", () => {
           await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
         }
         const env = { PATH: cwd + ":/bin" };
-        const command = {
-          kind: "shell" as const,
-          text: "x=local; zsh -f -o EQUALS -lc 'sed -f =rules input'",
-        };
-        expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok).toBe(false);
+        for (const text of [
+          "x=local; zsh -f -o EQUALS -lc 'sed -f =rules input'",
+          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file==rules input'",
+        ]) {
+          const command = { kind: "shell" as const, text };
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok, text).toBe(
+            false,
+          );
+        }
         for (const text of [
           "x=local; zsh -f -o EQUALS -lc 'sed -f \"=rules\" input'",
+          "x=local; zsh -f -o EQUALS -o MAGIC_EQUAL_SUBST -lc 'sed --file=\"=rules\" input'",
+          "x=local; bash -lc 'sed --file==rules input'",
           "x=local; bash -lc 'sed -f =rules input'",
         ]) {
           const binding = await bind({ kind: "shell", text }, cwd, env);

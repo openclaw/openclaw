@@ -462,6 +462,9 @@ export function resolveProgramFile(
     } else {
       for (let offset = 1; offset < token.length; offset++) {
         flag = "-" + token[offset];
+        if (awk && /^-[dDLop]$/u.test(flag)) {
+          break;
+        }
         if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
           if (offset > 1 && (flag === "-f" || flag === "-E")) {
             return "ambiguous";
@@ -473,16 +476,14 @@ export function resolveProgramFile(
     }
     if (
       flag.startsWith("--") &&
-      [...(spec.exactValueFlags ?? []), ...(awk ? ["--exec", "--source"] : ["--expression"])].some(
-        (name) => name !== flag && name.startsWith(flag),
-      )
+      [
+        ...(spec.exactValueFlags ?? []),
+        ...(awk ? ["--exec", "--source", "--debug"] : ["--expression"]),
+      ].some((name) => name !== flag && name.startsWith(flag))
     ) {
       return "ambiguous";
     }
-    if (
-      awk &&
-      (flag === "-W" || flag === "-i" || flag === "--include" || flag === "-l" || flag === "--load")
-    ) {
+    if (awk && ["-W", "-i", "--include", "-l", "--load", "-D", "--debug"].includes(flag)) {
       return "ambiguous";
     }
     const last = awk && (flag === "-E" || flag === "--exec");

@@ -1714,6 +1714,13 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "declare -n link=BASH_ENV; BASH_ENV=./startup; export link; /bin/bash -c true",
       "declare -n link=BASH_ENV; declare -x link; BASH_ENV=./startup; /bin/bash -c true",
       "BASH_ENV=./startup; export -n BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "set -a; g() { local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
+      "readonly BASH_ENV=./startup; unset BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "BASH_ENV=./startup; declare -r BASH_ENV; unset BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "f() { local BASH_ENV; declare -g BASH_ENV=./startup; }; f; export BASH_ENV; /bin/bash -c true",
+      "declare -a items=([PATH=1]=x); report; /bin/bash -c true",
+      'typeset -a "items=([PATH=1]=x)"; report; /bin/bash -c true',
+      "declare -n link=PATH; declare -i link=1; report; /bin/bash -c true",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1735,6 +1742,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["a plain local", "f() { local BASH_ENV=./startup; }; f"],
     ["a local integer seed", "f() { local -i n; n=9; }; f; n=5+4"],
     ["an ordinary array", "items=(report ./bin/report)"],
+    ["an unkeyed declaration", "declare -a items=(report ./bin/report)"],
+    ["an explicit option reset", "f() { local -; set -a; }; f; set +a; BASH_ENV=./startup"],
+    ["a quoted array element", 'declare -a items=("[PATH=1]=x")'],
+    ["an ordinary integer", "declare -i seed=1"],
     ["a plain loop", "for label in ready; do echo ok; done"],
     ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],
     ["a cleared value", "BASH_ENV=./startup; export -n BASH_ENV; unset BASH_ENV; export BASH_ENV"],
