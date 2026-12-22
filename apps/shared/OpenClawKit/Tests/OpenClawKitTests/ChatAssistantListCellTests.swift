@@ -9,6 +9,46 @@ import UIKit
 struct ChatAssistantListCellTests {
     #if os(iOS)
     @MainActor
+    @Test func `opening a long transcript reaches the last answer without walking the history`() throws {
+        let groups = (0..<100).map { index in
+            let run = "run-\(index)"
+            let answer = testChatText(
+                role: "assistant", text: "Answer \(index)", at: Double(index), runID: run, phase: "final_answer")
+            return ChatAssistantRunGroup(id: .run(run, UUID(), 0), runID: run, parts: [.row(.message(answer))])
+        }
+        let cells = ChatAssistantListCell.cells(groups[...])
+        let reading = ChatReadingPosition()
+        var rendered = Set<Int>()
+        let transcript = ChatTranscriptCollection(
+            history: .init(),
+            boundary: nil,
+            cells: cells,
+            topInset: 0,
+            revision: 1,
+            generation: 1,
+            target: .init(sessionKey: "main", agentID: "main"),
+            reading: reading,
+            phase: { _ in },
+            geometry: { _, _, _ in },
+            row: { cell in
+                rendered.insert(cell.position)
+                return Text(verbatim: "Answer \(cell.position)").frame(height: 120)
+                    .background(ChatReadingContentMarker())
+                    .background(ChatReadingRowMarker(key: ChatReadingRowKey(cell), owner: reading, listID: cell.id))
+            })
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: transcript)
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+
+        #expect(rendered.contains(cells.count - 1))
+        #expect(!rendered.contains(cells.count / 2))
+    }
+
+    @MainActor
     @Test func `a recycled transcript cell drops the previous message before configuration`() {
         let cell = ChatTranscriptCell(frame: .zero)
         cell.contentConfiguration = UIHostingConfiguration { Text(verbatim: "Previous answer") }
