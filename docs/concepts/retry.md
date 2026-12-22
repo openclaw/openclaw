@@ -77,6 +77,7 @@ fallback model. See [Model failover](/concepts/model-failover).
 | Other temporary failures                                 | Up to 8 retries within 90 seconds, including request time | Up to 8 retries within 90 seconds of waiting |
 | Connection refused, host missing, or network unreachable | Up to 2 retries, then fallback                            | Same as other temporary failures             |
 | Model stops responding                                   | Up to 1 retry, then fallback                              | Up to 2 retries                              |
+| Endless whitespace in a tool call                        | Up to 1 retry, then fallback                              | Up to 1 retry                                |
 | Subscription, daily, weekly, or monthly quota exhausted  | Next auth profile or model at once                        | Next auth profile, or the error              |
 | Billing, authentication, or refusal                      | No retry on the same account and model                    | No retry on the same account and model       |
 | HTTP `400` or `422` with an empty body                   | Not retried                                               | Not retried                                  |
@@ -98,8 +99,10 @@ an output limit reached during a tool call. If every model stays silent, the cha
 you to check any completed work before you continue.
 
 If a model repeats whitespace endlessly inside a tool call, OpenClaw stops it and may
-retry once. If that fails, the turn ends with `degenerate_output`. Earlier actions in
-that turn may have completed, so check before you repeat the request.
+retry once. If that fails and a fallback model is available, the fallback continues from
+the completed tool results. Otherwise the turn ends with `degenerate_output`. Earlier
+actions in that turn may have completed, so check before you repeat the request. A
+repetition stop on a model set to continue once is handed to the fallback the same way.
 
 ## Managed Git operations
 

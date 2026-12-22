@@ -701,9 +701,13 @@ export async function recoverEmbeddedRunAttempt(input: {
     );
   }
   let keepPromptFailureOnModel = false;
+  const stoppedOutputHandoff = canFallback && stoppedOutputDeclined === "stopped_output_retry_used";
   const modelHandoff =
     canFallback &&
-    (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent);
+    (failureReason === "rate_limit" ||
+      failureReason === "billing" ||
+      modelWentSilent ||
+      stoppedOutputHandoff);
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
@@ -725,7 +729,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       !canContinueTranscript ||
       !canContinueToolResults ||
       attempt.itemLifecycle.activeCount !== 0 ||
-      terminalAssistantError
+      (terminalAssistantError && !stoppedOutputHandoff)
     ) {
       recordRecoveryDecision("rejected", stoppedOutputDeclined ?? "replay_unsafe");
       return { action: "proceed" };

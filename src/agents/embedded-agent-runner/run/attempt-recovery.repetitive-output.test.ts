@@ -1,4 +1,8 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import {
+  clearAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import {
   handleAssistantFailureAfterRecovery,
@@ -124,4 +128,28 @@ it("continues settled tool results once per run after a repetition stop", async 
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+});
+
+it("hands a second repetition stop to the next model after the one continuation", async () => {
+  registerAgentRunContext("run:transport-drop", {});
+  try {
+    const fixture = await recoverAfterTransportDrop({
+      ...stopped,
+      config: forModel("continue-once"),
+      replaySafe: false,
+      isFinalFallbackAttempt: false,
+    });
+    expect(fixture.recovery).toMatchObject({ action: "retry" });
+    fixture.recovery = await fixture.recover();
+    expect(fixture.recovery).toEqual({
+      action: "proceed",
+      settledToolContinuation: "model_fallback",
+    });
+    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+      name: "FailoverError",
+      code: "openclaw_repetitive_output",
+    });
+  } finally {
+    clearAgentRunContext("run:transport-drop");
+  }
 });

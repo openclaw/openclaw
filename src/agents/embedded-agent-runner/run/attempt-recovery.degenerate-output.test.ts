@@ -1,4 +1,9 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  clearAgentRunContext,
+  getAgentRunContext,
+  registerAgentRunContext,
+} from "../../../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../../../infra/backoff.js";
 import { prepareChildCompletionFindings } from "../../subagents/announce/subagent-announce-result.js";
 import { resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
@@ -82,6 +87,64 @@ it("continues settled tool results once per model step without a transport retry
   expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
   expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
   expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+});
+
+describe("a second blank tool call with a fallback model", () => {
+  const runId = "run:transport-drop";
+  const withFallback = {
+    ...runaway,
+    replaySafe: false,
+    isFinalFallbackAttempt: false,
+  } satisfies TransportDropScenario;
+  beforeEach(() => registerAgentRunContext(runId, {}));
+  afterEach(() => clearAgentRunContext(runId));
+
+  it("hands the settled transcript to the next model", async () => {
+    const fixture = await recoverAfterTransportDrop(withFallback);
+    expect(fixture.recovery).toMatchObject({ action: "retry" });
+    fixture.recovery = await fixture.recover();
+    expect(fixture.recovery).toEqual({
+      action: "proceed",
+      settledToolContinuation: "model_fallback",
+    });
+    expect(getAgentRunContext(runId)?.transcriptContinuation).toMatchObject({
+      unsettledTail: true,
+    });
+    expect(sleepWithAbort).not.toHaveBeenCalled();
+    expect(fixture.failoverRetryController.transientRetryCount).toBe(0);
+    await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+      name: "FailoverError",
+      reason: "unknown",
+      code: "degenerate_output",
+    });
+    expect(fixture.failoverRetryController.advanceAuthProfile).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, Partial<TransportDropScenario>]>([
+    ["no fallback is configured", { fallbackConfigured: false }],
+    ["this is the last fallback", { isFinalFallbackAttempt: true }],
+  ])("ends the turn when %s", async (_name, scenario) => {
+    const fixture = await recoverAfterTransportDrop({ ...withFallback, ...scenario });
+    expect(fixture.recovery).toMatchObject({ action: "retry" });
+    fixture.recovery = await fixture.recover();
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).toHaveBeenCalledOnce();
+    expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    expect(await handleAssistantFailureAfterRecovery(fixture)).toMatchObject({ action: "proceed" });
+  });
+
+  it.each<[string, TransportDropScenario]>([
+    ["no prior completed tools", { noTools: true }],
+    ["unrecorded tool results", { missingToolResult: true }],
+    ["admitted tools still active", { activeCount: 1, content: [commentary] }],
+    ["the user cancelled", { terminal: { kind: "aborted", source: "external" } }],
+  ])("does not hand off with %s", async (_name, scenario) => {
+    const fixture = await recoverAfterTransportDrop({ ...withFallback, ...scenario });
+    expect(fixture.recovery).toEqual({ action: "proceed" });
+    expect(await fixture.recover()).toEqual({ action: "proceed" });
+    expect(fixture.continueFromCurrentTranscript).not.toHaveBeenCalled();
+    expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+  });
 });
 
 it.each(settledEffectsOwingReply)(

@@ -3,6 +3,7 @@ import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import type { ThinkLevel } from "../../../auto-reply/thinking.js";
 import { getAgentRunContext } from "../../../infra/agent-run-registry.js";
 import { classifyGatewayStorageFailure } from "../../../infra/sqlite-error-diagnostics.js";
+import { DEGENERATE_OUTPUT_ERROR_CODE, REPETITIVE_OUTPUT_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
 import {
   isModelInCredentialListing,
@@ -187,6 +188,10 @@ export async function handleEmbeddedAssistantFailure(input: {
   const terminalAssistantError = isTerminalAssistantError(attemptAssistant);
   const continuation = input.settledToolContinuation;
   const rateLimitHandoff = continuation && assistantFailoverReason === "rate_limit";
+  const stoppedOutputHandoff =
+    continuation === "model_fallback" &&
+    (failedAssistant?.errorCode === DEGENERATE_OUTPUT_ERROR_CODE ||
+      failedAssistant?.errorCode === REPETITIVE_OUTPUT_ERROR_CODE);
   const currentAttemptReplaySafe = isCurrentAttemptReplaySafe(attempt);
   if (
     !continuation &&
@@ -351,7 +356,7 @@ export async function handleEmbeddedAssistantFailure(input: {
     });
   const initialDecision = rateLimitHandoff
     ? ({ action: "fallback_model", reason: "rate_limit" } as const)
-    : exhaustedUnclassifiedSilentError
+    : stoppedOutputHandoff || exhaustedUnclassifiedSilentError
       ? ({ action: "fallback_model", reason: "unknown" } as const)
       : resolveDecision(false);
   const authMode = runtime.lastProfileId
