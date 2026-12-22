@@ -13,7 +13,7 @@ import type { TuiImageSource } from "./tui-images.js";
 export const TUI_MAX_PENDING_IMAGES = 10;
 export const TUI_IMAGE_ATTACH_MAX_BYTES = MAX_IMAGE_BYTES;
 
-export const SUPPORTED_TUI_IMAGE_MIME_TYPES = [
+const SUPPORTED_TUI_IMAGE_MIME_TYPES = [
   "image/png",
   "image/jpeg",
   "image/webp",
