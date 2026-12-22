@@ -229,6 +229,8 @@ When the agent calls tools, the response uses:
 - `choices[0].message.tool_calls[]` entries with `id`, `type: "function"`, `function.name`, `function.arguments` (JSON string)
 - Assistant commentary before the tool call, in `choices[0].message.content` (possibly empty)
 
+If the agent produces neither text nor tool calls, the Gateway returns HTTP `502` with `error.type` set to `api_error`.
+
 ### Streaming tool response shape
 
 When `stream: true`, tool calls arrive as incremental SSE chunks: an initial assistant role delta, optional assistant commentary deltas, one or more `delta.tool_calls` chunks carrying tool identity and argument fragments, then a final chunk with `finish_reason: "tool_calls"` and `data: [DONE]`.
