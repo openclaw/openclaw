@@ -32,13 +32,13 @@ describe("realtime end-call playback drain", () => {
       sendMark: (name, onSent) => pacer.sendMark(name, onSent),
     });
 
-    pacer.sendAudio(Buffer.alloc(160 * 150, 0x7f)); // Three seconds of speech.
+    pacer.sendAudio(Buffer.alloc(160 * 150, 0x7f));
     const completed = vi.fn();
     const completion = drain.drainPlaybackBeforeEndCall();
     void completion.then(completed);
 
     clockMs = 3_000;
-    vi.setSystemTime(3_000); // The event loop was blocked while the pump timer waited.
+    vi.setSystemTime(3_000);
     expect(sent.some((message) => message.startsWith("mark:"))).toBe(false);
     expect(completed).not.toHaveBeenCalled();
 
@@ -51,5 +51,15 @@ describe("realtime end-call playback drain", () => {
     expect(completed).not.toHaveBeenCalled();
     pendingMarkAcks.get(terminalMark ?? "")?.();
     await expect(completion).resolves.toBe("played");
+  });
+
+  it("reports an unconfirmed farewell when its mark cannot be sent", async () => {
+    const drain = createRealtimeEndCallDrain({
+      getEstimatedCarrierBufferedMs: () => 0,
+      pendingMarkAcks: new Map(),
+      sendMark: (_name, onSent) => onSent(false),
+    });
+
+    await expect(drain.drainPlaybackBeforeEndCall()).resolves.toBe("unconfirmed");
   });
 });

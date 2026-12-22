@@ -1247,6 +1247,7 @@ export class RealtimeCallHandler {
         if (event.type === "input_audio_buffer.speech_started" && !outboundGreeting.isBlocked()) {
           transcriptStartedAt.user = Date.now();
           outboundGreeting.claim();
+          endCallDrain.noteCallerSpeech();
           activity.noteSpeech();
           harness.ensureTurn();
           return;

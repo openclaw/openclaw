@@ -9,8 +9,9 @@ import { REALTIME_VOICE_END_CALL_TOOL_NAME } from "../realtime-call-control.js";
 
 const END_CALL_PLAYBACK_TIMEOUT_MS = 2_000;
 
-export type RealtimeEndCallDrainResult = "played" | "interrupted" | "timed-out";
+export type RealtimeEndCallDrainResult = "played" | "interrupted" | "unconfirmed";
 type RealtimeEndCallDrain = {
+  callerSpoke: boolean;
   completion: Promise<RealtimeEndCallDrainResult>;
   markName: string;
   resolve: (result: RealtimeEndCallDrainResult) => void;
@@ -37,6 +38,12 @@ export function createRealtimeEndCallDrain(params: {
   };
   return {
     isOutputFenced: () => outputFenced,
+    noteCallerSpeech: () => {
+      if (current) {
+        current.callerSpoke = true;
+        outputFenced = false;
+      }
+    },
     onPlaybackReset: () => {
       if (current) {
         settle(current, "interrupted");
@@ -52,21 +59,22 @@ export function createRealtimeEndCallDrain(params: {
       const completion = new Promise<RealtimeEndCallDrainResult>((settleResult) => {
         resolve = settleResult;
       });
-      const drain: RealtimeEndCallDrain = { completion, markName, resolve };
+      const drain: RealtimeEndCallDrain = { callerSpoke: false, completion, markName, resolve };
       current = drain;
       params.sendMark(markName, (sent) => {
         if (current !== drain) {
           return;
         }
         if (!sent) {
-          settle(drain, "interrupted");
+          settle(drain, "unconfirmed");
           return;
         }
         params.pendingMarkAcks.set(markName, () => settle(drain, "played"));
-        // A late pacer tick can send overdue audio in a burst. Allow that estimated
-        // carrier buffer to play before the missing-acknowledgment grace period.
         const timeoutMs = params.getEstimatedCarrierBufferedMs() + END_CALL_PLAYBACK_TIMEOUT_MS;
-        drain.timer = setTimeout(() => settle(drain, "timed-out"), timeoutMs);
+        drain.timer = setTimeout(
+          () => settle(drain, drain.callerSpoke ? "interrupted" : "unconfirmed"),
+          timeoutMs,
+        );
         drain.timer.unref?.();
       });
       return completion;
@@ -111,24 +119,17 @@ export async function executeRealtimeEndCallTool(params: {
   ) {
     return;
   }
-  if (drainResult !== "played") {
+  if (drainResult === "interrupted") {
     binding.resumeAfterEndCallDrain();
-    if (drainResult === "timed-out") {
-      console.warn(
-        `[voice-call] realtime end-call playback mark timed out callId=${params.callId}`,
-      );
-    }
-    const detail =
-      drainResult === "timed-out"
-        ? "Farewell playback could not be confirmed before the timeout. Keep the phone call connected and continue with the caller."
-        : "The farewell was interrupted before playback completed. Keep the phone call connected and continue with the caller's latest request.";
-    const toolResult = buildRealtimeVoiceAgentCancelProviderResult(detail);
+    const toolResult = buildRealtimeVoiceAgentCancelProviderResult(
+      "The farewell was interrupted before playback completed. Keep the phone call connected and continue with the caller's latest request.",
+    );
     await params.bridge.submitToolResult(
       params.bridgeCallId,
       toolResult,
-      drainResult === "interrupted" && params.bridge.bridge.supportsToolResultSuppression !== false
-        ? { suppressResponse: true }
-        : undefined,
+      params.bridge.bridge.supportsToolResultSuppression === false
+        ? undefined
+        : { suppressResponse: true },
     );
     params.harness.emit({
       type: "tool.result",
@@ -138,6 +139,11 @@ export async function executeRealtimeEndCallTool(params: {
       final: true,
     });
     return;
+  }
+  if (drainResult === "unconfirmed") {
+    console.warn(
+      `[voice-call] realtime end-call playback was not confirmed; ending the call callId=${params.callId}`,
+    );
   }
 
   let result: { success: boolean; error?: string };

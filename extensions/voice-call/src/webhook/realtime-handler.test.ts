@@ -1331,8 +1331,6 @@ describe("RealtimeCallHandler path routing", () => {
     const markName = await h.terminalMarkName();
     expect(h.endCall).not.toHaveBeenCalled();
 
-    // Audio generated after the end-call request is fenced, and unrelated
-    // carrier marks do not release the hangup.
     const mediaBeforeFence = h.outboundMessages.filter((m) => m.event === "media").length;
     h.callbacks.onAudio(Buffer.alloc(160, 0x55));
     h.acknowledgeMark("unrelated-mark");
@@ -1373,7 +1371,6 @@ describe("RealtimeCallHandler path routing", () => {
     callTool(h.callbacks, "provider-end-interrupted", "openclaw_end_call");
     await h.terminalMarkName();
 
-    // "Wait, one more thing": the caller talks over the goodbye.
     h.callbacks.onClearAudio("barge-in");
 
     await waitFor(() => {
@@ -1399,26 +1396,53 @@ describe("RealtimeCallHandler path routing", () => {
     });
   });
 
-  it("keeps the current call connected when playback acknowledgement times out", async () => {
-    const h = await startEndCallHarness("end-timeout");
+  it("ends the call after the wait when the carrier never confirms the farewell", async () => {
+    const h = await startEndCallHarness("end-unconfirmed");
+    const closed = waitForClose(h.ws);
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
-      callTool(h.callbacks, "provider-end-timeout", "openclaw_end_call");
-      await vi.advanceTimersByTimeAsync(2_100);
+      callTool(h.callbacks, "provider-end-unconfirmed", "openclaw_end_call");
+      await vi.advanceTimersByTimeAsync(1_900);
+      expect(h.endCall).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(200);
     } finally {
       vi.useRealTimers();
     }
-    await expectToolResult(h.submitToolResult, "provider-end-timeout", {
-      message:
-        "Farewell playback could not be confirmed before the timeout. Keep the phone call connected and continue with the caller.",
-      status: "cancelled",
+    await waitFor(() => {
+      expect(h.endCall).toHaveBeenCalledExactlyOnceWith("call-1");
+      expect(h.closeBridge).toHaveBeenCalledOnce();
     });
+    expect(await closed).toEqual({ code: 1000, reason: "Call ended" });
+    expect(h.submitToolResult).not.toHaveBeenCalled();
+  });
+
+  it("keeps the call connected when the caller speaks before an unconfirmed farewell times out", async () => {
+    const h = await startEndCallHarness("end-unconfirmed-speech");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      callTool(h.callbacks, "provider-end-unconfirmed-speech", "openclaw_end_call");
+      await vi.advanceTimersByTimeAsync(500);
+      h.callbacks.onEvent?.({ direction: "server", type: "input_audio_buffer.speech_started" });
+      h.callbacks.onAudio(Buffer.alloc(160, 0x44));
+      await vi.advanceTimersByTimeAsync(1_600);
+    } finally {
+      vi.useRealTimers();
+    }
+    await waitFor(() => {
+      expect(h.submitToolResult).toHaveBeenCalledWith(
+        "provider-end-unconfirmed-speech",
+        {
+          message:
+            "The farewell was interrupted before playback completed. Keep the phone call connected and continue with the caller's latest request.",
+          status: "cancelled",
+        },
+        { suppressResponse: true },
+      );
+    });
+    await expectFrame(h.outboundMessages, "media");
     expect(h.endCall).not.toHaveBeenCalled();
     expect(h.closeBridge).not.toHaveBeenCalled();
     expect(h.ws.readyState).toBe(WebSocket.OPEN);
-
-    h.callbacks.onAudio(Buffer.alloc(160, 0x44));
-    await expectFrame(h.outboundMessages, "media");
   });
 
   it("submits continuing responses only for realtime agent consult calls", async () => {

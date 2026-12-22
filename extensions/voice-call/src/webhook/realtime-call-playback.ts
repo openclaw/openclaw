@@ -314,7 +314,6 @@ export function createRealtimeCallPlayback(params: {
     callId,
     harness,
     isOpen: () => !params.isClosed() && ws.readyState === WebSocket.OPEN,
-    // A pending end-call drain fences new model audio behind the terminal mark.
     isBlocked: () =>
       endCallDrain.isOutputFenced() || (outboundGreeting.isBlocked() && !hostSpeech.isActive()),
     isOpening: () => Boolean(initialGreetingInstructions) && !outboundGreeting.isBlocked(),
