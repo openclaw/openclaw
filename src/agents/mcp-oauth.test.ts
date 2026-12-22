@@ -40,6 +40,8 @@ import { resolveMcpTransportConfig } from "./mcp-transport-config.js";
 
 const authMock = vi.hoisted(() => vi.fn());
 const ROTATED_ACCESS = "gateway-token";
+// The MCP SDK stamps every credential it saves with its issuer.
+const ISSUER = "https://auth.example.com";
 const REMOTE_IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 const CALENDLY_IDENTITY = operatorMcpOAuthIdentity("Calendly", "https://mcp.calendly.com/");
 const metadataUrl = () => new URL("https://mcp.example.com/.well-known/oauth-protected-resource");
@@ -165,7 +167,7 @@ vi.mock("@modelcontextprotocol/client", async (importOriginal) => ({
 }));
 
 function makeTokens(access_token: string, refresh_token: string, expires_in = 3600) {
-  return { access_token, refresh_token, token_type: "Bearer", expires_in };
+  return { access_token, refresh_token, token_type: "Bearer", expires_in, issuer: ISSUER };
 }
 
 async function authorize(provider: OAuthClientProvider) {
@@ -316,7 +318,7 @@ describe("MCP OAuth provider", () => {
     });
   });
 
-  itWithHome("refreshes Doctor imports using the persisted challenge", async () => {
+  itWithHome("refreshes using the persisted challenge", async () => {
     const storeKey = REMOTE_IDENTITY.storeKey;
     const resourceMetadataUrl = metadataUrl();
     await saveTokens(makeTokens("legacy-access", "legacy-refresh"));
@@ -393,9 +395,13 @@ describe("MCP OAuth provider", () => {
 
   itWithHome("stores tokens only in permission-restricted SQLite", async (home) => {
     await withProvider(async (provider) => {
-      await provider.saveTokens({ access_token: "access", token_type: "Bearer" });
+      await provider.saveTokens({ access_token: "access", token_type: "Bearer", issuer: ISSUER });
 
-      expect(await provider.tokens()).toEqual({ access_token: "access", token_type: "Bearer" });
+      expect(await provider.tokens()).toEqual({
+        access_token: "access",
+        token_type: "Bearer",
+        issuer: ISSUER,
+      });
     });
 
     const databasePath = resolveOpenClawStateSqlitePath();
@@ -430,7 +436,7 @@ describe("MCP OAuth provider", () => {
 
   itWithHome("fails closed when canonical token expiry has no token state", async () => {
     await withProvider(async (provider) => {
-      await provider.saveTokens({ access_token: "access", token_type: "Bearer" });
+      await provider.saveTokens({ access_token: "access", token_type: "Bearer", issuer: ISSUER });
       const storeKey = REMOTE_IDENTITY.storeKey;
       openOpenClawStateDatabase()
         .db.prepare("UPDATE mcp_oauth_stores SET store_json = ? WHERE store_key = ?")
@@ -508,6 +514,18 @@ describe("MCP OAuth provider", () => {
     assert(config?.kind === "http", "expected HTTP MCP OAuth config");
     const identity = requesterIdentity("fixture", config.url, "sender-a");
     try {
+      seedMcpOAuthStoreForTest(identity.storeKey, {
+        tokens: {
+          access_token: "legacy-access",
+          refresh_token: "legacy-refresh",
+          token_type: "Bearer",
+        },
+        tokenExpiresAt: Date.now() + 600_000,
+        clientInformation: { client_id: "legacy-client", client_secret: "legacy-secret" },
+      });
+      await expect(readMcpOAuthCredentialsStatus(identity)).resolves.toEqual({
+        state: "requires-authorization",
+      });
       const first = await startMcpOAuthAuthorization(identity, config, {});
       assert(first.status === "redirect", "expected first MCP OAuth redirect");
       expect(await readStoreFor(identity.storeKey)).toMatchObject({
@@ -530,7 +548,8 @@ describe("MCP OAuth provider", () => {
         200, 404,
       ]);
       expect(await readStoreFor(identity.storeKey)).toMatchObject({
-        tokens: { access_token: expect.any(String) },
+        clientInformation: { client_id: "fixture-client", issuer: fixture.issuer },
+        tokens: { access_token: expect.any(String), issuer: fixture.issuer },
       });
       expect(await readStoreFor(identity.storeKey)).not.toHaveProperty("codeVerifier");
 

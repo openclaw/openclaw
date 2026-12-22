@@ -1,5 +1,14 @@
 import type { McpOAuthStore } from "./mcp-oauth-store.types.js";
 
+/**
+ * Whether saved credentials name the authorization server that issued them. The MCP SDK
+ * stamps `issuer` on every credential it saves; unstamped ones predate that binding, and the
+ * SDK would stamp them with whichever server discovery resolves next. They require sign-in.
+ */
+export function hasMcpOAuthIssuer(credential: { issuer?: unknown } | undefined): boolean {
+  return typeof credential?.issuer === "string" && credential.issuer.length > 0;
+}
+
 /** Persisted OAuth authorization state for one principal and MCP server. */
 export type McpOAuthPrincipalStatus =
   | { state: "authorized"; expiresAt?: number }
@@ -17,6 +26,9 @@ export function projectMcpOAuthCredentialsStatus(store: McpOAuthStore): McpOAuth
     return { state: "requires-authorization" };
   }
   if (store.tokens) {
+    if (!hasMcpOAuthIssuer(store.tokens)) {
+      return { state: "requires-authorization" };
+    }
     return {
       state: "authorized",
       ...(store.tokenExpiresAt === undefined ? {} : { expiresAt: store.tokenExpiresAt }),

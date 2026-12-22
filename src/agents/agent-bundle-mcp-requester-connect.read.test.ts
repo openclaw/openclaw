@@ -25,7 +25,7 @@ const server = (name: string) => ({
   oauth: { identity: "per-requester" as const },
 });
 const authorized = (extra: Partial<McpOAuthStore> = {}): McpOAuthStore => ({
-  tokens: { access_token: "fixture", token_type: "Bearer" },
+  tokens: { access_token: "fixture", token_type: "Bearer", issuer: "https://auth.example.test" },
   ...extra,
 });
 

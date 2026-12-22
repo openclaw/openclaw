@@ -41,6 +41,7 @@ const oauthTokens = (access_token: string, refresh_token?: string) => ({
   refresh_token,
   token_type: "Bearer",
   expires_in: 3600,
+  issuer: "https://auth.example.test",
 });
 const oauthServer = (url: string, oauth?: object) => ({
   url,
@@ -231,7 +232,11 @@ it("clears requester credentials when the same URL changes to shared OAuth", asy
       seedMcpOAuthStoreForTest(
         identity.storeKey,
         {
-          tokens: { access_token: identity.principal, token_type: "Bearer" },
+          tokens: {
+            access_token: identity.principal,
+            token_type: "Bearer",
+            issuer: "https://auth.example.test",
+          },
         },
         identity === requester ? "requester-state" : undefined,
       );

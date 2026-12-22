@@ -23,6 +23,7 @@ import {
 } from "./mcp-oauth-provider.js";
 import { createMcpOAuthRefreshBoundary } from "./mcp-oauth-refresh-boundary.js";
 import {
+  hasMcpOAuthIssuer,
   projectMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "./mcp-oauth-status.js";
@@ -98,7 +99,11 @@ function isStoredMcpOAuthAccessTokenUsable(
   params: ResolveMcpOAuthAccessTokenParams,
 ): boolean {
   const tokens = store.tokens;
-  if (!tokens?.access_token || params.rejectedAccessToken === tokens.access_token) {
+  if (
+    !tokens?.access_token ||
+    !hasMcpOAuthIssuer(tokens) ||
+    params.rejectedAccessToken === tokens.access_token
+  ) {
     return false;
   }
   const tokenIsFresh =
@@ -148,7 +153,7 @@ export async function resolveMcpOAuthAccessToken(
       admitted = true;
       const store = await readMcpOAuthStore(storeKey, context);
       await lease.assertOwned();
-      const tokens = store.tokens;
+      const tokens = hasMcpOAuthIssuer(store.tokens) ? store.tokens : undefined;
       const rejectedCurrentToken = params.rejectedAccessToken === tokens?.access_token;
       const challengeAppliesToCurrentState = !tokens?.access_token || rejectedCurrentToken;
       if (params.authorizationChallenge === true && challengeAppliesToCurrentState) {

@@ -23,6 +23,7 @@ import { seedMcpOAuthStoreForTest, withMcpOAuthProviderForTest } from "./mcp-oau
 
 const serverUrl = "https://mcp.example.test/rpc";
 const defaultRedirect = "http://127.0.0.1:8989/oauth/callback";
+const issuer = "https://auth.example.test";
 const retiredRead = { code: "STATE_DATABASE_READ_ADMISSION_INVALIDATED" };
 
 function requester(requesterSenderId: string, serverName = "worker-read") {
@@ -56,7 +57,11 @@ it("uses the legacy default and only ignores ports for HTTP loopback registratio
       ["invalid-url", "another-invalid-url", false],
     ];
     for (const [registered, redirectUrl, matches] of cases) {
-      const clientInformation = { client_id: "fixture-client", redirect_uris: [registered] };
+      const clientInformation = {
+        client_id: "fixture-client",
+        issuer,
+        redirect_uris: [registered],
+      };
       seedMcpOAuthStoreForTest(identity.storeKey, { clientInformation });
       await withMcpOAuthProviderForTest(
         { identity, config: { redirectUrl, scope: "documents.read" } },
