@@ -701,6 +701,25 @@ describe("resolveGatewayScopedTools excludeToolNames", () => {
     ]);
   });
 
+  it("lets children inherit a harness parent's Gateway-run commands and native file tools", async () => {
+    const granted = ["sessions_spawn", "exec", "process"];
+    mockTools(...granted);
+    const result = await resolveTools({
+      cfg: { tools: { deny: ["write"] } },
+      senderIsOwner: true,
+      toolsAllow: granted,
+      nativeSpawnToolAllowlist: ["ls", "read", "write", "edit"],
+    });
+    result.captureFinalToolAllowlists?.(new Set(granted));
+
+    expect(readCreateToolsArgs().inheritedToolAllowlist).toEqual([
+      ...granted,
+      "ls",
+      "read",
+      "edit",
+    ]);
+  });
+
   it("captures report-only authority after removing delegation launchers", async () => {
     const names = ["read", "sessions_spawn", "sessions_send", "cron", "gateway", "nodes"];
     createTools.mockReturnValueOnce(names.map(makeTool));

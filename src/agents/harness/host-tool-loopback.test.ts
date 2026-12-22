@@ -392,6 +392,30 @@ describe("openHarnessToolLoopback", () => {
     ["a narrower turn grant", {}, { toolsAllow: ["read", "message"] }, ["read"]],
     ["an execution-limited turn", {}, { toolExecutionAllow: ["ls", "read"] }, ["ls", "read"]],
     ["a contained turn", { hostOwnedTools: [] }, {}, undefined],
+    [
+      "a contained turn that names every coding tool",
+      { hostOwnedTools: ["ls", "read", "write", "edit", "apply_patch", "exec", "process"] },
+      {},
+      undefined,
+    ],
+    [
+      "an uncontained turn whose commands run on the host",
+      { hostOwnedTools: ["exec", "process"], retainNativeTools: true },
+      {},
+      ["ls", "read", "edit"],
+    ],
+    [
+      "a narrower turn grant whose commands run on the host",
+      { hostOwnedTools: ["exec", "process"], retainNativeTools: true },
+      { toolsAllow: ["read", "exec"] },
+      ["read"],
+    ],
+    [
+      "an execution-limited turn whose commands run on the host",
+      { hostOwnedTools: ["exec", "process"], retainNativeTools: true },
+      { toolExecutionAllow: ["ls", "exec"] },
+      ["ls"],
+    ],
   ])("offers children native coding tools for %s", async (_label, options, attempt, native) => {
     await open(options, attempt, undefined, ["ls", "read", "edit", "exec", "web_search"]);
     expect(state.grantContext?.nativeSpawnToolAllowlist).toEqual(native);

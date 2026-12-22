@@ -835,6 +835,7 @@ it.each(["claude", "codex", "gemini"])(
     const advertising = toolsRuntime();
     expect((await runAttempt(withTools(), advertising, [agent], agent)).terminal.kind).toBe("ok");
     expect(toolsMock.open).toHaveBeenCalledTimes(1);
+    expect(toolsMock.open).toHaveBeenCalledWith({ excludedTools: ["sessions_yield"] });
     expect(advertising.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
       bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
     });
@@ -866,6 +867,11 @@ it("gives the native Antigravity launch the turn's tool server although it does 
   const result = await runAttempt(withTools(), runtime, ["agy", "acp"], "antigravity");
   expect(result.terminal.kind).toBe("ok");
   expect(toolsMock.open).toHaveBeenCalledTimes(1);
+  expect(toolsMock.open).toHaveBeenCalledWith({
+    hostOwnedTools: ["exec", "process"],
+    retainNativeTools: true,
+    excludedTools: ["sessions_yield"],
+  });
   expect(runtime.ensureSession.mock.calls.at(-1)?.[0]).toMatchObject({
     bridgeSession: { mcpServers: [expect.objectContaining({ type: "http", name: "openclaw" })] },
   });

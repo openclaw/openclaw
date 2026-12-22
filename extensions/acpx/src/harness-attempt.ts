@@ -862,7 +862,11 @@ export async function runAcpHarnessAttempt(params: {
     let mcpServers = expected?.mcpServers;
     async function attachTools() {
       loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        ...(contained
+          ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS }
+          : params.agent === "antigravity"
+            ? { hostOwnedTools: ["exec", "process"], retainNativeTools: true }
+            : {}),
         excludedTools: ["sessions_yield"],
       });
       assertActive();
