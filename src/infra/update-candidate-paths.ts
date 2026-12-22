@@ -23,6 +23,7 @@ export function recoveryOwner(owner: UpdateStateDatabaseOwner): UpdateStateDatab
 export const StateDatabaseDiscoverySchema = z.object({
   spellings: z.tuple([z.string()], z.string()),
   owners: z.array(UpdateStateDatabaseOwnerSchema).optional(),
+  ownerIsInferred: z.literal(true).optional(),
   registeredPaths: z.array(z.string()).optional(),
 });
 export type StateDatabaseDiscovery = z.infer<typeof StateDatabaseDiscoverySchema>;
@@ -41,6 +42,7 @@ export function queueStateDatabaseSpelling(
   file: string,
   owner?: UpdateStateDatabaseOwner,
   registeredPath?: string,
+  ownerIsInferred = false,
 ): void {
   const identity = resolveUpdateCandidateStateIdentity(stateRoot, file);
   const discovery = files.get(identity);
@@ -51,8 +53,16 @@ export function queueStateDatabaseSpelling(
     if (registeredPath !== undefined) {
       (discovery.registeredPaths ??= []).push(registeredPath);
     }
+    if (owner && discovery.ownerIsInferred && !ownerIsInferred) {
+      if (recoveryOwner(owner).length === 0) {
+        return;
+      }
+      delete discovery.owners;
+      delete discovery.ownerIsInferred;
+    }
     if (
       owner &&
+      (!ownerIsInferred || !discovery.owners?.length || discovery.ownerIsInferred) &&
       !discovery.owners?.some(
         (current) =>
           current.role === owner.role &&
@@ -61,12 +71,16 @@ export function queueStateDatabaseSpelling(
       )
     ) {
       (discovery.owners ??= []).push(owner);
+      if (ownerIsInferred) {
+        discovery.ownerIsInferred = true;
+      }
     }
     return;
   }
   files.set(identity, {
     spellings: [file],
     ...(owner ? { owners: [owner] } : {}),
+    ...(owner && ownerIsInferred ? { ownerIsInferred: true } : {}),
     ...(registeredPath === undefined ? {} : { registeredPaths: [registeredPath] }),
   });
 }

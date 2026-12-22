@@ -1,7 +1,7 @@
 import { createAssistantMessageEventStream } from "@openclaw/ai/event-stream";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Context, Model, SimpleStreamOptions } from "../../llm/types.js";
-import { createDeferredCore } from "../../shared/deferred.js";
+import { createEnteredGate } from "../entered-gate.test-support.js";
 import { AuthStorage } from "./auth-storage.js";
 import { ModelRegistry } from "./model-registry.js";
 import { createSessionStreamFn } from "./session-stream.js";
@@ -51,11 +51,9 @@ it.each(["abort", "closed owner", "credential failure"] as const)(
   "does not dispatch after %s while credentials are pending",
   async (failure) => {
     const { registry, authStorage, providerIo } = createRegistry();
-    const entered = createDeferredCore();
-    const release = createDeferredCore();
+    const gate = createEnteredGate();
     vi.spyOn(authStorage, "getApiKey").mockImplementationOnce(async () => {
-      entered.resolve();
-      await release.promise;
+      await gate.hold();
       if (failure === "credential failure") {
         throw new Error("Synthetic credential unavailable");
       }
@@ -78,14 +76,14 @@ it.each(["abort", "closed owner", "credential failure"] as const)(
           : "Synthetic credential unavailable",
     );
     try {
-      await entered.promise;
+      await gate.entered;
       if (failure === "abort") {
         controller.abort(reason);
       } else if (failure === "closed owner") {
         current = false;
       }
     } finally {
-      release.resolve();
+      gate.release();
     }
     await rejected;
     expect(providerIo).not.toHaveBeenCalled();

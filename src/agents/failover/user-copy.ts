@@ -377,7 +377,11 @@ export function renderSanitizedUserFacingText(
   return sanitized;
 }
 
-export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT =
+export const GENERIC_EXTERNAL_RUN_FAILURE_TEXT = "OpenClaw couldn’t finish this reply.";
+
+// Older external runners returned this literal without an error flag. The shorter
+// user-facing sentence alone must never trigger a second model request.
+export const LEGACY_EXTERNAL_RUN_FAILURE_TEXT =
   "⚠️ OpenClaw couldn't finish this request. Check the conversation before trying again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.";
 
 export const PROVIDER_CONVERSATION_STATE_ERROR_USER_MESSAGE =

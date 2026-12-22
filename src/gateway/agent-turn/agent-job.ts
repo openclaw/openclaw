@@ -251,7 +251,7 @@ function clearPendingAgentRunTerminals(runId: string) {
   pendingAgentRunTerminals.delete(runId);
 }
 
-function beginAgentJob(runId: string, startedAt?: number) {
+export function beginAgentJob(runId: string, startedAt?: number) {
   nextAgentRunVersion();
   clearPendingAgentRunTerminals(runId);
   agentJobs.delete(runId);

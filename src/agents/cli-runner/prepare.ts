@@ -44,7 +44,10 @@ import { resolveUserPath } from "../../utils.js";
 import { readRunOperatorAuthority } from "../admitted-run-context.js";
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { resolveAgentDir, resolveSessionAgentIds } from "../agent-scope.js";
-import { isAgentToolRunPolicyDenied } from "../agent-tool-availability.js";
+import {
+  isAgentToolExecutionAvailable,
+  isAgentToolRunPolicyDenied,
+} from "../agent-tool-availability.js";
 import { hasUsableOAuthCredential } from "../auth-profiles/credential-state.js";
 import { externalCliDiscoveryForProviderAuth } from "../auth-profiles/external-cli-discovery.js";
 import { resolveApiKeyForProfile } from "../auth-profiles/oauth.js";
@@ -87,6 +90,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -171,6 +175,7 @@ import {
   prepareCliToolResolvedPrompt,
   prepareCliSystemPrompt,
   prepareCliTurnPromptContext,
+  resolveCliModelProfilePrompt,
   splitCliRuntimeFacts,
 } from "./prompt-context.js";
 import { admitCliRunParams, prepareCliRunModelAuthority } from "./run-admission.js";
@@ -369,10 +374,9 @@ async function prepareCliRunContextWithinReadFence(
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
         openClaw: runtimeToolsAllowPolicy
-          ? applyEmbeddedAttemptToolsAllow(
-              [{ name: "skill_library" }],
-              runtimeToolsAllowPolicy,
-            ).map(({ name }) => name)
+          ? applyEmbeddedToolGrant([{ name: "skill_library" }], runtimeToolsAllowPolicy).map(
+              ({ name }) => name,
+            )
           : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
@@ -601,6 +605,18 @@ async function prepareCliRunContextWithinReadFence(
     params = { ...params, toolAuthorityFingerprint: questionFingerprint };
   }
   const selectedModel = params.requesterModel ?? boundModel;
+  const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
+  const promptContribution = includeTurnContext
+    ? resolveCliModelProfilePrompt({
+        config: runConfig,
+        agentId: sessionAgentId,
+        provider: selectedModel.provider,
+        modelId: selectedModel.model,
+        wireModelId: normalizedModel,
+        runtime: backendResolved.id,
+        previous: params.preparedModelProfile,
+      })
+    : undefined;
   const modelDisplay = `${selectedModel.provider}/${selectedModel.model}`;
   const requestedContextModelId = params.nativeModelId ?? modelId;
   const { contextWindowInfo, providerThinkingLevel, modelHasVision } = resolveCliModelCapabilities({
@@ -742,6 +758,10 @@ async function prepareCliRunContextWithinReadFence(
             requireExplicitMessageTarget,
             agentId: sessionAgentId,
             runtimePolicyAgentId: params.runtimePolicySessionKey ? policyAgentId : undefined,
+            explicitToolsAllow: inputParams.toolsAllow,
+            forceMessageTool: messageToolOwnsVisibleReply({
+              sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
+            }),
             modelProvider,
             modelId,
           }),
@@ -805,6 +825,13 @@ async function prepareCliRunContextWithinReadFence(
           ...scopedMcpTools,
           authProfileStore: mcpToolAuth?.store,
           authProfileStoreAgentDir: mcpToolAuth?.agentDir,
+          getCurrentUserMessages: () => {
+            if (params.promptOrigin === "host" || params.trigger === "memory") {
+              return [];
+            }
+            const message = params.userTurnTranscriptRecorder?.getPersistedMessage?.();
+            return message ? [message] : [];
+          },
         },
         forGrant: turnAudience.forGrant,
         resolvePolicyTools: resolveMcpLoopbackPolicyTools,
@@ -971,15 +998,6 @@ async function prepareCliRunContextWithinReadFence(
       },
     };
   }
-  const extraSystemPromptHash = resolveCliBootstrapPromptHash({
-    baseHash: resolveCliToolAvailabilityHash(
-      baseExtraSystemPromptHash,
-      params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
-    ),
-    bootstrapMode,
-    bootstrapTruncationNotice,
-    contextFiles,
-  });
   let activeWorkspaceCapture: ReturnType<typeof activateMcpLoopbackClientGrantCapture> = false;
   const prepareNativeWorktreeWorkspaceBinding = () => {
     if (!mcpLoopbackRuntime || !mcpGrant) {
@@ -1032,7 +1050,9 @@ async function prepareCliRunContextWithinReadFence(
           token: mcpClientGrant.token,
           runtimeOwnerToken: runtime.ownerToken,
           admittedRunContext,
-          ...(skillsSnapshot?.resolvedSkills?.length ? { skillsSnapshot } : {}),
+          ...(skillsSnapshot?.resolvedSkills?.length || skillsSnapshot?.discoverySkills?.length
+            ? { skillsSnapshot }
+            : {}),
         })
       ) {
         throw new Error("CLI MCP client grant is no longer valid for this admitted run");
@@ -1230,9 +1250,8 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
-      preparedExecution?.executeV2 ?? preparedExecution?.execute,
-    );
+    const execute = preparedExecution?.executeV2 ?? preparedExecution?.execute;
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(execute);
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1339,7 +1358,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
+      execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
@@ -1349,6 +1368,36 @@ async function prepareCliRunContextWithinReadFence(
         )
       : undefined;
     const backend = preparedBackendFinal.backend;
+    const carriesSystem = canTransportSystemPrompt(backend);
+    const boundHook =
+      executionTarget.kind !== "plugin" &&
+      carriesSystem &&
+      (backend.systemPromptWhen ?? "first") === "first"
+        ? promptBuildHookResult
+        : undefined;
+    // Compact and fork may replay an older native prefix. Do not acknowledge a
+    // profile change until an ordinary turn can actually deliver it.
+    const extraSystemPromptHash =
+      isControlOperation && params.cliSessionBinding
+        ? params.cliSessionBinding.extraSystemPromptHash
+        : resolveCliBootstrapPromptHash({
+            promptContribution: carriesSystem ? promptContribution : undefined,
+            baseHash: resolveCliToolAvailabilityHash(
+              boundHook?.systemPrompt?.trim() ? undefined : baseExtraSystemPromptHash,
+              params.cliMcpStartup?.implicit ? undefined : params.cliToolAvailability,
+            ),
+            bootstrapMode,
+            hookResult: boundHook,
+            bootstrapTruncationNotice:
+              executionTarget.kind === "plugin" || carriesSystem
+                ? bootstrapTruncationNotice
+                : undefined,
+            untransportedBindingHash:
+              executionTarget.kind !== "plugin" && !carriesSystem
+                ? params.cliSessionBinding?.extraSystemPromptHash
+                : undefined,
+            contextFiles,
+          });
     const ignoreCliSessionCandidate = backend.sessionMode === "none";
     let reusableCliSession: CliReusableSession = { mode: "none" };
     if (!ignoreCliSessionCandidate) {
@@ -1371,7 +1420,7 @@ async function prepareCliRunContextWithinReadFence(
           mcpConfigHash: preparedBackendFinal.mcpConfigHash,
           mcpResumeHash: preparedBackendFinal.mcpResumeHash,
         });
-        if (reusableCliSession.mode === "reuse-with-drift" && !canTransportSystemPrompt(backend)) {
+        if (reusableCliSession.mode === "reuse-with-drift" && !carriesSystem) {
           reusableCliSession = { mode: "invalidate", invalidatedReason: "system-prompt" };
         }
       } else if (params.cliSessionId) {
@@ -1448,6 +1497,7 @@ async function prepareCliRunContextWithinReadFence(
       : skipsSystemPromptBuild
         ? (forkPrompt?.systemPrompt ?? "")
         : await prepareCliSystemPrompt({
+            promptContribution,
             preparedTtsPreferences: params.preparedTtsPreferences,
             preparedSessionEntry: params.sessionEntry,
             requester: { operatorAuthority, senderIsOwner: params.senderIsOwner },
@@ -1493,9 +1543,9 @@ async function prepareCliRunContextWithinReadFence(
               : [],
         }) ?? builtSystemPrompt)
       : builtSystemPrompt;
+    const freshFork = !reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry);
     const allowRawTranscriptReseed =
-      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true ||
-      (!reusableCliSessionId && sessionEntryForkedFromParent(params.sessionEntry));
+      backendResolved.config.reseedFromRawTranscriptWhenUncompacted === true || freshFork;
     const historyParams = (params = await admitCliRunParams(params, workspaceResolution.agentId));
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =
@@ -1512,7 +1562,6 @@ async function prepareCliRunContextWithinReadFence(
         ? "session-expired"
         : (invalidatedReason ?? (ignoreCliSessionCandidate ? "stateless" : "missing-transcript"));
     const privateContext = executionTarget.kind === "plugin";
-    const includeTurnContext = !skipsTurnPreparation && !params.isolatedCompletion;
     const sessionPromptContext = includeTurnContext
       ? await loadCliSessionPromptContext({
           ...params,
@@ -1537,7 +1586,8 @@ async function prepareCliRunContextWithinReadFence(
             !cliHistoryAdmission?.forkRequesterUserEntryId &&
             privateContext,
           forkImageInput:
-            (params.forkCliSessionOnResume ||
+            (freshFork ||
+              params.forkCliSessionOnResume ||
               (!reusableCliSessionId && cliHistoryAdmission?.forkRequesterUserEntryId)) &&
             privateContext
               ? { workspaceDir, config: runConfig }
@@ -1600,6 +1650,8 @@ async function prepareCliRunContextWithinReadFence(
         promptContext,
         promptForHooks,
       } = await prepareCliTurnPromptContext({
+        promptContribution,
+        extraSystemPrompt: includeTurnContext ? extraPrompt.persistent : undefined,
         configuredTimezone: runConfig.agents?.defaults?.userTimezone,
         userMessage: params.userTurnTranscriptRecorder?.message,
         prompt: preparedPrompt,
@@ -1619,6 +1671,10 @@ async function prepareCliRunContextWithinReadFence(
         capabilityToolNames: new Set(promptToolNames),
         sessionKey: params.sessionKey,
         agentId: sessionAgentId,
+        cfg: runConfig,
+        execOverrides: params.execOverrides,
+        sessionEntry: params.sessionEntry,
+        bashElevated: params.bashElevated,
         backend,
         isNewSession:
           !reusableCliSessionId?.trim() || reusableCliSession.mode === "reuse-with-drift",
@@ -1826,6 +1882,7 @@ async function prepareCliRunContextWithinReadFence(
       contextWindowInfo,
       systemPrompt,
       systemPromptReport,
+      toolNames: promptTools.filter(isAgentToolExecutionAvailable).map((tool) => tool.name),
       cliMcpCatalog: cliMcpSchemaHash
         ? { schemaHash: cliMcpSchemaHash, toolsAllow: promptTools.flatMap(toolPolicyNames) }
         : undefined,

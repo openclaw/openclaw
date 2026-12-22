@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, onSettled, Show } from "solid-js";
 import {
   describeRunFailureRecovery,
   ERROR_DETAILS_SEPARATOR,
@@ -8,9 +8,11 @@ import {
   requestedFailureRecoveries,
   type RunFailureRecovery,
 } from "../../../../../src/shared/run-failure-notice.js";
+import { handleCopyButton } from "../../../components/copy-button-state.ts";
 import { registerChatSystemNoticeEnglish } from "../../../i18n/locales/en-chat-system-notice.ts";
 import { getLocale, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { readVisibleTime } from "../../../lib/reactive/visible-clock.ts";
+import { resolveFailedInputText } from "../chat-failed-input.ts";
 import type { ChatNoticeProps } from "./chat-divider.tsx";
 import { readChatFailurePresentation } from "./chat-failure-presentation.ts";
 import {
@@ -27,6 +29,25 @@ export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
+  return (
+    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
+      <div
+        class="chat-group chat-run-failure-row"
+        data-chat-row-key={props.item.key}
+        data-ts={String(props.item.timestamp)}
+      >
+        <ChatRunFailureNotice
+          title={props.item.text}
+          description={props.item.description}
+          files={props.item.files}
+          actions={[]}
+        />
+      </div>
+    </Show>
+  );
+}
+
+function RunFailure(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;
@@ -41,6 +62,20 @@ export function ChatFailedReply(props: ChatNoticeProps) {
       ? recovery
       : undefined;
   };
+  const submittedText = () => {
+    const recovery = activeRecovery();
+    const history = recovery?.historyState;
+    return props.allowTextRecovery &&
+      recovery?.connected &&
+      recovery.userId &&
+      recovery.messages &&
+      history?.currentSessionId &&
+      history.sessionKey === recovery.sessionKey &&
+      history.currentSessionId === recovery.selectedSession?.sessionId
+      ? resolveFailedInputText(recovery.messages, failure().runId, recovery.userId)
+      : undefined;
+  };
+  const matchedText = createMemo(submittedText);
   const resetAt = () => failure().cause?.rateLimitResetAt;
   const resetPending = createMemo(() => {
     const deadline = resetAt();
@@ -103,8 +138,11 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     const deadline = notice.cause?.rateLimitResetAt;
     const retry = () => activeRecovery()?.onRetryRun?.(initialRunId);
     const resetRetry = deadline !== undefined && Boolean(recovery.onRetryRun);
+    const presentation = resolvedPresentation();
     const requested: readonly RunFailureRecovery[] =
-      requestedFailureRecoveries(resolvedPresentation());
+      notice.summaryAsTitle && !notice.cause && !presentation
+        ? []
+        : requestedFailureRecoveries(presentation);
     const handler = {
       retry:
         !canRecoverWithModel && recovery.onRetryRun && isSingleFailure(props.item.repeatCount)
@@ -152,11 +190,18 @@ export function ChatFailedReply(props: ChatNoticeProps) {
     if (resetRetry && !continueRun) {
       const timer = recovery.retryTimer;
       if (futureReset && timer) {
+        const onRetryRun = recovery.onRetryRun;
+        if (notice.cause?.failoverReason === "rate_limit" && onRetryRun) {
+          const arm = timer.prepare(initialRunId, deadline, () => onRetryRun(initialRunId), true);
+          if (arm) {
+            onSettled(arm);
+          }
+        }
         admitted.push({
           id: "schedule_retry",
           label: t("chat.recovery.tryAt", { time: retryTime() }),
           title: retryDate(),
-          run: () => timer.schedule(initialRunId, deadline, retry),
+          run: () => timer.prepare(initialRunId, deadline, retry)?.(),
         });
       } else {
         admitted.push({ id: "retry", run: retry });
@@ -180,6 +225,22 @@ export function ChatFailedReply(props: ChatNoticeProps) {
         data-run-failure={failure().runId}
       >
         <ChatRunFailureNotice
+          copySubmittedText={
+            matchedText()
+              ? (event) => {
+                  const text = submittedText();
+                  if (
+                    text &&
+                    event.currentTarget instanceof HTMLButtonElement &&
+                    event.currentTarget.isConnected
+                  ) {
+                    void handleCopyButton(event, text, t("chat.messages.copyMessageText"), {
+                      label: event.currentTarget,
+                    });
+                  }
+                }
+              : undefined
+          }
           feedback={feedback()}
           title={retiredTitle() ?? readChatFailureTitle(failure(), resolvedPresentation())}
           description={description()}

@@ -35,6 +35,7 @@ export type PluginInstanceModuleLoaderParams = {
   preparedArtifact?: {
     artifact: PluginGenerationArtifact;
     attachModuleSource: (resolve: (filename: string) => string) => void;
+    hostRoot?: string;
   };
 };
 

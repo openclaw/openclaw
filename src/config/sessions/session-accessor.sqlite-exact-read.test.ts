@@ -34,7 +34,10 @@ import {
 import { projectSessionEntryLifecycleMutation } from "./session-accessor.sqlite-lifecycle-state.js";
 import { readSessionMaintenanceCapCandidates } from "./session-accessor.sqlite-maintenance-candidates.js";
 import { recordSessionParticipant as recordParticipant } from "./session-accessor.sqlite-participants.native.js";
-import { readReferencedSessionIds } from "./session-accessor.sqlite-references.js";
+import {
+  readReferencedSessionIds,
+  readSessionReferenceOwners,
+} from "./session-accessor.sqlite-references.js";
 import { ensureTranscriptSessionRoot } from "./session-accessor.sqlite-transcript-state.js";
 import { assertCapturedSessionEntryReadSource } from "./session-entry-read-source.js";
 import { deriveSessionPredicateColumns } from "./session-predicate-columns.js";
@@ -649,6 +652,42 @@ describe("SQLite exclusions and candidate reference reads", () => {
     expect(refs(excludedKeys, ["raw"])).toEqual(new Set(["raw"]));
     expect(cap(excludedKeys)).toEqual({});
   });
+  it("keeps unrelated optional references out of a targeted lookup", () => {
+    const { database, put, refs } = excludedRowsFixture();
+    for (let i = 0; i < 80; i++) {
+      const sessionId = `other-${i}`;
+      put(
+        sessionId,
+        sessionId,
+        JSON.stringify({
+          sessionId,
+          updatedAt: 1,
+          previousSessionId: `previous-${i}`,
+          usageFamilySessionIds: [`family-${i}`],
+        }),
+      );
+    }
+    put("plain", "direct");
+    put("owner", "current", '{"sessionId":"current","updatedAt":1,"previousSessionId":" target "}');
+    const keys = trackMaterializedKeys(database);
+    expect(refs(undefined, ["absent"])).toEqual(new Set());
+    expect(keys).toEqual([]);
+    expect(refs(undefined, ["direct"])).toEqual(new Set(["direct"]));
+    expect(refs(undefined, ["target"])).toEqual(new Set(["target"]));
+    expect(readSessionReferenceOwners(database, new Set(), ["target"])).toEqual(
+      new Map([["target", "owner"]]),
+    );
+    expect(new Set(keys)).toEqual(new Set(["plain", "owner"]));
+  });
+
+  it("respects exclusions when matching escaped IDs or quotes", () => {
+    const { putFields, refs } = excludedRowsFixture();
+    putFields('"usageFamilySessionIds":["\\u0074arget","with\\"quote"]');
+    expect(refs(undefined, ["target"])).toEqual(new Set(["target"]));
+    expect(refs(undefined, ['with"quote'])).toEqual(new Set(['with"quote']));
+    expect(refs(new Set(["owner"]), ["target"])).toEqual(new Set());
+  });
+
   it("bounds reference rows when planning removal among 5,000 unrelated entries", async () => {
     const { database, put, plan } = excludedRowsFixture();
     const removedKey = "agent:main:removed";

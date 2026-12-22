@@ -136,6 +136,7 @@ export type PluginRuntimeChannel = {
     resolveInboundDebounceMs: typeof import("../../auto-reply/inbound-debounce.js").resolveInboundDebounceMs;
   };
   commands: {
+    hasExecutableCommand?: typeof import("../../auto-reply/command-detection.js").hasExecutableCommand;
     resolveCommandAuthorizedFromAuthorizers: typeof import("../../channels/command-gating.js").resolveCommandAuthorizedFromAuthorizers;
     isControlCommandMessage: typeof import("../../auto-reply/command-detection.js").isControlCommandMessage;
     shouldComputeCommandAuthorized: typeof import("../../auto-reply/command-detection.js").shouldComputeCommandAuthorized;

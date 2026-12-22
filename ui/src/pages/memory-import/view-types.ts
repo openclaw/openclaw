@@ -25,7 +25,6 @@ export type SessionBackfillProgress = {
 };
 
 export type SessionBackfillRollbackResult = {
-  removedDiaryEntries: number;
   removedStagedEntries: number;
 };
 

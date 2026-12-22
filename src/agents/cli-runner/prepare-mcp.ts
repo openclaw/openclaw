@@ -4,18 +4,26 @@ import { getActiveMcpLoopbackRuntime } from "../../gateway/mcp-http.loopback-run
 import type { resolveMcpLoopbackScopedTools } from "../../gateway/mcp-http.runtime.js";
 import { NODE_CLAUDE_SKILLS_CAPABILITY } from "../../infra/node-claude-skill-protocol.js";
 import { getInProcessGatewayRequestContext } from "../../plugins/runtime/gateway-request-scope.js";
+import {
+  type ToolGrant,
+  exactToolGrant,
+  isExactToolGrant,
+  toolGrantNames,
+} from "../../shared/tool-grant.js";
 import type { ResolvedCliBackend } from "../cli-backends.js";
 import { prepareConversationCapabilityProfile } from "../conversation-capability-profile.js";
-import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
+import { explicitlyGrantsSkillRead } from "../tool-policy-shared.js";
 import { hasRestrictiveAllowPolicy, normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
 import { admitCliRunParams } from "./run-admission.js";
+import { resolveCliSkillInputs } from "./skills-prompt.js";
 import type { RunCliAgentParams } from "./types.js";
 
 type ResolveMcpTools = typeof resolveMcpLoopbackScopedTools;
@@ -31,7 +39,7 @@ export async function resolveCliNativeMcpPolicy(
     modelId: string;
     workspaceDir: string;
     cwd: string;
-    runtimeToolsAllowPolicy?: string[];
+    runtimeToolsAllowPolicy?: ToolGrant;
   },
 ) {
   const requesterSessionKey = run.sessionKey ?? options.policySessionKey;
@@ -59,7 +67,7 @@ export async function resolveCliNativeMcpPolicy(
     workspaceDir: options.workspaceDir,
     cwd: options.cwd,
     sandboxToolPolicy: sandboxStatus.sandboxed ? sandboxStatus.toolPolicy : undefined,
-    runtimeToolAllowlist: options.runtimeToolsAllowPolicy,
+    runtimeToolAllowlist: toolGrantNames(options.runtimeToolsAllowPolicy),
     inheritRuntimeToolAllowlist: true,
   });
 }
@@ -69,7 +77,7 @@ export async function prepareCliMcpToolProjection(
   options: {
     agentId: string;
     context: McpScope["context"];
-    runtimeToolsAllowPolicy?: string[];
+    runtimeToolsAllowPolicy?: ToolGrant;
     defaultMediatedToolNames?: readonly string[];
     resources: DisposableStack;
     preparedSandbox?: SandboxContext;
@@ -82,32 +90,42 @@ export async function prepareCliMcpToolProjection(
       | "bundledTools"
       | "authProfileStore"
       | "authProfileStoreAgentDir"
+      | "getCurrentUserMessages"
     >;
     forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;
     resolveScopedTools: ResolveMcpTools;
   },
 ) {
-  const requestedToolsAllow =
-    options.runtimeToolsAllowPolicy ?? params.cliToolAvailability?.openClaw.slice();
-  const context =
-    requestedToolsAllow !== undefined
-      ? { ...options.context, toolsAllow: requestedToolsAllow }
-      : options.context;
+  const grant =
+    options.runtimeToolsAllowPolicy ??
+    (params.cliToolAvailability && exactToolGrant(params.cliToolAvailability.openClaw.slice()));
+  const context = grant
+    ? { ...options.context, toolsAllow: toolGrantNames(grant) }
+    : options.context;
   const resolveTools =
-    options.runtimeToolsAllowPolicy !== undefined
-      ? options.resolvePolicyTools
-      : options.resolveScopedTools;
+    grant && !isExactToolGrant(grant) ? options.resolvePolicyTools : options.resolveScopedTools;
   const admittedParams = await admitCliRunParams(params, options.agentId);
+  if (!admittedParams.skillsSnapshot && explicitlyGrantsSkillRead(context)) {
+    const { skillsSnapshot } = await resolveCliSkillInputs({
+      run: admittedParams,
+      config: options.scope.cfg,
+      agentId: options.agentId,
+      executionWorkspaceDir: context.cwd ?? context.workspaceDir ?? admittedParams.workspaceDir,
+    });
+    admittedParams.assertCurrent?.();
+    admittedParams.skillsSnapshot = skillsSnapshot;
+  }
   const filesystemTools = listCoreToolFactoryDescriptors().filter(
     ({ name }) =>
       isCoreCodingSurfaceToolName(name) ||
+      name === "skills_read" ||
       ["view_image", "pdf", "image_generate", "video_generate", "music_generate"].includes(name),
   );
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
-    requestedToolsAllow === undefined ||
-    applyEmbeddedAttemptToolsAllow(filesystemTools, requestedToolsAllow).length > 0;
+    grant === undefined ||
+    applyEmbeddedToolGrant(filesystemTools, grant).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({
         cfg: options.scope.cfg,
@@ -158,6 +176,7 @@ export async function prepareCliMcpToolProjection(
       ? { messageActionTurnCapability: admittedParams.messageActionTurnCapability }
       : {}),
     defaultMediatedToolNames: options.defaultMediatedToolNames,
+    skillsSnapshot: admittedParams.skillsSnapshot,
     preparedSandbox,
     signal: admittedParams.abortSignal,
     context,
@@ -213,7 +232,7 @@ export function prepareCliMcpGrant(
   options: {
     context: McpLoopbackRequestContext | undefined;
     tools: readonly { name: string }[];
-    runtimeToolsAllowPolicy: string[] | undefined;
+    runtimeToolsAllowPolicy: ToolGrant | undefined;
     promptBuildRestrictsTools: boolean;
     hostOwnedTools?: readonly string[];
     nativeAuthorityAllowed: boolean;
@@ -238,7 +257,8 @@ export function prepareCliMcpGrant(
     !options.context?.excludedToolNames?.length &&
     (options.runtimeToolsAllowPolicy === undefined
       ? run.cliToolAvailability === undefined || run.cliMcpStartup?.implicit === true
-      : options.runtimeToolsAllowPolicy.some((name) => normalizeToolPolicyName(name) === "*") &&
+      : !isExactToolGrant(options.runtimeToolsAllowPolicy) &&
+        options.runtimeToolsAllowPolicy.some((name) => normalizeToolPolicyName(name) === "*") &&
         !hasRestrictiveAllowPolicy({ allow: options.runtimeToolsAllowPolicy }));
   return {
     exclusiveTools,

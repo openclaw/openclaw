@@ -53,11 +53,10 @@ import { transcriptContainer, threadFixture } from "./chat-transcript-fixture.te
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   requireElement as required,
   threadProps,
   transcriptMessage as msg,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 const find = (root: ParentNode, selector: string) => root.querySelector<HTMLElement>(selector);
@@ -94,8 +93,7 @@ function updatingThread(props: ReturnType<typeof threadProps>) {
 }
 
 describe("chat transcript invalidation", () => {
-  beforeEach(installTranscriptDomMocks);
-  afterEach(resetTranscriptTestDom);
+  useTranscriptDom();
 
   it.each(["ready", "delayed"])(
     "updates settled avatars when only the theme hat changes with a %s palette",

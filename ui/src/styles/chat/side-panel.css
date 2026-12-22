@@ -17,8 +17,7 @@
     min-width: 0;
     flex: 0 1 auto;
     align-items: center;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: auto hidden;
     padding-inline-start: 6px;
     scrollbar-width: none;
     scroll-snap-type: inline proximity;
@@ -277,7 +276,6 @@ openclaw-chat-detail-panel,
   > :is(
     .chat,
     .chat-workspace-rail,
-    openclaw-chat-session-rail,
     openclaw-session-discussion,
     openclaw-terminal-panel,
     openclaw-browser-panel,

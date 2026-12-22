@@ -76,7 +76,10 @@ vi.mock("./operator-run-authority.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./operator-run-authority.js")>()),
   prepareGatewayOperatorRunAuthority: mocks.source,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({ resolveSessionResourceToolPolicy: vi.fn() }));
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
+  resolveSessionResourceToolPolicy: vi.fn(),
+}));
 vi.mock("./session-row-projection-access.js", () => ({
   getSessionRowProjection: () => ({ sharingTarget: () => ({ entry, storePath: "/store" }) }),
 }));

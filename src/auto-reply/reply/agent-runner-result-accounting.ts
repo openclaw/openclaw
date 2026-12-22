@@ -9,6 +9,7 @@ import { areRuntimeModelRefsEquivalent } from "../../agents/model-runtime-aliase
 import { resolvePersistedOverrideModelRef } from "../../agents/model-selection-persisted.js";
 import { prepareSessionAccessProgramRepair } from "../../agents/session-access-program.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
+import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionGoalBudgetAdmission } from "../../config/sessions/goals-transitions.js";
 import type { SessionActorReducer } from "../../config/sessions/session-actor-contract.js";
@@ -21,6 +22,7 @@ import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../se
 import { isCurrentSessionControllerOperation } from "../../sessions/session-controller.identity.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { MODEL_FALLBACK_NOTICE_KIND } from "../../shared/model-fallback-notice.js";
+import { isProviderErrorDetailsEnabled } from "../../shared/provider-run-failure-presentation.js";
 import { estimateAggregateUsageCostAsync } from "../../utils/usage-format.js";
 import { resolveFallbackTransition } from "../fallback-state.js";
 import { setReplyPayloadMetadata } from "../reply-payload.js";
@@ -278,6 +280,7 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
   });
   const selectedProvider = configuredFallbackModel.provider;
   const selectedModel = configuredFallbackModel.model;
+  const chatType = normalizeChatType(sessionCtx.ChatType);
   const fallbackTransition = resolveFallbackTransition({
     selectedProvider,
     selectedModel,
@@ -286,6 +289,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
     attempts: fallbackAttempts,
     state: fallbackStateEntry,
     cfg,
+    includeErrorDetails: isProviderErrorDetailsEnabled(
+      cfg,
+      chatType === "group" || chatType === "channel" ? "group" : "direct",
+    ),
   });
   if (fallbackTransition.fallbackCleared) {
     const agentMeta = runResult.meta?.agentMeta;
@@ -334,8 +341,10 @@ export async function accountAgentTurn(context: AgentTurnAccountingContext) {
       const agentId = followupRun.run.agentId;
       const storePath = context.storePath;
       const toModel = fallbackTransition.selectedModelRef;
-      let recorded = false;
+      let recorded =
+        toModel !== undefined && runResult.meta.modelFallbackTranscriptToModel === toModel;
       if (
+        !recorded &&
         runId &&
         runId.length <= 4096 &&
         fromModel &&

@@ -286,7 +286,6 @@ throw Error("Unexpected GitHub call: " + args.join(" "));
     worktree,
     artifacts,
     template,
-    socket,
     head,
     state,
     save,

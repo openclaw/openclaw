@@ -263,9 +263,14 @@ describe
           error: { message: "synthetic live authority revocation" },
         });
         const afterRefusal = await first.actor.read(authority);
-        expect(afterRefusal.entry?.updatedAt).toBe(543);
-        expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
-        expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        expect(afterRefusal.entry).toEqual(beforeRefusal.entry);
+        if (agentEngine === "sqlite") {
+          expect(afterRefusal.writeToken).toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).toEqual(beforeRefusal.version);
+        } else {
+          expect(afterRefusal.writeToken).not.toBe(beforeRefusal.writeToken);
+          expect(afterRefusal.version).not.toEqual(beforeRefusal.version);
+        }
 
         assert(appended.committed.kind === "message");
         assert(appended.committed.value.snapshot.ok);
@@ -325,7 +330,8 @@ describe
         expect(afterPartialPair.transcript.watermark).toEqual(
           beforePartialPair.transcript.watermark,
         );
-        expect(afterPartialPair.pendingInputs).toEqual(beforePartialPair.pendingInputs);
+        expect(beforePartialPair.hasUnconsumedInputs).toBe(false);
+        expect(afterPartialPair.hasUnconsumedInputs).toBe(false);
 
         const anchor = (
           await readSessionTranscriptAnchorsAsync(first.scope, { entryIds: [firstMessageId] })

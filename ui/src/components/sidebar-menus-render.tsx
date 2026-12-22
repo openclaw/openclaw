@@ -31,6 +31,7 @@ import {
   canSplitSessionView,
   runSessionNavigationAction,
 } from "../lib/sessions/session-menu-navigation.ts";
+import { canPromoteSidebarSession } from "../lib/sessions/sidebar-placement.ts";
 import { showToast } from "../lib/toast.ts";
 import { shareAgentAsTemplate } from "../pages/templates/creator-owner.ts";
 import { canCreateTemplateDraft } from "../pages/templates/draft-navigation.ts";
@@ -53,6 +54,7 @@ import {
 import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
+import { moveSessionFromMenu } from "./session-menu-move.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
 import {
   createNestedSession,
@@ -60,7 +62,7 @@ import {
   runSessionAction,
   runBatchSessionAction,
 } from "./session-organizer-menu.runtime.ts";
-import { moveSessionFromMenu, sessionMenuPlacementAction } from "./session-placement-action.ts";
+import { sessionMenuPlacementAction } from "./session-placement-action.ts";
 import { resolveAgentMenuSessionKey } from "./sidebar-agent-menu-session-key.ts";
 import { isUpdateAttentionForced } from "./sidebar-attention-dismissals.ts";
 import { isReleaseUpdateAvailable } from "./sidebar-attention-update.ts";
@@ -467,7 +469,7 @@ function renderSidebarMenus(
               ),
               target: { key: session().key, agentId: session().agentId },
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: canPromoteSidebarSession(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),

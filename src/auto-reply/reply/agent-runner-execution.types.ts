@@ -28,7 +28,13 @@ export type CompletedAgentAuthSelection = Pick<
 
 export type RuntimeFallbackAttempt = Pick<
   FallbackAttempt,
-  "provider" | "model" | "error" | "errorIsProviderDiagnostic" | "status" | "code"
+  | "provider"
+  | "model"
+  | "error"
+  | "errorIsProviderDiagnostic"
+  | "status"
+  | "code"
+  | "authProfileReason"
 > & {
   reason: FailoverReason;
 };
@@ -65,7 +71,7 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   maintenanceAuthProfile?: CompletedAgentAuthSelection;
   result: Awaited<ReturnType<typeof runEmbeddedAgent>>;
   resolved: { provider: string; model: string };
-  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
+  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
   hasDirectlySentBlockReply?: true;

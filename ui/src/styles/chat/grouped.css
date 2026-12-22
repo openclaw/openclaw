@@ -197,6 +197,11 @@
 
 .chat-group-footer--persistent-identity {
   opacity: var(--chat-persistent-footer-opacity, 1);
+
+  &:has(.msg-meta[open]) {
+    --chat-footer-open-detail-opacity: 1;
+    --chat-footer-open-detail-pointer-events: auto;
+  }
 }
 
 .chat-group-footer--persistent-identity
@@ -207,11 +212,6 @@
     --chat-footer-open-detail-pointer-events,
     var(--chat-footer-disclosure-pointer-events, none)
   );
-}
-
-.chat-group-footer--persistent-identity:has(.msg-meta[open]) {
-  --chat-footer-open-detail-opacity: 1;
-  --chat-footer-open-detail-pointer-events: auto;
 }
 
 .chat-group-footer__meta {
@@ -279,8 +279,7 @@
 }
 
 .chat-group.user:not(.chat-group--peer) .chat-bubble > .chat-message-reactions {
-  inset-inline-start: auto;
-  inset-inline-end: calc(100% - 14px);
+  inset-inline: auto calc(100% - 14px);
 }
 
 .chat-bubble--with-images > .chat-message-avatar-anchor {
@@ -292,8 +291,7 @@
 }
 
 .chat-group.user:not(.chat-group--peer) .chat-bubble--with-images > .chat-message-reactions {
-  inset-inline-start: auto;
-  inset-inline-end: calc(anchor(--chat-reaction-edge start, 100%) - 14px);
+  inset-inline: auto calc(anchor(--chat-reaction-edge start, 100%) - 14px);
 }
 
 .chat-group-footer:has(> .chat-message-reactions) {
@@ -313,13 +311,11 @@
   .chat-group.user.chat-group--peer .chat-bubble > .chat-message-reactions,
   .chat-group--forwarded .chat-bubble > .chat-message-reactions,
   .chat--bubbles .chat-group.assistant .chat-bubble > .chat-message-reactions {
-    inset-inline-start: auto;
-    inset-inline-end: -24px;
+    inset-inline: auto -24px;
   }
 
   .chat-group.user:not(.chat-group--peer) .chat-bubble > .chat-message-reactions {
-    inset-inline-end: auto;
-    inset-inline-start: -24px;
+    inset-inline: -24px auto;
   }
 }
 
@@ -958,7 +954,7 @@ img.chat-avatar {
   object-position: center;
 }
 
-:is(.chat-thread, .chat-session-rail__thread) .chat-bubble {
+.chat-thread .chat-bubble {
   letter-spacing: 0;
 }
 
@@ -1390,6 +1386,19 @@ button.chat-reply-attribution__target:disabled {
 }
 
 .chat-group.user .chat-bubble {
+  transition:
+    border-color var(--duration-fast) ease-out,
+    opacity 160ms ease-out;
+
+  &[aria-busy="true"] {
+    opacity: var(--chat-pending-opacity, 0.69);
+    transition-duration: 0s;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    transition-duration: 0s;
+  }
+
   --chat-bubble-background: var(--chat-participant-surface);
   background: var(--chat-bubble-background);
 
@@ -1402,6 +1411,7 @@ button.chat-reply-attribution__target:disabled {
 }
 
 :where(:root[data-theme-mode="light"]) .chat-group.user .chat-bubble {
+  --chat-pending-opacity: 0.76;
   color: var(--text-strong);
   box-shadow: none;
 }

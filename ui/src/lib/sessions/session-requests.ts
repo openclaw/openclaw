@@ -1,5 +1,6 @@
 import type { GatewayProtocolRequestOptions } from "@openclaw/gateway-client/browser";
 import type { SessionsListParams } from "../../../../packages/gateway-protocol/src/index.js";
+import { SESSION_LIST_EXCLUDE_SUBAGENT_KEYS } from "../../../../packages/gateway-protocol/src/server-capabilities.ts";
 import {
   expandSessionRowFacts,
   SESSION_ROWS_DELTA_PREFIX,
@@ -7,9 +8,11 @@ import {
 import { SESSION_ARCHIVE_REQUEST_OPTIONS } from "../../../../src/shared/session-archive-timeout.ts";
 import { SIDEBAR_SESSION_ROSTER_LIMIT } from "../../../../src/shared/session-list-limits.ts";
 import type { SessionsListResult, SessionsPatchResult } from "../../api/types.ts";
+import { isGatewayCapabilityAdvertised } from "../gateway-methods.ts";
 import type { SessionPatch } from "./patch.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import type {
+  SessionGateway,
   SessionListOptions,
   SessionRequestClient,
   SessionResetOptions,
@@ -56,6 +59,10 @@ export function buildSessionRequestParams(
   };
 }
 
+export function supportsWorkerKeyFilter(snapshot: SessionGateway["snapshot"]): boolean {
+  return isGatewayCapabilityAdvertised(snapshot, SESSION_LIST_EXCLUDE_SUBAGENT_KEYS) === true;
+}
+
 export function buildSessionListParams(options: SessionListOptions = {}): SessionsListParams {
   const params: SessionsListParams = {
     rowMode: options.rowMode ?? "compact",
@@ -75,7 +82,9 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeUnknown",
     "configuredAgentsOnly",
     "excludeSubagents",
+    "excludeSubagentKeys",
     "excludeCron",
+    "excludeCronKeys",
     "excludeSystem",
     "hasBoard",
   ] as const) {
@@ -84,10 +93,12 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     }
   }
   for (const key of [
+    "sidebarChildren",
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",
     "unreadAgentsOnly",
+    "includeAgentActivity",
     "ownerFirst",
     "involvingMe",
     "searchTitlesOnly",
@@ -186,9 +197,8 @@ export async function requestSessionListWindow(
     };
   const read = async (request: SessionsListParams) => {
     const key = sessionListRequestKey(request);
-    const cache = sessionWireRows.get(client);
     const conditional = request.rowMode !== undefined;
-    const previous = conditional ? cache?.get(key) : undefined;
+    const previous = conditional ? sessionWireRows.get(client)?.get(key) : undefined;
     const result = await client.request<SessionsListResult | undefined>(
       "sessions.list",
       {
@@ -225,7 +235,7 @@ export async function requestSessionListWindow(
       });
     }
     if (conditional && result.rowsRevision) {
-      const retained = cache ?? new Map();
+      const retained = sessionWireRows.get(client) ?? new Map();
       retained.delete(key);
       retained.set(key, { revision: result.rowsRevision, sessions });
       if (retained.size > 16) {
@@ -253,6 +263,10 @@ export async function requestSessionListWindow(
     }
     const page = await read({
       ...params,
+      ...(params.includeAgentActivity &&
+      (remaining > pageSize || (!params.offset && (result?.totalCount ?? Infinity) <= params.limit))
+        ? { includeAgentActivity: undefined }
+        : {}),
       limit: Math.min(remaining, pageSize),
       ...(offset > 0 ? { offset } : {}),
     });

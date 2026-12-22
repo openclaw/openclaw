@@ -16,7 +16,7 @@ import type { RuntimeContextFragment } from "./internal-runtime-context.js";
 registerAgentCommandCompactionTestHooks();
 afterEach(() => resetSystemEventsForTest());
 
-it.for(["sessions_send", "cli"] as const)(
+it.for(["sessions_send", "owner", "cli"] as const)(
   "drains a full passive queue only on a sessions_send resume: %s",
   async (caller) => {
     const sessionKey = "agent:main:subagent:passive-drain";
@@ -50,7 +50,9 @@ it.for(["sessions_send", "cli"] as const)(
                 sourceTool: "sessions_send",
               },
             }
-          : {}),
+          : caller === "owner"
+            ? { inputProvenance: { kind: "external_user" as const, sourceTool: "sessions_send" } }
+            : {}),
       },
       ...GATEWAY_INGRESS_ARGS,
     );

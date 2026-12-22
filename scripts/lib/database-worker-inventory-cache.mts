@@ -91,7 +91,7 @@ export async function baseInventory(
       reportNativeTypeScriptPhase(trace, "reuse", { outcome: "cached" });
       return rows;
     }
-    const sources = loadInventorySources(root, commit);
+    const sources = loadInventorySources(root, commit, false, { captured: current?.sources });
     reportNativeTypeScriptPhase(trace, "sources", { files: sources.size });
     const identical =
       current &&

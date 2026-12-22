@@ -1,20 +1,13 @@
-import { listPluginCompatRecords } from "./compat/registry.js";
+import {
+  buildDeprecatedPluginSdkSubpaths,
+  normalizePluginSdkSpecifier,
+} from "./compat/registry.js";
 import { recordPluginSdkDeprecationUsage } from "./sdk-deprecation-usage.js";
 
-const deprecatedSubpaths = new Map(
-  listPluginCompatRecords().flatMap((record) =>
-    record.status === "deprecated" || record.status === "removal-pending"
-      ? record.surfaces
-          .filter((surface) => /^openclaw\/plugin-sdk\/[a-z0-9-]+$/u.test(surface))
-          .map((surface) => [surface, record] as const)
-      : [],
-  ),
-);
+const deprecatedSubpaths = buildDeprecatedPluginSdkSubpaths();
 
 export function recordPluginSdkDeprecatedImport(pluginId: string, specifier: string): void {
-  const subpath = specifier
-    .replace(/^@openclaw\/plugin-sdk\//u, "openclaw/plugin-sdk/")
-    .replace(/\.js$/u, "");
+  const subpath = normalizePluginSdkSpecifier(specifier);
   const record = deprecatedSubpaths.get(subpath);
   if (record) {
     recordPluginSdkDeprecationUsage(

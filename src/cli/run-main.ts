@@ -14,11 +14,11 @@ import { normalizeWebSocketProtocol } from "../gateway/websocket-protocol.js";
 import { normalizeEnv } from "../infra/env.js";
 import {
   withGatewayServiceInstallation,
+  type GatewayServiceInstallation,
   type GatewayServiceInstallationContext,
 } from "../infra/gateway-service-installation-context.js";
 import type { ProxyHandle } from "../infra/net/proxy/proxy-lifecycle.js";
-import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
-import { holdPackageReleaseLease } from "../infra/package-release-lease.js";
+import { holdPackageReleaseLeaseForModule } from "../infra/package-release-lease.js";
 import type { PluginCliLoadSession } from "../plugins/cli-registry-loader.js";
 import { getPluginCache } from "../plugins/plugin-cache.js";
 import { reportLauncherUsageError } from "../update/launcher-usage-error.js";
@@ -28,6 +28,7 @@ import {
   resolveCliArgvInvocation,
 } from "./argv-invocation.js";
 import {
+  hasFlag,
   normalizeRootLogLevelArgv,
   normalizeRootNoColorArgv,
   rewriteUpdateFlagArgv,
@@ -590,10 +591,7 @@ export async function runCli(
   } = {},
 ) {
   delete process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED;
-  const installRoot = resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
-  if (installRoot) {
-    holdPackageReleaseLease(installRoot);
-  }
+  holdPackageReleaseLeaseForModule(import.meta.url);
   const runtimeRecoveryEnv = options.runtimeRecoveryEnv ?? { ...process.env };
   const originalArgv = normalizeWindowsArgv(argv);
   const originalInvocation = resolveCliArgvInvocation(originalArgv);
@@ -611,7 +609,7 @@ export async function runCli(
           try {
             const invokeCommand = () =>
               withGatewayServiceInstallation(serviceInstallation, () =>
-                withSnapshotReuseForMaintenance(originalInvocation.primary, () =>
+                withCliStateReadScope(originalInvocation.primary, () =>
                   runCliWithPreparedOutputMode(originalArgv, {
                     ...options,
                     runtimeRecoveryEnv,
@@ -662,10 +660,14 @@ export async function runCli(
   return withCliFailureContext(() => withCliCaptureDeferral(originalArgv, invoke));
 }
 
-async function withSnapshotReuseForMaintenance<T>(
+async function withCliStateReadScope<T>(
   primary: string | null | undefined,
   run: () => Promise<T>,
 ): Promise<T> {
+  if (primary === "status") {
+    const { withLiveStateReads } = await import("../state/artifact-preserving-state-reads.js");
+    return withLiveStateReads(run);
+  }
   if (primary !== "doctor" && primary !== "update") {
     return run();
   }
@@ -812,10 +814,28 @@ async function runCliWithPreparedOutputMode(
   }
   if (!offlineSetup) {
     if (!isHelpOrVersionInvocation) {
-      const service = await import("./run-main-service-installation.js");
-      options.serviceInstallation.installation = await service.inspectCliGatewayServiceInstallation(
-        process.env,
-      );
+      const deferServiceInspection =
+        normalizedInvocation.primary === "tui" && !hasFlag(normalizedArgv, "--local");
+      if (deferServiceInspection) {
+        let pendingInspection: Promise<GatewayServiceInstallation | undefined> | undefined;
+        options.serviceInstallation.ensureReady = () => {
+          pendingInspection ??= import("./run-main-service-installation.js")
+            .then((service) => service.inspectCliGatewayServiceInstallation(process.env))
+            .then((installation) => {
+              options.serviceInstallation.installation = installation;
+              return installation;
+            })
+            .catch((error: unknown) => {
+              pendingInspection = undefined;
+              throw error;
+            });
+          return pendingInspection;
+        };
+      } else {
+        const service = await import("./run-main-service-installation.js");
+        options.serviceInstallation.installation =
+          await service.inspectCliGatewayServiceInstallation(process.env);
+      }
     }
     const db = await import("./database-engine-selection.js");
     if (

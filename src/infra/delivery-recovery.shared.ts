@@ -55,6 +55,7 @@ type DeliveryRecoveryEntry = {
   retryCount: number;
   lastAttemptAt?: number;
   availableAt?: number;
+  connectionRetryAt?: number;
 };
 
 type DeliveryRecoveryScanOptions<T extends DeliveryRecoveryEntry> = {
@@ -84,8 +85,9 @@ export function isDeliveryRecoveryRetryEligible(
   entry: DeliveryRecoveryEntry,
   now: number,
 ): { eligible: true } | { eligible: false; remainingBackoffMs: number } {
-  if (entry.availableAt && now < entry.availableAt) {
-    return { eligible: false, remainingBackoffMs: entry.availableAt - now };
+  const availableAt = Math.max(entry.availableAt ?? 0, entry.connectionRetryAt ?? 0);
+  if (now < availableAt) {
+    return { eligible: false, remainingBackoffMs: availableAt - now };
   }
   const backoff = computeBackoffMs(entry.retryCount);
   if (backoff <= 0 || (entry.retryCount === 0 && entry.lastAttemptAt === undefined)) {
@@ -132,7 +134,10 @@ function nestedErrorCandidates(current: Record<string, unknown>): unknown[] {
   return [...retryBranches, ...aggregateBranches, ...nestedObjects];
 }
 
-function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
+function hasDeliveryNotSentProof(
+  candidates: readonly unknown[],
+  requireConnectionWait = false,
+): boolean {
   let foundNotSentProof = false;
   for (const candidate of candidates) {
     if (isOutboundDeliveryError(candidate) && candidate.sentBeforeError) {
@@ -140,6 +145,12 @@ function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
     }
     const code = extractErrorCode(candidate)?.trim().toUpperCase();
     if (isPlatformMessageNotDispatchedError(candidate) || isProvenPreConnectCandidate(candidate)) {
+      if (
+        requireConnectionWait &&
+        !(isPlatformMessageNotDispatchedError(candidate) && candidate.retryWhenConnected)
+      ) {
+        return false;
+      }
       foundNotSentProof = true;
       continue;
     }
@@ -167,6 +178,11 @@ function hasDeliveryNotSentProof(candidates: readonly unknown[]): boolean {
 
 export function isProvenDeliveryNotSentError(err: unknown): boolean {
   return hasDeliveryNotSentProof(collectErrorGraphCandidates(err, nestedErrorCandidates));
+}
+
+export function isDeliveryWaitingForConnection(err: unknown): boolean {
+  const candidates = collectErrorGraphCandidates(err, nestedErrorCandidates);
+  return hasDeliveryNotSentProof(candidates, true) && !hasDeliverySendEvidence(candidates);
 }
 
 export function isAmbiguousDeliveryTransportError(error: unknown): boolean {

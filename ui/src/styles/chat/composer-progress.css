@@ -94,6 +94,9 @@
 }
 
 .agent-chat__goal[data-expanded="true"] .agent-chat__goal-label {
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-weight: 600;
 }
 
@@ -231,8 +234,7 @@
   .agent-chat__goal-float .agent-chat__goal[data-expanded="true"] {
     display: grid;
     grid-template-columns: var(--chat-stack-icon-size, 14px) minmax(0, 1fr) auto;
-    column-gap: 8px;
-    row-gap: 8px;
+    gap: 8px;
     padding: 8px var(--chat-stack-trailing-inset) 14px var(--chat-stack-leading-inset);
   }
 
@@ -597,8 +599,7 @@
   min-width: 0;
   min-height: 0;
   max-height: min(300px, 48dvh);
-  overflow-x: hidden;
-  overflow-y: auto;
+  overflow: hidden auto;
   overscroll-behavior: contain;
   padding: 0 18px 14px 13px;
   border: 0;

@@ -13,7 +13,9 @@ import {
 import { setRemoteModelCatalogOverlaySourcesForTest } from "../model-catalog/remote-overlay.test-support.js";
 import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
+import { collectForRetentionCheck } from "../test-utils/retention.js";
 import { createPreparedModelCatalogWorkerInput } from "./prepared-model-catalog-worker.js";
+import { CatalogWorkerTaskPool } from "./prepared-model-catalog-worker.pool.js";
 import {
   createCatalogFixture,
   catalogInput,
@@ -43,6 +45,52 @@ globalThis[Symbol.for("openclaw.test.catalog.forceFullGc")] = forceFullGc;`,
   );
   return createWorkerPool(env, pathToFileURL(preload));
 }
+
+it("releases a caller catalog while its native capture owner remains usable", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0);
+  const input = withRemoteModelCatalogSnapshot(null, () =>
+    createPreparedModelCatalogWorkerInput({
+      agentFacts: makeCatalogAgentFacts(catalogInput(fixture)),
+      pluginMetadataSnapshot: loadPluginMetadataSnapshot({
+        config: fixture.config,
+        env: fixture.env,
+        workspaceDir: fixture.workspaceDir,
+      }),
+    }),
+  );
+  const pool = new CatalogWorkerTaskPool(fixture.env, () => {});
+  const load = () => pool.run(catalogTask(input), { timeoutMs: 30_000 });
+  const loadFromCaller = async () => {
+    const catalog: ActiveRemoteModelCatalog = {
+      sourceUrl: "https://catalog.invalid/caller.json",
+      revision: "caller",
+      generatedAt: 1,
+      providers: {},
+      recommendations: {},
+      pricing: {},
+      upstreamPricing: {},
+    };
+    expect(await withRemoteModelCatalogSnapshot(catalog, load)).toMatchObject({ status: "ok" });
+    return new WeakRef(catalog);
+  };
+  try {
+    const caller = await loadFromCaller();
+    await collectForRetentionCheck("catalog-capture-caller");
+    expect(caller.deref()).toBeUndefined();
+    const result = await load();
+    expect(result).toMatchObject({
+      status: "ok",
+      kind: "catalog",
+      snapshot: {
+        entries: expect.arrayContaining([
+          expect.objectContaining({ provider: PROVIDER_ID, id: "sqlite-model" }),
+        ]),
+      },
+    });
+  } finally {
+    await pool.close();
+  }
+});
 
 it("shares remote catalog revisions across workspaces without retaining superseded copies", async () => {
   const fixture = await createCatalogFixture(makeTempDir, 0);

@@ -248,6 +248,37 @@ describe("exec approval card", () => {
     },
   );
 
+  it("keeps a note on its own command and omits it after the card changes", async () => {
+    const onDecision = vi.fn();
+    const request = approval({
+      kind: "exec",
+      request: { command: "ls", acceptsNote: true },
+      expiresAtMs: Date.now() + 60_000,
+    });
+    const view = mountUpdatingCard(request, { onDecision });
+    const enterNote = () => {
+      view.getByRole("button", { name: "Add a note" }).click();
+      flush();
+      const input = view.container.querySelector("input")!;
+      input.value = "  Use a copy.  ";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flush();
+    };
+    enterNote();
+    view.getByRole("button", { name: "Remove note" }).click();
+    flush();
+    expect(view.container.querySelector("input")).toBeNull();
+    expect(onDecision).not.toHaveBeenCalled();
+    enterNote();
+    view.getByRole("button", { name: "Deny" }).click();
+    expect(onDecision).toHaveBeenCalledWith(request.id, "deny", "Use a copy.");
+    view.update({ approval: { ...request, id: "another" } });
+    await waitForSolid(() => expect(view.container.querySelector("input")).toBeNull());
+    view.getByRole("button", { name: "Allow once" }).click();
+    expect(onDecision).toHaveBeenLastCalledWith("another", "allow-once");
+    view.unmount();
+  });
+
   it("retires a held decision when the displayed approval changes", async () => {
     const pending = createDeferred();
     const request = approval({ expiresAtMs: Date.now() + 60_000 });

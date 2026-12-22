@@ -41,6 +41,15 @@ import { createSessionWorkStartChangedError } from "./work-start-error.js";
 type ExpectedSession = Pick<SessionEntry, "sessionId"> &
   Partial<Pick<SessionEntry, "lifecycleRevision" | "activeWriterRunId">>;
 
+export function resumableCronRun(row: SessionEntry | undefined, id: string) {
+  return row?.sessionId === id &&
+    row.archivedAt === undefined &&
+    row.cronRunContinuation?.phase === "ready" &&
+    !row.cronRunContinuation.ownerRunId
+    ? row
+    : undefined;
+}
+
 export type SessionEntryBookkeepingReducer =
   | { kind: "activity"; updatedAt: number }
   | { kind: "usage"; update: SessionEntryUsageUpdate; updatedAt: number }
@@ -166,7 +175,10 @@ export function projectCronSessionEntry(
   if (
     current ? current.sessionId !== (initial?.sessionId ?? next.sessionId) : initial !== undefined
   ) {
-    throw createSessionWorkStartChangedError(operation.sessionKey);
+    throw createSessionWorkStartChangedError(
+      operation.sessionKey,
+      !current ? "session removed" : initial ? "session replaced" : "session created",
+    );
   }
   const merged =
     current && initial
@@ -372,16 +384,21 @@ export function reduceSessionEntryPatch(
           ? existingEntry.cronRunContinuation?.lifecycleRevision !== continuation.lifecycleRevision
           : !operation.create
       ) {
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
-      if (existingEntry && existingEntry.cronRunContinuation?.phase !== "running") {
+      if (
+        existingEntry &&
+        (operation.create
+          ? !resumableCronRun(existingEntry, source.sessionId)
+          : existingEntry.cronRunContinuation?.phase !== "running")
+      ) {
         if (
           continuation.phase === "ready" &&
           existingEntry.cronRunContinuation?.phase === "ready"
         ) {
           return null;
         }
-        throw createSessionWorkStartChangedError(sessionKey);
+        throw createSessionWorkStartChangedError(sessionKey, "cron run state changed");
       }
       return {
         ...existingEntry,
@@ -395,7 +412,7 @@ export function reduceSessionEntryPatch(
         cliSessionBindings: source.cliSessionBindings,
         cliSessionIds: source.cliSessionIds,
         claudeCliSessionId: source.claudeCliSessionId,
-        ...(!existingEntry ? operation.creation : {}),
+        ...(operation.create ? operation.creation : {}),
         ...(operation.thinkingLevel ? { thinkingLevel: operation.thinkingLevel } : {}),
         scheduledMemoryParent: operation.scheduledMemoryParent,
         cronRunContinuation: continuation,

@@ -103,6 +103,7 @@ export type ChatPaneHeaderProps = ChatPaneLayoutMenuProps & {
   onOpenParentSession: (sessionKey: string) => void;
   onOpenAgentSettings?: (agentId: string) => void;
   onBranchSelect: (leafEntryId: string) => void;
+  onVersionsOpenChange?: (open: boolean, close?: () => void) => void;
 };
 
 export type ChatPaneHeaderPresentation = {

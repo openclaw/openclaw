@@ -16,7 +16,10 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { MICROSOFT_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
-const DEFAULT_EDGE_OUTPUT_FORMAT = "audio-24khz-48kbitrate-mono-mp3";
+const EDGE_OUTPUT_FORMATS = {
+  mp3: "audio-24khz-48kbitrate-mono-mp3",
+  opus: "ogg-24khz-16bit-mono-opus",
+} as const;
 const DEFAULT_MICROSOFT_VOICE_LIST_TIMEOUT_MS = 30_000;
 
 function inferEdgeExtension(outputFormat: string): string {
@@ -47,7 +50,9 @@ function readMicrosoftProviderConfig(config: SpeechProviderConfig) {
     enabled: asBoolean(config.enabled) ?? true,
     voice: trimToUndefined(config.voice) ?? MICROSOFT_SPEECH_DEFAULTS.voice,
     lang: trimToUndefined(config.lang) ?? MICROSOFT_SPEECH_DEFAULTS.language,
-    outputFormat: trimToUndefined(config.outputFormat) ?? DEFAULT_EDGE_OUTPUT_FORMAT,
+    outputFormat:
+      trimToUndefined(config.outputFormat) ??
+      EDGE_OUTPUT_FORMATS[MICROSOFT_SPEECH_DEFAULTS.outputFormat],
     pitch: trimToUndefined(config.pitch),
     rate: trimToUndefined(config.rate),
     volume: trimToUndefined(config.volume),
@@ -214,8 +219,6 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
           let lang = config.lang;
           const outputFormat =
             trimToUndefined(req.providerOverrides?.outputFormat) ?? config.outputFormat;
-          const fallbackOutputFormat =
-            outputFormat !== DEFAULT_EDGE_OUTPUT_FORMAT ? DEFAULT_EDGE_OUTPUT_FORMAT : undefined;
 
           if (
             !overrideVoice &&
@@ -271,10 +274,12 @@ export function buildMicrosoftSpeechProvider(): SpeechProviderPlugin {
           try {
             return await runEdge(outputFormat);
           } catch (error) {
-            if (!fallbackOutputFormat) {
+            // The documented Microsoft recovery format stays MP3 even when
+            // the synthesis profile selects a different first attempt.
+            if (outputFormat === EDGE_OUTPUT_FORMATS.mp3) {
               throw error;
             }
-            return await runEdge(fallbackOutputFormat);
+            return await runEdge(EDGE_OUTPUT_FORMATS.mp3);
           }
         },
       );

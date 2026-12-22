@@ -133,6 +133,7 @@ describe("anthropic provider policy public artifact", () => {
         [primary]: { params: { cacheRetention: "none" } },
         [bedrock]: { params: { temperature: 0, cacheRetention: "none" } },
         [explicit]: { params: { cacheRetention: "long" } },
+        "anthropic/claude-sonnet-5-6": { params: { cacheRetention: "none" } },
         "anthropic/claude-sonnet-5-5": { params: { cacheRetention: "none" } },
         "anthropic/claude-sonnet-4-6": { params: { cacheRetention: "none" } },
         [unrelated]: {},
@@ -252,14 +253,14 @@ describe("anthropic provider policy public artifact", () => {
     },
   );
 
-  it.each(["opus", "sonnet"])("keeps the bare %s alias on Claude 5.5", (family) => {
+  it.each(["opus", "sonnet"])("uses the Claude 5.6 profile for the bare %s alias", (family) => {
     const input = {
       provider: "anthropic",
       agentRuntime: "openclaw",
       modelProfileDefaultThinkingLevel: "low" as const,
     };
     expect(resolveThinkingProfile({ ...input, modelId: family })).toStrictEqual(
-      resolveThinkingProfile({ ...input, modelId: `claude-${family}-5-5` }),
+      resolveThinkingProfile({ ...input, modelId: `claude-${family}-5-6` }),
     );
   });
 
@@ -318,6 +319,41 @@ describe("anthropic provider policy public artifact", () => {
   });
 
   it.each([
+    { disabledThinking: true, xhighEffort: true, defaultLevel: "off" },
+    { disabledThinking: true, xhighEffort: false, defaultLevel: "adaptive" },
+    { disabledThinking: false, xhighEffort: true, defaultLevel: "adaptive" },
+  ])(
+    "uses the listed Opus 4.8 capabilities (disabled=$disabledThinking, xhigh=$xhighEffort)",
+    ({ disabledThinking, xhighEffort, defaultLevel }) => {
+      const profile = resolveThinkingProfile({
+        provider: "anthropic",
+        agentRuntime: "openclaw",
+        modelId: "deployment",
+        params: {
+          canonicalModelId: "anthropic/claude-opus-4-8",
+          claudeCapabilities: {
+            adaptiveThinking: true,
+            disabledThinking,
+            xhighEffort,
+            maxEffort: true,
+          },
+        },
+        ...opus55Default,
+      });
+      expect(profile?.defaultLevel).toBe(defaultLevel);
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+      expect(profile?.levels.some(({ id }) => id === "off")).toBe(disabledThinking);
+      expect(profile?.levels.some(({ id }) => id === "xhigh")).toBe(
+        disabledThinking && xhighEffort,
+      );
+    },
+  );
+
+  it.each([
+    ["anthropic", "openclaw", "claude-opus-4-6", "adaptive"],
+    ["anthropic", "openclaw", "claude-opus-4-7", "off"],
+    ["anthropic", "openclaw", "claude-opus-4-8", "off"],
+    ["anthropic", "claude-cli", "claude-opus-4-8", "off"],
     ["anthropic", "openclaw", "claude-opus-5", "high"],
     ["anthropic", "openclaw", "claude-sonnet-5", "high"],
     ["anthropic", "openclaw", "claude-opus-5-1", "high"],

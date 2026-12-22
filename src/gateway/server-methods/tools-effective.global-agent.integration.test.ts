@@ -17,7 +17,6 @@ describe("tools.effective global agent integration", () => {
   async function reloadConfig() {
     const configModule = await getGatewayConfigModule();
     configModule.clearRuntimeConfigSnapshot();
-    configModule.clearConfigCache();
     getRuntimeConfig = configModule.getRuntimeConfig;
   }
 

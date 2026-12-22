@@ -66,7 +66,10 @@ function normalizeMinimumDurationMs(value: unknown): number | undefined {
   return asSafeIntegerInRange(parsed, { min: 50, max: 2_000 });
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedElevenLabsConfig(config);
   return {
     apiKey: normalizeResolvedSecretInputString({
@@ -74,7 +77,7 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
       path: "plugins.entries.voice-call.config.streaming.providers.elevenlabs.apiKey",
     }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    modelId: normalizeOptionalString(raw.modelId ?? raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.modelId ?? raw.model ?? raw.sttModel),
     audioFormat: normalizeOptionalString(raw.audioFormat ?? raw.audio_format ?? raw.encoding),
     sampleRate: normalizePositiveSafeInteger(raw.sampleRate ?? raw.sample_rate),
     languageCode: normalizeOptionalString(raw.languageCode ?? raw.language),
@@ -134,7 +137,8 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
     aliases: ["elevenlabs-realtime", "scribe-v2-realtime"],
     defaultModel: ELEVENLABS_REALTIME_DEFAULT_MODEL,
     autoSelectOrder: 40,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
@@ -169,7 +173,7 @@ export function buildElevenLabsRealtimeTranscriptionProvider({
         callbacks: req,
         url: () => {
           const url = new URL(`${baseUrl}/v1/speech-to-text/realtime`);
-          url.searchParams.set("model_id", config.modelId ?? ELEVENLABS_REALTIME_DEFAULT_MODEL);
+          url.searchParams.set("model_id", config.model ?? ELEVENLABS_REALTIME_DEFAULT_MODEL);
           url.searchParams.set("audio_format", audioFormat);
           url.searchParams.set("commit_strategy", commitStrategy);
           url.searchParams.set("include_timestamps", "false");

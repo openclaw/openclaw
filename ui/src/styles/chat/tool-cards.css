@@ -214,11 +214,6 @@
   color: color-mix(in oklab, var(--text) 80%, transparent);
 }
 
-.chat-tool-row__subagent-state {
-  flex: none;
-  color: var(--chat-tool-secondary-color);
-}
-
 .chat-tool-failure,
 .chat-activity-group__review-status[data-outcome="denied"] {
   color: var(--muted);
@@ -311,6 +306,11 @@
   white-space: nowrap;
 }
 
+.chat-tool-row--command .chat-tool-row__target {
+  flex-shrink: 0;
+  max-width: 50%;
+}
+
 .chat-tool-row--command,
 .chat-tool-row--command:focus-within,
 .chat-tool-row--command:hover {
@@ -368,8 +368,7 @@
   font-family: var(--mono);
   font-size: 12px;
   line-height: 1.55;
-  overflow-x: auto;
-  overflow-y: auto;
+  overflow: auto;
   max-height: min(480px, 55vh);
 }
 
@@ -630,7 +629,8 @@
   }
 }
 
-.chat-tool-card__header > .chat-tool-card__actions {
+.chat-tool-card__header > .chat-tool-card__actions,
+.chat-tool-card--flush:is(:hover, :focus-within) > .chat-tool-card__actions {
   opacity: 1;
 }
 
@@ -660,10 +660,6 @@
 
 .chat-tool-card--flush:has(> .chat-tool-card__actions) .chat-tool-term__cmd {
   padding-inline-end: calc(var(--chat-tool-action-size, 40px) + 18px);
-}
-
-.chat-tool-card--flush:is(:hover, :focus-within) > .chat-tool-card__actions {
-  opacity: 1;
 }
 
 @media (pointer: coarse) {
@@ -830,10 +826,7 @@
 }
 
 .chat-tool-card__preview[data-widget-actions-above] .chat-tool-card__preview-actions {
-  top: auto;
-  bottom: 100%;
-  left: 0;
-  right: auto;
+  inset: auto auto 100% 0;
   flex-direction: row;
   padding: 0;
   opacity: 0.6;
@@ -1247,6 +1240,42 @@ openclaw-chat-tool-output {
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   background: var(--bg-elevated);
+}
+
+.chat-sign-in {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.chat-sign-in .field {
+  flex: 1 1 15rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.chat-sign-in .filters {
+  flex: 1 0 100%;
+  flex-wrap: nowrap;
+  justify-content: flex-end;
+}
+
+.chat-sign-in .btn--ghost {
+  margin-inline-end: auto;
+  text-wrap: balance;
+}
+
+.chat-sign-in .primary {
+  flex-shrink: 0;
+}
+
+.chat-permission-card.filters .chat-sign-in {
+  margin-top: 0;
+  margin-inline-start: auto;
+}
+
+.chat-permission-card__heading {
+  overflow-wrap: anywhere;
 }
 
 .chat-permission-card__heading svg {

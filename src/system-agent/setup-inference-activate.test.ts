@@ -18,7 +18,7 @@ import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { buildAllowedModelSet } from "../agents/model-selection.js";
 import { ensureOnboardingAgent } from "../commands/onboard-agent.js";
 import { hasResolvedRosterBeforeMigrations } from "../config/agent-roster-provenance.js";
-import { clearConfigCache, readConfigFileSnapshot as readSnapshot } from "../config/config.js";
+import { readConfigFileSnapshot as readSnapshot } from "../config/config.js";
 import { resolveAgentModelPrimaryValue as primaryModel } from "../config/model-input.js";
 import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
@@ -53,7 +53,6 @@ function saveProfile(
 }
 async function writeConfig(setup: Setup, value: Setup["config"] | string) {
   await fs.writeFile(setup.configPath, typeof value === "string" ? value : JSON.stringify(value));
-  clearConfigCache();
 }
 
 afterEach(resetSetupInferenceState);
@@ -827,6 +826,25 @@ describe("setup activation credentials and configuration", () => {
     expect(setup.readProfile()).toEqual([savedId, credential]);
     expectCalls(setup, 1, 3);
     expect(readAuthStore(setup.agentDir).profiles[originalProfileId]).toEqual(originalCredential);
+  });
+
+  it("retries a key saved by onboarding without reloading an already enabled provider", async () => {
+    const setup = await fixture({ authMethod: "api_key" });
+    await saveProfile(setup, "openai:pending", setup.config, {
+      ...credential,
+      setup: {
+        replacement: false,
+        modelRef,
+        pluginId: "openai",
+        authChoice: "fixture-login",
+        configJson: JSON.stringify({ plugins: { entries: { openai: { enabled: true } } } }),
+      },
+    });
+
+    expect(await setup.activate("saved-auth:openai%3Apending")).toMatchObject({ ok: true });
+    const { sourceConfig } = await readSnapshot();
+    expect(sourceConfig.plugins).toEqual(setup.config.plugins);
+    expect(primaryModel(sourceConfig.agents?.defaults?.model)).toBe(modelRef + "@openai:pending");
   });
 
   it("discovers persisted API keys without cached candidates or login", async () => {

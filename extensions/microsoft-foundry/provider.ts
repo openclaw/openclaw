@@ -8,7 +8,9 @@ import {
   type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
+import { resolveFoundryBackingModel, resolveModelProfileClasses } from "./provider-policy-api.js";
 import { prepareFoundryRuntimeAuth } from "./runtime.js";
 import {
   PROVIDER_ID,
@@ -53,8 +55,26 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   );
 };
 
+// Deployment IDs and display names can both be aliases. Resolve the same
+// backing model on selection and execution so normalization can't erase it.
+function foundryModelName(model?: Pick<ModelDefinitionConfig, "id" | "name" | "params">) {
+  const canonical = normalizeOptionalString(model?.params?.canonicalModelId);
+  if (!model || !canonical) {
+    return model?.name;
+  }
+  // Manual setup can seed a placeholder. A later config merge can supply
+  // the real model name while preserving the old params object.
+  return (canonical === model.id || canonical.toLowerCase() === "gpt-5") &&
+    resolveFoundryBackingModel(model.id, model.name)
+    ? model.name
+    : canonical;
+}
+
 function normalizeFoundryModel<
-  T extends Pick<ModelDefinitionConfig, "reasoning" | "thinkingLevelMap" | "params" | "compat">,
+  T extends Pick<
+    ModelDefinitionConfig,
+    "name" | "reasoning" | "thinkingLevelMap" | "params" | "compat"
+  >,
 >(
   model: T,
   endpoint: string,
@@ -68,7 +88,7 @@ function normalizeFoundryModel<
     (preserveExplicitReasoningEffort ? "max_completion_tokens" : undefined);
   return {
     ...model,
-    name: capabilities.modelName,
+    name: normalizeOptionalString(model.name) ?? capabilities.modelName,
     api: capabilities.api,
     baseUrl: buildFoundryProviderBaseUrl(
       endpoint,
@@ -126,7 +146,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
         existingModel && isFoundryProviderApi(providerConfig.api) ? providerConfig.api : undefined;
       const selectedModelCapabilities = resolveFoundryModelCapabilities(
         selectedModelId,
-        existingModel?.name,
+        foundryModelName(existingModel),
         existingModelApi ?? providerApiForExistingModel,
         existingModel?.input,
       );
@@ -174,6 +194,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       }
       providers[PROVIDER_ID] = nextProviderConfig;
     },
+    resolveModelProfileClasses,
     resolveThinkingProfile: ({ modelId, params }) => {
       const modelName =
         typeof params?.canonicalModelId === "string" ? params.canonicalModelId : undefined;
@@ -192,7 +213,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       }
       const capabilities = resolveFoundryModelCapabilities(
         modelId,
-        model.name,
+        foundryModelName(model),
         isFoundryProviderApi(model.api) ? model.api : undefined,
         model.input,
       );

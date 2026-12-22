@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createPublicShareQr } from "./public-share-qr.ts";
 
 const url =
-  "https://team.openclaw.ai/chat/roboclaw/recognizable-halftone-lobster-619dfdde5f1b4f7fbe9c68ab72f812f8";
+  "https://example.test/chat/demo-bot/example-dashboard-sharing-preview-1a2b3c4d111142228333444455556666";
 afterEach(() => vi.restoreAllMocks());
 
 it("keeps function marks, centers and quiet zone exact while the surrounding cells carry the image", async () => {

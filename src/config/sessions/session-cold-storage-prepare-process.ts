@@ -2,7 +2,10 @@ import { fork, type ChildProcess } from "node:child_process";
 import { rm } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
-import { getEmbeddedStandaloneRuntimeRoot } from "../../../cli-invocation.mjs";
+import {
+  getEmbeddedStandaloneRuntimeRoot,
+  isEmbeddedStandaloneModule,
+} from "../../../cli-invocation.mjs";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import {
   resolveRuntimeWorkerArgv,
@@ -29,7 +32,10 @@ export async function prepareColdArchiveInProcess(
   signal.throwIfAborted();
   const entry = resolveRuntimeProcessEntrypointUrl("sessionTranscriptArchive");
   const args = [SQLITE_COLD_PREPARATION_CHILD];
-  const execArgv = [...resolveRuntimeWorkerArgv(entry).slice(0, -1), "--max-old-space-size=512"];
+  const execArgv = resolveRuntimeWorkerArgv(entry).slice(0, -1);
+  if (!isEmbeddedStandaloneModule(entry.href)) {
+    execArgv.push("--max-old-space-size=512");
+  }
   const options = {
     env: getEmbeddedStandaloneRuntimeRoot()
       ? resolveRuntimeWorkerEnv(entry, process.env)
@@ -96,7 +102,18 @@ export async function prepareColdArchiveInProcess(
       stop();
     } else if (brokerChild) {
       brokerChild.once("spawn", () => {
-        brokerChild.stderr?.pipe(process.stderr, { end: false });
+        const source = brokerChild.stderr;
+        if (source) {
+          const destination = process.stderr;
+          const limit = destination.getMaxListeners();
+          try {
+            destination.setMaxListeners(0);
+            source.pipe(destination, { end: false });
+          } finally {
+            destination.setMaxListeners(limit);
+          }
+          source.once("close", () => source.unpipe(destination));
+        }
         if (!brokerChild.killed) {
           send();
         }

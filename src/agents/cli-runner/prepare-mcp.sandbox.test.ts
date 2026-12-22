@@ -3,6 +3,7 @@ import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { exactToolGrant } from "../../shared/tool-grant.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import * as workspaceSandbox from "../workspace-sandbox.js";
@@ -10,7 +11,20 @@ import { prepareCliMcpToolProjection } from "./prepare-mcp.js";
 
 afterEach(() => vi.restoreAllMocks());
 
-it.each([true, false])("uses the CLI sandbox policy (opt out %s)", async (optOut) => {
+const cases = [
+  { name: "requester opt-out", optOut: true, prepare: false },
+  {
+    name: "overlapping policies",
+    policy: intersectSessionEventToolsAllow(["r*"], ["*ead"]),
+    prepare: true,
+  },
+  { name: "ordinary bash alias", policy: ["bash"], prepare: true },
+  { name: "exact exec", policy: exactToolGrant(["exec"]), prepare: true },
+  { name: "exact bash", policy: exactToolGrant(["bash"]), prepare: false },
+  { name: "concrete CLI names", available: ["bash"], prepare: false },
+];
+
+it.each(cases)("uses the CLI sandbox policy for $name", async (scenario) => {
   await withOpenClawTestState({ label: "mcp-policy-sandbox" }, async (state) => {
     const sessionKey = "agent:main:direct:execution";
     const policySessionKey = "agent:main:direct:requester";
@@ -21,7 +35,7 @@ it.each([true, false])("uses the CLI sandbox policy (opt out %s)", async (optOut
     await replaceSessionEntry({ agentId: "main", sessionKey, env: state.env }, sessionEntry);
     await replaceSessionEntry(
       { agentId: "main", sessionKey: policySessionKey, env: state.env },
-      { sessionId: "requester", updatedAt: 1, sandboxMode: optOut ? "off" : undefined },
+      { sessionId: "requester", updatedAt: 1, sandboxMode: scenario.optOut ? "off" : undefined },
     );
     const prepare = vi
       .spyOn(workspaceSandbox, "preparePluginHarnessWorkspace")
@@ -53,6 +67,7 @@ it.each([true, false])("uses the CLI sandbox policy (opt out %s)", async (optOut
           prompt: "test",
           timeoutMs: 5000,
           config: cfg,
+          cliToolAvailability: scenario.available && { native: [], openClaw: scenario.available },
           admittedRunContext: await admission.admit("embedded"),
         },
         {
@@ -61,17 +76,15 @@ it.each([true, false])("uses the CLI sandbox policy (opt out %s)", async (optOut
           policySessionKey,
           policyAgentId: "main",
           resources,
-          defaultMediatedToolNames: optOut ? ["read"] : undefined,
-          runtimeToolsAllowPolicy: optOut
-            ? undefined
-            : intersectSessionEventToolsAllow(["r*"], ["*ead"]),
+          defaultMediatedToolNames: scenario.optOut ? ["read"] : undefined,
+          runtimeToolsAllowPolicy: scenario.policy,
           scope: { cfg },
           forGrant: async () => ({}),
           resolvePolicyTools: resolveTools,
           resolveScopedTools: resolveTools,
         },
       );
-      if (optOut) {
+      if (!scenario.prepare) {
         expect((await projection).preparedSandbox).toBeUndefined();
         expect(prepare).not.toHaveBeenCalled();
       } else {

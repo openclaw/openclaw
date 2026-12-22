@@ -20,7 +20,7 @@ export type RoleDefinition = {
   [key: string]: unknown;
 };
 
-export type RoleCatalog = {
+type RoleCatalog = {
   defaultRole: string | null;
   githubMappings: Readonly<Record<string, string>>;
   roles: readonly { name: string; definition: RoleDefinition }[];
@@ -145,7 +145,7 @@ export function normalizeRoleDefinition(definition: RoleDefinition): RoleDefinit
   return { ...definition, sessions };
 }
 
-export type RoleIssue = "noAgents" | "noScopes";
+type RoleIssue = "noAgents" | "noScopes";
 
 export function roleIssues(definition: RoleDefinition): RoleIssue[] {
   const issues: RoleIssue[] = [];

@@ -41,7 +41,7 @@ const RESPONSE_KEYS = [
   "provider",
   "usage",
 ];
-const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery", "scriptEvidence"];
+const TRACE_KEYS = ["diagnostics", "delivery", "failureNotificationDelivery"];
 const CANDIDATE_BATCH_SIZE = 512;
 
 function historyQuery(db: EngineConnection, keys: string[], search: boolean) {
@@ -139,24 +139,6 @@ export function readCronRunHistoryCandidatesInDatabase(
     }
   }
   return { records, queryMatches };
-}
-
-export function readNewestCronRunRecordsInDatabase(
-  db: EngineConnection,
-  storeKey: string,
-  jobId: string,
-  limit: number,
-): CronRunRecord[] {
-  return executeSqliteQuerySync(
-    db,
-    historyQuery(db, [...RESPONSE_KEYS, "scriptEvidence"], true)
-      .where("source_id", "=", jobId)
-      .orderBy("created_at", "desc")
-      .orderBy("task_id", "desc")
-      .limit(limit),
-  )
-    .rows.map(decodeCronRunHistoryRow)
-    .filter((row) => cronRunRecordStoreKey(row) === storeKey);
 }
 
 export function readCronRunHistoryRecordsInDatabase(

@@ -347,12 +347,10 @@ button.sidebar-image-view__image {
 
   .btn:last-child:not(:disabled):hover {
     background: var(--primary-hover);
-    color: var(--primary-foreground);
   }
 
   .btn:last-child:not(:disabled):active {
     background: var(--primary-active);
-    color: var(--primary-foreground);
   }
 }
 
