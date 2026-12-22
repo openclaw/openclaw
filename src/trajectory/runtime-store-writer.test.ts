@@ -324,6 +324,54 @@ it.each(["grows", "rolls out"])("retries a budget sweep when a selected run %s",
   });
 });
 
+it.skipIf(process.platform === "win32").each(["new", "current"])(
+  "keeps complete guarded history after a cold append to a %s run",
+  async (runId) => {
+    await withTrajectoryState("guarded-cold-append", async ({ target }) => {
+      const { sessionId, storePath, agentId } = target;
+      const file = logs.trajectoryLogPath(storePath, sessionId);
+      const event = (id: string, seq: number) => {
+        const row = createTrajectoryEvent({ sessionId, runId: id, seq, type: "tool.result" });
+        return { ...row, line: JSON.stringify(row) };
+      };
+      const history = await Promise.all(
+        [0, 1, 2, 3].map((i) => logs.encodeLogRecord(event("prior", i), i, 1)),
+      );
+      await logs.publishTrajectoryLog(file, { sessionId, records: history }, () => {});
+      const prefix = fs.readFileSync(file);
+      const last = await logs.encodeLogRecord(event("current", 4), 4, 2);
+      await logs.appendLogBatch(file, [last], () => {});
+      fs.appendFileSync(file, "unfinished batch");
+      const next = event(runId, 5);
+      const copy = fs.promises.copyFile;
+      using clone = vi.spyOn(fs.promises, "copyFile").mockImplementationOnce(async (from, to) => {
+        await copy(from, to, fs.constants.COPYFILE_EXCL);
+      });
+      const result = await appendTrajectoryLog(
+        { agentId, path: storePath },
+        {
+          sessionId,
+          maxRuntimeBytes: last.bytes + Buffer.byteLength(next.line) + 1,
+          events: [next],
+        },
+        () => ({ trajectoryArchiveGuard: true }),
+        () => {},
+      );
+      const log = await logs.readTrajectoryLog(file);
+      expect(log?.records.slice(0, -1)).toEqual([...history, last]);
+      expect(log?.records.at(-1)).toMatchObject({ seq: 5, runId, payload: next.line });
+      expect(result.nextSeq).toBe(6);
+      expect(clone).toHaveBeenCalledExactlyOnceWith(
+        file,
+        file + ".tmp",
+        fs.constants.COPYFILE_EXCL | fs.constants.COPYFILE_FICLONE_FORCE,
+      );
+      expect(fs.readFileSync(file).subarray(0, prefix.length)).toEqual(prefix);
+      expect(fs.existsSync(file + ".tmp")).toBe(false);
+    });
+  },
+);
+
 it
   .skipIf(process.platform === "win32")
   .each([
