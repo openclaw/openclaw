@@ -67,6 +67,7 @@ import {
   resolveConfiguredImageModelForTest,
   testing,
 } from "./image-tool.test-support.js";
+import { registerImageTimeoutTests } from "./image-tool.timeouts.test-support.js";
 import { resolveMediaToolInboundRoots } from "./media-tool-shared.js";
 import { createPdfTool } from "./pdf-tool.js";
 
@@ -678,42 +679,7 @@ describe("image tool implicit imageModel config", () => {
     });
   });
 
-  const visionModel = "gemma4:26b-a4b-it-q4_K_M";
-  const modelEntry = { model: visionModel, timeoutSeconds: 300 };
-  const providerEntry = { timeoutSeconds: 90 };
-  it.each([
-    ["capability timeout", [], 180_000],
-    ["matching model timeout", [modelEntry], 300_000],
-    ["provider timeout after a model", [{ model: visionModel }, providerEntry], 90_000],
-    ["model timeout after a provider", [providerEntry, modelEntry], 300_000],
-  ] as const)("uses %s for provider calls", async (_name, models, expected) => {
-    await withTempWorkspacePng(async ({ workspaceDir, imagePath }) => {
-      await withTempAgentDir(async (agentDir) => {
-        const describeImage = vi.fn(replyImageOk);
-        installFastLocalImageProviderStubs({
-          id: "ollama",
-          capabilities: ["image"],
-          describeImage,
-        });
-        const cfg: OpenClawConfig = {
-          agents: { defaults: { imageModel: { primary: `ollama/${visionModel}` } } },
-          tools: {
-            media: {
-              image: { timeoutSeconds: 180 },
-              models: models.map((entry) => ({
-                ...entry,
-                provider: "ollama",
-                capabilities: ["image"],
-              })),
-            },
-          },
-        };
-        const tool = createRequiredImageTool({ config: cfg, agentDir, workspaceDir });
-        await expectImageToolExecOk(tool, imagePath);
-        expect(firstImageRequest(describeImage).timeoutMs).toBe(expected);
-      });
-    });
-  });
+  registerImageTimeoutTests(installFastLocalImageProviderStubs);
 
   it.each([
     { provider: "acme", model: "vision-1", prefixed: false, checkTool: true },
