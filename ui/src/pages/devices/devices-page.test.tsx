@@ -847,9 +847,14 @@ describe("DevicesPage gateway lifecycle", () => {
 
   it("reveals a rotated token with a copy control until it is acknowledged", async () => {
     stubLocalDeviceIdentity();
-    const page = mountPaired(rotatingRequest(ROTATED_TOKEN));
+    const request = rotatingRequest(ROTATED_TOKEN);
+    const page = mountPaired(request);
     button(page.container, t("devices.inventory.rotate")).click();
     const { dialog } = await waitForRenderedModalDialog(document.body);
+    expect(request).toHaveBeenCalledWith("device.token.rotate", {
+      deviceId: "device-1",
+      role: "operator",
+    });
     expect(dialog.getAttribute("aria-label")).toBe(
       t("devices.inventory.rotatePromptTitle", { role: "operator" }),
     );

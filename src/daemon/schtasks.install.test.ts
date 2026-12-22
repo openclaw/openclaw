@@ -454,6 +454,29 @@ describe("installScheduledTask", () => {
     await fs.mkdir(parsedScriptPath.dir, { recursive: true });
     await fs.writeFile(scriptPath, "@echo off\n", "utf8");
     await fs.writeFile(launcherPath, 'CreateObject("WScript.Shell")\n', "utf8");
+    const id = "0b5c1a52-7f3e-4d2a-9c41-6e8f2d7b3a10";
+    const backups = [
+      `${scriptPath}.reconcile-${id}.bak`,
+      `${scriptPath}.reconcile-${id}.receipt.bak`,
+      `${scriptPath}.task.xml.reconcile-${id}.bak`,
+      `${launcherPath}.reconcile-${id}.bak`,
+    ];
+    for (const backup of backups) {
+      await fs.writeFile(backup, "backup", "utf8");
+    }
+    await fs.writeFile(
+      backups[1]!,
+      JSON.stringify({
+        id,
+        files: [scriptPath, launcherPath].map((sourcePath) => ({
+          sourcePath,
+          before: null,
+          after: null,
+        })),
+        guards: [],
+        task: { beforeSha256: "0".repeat(64), afterPolicySha256: "0".repeat(64) },
+      }),
+    );
 
     await uninstallScheduledTask({
       env,
@@ -461,13 +484,37 @@ describe("installScheduledTask", () => {
     });
 
     const remaining: string[] = [];
-    for (const candidate of [scriptPath, launcherPath]) {
+    for (const candidate of [scriptPath, launcherPath, ...backups]) {
       try {
         await fs.access(candidate);
         remaining.push(candidate);
       } catch {}
     }
     expect(remaining).toEqual([]);
+  });
+
+  it("allows install inspection and uninstall of a generated login item left by a full reset", async ({
+    profile: { env },
+  }) => {
+    env.OPENCLAW_WINDOWS_TASK_NAME = "OpenClaw Custom Gateway";
+    taskProbe.mockReturnValue({ status: 1, stdout: "-2147024894", stderr: "" });
+    const file = resolveStartupEntryPath(env, "cmd");
+    const scriptPath = resolveTaskScriptPath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      buildStartupLauncherScript({ description: "OpenClaw Gateway", scriptPath }),
+    );
+
+    await expect(
+      readScheduledTaskCommand(env, {
+        requireEffective: true,
+        allowMissingDefinition: true,
+      }),
+    ).resolves.toBeNull();
+    schtasksResponses.push(okSchtasksResponse, missingTaskResponse);
+    await uninstallScheduledTask({ env, stdout: new PassThrough() });
+    await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it.for(["gateway", "node"])(

@@ -10,6 +10,7 @@ import { isNixMode } from "../config/paths.js";
 import { copyConfigResolutionFacts } from "../config/resolution-facts.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { flushDiagnosticsTimeline } from "../infra/diagnostics-timeline.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import type { createSubsystemLogger } from "../logging/subsystem.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
@@ -176,7 +177,11 @@ export async function finishGatewayStartup(params: {
       isPendingWorkerNodeSetup: workerEnvironmentService?.hasPendingNodeEnrollmentSetup,
       admitsNodeSetupCompletion: workerEnvironmentService?.admitsNodeSetupCompletion,
       gatewayMethods: runtimeState.gatewayMethods,
-      events: GATEWAY_EVENTS,
+      events: GATEWAY_EVENTS.filter(
+        (event) =>
+          (gatewaySubsystems.nodes || !event.startsWith("node.")) &&
+          (gatewaySubsystems.portals || !event.startsWith("portal.")),
+      ),
       logGateway: log,
       logHealth,
       logWsControl,
@@ -631,7 +636,7 @@ export async function finishGatewayStartup(params: {
         runtime.hostDesktopService.reconcileRuntimePolicy(),
         runtime.gatewayComputerService.reconcileRuntimePolicy(),
         workerEnvironmentService?.reconcileDesktopPolicy(),
-        runtime.nodeDesktopService.reconcileRuntimePolicy(),
+        runtime.nodeDesktopService?.reconcileRuntimePolicy(),
         runtimeState.discovery?.update({ mdnsMode: nextConfig.discovery?.mdns?.mode }),
         (async () => {
           const customPluginUiEnabled = isCustomPluginUiEnabled(nextConfig);
@@ -657,7 +662,7 @@ export async function finishGatewayStartup(params: {
       const rateLimit = nextConfig.gateway?.auth?.rateLimit;
       authRateLimiter.updateConfig(rateLimit);
       browserAuthRateLimiter.updateConfig({ ...rateLimit, exemptLoopback: false });
-      nodeReapprovalCoordinator.updateConfig(rateLimit);
+      nodeReapprovalCoordinator?.updateConfig(rateLimit);
       terminalLaunchPolicy.commitConfig();
       workerEnvironmentService?.schedulePreparedRefill();
     },

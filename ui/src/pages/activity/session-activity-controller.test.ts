@@ -970,6 +970,39 @@ it("does not carry older running work across a scope change or a denial", async 
   expect(controller.denied).toBe(true);
 });
 
+it("paces a live search and ignores events from excluded worker rows", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  await controller.load(client, { personId: null, time: "7d", query: "release" });
+  request.mockClear();
+
+  for (let second = 0; second < 60; second += 1) {
+    controller.invalidate({
+      reason: "patch",
+      session: { ...active, key: `agent:work:subagent:worker-${second % 15}` },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(request).not.toHaveBeenCalled();
+
+  for (let second = 0; second < 60; second += 1) {
+    controller.invalidate({
+      reason: "patch",
+      session: { ...active, key: `agent:work:related-${second % 15}` },
+      ancestorSessions: [],
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+  }
+  expect(request).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(request).toHaveBeenCalledTimes(4);
+  expect(request).toHaveBeenLastCalledWith(
+    "sessions.list",
+    expect.objectContaining({ search: "release" }),
+    expect.anything(),
+  );
+});
+
 it("rechecks running work that ages out of Recent on a passive refresh", async () => {
   const filters = { personId: null, time: "7d" as const, query: "" };
   const week = 7 * 24 * 60 * 60_000;

@@ -32,11 +32,15 @@ function fakeGateway(methods: string[], scopes = WRITE_SCOPES) {
   };
   return {
     gateway: gateway as unknown as ApplicationGateway,
-    connect: (grantedScopes = scopes) => {
+    listenerCount: () => listeners.size,
+    connect: (grantedScopes = scopes, servedMethods = methods) => {
       gateway.snapshot = {
         phase: "connected",
         client: {},
-        hello: { features: { methods }, auth: { role: "operator", scopes: grantedScopes } },
+        hello: {
+          features: { methods: servedMethods },
+          auth: { role: "operator", scopes: grantedScopes },
+        },
       } as unknown as ApplicationGatewaySnapshot;
       notify();
     },
@@ -111,6 +115,47 @@ describe("startBrowserTelemetryWhenEnabled", () => {
     expect(stopTelemetry).toHaveBeenCalledTimes(1);
   });
 
+  it("releases subscriptions when the optional tracing runtime fails to start", async () => {
+    const { gateway, connect, listenerCount } = fakeGateway([BROWSER_TELEMETRY_EXPORT_METHOD]);
+    const failure = new Error("Tracing unavailable");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    startBrowserTelemetry.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const stop = startBrowserTelemetryWhenEnabled(
+      gateway,
+      fakeConfig({ sampleRate: 1 }),
+      "",
+      () => true,
+    );
+    try {
+      connect();
+      await vi.dynamicImportSettled();
+      expect(listenerCount()).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("tracing"), failure);
+      connect();
+      expect(startBrowserTelemetry).toHaveBeenCalledTimes(1);
+    } finally {
+      warn.mockRestore();
+      stop();
+    }
+  });
+
+  it("does not start tracing if the connection changes while the runtime loads", async () => {
+    const { gateway, connect, switchConnection } = fakeGateway([BROWSER_TELEMETRY_EXPORT_METHOD]);
+    const stop = startBrowserTelemetryWhenEnabled(
+      gateway,
+      fakeConfig({ sampleRate: 1 }),
+      "",
+      () => true,
+    );
+    connect();
+    switchConnection();
+    await vi.dynamicImportSettled();
+    expect(startBrowserTelemetry).not.toHaveBeenCalled();
+    stop();
+  });
+
   it("stops for good when the connection switches Gateway or credentials", async () => {
     const { gateway, connect, switchConnection } = fakeGateway([BROWSER_TELEMETRY_EXPORT_METHOD]);
     const stop = startBrowserTelemetryWhenEnabled(
@@ -144,6 +189,23 @@ describe("startBrowserTelemetryWhenEnabled", () => {
     connect(["operator.read"]);
     await vi.dynamicImportSettled();
     expect(stopTelemetry).toHaveBeenCalledTimes(1);
+    stop();
+  });
+
+  it("keeps tracing when a restarted Gateway advertises the relay after hello", async () => {
+    const { gateway, connect } = fakeGateway([BROWSER_TELEMETRY_EXPORT_METHOD]);
+    const stop = startBrowserTelemetryWhenEnabled(
+      gateway,
+      fakeConfig({ sampleRate: 1 }),
+      "",
+      () => true,
+    );
+    connect();
+    await vi.dynamicImportSettled();
+    connect(WRITE_SCOPES, ["sessions.list"]);
+    connect();
+    await vi.dynamicImportSettled();
+    expect(stopTelemetry).not.toHaveBeenCalled();
     stop();
   });
 });

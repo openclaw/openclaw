@@ -692,7 +692,14 @@ it("admits tool appends once per transaction boundary without transferring repli
       {
         assertCurrent() {},
         authorize(stage, _facts, publication) {
-          if (isRecord(publication) && publication.check === "fresh") {
+          if (
+            isRecord(publication) &&
+            (publication.check === "fresh" ||
+              (Array.isArray(publication.deferredChecks) &&
+                publication.deferredChecks.some(
+                  (deferred) => isRecord(deferred) && deferred.check === "fresh",
+                )))
+          ) {
             throw new Error("Fresh-message authority revoked");
           }
           if (stage === "commit") {

@@ -748,7 +748,7 @@ final class NodeAppModel {
     @ObservationIgnored private var talkPermissionUpgradeReconnectTask: Task<Void, Never>?
     private var talkPermissionUpgradeReconnectGeneration: UInt64 = 0
     private var lastTalkPermissionReconnectAttemptAt: Date?
-    private var voiceWakeSyncTask: Task<Void, Never>?
+    private var operatorEventTask: Task<Void, Never>?
     private let gatewayHealthMonitor = GatewayHealthMonitor()
     private var gatewayHealthMonitorDisabled = false
     private let notificationCenter: NotificationCentering
@@ -1006,6 +1006,21 @@ final class NodeAppModel {
         return "\(self.chatTransportModeID)|\(gatewayID)|\(agentID)|\(self.chatTranscriptCacheGeneration)"
     }
 
+    struct DesktopCommandPresentation: Identifiable, Equatable {
+        let id = UUID()
+        let sourceID: String?
+        let open: Bool
+        let sessionKey: String
+        let agentID: String
+        let authorityGeneration: UInt64
+
+        @MainActor
+        func matches(_ model: OpenClawChatViewModel) -> Bool {
+            model.matchesCurrentSessionKey(incoming: self.sessionKey, agentId: self.agentID, current: model.sessionKey)
+        }
+    }
+
+    var pendingDesktopCommand: DesktopCommandPresentation?
     /// Chat and the persistent sidebar consume the same Gateway-scoped request lifecycle.
     let chatPresentation = IOSChatViewModelOwner()
     private let chatMessageSubscriptions = IOSChatMessageSubscriptions()
@@ -1668,8 +1683,8 @@ final class NodeAppModel {
         self.talkMode.attachGateway(self.operatorGateway)
         // Talk is a state of this run, never restored: a fresh launch starts with it off and does
         // not ask for the microphone. Explicit requests still start it (Start Live Voice, the
-        // Watch, the Gateway's talk.mode). Earlier builds kept the last state under this key;
-        // drop it so nothing reads a stale value.
+        // Watch). Earlier builds kept the last state under this key; drop it so nothing reads
+        // a stale value.
         UserDefaults.standard.removeObject(forKey: "talk.enabled")
         self.locationService.setAuthorizationChangeHandler { [weak self] snapshot in
             guard let self else { return }
@@ -2312,20 +2327,15 @@ final class NodeAppModel {
         }
     }
 
-    private func startVoiceWakeSync(shouldContinue: @escaping @MainActor @Sendable () -> Bool = { true }) async {
-        guard shouldContinue() else { return }
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = Task { [weak self] in
-            guard let self else { return }
-
-            if !self.gatewayHealthMonitorDisabled {
-                await self.refreshWakeWordsFromGateway(shouldApply: shouldContinue)
-            }
-            guard shouldContinue() else { return }
-
-            guard let operatorRoute = await self.operatorGateway.currentRoute(), shouldContinue() else { return }
-            let subscription = await Self.makeOperatorEventSubscription(gateway: self.operatorGateway)
+    private func startOperatorEventSync(
+        subscription: GatewayServerEventSubscription,
+        operatorRoute: GatewayNodeSessionRoute,
+        shouldContinue: @escaping @MainActor @Sendable () -> Bool)
+    {
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = Task { [weak self] in
             defer { subscription.cancel() }
+            guard let self, shouldContinue() else { return }
             self.schedulePendingApprovalInboxRefresh(
                 expectedOperatorRoute: operatorRoute,
                 shouldContinue: shouldContinue)
@@ -2345,12 +2355,56 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "config.changed", "users.prefs.changed", "voicewake.changed", "talk.mode",
+            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
             }
         })
+    }
+
+    private func handleDesktopCommand(
+        _ payload: AnyCodable,
+        expectedOperatorRoute: GatewayNodeSessionRoute?,
+        shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
+    {
+        struct Command: Decodable {
+            let kind: String
+            let panel: String?
+            let open: Bool
+            let environmentId: String?
+        }
+        struct Payload: Decodable {
+            let command: Command
+            let sessionKey: String
+            let agentId: String
+        }
+        guard UIApplication.shared.applicationState == .active,
+              self.chatPresentation.isCurrent(appModel: self),
+              let model = self.chatPresentation.viewModel,
+              let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self),
+              decoded.command.kind == "panel", decoded.command.panel == "desktop",
+              !decoded.command.open ||
+              decoded.command.environmentId?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+              !decoded.agentId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return }
+        let intent = DesktopCommandPresentation(
+            sourceID: decoded.command.environmentId,
+            open: decoded.command.open,
+            sessionKey: decoded.sessionKey,
+            agentID: decoded.agentId,
+            authorityGeneration: self.operatorAuthorityGeneration)
+        guard intent.matches(model) else { return }
+        let presentationID = self.chatPresentation.presentationID
+        if let expectedOperatorRoute {
+            guard await self.operatorGateway.currentRoute() == expectedOperatorRoute,
+                  shouldContinue() else { return }
+        }
+        guard self.chatPresentation.presentationID == presentationID,
+              intent.authorityGeneration == self.operatorAuthorityGeneration,
+              intent.matches(model), UIApplication.shared.applicationState == .active
+        else { return }
+        self.pendingDesktopCommand = intent
     }
 
     func handleOperatorGatewayServerEvent(
@@ -2360,6 +2414,11 @@ final class NodeAppModel {
     {
         guard shouldContinue(), let payload = evt.payload else { return }
         switch evt.event {
+        case "ui.command":
+            await self.handleDesktopCommand(
+                payload,
+                expectedOperatorRoute: expectedOperatorRoute,
+                shouldContinue: shouldContinue)
         case "config.changed":
             struct Changed: Decodable { let changedPaths: [String] }
             // Logging verbosity cannot change the accent or the session route. For other
@@ -2385,52 +2444,60 @@ final class NodeAppModel {
             guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: Payload.self) else { return }
             let triggers = VoiceWakePreferences.sanitizeTriggerWords(decoded.triggers)
             VoiceWakePreferences.saveTriggerWords(triggers)
-        case "talk.mode":
-            guard let decoded = try? GatewayPayloadDecoding.decode(payload, as: TalkModeParams.self) else { return }
-            if self.talkMode.isEnabled != decoded.enabled {
-                self.setTalkEnabled(decoded.enabled)
-            }
         case "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested":
             await self.handleRequestedApprovalGatewayEvent(
                 payload,
                 expectedOperatorRoute: expectedOperatorRoute,
                 shouldContinue: shouldContinue)
         case "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved":
-            guard let approvalId = Self.execApprovalEventID(from: payload) else { return }
-            let approvalKind: ApprovalKind = switch evt.event {
-            case "plugin.approval.resolved": .plugin
-            case "openclaw.approval.resolved": .systemAgent
-            default: .exec
-            }
-            guard let context = await self.operatorRouteForExecApproval(
-                sourceReason: "resolved_event",
-                expectedOperatorRoute: expectedOperatorRoute,
-                shouldContinue: shouldContinue)
-            else {
-                self.appendPendingExecApprovalResolvedPush(ApprovalNotificationPrompt(
-                    approvalId: approvalId,
-                    gatewayDeviceId: nil,
-                    kind: approvalKind))
-                return
-            }
-            self.approvalInboxRefreshGeneration &+= 1
-            let reconciled = await handleExecApprovalResolvedForCurrentGateway(
-                approvalId: approvalId,
-                approvalKind: approvalKind,
-                routeContext: context,
-                shouldContinue: shouldContinue)
-            if !reconciled, shouldContinue() {
-                self.appendPendingExecApprovalResolvedPush(ApprovalNotificationPrompt(
-                    approvalId: approvalId,
-                    gatewayDeviceId: nil,
-                    kind: approvalKind))
-            }
-            self.schedulePendingApprovalInboxRefresh(
+            await self.handleResolvedApprovalGatewayEvent(
+                payload,
+                event: evt.event,
                 expectedOperatorRoute: expectedOperatorRoute,
                 shouldContinue: shouldContinue)
         default:
             return
         }
+    }
+
+    private func handleResolvedApprovalGatewayEvent(
+        _ payload: AnyCodable,
+        event: String,
+        expectedOperatorRoute: GatewayNodeSessionRoute?,
+        shouldContinue: @escaping @MainActor @Sendable () -> Bool) async
+    {
+        guard let approvalId = Self.execApprovalEventID(from: payload) else { return }
+        let approvalKind: ApprovalKind = switch event {
+        case "plugin.approval.resolved": .plugin
+        case "openclaw.approval.resolved": .systemAgent
+        default: .exec
+        }
+        guard let context = await self.operatorRouteForExecApproval(
+            sourceReason: "resolved_event",
+            expectedOperatorRoute: expectedOperatorRoute,
+            shouldContinue: shouldContinue)
+        else {
+            self.appendPendingExecApprovalResolvedPush(ApprovalNotificationPrompt(
+                approvalId: approvalId,
+                gatewayDeviceId: nil,
+                kind: approvalKind))
+            return
+        }
+        self.approvalInboxRefreshGeneration &+= 1
+        let reconciled = await handleExecApprovalResolvedForCurrentGateway(
+            approvalId: approvalId,
+            approvalKind: approvalKind,
+            routeContext: context,
+            shouldContinue: shouldContinue)
+        if !reconciled, shouldContinue() {
+            self.appendPendingExecApprovalResolvedPush(ApprovalNotificationPrompt(
+                approvalId: approvalId,
+                gatewayDeviceId: nil,
+                kind: approvalKind))
+        }
+        self.schedulePendingApprovalInboxRefresh(
+            expectedOperatorRoute: expectedOperatorRoute,
+            shouldContinue: shouldContinue)
     }
 
     private func handleRequestedApprovalGatewayEvent(
@@ -4193,8 +4260,8 @@ extension NodeAppModel {
         // Publish teardown through the shared barrier before returning. A replacement connect
         // must await old loop cleanup instead of racing this synchronous UI action.
         _ = self.beginGatewaySessionReset(chainingAfterExisting: true)
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "manual_disconnect")
         self.gatewayHealthMonitor.stop()
         self.setGatewayConnectionProgress(nil)
@@ -4260,8 +4327,8 @@ extension NodeAppModel {
         self.gatewayHealthMonitor.stop()
         self.connectedGatewayID = stableID
         self.talkMode.updateGatewayConnected(false)
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         LiveActivityManager.shared.endActivity(reason: "new_gateway_connect")
         self.mainSessionBaseKey = "main"
         self.gatewaySessionScope = nil
@@ -4790,11 +4857,15 @@ extension NodeAppModel {
             .iosAgentFinished, ifCurrentRoute: route) == true
         // Control UI pages build their URL when they appear after connect; admit the mount first.
         await self.refreshControlUiBasePath(stableID: stableID, routeGeneration: routeGeneration)
+        let subscription = await Self.makeOperatorEventSubscription(gateway: self.operatorGateway)
         guard await self.operatorGateway.currentRoute() == route,
               !self.isLocalGatewayFixtureEnabled,
               self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID),
               self.activeGatewayConnectConfig?.ingressAuthorization?.isCurrent() ?? true
-        else { return }
+        else {
+            subscription.cancel()
+            return
+        }
         self.operatorTalkConnectionGeneration &+= 1
         let talkConnectionGeneration = self.operatorTalkConnectionGeneration
         self.operatorTalkHydrationGeneration = talkConnectionGeneration
@@ -4803,6 +4874,15 @@ extension NodeAppModel {
                 self.operatorTalkHydrationGeneration = nil
             }
         }
+        let shouldContinue: @MainActor @Sendable () -> Bool = { [weak self] in
+            guard let self else { return false }
+            return self.operatorTalkConnectionGeneration == talkConnectionGeneration &&
+                self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
+        }
+        self.startOperatorEventSync(
+            subscription: subscription,
+            operatorRoute: route,
+            shouldContinue: shouldContinue)
         self.apply(
             .connected(GatewaySessionInfo(
                 supportsAgentFinished: supportsAgentFinished,
@@ -4818,11 +4898,6 @@ extension NodeAppModel {
         GatewayDiagnostics.log(
             "operator gateway connected host=\(url.host ?? "?") scheme=\(url.scheme ?? "?")")
 
-        let shouldContinue: @MainActor @Sendable () -> Bool = { [weak self] in
-            guard let self else { return false }
-            return self.operatorTalkConnectionGeneration == talkConnectionGeneration &&
-                self.isCurrentGatewayRoute(generation: routeGeneration, stableID: stableID)
-        }
         // Resolve an untouched address once, without delaying chat or reconnect hydration.
         if GatewaySettingsStore.loadGatewayRegistry().entries.contains(where: {
             GatewayStableIdentifier.matches($0.stableID, stableID) && $0.hasAutomaticAddressName
@@ -4869,8 +4944,9 @@ extension NodeAppModel {
         guard shouldContinue() else { return }
         await registerAPNsTokenIfNeeded(shouldContinue: shouldContinue)
         guard shouldContinue() else { return }
-        await self.startVoiceWakeSync(shouldContinue: shouldContinue)
-        guard shouldContinue() else { return }
+        Task { [weak self] in
+            await self?.refreshWakeWordsFromGateway(shouldApply: shouldContinue)
+        }
         self.startGatewayHealthMonitor()
         await self.prepareShareGatewayDeviceAuth(stableID: stableID, shouldContinue: shouldContinue)
     }
@@ -5586,10 +5662,12 @@ extension NodeAppModel {
             scopesAreExplicit: forceExplicitScopes,
             caps: [
                 OpenClawGatewayClientCapability.chatVideoUpload,
+                "ui-desktop-commands",
                 OpenClawGatewayClientCapability.agentKind,
                 OpenClawGatewayClientCapability.approvals,
                 OpenClawGatewayClientCapability.inlineWidgets,
                 OpenClawGatewayClientCapability.modelSelectionPolicy,
+                OpenClawGatewayClientCapability.sessionEditorAttachmentWarnings,
                 GatewayServerCapability.sessionScopedStreamDeltas.rawValue,
                 OpenClawGatewayClientCapability.ultrafast,
             ],
@@ -5608,6 +5686,7 @@ extension NodeAppModel {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
+        self.pendingDesktopCommand = nil
         if let current {
             if case .probe = self.pendingForegroundRecovery?.step { self.pendingForegroundRecovery = nil }
             if self.savedDrafts?.profile != current.profileID { self.savedDrafts = nil }
@@ -5623,6 +5702,7 @@ extension NodeAppModel {
         let connected = current != nil
         guard connected != (previous != nil) else { return }
         guard connected else {
+            self.chatPresentation.viewModel?.suspendDesktopHandoffs()
             self.isDesktopObserveAvailable = false
             Task { [weak self] in
                 await self?.syncWatchAppSnapshot(reason: "operator_offline")
@@ -5683,8 +5763,8 @@ extension NodeAppModel {
         self.nodeGatewayTask = nil
         self.operatorGatewayTask?.cancel()
         self.operatorGatewayTask = nil
-        self.voiceWakeSyncTask?.cancel()
-        self.voiceWakeSyncTask = nil
+        self.operatorEventTask?.cancel()
+        self.operatorEventTask = nil
         self.gatewayHealthMonitor.stop()
         LiveActivityManager.shared.endActivity(
             reason: screenshot ? "screenshot_fixture" : "apple_review_demo")
@@ -10249,6 +10329,7 @@ extension NodeAppModel {
     private func refreshWakeWordsFromGateway(
         shouldApply: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
+        guard shouldApply(), !self.gatewayHealthMonitorDisabled else { return }
         do {
             let data = try await operatorGateway.request(
                 method: "voicewake.get",

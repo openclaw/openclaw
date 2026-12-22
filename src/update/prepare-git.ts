@@ -12,7 +12,6 @@ import {
 } from "../infra/iroh-native-build.js";
 import { hasPackageScript, readPackageVersion } from "../infra/package-json.js";
 import { applyPathPrepend } from "../infra/path-prepend.js";
-import { readBuiltGatewayBuildId } from "../infra/update-git-runtime.js";
 import { resolveUpdateBuildManager } from "../infra/update-package-manager.js";
 import {
   prepareCandidateCommandEnv,
@@ -27,7 +26,7 @@ import { runsOnBun } from "./preflight.js";
 import { addGitCandidateWorktree } from "./target.js";
 
 export type PrepareResult =
-  | { ok: true; releaseRoot: string; buildId?: string; version: string }
+  | { ok: true; releaseRoot: string; version: string }
   | { ok: false; reason: string; stderrTail: string };
 
 const IROH_CRATE = "crates/openclaw-iroh-node";
@@ -258,8 +257,7 @@ export async function prepareGit(params: {
     if (!version) {
       throw new Error("Prepared release has no package version.");
     }
-    const buildId = await readBuiltGatewayBuildId(releaseRoot);
-    return { ok: true, releaseRoot, version, ...(buildId ? { buildId } : {}) };
+    return { ok: true, releaseRoot, version };
   } catch (error) {
     return { ok: false, reason, stderrTail: formatErrorMessage(error).slice(-8192) };
   } finally {

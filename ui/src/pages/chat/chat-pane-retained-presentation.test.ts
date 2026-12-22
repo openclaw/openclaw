@@ -1025,7 +1025,7 @@ describe("chat pane retained presentation lifecycle", () => {
           flush();
         }
         const state = pane.state;
-        const stop = vi.fn();
+        const stop = vi.fn().mockResolvedValue(undefined);
         const release = vi.fn();
         state.realtimeTalk.update({
           realtimeTalkSession: {

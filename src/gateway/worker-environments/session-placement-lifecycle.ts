@@ -1,7 +1,10 @@
+import type { SessionEntry } from "../../config/sessions/types.js";
+import type { CloudWorkerProfileConfig } from "../../config/types.cloud-workers.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import type { WorkerEnvironmentRecord } from "./environment-record.js";
+import { requiredSandboxDevicePlacementError } from "./placement-destination.js";
 import { assertMigratedPlacement } from "./placement-migration-guard.js";
 import type { WorkerEnvironmentPlacementFacts } from "./placement-read-projection.types.js";
 import type { WorkerSessionPlacementRecord } from "./placement-record.js";
@@ -22,6 +25,7 @@ import type {
   WorkerPlacementReclaimSourceCheck,
   WorkerPlacementRedispatch,
 } from "./service-contract.js";
+import { resolveWorkerRetryProfile } from "./service-validation.js";
 
 export type SessionWorkerPlacementContext = {
   workerEnvironmentService?: Pick<WorkerEnvironmentServiceContract, "get">;
@@ -425,6 +429,8 @@ export async function prepareSessionWorkerPlacementStop(params: {
 
 export async function ensureWorkerSessionPlacement(params: {
   request: WorkerPlacementDispatchRequest;
+  configuredProfile?: CloudWorkerProfileConfig;
+  sandbox?: SessionEntry["sandbox"];
   placements: Pick<WorkerSessionPlacementStore, "prepareSessionPlacement">;
   environments: { get(environmentId: string): WorkerEnvironmentRecord | undefined };
   dispatch: WorkerPlacementDispatchContract["dispatch"];
@@ -479,6 +485,14 @@ export async function ensureWorkerSessionPlacement(params: {
       const environment = placement.environmentId
         ? params.environments.get(placement.environmentId)
         : undefined;
+      const sandboxError = requiredSandboxDevicePlacementError(
+        params.sandbox,
+        environment?.providerId === DEVICE_WORKER_PROVIDER_ID,
+        request.requiredProfile,
+      );
+      if (sandboxError) {
+        throw new Error(sandboxError);
+      }
       if (!environment && placement.state === "failed" && placement.environmentId) {
         throw new Error(
           "The session's recorded worker profile is unavailable; repair its environment record before retrying. Its workspace will not be moved automatically.",
@@ -571,7 +585,11 @@ export async function ensureWorkerSessionPlacement(params: {
         ? {
             inheritedProfile: {
               providerId: previousEnvironment.providerId,
-              profileSnapshot: previousEnvironment.profileSnapshot,
+              profileSnapshot: resolveWorkerRetryProfile(previousEnvironment, {
+                configured: params.configuredProfile,
+                requiredProfile: request.requiredProfile,
+                sandboxExec: request.devicePlacement?.sandboxExec,
+              }),
             },
           }
         : {}),

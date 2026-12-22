@@ -169,23 +169,28 @@ export function limitCliForkReplayTurns<T extends CliReplayTurn>(
 export function selectCliResumeEntries(
   entries: SessionEntry[],
   binding: CliSessionBinding | undefined,
+  fork: boolean,
   localSessionId: string | undefined,
   lastOrdinaryReply: number | undefined,
   eligible: ReadonlySet<SessionEntry>,
   isRequesterInput: (entry: SessionMessageEntry) => boolean,
   modelRow: (entry: SessionEntry) => TranscriptModelRow | undefined,
 ): SessionEntry[] {
-  const start = resolveCliTranscriptResumeStart({
-    entries,
-    binding,
-    localSessionId,
-    lastOrdinaryReply,
-    windowStart: resolveResetWindowStart(entries),
-  });
+  const windowStart = resolveResetWindowStart(entries);
+  const start =
+    fork && !binding
+      ? windowStart
+      : resolveCliTranscriptResumeStart({
+          entries,
+          binding,
+          localSessionId,
+          lastOrdinaryReply,
+          windowStart,
+        });
   if (start === undefined) {
     return [];
   }
-  if (!binding?.forkNextResume) {
+  if (!fork) {
     return entries.slice(start);
   }
 

@@ -1,6 +1,6 @@
 {
   "name": "@openclaw/crabbox-provider",
-  "version": "2026.12.14",
+  "version": "2026.12.17",
   "private": true,
   "description": "OpenClaw cloud worker provider backed by the Crabbox CLI",
   "type": "module",
@@ -40,6 +40,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.5",
-    "solid-js": "2.0.5"
+    "solid-js": "2.0.5",
+    "yaml": "2.9.1"
   }
 }

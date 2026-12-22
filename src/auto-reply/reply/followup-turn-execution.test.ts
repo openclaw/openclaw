@@ -15,6 +15,7 @@ import {
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
+import { buildInboundUserContext, formatThreadStarterNote } from "./inbound-meta.js";
 import { createQueueCase } from "./queue.case.test-support.js";
 import { clearFollowupQueue } from "./queue/state.js";
 import { bindQueuedGroupHistory } from "./queue/types.js";
@@ -99,7 +100,7 @@ describe("executeFollowupTurn queue overflow notice", () => {
 });
 
 describe("executeFollowupTurn", () => {
-  it("consumes single-source history through its claim after preparation", async () => {
+  it.each(["edit", "failure", "delete"])("keeps history on queued opener %s", async (action) => {
     const q = createQueueCase({ mode: "followup", debounceMs: 0 });
     let body = "Thursday";
     let rowsAtClose: number | undefined;
@@ -117,8 +118,28 @@ describe("executeFollowupTurn", () => {
     source.run.sessionKey = q.key;
     source.run.sessionId = q.key;
     const ownBlock = "Thursday\nDock 3";
+    const info = buildInboundUserContext({ ChatType: "group", ThreadLabel: "Port 3000" }).text;
+    const opener = formatThreadStarterNote("Port 3000");
+    source.turnAdoptionLifecycle = {
+      admission: "exclusive",
+      onAdopted: () => {},
+      queuedThreadStarter: {
+        body: "Port 3000",
+        label: "Port 3000",
+        read: async () => {
+          if (action === "delete") {
+            return { body: null, label: "Slack thread #room" };
+          }
+          if (action === "failure") {
+            throw new Error("opener unavailable");
+          }
+          return { body: "Port 4000", label: "Port 4000" };
+        },
+      },
+    };
     source.currentInboundContext = {
-      text: ownBlock + "\n\nRetired goal",
+      text: [info, ownBlock, opener, "Retired goal"].join("\n\n"),
+      fragments: [info, ownBlock, opener].map((text) => ({ kind: "conversation-data", text })),
       injectedGoalContexts: ["Retired goal"],
     };
     bindQueuedGroupHistory(source, {
@@ -130,7 +151,7 @@ describe("executeFollowupTurn", () => {
         line: entry.body,
         editable: { entry, format: (value: string) => value },
       })),
-      carried: [],
+      carried: [{ senderIds: ["Jo"], line: "Earlier note" }],
       spare: 0,
       ownBlock,
       retainQueuedRows: (pending, until) => {
@@ -165,8 +186,22 @@ describe("executeFollowupTurn", () => {
       const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
       expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
       expect(rowsAtClose).toBe(0);
-      expect(input.currentInboundContext?.text).toMatch(/^Friday\nDock 3[\s\S]+Late notice/);
-      expect(input.currentInboundContext?.text).not.toContain("Retired goal");
+      const context = input.currentInboundContext;
+      expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const failed = action === "failure";
+      const expected = failed ? "Port 3000" : "Port 4000";
+      for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
+        expect(view).toContain("Earlier note");
+        if (action === "delete") {
+          expect(view).not.toContain("[Thread starter");
+          expect(view).toContain('"thread_label":"Slack thread #room"');
+        } else {
+          expect(view).toContain(formatThreadStarterNote(expected));
+          expect(view).toContain(`"thread_label":"${expected}"`);
+        }
+        expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
+      }
+      expect(context?.text).not.toContain("Retired goal");
     } finally {
       clearFollowupQueue(q.key, "reset");
     }

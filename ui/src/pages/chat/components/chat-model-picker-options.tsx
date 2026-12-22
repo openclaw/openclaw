@@ -168,6 +168,10 @@ function optionPresentation(options: ModelPresentationProps) {
         : "";
   return {
     selected,
+    audioLabel:
+      options.entry.supportsAudio && !options.entry.disabled
+        ? t("chat.modelControls.audioInput")
+        : "",
     context: contextOption ? context : undefined,
     modelLabel,
     runtimeLabel,
@@ -397,6 +401,7 @@ function ModelOptionButton(
         props.presentation.runtimeLabel,
         props.presentation.accessibleStatus,
         props.presentation.chatOnlyHelp,
+        props.presentation.audioLabel,
       ]
         .filter(Boolean)
         .join(". ")}
@@ -442,6 +447,11 @@ function ModelOptionButton(
           <Show when={props.entry.isDefault}>
             <span class="chat-controls__model-state-label chat-controls__model-state-label--default">
               {defaultLabel()}
+            </span>
+          </Show>
+          <Show when={props.presentation.audioLabel}>
+            <span class="chat-controls__model-state-label chat-controls__model-state-label--audio">
+              {props.presentation.audioLabel}
             </span>
           </Show>
           <Show when={props.entry.supportsTools === false}>
