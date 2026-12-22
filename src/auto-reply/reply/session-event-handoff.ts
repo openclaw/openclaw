@@ -34,6 +34,10 @@ import {
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import {
+  getGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
+} from "../../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { isCronSessionKey, normalizeAccountId } from "../../routing/session-key.js";
 import { chatRef } from "../../sessions/chat-ref.js";
@@ -1046,12 +1050,18 @@ export function enqueueSessionEventForHost(
     finish();
     return settled.then(() => undefined);
   };
+  const resolveGatewayContext =
+    options.expectedTarget && getGatewayContextResolver(options.expectedTarget);
+  const executeOnTargetGateway = () =>
+    resolveGatewayContext
+      ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, execute)
+      : execute();
   void runWithoutOwnedSessionTranscriptWrites(() =>
     runWithGatewayDetachedWorkContinuation(async () => {
       admissionStarted = true;
       const runOutsideAdmittedTurnScopes = await loadTurnReadmission();
       return runOutsideAdmittedTurnScopes(() =>
-        execute()
+        executeOnTargetGateway()
           .catch(settleExecutionFailure)
           .finally(() => generationLease?.release()),
       );
