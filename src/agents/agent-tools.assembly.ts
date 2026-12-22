@@ -134,7 +134,7 @@ export function* assembleOpenClawCodingTools(
         options?.config,
         undefined,
         undefined,
-        resolveAgentToolSearchOverride(options?.config, agentId),
+        resolveAgentToolSearchOverride(options?.config, executionAgentId),
       );
   const toolSearchControlsEnabled =
     options?.includeToolSearchControls === true && toolSearchConfig.enabled;

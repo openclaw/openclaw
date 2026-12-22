@@ -2,6 +2,7 @@ import type { AgentProfileV2Origin } from "agentprofiles";
 import type { AgentToolSurfacePresentation } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { tryResolveAgentOperationAgentId } from "./agent-scope-config.js";
 import { getActiveAgentRingZeroTools } from "./agent-tools.ring-zero-context.js";
 import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
@@ -44,6 +45,12 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
       (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
     );
   const runtimeConfig = selectLiveRuntimeConfig(params.config);
+  const owner =
+    params.agentId ??
+    parseAgentSessionKey(params.sessionKey)?.agentId ??
+    (runtimeConfig && tryResolveAgentOperationAgentId(runtimeConfig));
+  const agentToolSearch = resolveAgentToolSearchOverride(runtimeConfig, owner);
+  const agentId = agentToolSearch === undefined ? params.agentId : owner;
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
     : resolveBuiltInModelProfile(
@@ -54,7 +61,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
           runtime: "embedded",
           task: "chat",
         },
-        resolveModelProfileSelection(runtimeConfig, params.agentId),
+        resolveModelProfileSelection(runtimeConfig, agentId),
       );
   const selectedToolConfig = selectAgentToolSurfaceRuntimeConfig(
     params,
@@ -76,7 +83,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const codeModeLimitAdjustments: CodeModeLimitAdjustment[] = [];
   const codeModeConfig = resolveCodeModeConfig(
     params.config,
-    params.agentId,
+    agentId,
     params.modelProvider && params.modelId
       ? { provider: params.modelProvider, modelId: params.modelId }
       : undefined,
@@ -105,12 +112,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
       ? Object.freeze(profileToolSearchDefaultsSchema.parse(toolSearch.defaults))
       : toolSearch.defaults;
   const toolSearchLimitAdjustments: ToolSearchLimitAdjustment[] = [];
-  const enabledOverride = disablesToolSearch
-    ? undefined
-    : resolveAgentToolSearchOverride(
-        runtimeConfig,
-        params.agentId ?? parseAgentSessionKey(params.sessionKey)?.agentId,
-      );
+  const enabledOverride = disablesToolSearch ? undefined : agentToolSearch;
   const toolSearchConfig = resolveToolSearchConfig(
     toolSearchRuntimeConfig,
     toolSearchDefaults,
