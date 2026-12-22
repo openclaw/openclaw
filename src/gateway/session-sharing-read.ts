@@ -1,4 +1,5 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { assertAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
@@ -552,13 +553,14 @@ export function prepareProjectedSessionSharing(params: {
 export function createSessionListEntryFilter(
   params: Pick<SessionSharingRoleParams, "cfg" | "client"> & {
     membership?: ReadonlySet<string>;
+    pluginOwnerId?: string;
   },
   isCreator?: ReturnType<typeof prepareSessionCreatorProfile>,
   prepared?: { sessionCap: ReturnType<typeof operatorSessionCap> },
 ):
   | ((
       sessionKey: string | undefined,
-      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito">,
+      entry: Pick<SessionEntry, "createdActor" | "visibility" | "incognito" | "pluginOwnerId">,
       isMember?: boolean,
     ) => boolean)
   | undefined {
@@ -568,10 +570,21 @@ export function createSessionListEntryFilter(
     return undefined;
   }
   if (!identity) {
-    return isNamedOperatorRoleEnforcementEnabled(params.cfg) &&
-      !isSessionSharingOwnerEquivalent(params.client, operatorActor)
-      ? () => false
-      : undefined;
+    if (
+      !isNamedOperatorRoleEnforcementEnabled(params.cfg) ||
+      isSessionSharingOwnerEquivalent(params.client, operatorActor)
+    ) {
+      return undefined;
+    }
+    const pluginOwnerId = normalizeOptionalString(params.pluginOwnerId);
+    if (!pluginOwnerId) {
+      return () => false;
+    }
+    return (sessionKey, entry) =>
+      normalizeOptionalString(entry.pluginOwnerId) === pluginOwnerId &&
+      entry.createdActor?.type !== "human" &&
+      entry.incognito !== true &&
+      !isIncognitoSessionKey(sessionKey);
   }
   const sessionCap = prepared
     ? prepared.sessionCap
