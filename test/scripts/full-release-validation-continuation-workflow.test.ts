@@ -419,6 +419,11 @@ describe("full release same-parent recovery workflow", () => {
     for (const jobName of ["watch", "summary", "release_execution_plan", "evidence_reuse"]) {
       const job = jobName === "watch" ? watcher.jobs.watch : workflow.jobs[jobName];
       assert(job);
+      if (jobName !== "watch") {
+        expect(step(jobName, "Install qualification verifier dependencies").run, jobName).toBe(
+          "pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts",
+        );
+      }
       const summary = jobName === "summary";
       const expectedCheckout = verifierCheckedOut && !(summary && sameSha);
       const verifierRoot = expectedCheckout ? "/workspace/qualification-verifier" : "/workspace";

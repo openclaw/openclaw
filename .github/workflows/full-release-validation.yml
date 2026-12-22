@@ -1122,7 +1122,7 @@ jobs:
         working-directory: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || 'workflow' }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: &install_qualification_verifier pnpm install --filter openclaw... --fail-if-no-match --frozen-lockfile --prefer-offline --ignore-scripts
 
       - name: Download publication admission for reuse budgeting
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -2522,7 +2522,7 @@ jobs:
         working-directory: ${{ needs.resolve_target.result == 'success' && fromJSON(needs.resolve_target.outputs.source_admission_json || '{}').qualificationAdmission != null && 'qualification-verifier' || '.' }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_qualification_verifier
 
       - name: Prepare immutable release execution plan inputs
         id: plan_inputs
@@ -2992,7 +2992,7 @@ jobs:
         working-directory: ${{ env.QUALIFICATION_VERIFIER_SUBDIR }}
         env:
           CI: "true"
-        run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+        run: *install_qualification_verifier
 
       - name: Select newest compatible release state artifacts
         id: selected_state
