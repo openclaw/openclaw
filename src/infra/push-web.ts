@@ -102,7 +102,18 @@ const lookupWebPushEndpoint: LookupFunction = (hostname, options, callback) => {
   );
 };
 
-const webPushEndpointAgent = new https.Agent({ keepAlive: true, lookup: lookupWebPushEndpoint });
+// Push services and NAT gateways can drop an idle keep-alive connection without the client seeing
+// it; the next POST on that pooled socket then fails with ECONNRESET. Replaying the POST is unsafe
+// (the service may already have accepted it), so pooled sockets are closed before they can go
+// stale: the agent timeout destroys a free socket that sat idle this long, and in-flight requests
+// keep their own timeout handling.
+const WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS = 15_000;
+
+const webPushEndpointAgent = new https.Agent({
+  keepAlive: true,
+  timeout: WEB_PUSH_IDLE_SOCKET_TIMEOUT_MS,
+  lookup: lookupWebPushEndpoint,
+});
 
 function assertLegacyWebPushMigrationComplete(baseDir?: string): void {
   const stateDir = baseDir ?? resolveStateDir();

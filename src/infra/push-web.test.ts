@@ -795,6 +795,19 @@ describe("sending", () => {
     }
   });
 
+  it("closes idle pooled push connections instead of replaying a failed send", async () => {
+    const selected = await registerSubscription("https://push.example.com/idle");
+    const send = await prepareWebPushNotificationSender(tmpDir);
+    sendNotification.mockRejectedValueOnce(
+      Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+    );
+    const [result] = await send({ subscriptions: [selected], payload: { title: "Idle" } });
+    expect(result).toMatchObject({ ok: false, subscriptionId: selected.subscriptionId });
+    expect(sendNotification).toHaveBeenCalledOnce();
+    const options = sendNotification.mock.calls[0]?.[2] as { agent?: https.Agent } | undefined;
+    expect(options?.agent?.options).toMatchObject({ keepAlive: true, timeout: 15_000 });
+  });
+
   it("sends a bounded high-urgency notification only to selected subscriptions", async () => {
     const selected = await registerSubscription("https://push.example.com/selected");
     await registerSubscription("https://push.example.com/not-selected");
