@@ -7,6 +7,7 @@ import {
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import {
   createConfigIO,
+  mutateConfigFile,
   readConfigFileSnapshotForWrite,
   replaceConfigFile,
   resolveConfigSnapshotHash,
@@ -45,7 +46,8 @@ import { holdGatewayPolicyResponse } from "../server/ws-policy-close.js";
 import { resolveSharedGatewaySessionGeneration } from "../server/ws-shared-generation.js";
 import { replyWithBillingRouteWarnings } from "./config-write-reply.js";
 import { parseRestartRequestParams } from "./restart-request.js";
-import type { GatewayRequestContext, RespondFn } from "./types.js";
+import { readGatewayRequestMutationAuthority } from "./session-mutation-guards.js";
+import type { GatewayRequestContext, GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
 type ConfigWriteSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshotForWrite>>["snapshot"];
 type ConfigWriteOptions = Awaited<
@@ -316,6 +318,36 @@ async function collectConfigWriteBillingRouteWarnings(params: {
     params.context?.logGateway?.warn(`billing route comparison skipped: ${String(error)}`);
     return [];
   }
+}
+
+export async function commitInstalledWebSearchProvider(
+  invocation: GatewayRequestHandlerOptions,
+  expectedConfig: OpenClawConfig,
+  provider: string,
+): Promise<boolean> {
+  const application = createRuntimeConfigWriteApplication(
+    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+  );
+  const authority = readGatewayRequestMutationAuthority(invocation);
+  await mutateConfigFile({
+    afterWrite: { mode: "auto" },
+    writeOptions: attachRuntimeConfigWriteApplication(
+      { assertConfigPathForWrite: authority.assertCurrent },
+      application,
+    ),
+    mutate(draft) {
+      const search = (((draft.tools ??= {}).web ??= {}).search ??= {});
+      if (
+        invocation.context.getRuntimeConfig() !== expectedConfig ||
+        search.provider ||
+        search.enabled === false
+      ) {
+        throw new Error("Search settings changed during installation.");
+      }
+      search.provider = provider;
+    },
+  });
+  return application.claimed && (await application.result) === "applied";
 }
 
 /** Persists a gateway config write and returns follow-up work that must run after response. */
