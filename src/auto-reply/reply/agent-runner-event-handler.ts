@@ -16,6 +16,7 @@ import {
   formatCompactionModelRef,
   deliverCompactionNoticePayload as deliverNotice,
 } from "./compaction-notice.js";
+import { resolveSessionReplyMessageId } from "./reply-message-id.js";
 
 const agentCompactionLog = createSubsystemLogger("auto-reply/compaction");
 const CODEX_APP_SERVER_COMPACTION_BACKEND = "codex-app-server";
@@ -44,8 +45,7 @@ export function createAgentRunEventHandler(params: {
     params.turn.opts?.allowProgressCallbacksWhenSourceDeliverySuppressed !== true;
 
   let modelWaitText: string | undefined;
-  const currentMessageId =
-    params.turn.sessionCtx.MessageSidFull ?? params.turn.sessionCtx.MessageSid;
+  const currentMessageId = resolveSessionReplyMessageId(params.turn.sessionCtx);
   const deliverCompactionNoticePayload = async (noticePayload: ReplyPayload, label: string) => {
     await deliverNotice(
       noticePayload,
