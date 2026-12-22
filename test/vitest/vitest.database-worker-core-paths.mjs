@@ -172,6 +172,7 @@ export const databaseWorkerCoreTestFiles = [
   "src/trajectory/command-export.test.ts",
   "src/trajectory/runtime-retention.sqlite.test.ts",
   "src/trajectory/runtime-store.sqlite.test.ts",
+  "src/trajectory/runtime-store.postgres.test.ts",
   "src/state/openclaw-agent-db.checkonce.test.ts",
   "src/state/openclaw-agent-db.integrity-cache.test.ts",
   "src/state/openclaw-database-preflight.startup-integrity.test.ts",

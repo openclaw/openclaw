@@ -371,16 +371,19 @@ function prepareSqliteTrajectoryRuntimeWindow(
         events.select((row) => row.fn.max<number>("seq").as("seq")).as("lastSeq"),
         events
           .select((row) =>
-            row.fn
-              .sum<number>(
-                row(
-                  row.fn.coalesce(
-                    "event_utf8_bytes",
-                    row.fn<number>("octet_length", ["event_json"]),
+            row
+              .cast<number>(
+                row.fn.sum(
+                  row(
+                    row.fn.coalesce(
+                      "event_utf8_bytes",
+                      row.fn<number>("octet_length", ["event_json"]),
+                    ),
+                    "+",
+                    1,
                   ),
-                  "+",
-                  1,
                 ),
+                "bigint",
               )
               .as("bytes"),
           )
