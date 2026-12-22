@@ -192,7 +192,7 @@ export async function prepareEmbeddedAccessProgramGuard(
     assertOperatorAccessProgramAllowed(readRunOperatorAuthority(attempt), program);
   assertRole();
   if (program === undefined || program === "standard") {
-    return assertRole;
+    return undefined;
   }
   const readPrograms = await prepareAttemptAccessPrograms({
     ...attempt,

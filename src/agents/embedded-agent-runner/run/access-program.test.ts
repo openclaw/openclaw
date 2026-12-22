@@ -190,10 +190,10 @@ it("enforces restricted-role grants for defaults without overriding explicit Sta
     );
     await expect(
       prepareEmbeddedAccessProgramGuard({ ...attempt, cyberAccessProgram: "standard" }, configured),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
     await expect(
       prepareEmbeddedAccessProgramGuard(attempt, { accessPrograms: {} }),
-    ).resolves.toBeTypeOf("function");
+    ).resolves.toBeUndefined();
   } finally {
     admission.close();
   }
