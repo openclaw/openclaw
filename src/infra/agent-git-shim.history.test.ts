@@ -593,6 +593,15 @@ if ${probe} 3<${quoteCliArg(path.join(base, ".git"))}; then echo free; else echo
     expect(git(linked, ["branch", "--show-current"]).trim()).toBe("attached");
     git(linked, ["switch", "--detach", parent]);
     await check(["switch", "-c", "implicit"], "free");
+    const guarded = ["switch", "--no-overwrite-ignore", "--no-recurse-submodules", "--no-track"];
+    git(linked, ["switch", "--detach", parent]);
+    await check([...guarded, "-c", "guarded", head], "held");
+    expect(git(linked, ["rev-parse", "guarded"]).trim()).toBe(head);
+    await check([...guarded, "-c", "guarded-attached", parent], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check(["switch", "--no-track", "--create", "guarded-same", parent], "free");
+    git(linked, ["switch", "--detach", parent]);
+    await check([...guarded, "-q", "-c", "guarded-quiet", head], "free");
   }),
 );
 

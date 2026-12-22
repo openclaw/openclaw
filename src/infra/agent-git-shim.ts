@@ -1148,15 +1148,22 @@ detached_target() {
   checkout_target=$3
 }
 branch_start() {
-  shift "$global_count"
-  [ "$#" = 4 ] || return 1
-  case $1:$2 in
+  case $command in switch|checkout) ;; *) return 1 ;; esac
+  shift "$((global_count + 1))"
+  while [ "$#" -gt 3 ]; do
+    case $command:$1 in
+      switch:--no-overwrite-ignore|switch:--no-recurse-submodules|switch:--no-track) shift ;;
+      *) return 1 ;;
+    esac
+  done
+  [ "$#" = 3 ] || return 1
+  case $command:$1 in
     switch:-c|switch:--create|checkout:-b) ;;
     *) return 1 ;;
   esac
-  case $3 in ''|-*) return 1 ;; esac
-  case $4 in ''|-*|HEAD|@) return 1 ;; esac
-  branch_name=$3 branch_tip=$4 revision=$4^{commit}
+  case $2 in ''|-*) return 1 ;; esac
+  case $3 in ''|-*|HEAD|@) return 1 ;; esac
+  branch_name=$2 branch_tip=$3 revision=$3^{commit}
 }
 prepare_checkout_blobs() {
   [ -z "\${GIT_NO_LAZY_FETCH:-}" ] || return 0
