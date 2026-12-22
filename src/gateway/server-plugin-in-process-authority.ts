@@ -204,9 +204,20 @@ export function captureOperatorToolGatewayContinuationContextInternal(
       const continuationScope = runWithOperatorToolGatewayCleanupContext(() => ({
         ...getPluginRuntimeGatewayRequestScope(),
         client: captured
-          ? mergePluginRuntimeClientInternal(resolved.client, {
-              operatorRunAuthority: captured.authority,
-            })
+          ? mergePluginRuntimeClientInternal(
+              resolved.client,
+              {
+                operatorRunAuthority: captured.authority,
+                operatorRoleActor: resolveGatewayOperatorRoleActor(resolved.client) ?? {
+                  kind: "operator",
+                  profileId: captured.authority.profileId,
+                },
+              },
+              intersectOperatorScopes(
+                resolved.client.connect.scopes ?? [],
+                captured.authority.scopes,
+              ),
+            )
           : resolved.client,
         context: resolved.context,
         resolveGatewayContext,
