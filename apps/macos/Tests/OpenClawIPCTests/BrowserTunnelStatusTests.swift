@@ -122,6 +122,10 @@ private actor StatusEndpoint: OpenClawIDNodeEndpoint {
 }
 
 private struct StatusConnection: OpenClawIDNodeConnection {
+    func receivedDatagrams() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+
     func openBi() throws -> any OpenClawIDNodeStream {
         Issue.record("Status must not open a native application stream")
         throw OpenClawIDNodeTransportError.closed

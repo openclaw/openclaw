@@ -570,6 +570,10 @@ private actor NodeTestEndpoint: OpenClawIDNodeEndpoint {
 
 private struct NodeTestConnection: OpenClawIDNodeConnection {
     let stream: any OpenClawIDNodeStream
+    func receivedDatagrams() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+
     func openBi() async throws -> any OpenClawIDNodeStream {
         self.stream
     }
@@ -705,6 +709,10 @@ private actor NodeKeySequence {
 
 private struct NodeClosedConnection: OpenClawIDNodeConnection {
     let code: Int64
+    func receivedDatagrams() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
+
     func openBi() async throws -> any OpenClawIDNodeStream {
         throw OpenClawIDNodeTransportError.closed
     }
@@ -729,6 +737,10 @@ private actor NodeOverlappingConnection: OpenClawIDNodeConnection {
     init(blockOpen: Bool = false, closeCode: Int64? = nil) {
         self.blockOpen = blockOpen
         self.closeCode = closeCode
+    }
+
+    func receivedDatagrams() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
     }
 
     func openBi() async throws -> any OpenClawIDNodeStream {
@@ -801,6 +813,10 @@ private actor NodeRevokedConnection: OpenClawIDNodeConnection {
     nonisolated let watching = NodeTestWaiter<Void>()
     nonisolated let revoke = NodeTestWaiter<Void>()
     private var waits = 0
+
+    func receivedDatagrams() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+    }
 
     func openBi() -> any OpenClawIDNodeStream {
         NodeTestStream(input: Data())

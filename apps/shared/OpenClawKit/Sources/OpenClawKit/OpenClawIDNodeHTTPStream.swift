@@ -1,7 +1,7 @@
 import Foundation
 
 public actor OpenClawIDNodeHTTPStream {
-    private let tunnel: OpenClawIDNodeTunnel
+    private let clock: OpenClawIDNodeClock
     private let reader: OpenClawIDNodeFrameReader
     private let stream: any OpenClawIDNodeStream
     private var head: Task<OpenClawIDNodeTunnelCodec.ResponseHead, Error>?
@@ -9,8 +9,8 @@ public actor OpenClawIDNodeHTTPStream {
     private var finishedBody = false
     private var canceled = false
 
-    private init(tunnel: OpenClawIDNodeTunnel, stream: any OpenClawIDNodeStream) {
-        self.tunnel = tunnel
+    private init(clock: OpenClawIDNodeClock, stream: any OpenClawIDNodeStream) {
+        self.clock = clock
         self.stream = stream
         self.reader = OpenClawIDNodeFrameReader(stream: stream)
     }
@@ -22,8 +22,8 @@ public actor OpenClawIDNodeHTTPStream {
         let bytes = try OpenClawIDNodeTunnelCodec.requestHead(path: path, headers: headers, method: method)
         let stream = try await tunnel.openStream()
         do {
-            try await openClawIDNodeDeadline(.seconds(10), clock: .init()) { try await stream.write(bytes) }
-            return OpenClawIDNodeHTTPStream(tunnel: tunnel, stream: stream)
+            try await openClawIDNodeDeadline(.seconds(10), clock: tunnel.clock) { try await stream.write(bytes) }
+            return OpenClawIDNodeHTTPStream(clock: tunnel.clock, stream: stream)
         } catch {
             await stream.reset(code: 4)
             await stream.stop(code: 4)
@@ -36,10 +36,11 @@ public actor OpenClawIDNodeHTTPStream {
         let frame = try OpenClawIDNodeTunnelCodec.frame(bytes, limit: OpenClawIDNodeTunnelProtocol.maximumHTTPDataBytes)
         let previous = self.writer
         let stream = self.stream
+        let clock = self.clock
         let task = Task {
             if let previous { try await previous.value }
             try Task.checkCancellation()
-            try await openClawIDNodeDeadline(.seconds(120), clock: .init()) { try await stream.write(frame) }
+            try await openClawIDNodeDeadline(.seconds(120), clock: clock) { try await stream.write(frame) }
         }
         self.writer = task
         do {
@@ -67,15 +68,14 @@ public actor OpenClawIDNodeHTTPStream {
         guard !self.canceled else { throw OpenClawIDNodeTransportError.closed }
         if let head = self.head { return try await self.waitForHead(head) }
         let reader = self.reader
-        let tunnel = self.tunnel
+        let clock = self.clock
         let task = Task {
-            try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
+            try await openClawIDNodeDeadline(.seconds(120), clock: clock) {
                 guard let bytes = try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHeadBytes) else {
                     throw OpenClawIDNodeTransportError.truncatedFrame
                 }
                 let response = try OpenClawIDNodeTunnelCodec.responseHead(bytes)
                 guard response.status != 101 else { throw OpenClawIDNodeTransportError.invalidHead }
-                await tunnel.received()
                 return response
             }
         }
@@ -105,11 +105,9 @@ public actor OpenClawIDNodeHTTPStream {
         _ = try await self.responseHead()
         let reader = self.reader
         do {
-            let bytes = try await openClawIDNodeDeadline(.seconds(120), clock: .init()) {
+            return try await openClawIDNodeDeadline(.seconds(120), clock: self.clock) {
                 try await reader.next(limit: OpenClawIDNodeTunnelProtocol.maximumHTTPDataBytes)
             }
-            if bytes != nil { await self.tunnel.received() }
-            return bytes
         } catch {
             await self.cancel()
             throw error

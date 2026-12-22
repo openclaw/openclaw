@@ -126,6 +126,56 @@ async fn direct_alpn_streams_and_full_range_close_codes() {
 }
 
 #[tokio::test]
+async fn received_datagrams_follow_the_peer_and_ignore_local_sends() {
+    let (ready, server) = std::sync::mpsc::channel();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (frozen, freeze) = tokio::sync::oneshot::channel();
+    // The peer's runtime stops being driven without closing anything, like a killed process.
+    let peer = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let held = runtime.block_on(async {
+            let server = endpoint(1).await;
+            ready.send((server.id(), loopback(&server))).unwrap();
+            let conn = server.accept().await.unwrap().unwrap();
+            stopped.await.unwrap();
+            (server, conn)
+        });
+        frozen.send(()).unwrap();
+        released.recv().unwrap();
+        runtime.block_on(held.0.shutdown());
+    });
+    let (id, addrs) = server.recv().unwrap();
+    let client = endpoint(2).await;
+    let conn = bounded(client.connect(id, ALPN.to_vec(), None, addrs, None))
+        .await
+        .unwrap();
+    // No stream is open: only keep-alive acknowledgements can raise the count.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let idle = conn.received_datagrams();
+    bounded(async {
+        while conn.received_datagrams() < idle + 2 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+    stop.send(()).unwrap();
+    freeze.await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let last = conn.received_datagrams();
+    let stream = conn.open_bi(None).await.unwrap();
+    stream.send.write(vec![0; 4096]).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(conn.received_datagrams(), last);
+    bounded(client.shutdown()).await;
+    release.send(()).unwrap();
+    peer.join().unwrap();
+}
+
+#[tokio::test]
 async fn stop_reset_and_shutdown_interrupt_blocked_operations() {
     let (server, client, conn, accepted) = pair(ALPN).await;
     let (local, peer) = streams(&conn, &accepted).await;
