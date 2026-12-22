@@ -346,6 +346,13 @@ TimeoutStopSec=90
 Use `330` for the full drain at the cost of slower shutdowns. Then run
 `sudo systemctl daemon-reload`.
 
+### distrobox and Toolbx
+
+When a distrobox or Toolbx container shares the host's systemd user manager, a
+service installed inside it would run on the host. OpenClaw refuses a fresh install
+there without a wrapper;
+[run the Gateway or node in the container, or install on the host](/cli/gateway/service#inside-distrobox-or-toolbx) instead.
+
 ## Memory pressure and OOM kills
 
 ### Agent exec resource isolation

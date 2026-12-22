@@ -53,6 +53,13 @@ type SubagentForkedTurnOutcome = {
   runId: string;
   readOnly?: boolean;
   source?: SubagentForkedTurnSource;
+  /** The model the fork ran on. */
+  model?: { provider: string; model: string };
+  /**
+   * Set when the fork ran on the agent's default model because the chat's model runs only in a
+   * plugin agent runtime.
+   */
+  fallback?: "runtime-only-chat-model";
 } & ({ ok: true; text?: string } | { ok: false; error: unknown; cancelled: boolean });
 
 export type SubagentForkedTurnParams<T> = {

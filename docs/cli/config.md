@@ -173,7 +173,7 @@ Exec-provider checks inspect the host where the CLI runs. Run `config validate` 
 </Note>
 
 <Note>
-If validation is already failing, start with `openclaw configure` or `openclaw doctor --fix`. `openclaw chat` does not bypass the invalid-config guard.
+For syntax errors, edit the file or check nearby `.last-good` and `.bak` copies. Save the broken file before restoring one. Run `openclaw config validate` again before using `openclaw chat`.
 </Note>
 
 Provider and runtime `params` bags accept any keys, so validation cannot check provider-specific parameter names or values. Check the provider docs.

@@ -311,6 +311,10 @@ export function resolveFailureAlert(
   const to =
     normalizeOptionalString(route?.to) ??
     (routeUsesPrimaryChannel ? primaryAnnounceRoute?.to : undefined);
+  // The primary webhook already reports errors. Suppress only after resolving overrides.
+  if (mode === "webhook" && primaryRoute?.mode === "webhook" && to === primaryRoute.to) {
+    return null;
+  }
   const explicitThread =
     mode === "announce" ? normalizeOptionalThreadValue(route?.threadId) : undefined;
   const match = routeUsesPrimaryChannel
@@ -424,6 +428,23 @@ export function retargetFailureDelivery(
   const clearAlert = clearAccount("failureAlert");
   if (clearAlert) {
     patch = { ...patch, failureAlert: { ...requested.failureAlert, accountId: null } };
+  }
+  const alert = patch.failureAlert;
+  if (
+    alert &&
+    ("mode" in alert || "channel" in alert) &&
+    !("to" in alert) &&
+    previous.failureAlert &&
+    next.failureAlert &&
+    next.failureAlert.to
+  ) {
+    const before = previous.failureAlert.mode ?? resolveFailureAlert(state, previous)?.mode;
+    const after = next.failureAlert.mode ?? resolveFailureAlert(state, next)?.mode;
+    if (before !== after) {
+      const failureAlert = { ...alert, to: null };
+      next.failureAlert = mergeCronFailureAlert(next.failureAlert, failureAlert);
+      patch = { ...patch, failureAlert };
+    }
   }
   const direct =
     (clearNested || clearAlert) &&

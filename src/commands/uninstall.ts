@@ -95,7 +95,7 @@ export async function uninstallCommand(runtime: RuntimeEnv, opts: UninstallOptio
     return;
   }
 
-  if (interactive && !opts.yes) {
+  if (interactive && !opts.yes && !opts.dryRun) {
     const ok = await confirm({
       message: stylePromptMessage("Proceed with uninstall?"),
     });

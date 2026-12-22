@@ -385,15 +385,25 @@ it("gives aged background writes and their remaining cleanup a FIFO place before
   const held = workerWrite(options, hold);
   await entered.promise;
   const budget = { deferredMs: 0 };
-  const background = workerWrite(options, record("background"), undefined, undefined, budget);
+  const backgroundTiming = {};
+  const cleanupTiming = {};
+  const background = workerWrite(
+    options,
+    record("background"),
+    backgroundTiming,
+    undefined,
+    budget,
+  );
   const early = workerWrite(options, record("early"));
   try {
     await delay(5_500);
-    const cleanup = workerWrite(options, record("cleanup"), undefined, undefined, budget);
+    const cleanup = workerWrite(options, record("cleanup"), cleanupTiming, undefined, budget);
     const late = workerWrite(options, record("late"));
     release.resolve();
     await Promise.all([held, early, background, cleanup, late]);
     expect(order).toEqual(["early", "background", "cleanup", "late"]);
+    expect(backgroundTiming).toHaveProperty("backgroundDeferralMs", budget.deferredMs);
+    expect(cleanupTiming).not.toHaveProperty("backgroundDeferralMs");
   } finally {
     release.resolve();
     await Promise.allSettled([held, early, background]);

@@ -501,30 +501,37 @@ suite.define(() => {
             await emitResult(`live-${index}`, name, `Live ordinary output ${index}`);
           }
           const liveTurn = page.locator(`.chat-group[data-chat-row-key*="${runId}"]`);
-          const expectToolOutput = async (toolCallId: string, text: string) => {
+          const tools = liveTurn.locator(".chat-bubble").filter({
+            has: page.locator(".chat-tool-msg-summary"),
+          });
+          const expectToolOutput = async (index: number, label: string, text: string) => {
             const deadline = performance.now() + 15_000;
             const remainingTimeout = () => {
               const remaining = deadline - performance.now();
               if (remaining <= 0) {
-                throw new Error(`Timed out waiting for live tool output: ${toolCallId}`);
+                throw new Error(`Timed out waiting for live tool output: ${text}`);
               }
               return { timeout: remaining };
             };
-            const tool = liveTurn.locator(`[data-message-id^="tool:assistant:${toolCallId}:"]`);
+            const tool = tools.nth(index);
             const activity = liveTurn.locator(".chat-activity-group__summary");
             await activity.waitFor(remainingTimeout());
-            for (const summary of [activity, tool.locator(".chat-tool-msg-summary")]) {
-              if ((await summary.getAttribute("aria-expanded", remainingTimeout())) !== "true") {
-                await summary.click(remainingTimeout());
-              }
+            if ((await activity.getAttribute("aria-expanded", remainingTimeout())) !== "true") {
+              await activity.click(remainingTimeout());
+            }
+            const summary = tool.locator(".chat-tool-msg-summary");
+            await summary.getByText(label, { exact: true }).waitFor(remainingTimeout());
+            if ((await summary.getAttribute("aria-expanded", remainingTimeout())) !== "true") {
+              await summary.click(remainingTimeout());
             }
             const output = tool.getByText(text, { exact: true });
             await output.waitFor(remainingTimeout());
             await output.scrollIntoViewIfNeeded(remainingTimeout());
             remainingTimeout();
           };
-          await expectToolOutput("live-0", "Live ordinary output 0");
-          await expectToolOutput("live-1", "Live ordinary output 1");
+          await expectToolOutput(0, "Read", "Live ordinary output 0");
+          await expectToolOutput(1, "Tool", "Live ordinary output 1");
+          expect(await tools.count()).toBe(2);
           await expectRequestCountStable(gateway, "browser.request", 0);
           expect(await page.locator("openclaw-browser-tab-card").count()).toBe(0);
 
@@ -538,7 +545,8 @@ suite.define(() => {
             details,
             "browser",
           );
-          await expectToolOutput("live-after-open", "Live output after opening Browser");
+          await expectToolOutput(2, "Read", "Live output after opening Browser");
+          expect(await tools.count()).toBe(3);
           expect(await page.locator("openclaw-browser-tab-card").count()).toBe(0);
           expect(await panel.locator('.bp-shot[alt="Configured default"]').isVisible()).toBe(true);
           const requests = await browserRequests();

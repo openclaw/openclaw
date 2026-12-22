@@ -378,9 +378,24 @@ async function agentCommandInternalOwned(
           });
         }
         if (operatorSession && (!persisted || persisted.sessionId !== sessionId)) {
-          throw createSessionWorkStartChangedError(sessionKey);
+          throw createSessionWorkStartChangedError(
+            sessionKey,
+            persisted ? "session replaced" : "session removed",
+          );
         }
         operatorSession?.assertAuthorized(persisted);
+      }
+      if (sessionEntry && sessionKey && !suppressVisibleSessionEffects && opts.operatorAuthority) {
+        const { recordSessionOperatorSource } =
+          await import("../gateway/session-operator-sources.js");
+        await recordSessionOperatorSource({
+          agentId: sessionAgentId,
+          sessionKey,
+          storePath,
+          authority: opts.operatorAuthority,
+          keepExisting: true,
+          log,
+        });
       }
       if (sessionEntry && sessionKey && !suppressVisibleSessionEffects) {
         sessionEntry = await prepareCommandSessionDiffBaseline({

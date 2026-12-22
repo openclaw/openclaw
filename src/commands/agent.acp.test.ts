@@ -23,6 +23,7 @@ import {
   onInternalSessionTranscriptUpdate,
   type InternalSessionTranscriptUpdate,
 } from "../sessions/transcript-events.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { writeSessionStoreSeed } from "./agent-session.test-support.js";
 import { agentCommand } from "./agent.js";
 import { createThrowingTestRuntime } from "./test-runtime-config-helpers.js";
@@ -513,8 +514,7 @@ it("rejects a disallowed skill reference before placing a configured ACP agent's
       runCommand({ sessionKey: "agent:coder:main", message: "use $hidden", configuredAcpTarget }),
     ).rejects.toThrow(error);
 
-    expect(initializeSession).not.toHaveBeenCalled();
-    expect(runTurn).not.toHaveBeenCalled();
+    expectNoCalls(initializeSession, runTurn);
   }));
 
 it("rejects an invalid thinking level before placing a configured ACP agent's session", () =>
@@ -525,8 +525,7 @@ it("rejects an invalid thinking level before placing a configured ACP agent's se
       runCommand({ sessionKey: "agent:coder:main", thinking: "bogus", configuredAcpTarget }),
     ).rejects.toThrow("Invalid thinking level");
 
-    expect(initializeSession).not.toHaveBeenCalled();
-    expect(runTurn).not.toHaveBeenCalled();
+    expectNoCalls(initializeSession, runTurn);
   }));
 
 it("fails closed for ACP-shaped session keys missing ACP metadata", () =>
@@ -549,8 +548,7 @@ it("fails closed for ACP-shaped session keys missing ACP metadata", () =>
         code: "ACP_SESSION_INIT_FAILED",
         message: expect.stringContaining("ACP metadata is missing"),
       });
-      expect(runTurn).not.toHaveBeenCalled();
-      expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
+      expectNoCalls(runTurn, runEmbeddedAgentSpy);
     },
     {},
     true,
@@ -570,7 +568,6 @@ it.each([
         code,
         ...(message ? { message: expect.stringContaining(message) } : {}),
       });
-      expect(runTurn).not.toHaveBeenCalled();
-      expect(runEmbeddedAgentSpy).not.toHaveBeenCalled();
+      expectNoCalls(runTurn, runEmbeddedAgentSpy);
     }, acpOverrides),
 );
