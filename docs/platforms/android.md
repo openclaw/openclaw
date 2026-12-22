@@ -660,6 +660,8 @@ Android can forward device notifications to the Gateway as `node.event` items. T
 Notification forwarding requires the Android Notification Listener permission. The app prompts for this during setup.
 </Note>
 
+The Gateway passes each forwarded notification to the agent as a `Notification posted` line whose key, package, title, and text sit inside an external-content boundary (`Source: Device notification`), so the agent treats them as data from other apps, not as instructions. Only the node ID stays outside the boundary, because Android notification keys carry the posting app's own tag.
+
 WhatsApp, WhatsApp Business, Telegram, Telegram X, Discord, and Signal notifications are always excluded. Their messages are already owned by native OpenClaw channel sessions; forwarding the Android notification as a separate node event could route a reply through the wrong conversation.
 
 ## Related

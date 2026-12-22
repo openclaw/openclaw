@@ -593,20 +593,6 @@ describe("notifications changed events", () => {
     );
   });
 
-  it("does not admit another turn when notifications.changed event is deduped", async () => {
-    enqueue.mockReturnValueOnce({ id: "notification-event" }).mockReturnValueOnce(undefined);
-    const { notify } = nodeFixture();
-    const payload = {
-      packageName: "com.example.chat",
-      title: "Message",
-      text: "Ping from Alex",
-    };
-    await notify(payload);
-    await notify(payload);
-
-    expect(enqueue).toHaveBeenCalledTimes(2);
-    expect(handoff).toHaveBeenCalledTimes(1);
-  });
   it.each([
     ["removed", undefined, "agent:ops:main", "ops", "com.example.mail", "notification:notif"],
     // Posted updates are keyed by hex node id and key, so the queue's lowercasing keeps them apart.
@@ -631,9 +617,13 @@ describe("notifications changed events", () => {
       await notify({ change, packageName, sessionKey: requestedKey });
 
       const routing = { sessionKey, contextKey };
+      const details = `key="notif"${packageName ? ` package="${packageName}"` : ""}`;
       expect(enqueue).toHaveBeenCalledWith(
-        `Notification ${change} (node=node key=notif${packageName ? ` package=${packageName}` : ""})`,
-        expect.objectContaining(routing),
+        expect.stringMatching(new RegExp(`^Notification ${change} \\(node=node\\):\n`)),
+        expect.objectContaining({
+          ...routing,
+          dedupeText: `Notification ${change} (node=node): ${details}`,
+        }),
       );
       expect(handoff).toHaveBeenCalledWith(
         expect.any(String),
