@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, it } from "vitest";
+import { expect, it as baseIt } from "vitest";
 import { readAgentRunTerminalOutcome } from "../../channels/turn/agent-run-terminal-outcome.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -64,11 +64,12 @@ async function runCommand(cfg: OpenClawConfig, opts: AgentCommandOpts) {
   return result;
 }
 
-it.for(["auto", "openclaw/gpt-5"] as const)(
-  "keeps %s, native bindings and compaction separate across ACP to Gemini fallback",
-  { timeout: 60_000 },
-  async (modelProfile, { signal }) => {
-    const work = withOpenClawTestState(
+type ModelProfile = "auto" | "openclaw/gpt-5";
+const it = baseIt.extend<{
+  scenario: { seed: () => Promise<void>; fallback: (modelProfile: ModelProfile) => Promise<void> };
+}>({
+  scenario: async ({ signal }, use) => {
+    await withOpenClawTestState(
       { label: "acpx-gemini-fallback", env: { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" } },
       async (state) => {
         const target = {
@@ -178,13 +179,15 @@ for (const item of [
         await withEnvAsync(
           { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
           async () => {
-            try {
+            const seed = async () => {
               const initial = await runCommand(cfg, options("Establish Gemini."));
               expect(readAgentRunTerminalOutcome(initial)).toBe("completed");
               expect(
                 (await getSessionEntryAsync(target))?.cliSessionBindings?.["google-gemini-cli"]
                   ?.sessionId,
               ).toBe(nativeGeminiId);
+            };
+            const checkFallback = async (modelProfile: ModelProfile) => {
               const selected: OpenClawConfig = {
                 ...cfg,
                 agents: { ...cfg.agents, entries: { main: { modelProfile } } },
@@ -326,6 +329,9 @@ for (const item of [
                 (await getSessionEntryAsync(target))?.cliSessionBindings?.["google-gemini-cli"]
                   ?.sessionId,
               ).toBe(nativeGeminiId);
+            };
+            try {
+              await use({ seed, fallback: checkFallback });
             } finally {
               await retirePreparedModelRuntimeAgent({
                 agentId: "main",
@@ -336,6 +342,19 @@ for (const item of [
         );
       },
     );
-    await fixture.track(work);
+  },
+});
+
+// Cold plugin loading belongs to establishing the existing Gemini session, not the
+// fallback deadline. Each case still owns its real seed process and isolated state.
+it.beforeEach(async ({ scenario }) => {
+  await fixture.track(scenario.seed());
+}, 60_000);
+
+it.for(["auto", "openclaw/gpt-5"] as const)(
+  "keeps %s, native bindings and compaction separate across ACP to Gemini fallback",
+  { timeout: 60_000 },
+  async (modelProfile, { scenario }) => {
+    await fixture.track(scenario.fallback(modelProfile));
   },
 );
