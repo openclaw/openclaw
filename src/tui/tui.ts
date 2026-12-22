@@ -727,6 +727,10 @@ async function runTuiUnlocked(
   let editor = new CustomEditor(tui, editorTheme);
   const sessionEditors = new Map<string, CustomEditor>();
   const pendingImagesByEditor = new WeakMap<CustomEditor, TuiPendingImageAttachment[]>();
+  const failedImageDrafts = new WeakMap<
+    CustomEditor,
+    { text: string; images: readonly TuiPendingImageAttachment[] }[]
+  >();
   type EditorDraft = { submittedText?: string };
   const editorDrafts = new WeakMap<CustomEditor, EditorDraft>();
   const getEditorDraft = (target: CustomEditor): EditorDraft => {
@@ -737,7 +741,8 @@ async function runTuiUnlocked(
     }
     return draft;
   };
-  const pendingDraftWork = new WeakMap<CustomEditor, Promise<void>>();
+  type PendingDraftWork = { tail: Promise<void>; submissions: EditorDraft[] };
+  const pendingDraftWork = new WeakMap<CustomEditor, PendingDraftWork>();
   const editorClearGeneration = new WeakMap<CustomEditor, number>();
   const getEditorClearGeneration = (target: CustomEditor): number =>
     editorClearGeneration.get(target) ?? 0;
@@ -751,25 +756,30 @@ async function runTuiUnlocked(
     work: (clearGeneration: number) => void | Promise<void>,
   ) => {
     const clearGeneration = getEditorClearGeneration(target);
-    const previous = pendingDraftWork.get(target) ?? Promise.resolve();
+    const pending = pendingDraftWork.get(target) ?? { tail: Promise.resolve(), submissions: [] };
     const run = () => {
       if (exitRequested || getEditorClearGeneration(target) !== clearGeneration) {
         return;
       }
       return work(clearGeneration);
     };
-    const task = previous.then(run, run).finally(() => {
-      if (pendingDraftWork.get(target) === task) {
+    const task = pending.tail.then(run, run).finally(() => {
+      if (pendingDraftWork.get(target)?.tail === task) {
         pendingDraftWork.delete(target);
       }
     });
-    pendingDraftWork.set(target, task);
+    pending.tail = task;
+    pendingDraftWork.set(target, pending);
     return task;
   };
   const attachmentsBar = new Container();
   const attachmentsText = new Text("", 1, 0);
   const getPendingImages = (target: CustomEditor): TuiPendingImageAttachment[] =>
     pendingImagesByEditor.get(target) ?? [];
+  const hasEditorDraft = () =>
+    editor.getText().length > 0 ||
+    getPendingImages(editor).length > 0 ||
+    pendingDraftWork.has(editor);
   const setPendingImages = (target: CustomEditor, items: readonly TuiPendingImageAttachment[]) => {
     if (items.length === 0) {
       pendingImagesByEditor.delete(target);
@@ -780,6 +790,15 @@ async function runTuiUnlocked(
   const renderPendingAttachments = () => {
     const items = getPendingImages(editor);
     attachmentsBar.clear();
+    if (failedImageDrafts.get(editor)?.length) {
+      attachmentsBar.addChild(
+        new Text(
+          theme.dim("Delivery unconfirmed. Press ↑ in an empty draft to restore text and images."),
+          1,
+          0,
+        ),
+      );
+    }
     if (items.length > 0) {
       attachmentsText.setText(theme.accentSoft(formatPendingImagesBar(items)));
       attachmentsBar.addChild(attachmentsText);
@@ -1538,21 +1557,22 @@ async function runTuiUnlocked(
     setActivityStatus("idle");
   }
 
-  const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
+  const draftEditorFor = (entry: { agentId: string; sessionKey: string }) => {
     const targetKey = editorKey(entry.agentId, entry.sessionKey);
     const activeKey = visibleEditorKey ?? editorKey(state.currentAgentId, state.currentSessionKey);
-    let targetEditor: CustomEditor;
     if (targetKey === activeKey) {
-      targetEditor = editor;
-    } else {
-      const existing = sessionEditors.get(targetKey);
-      if (existing) {
-        targetEditor = existing;
-      } else {
-        targetEditor = new CustomEditor(tui, editorTheme);
-        sessionEditors.set(targetKey, targetEditor);
-      }
+      return editor;
     }
+    let target = sessionEditors.get(targetKey);
+    if (!target) {
+      target = new CustomEditor(tui, editorTheme);
+      sessionEditors.set(targetKey, target);
+    }
+    return target;
+  };
+
+  const restoreQueuedEntryToEditor = (entry: QueuedStartupSubmit, notice?: string) => {
+    const targetEditor = draftEditorFor(entry);
     const newerDraft = targetEditor.getExpandedText();
     if (entry.text) {
       targetEditor.setText(newerDraft ? `${entry.text}\n${newerDraft}` : entry.text);
@@ -2003,8 +2023,14 @@ async function runTuiUnlocked(
       renderPendingAttachments();
       return items;
     },
-    restorePendingAttachments: (items) => {
-      appendPendingImages(editor, items, true);
+    restorePendingAttachments: (images, text, selection) => {
+      const target = draftEditorFor(selection);
+      const drafts = failedImageDrafts.get(target) ?? [];
+      drafts.push({ text, images });
+      failedImageDrafts.set(target, drafts);
+      if (target === editor) {
+        renderPendingAttachments();
+      }
     },
     reopenQuestion: () => questions.reopen().catch(reportQuestionRefreshError),
     requestExit,
@@ -2071,24 +2097,28 @@ async function runTuiUnlocked(
     }
     return !trimmed.startsWith("/") || /^\/followup(?:\s|$)/iu.test(trimmed);
   };
+  const restoreDraftText = (target: CustomEditor, text: string) => {
+    if (text) {
+      const newerDraft = target.getExpandedText();
+      target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
+    }
+  };
   const submitAfterPendingIngestions = (value: string, snapshot?: TuiChatSubmitSnapshot) => {
     const target = editor;
+    const pending = pendingDraftWork.get(target);
     const draft = editorDrafts.get(target);
     editorDrafts.delete(target);
-    if (!shouldAwaitPendingDraftIngestion(value) || !pendingDraftWork.has(target)) {
+    if (!pending || !shouldAwaitPendingDraftIngestion(value)) {
       submitHandler(value, snapshot);
       return;
     }
-    if (draft) {
-      draft.submittedText = value;
-    }
+    const submitted: EditorDraft = draft ?? {};
+    submitted.submittedText = value;
+    pending.submissions.push(submitted);
     void enqueueDraftWork(target, () => {
-      const text = draft?.submittedText ?? value;
+      const text = pending.submissions.shift()?.submittedText ?? value;
       if (editor !== target) {
-        if (text) {
-          const newerDraft = target.getExpandedText();
-          target.setText(newerDraft ? `${text}\n${newerDraft}` : text);
-        }
+        restoreDraftText(target, text);
         return;
       }
       submitHandler(text, snapshot);
@@ -2109,11 +2139,7 @@ async function runTuiUnlocked(
   const handleCtrlC = () => {
     const now = Date.now();
     const decision = resolveTuiCtrlCAction({
-      hasInput:
-        editor.getText().length > 0 ||
-        getPendingImages(editor).length > 0 ||
-        pendingDraftWork.has(editor) ||
-        clipboardPasteInFlight,
+      hasInput: hasEditorDraft() || clipboardPasteInFlight,
       now,
       lastCtrlCAt: state.lastCtrlCAt,
       exitRequested,
@@ -2174,8 +2200,14 @@ async function runTuiUnlocked(
         tui.requestRender();
         return;
       }
-      if (pendingDraftWork.has(boundEditor)) {
+      const pending = pendingDraftWork.get(boundEditor);
+      if (pending) {
         bumpEditorClearGeneration(boundEditor);
+        const text = pending.submissions
+          .map((draft) => draft.submittedText)
+          .filter(Boolean)
+          .join("\n");
+        restoreDraftText(boundEditor, text);
         chatLog.addSystem("canceled pending image attachment");
         tui.requestRender();
         return;
@@ -2217,10 +2249,20 @@ async function runTuiUnlocked(
   tui.addInputListener((data) => osc5522Clipboard.handleInput(data));
 
   tui.addInputListener((data) => {
-    if (tui.hasOverlay() || !chatLog.hasVisibleBtw() || editor.getText().length > 0) {
+    if (tui.hasOverlay()) {
       return undefined;
     }
-    if (matchesKey(data, "enter")) {
+    const drafts = failedImageDrafts.get(editor);
+    if (drafts?.length && matchesKey(data, "up") && !hasEditorDraft()) {
+      const failed = drafts.shift();
+      if (failed) {
+        editor.setText(failed.text);
+        appendPendingImages(editor, failed.images);
+        tui.requestRender();
+        return { consume: true };
+      }
+    }
+    if (chatLog.hasVisibleBtw() && editor.getText().length === 0 && matchesKey(data, "enter")) {
       chatLog.dismissBtw();
       tui.requestRender();
       return { consume: true };
