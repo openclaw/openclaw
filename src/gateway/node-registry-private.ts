@@ -4,6 +4,7 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeUpdateStatus } from "../../packages/gateway-protocol/src/schema/nodes.js";
 import { runWithSessionSourceScope } from "../config/sessions/session-source-authority.js";
+import { compareOpenClawVersions } from "../config/version.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import {
   isPrivateNodeInvokeCommand,
@@ -718,7 +719,14 @@ export function settleNodeUpdateOnConnect(
   version: string | undefined,
 ): void {
   const status = readNodeUpdateStatus(nodeRegistry, nodeId);
-  if (!status || status.phase === "done" || status.phase === "failed") {
+  if (!status || status.phase === "done") {
+    return;
+  }
+  if (status.phase === "failed") {
+    // A later automatic update got there, so the old failure no longer describes this node.
+    if ((compareOpenClawVersions(version, status.targetVersion) ?? -1) >= 0) {
+      setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
+    }
     return;
   }
   const { requestId, targetVersion } = status;

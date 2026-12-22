@@ -72,4 +72,8 @@ it("replaces the version mismatch with the node's rollback reason after reconnec
   await h.send(client, rollback, "node.update.status");
   expect(status(h)).toEqual(rollback);
   expect(h.changes()).toContainEqual({ nodeId: "node-1" });
+  connect(h, "still-old", "2026.1.1");
+  expect(status(h)).toEqual(rollback);
+  connect(h, "updated-later", update.targetVersion);
+  expect(status(h)).toBeUndefined();
 });
