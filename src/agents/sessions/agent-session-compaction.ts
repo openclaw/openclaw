@@ -1,5 +1,6 @@
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import type { SimpleStreamOptions } from "@openclaw/llm-core";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { compactionSummaryMaxTokens } from "../../../packages/agent-core/src/harness/compaction/summary-checkpoint-prompt.js";
 import { buildSessionContext } from "../../../packages/agent-core/src/harness/session/session.js";
@@ -352,6 +353,18 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     hooksHandled: { hooksHandled?: true } = {},
   ): void {
     const details = parseCompactionDetails(outcome.result.details);
+    if (details?.qualityDegraded) {
+      const cause = details.historyDropped
+        ? "history not in view"
+        : details.summaryRefused
+          ? "summarizer refused"
+          : "summary quality";
+      const sessionId = this.sessionManager.getSessionId();
+      const sessionKey = redactIdentifier(this.sessionManager.getSessionTarget()?.sessionKey);
+      log.warn(
+        `Compaction checkpoint degraded: sessionId=${sessionId} sessionKey=${sessionKey} reason=${cause}`,
+      );
+    }
     this.emit({
       type: "compaction_end",
       reason,

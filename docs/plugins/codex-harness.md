@@ -94,10 +94,9 @@ Native tools need a tool profile that allows all native shell and filesystem cap
 | Deferred tools                                 | Threads use exact tool names and `tool_search`, or Codex's JavaScript `exec` with the `ALL_TOOLS` and `tools` globals. See [Codex dynamic tools](/plugins/codex-harness/dynamic-tools). |
 | Native tools disabled                          | Allowed OpenClaw tools are published directly, and shell commands run through `sandbox_exec`. Denying `process` removes `sandbox_process` and background continuation.                  |
 | Runtime tool allowlists                        | Same aliases, groups, and wildcards as the OpenClaw harness, such as `cron`, `group:runtime`, and `web_*`. An explicit empty list disables tools.                                       |
-| Managed GitHub Identity selected               | Uses host-owned tools instead of native Code Mode. If the profile is unavailable, reconnect or change GitHub Identity in Settings. Paired-node exec keeps node-local authentication.    |
-| `openclaw agent exec`                          | Uses host-owned tools. `--code-mode` and `codeModeEngaged` refer to [OpenClaw Code Mode](/tools/code-mode), not Codex native Code Mode.                                                 |
+| Managed GitHub Identity selected               | Uses OpenClaw tools instead of native Code Mode. If the profile is unavailable, reconnect or change GitHub Identity in Settings. Paired-node exec keeps node-local authentication.      |
+| `openclaw agent exec`                          | Uses OpenClaw tools. `--code-mode` and `codeModeEngaged` refer to [OpenClaw Code Mode](/tools/code-mode), not Codex native Code Mode.                                                   |
 | `remote-exec` turns and attached Codex threads | Can reject a limited tool profile. Use a Gateway-managed conversation, or `coding` or `full`. See [Run Codex on another machine](/plugins/codex-harness/placement).                     |
-| Dedicated cloud worker                         | Native commands keep the prepared workspace and `HOME`. Each connection uses a temporary `CODEX_HOME`.                                                                                  |
 
 ### Gateway and node execution
 
@@ -113,7 +112,7 @@ With `tools.exec.host: "node"` or `/exec host=node`, OpenClaw hides the native s
 
 ### Background commands
 
-If a turn ends while a native shell command is still running, its tool row shows **Outcome unknown**. This is neither success nor failure. Use the native process-wait tool to get its output and exit code. Idle conversation eviction does not interrupt confirmed background commands.
+If a turn ends while a native shell command is still running, its tool row shows **Outcome unknown**. This is neither success nor failure. Use the native process-wait tool to get its output and exit code.
 
 ## Attachments and remote workspaces
 
@@ -139,15 +138,13 @@ See [Codex thread bindings and supervision](/plugins/codex-harness/threads) and 
 
 Search the Gateway log for these records. They contain fixed reason codes, not content.
 
-| Record                                                                   | Meaning                                                                                                                                                                                                                                                                                                  |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codex app-server context-engine binding changed; starting a new thread` | Changed tools, MCP, web search, or config needed a new thread, which starts without the previous prompt cache. `backgroundRetentionReason` is `retained`, `client-mismatch`, `engine-policy-mismatch`, `tool-mismatch`, `not-background-only`, `plugin-policy-mismatch`, or `immutable-config-mismatch`. |
-| `codex app-server retained thread release blocked`                       | The previous owner still holds the thread. Needs the `debug` [log file level](/gateway/logging).                                                                                                                                                                                                         |
-| `codex inference HTTP relay failed`                                      | Relay stage and cause.                                                                                                                                                                                                                                                                                   |
-| `codex inference transport retired after settled failure`                | The connection was retired after a local transport failure.                                                                                                                                                                                                                                              |
-| `Codex bounded app-server started`                                       | One short-lived Codex start, with its purpose and `admission`. Includes starts whose handshake then failed.                                                                                                                                                                                              |
+| Record                                                                   | Meaning                                                                                                        |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `codex app-server context-engine binding changed; starting a new thread` | Changed tools, MCP, web search, or config needed a new thread, which starts without the previous prompt cache. |
+| `codex app-server retained thread release blocked`                       | The previous owner still holds the thread. Needs the `debug` [log file level](/gateway/logging).               |
+| `codex inference HTTP relay failed`                                      | Relay stage and cause.                                                                                         |
 
-Chat shows **Retrying** when Codex reports a retry. OpenClaw also logs when Codex switches from WebSockets to HTTPS.
+Chat shows **Retrying** when Codex reports a retry.
 
 If a repair's activation is pending, run `openclaw plugins reload codex --json`, then verify a reply and a read-only tool call. Check previous tool results and delivery before retrying external work.
 
@@ -169,7 +166,6 @@ Stop interrupts the turn and waits for its native children and processes. Finish
 
 Codex native multi-agent (`spawn_agent`, `send_input`, `resume_agent`, `wait_agent`, `close_agent` and the v2 tools) is on unless your Codex config turns it off or the turn is restricted. Follow up through the parent session.
 
-- Idle, interrupted, or unloaded native threads do not prove that the task succeeded.
 - If closing a child cannot be confirmed, retry the close.
 - If `send_input` reports “Cannot verify this worker belongs to the current parent.”, check the parent's history and what the worker finished. If the outcome is unclear, don't resend the task. If the earlier work is settled, use `spawn_agent` with `fork_context: false` and pass only the confirmed results.
 - If the [Gateway logs](/cli/logs) show `Native assignment durability could not be updated`, check the parent's history and actions before repeating work. A result can reach the parent again after restart. Let pending work finish before downgrading.
@@ -186,16 +182,11 @@ Set all three Codex options: `features.multi_agent` alone is not enough. Denying
 
 ## Native session catalog
 
-The catalog lists native Codex threads for [supervision](/plugins/codex-supervision). It stores display rows in OpenClaw's database and never copies transcripts or changes native session files. Configure it in [Codex session catalog and supervision](/plugins/codex-harness/supervision).
+The catalog lists native Codex threads for [supervision](/plugins/codex-supervision). It never copies transcripts or changes native session files. Configure it in [Codex session catalog and supervision](/plugins/codex-harness/supervision).
 
-| Behavior                     | Value                                                                                                                   |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| Retained rows per Codex home | 20,000. Older sessions stay reachable through paging, search, and lookup by ID.                                         |
-| Preview length               | 500 characters.                                                                                                         |
-| Large threads                | One that does not fit an 8 MiB page shows `systemError`; one over 64 MiB reports an error and retries after 15 minutes. |
-| Local response budget        | 8 seconds per host. A home still loading after 250 ms returns as pending; one-shot lists wait up to 5 seconds.          |
-| Full reconciliation          | Every 15 minutes, on the next catalog read.                                                                             |
-| Status after restart         | **Stored / activity unknown** until fresh native events arrive.                                                         |
+- Each Codex home shows up to 20,000 recent sessions. Older ones stay reachable through paging, search, and lookup by ID.
+- A thread too large to list shows `systemError`. One over 64 MiB reports an error and is retried after 15 minutes.
+- After a restart, sessions show **Stored / activity unknown** until new native activity arrives.
 
 ## Saved-account usage
 
