@@ -201,6 +201,8 @@ export type SessionForkRequest = {
   livePromptCacheKey?: string;
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
+  onContextLimit?: (recentContextWindow?: number) => void;
+  recentHistory?: true;
   cachePrewarm?: true;
   sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;

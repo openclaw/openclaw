@@ -634,11 +634,11 @@
             "submit": "开始"
           },
           "memory": {
-            "blurb": "将 Memory 已有的内容（MEMORY.md、每日笔记及 Dreaming 提升的内容）一次性导入 Knowledge。Memory 本身保持不变。",
             "cadence": "仅一次",
             "start": "导入…",
             "dialogTitle": "从 Memory 导入",
-            "submit": "开始导入"
+            "submit": "开始导入",
+            "blurb": "将此智能体已保存的记忆和笔记复制到私人知识库。原始内容保持不变。"
           },
           "slack": {
             "blurb": "读取你的 Slack 机器人所在的 Slack 频道，并保存其中的决策、承诺和项目动态。你可以运行一次，也可以让它在新消息到达时持续学习。",
@@ -768,8 +768,6 @@
           "what": "要导入的内容",
           "daily": "每日笔记",
           "dailyHint": "memory/ 中的文件。",
-          "dreams": "梦境日记",
-          "dreamsHint": "DREAMS.md。主要是上述内容的摘要。",
           "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。",
           "combined": "此智能体已保存的记忆和 MEMORY.md",
           "saved": "即使没有此文件，你也可以复制已保存的记忆。",
@@ -1739,11 +1737,11 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "將 Memory 已知的內容（MEMORY.md、每日筆記及 Dreaming 提升的記憶）一次性匯入 Knowledge。Memory 本身保持不變。",
             "cadence": "單次",
             "start": "匯入…",
             "dialogTitle": "從 Memory 匯入",
-            "submit": "開始匯入"
+            "submit": "開始匯入",
+            "blurb": "將此代理程式儲存的記憶與筆記複製到私人 Knowledge。原始內容會保持不變。"
           },
           "slack": {
             "blurb": "讀取你的 Slack 機器人所在的 Slack 頻道，並儲存決策、承諾及專案最新消息。可執行一次，或隨著新訊息到來持續學習。",
@@ -1873,8 +1871,6 @@
           "what": "要匯入的內容",
           "daily": "每日筆記",
           "dailyHint": "memory/ 中的檔案。",
-          "dreams": "夢境日記",
-          "dreamsHint": "DREAMS.md。主要是上述內容的摘要。",
           "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。",
           "combined": "此代理程式儲存的記憶與 MEMORY.md",
           "saved": "即使沒有此檔案，您仍可複製已儲存的記憶。",
@@ -2844,11 +2840,11 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Traz o que o Memory já sabe (MEMORY.md, notas diárias e promoções do Dreaming) para o Knowledge, uma única vez. O Memory permanece como está.",
             "cadence": "Uma única vez",
             "start": "Importar…",
             "dialogTitle": "Importar do Memory",
-            "submit": "Iniciar importação"
+            "submit": "Iniciar importação",
+            "blurb": "Copie as memórias e notas salvas deste agente para o Knowledge privado. Os originais permanecem inalterados."
           },
           "slack": {
             "blurb": "Lê os canais do Slack dos quais seu bot do Slack participa e salva decisões, compromissos e novidades dos projetos. Execute uma vez ou deixe que continue aprendendo à medida que novas mensagens chegam.",
@@ -2978,8 +2974,6 @@
           "what": "O que importar",
           "daily": "Notas diárias",
           "dailyHint": "Arquivos em memory/.",
-          "dreams": "Diário de sonhos",
-          "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima.",
           "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset.",
           "combined": "Memórias salvas deste agente e MEMORY.md",
           "saved": "Você pode copiar as memórias salvas mesmo sem este arquivo.",
@@ -3949,11 +3943,11 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Überträgt einmalig das vorhandene Wissen aus Memory (MEMORY.md, tägliche Notizen und durch Dreaming übernommene Inhalte) in Knowledge. Memory selbst bleibt unverändert.",
             "cadence": "Einmalig",
             "start": "Importieren…",
             "dialogTitle": "Aus Memory importieren",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopiere die gespeicherten Erinnerungen und Notizen dieses Agenten in den privaten Knowledge-Bereich. Die Originale bleiben unverändert."
           },
           "slack": {
             "blurb": "Liest die Slack-Kanäle, in denen der Slack-Bot Mitglied ist, und speichert Entscheidungen, Zusagen und Projektneuigkeiten. Einmalig ausführen oder bei neuen Nachrichten kontinuierlich weiterlernen lassen.",
@@ -4083,8 +4077,6 @@
           "what": "Was übernommen werden soll",
           "daily": "Tägliche Notizen",
           "dailyHint": "Dateien in memory/.",
-          "dreams": "Traumtagebuch",
-          "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte.",
           "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen.",
           "combined": "Gespeicherte Erinnerungen dieses Agenten und MEMORY.md",
           "saved": "Sie können gespeicherte Erinnerungen auch ohne diese Datei kopieren.",
@@ -5054,11 +5046,11 @@
             "submit": "Iniciar"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge lo que Memory ya sabe (MEMORY.md, notas diarias e información consolidada por Dreaming), una sola vez. Memory permanece sin cambios.",
             "cadence": "Una sola vez",
             "start": "Importar…",
             "dialogTitle": "Importar desde Memory",
-            "submit": "Iniciar importación"
+            "submit": "Iniciar importación",
+            "blurb": "Copia los recuerdos y las notas guardados de este agente a Knowledge privado. Los originales no se modifican."
           },
           "slack": {
             "blurb": "Lee los canales de Slack en los que está tu bot de Slack y guarda decisiones, compromisos y novedades de los proyectos. Ejecútalo una vez o deja que siga aprendiendo a medida que llegan nuevos mensajes.",
@@ -5188,8 +5180,6 @@
           "what": "Qué importar",
           "daily": "Notas diarias",
           "dailyHint": "Archivos en memory/.",
-          "dreams": "Diario de sueños",
-          "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior.",
           "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset.",
           "combined": "Recuerdos guardados de este agente y MEMORY.md",
           "saved": "Puedes copiar los recuerdos guardados incluso sin este archivo.",
@@ -6159,11 +6149,11 @@
             "submit": "開始"
           },
           "memory": {
-            "blurb": "Memory に蓄積された情報（MEMORY.md、日々のメモ、Dreaming によって昇格された情報）を、一度だけ Knowledge に取り込みます。Memory 自体は変更されません。",
             "cadence": "一度のみ",
             "start": "インポート…",
             "dialogTitle": "Memory からインポート",
-            "submit": "インポートを開始"
+            "submit": "インポートを開始",
+            "blurb": "このエージェントに保存された記憶とメモを非公開の Knowledge にコピーします。元の内容は変更されません。"
           },
           "slack": {
             "blurb": "Slack ボットが参加している Slack チャンネルを読み取り、決定事項、約束、プロジェクトの最新情報を保存します。一度だけ実行することも、新しいメッセージが届くたびに継続して学習させることもできます。",
@@ -6293,8 +6283,6 @@
           "what": "取り込む内容",
           "daily": "日次メモ",
           "dailyHint": "memory/内のファイル。",
-          "dreams": "夢日記",
-          "dreamsHint": "DREAMS.md。主に上記の内容の要約です。",
           "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。",
           "combined": "このエージェントの保存済みメモリと MEMORY.md",
           "saved": "このファイルがなくても、保存済みメモリをコピーできます。",
@@ -7264,11 +7252,11 @@
             "submit": "시작"
           },
           "memory": {
-            "blurb": "Memory에 이미 저장된 정보(MEMORY.md, 일일 노트, Dreaming에서 승격된 항목)를 Knowledge로 한 번 가져옵니다. Memory 자체는 변경되지 않습니다.",
             "cadence": "일회성 실행",
             "start": "가져오기…",
             "dialogTitle": "Memory에서 가져오기",
-            "submit": "가져오기 시작"
+            "submit": "가져오기 시작",
+            "blurb": "이 에이전트가 저장한 기억과 메모를 비공개 Knowledge로 복사합니다. 원본은 변경되지 않습니다."
           },
           "slack": {
             "blurb": "Slack 봇이 참여 중인 Slack 채널을 읽고 결정 사항, 약속, 프로젝트 소식을 저장합니다. 한 번만 실행하거나 새 메시지가 도착할 때마다 계속 학습하도록 설정할 수 있습니다.",
@@ -7398,8 +7386,6 @@
           "what": "가져올 항목",
           "daily": "일일 노트",
           "dailyHint": "memory/에 있는 파일입니다.",
-          "dreams": "꿈 일기",
-          "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다.",
           "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다.",
           "combined": "이 에이전트의 저장된 메모리 및 MEMORY.md",
           "saved": "이 파일이 없어도 저장된 메모리를 복사할 수 있습니다.",
@@ -8369,11 +8355,11 @@
             "submit": "Démarrer"
           },
           "memory": {
-            "blurb": "Importe une seule fois dans Knowledge ce que Memory sait déjà (MEMORY.md, notes quotidiennes et éléments promus par Dreaming). Memory reste inchangé.",
             "cadence": "Une seule fois",
             "start": "Importer…",
             "dialogTitle": "Importer depuis Memory",
-            "submit": "Démarrer l’importation"
+            "submit": "Démarrer l’importation",
+            "blurb": "Copiez les souvenirs et les notes enregistrés de cet agent dans votre espace Knowledge privé. Les originaux restent inchangés."
           },
           "slack": {
             "blurb": "Lit les canaux Slack auxquels votre bot Slack participe et enregistre les décisions, les engagements et les actualités des projets. Exécutez-le une seule fois ou laissez-le continuer à apprendre au fil des nouveaux messages.",
@@ -8503,8 +8489,6 @@
           "what": "Éléments à importer",
           "daily": "Notes quotidiennes",
           "dailyHint": "Fichiers dans memory/.",
-          "dreams": "Journal des rêves",
-          "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus.",
           "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset.",
           "combined": "Les souvenirs enregistrés de cet agent et MEMORY.md",
           "saved": "Vous pouvez copier les souvenirs enregistrés même sans ce fichier.",
@@ -9474,11 +9458,11 @@
             "submit": "शुरू करें"
           },
           "memory": {
-            "blurb": "Memory में पहले से मौजूद जानकारी (MEMORY.md, दैनिक नोट्स और Dreaming से आगे लाई गई जानकारी) को एक बार Knowledge में लाता है। Memory में कोई बदलाव नहीं होता।",
             "cadence": "एक बार",
             "start": "आयात करें…",
             "dialogTitle": "Memory से आयात करें",
-            "submit": "आयात शुरू करें"
+            "submit": "आयात शुरू करें",
+            "blurb": "इस एजेंट की सहेजी गई यादों और नोट्स को निजी Knowledge में कॉपी करें। मूल सामग्री अपरिवर्तित रहेगी।"
           },
           "slack": {
             "blurb": "उन Slack चैनलों को पढ़ता है जिनमें आपका Slack बॉट शामिल है और निर्णय, प्रतिबद्धताएँ और प्रोजेक्ट की नई जानकारी सहेजता है। इसे एक बार चलाएँ या नए संदेश आने पर इसे लगातार सीखने दें।",
@@ -9608,8 +9592,6 @@
           "what": "क्या शामिल करें",
           "daily": "दैनिक नोट्स",
           "dailyHint": "memory/ में मौजूद फ़ाइलें।",
-          "dreams": "सपनों की डायरी",
-          "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।",
           "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।",
           "combined": "इस एजेंट की सहेजी गई यादें और MEMORY.md",
           "saved": "आप इस फ़ाइल के बिना भी सहेजी गई यादें कॉपी कर सकते हैं।",
@@ -10579,11 +10561,11 @@
             "submit": "بدء"
           },
           "memory": {
-            "blurb": "ينقل ما يعرفه Memory بالفعل (MEMORY.md والملاحظات اليومية والمعلومات التي رقّاها Dreaming) إلى Knowledge، مرة واحدة. ويترك Memory نفسه دون تغيير.",
             "cadence": "مرة واحدة",
             "start": "استيراد…",
             "dialogTitle": "الاستيراد من Memory",
-            "submit": "بدء الاستيراد"
+            "submit": "بدء الاستيراد",
+            "blurb": "انسخ الذكريات والملاحظات المحفوظة لهذا الوكيل إلى Knowledge الخاصة. ستبقى النسخ الأصلية دون تغيير."
           },
           "slack": {
             "blurb": "يقرأ قنوات Slack التي ينضم إليها روبوت Slack الخاص بك، ويحفظ القرارات والالتزامات ومستجدات المشاريع. شغّله مرة واحدة أو دعه يواصل التعلّم مع وصول رسائل جديدة.",
@@ -10713,8 +10695,6 @@
           "what": "ما تريد استيراده",
           "daily": "الملاحظات اليومية",
           "dailyHint": "الملفات في memory/.",
-          "dreams": "يوميات الأحلام",
-          "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق.",
           "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset.",
           "combined": "الذكريات المحفوظة لهذا الوكيل وملف MEMORY.md",
           "saved": "يمكنك نسخ الذكريات المحفوظة حتى بدون هذا الملف.",
@@ -11684,11 +11664,11 @@
             "submit": "Avvia"
           },
           "memory": {
-            "blurb": "Importa in Knowledge ciò che Memory già conosce (MEMORY.md, note giornaliere e informazioni consolidate da Dreaming), una sola volta. Memory rimane invariato.",
             "cadence": "Una sola volta",
             "start": "Importa…",
             "dialogTitle": "Importa da Memory",
-            "submit": "Avvia importazione"
+            "submit": "Avvia importazione",
+            "blurb": "Copia i ricordi e le note salvati di questo agente in Knowledge privato. Gli originali rimangono invariati."
           },
           "slack": {
             "blurb": "Legge i canali Slack a cui partecipa il tuo bot Slack e salva decisioni, impegni e novità sui progetti. Eseguilo una sola volta oppure lascia che continui ad apprendere man mano che arrivano nuovi messaggi.",
@@ -11818,8 +11798,6 @@
           "what": "Cosa importare",
           "daily": "Note giornaliere",
           "dailyHint": "File in memory/.",
-          "dreams": "Diario dei sogni",
-          "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti.",
           "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset.",
           "combined": "Le memorie salvate di questo agente e MEMORY.md",
           "saved": "Puoi copiare le memorie salvate anche senza questo file.",
@@ -12789,11 +12767,11 @@
             "submit": "Başlat"
           },
           "memory": {
-            "blurb": "Memory'nin zaten bildiklerini (MEMORY.md, günlük notlar ve Dreaming ile kalıcı hâle getirilen bilgiler) bir defaya mahsus Knowledge'a aktarır. Memory'nin kendisi olduğu gibi kalır.",
             "cadence": "Bir defalık",
             "start": "İçe aktar…",
             "dialogTitle": "Memory'den içe aktar",
-            "submit": "İçe aktarmayı başlat"
+            "submit": "İçe aktarmayı başlat",
+            "blurb": "Bu ajanın kayıtlı anılarını ve notlarını özel Knowledge alanına kopyalayın. Orijinaller değişmeden kalır."
           },
           "slack": {
             "blurb": "Slack botunuzun bulunduğu Slack kanallarını okur ve kararları, taahhütleri ve proje haberlerini kaydeder. Bir kez çalıştırın ya da yeni mesajlar geldikçe öğrenmeye devam etmesini sağlayın.",
@@ -12923,8 +12901,6 @@
           "what": "İçe aktarılacaklar",
           "daily": "Günlük notlar",
           "dailyHint": "memory/ içindeki dosyalar.",
-          "dreams": "Rüya günlüğü",
-          "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir.",
           "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar.",
           "combined": "Bu ajanın kayıtlı anıları ve MEMORY.md dosyası",
           "saved": "Bu dosya olmadan da kayıtlı anıları kopyalayabilirsiniz.",
@@ -13894,11 +13870,11 @@
             "submit": "Почати"
           },
           "memory": {
-            "blurb": "Одноразово переносить те, що вже відомо Memory (MEMORY.md, щоденні нотатки та відомості, відібрані Dreaming для тривалого зберігання), до Knowledge. Сама Memory залишається без змін.",
             "cadence": "Одноразово",
             "start": "Імпортувати…",
             "dialogTitle": "Імпорт із Memory",
-            "submit": "Почати імпорт"
+            "submit": "Почати імпорт",
+            "blurb": "Скопіюйте збережені спогади та нотатки цього агента до приватного розділу Knowledge. Оригінали залишаться без змін."
           },
           "slack": {
             "blurb": "Читає канали Slack, до яких додано вашого бота Slack, і зберігає рішення, зобов’язання та новини проєктів. Запустіть одноразово або налаштуйте постійне навчання в міру надходження нових повідомлень.",
@@ -14028,8 +14004,6 @@
           "what": "Що імпортувати",
           "daily": "Щоденні нотатки",
           "dailyHint": "Файли в memory/.",
-          "dreams": "Щоденник сновидінь",
-          "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище.",
           "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset.",
           "combined": "Збережені спогади цього агента та MEMORY.md",
           "saved": "Ви можете скопіювати збережені спогади навіть без цього файлу.",
@@ -14999,11 +14973,11 @@
             "submit": "Mulai"
           },
           "memory": {
-            "blurb": "Mengimpor hal-hal yang sudah diketahui Memory (MEMORY.md, catatan harian, dan hasil promosi Dreaming) ke Knowledge, satu kali. Memory sendiri tetap tidak berubah.",
             "cadence": "Satu kali",
             "start": "Impor…",
             "dialogTitle": "Impor dari Memory",
-            "submit": "Mulai impor"
+            "submit": "Mulai impor",
+            "blurb": "Salin memori dan catatan tersimpan agen ini ke Knowledge pribadi. Versi aslinya tetap tidak berubah."
           },
           "slack": {
             "blurb": "Membaca kanal Slack yang diikuti bot Slack Anda dan menyimpan keputusan, komitmen, serta kabar proyek. Jalankan sekali atau biarkan terus belajar saat pesan baru masuk.",
@@ -15133,8 +15107,6 @@
           "what": "Yang akan diimpor",
           "daily": "Catatan harian",
           "dailyHint": "File di memory/.",
-          "dreams": "Buku harian mimpi",
-          "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas.",
           "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset.",
           "combined": "Memori tersimpan agen ini dan MEMORY.md",
           "saved": "Anda dapat menyalin memori tersimpan meskipun tanpa file ini.",
@@ -16104,11 +16076,11 @@
             "submit": "Rozpocznij"
           },
           "memory": {
-            "blurb": "Jednorazowo przenosi to, co już wie Pamięć (MEMORY.md, codzienne notatki i informacje utrwalone przez Dreaming), do Wiedzy. Sama Pamięć pozostaje bez zmian.",
             "cadence": "Jednorazowo",
             "start": "Importuj…",
             "dialogTitle": "Importuj z Pamięci",
-            "submit": "Rozpocznij import"
+            "submit": "Rozpocznij import",
+            "blurb": "Skopiuj zapisane wspomnienia i notatki tego agenta do prywatnej przestrzeni Knowledge. Oryginały pozostaną bez zmian."
           },
           "slack": {
             "blurb": "Czyta kanały Slack, do których należy Twój bot Slack, i zapisuje decyzje, zobowiązania oraz nowości dotyczące projektów. Uruchom go jednorazowo lub pozwól mu uczyć się na bieżąco, gdy pojawiają się nowe wiadomości.",
@@ -16238,8 +16210,6 @@
           "what": "Co zaimportować",
           "daily": "Notatki dzienne",
           "dailyHint": "Pliki w memory/.",
-          "dreams": "Dziennik snów",
-          "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek.",
           "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset.",
           "combined": "Zapisane wspomnienia tego agenta i plik MEMORY.md",
           "saved": "Możesz skopiować zapisane wspomnienia nawet bez tego pliku.",
@@ -17209,11 +17179,11 @@
             "submit": "เริ่ม"
           },
           "memory": {
-            "blurb": "นำสิ่งที่ Memory รู้แล้ว (MEMORY.md, บันทึกประจำวัน และข้อมูลที่ Dreaming ยกระดับไว้) เข้าสู่ Knowledge เพียงครั้งเดียว โดยไม่เปลี่ยนแปลง Memory",
             "cadence": "ครั้งเดียว",
             "start": "นำเข้า…",
             "dialogTitle": "นำเข้าจาก Memory",
-            "submit": "เริ่มนำเข้า"
+            "submit": "เริ่มนำเข้า",
+            "blurb": "คัดลอกความทรงจำและบันทึกที่เอเจนต์นี้บันทึกไว้ไปยัง Knowledge ส่วนตัว โดยต้นฉบับจะไม่เปลี่ยนแปลง"
           },
           "slack": {
             "blurb": "อ่านช่อง Slack ที่บอต Slack ของคุณเข้าร่วม แล้วบันทึกการตัดสินใจ สิ่งที่ตกลงจะทำ และข่าวสารโครงการ คุณสามารถเรียกใช้ครั้งเดียว หรือให้เรียนรู้อย่างต่อเนื่องเมื่อมีข้อความใหม่เข้ามา",
@@ -17343,8 +17313,6 @@
           "what": "สิ่งที่จะนำเข้า",
           "daily": "บันทึกประจำวัน",
           "dailyHint": "ไฟล์ใน memory/",
-          "dreams": "บันทึกความฝัน",
-          "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น",
           "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset",
           "combined": "ความทรงจำที่เอเจนต์นี้บันทึกไว้และ MEMORY.md",
           "saved": "คุณสามารถคัดลอกความทรงจำที่บันทึกไว้ได้แม้ไม่มีไฟล์นี้",
@@ -18314,11 +18282,11 @@
             "submit": "Bắt đầu"
           },
           "memory": {
-            "blurb": "Đưa những gì Memory đã biết (MEMORY.md, ghi chú hằng ngày và các nội dung được Dreaming nâng cấp) vào Knowledge một lần. Bản thân Memory vẫn được giữ nguyên.",
             "cadence": "Một lần",
             "start": "Nhập…",
             "dialogTitle": "Nhập từ Memory",
-            "submit": "Bắt đầu nhập"
+            "submit": "Bắt đầu nhập",
+            "blurb": "Sao chép các ký ức và ghi chú đã lưu của tác nhân này vào Knowledge riêng tư. Các bản gốc vẫn giữ nguyên."
           },
           "slack": {
             "blurb": "Đọc các kênh Slack mà bot Slack của bạn tham gia và lưu lại các quyết định, cam kết cùng tin tức về dự án. Chạy một lần hoặc để công cụ tiếp tục học khi có tin nhắn mới.",
@@ -18448,8 +18416,6 @@
           "what": "Nội dung cần nhập",
           "daily": "Ghi chú hằng ngày",
           "dailyHint": "Các tệp trong memory/.",
-          "dreams": "Nhật ký giấc mơ",
-          "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên.",
           "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset.",
           "combined": "Các ký ức đã lưu của tác nhân này và MEMORY.md",
           "saved": "Bạn có thể sao chép các ký ức đã lưu ngay cả khi không có tệp này.",
@@ -19419,11 +19385,11 @@
             "submit": "Starten"
           },
           "memory": {
-            "blurb": "Importeert wat Memory al weet (MEMORY.md, dagelijkse notities en door Dreaming gepromoveerde informatie) eenmalig in Knowledge. Memory zelf blijft ongewijzigd.",
             "cadence": "Eenmalig",
             "start": "Importeren…",
             "dialogTitle": "Importeren uit Memory",
-            "submit": "Import starten"
+            "submit": "Import starten",
+            "blurb": "Kopieer de opgeslagen herinneringen en notities van deze agent naar je privékennisbank. De originelen blijven ongewijzigd."
           },
           "slack": {
             "blurb": "Leest de Slack-kanalen waarvan je Slack-bot lid is en slaat besluiten, toezeggingen en projectnieuws op. Voer dit eenmalig uit of laat het blijven leren terwijl er nieuwe berichten binnenkomen.",
@@ -19553,8 +19519,6 @@
           "what": "Wat wil je importeren?",
           "daily": "Dagelijkse notities",
           "dailyHint": "Bestanden in memory/.",
-          "dreams": "Droomdagboek",
-          "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande.",
           "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset.",
           "combined": "De opgeslagen herinneringen en MEMORY.md van deze agent",
           "saved": "Je kunt opgeslagen herinneringen ook zonder dit bestand kopiëren.",
@@ -20524,11 +20488,11 @@
             "submit": "شروع"
           },
           "memory": {
-            "blurb": "آنچه را Memory از قبل می‌داند (MEMORY.md، یادداشت‌های روزانه و موارد ارتقایافتهٔ Dreaming)، یک بار به Knowledge منتقل می‌کند. خود Memory بدون تغییر باقی می‌ماند.",
             "cadence": "یک‌باره",
             "start": "درون‌ریزی…",
             "dialogTitle": "درون‌ریزی از Memory",
-            "submit": "شروع درون‌ریزی"
+            "submit": "شروع درون‌ریزی",
+            "blurb": "خاطرات و یادداشت‌های ذخیره‌شدهٔ این عامل را در Knowledge خصوصی کپی کنید. نسخه‌های اصلی بدون تغییر باقی می‌مانند."
           },
           "slack": {
             "blurb": "کانال‌های Slack را که ربات Slack شما در آن‌ها عضو است می‌خواند و تصمیم‌ها، تعهدات و اخبار پروژه‌ها را ذخیره می‌کند. آن را یک بار اجرا کنید یا بگذارید با رسیدن پیام‌های جدید به یادگیری ادامه دهد.",
@@ -20658,8 +20622,6 @@
           "what": "چه مواردی وارد شوند",
           "daily": "یادداشت‌های روزانه",
           "dailyHint": "فایل‌های موجود در memory/.",
-          "dreams": "دفتر رؤیاها",
-          "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست.",
           "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند.",
           "combined": "حافظه‌های ذخیره‌شدهٔ این عامل و MEMORY.md",
           "saved": "حتی بدون این فایل هم می‌توانید حافظه‌های ذخیره‌شده را کپی کنید.",
@@ -21629,11 +21591,11 @@
             "submit": "Начать"
           },
           "memory": {
-            "blurb": "Однократно переносит в Knowledge всё, что уже известно Memory (MEMORY.md, ежедневные заметки и сведения, закреплённые через Dreaming). Содержимое Memory остаётся без изменений.",
             "cadence": "Однократно",
             "start": "Импортировать…",
             "dialogTitle": "Импорт из Memory",
-            "submit": "Начать импорт"
+            "submit": "Начать импорт",
+            "blurb": "Скопируйте сохранённые воспоминания и заметки этого агента в личный раздел Knowledge. Оригиналы останутся без изменений."
           },
           "slack": {
             "blurb": "Читает каналы Slack, в которых состоит ваш бот Slack, и сохраняет решения, обязательства и новости проектов. Запустите один раз или настройте постоянное обучение по мере поступления новых сообщений.",
@@ -21763,8 +21725,6 @@
           "what": "Что импортировать",
           "daily": "Ежедневные заметки",
           "dailyHint": "Файлы в memory/.",
-          "dreams": "Дневник сновидений",
-          "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше.",
           "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset.",
           "combined": "Сохранённые воспоминания этого агента и MEMORY.md",
           "saved": "Вы можете скопировать сохранённые воспоминания даже без этого файла.",
@@ -22734,11 +22694,11 @@
             "submit": "Starta"
           },
           "memory": {
-            "blurb": "För över det som Memory redan vet (MEMORY.md, dagliga anteckningar och information som lyfts fram av Dreaming) till Knowledge vid ett enda tillfälle. Själva Memory lämnas oförändrat.",
             "cadence": "En gång",
             "start": "Importera…",
             "dialogTitle": "Importera från Memory",
-            "submit": "Starta import"
+            "submit": "Starta import",
+            "blurb": "Kopiera den här agentens sparade minnen och anteckningar till privata Knowledge. Originalen förblir oförändrade."
           },
           "slack": {
             "blurb": "Läser de Slack-kanaler som din Slack-bot är med i och sparar beslut, åtaganden och projektnyheter. Kör den en gång eller låt den fortsätta lära sig allt eftersom nya meddelanden kommer in.",
@@ -22868,8 +22828,6 @@
           "what": "Vad som ska importeras",
           "daily": "Dagliga anteckningar",
           "dailyHint": "Filer i memory/.",
-          "dreams": "Drömdagbok",
-          "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående.",
           "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset.",
           "combined": "Den här agentens sparade minnen och MEMORY.md",
           "saved": "Du kan kopiera sparade minnen även utan den här filen.",
@@ -23839,11 +23797,11 @@
             "submit": "Inicia"
           },
           "memory": {
-            "blurb": "Incorpora a Knowledge el que Memory ja sap (MEMORY.md, notes diàries i informació promoguda per Dreaming), una sola vegada. Memory es manté sense canvis.",
             "cadence": "Una sola vegada",
             "start": "Importa…",
             "dialogTitle": "Importa de Memory",
-            "submit": "Inicia la importació"
+            "submit": "Inicia la importació",
+            "blurb": "Copia els records i les notes desats d’aquest agent a Knowledge privat. Els originals es mantenen sense canvis."
           },
           "slack": {
             "blurb": "Llegeix els canals de Slack on és present el teu bot de Slack i desa decisions, compromisos i novetats dels projectes. Executa'l una vegada o deixa que continuï aprenent a mesura que arribin missatges nous.",
@@ -23973,8 +23931,6 @@
           "what": "Què s'ha d'importar",
           "daily": "Notes diàries",
           "dailyHint": "Fitxers a memory/.",
-          "dreams": "Diari de somnis",
-          "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior.",
           "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset.",
           "combined": "Els records desats d’aquest agent i MEMORY.md",
           "saved": "Podeu copiar els records desats fins i tot sense aquest fitxer.",

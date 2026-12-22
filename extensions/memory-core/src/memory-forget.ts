@@ -19,7 +19,8 @@ import {
   captureOpenClawAgentDatabaseExecution,
   type OpenClawAgentDatabaseExecution,
 } from "openclaw/plugin-sdk/sqlite-runtime";
-import { DREAMS_FILENAMES } from "./dreaming-dreams-file.js";
+import type { ShortTermRecallEntry } from "./legacy-memory-types.js";
+import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
 import {
   DREAMING_MEMORY_BACKUP_NAMESPACE,
   deleteMemoryCoreWorkspaceEntry,
@@ -27,13 +28,13 @@ import {
   SHORT_TERM_PHASE_SIGNAL_NAMESPACE,
   readMemoryCoreWorkspaceEntries,
   writeMemoryCoreWorkspaceEntries,
-} from "./dreaming-state.js";
-import { captureMemoryAgentDatabaseOptions } from "./memory-agent-database.js";
+} from "./memory-core-state.js";
 import {
   selectedMemoryLineageIdentity,
   type MemoryForgetLineageResult,
 } from "./memory-entry-origins-task.js";
 import { listMemoryEntryOrigins } from "./memory-entry-origins.js";
+import { commitMemoryContent, hashMemoryContent } from "./memory-file-write.js";
 import {
   citesUnselectedSession,
   PROMOTION_MARKER,
@@ -60,8 +61,6 @@ import {
   updateSessionEvidence,
 } from "./session-corpus-evidence.js";
 import { SESSION_CORPUS_RELATIVE_DIR, sessionIngestionScopes } from "./session-ingestion.js";
-import { commitMemoryContent, hashMemoryContent } from "./short-term-promotion-memory-write.js";
-import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
 type MemoryForgetParams = {
   cfg: OpenClawConfig;
@@ -218,7 +217,7 @@ async function forgetWorkspaceMemory(
   let removedMemoryLines = 0;
   const memoryFiles = await listWorkspaceMemoryFiles(
     workspaceDir,
-    DREAMS_FILENAMES.map((name) => path.join(workspaceDir, name)),
+    [path.join(workspaceDir, "DREAMS.md"), path.join(workspaceDir, "dreams.md")],
     undefined,
     undefined,
     false,

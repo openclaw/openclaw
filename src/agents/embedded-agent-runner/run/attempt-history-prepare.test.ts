@@ -194,12 +194,16 @@ beforeEach(() => {
   mocks.realReplay.on = false;
 });
 
-it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
+it.each(["operator", "channel", "spawn", "reset", "rewind", "advisor"] as const)(
   "budgets only a copied prefix in a %s child without rewriting its transcript",
   async (via) => {
     const fixture = createFixture();
     fixture.input.attempt.sessionKey =
       via === "channel" ? "agent:main:fork:channel" : "agent:main:dashboard:child";
+    if (via === "advisor") {
+      fixture.input.attempt.sessionPersistence = "detached";
+      fixture.input.attempt.sessionForkRequest = { recentHistory: true, ownOutputLimit: false };
+    }
     const reply = createAssistantOutput(model);
     reply.content = [{ type: "text", text: "Blue was chosen." }];
     const original = [
@@ -239,19 +243,20 @@ it.each(["operator", "channel", "spawn", "reset", "rewind"] as const)(
         sessionKey: "parent",
         ...(via === "rewind" ? { entryId: "cut" } : {}),
       },
-      createdVia: via === "reset" || via === "rewind" ? "operator" : via,
+      createdVia: via === "reset" || via === "rewind" || via === "advisor" ? "operator" : via,
     });
     const prepared = await prepareEmbeddedAttemptHistory(fixture.input, fixture.assertActive);
     const budget = createCompactionRequestBudget({
       contextWindow: 2_048,
       reserveTokens: 0,
-      systemPrompt: "Instructions",
+      systemPrompt: via === "advisor" ? "Accounting rules. ".repeat(200) : "Instructions",
       pendingPrompt: "Continue",
       tools: [{ name: "read", description: "Read", parameters: {} }],
     });
-    const history = prepared.explicitChatFork
-      ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
-      : fixture.agent.state.messages;
+    const history =
+      prepared.explicitChatFork || via === "advisor"
+        ? boundForkWorkingContext(fixture.agent.state.messages, budget, 512)
+        : fixture.agent.state.messages;
     if (via === "spawn" || via === "rewind") {
       expect(history).toHaveLength(4);
     } else if (via === "reset") {
@@ -407,8 +412,16 @@ it("rebuilds the switch view for a cache-read fork under its source session", as
     createdVia: "operator" as const,
   };
   expect(await run(prewarmFork, {}, copiedFork)).toHaveLength(81);
-  // An idle summary (cached reply) and other detached forks read the whole history.
-  expect(await run({ sessionForkRequest: { cachedReply: true } })).toHaveLength(81);
+  // An idle summary (cached reply) reads the view its prewarms warmed; other detached forks read
+  // the whole history.
+  const summary = await run(
+    { sessionForkRequest: { cachedReply: true, sourceTarget, pin } },
+    {
+      built: ["sessions_history", "tool_search"],
+    },
+  );
+  expect(summary[0]).toEqual(prewarm[0]);
+  expect(summary.length).toBe(prewarm.length);
   expect(await run({})).toHaveLength(81);
   heldGet.mockRestore();
 });

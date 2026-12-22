@@ -46,9 +46,10 @@ import type {
 import { createPluginReplacementReservation } from "./plugin-replacement-operation.js";
 import { PluginReferenceDiagnostics } from "./plugin-retention-diagnostics.js";
 import { mapPluginReturnPromise, resolvePluginReturnPromise } from "./plugin-return-value.js";
-import { releasePluginInstanceRegistry } from "./registry-lifecycle.js";
+import { isPluginRegistryRetired, releasePluginInstanceRegistry } from "./registry-lifecycle.js";
 import type { PluginRecord, PluginRegistry } from "./registry-types.js";
 import { withPluginRuntimePluginScope } from "./runtime/gateway-request-scope.js";
+import { runOutsidePluginRuntimeGenerationScope } from "./runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "./runtime/generation-state.js";
 
 const { values: valueInstances } = pluginInstanceState;
@@ -203,6 +204,23 @@ export class PluginInstance {
       throw this.refuseFreshCall(this.accepting);
     }
     return this.invoke(run);
+  }
+
+  // A retained turn may finish a tool call while ordinary admission is closed.
+  // Use a real call lease so nested callbacks share its lifetime, not the turn's.
+  runToolCallback<T>(registry: PluginRegistry, run: (retained: boolean) => T): T {
+    if (
+      !this.accepting &&
+      !this.owner?.revoked &&
+      !this.disposing &&
+      !this.controller.signal.aborted &&
+      pluginInvocationContext.getStore()?.retainedInstances?.includes(this)
+    ) {
+      return this.hasActiveCall
+        ? run(true)
+        : this.invoke(() => run(true), this.lease({ registry }));
+    }
+    return run(false);
   }
 
   runInRegistry<T>(
@@ -455,9 +473,9 @@ export class PluginInstance {
   }
 
   private enter<T>(token: object, run: () => T, held?: { registry?: PluginRegistry }): T {
-    pluginInvocationContext.getStore()?.lookup(this);
     const current = invocation.getStore();
     assertPluginInspectionAdmission(current);
+    pluginInvocationContext.getStore()?.retainInvocation?.(this);
     const call =
       current?.instance === this && current.token === token ? current : { instance: this, token };
     if (!this.owner) {
@@ -466,15 +484,29 @@ export class PluginInstance {
     }
     const { record } = this.owner;
     const generation = getPluginRuntimeGenerationRegistry();
+    const lease = this.calls.get(token);
+    const prepared =
+      lease?.registry ?? (generation?.plugins.includes(record) ? generation : undefined);
+    const descendant = lease !== undefined && this.activeCall(current) !== undefined;
+    const fresh =
+      call !== current && !descendant && !this.consumers.has(token) && lease?.cleanup !== true;
+    const redirected = fresh && prepared !== undefined && isPluginRegistryRetired(prepared);
     const registry =
       this.consumers.get(token)?.registry ??
-      this.calls.get(token)?.registry ??
-      (generation?.plugins.includes(record) ? generation : this.owner.registry);
+      (prepared && !redirected ? prepared : this.owner.registry);
     if (!registry) {
       throw new PluginInstanceUnavailableError(record.id);
     }
+    if (redirected && lease) {
+      lease.registry = registry;
+    }
     if (held) {
       held.registry = registry;
+    }
+    if (generation && fresh && isPluginRegistryRetired(generation)) {
+      return runOutsidePluginRuntimeGenerationScope(() =>
+        withPluginRuntimePluginScope(this.runtimeScope, run, registry, call),
+      );
     }
     return withPluginRuntimePluginScope(this.runtimeScope, run, registry, call);
   }
@@ -631,6 +663,7 @@ export class PluginInstance {
       this.quiesce();
       const terminalFailures = (this.disposalFailures = new Set<unknown>());
       const work = new AsyncWorkScope(terminalFailures);
+      let phase = "waiting for tasks to finish";
       const physical = pluginInvocationContext.exit(
         async (): Promise<PluginInstanceDisposalResult> => {
           const cleanupCompletion = trackAsyncWork(async (): Promise<DisposalCleanup> => {
@@ -654,6 +687,7 @@ export class PluginInstance {
                 ),
               );
             }
+            phase = "waiting for other parts of OpenClaw to stop using it";
             this.callsExpired = true;
             await waitForPluginInstanceSettlement(
               this.pluginId,
@@ -662,12 +696,14 @@ export class PluginInstance {
               new AbortController().signal,
             );
             if (beforeCleanup) {
+              phase = "cleaning up in the Gateway";
               try {
                 await runCleanup(beforeCleanup);
               } catch (error) {
                 hostFailure = { error };
               }
             }
+            phase = "running the plugin’s cleanup steps";
             const deadline = performance.now() + SHUTDOWN_TIMEOUT_MS;
             this.abortDisposal(work);
             const moduleCleanups: Array<() => void | Promise<void>> = [];
@@ -688,11 +724,14 @@ export class PluginInstance {
                 failures.push(error);
               }
             }
+            phase = "waiting for cleanup to finish";
             await work.drain();
             return { failures, hostFailure, moduleCleanups };
           });
           const { failures, hostFailure, moduleCleanups } = await cleanupCompletion;
+          phase = "waiting for the plugin to finish its last steps";
           await this.waitForCalls(() => false, new AbortController().signal);
+          phase = "unloading the plugin";
           this.moduleSourceExists &&= false;
           this.resolveModuleSource = undefined;
           for (const cleanup of moduleCleanups) {
@@ -741,20 +780,36 @@ export class PluginInstance {
       const observeForcedRetirement = capturePluginForcedRetirementObserver();
       const observed = new Promise<PluginInstanceDisposalResult>((resolve, reject) => {
         const timer = setTimeout(() => {
+          let admissionCount = 0;
+          let cleanupCount = 0;
+          for (const call of this.calls.values()) {
+            if (call.ownerLifetime) {
+              admissionCount++;
+            } else if (call.cleanup) {
+              cleanupCount++;
+            }
+          }
           const fact = {
-            activeCallCount: this.calls.size,
+            activeCallCount: this.calls.size - admissionCount,
             retainedConsumerCount: this.consumers.size,
           };
           this.forcedRetirement = true;
           for (const [token, call] of this.calls) {
             const trace = callTraces.get(token);
-            if (trace && !call.cleanup) {
+            if (trace && !call.cleanup && !call.ownerLifetime) {
               observeForcedRetirement?.(this.pluginId, trace);
             }
           }
           this.abortDisposal(work);
+          const details = [
+            `Running tasks: ${fact.activeCallCount - cleanupCount}`,
+            admissionCount && `Permissions still open for background work: ${admissionCount}`,
+            cleanupCount && `Cleanup tasks: ${cleanupCount}`,
+            fact.retainedConsumerCount &&
+              `Other parts of OpenClaw still using this plugin: ${fact.retainedConsumerCount}`,
+          ].filter(Boolean);
           const error = new PluginInstanceDrainTimeoutError(
-            `Plugin ${this.pluginId} forced retirement after ${SHUTDOWN_TIMEOUT_MS}ms: ${fact.activeCallCount} still-running call(s), ${fact.retainedConsumerCount} retained consumer(s); resource cleanup remains pending.`,
+            `The ${this.pluginId} plugin is still stopping after ${SHUTDOWN_TIMEOUT_MS / 1000} seconds. OpenClaw is ${phase}. ${details.join(". ")}.`,
             settled,
             {},
             fact,

@@ -114,6 +114,7 @@ export function createRequiredWorkerSessionPreparation(options: {
             assertPolicyCurrent,
           );
         const placement = await options.dispatch.ensurePlacement({
+          configuredProfile: snapshot,
           sandbox: source.entry.sandbox,
           request: {
             sessionId: identity.sessionId,

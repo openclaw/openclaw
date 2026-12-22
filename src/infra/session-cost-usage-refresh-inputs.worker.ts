@@ -8,7 +8,7 @@ import {
   assertCanonicalSqliteSessionKeysCurrent,
   readWithCanonicalSessionAdmission,
 } from "../config/sessions/session-canonical-key.js";
-import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
+import { transcriptEventHeaderReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseReadOnlyResult } from "../state/openclaw-agent-db-readonly-open.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
@@ -77,7 +77,7 @@ const rollups = new LruCache<{ receipt: string; value: RollupInput }>(64, {
       0,
     ) ?? 0),
 });
-const transcriptStatsCache = new LruCache<CachedTranscriptStats>(2_048);
+const transcriptStatsCache = new LruCache<CachedTranscriptStats>(8_192);
 
 const transcriptStatsQueries = createSqliteQueryCache((database) => ({
   header: prepareSqliteQueryTakeFirstSync<
@@ -129,7 +129,7 @@ const transcriptStatsQueries = createSqliteQueryCache((database) => ({
     // Sequence numbers can have large gaps. Bound the aggregate by stored rows.
     const page = db
       .selectFrom("transcript_events")
-      .select(["seq", transcriptEventReadBytesSql().as("event_bytes")])
+      .select(["seq", transcriptEventHeaderReadBytesSql().as("event_bytes")])
       .where(
         "session_id",
         "=",
@@ -184,6 +184,18 @@ export function matchesUsageCostSqliteMutation(
   );
 }
 
+type TranscriptRewrite = {
+  generation: string | null;
+  rewriteUpdatedAtMs?: number | null;
+};
+
+function sameTranscriptRewrite(previous: TranscriptRewrite, current: TranscriptRewrite): boolean {
+  return (
+    previous.generation === current.generation &&
+    previous.rewriteUpdatedAtMs === current.rewriteUpdatedAtMs
+  );
+}
+
 export function createUsageCostCollectionAccess(params: {
   input: UsageCostWorkerInput;
   target: (agentId: string, storePath: string) => UsageCostWorkerDatabase;
@@ -213,6 +225,7 @@ export function createUsageCostCollectionAccess(params: {
   const scanTranscriptStats = async (
     marker: SqliteSessionFileMarker,
     checkpoint?: StatsCheckpoint,
+    cached?: CachedTranscriptStats,
   ) => {
     const database = target(marker.agentId, marker.storePath);
     const read = async <T>(query: (queries: ReturnType<typeof transcriptStatsQueries>) => T) =>
@@ -228,24 +241,57 @@ export function createUsageCostCollectionAccess(params: {
     if (!header) {
       return undefined;
     }
+    type AppendPrefixCandidate = {
+      eventCount: number;
+      maxSeq: number;
+      sizeBytes: number;
+      generation: string | null;
+      rewriteUpdatedAtMs?: number;
+      appliedSeq?: number;
+      cold?: boolean;
+    };
+    const isValidAppendPrefix = (
+      currentHeader: NonNullable<typeof header>,
+      candidate: AppendPrefixCandidate | undefined,
+    ): candidate is AppendPrefixCandidate =>
+      Boolean(
+        candidate &&
+        candidate.eventCount > 0 &&
+        !candidate.cold &&
+        currentHeader.generation !== null &&
+        Number.isSafeInteger(candidate.rewriteUpdatedAtMs) &&
+        sameTranscriptRewrite(candidate, currentHeader) &&
+        currentHeader.maxSeq !== null &&
+        (candidate.appliedSeq ?? candidate.maxSeq) <= currentHeader.maxSeq &&
+        candidate.maxSeq < currentHeader.maxSeq,
+      );
     // A rewrite or archival can invalidate pages between reads. Restart only this transcript once.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const cold = header.coldCount !== null;
-      const prefix =
-        attempt === 0 &&
-        !cold &&
-        checkpoint?.eventCount &&
-        header.generation !== null &&
-        checkpoint.generation === header.generation &&
-        Number.isSafeInteger(checkpoint.rewriteUpdatedAtMs) &&
-        checkpoint.rewriteUpdatedAtMs === header.rewriteUpdatedAtMs &&
-        header.maxSeq !== null &&
-        (checkpoint.appliedSeq ?? checkpoint.maxSeq) <= header.maxSeq &&
-        checkpoint.maxSeq < header.maxSeq
-          ? checkpoint
+      const currentHeader = header;
+      const cold = currentHeader.coldCount !== null;
+      let prefix: AppendPrefixCandidate | undefined;
+      if (attempt === 0 && !cold) {
+        const checkpointCandidate = checkpoint
+          ? {
+              eventCount: checkpoint.eventCount,
+              maxSeq: checkpoint.maxSeq,
+              sizeBytes: checkpoint.size,
+              generation: checkpoint.generation ?? null,
+              rewriteUpdatedAtMs: checkpoint.rewriteUpdatedAtMs,
+              appliedSeq: checkpoint.appliedSeq,
+            }
           : undefined;
+        for (const candidate of [checkpointCandidate, cached]) {
+          if (
+            isValidAppendPrefix(currentHeader, candidate) &&
+            (!prefix || candidate.maxSeq > prefix.maxSeq)
+          ) {
+            prefix = candidate;
+          }
+        }
+      }
       let eventCount = cold ? header.coldCount! : (prefix?.eventCount ?? 0);
-      let sizeBytes = cold ? header.coldBytes! : (prefix?.size ?? 0);
+      let sizeBytes = cold ? header.coldBytes! : (prefix?.sizeBytes ?? 0);
       let afterSeq = prefix?.maxSeq ?? -1;
       const maxSeq = (cold ? header.coldLastSeq : header.maxSeq) ?? 0;
       if (!cold && header.maxSeq !== null) {
@@ -270,8 +316,7 @@ export function createUsageCostCollectionAccess(params: {
         }
         if (
           (header.maxSeq !== null && afterSeq < maxSeq) ||
-          latest.generation !== header.generation ||
-          latest.rewriteUpdatedAtMs !== header.rewriteUpdatedAtMs ||
+          !sameTranscriptRewrite(header, latest) ||
           latest.coldCount !== null
         ) {
           header = latest;
@@ -425,7 +470,7 @@ export function createUsageCostCollectionAccess(params: {
           continue;
         }
         try {
-          const facts = await scanTranscriptStats(marker, checkpoint);
+          const facts = await scanTranscriptStats(marker, checkpoint, cached);
           if (!facts) {
             continue;
           }

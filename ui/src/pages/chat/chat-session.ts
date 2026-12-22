@@ -71,6 +71,7 @@ export type ChatModelSettingsHost = ChatSessionRefreshHost & {
   lastError?: string | null;
   chatError?: string | null;
   chatModelCatalog: Parameters<typeof resolveChatModelOverrideValue>[0]["chatModelCatalog"];
+  autoRetryRunId?: string;
   chatModelSwitchPromises?: Record<string, Promise<boolean>>;
   chatMessages?: unknown[];
   chatModelSelectionPolicy?: ModelCatalogResult["modelSelectionPolicy"];
@@ -463,6 +464,9 @@ export async function switchChatModel(
     return false;
   }
   setChatError(host, null);
+  if (areUiSessionKeysEquivalent(host.sessionKey, targetSessionKey)) {
+    host.autoRetryRunId = undefined;
+  }
   const switchPromiseRef: { current?: Promise<boolean> } = {};
   const switchPromise: Promise<boolean> = (async () => {
     try {

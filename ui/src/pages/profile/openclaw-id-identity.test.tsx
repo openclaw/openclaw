@@ -1,9 +1,9 @@
 /* @vitest-environment jsdom */
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { cleanupSolid, mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
@@ -93,9 +93,7 @@ it("keeps personal-sign-in guidance when the Gateway refuses a shared connection
     if (method === "openclawId.status") {
       return status(null);
     }
-    throw new GatewayRequestError({
-      code: "INVALID_REQUEST",
-      message: "Personal connection required",
+    throw gatewayRequestError("INVALID_REQUEST", "Personal connection required", {
       details: { code: "not_personal_connection" },
     });
   }) as unknown as GatewayBrowserClient["request"];

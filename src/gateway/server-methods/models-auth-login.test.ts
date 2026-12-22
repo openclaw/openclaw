@@ -7,11 +7,13 @@ import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpe
 import type { ModelsAuthLoginFlowOptions } from "../../commands/models/auth.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ProviderAuthChoiceMetadata } from "../../plugins/provider-auth-choices.js";
+import { expectPartialCall } from "../../test-utils/expect-partial-call.js";
 import { createWizardSessionTracker } from "../server-wizard-sessions.js";
 import { gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { prepareTailscalePublishedOrigin } from "../tailscale-published-origin.js";
 import type { GatewayClient } from "./client-types.js";
 import { modelsAuthLoginHandlers } from "./models-auth-login.js";
+import { expectRpcResult } from "./rpc-response.test-support.js";
 import { whenAdmittedWizardSessionSettled } from "./setup-admission.js";
 import type * as SetupExecution from "./system-agent-execution.js";
 import type { GatewayRequestContext, RespondFn } from "./types.js";
@@ -150,20 +152,13 @@ function harness(config: OpenClawConfig = {}) {
   };
   const start = () =>
     invoke("models.authLogin", { sessionId: "login", authChoice: "fixture/fixture-device" });
-  let stepId: string | undefined;
-  const next = async (value?: string) => {
-    const respond = await invoke("wizard.next", {
-      sessionId: "login",
-      ...(value === undefined
-        ? {}
-        : { answer: { stepId: expectDefined(stepId, "wizard step"), value } }),
-    });
+  const next = async () => {
+    const respond = await invoke("wizard.next", { sessionId: "login" });
     const response = expectDefined(respond.mock.calls[0], "wizard response");
     expect(respond.mock.calls).toEqual([[true, expect.anything(), undefined]]);
     if (!validateWizardResult.Check(response[1])) {
       throw new Error("Expected a valid wizard response");
     }
-    stepId = response[1].step?.id;
     return response[1];
   };
   const session = () => expectDefined(tracker.wizardSessions.get("login"), "login session");
@@ -251,22 +246,16 @@ describe("models.authLogin ownership", () => {
         return { ok: true, modelRef: "fixture/model", latencyMs: 1, lines: [] };
       });
       const respond = await h.start();
-      expect(respond).toHaveBeenCalledWith(
-        true,
-        { sessionId: "login", done: false, status: "running" },
-        undefined,
-      );
+      expectRpcResult(respond, { sessionId: "login", done: false, status: "running" });
       expect(h.tracker.wizardSessions.get("login")?.getStatus()).toBe("running");
       expect(hooks.login).toHaveBeenCalledTimes(credentialOnly ? 1 : 0);
       expect(hooks.activate).toHaveBeenCalledTimes(credentialOnly ? 0 : 1);
       if (!credentialOnly) {
-        expect(hooks.activate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            kind: "provider-auth",
-            authChoice: "fixture-device",
-            selectModel: false,
-          }),
-        );
+        expectPartialCall(hooks.activate, {
+          kind: "provider-auth",
+          authChoice: "fixture-device",
+          selectModel: false,
+        });
       }
     },
   );
@@ -300,14 +289,12 @@ describe("models.authLogin ownership", () => {
       const terminal = await h.next();
       expect(terminal).toMatchObject({ done: true, status: "done" });
       if (selects) {
-        expect(hooks.activate).toHaveBeenCalledWith(
-          expect.objectContaining({
-            kind: "saved-auth:fixture%3Aowner",
-            modelRef: "fixture/best",
-            selectModel: true,
-            requireUnconfiguredPrimary: true,
-          }),
-        );
+        expectPartialCall(hooks.activate, {
+          kind: "saved-auth:fixture%3Aowner",
+          modelRef: "fixture/best",
+          selectModel: true,
+          requireUnconfiguredPrimary: true,
+        });
         expect(terminal.modelActivation).toEqual({ modelRef: "fixture/best", modelName: "Best" });
       } else {
         expect(hooks.catalog).not.toHaveBeenCalled();
@@ -465,11 +452,7 @@ describe("models.authLogin ownership", () => {
     await h.cancel();
     const status = h.invoke("wizard.status", { sessionId: "login" });
     release.resolve();
-    expect(await status).toHaveBeenCalledWith(
-      true,
-      { status: "cancelled", error: "cancelled" },
-      undefined,
-    );
+    expectRpcResult(await status, { status: "cancelled", error: "cancelled" });
   });
 
   it.each(["https://gateway.example", "http://localhost:18789", undefined])(
@@ -591,11 +574,7 @@ describe("models.authLogin ownership", () => {
 
     it("is consumed by another admin connection that reads it first", async () => {
       const { lost, read } = await lostReply();
-      expect(await read("someone-else", "other-person")).toHaveBeenCalledWith(
-        true,
-        lost,
-        undefined,
-      );
+      expectRpcResult(await read("someone-else", "other-person"), lost);
       expectRejected(await read("returned"), notFound);
     });
   });

@@ -9,7 +9,7 @@ export type ResetImpact = {
   scheduledWork: { suspended: number; retained: number } | null;
 };
 
-export type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
+type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
 
 export type ResetStatus = Partial<ResetApproval> & {
   state:

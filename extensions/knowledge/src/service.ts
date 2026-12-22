@@ -29,6 +29,7 @@ import {
   importLanceDbMemories,
   listMemoryImportPaths,
   memoryImportWorkspaceDir,
+  memoryNoteExtraction,
   type PendingImportDates,
   reconcileImportDates,
   resolveMemoryImportFile,
@@ -38,6 +39,7 @@ import {
 import { registerMemoryIndexHook } from "./memory-index-hook.js";
 import { buildKnowledgeMemoryPrompt } from "./memory-prompt.js";
 import { createKnowledgeMemoryRuntime } from "./memory-provider.js";
+import { registerMemorySwitch } from "./memory-switch.js";
 import { correctionRequest } from "./mutation-contract.js";
 import { recordPageTarget } from "./page-location.js";
 import { locatePluginFiles } from "./plugin-files.js";
@@ -53,7 +55,7 @@ import {
   REMEMBER_ATTRIBUTION_MAX_CHARS,
   RememberInput,
 } from "./remember-contract.js";
-import { scribeById } from "./scribes-catalog.js";
+import { previousMemorySources, scribeById, scribeSetup, setupPrompt } from "./scribes-catalog.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -143,6 +145,7 @@ export function createKnowledgeService(
       registerRecallGateHook(api, stores, policy.recallGate);
     }
   }
+  const memorySwitch = registerMemorySwitch(api, stores);
   const maintenance = new Maintenance(stores, {
     info: (m) => api.logger?.info?.(m),
     warn: (m) => api.logger?.warn?.(m),
@@ -154,6 +157,7 @@ export function createKnowledgeService(
       stores.start();
       if (ctx?.scheduler) {
         const scheduler = ctx.scheduler;
+        await memorySwitch?.start(ctx);
         if (getResourceProfile() === "lean") {
           stores.onFirstUse = () => {
             void maintenance
@@ -166,7 +170,7 @@ export function createKnowledgeService(
       }
     },
     stop() {
-      return stores.stop(maintenance.stop());
+      return stores.stop(Promise.all([maintenance.stop(), memorySwitch?.stop()]));
     },
   });
   api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
@@ -468,13 +472,8 @@ export function createKnowledgeService(
             }
             let source: { sha256?: string; offset?: number } | undefined = finishing?.file;
             if (finishing && decision) {
-              if (
-                !hasMemorySourceSelection(selection) ||
-                (learning && finishing.file.path === "DREAMS.md")
-              ) {
-                throw new Error(
-                  "Use the existing file-only or Dreaming diary workflow for this source.",
-                );
+              if (!hasMemorySourceSelection(selection)) {
+                throw new Error("Use the file-only import for this source.");
               }
               source = await verifyMemoryImportSource(
                 tool,
@@ -497,12 +496,7 @@ export function createKnowledgeService(
                 if (sha256 && checkpoint === sha256) {
                   return { completed: [path], unchanged: true as const };
                 }
-                if (
-                  !learning &&
-                  !reviewReason &&
-                  path !== "DREAMS.md" &&
-                  hasMemorySourceSelection(selection)
-                ) {
+                if (!learning && !reviewReason && hasMemorySourceSelection(selection)) {
                   throw new Error(
                     `Cannot complete ${path} without a source outcome. Pass result.excerpt and result.items to save its facts, including facts already known. For a source with no durable facts, give a specific result.noDurableFacts reason.`,
                   );
@@ -636,9 +630,12 @@ export function createKnowledgeService(
                   if (resolved) {
                     files.push(resolved);
                   } else if (sources?.includes(file.path)) {
-                    throw new Error(
-                      "A selected memory file disappeared while checking it. Restore the source before continuing.",
-                    );
+                    if (check?.files) {
+                      throw new Error(
+                        "A selected memory file disappeared while checking it. Restore the source before continuing.",
+                      );
+                    }
+                    files.push({ path: file.path });
                   }
                 }
               }
@@ -664,13 +661,27 @@ export function createKnowledgeService(
         );
         if (typeof observe === "function") {
           const nextAction: unknown = await observe(
-            { ...result, sourceRoot, expectsLanceDb: savedMemories },
+            {
+              ...result,
+              sourceRoot,
+              expectsLanceDb: savedMemories,
+              ...(check &&
+                hasMemorySourceSelection(selection) && {
+                  extraction: {
+                    ...memoryNoteExtraction,
+                    defaultPrompt: setupPrompt(
+                      scribeSetup("memory", "once", {
+                        sources: previousMemorySources(selection.sources),
+                      }),
+                    ),
+                  },
+                }),
+            },
             input.operation === "complete" || "unresolvedDate" in result
               ? finishing?.file
               : undefined,
             requestedFiles?.map((file) => file.path),
-            async () =>
-              (await listSources())?.filter((file) => file !== "MEMORY.md" && file !== "DREAMS.md"),
+            async () => (await listSources())?.filter((file) => file !== "MEMORY.md"),
           );
           if (typeof nextAction === "string" && !("nextAction" in result)) {
             return { ...result, nextAction };

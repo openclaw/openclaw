@@ -1,3 +1,4 @@
+import { isCronRunSessionKey } from "../../../src/sessions/session-key-utils.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
@@ -13,6 +14,7 @@ import {
   parseAgentSessionKey,
   resolveUiDefaultAgentId,
   resolveUiSessionRowAgentId,
+  retainUiSessionKeyMemos,
 } from "../lib/sessions/session-key.ts";
 import { projectSidebarAgentVisibility } from "./app-sidebar-session-archive-visibility.ts";
 import {
@@ -26,7 +28,7 @@ import {
   collectPromotedMainChildRows,
   collectSidebarSessionChildKeys,
 } from "./app-sidebar-session-parent.ts";
-import { projectSessionTree } from "./app-sidebar-session-tree.ts";
+import { projectSessionTree, type SidebarSessionNodeCache } from "./app-sidebar-session-tree.ts";
 import {
   type SidebarSavedPinTime,
   SIDEBAR_SESSION_NO_ATTENTION,
@@ -36,6 +38,7 @@ import {
 } from "./app-sidebar-session-types.ts";
 import type { SessionDataOwner } from "./session-data.ts";
 import {
+  sameSidebarPresentation,
   sidebarInitialChildLoading,
   type SidebarProjectionMemo,
 } from "./sidebar-projection-cache.ts";
@@ -52,6 +55,7 @@ type AgentSessionRowsHost = {
   readonly gatewayTimeForSavedPin: SidebarSavedPinTime;
   readonly sessionsStatusFilter: SidebarSessionStatusFilter;
   readonly sessionInvolvingMeFilterActive: boolean;
+  readonly sidebarSessionNodes?: SidebarSessionNodeCache;
 };
 
 export function sidebarSessionVisibilityOptions(
@@ -73,15 +77,217 @@ export function sidebarSessionVisibilityOptions(
   };
 }
 
-export function projectSidebarAgentSessionRows({
-  host,
-  navigationState,
-  selected,
-  agentIds,
-  result,
-  compareSessions,
-  resolveAttention,
-}: {
+/**
+ * Every row field the structural pass reads: visibility, parent links, and root and child
+ * membership. Any change to one of them rebuilds the structure. Order is not listed here:
+ * the sort comparator itself detects an order change (see SidebarAgentRowsStructure).
+ */
+const SIDEBAR_STRUCTURAL_FIELDS = [
+  "agentId",
+  "kind",
+  "isDock",
+  "archived",
+  "snoozedUntil",
+  "category",
+  "hiddenFromInvolvingMe",
+  "sidebarRoot",
+  "sidebarParentHidden",
+  "sidebarParentKey",
+  "parentSessionKey",
+  "spawnedBy",
+  "spawnDepth",
+  "parentSessionId",
+  "forkSource",
+  "forkedFromParent",
+  "childSessions",
+  "sidebarMoves",
+  // isSystemCreatedSessionRow
+  "createdVia",
+  "createdActor",
+  "createdSurface",
+  "classification",
+  "label",
+  "displayName",
+  "subject",
+] as const satisfies readonly (keyof GatewaySessionRow)[];
+
+function sameSidebarStructure(a: GatewaySessionRow, b: GatewaySessionRow) {
+  return SIDEBAR_STRUCTURAL_FIELDS.every(
+    (field) => a[field] === b[field] || sameSidebarPresentation(a[field] ?? null, b[field] ?? null),
+  );
+}
+
+type SidebarAgentRowsPlan = {
+  roots: GatewaySessionRow[];
+  rowsByKey: Map<string, GatewaySessionRow>;
+  childKeysByParent: Map<string, string[]>;
+  isChildSessionVisible: (parentKey: string, childKey: string, row?: GatewaySessionRow) => boolean;
+  /** Rechecked for every source row before reuse; nonzero when hidden by live state. */
+  liveHiddenState: (row: GatewaySessionRow) => number;
+  mainSessionKeys: ReadonlySet<string>;
+  selectedFallback: GatewaySessionRow | undefined;
+  /** roots[sortedFrom, sortedTo) are placed by the comparator; the rest keep their slot. */
+  sortedFrom: number;
+  sortedTo: number;
+};
+
+type SidebarAgentRowsSources = readonly (readonly [string, readonly GatewaySessionRow[]])[];
+
+/**
+ * The structural pass of one sidebar rows owner. It is reused while the global inputs are
+ * unchanged and every source row keeps its membership and structural fields; such rows are
+ * swapped in place, and a root whose sort position changed moves alone. Any other change,
+ * or a snooze deadline passing, rebuilds once. Lifetime: one per sidebar element, holding
+ * one plan and the source rows it was built from.
+ */
+export class SidebarAgentRowsStructure {
+  #inputs: readonly unknown[] = [];
+  #sources = new Map<
+    string,
+    { rows: readonly GatewaySessionRow[]; byKey: Map<string, GatewaySessionRow> }
+  >();
+  #plan: SidebarAgentRowsPlan | undefined;
+  #liveHidden = new Map<string, number>();
+  #until = Infinity;
+  /** Bumped on every full structural pass; memos of structural facts reset on a change. */
+  revision = 0;
+  /** Keys of every source row at the last full pass. */
+  keys: ReadonlySet<string> = new Set();
+
+  read(
+    inputs: readonly unknown[],
+    sources: SidebarAgentRowsSources,
+    compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number,
+    build: () => SidebarAgentRowsPlan,
+  ): SidebarAgentRowsPlan {
+    const plan = this.#plan;
+    const replaced =
+      plan &&
+      Date.now() < this.#until &&
+      inputs.length === this.#inputs.length &&
+      inputs.every((input, index) => Object.is(input, this.#inputs[index]))
+        ? this.#replacements(sources, plan.liveHiddenState)
+        : undefined;
+    if (plan && replaced) {
+      for (const [previous, row] of replaced) {
+        if (plan.rowsByKey.get(row.key) === previous) {
+          plan.rowsByKey.set(row.key, row);
+        }
+        if (plan.selectedFallback === previous) {
+          plan.selectedFallback = row;
+        }
+      }
+      // One pass over the roots; a single moved root is re-inserted and more re-sort once.
+      const { roots, sortedFrom, sortedTo } = plan;
+      let moved = -1;
+      let moves = 0;
+      for (let index = 0; index < roots.length && replaced.size > 0; index += 1) {
+        const row = replaced.get(roots[index]!);
+        if (!row) {
+          continue;
+        }
+        if (index >= sortedFrom && index < sortedTo && compareSessions(roots[index]!, row) !== 0) {
+          moved = index;
+          moves += 1;
+        }
+        roots[index] = row;
+      }
+      if (moves > 1) {
+        const sorted = roots.slice(sortedFrom, sortedTo).toSorted(compareSessions);
+        sorted.forEach((row, offset) => (roots[sortedFrom + offset] = row));
+      } else if (moves === 1) {
+        const [row] = roots.splice(moved, 1);
+        let at = sortedFrom;
+        while (at < sortedTo - 1 && compareSessions(roots[at]!, row!) <= 0) {
+          at += 1;
+        }
+        roots.splice(at, 0, row!);
+      }
+      return plan;
+    }
+    // Sampled before the build, so a snooze that expires during it still schedules a rebuild.
+    const now = Date.now();
+    const next = build();
+    this.#inputs = inputs;
+    this.#plan = next;
+    this.#until = Infinity;
+    this.#liveHidden = new Map();
+    this.revision += 1;
+    this.#sources = new Map(
+      sources.map(([slot, rows]) => {
+        for (const row of rows) {
+          if (row.snoozedUntil !== undefined && row.snoozedUntil > now) {
+            this.#until = Math.min(this.#until, row.snoozedUntil);
+          }
+          const hidden = next.liveHiddenState(row);
+          if (hidden) {
+            this.#liveHidden.set(row.key, hidden);
+          }
+        }
+        return [slot, { rows, byKey: new Map(rows.map((row) => [row.key, row])) }];
+      }),
+    );
+    this.keys = new Set(
+      Array.from(this.#sources.values(), (source) => [...source.byKey.keys()]).flat(),
+    );
+    retainUiSessionKeyMemos(this.keys);
+    return next;
+  }
+
+  /**
+   * Rows replaced since the last read, or undefined after a membership, structural, archive
+   * or deletion change.
+   */
+  #replacements(
+    sources: SidebarAgentRowsSources,
+    liveHiddenState: (row: GatewaySessionRow) => number,
+  ) {
+    if (sources.length !== this.#sources.size) {
+      return undefined;
+    }
+    const replaced = new Map<GatewaySessionRow, GatewaySessionRow>();
+    for (const [slot, rows] of sources) {
+      const held = this.#sources.get(slot);
+      if (!held || held.rows.length !== rows.length) {
+        return undefined;
+      }
+      const same = held.rows === rows;
+      for (const row of rows) {
+        if (liveHiddenState(row) !== (this.#liveHidden.get(row.key) ?? 0)) {
+          return undefined;
+        }
+        if (same) {
+          continue;
+        }
+        const previous = held.byKey.get(row.key);
+        if (!previous || (previous !== row && !sameSidebarStructure(previous, row))) {
+          return undefined;
+        }
+        if (previous !== row) {
+          const earlier = replaced.get(previous);
+          if (earlier && earlier !== row) {
+            return undefined;
+          }
+          replaced.set(previous, row);
+          held.byKey.set(row.key, row);
+        }
+      }
+      held.rows = rows;
+    }
+    // A row object shared by several sources that only some of them replaced: the build's
+    // source precedence decides which copy wins, so rebuild instead of guessing.
+    if (replaced.size > 0) {
+      for (const [, rows] of sources) {
+        if (rows.some((row) => replaced.has(row))) {
+          return undefined;
+        }
+      }
+    }
+    return replaced;
+  }
+}
+
+type SidebarAgentSessionRowsInput = {
   host: AgentSessionRowsHost;
   navigationState: SidebarSessionNavigationState;
   selected: string;
@@ -89,7 +295,72 @@ export function projectSidebarAgentSessionRows({
   result?: SessionsListResult | null;
   compareSessions: (a: GatewaySessionRow, b: GatewaySessionRow) => number;
   resolveAttention: Parameters<typeof projectSessionTree>[0]["resolveAttention"];
-}): SidebarRecentSession[] {
+  /**
+   * The route facts the structure reads: the current session and its active row. `stable`
+   * says the active row and lineage root are listed members, so they leave it unchanged.
+   */
+  route: { sessionKey: string; activeKey: string | null; stable: boolean };
+  /** Reuses the structural pass while `inputs` (every global input it reads) are unchanged. */
+  structure?: { cache: SidebarAgentRowsStructure; inputs: readonly unknown[] };
+};
+
+export function projectSidebarAgentSessionRows(
+  input: SidebarAgentSessionRowsInput,
+): SidebarRecentSession[] {
+  const { host, navigationState, selected, result, compareSessions, structure } = input;
+  const grouped = result !== undefined;
+  const lineageRoot = host.sessionData.activeSessionLineageRoot;
+  const plan = structure
+    ? structure.cache.read(
+        structure.inputs,
+        [
+          ["rows", (grouped ? result : host.sessionData.resultForAgent(selected))?.sessions ?? []],
+          ["visible", navigationState.visibleSessionRows],
+          // A listed lineage root is already rechecked as a row; only an unlisted one is a
+          // source of its own, so switching between listed sessions keeps the structure.
+          ["lineage", lineageRoot && !input.route.stable ? [lineageRoot] : []],
+          ...Object.entries(host.sessionData.childSessionRowsByParent).map(
+            ([parentKey, rows]) => [`child:${parentKey}`, rows] as const,
+          ),
+        ],
+        compareSessions,
+        () => buildSidebarAgentRowsPlan(input),
+      )
+    : buildSidebarAgentRowsPlan(input);
+  const { selectedFallback } = plan;
+  const projected = projectSessionTree({
+    pendingLineage: grouped ? undefined : host.sessionData.sidebarContinuation?.pendingLineage,
+    previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
+    mainSessionKeys: plan.mainSessionKeys,
+    grouping: host.effectiveSessionsGrouping(),
+    roots: plan.roots,
+    rowsByKey: plan.rowsByKey,
+    childKeysByParent: plan.childKeysByParent,
+    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
+    isChildSessionVisible: plan.isChildSessionVisible,
+    compareSessions,
+    resolveAttention: input.resolveAttention,
+    toSidebarSession: navigationState.toSidebarSession,
+    nodes: host.sidebarSessionNodes,
+  });
+  if (
+    selectedFallback &&
+    !findSidebarSessionInTree(projected, (row) => row.key === selectedFallback.key)
+  ) {
+    projected.unshift(navigationState.toSidebarSession(selectedFallback));
+  }
+  return projected;
+}
+
+function buildSidebarAgentRowsPlan({
+  host,
+  navigationState,
+  selected,
+  agentIds,
+  result,
+  compareSessions,
+  route,
+}: SidebarAgentSessionRowsInput): SidebarAgentRowsPlan {
   const grouped = result !== undefined;
   const allAgents = grouped || host.sessionData.sessionsAgentId === null;
   const defaultAgentId = resolveUiDefaultAgentId({
@@ -122,44 +393,56 @@ export function projectSidebarAgentSessionRows({
       ? (key) => resolveUiSessionRowAgentId(knownRows?.get(key) ?? { key }, defaultAgentId)
       : undefined,
   );
-  const { childSessionRowsByParent, isSessionHidden, isChildSessionVisible, rows } = visibility;
+  const {
+    childSessionRowsByParent,
+    isSessionHidden,
+    isChildSessionVisible,
+    liveHiddenState,
+    rows,
+  } = visibility;
   const rowsByKey = new Map(rows.map((row) => [row.key, row]));
   const sessionRowsByKey = collectSidebarSessionRowsByKey({
     rows,
     childRowsByParent: childSessionRowsByParent,
   });
-  const canonicalMainKeys = agentIds.map((agentId) => host.selectedAgentMainSessionKey(agentId));
+  const mainSessionKeys = new Set<string>();
+  for (const agentId of agentIds) {
+    const mainKey = host.selectedAgentMainSessionKey(agentId);
+    mainSessionKeys.add(normalizeDefaultMainSessionAliasForUi(mainKey));
+  }
   const isMainSession = (key: string) =>
-    canonicalMainKeys.some((mainKey) => areUiSessionKeysEquivalent(key, mainKey));
-  const rootRows =
-    !allAgents && selected === routeAgentId && selected === loadedAgentId
-      ? navigationState.visibleSessionRows.flatMap((session) => {
-          const row = rowsByKey.get(session.key);
-          return row ? [row] : [];
-        })
-      : filterVisibleSessionRows(rows.filter(inScope), visibilityOptions).toSorted(compareSessions);
+    mainSessionKeys.has(normalizeDefaultMainSessionAliasForUi(key));
+  const usesNavigationOrder = !allAgents && selected === routeAgentId && selected === loadedAgentId;
+  const rootRows = usesNavigationOrder
+    ? navigationState.visibleSessionRows.flatMap((session) => {
+        const row = rowsByKey.get(session.key);
+        return row ? [row] : [];
+      })
+    : filterVisibleSessionRows(rows.filter(inScope), visibilityOptions).toSorted(compareSessions);
   const lineageAgentId = normalizeAgentId(
     parseAgentSessionKey(lineageRoot?.key ?? "")?.agentId ?? "",
   );
   const selectedFallback = navigationState.visibleSessionRows.find(
     (session) =>
       (grouped ? inScope(session) : selected === routeAgentId || lineageAgentId === selected) &&
-      session.key === navigationState.activeRowKey &&
+      session.key === route.activeKey &&
       (!host.sessionInvolvingMeFilterActive || rowsByKey.has(session.key)) &&
       !isSessionHidden(session) &&
       !isMainSession(session.key),
   );
-  const mainSessionKeys = new Set(canonicalMainKeys);
   const scopedRootRows = rootRows.filter((row) => !isMainSession(row.key));
+  let lineagePushed = false;
   const lineageRouteAgentId = normalizeAgentId(
-    parseAgentSessionKey(navigationState.routeSessionKey)?.agentId ?? "",
+    parseAgentSessionKey(route.sessionKey)?.agentId ?? "",
   );
   if (
     lineageRoot &&
     (!host.sessionInvolvingMeFilterActive || rowsByKey.has(lineageRoot.key)) &&
     !isSessionHidden(lineageRoot) &&
-    (areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey) ||
-      sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter)) &&
+    (areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey) ||
+      (lineageRoot.isDock !== true &&
+        (host.sessionsShowCron || !isCronRunSessionKey(lineageRoot.key)) &&
+        sessionMatchesArchivedFilter(lineageRoot, host.sessionsStatusFilter))) &&
     (grouped
       ? inScope(lineageRoot)
       : lineageAgentId === selected || lineageRouteAgentId === selected) &&
@@ -167,6 +450,7 @@ export function projectSidebarAgentSessionRows({
     !scopedRootRows.some((row) => row.key === lineageRoot.key)
   ) {
     scopedRootRows.push(lineageRoot);
+    lineagePushed = true;
   }
   const visibleRowsByKey = new Map(
     [...sessionRowsByKey].filter(
@@ -178,7 +462,7 @@ export function projectSidebarAgentSessionRows({
   if (
     lineageRoot &&
     isMainSession(lineageRoot.key) &&
-    areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey) &&
+    areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey) &&
     ![...visibleRowsByKey.keys()].some((key) => areUiSessionKeysEquivalent(key, lineageRoot.key))
   ) {
     visibleRowsByKey.set(lineageRoot.key, lineageRoot);
@@ -194,8 +478,7 @@ export function projectSidebarAgentSessionRows({
           ...rowsByKey.keys(),
           ...scopedRootRows.map((row) => row.key),
           ...(selectedFallback ? [selectedFallback.key] : []),
-          ...(lineageRoot &&
-          areUiSessionKeysEquivalent(lineageRoot.key, navigationState.routeSessionKey)
+          ...(lineageRoot && areUiSessionKeysEquivalent(lineageRoot.key, route.sessionKey)
             ? [lineageRoot.key]
             : []),
         ].map(normalizeDefaultMainSessionAliasForUi),
@@ -250,33 +533,39 @@ export function projectSidebarAgentSessionRows({
       scopedRootRows.push(row);
     }
   }
-  const orderedRootRows =
-    promotedRows.length > 0 || categorizedChildRows.length > 0
-      ? scopedRootRows.toSorted(compareSessions)
-      : scopedRootRows;
-  const projected = projectSessionTree({
-    pendingLineage: grouped ? undefined : host.sessionData.sidebarContinuation?.pendingLineage,
-    previewRoot: grouped ? undefined : host.sessionDataContext?.sessions.sidebarRootPreview,
-    mainSessionKeys,
-    grouping: host.effectiveSessionsGrouping(),
-    roots: orderedRootRows.filter((row) => !grouped || visibleRowsByKey.has(row.key)),
+  const resorted = promotedRows.length > 0 || categorizedChildRows.length > 0;
+  const roots = (resorted ? scopedRootRows.toSorted(compareSessions) : scopedRootRows).filter(
+    (row) => !grouped || visibleRowsByKey.has(row.key),
+  );
+  // Navigation prepends an unlisted active row as a copy, and the lineage root is appended;
+  // neither slot is placed by the comparator.
+  const head = navigationState.visibleSessionRows[0];
+  const sortedFrom =
+    !resorted &&
+    usesNavigationOrder &&
+    head &&
+    rowsByKey.get(head.key) !== head &&
+    roots[0]?.key === head.key
+      ? 1
+      : 0;
+  const sortedTo =
+    !resorted && lineagePushed && roots.at(-1) === lineageRoot ? roots.length - 1 : roots.length;
+  return {
+    roots,
     rowsByKey: visibleRowsByKey,
     childKeysByParent,
-    loadingChildKeys: sidebarInitialChildLoading(host.sessionData),
     isChildSessionVisible,
-    compareSessions,
-    resolveAttention,
-    toSidebarSession: navigationState.toSidebarSession,
-  });
-  if (
-    selectedFallback &&
-    !isSubagentSessionKey(selectedFallback.key) &&
-    (!grouped || visibleRowsByKey.has(selectedFallback.key)) &&
-    !findSidebarSessionInTree(projected, (row) => row.key === selectedFallback.key)
-  ) {
-    projected.unshift(navigationState.toSidebarSession(selectedFallback));
-  }
-  return projected;
+    liveHiddenState,
+    mainSessionKeys,
+    selectedFallback:
+      selectedFallback &&
+      !isSubagentSessionKey(selectedFallback.key) &&
+      (!grouped || visibleRowsByKey.has(selectedFallback.key))
+        ? selectedFallback
+        : undefined,
+    sortedFrom,
+    sortedTo: Math.max(sortedFrom, sortedTo),
+  };
 }
 
 export type SidebarHomeSession = SidebarRecentSession & {
