@@ -72,13 +72,18 @@ export async function dispatchPreparedSlackMessage(prepared: PreparedSlackMessag
       addressed,
     );
   const upstreamLifecycle = prepared.turnAdoptionLifecycle;
+  const { ThreadStarterBody, ThreadHistoryBodyForReusedSession, ThreadHistoryBody } =
+    prepared.ctxPayload;
+  const queuedBody =
+    ThreadStarterBody ?? ThreadHistoryBodyForReusedSession?.body ?? ThreadHistoryBody;
   let releaseDeferred: (() => void) | undefined;
   const turnAdoptionLifecycle = upstreamLifecycle && {
     ...upstreamLifecycle,
     queuedThreadStarter:
-      prepared.readQueuedThreadStarter && prepared.ctxPayload.ThreadStarterBody
+      prepared.readQueuedThreadStarter && queuedBody
         ? {
-            body: prepared.ctxPayload.ThreadStarterBody,
+            body: queuedBody,
+            history: !ThreadStarterBody,
             label: prepared.ctxPayload.ThreadLabel,
             read: prepared.readQueuedThreadStarter,
           }

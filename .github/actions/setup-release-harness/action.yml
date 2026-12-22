@@ -20,4 +20,9 @@ runs:
       env:
         CI: "true"
       # Corepack resolves packageManager from cwd before pnpm processes --dir.
-      run: pnpm install --frozen-lockfile --prefer-offline --ignore-scripts
+      run: |
+        filter=()
+        if [[ "${DOCKER_E2E_LANES:-}" =~ ^update-first-hop-compat-[[:alnum:].-]+$ ]]; then
+          filter=(--filter openclaw...)
+        fi
+        pnpm install --frozen-lockfile --prefer-offline --ignore-scripts "${filter[@]}"
