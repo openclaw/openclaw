@@ -358,6 +358,8 @@ Live or queued work always protects a checkout. If `pending-merge` blocks an arc
 
 Read the reasons with `openclaw worktrees list` (or `--json`). Fix the cause, then run `openclaw worktrees gc --retry-deferred`, or `openclaw sandbox recover` if the error suggests it. Retries still need a complete snapshot.
 
+If the checkout's parent directory or source repository goes offline, the worktree stays registered. Reconnect the original storage and retry the session.
+
 If a checkout's Git metadata is gone, cleanup drops the record but keeps the files and lists them in `retiredCheckoutPaths` (exit code 0). You cannot restore that record; recover the work into a separate checkout.
 
 ### Interrupted removal
