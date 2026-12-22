@@ -271,7 +271,7 @@ describe("Copilot harness", () => {
   it("rejects echoed settled-turn finalization instructions through projectSettledTurnFinalizationAttemptResult", async () => {
     const f = fixture();
     const injectedInstruction =
-      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
     const input = asAttemptParams(params({ prompt: injectedInstruction }));
     const initialAssistant = {
       role: "assistant" as const,

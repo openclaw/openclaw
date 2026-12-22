@@ -2,15 +2,20 @@ import { parseReplyDirectives } from "../auto-reply/reply/reply-directives.js";
 import { prepareTerminalAssistantReply } from "./assistant-terminal-reply.js";
 import type { AgentMessage } from "./runtime/index.js";
 
-export const ANSWER_ONLY_RECOVERY_CONTRACT =
-  "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+export const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
+  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
+export const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION =
+  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.";
+export const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION =
+  "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.";
 
 const MIN_COMPLETE_INSTRUCTION_LENGTH = 40;
 const OUTER_QUOTE_CHARS = new Set(['"', "'", "`"]);
-
-export function withAnswerOnlyRecoveryContract(instruction: string): string {
-  return `${instruction} ${ANSWER_ONLY_RECOVERY_CONTRACT}`;
-}
+const SETTLED_INSTRUCTIONS = [
+  SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION,
+  REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION,
+  READ_ONLY_TOOL_CONTINUATION_INSTRUCTION,
+].map(normalizeExactInstructionText);
 
 function normalizeExactInstructionText(value: string): string {
   let normalized = value
@@ -28,52 +33,32 @@ function normalizeExactInstructionText(value: string): string {
   return normalized.toLowerCase();
 }
 
-function buildCompleteInstructionCandidates(injectedInstruction: string): Set<string> {
-  const candidates = new Set<string>();
-  const normalizedContract = normalizeExactInstructionText(ANSWER_ONLY_RECOVERY_CONTRACT);
-
-  const addInstruction = (raw: string) => {
-    const norm = normalizeExactInstructionText(raw);
-    if (norm.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
-      candidates.add(norm);
-    }
-    const contractIndex = norm.indexOf(normalizedContract);
-    if (contractIndex >= 0) {
-      candidates.add(normalizedContract);
-      const base = norm.slice(0, contractIndex).trim();
-      if (base.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
-        candidates.add(base);
-      }
-      const baseWithContract = norm.slice(0, contractIndex + normalizedContract.length).trim();
-      if (baseWithContract.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
-        candidates.add(baseWithContract);
-      }
-      const trailing = norm.slice(contractIndex + normalizedContract.length).trim();
-      if (trailing.length >= MIN_COMPLETE_INSTRUCTION_LENGTH) {
-        candidates.add(trailing);
-      }
-    }
-  };
-
-  addInstruction(injectedInstruction);
-  if (/\n\s*\n/.test(injectedInstruction)) {
-    addInstruction(injectedInstruction.split(/\n\s*\n/, 1)[0] ?? "");
-  }
-
-  return candidates;
-}
-
 export function isRecoveryInstructionEcho(
   text: string,
   injectedInstruction: string | undefined,
 ): boolean {
-  if (!injectedInstruction || !text.trim()) {
+  if (!injectedInstruction) {
     return false;
   }
-  const normalizedText = normalizeExactInstructionText(text);
+  const reply = normalizeExactInstructionText(text);
+  if (reply.length < MIN_COMPLETE_INSTRUCTION_LENGTH) {
+    return false;
+  }
+  const instruction = normalizeExactInstructionText(injectedInstruction);
+  if (reply === instruction) {
+    return true;
+  }
+  const firstParagraph = injectedInstruction.split(/\n\s*\n/, 1)[0] ?? "";
+  const nudge =
+    firstParagraph === injectedInstruction
+      ? instruction
+      : normalizeExactInstructionText(firstParagraph);
   return (
-    Boolean(normalizedText) &&
-    buildCompleteInstructionCandidates(injectedInstruction).has(normalizedText)
+    reply === nudge ||
+    SETTLED_INSTRUCTIONS.some(
+      (base) =>
+        nudge.startsWith(`${base} `) && (reply === base || reply === nudge.slice(base.length + 1)),
+    )
   );
 }
 

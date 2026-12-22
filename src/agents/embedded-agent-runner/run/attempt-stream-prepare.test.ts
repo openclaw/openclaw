@@ -1160,7 +1160,7 @@ describe("prepareEmbeddedAttemptStream", () => {
   it("defers settled-tool-finalization delivery and suppresses live assistant previews on echo", async () => {
     await useRealSubscription();
     const injectedInstruction =
-      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
     const { session, listeners } = await trackPreparedStreamSubscriptions((subscribe) => {
       mocks.subscribe.mockImplementation(subscribe);
     });

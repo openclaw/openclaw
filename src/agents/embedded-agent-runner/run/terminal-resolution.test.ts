@@ -17,7 +17,6 @@ import { SKILL_READ_CHANGED_MESSAGE } from "../../../skills/skill-read-error.js"
 import { createTestAdmittedRunContext } from "../../admitted-run-context.test-support.js";
 import { createMediaGenerationOperation } from "../../media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../../media-generation-activity.test-support.js";
-import { withAnswerOnlyRecoveryContract } from "../../recovery-nudge-text.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -50,9 +49,8 @@ vi.mock("./auth-profile-success.js", () => ({
   reportEmbeddedRunSuccessfulAuthBinding: vi.fn(),
 }));
 
-const REASONING_ONLY_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.",
-);
+const REASONING_ONLY_RETRY_INSTRUCTION =
+  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 
 function reasoningAssistant(id: string, thinking: string) {
   const thinkingSignature = JSON.stringify({ id, type: "reasoning" });

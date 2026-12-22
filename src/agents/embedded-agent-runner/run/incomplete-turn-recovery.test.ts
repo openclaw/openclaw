@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { withAnswerOnlyRecoveryContract } from "../../recovery-nudge-text.js";
 import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
@@ -12,12 +11,10 @@ import {
 import { resolveIncompleteTurnPayloadText } from "./incomplete-turn-resolution.js";
 import type { EmbeddedRunAttemptResult } from "./types.js";
 
-const EMPTY_RESPONSE_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current state; do not restart from scratch.",
-);
-const REASONING_ONLY_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.",
-);
+const EMPTY_RESPONSE_RETRY_INSTRUCTION =
+  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current state; do not restart from scratch.";
+const REASONING_ONLY_RETRY_INSTRUCTION =
+  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
 
 function emptyAssistant(overrides: Parameters<typeof buildEmbeddedRunnerAssistant>[0] = {}) {
   return buildEmbeddedRunnerAssistant({

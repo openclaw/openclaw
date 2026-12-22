@@ -174,8 +174,10 @@ const TOOL_PLANS = {
   "failing-read": toolCall("read", "worker-failing-read", { path: "missing-input.txt" }),
 };
 const TEXT_PLANS = {
-  "recovery-echo":
-    "Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.",
+  "settled-echo":
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.",
+  "read-echo":
+    "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.",
   text: "worker reply",
   length: "worker reply",
   "media-text": "MEDIA:./reply.txt",
@@ -912,18 +914,19 @@ it.each(["read", "exec", "read-then-exec"] as const)(
   "keeps a recovery echo out of worker delivery and preserves completed work after %s",
   async (scenario) => {
     const read = toolCall("read", "read-note", { path: "note.txt" });
+    const echoPlan = scenario === "exec" ? "settled-echo" : "read-echo";
     const { gateway, workspaceDir, launch } = await setup({
       inferencePlans: [
         scenario === "exec" ? "safe-tool" : read,
         "empty-terminal",
         ...(scenario === "read-then-exec" ? (["safe-tool"] as const) : []),
-        "recovery-echo",
+        echoPlan,
         "text",
       ],
     });
     await writeFile(path.join(workspaceDir, "note.txt"), "test note");
     const result = await runWorkerDescriptor(launch);
-    const echo = TEXT_PLANS["recovery-echo"];
+    const echo = TEXT_PLANS[echoPlan];
     expect(JSON.stringify(gateway.inferenceRequests[2]?.context.messages)).toContain(echo);
     expect(JSON.stringify(gateway.liveEventRequests)).not.toContain(echo);
     const assistants = gateway.messages.filter((message) => message.role === "assistant");

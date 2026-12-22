@@ -448,7 +448,7 @@ it("does not borrow host credentials to finalize a command-auth turn", async () 
 
 it("rejects echoed recovery instructions before mirroring and allows retry attestation", async () => {
   const injectedInstruction =
-    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+    "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
   const attempt = { ...createAttempt(), prompt: injectedInstruction };
   mocks.runBounded
     .mockResolvedValueOnce({

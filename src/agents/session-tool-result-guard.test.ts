@@ -516,10 +516,10 @@ describe("installSessionToolResultGuard", () => {
 
   it("drops complete echoed recovery replies before persistence while preserving fragment quotes", () => {
     const injected =
-      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Your reply goes directly to the user; output only the final answer with no plan, status narration, or reference to these instructions.";
+      "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.";
     const echoed = `> "${injected}"`;
     const diagnosticWithFragments =
-      'Diagnostics quoted "output only the final answer with no plan" and "output only the final answer with no plan" before reporting: Disk has 12 GB free.';
+      'Diagnostics quoted "Give results, not progress" and "Give results, not progress" before reporting: Disk has 12 GB free.';
     const sm = guardSessionManager(SessionManager.inMemory(), {
       suppressEchoedAssistantInstruction: injected,
     });

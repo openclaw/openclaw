@@ -16,7 +16,11 @@ import { isSkillReadRecoveryMessage } from "../../../skills/skill-read-error.js"
 import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import type { CompletedAssistantAnswer } from "../../embedded-agent-subscribe.handlers.types.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
-import { withAnswerOnlyRecoveryContract } from "../../recovery-nudge-text.js";
+import {
+  READ_ONLY_TOOL_CONTINUATION_INSTRUCTION,
+  REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION,
+  SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION,
+} from "../../recovery-nudge-text.js";
 import {
   observeReplyDelivery,
   resolveReplyCompletion,
@@ -62,15 +66,12 @@ import type { EmbeddedRunAttemptResult } from "./types.js";
 
 export const DEFAULT_REASONING_ONLY_RETRY_LIMIT = 2;
 export const DEFAULT_EMPTY_RESPONSE_RETRY_LIMIT = 1;
-const REASONING_ONLY_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.",
-);
-const EMPTY_RESPONSE_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current state; do not restart from scratch.",
-);
-const REQUIRED_RESULT_RETRY_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final result. Continue from the current state and produce the required result now. NO_REPLY is not allowed. Do not restart from scratch.",
-);
+const REASONING_ONLY_RETRY_INSTRUCTION =
+  "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
+const EMPTY_RESPONSE_RETRY_INSTRUCTION =
+  "Your turn ended without a final reply. If the user still needs a reply, write it now. If your completed actions already answered the request, answer exactly NO_REPLY. Continue from the current state; do not restart from scratch.";
+const REQUIRED_RESULT_RETRY_INSTRUCTION =
+  "Your turn ended without a final result. Continue from the current state and produce the required result now. NO_REPLY is not allowed. Do not restart from scratch.";
 const TEXT_TOOL_CALL_RETRY_INSTRUCTION =
   "You wrote a tool call as text, so nothing ran for that call. Continue from the current state and call the tool natively through the tool interface. Do not print tool-call JSON or markup as your answer.";
 const TOOL_USE_WITHOUT_CALL_RETRY_INSTRUCTION =
@@ -79,15 +80,6 @@ const REJECTED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because the provider returned incomplete or malformed tool-call arguments, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: re-issue the call you need through the tool interface with complete, valid JSON arguments, or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
 const OVERSIZED_TOOL_CALL_RETRY_INSTRUCTION =
   "The previous assistant turn's tool call was rejected before it ran because its arguments exceeded the 256,000-byte limit for one tool call, so nothing ran for that call. Any visible text from that turn has already been shown; do not repeat it. Continue from the current state: split the work into several smaller tool calls (for example, write a large file in parts), or produce the visible answer now. Do not repeat completed tool calls or restart from scratch.";
-const SETTLED_TOOL_TERMINAL_CONTINUATION_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final reply. Give results, not progress. Note unfinished work. If already answered, answer exactly NO_REPLY. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step.",
-);
-const REQUIRED_RESULT_TOOL_TERMINAL_CONTINUATION_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended without a final result. Continue from the current transcript and produce the required result now. NO_REPLY is not allowed. Do not repeat completed tool calls or restart from scratch. Do not call tools in this step. Summarize the recorded results in plain text.",
-);
-const READ_ONLY_TOOL_CONTINUATION_INSTRUCTION = withAnswerOnlyRecoveryContract(
-  "Your turn ended before completing the task. Continue from the current transcript, using tools for any remaining work, then produce the final reply. Do not repeat completed tool calls or restart from scratch.",
-);
 const LENGTH_LIMIT_FINALIZATION_INSTRUCTION =
   "Your previous turn reached a length limit, so the task may be incomplete. Report only what the tool results show was done, and say plainly what was not finished. Do not describe unfinished steps as done.";
 
