@@ -21,6 +21,11 @@ const { values } = parseArgs({
     "after-sha256": { type: "string" },
     backend: { type: "string", default: "podman" },
     layout: { type: "string", default: "legacy" },
+    "docker-daemon-id": { type: "string" },
+    "docker-data-root": { type: "string" },
+    "sandbox-image-archive": { type: "string" },
+    "sandbox-image-sha256": { type: "string" },
+    "sandbox-image-id": { type: "string" },
     stable: { type: "string", default: "2026.12.16" },
     pairs: { type: "string", default: "5" },
     sandboxes: { type: "string", default: "85" },
@@ -44,6 +49,9 @@ const dockerHost = process.env.DOCKER_HOST;
 if (backend === "docker") {
   assert(dockerHost?.startsWith("unix:///"), "Set DOCKER_HOST to the isolated test daemon");
   assert(!dockerHost.includes("/opt/mattermost/"), "Production Docker is forbidden");
+  assert.notEqual(dockerHost, "unix:///var/run/docker.sock", "Use a task-owned Docker daemon");
+  assert(values["docker-daemon-id"] && values["docker-data-root"]);
+  assert(values["sandbox-image-archive"]);
 }
 assert(process.getuid() !== 0, "Use a disposable unprivileged Linux user");
 assert(values.before && values.after && values.output);
@@ -409,7 +417,12 @@ async function measured(name, sessionKey, expected) {
   };
 }
 const runtimeIds = () =>
-  engine(["ps", "-aq", "--no-trunc", "--filter", `name=${prefix}`])
+  engine([
+    "ps",
+    "-aq",
+    "--no-trunc",
+    ...(backend === "docker" ? ["--filter", `name=${prefix}`] : []),
+  ])
     .trim()
     .split("\n")
     .filter(Boolean)
@@ -524,9 +537,22 @@ try {
     assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
     assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
   } else {
-    assert(engineInfo.ID, "Docker daemon identity missing");
+    assert.equal(engineInfo.ID, values["docker-daemon-id"], "Unexpected Docker daemon");
+    assert.equal(
+      await fs.realpath(engineInfo.DockerRootDir),
+      await fs.realpath(values["docker-data-root"]),
+      "Unexpected Docker data root",
+    );
   }
   storeVerified = true;
+  let imageArchiveSha256;
+  if (values["sandbox-image-archive"]) {
+    assert.match(values["sandbox-image-sha256"] ?? "", /^[a-f0-9]{64}$/u);
+    assert.match(values["sandbox-image-id"] ?? "", /^sha256:[a-f0-9]{64}$/u);
+    imageArchiveSha256 = await digest(values["sandbox-image-archive"]);
+    assert.equal(imageArchiveSha256, values["sandbox-image-sha256"]);
+    engine(["load", "--input", values["sandbox-image-archive"]]);
+  }
   const imageExists = () => {
     try {
       engine(["image", "inspect", values["sandbox-image"]]);
@@ -536,6 +562,7 @@ try {
     }
   };
   if (!imageExists()) {
+    assert(!values["sandbox-image-archive"], "Image archive did not contain the expected tag");
     engine([
       "build",
       "-t",
@@ -545,8 +572,14 @@ try {
       process.cwd(),
     ]);
   }
+  const inspectedImage = JSON.parse(engine(["image", "inspect", values["sandbox-image"]]))[0];
+  const imageId = `sha256:${String(inspectedImage.Id ?? inspectedImage.ID).replace(/^sha256:/u, "")}`;
+  if (values["sandbox-image-id"]) {
+    assert.equal(imageId, values["sandbox-image-id"], "Unexpected sandbox image");
+  }
   await record({
     type: "manifest",
+    sandboxImage: { id: imageId, archiveSha256: imageArchiveSha256 },
     workloadSha256: await digest(fileURLToPath(import.meta.url)),
     before: packages.before.identity,
     after: packages.after.identity,
