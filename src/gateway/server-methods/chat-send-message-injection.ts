@@ -29,6 +29,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
 import type { QueueConfig } from "../../config/types.messages.js";
 import { logVerbose } from "../../globals.js";
+import { readAutomationDisplayState } from "../../infra/agent-run-registry.automation.js";
 import { isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { logMessageProcessed, logMessageReceived } from "../../logging/diagnostic.js";
@@ -294,6 +295,9 @@ export function createChatSendMessageInjectionStarter(params: {
               ? "delivery_unavailable"
               : "incompatible",
         );
+      }
+      if (readAutomationDisplayState(target.runId) !== "ordinary") {
+        return rejected("incompatible");
       }
       const preparedJoin = join.kind === "prepared" ? join : undefined;
       const replaceQuestion =

@@ -261,11 +261,10 @@ function hasSessionRun(host: SessionRunHost, includeSubagents: boolean): boolean
   if (host.chatRunId) {
     return true;
   }
-  const key = normalizeDefaultMainSessionAliasForUi(host.sessionKey);
+  const { sessionKey, chatPendingInputs } = host;
+  const key = normalizeDefaultMainSessionAliasForUi(sessionKey);
   const parked =
-    host.chatPendingInputs?.sessionKey === host.sessionKey
-      ? host.chatPendingInputs?.queuedInputs
-      : undefined;
+    chatPendingInputs?.sessionKey === sessionKey ? chatPendingInputs.queuedInputs : undefined;
   return Boolean(
     key &&
     host.sessionsResult?.sessions.some(

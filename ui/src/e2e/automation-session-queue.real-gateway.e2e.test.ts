@@ -180,6 +180,7 @@ suite.define(() => {
             .toMatchObject({ queued: true, waitingFor: "automation" });
           const queued = pane.getByText("Waiting for automation to finish", { exact: true });
           await queued.waitFor({ timeout: 12000 });
+          expect(await pane.getByRole("button", { name: "Steer queued message" }).count()).toBe(0);
           await capture("queued");
           expect(await activeRun()).not.toBe(runId);
           await page.reload();
@@ -187,10 +188,16 @@ suite.define(() => {
           await queued.waitFor({ timeout: 12000 });
           expect(await activeRun()).not.toBe(runId);
           expect(await queued.count()).toBe(1);
+          const { sessionId } = await rpc<{ sessionId: string }>("chat.history", {
+            sessionKey: fixture.key,
+          });
+          await rpc("chat.steerNow", { sessionKey: fixture.key, sessionId, runId });
+          expect(await pending()).toMatchObject({ queued: true, waitingFor: "automation" });
           expect(provider.answers).toEqual(["BEFORE"]);
           const r = await finish(2);
           expect(r?.result?.outcome).toBe("no_change");
           provider.next("progress");
+          provider.release();
           await visible("ANSWER_IMAGE");
           await pane.getByText("ANSWER_IMAGE", { exact: true }).waitFor();
           await expect.poll(() => stop.count()).toBe(0);

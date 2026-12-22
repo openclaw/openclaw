@@ -117,6 +117,16 @@ export function reconcilePendingInputPage(
   receipts?: ChatInputReceipts,
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
+  const localRunId = state.chatRunId;
+  if (
+    localRunId &&
+    !state.chatStream &&
+    displayPage.items.some(
+      (input) => input.runId === localRunId && input.queued && input.waitingFor,
+    )
+  ) {
+    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
+  }
   const stopped = new Set(
     receipts
       ?.filter((receipt) => receipt.state === "pending" && receipt.cancelled)
@@ -180,16 +190,6 @@ export function applyChatPendingInputs(
     view.ownOnly = undefined;
     view.request = undefined;
     view.before = undefined;
-  }
-  const localRunId = state.chatRunId;
-  if (
-    localRunId &&
-    !state.chatStream &&
-    displayPage.items.some(
-      (input) => input.runId === localRunId && input.queued && input.waitingFor,
-    )
-  ) {
-    reconcileChatRunLifecycle(state, { runId: localRunId, clearLocalRun: true });
   }
   const queuedInputs = reconcileQueuedInputs(
     view?.queuedInputs ?? [],

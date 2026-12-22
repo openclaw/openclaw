@@ -97,7 +97,6 @@ describe("question response custody through reply adoption", () => {
             : mode === "hidden"
               ? { isControlUiVisible: false, projectSessionMessages: false }
               : {
-                  sessionEventDelivery: true,
                   cronRunsByJobId: new Map([
                     [
                       "job",
