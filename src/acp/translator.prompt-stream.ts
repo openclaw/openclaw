@@ -23,6 +23,7 @@ import type { InFlightRunSnapshot } from "../gateway/chat-inflight-snapshot.js";
 import { GatewayClientRequestError, type GatewayClient } from "../gateway/client.js";
 import { normalizeTerminalChatSendAckStatus } from "../shared/chat-send-ack-status.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
+import { messageSubagentCompletions } from "../shared/subagent-completion.js";
 import { AcpTranslatorAgentEvents } from "./translator.agent-events.js";
 import { AcpTranslatorDisconnects, isGatewayCloseError } from "./translator.disconnects.js";
 import { prepareAcpPromptInput } from "./translator.prompt-input.js";
@@ -39,7 +40,7 @@ import { requestChatHistory, type GatewayChatContentBlock } from "./translator.r
 import type { AcpTranslatorSessionState } from "./translator.session-state.js";
 import type { AcpTranslatorSessionUpdates } from "./translator.session-updates.js";
 import {
-  hasPendingYield,
+  pendingYieldDecision,
   readYieldHistory,
   recordYieldedChildren,
   takeYieldSuccessor,
@@ -948,7 +949,8 @@ export class AcpTranslatorPromptStream {
       result?.terminalReply?.disposition === "silent" ||
       result?.terminalReply?.disposition === "empty";
     const toolOwner = ownedRunId(pending);
-    let lastMessage: Record<string, unknown> | undefined;
+    let explicitYield: boolean | undefined;
+    let sawCompletion = false;
     const reply = await recoverTerminalReply({
       runId: activeReplyRunId(pending),
       ...(pending.replyRunId ? { userTurnRunId: pending.idempotencyKey } : { followSteer: true }),
@@ -961,7 +963,13 @@ export class AcpTranslatorPromptStream {
       signal,
       onMessage: recoverTools
         ? (message) => {
-            lastMessage = message;
+            // Projection hides NO_REPLY. An ordinary tool after the receipt
+            // must not turn a silent partial wake into an end of turn.
+            if (pending.yieldedChildren?.size) {
+              explicitYield =
+                pendingYieldDecision(pending.yieldedChildren, message) ?? explicitYield;
+              sawCompletion ||= messageSubagentCompletions(message).length > 0;
+            }
             const blocks = message.role === "toolResult" ? [message] : message.content;
             for (const block of Array.isArray(blocks) ? blocks : []) {
               if (!isRecord(block)) {
@@ -1063,14 +1071,10 @@ export class AcpTranslatorPromptStream {
     const stillWaiting =
       pending.yieldedChildren !== undefined &&
       pending.yieldedChildren.size > 0 &&
-      lastMessage !== undefined &&
       !reply.unavailable &&
       (noReply || (!reply.outputText && !result?.terminalReply)) &&
-      hasPendingYield(
-        pending.yieldedChildren,
-        lastMessage,
-        result?.terminalReply?.disposition === "silent" && !reply.outputText,
-      );
+      (explicitYield ??
+        (sawCompletion && result?.terminalReply?.disposition === "silent" && !reply.outputText));
     return { ...(noReply ? { outputText: "" } : reply), stillWaiting };
   }
 
@@ -1127,6 +1131,9 @@ export class AcpTranslatorPromptStream {
       pending.preamblePreview = undefined;
       pending.preambleNeedsSeparator = undefined;
       void this.followReplyRun(pending, runId);
+      // An approval can precede its receipt or the reconnect history read.
+      // Only now can we associate the request with this prompt.
+      void this.agentEvents.recoverPendingApprovals(pending);
       return true;
     };
     const wait = (message?: unknown): Promise<void> =>

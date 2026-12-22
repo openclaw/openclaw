@@ -419,14 +419,31 @@ export class AcpTranslatorAgentEvents {
     for (const relay of this.approvalRelays.values()) {
       await this.retryApprovalRelayDecision(relay);
     }
+    await this.recoverPendingApprovals();
+  }
+
+  async recoverPendingApprovals(successor?: AcpPendingPrompt): Promise<void> {
     if (!this.pendingPrompts.size) {
       return;
     }
+    const runId = successor && ownedRunId(successor);
     try {
       const pending = await this.gateway.request<ExecApprovalRequest[]>("exec.approval.list", {});
+      if (
+        successor &&
+        (this.pendingPrompts.get(successor.sessionId) !== successor ||
+          successor.disconnectContext ||
+          ownedRunId(successor) !== runId)
+      ) {
+        return;
+      }
       for (const approval of pending) {
+        const requestRunId = normalizeOptionalString(approval.request.runId);
         if (
-          normalizeOptionalString(approval.request.runId) &&
+          requestRunId &&
+          (!successor ||
+            (requestRunId === runId &&
+              normalizeOptionalString(approval.request.sessionKey) === successor.sessionKey)) &&
           !this.approvalRelays.has(approval.id)
         ) {
           this.handleExecApprovalRequest(approval);

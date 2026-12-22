@@ -191,7 +191,36 @@ async function staggeredPrompt(earlyMessages: unknown[], visible = false) {
 }
 
 it("waits for the remaining child when a continuation quietly reports already_pending", async () => {
-  const h = await staggeredPrompt([pendingYield("a")]);
+  const h = await staggeredPrompt([pendingYield("a"), ...readTool("early")]);
+  expect(h.settlement).not.toHaveBeenCalled();
+  const late = completion("late", "a");
+  h.messages.push(late, answer("late", "both done"));
+  await h.event("session.message", { message: late });
+  await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(h.waits).toEqual(["early", "late"]);
+  expect(h.chunks()).toEqual(["both done"]);
+});
+
+function readTool(runId: string) {
+  const metadata = { runId };
+  return [
+    {
+      role: "assistant",
+      __openclaw: metadata,
+      content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "note" } }],
+    },
+    {
+      role: "toolResult",
+      toolCallId: "call",
+      toolName: "read",
+      __openclaw: metadata,
+      content: [{ type: "text", text: "data" }],
+    },
+  ];
+}
+
+it("keeps waiting after a silent partial wake uses another tool", async () => {
+  const h = await staggeredPrompt(readTool("early"));
   expect(h.settlement).not.toHaveBeenCalled();
   const late = completion("late", "a");
   h.messages.push(late, answer("late", "both done"));
@@ -364,7 +393,7 @@ it.each([
   { childSessionKey: "foreign" },
   { runId: "other" },
 ])("does not wait on an unrelated or inactive wake %j", async (overrides) => {
-  const h = await staggeredPrompt([pendingYield("a", overrides)]);
+  const h = await staggeredPrompt([pendingYield("a", overrides), ...readTool("early")]);
   await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.waits).toEqual(["early"]);
 });
@@ -456,6 +485,71 @@ it("recovers a paged spawn receipt and waits through queue admission", async () 
   expect(polls).toBe(2);
 });
 
+it("recovers a missed approval only after adopting its continuation", async () => {
+  const history = createDeferred<{ messages: unknown[] }>();
+  const reading = createDeferred();
+  const adopted = createDeferred();
+  const resumed = createDeferred<Record<string, unknown>>();
+  const requestPermission = vi.fn(async () => ({ outcome: { outcome: "cancelled" } }));
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    requestPermission,
+    request: (method) => (method === "chat.history" ? { messages } : {}),
+  });
+  const { runId, result } = await h.active();
+  messages.push(spawn(runId, "a"));
+  await h.chat(runId, { yielded: true });
+  const request = { command: "echo test", host: "gateway", sessionKey: h.sessionKey };
+  const missed = { id: "missed", request: { ...request, runId: "resume" } };
+  const lookedUp: unknown[] = [];
+  let scans = 0;
+  h.request.mockImplementation(async (method, params) => {
+    if (method === "exec.approval.list") {
+      scans++;
+      return [
+        { id: "stale", request: { ...request, runId } },
+        { id: "unbound", request },
+        { id: "other", request: { ...missed.request, sessionKey: "agent:main:other" } },
+        missed,
+      ];
+    }
+    if (method === "exec.approval.get") {
+      lookedUp.push(params?.id);
+      return { commandText: request.command, allowedDecisions: ["deny"], host: request.host };
+    }
+    if (method === "agent.wait") {
+      if (params?.runId === "resume") {
+        adopted.resolve();
+        return resumed.promise;
+      }
+      return { status: "timeout" };
+    }
+    if (method === "chat.history" && params?.limit !== 1) {
+      reading.resolve();
+      return history.promise;
+    }
+    return {};
+  });
+  h.agent.handleGatewayDisconnect("closed");
+  h.agent.handleGatewayReconnect();
+  await reading.promise;
+  await nextEventLoopTurn();
+  expect(scans).toBe(1);
+  expect(lookedUp).toEqual([]);
+  messages.push(completion("resume", "a"));
+  history.resolve({ messages });
+  await adopted.promise;
+  await nextEventLoopTurn();
+  expect(lookedUp).toEqual(["missed"]);
+  await h.event("exec.approval.requested", missed);
+  await nextEventLoopTurn();
+  expect(requestPermission).toHaveBeenCalledOnce();
+  messages.push(answer("resume", "done"));
+  resumed.resolve({ status: "ok" });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(messageChunks(h.sessionUpdate)).toEqual(["done"]);
+});
+
 it("routes approvals and a stop only to the owned continuation", async () => {
   const messages: unknown[] = [];
   const requestPermission = vi.fn(async () => ({ outcome: { outcome: "cancelled" } }));
@@ -513,23 +607,7 @@ it("recovers a missed follow-up and its tools after the yielded job leaves the G
   messages.push(spawn(runId, "a"));
   await h.chat(runId, { yielded: true });
   h.agent.handleGatewayDisconnect("closed");
-  const metadata = { runId: "resume" };
-  messages.push(
-    completion("resume", "a"),
-    {
-      role: "assistant",
-      __openclaw: metadata,
-      content: [{ type: "toolCall", id: "call", name: "read", arguments: { path: "note" } }],
-    },
-    {
-      role: "toolResult",
-      toolCallId: "call",
-      toolName: "read",
-      __openclaw: metadata,
-      content: [{ type: "text", text: "data" }],
-    },
-    answer("resume", "done"),
-  );
+  messages.push(completion("resume", "a"), ...readTool("resume"), answer("resume", "done"));
   h.agent.handleGatewayReconnect();
   await vi.waitFor(() => expect(settlement).toHaveBeenCalledTimes(1));
   await expect(result).resolves.toEqual({ stopReason: "end_turn" });

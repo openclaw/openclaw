@@ -29,18 +29,17 @@ function textDetails(result: Record<string, unknown>) {
   return typeof text === "string" ? safeParseJsonRecord(text) : undefined;
 }
 
-export function hasPendingYield(
+// Only a yield result can replace a previous decision. An explicit error
+// ends the wait just like an inactive or unrelated child.
+export function pendingYieldDecision(
   children: YieldedChildren,
   message: Record<string, unknown>,
-  silent: boolean,
-) {
-  // A partial wake can reply with NO_REPLY alone. History hides that text
-  // but retains the completion receipt. A later explicit tool result wins.
-  if (silent && messageSubagentCompletions(message).length > 0) {
-    return true;
-  }
+): boolean | undefined {
   const result = toolResult(message);
-  if (result?.toolName !== "sessions_yield" || result.isError === true) {
+  if (result?.toolName !== "sessions_yield") {
+    return undefined;
+  }
+  if (result.isError === true) {
     return false;
   }
   const { status, pendingChildren } = asRecord(result.details ?? textDetails(result));

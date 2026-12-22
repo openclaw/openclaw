@@ -650,6 +650,17 @@ it.each([null, "saved partial"])(
   },
 );
 
+it.each(["silent", "empty"] as const)(
+  "accepts a successful %s turn with no reply in reconnect history",
+  async (disposition) => {
+    const h = await recoveryHarness({ status: "ok", terminalReply: { disposition } }, null);
+    h.reconnect();
+    await expect(h.promptPromise).resolves.toEqual({ stopReason: "end_turn" });
+    expect(h.chunks()).toEqual([]);
+    expect(await h.replay()).toEqual([]);
+  },
+);
+
 it("keeps streamed progress when a reconnected turn ends silently", async () => {
   const h = await recoveryHarness({ status: "ok", terminalReply: { disposition: "silent" } });
   const progress = "Checking the workspace.";
