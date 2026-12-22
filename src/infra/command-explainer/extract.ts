@@ -73,6 +73,7 @@ type CommandArgv = {
   argv: string[];
   arguments: CommandArgument[];
   dynamicArguments: CommandArgument[];
+  uncertain: boolean;
 };
 
 type VariableAttribute = {
@@ -135,6 +136,7 @@ type FunctionAction =
 type WalkState = {
   allowLiteralControlArguments: boolean;
   parse: BashCommandParser;
+  shell?: string;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
   shellArgv: readonly string[];
@@ -231,6 +233,9 @@ function decodedSourceOffsetsForNode(node: TreeSitterNode, value: string): numbe
 }
 
 const COMMAND_ARGUMENT_NODE_TYPES = new Set([
+  "$",
+  "==",
+  "=~",
   "ansi_c_string",
   "arithmetic_expansion",
   "command_substitution",
@@ -245,7 +250,8 @@ const COMMAND_ARGUMENT_NODE_TYPES = new Set([
 ]);
 
 function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state: WalkState): void {
-  const value = shellWordValue(node);
+  const value = shellWordValue(node, state.shell);
+  parsed.uncertain ||= value.uncertain === true;
   const argument: CommandArgument = {
     text: node.text,
     value: value.value,
@@ -265,6 +271,7 @@ function argvFromCommand(
   state: WalkState,
 ): CommandArgv | null {
   let executable: string;
+  let uncertain = false;
   if (node.type === "command") {
     if (
       !nameNode ||
@@ -273,7 +280,8 @@ function argvFromCommand(
     ) {
       return null;
     }
-    const value = shellWordValue(nameNode);
+    const value = shellWordValue(nameNode, state.shell);
+    uncertain = value.uncertain === true;
     if (value.kind !== "literal") {
       return null;
     }
@@ -287,13 +295,19 @@ function argvFromCommand(
   if (node.type !== "command" && !executable) {
     return null;
   }
-  const parsed: CommandArgv = { argv: [executable], arguments: [], dynamicArguments: [] };
+  const parsed: CommandArgv = {
+    argv: [executable],
+    arguments: [],
+    dynamicArguments: [],
+    uncertain,
+  };
   const children =
     node.type === "command" ? node.childrenForFieldName("argument") : node.namedChildren;
   for (const child of children) {
     if (node.type === "test_command") {
       appendTestCommandArguments(child, parsed, state);
     } else if (
+      node.type === "command" ||
       COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
       (node.type === "declaration_command" &&
         (child.type === "variable_assignment" || child.type === "variable_name"))
@@ -311,12 +325,12 @@ function appendTestCommandArguments(
 ): void {
   const pending = [root];
   for (let node = pending.pop(); node; node = pending.pop()) {
-    if (node.type === "test_operator" || COMMAND_ARGUMENT_NODE_TYPES.has(node.type)) {
+    if (node.childCount === 0 || COMMAND_ARGUMENT_NODE_TYPES.has(node.type)) {
       appendCommandArgument(node, parsed, state);
       continue;
     }
-    for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
-      const child = node.namedChildren[index];
+    for (let index = node.children.length - 1; index >= 0; index -= 1) {
+      const child = node.children[index];
       if (child) {
         pending.push(child);
       }
@@ -327,7 +341,7 @@ function appendTestCommandArguments(
 const COMMAND_TOKEN_SEPARATOR = /^(?:[ \t]|\\\r?\n)*$/;
 const TOKEN_SEPARATOR = /^(?:[ \t\n]|\r\n|\\\r?\n)*$/;
 
-function hasAmbiguousArguments(
+function hasIncompleteShellWords(
   source: string,
   node: TreeSitterNode,
   name: TreeSitterNode | null,
@@ -337,19 +351,21 @@ function hasAmbiguousArguments(
   if (!name && !predicate) {
     return false;
   }
-  const unexpected = predicate ? /[\r\n;&|()<>]/u : /[^ \t]/u;
   let end = name?.endIndex ?? node.startIndex + 1;
-  for (const { node: word } of parsed.arguments) {
-    const touching = word.startIndex === end && source[end] !== "\n";
-    if (touching || unexpected.test(source.slice(end, word.startIndex))) {
+  for (const { node: word, text } of parsed.arguments) {
+    if (
+      (word.startIndex === end && !/^[ \t\n]/u.test(text)) ||
+      (predicate && !COMMAND_TOKEN_SEPARATOR.test(source.slice(end, word.startIndex))) ||
+      (!COMMAND_ARGUMENT_NODE_TYPES.has(word.type) && (!predicate || /[\r\n;&|()<>]/u.test(text)))
+    ) {
       return true;
     }
     end = word.endIndex;
   }
-  return unexpected.test(source.slice(end, node.endIndex));
+  return predicate && !COMMAND_TOKEN_SEPARATOR.test(source.slice(end, node.endIndex - 1));
 }
 
-function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boolean {
+function hasAmbiguousTokens(node: TreeSitterNode, source: string): boolean {
   // Gaps inside double quotes are argument data. Nested substitutions are visited separately.
   if (node.type === "string") {
     return false;
@@ -357,12 +373,19 @@ function hasAmbiguousTokenSeparator(node: TreeSitterNode, source: string): boole
   if (node.childCount === 0 || node.type === "heredoc_body") {
     return false;
   }
-  if (node.type === "concatenation" && node.childCount !== node.namedChildCount) {
-    return true;
-  }
-  const separator = node.type === "command" ? COMMAND_TOKEN_SEPARATOR : TOKEN_SEPARATOR;
+  const separator =
+    node.type === "command" || node.type === "simple_expansion"
+      ? COMMAND_TOKEN_SEPARATOR
+      : TOKEN_SEPARATOR;
   let gapStart = node.type === "program" ? 0 : node.startIndex;
   for (const child of node.children) {
+    if (
+      node.type === "concatenation" &&
+      (!COMMAND_ARGUMENT_NODE_TYPES.has(child.type) ||
+        (child.type === "$" && (child.endIndex !== node.endIndex || child.text !== "$")))
+    ) {
+      return true;
+    }
     if (!separator.test(source.slice(gapStart, child.startIndex))) {
       return true;
     }
@@ -1029,9 +1052,6 @@ function recordCommandRisks(
   const shellWrapperPayload = shellWrapper.command ?? extractShellWrapperInlineCommand(shellArgv);
   let wrapperPayload: WrapperPayload | null = null;
   if (shellWrapper.isWrapper && shellWrapperPayload) {
-    if (parsed.arguments.some(({ node }) => node.descendantsOfType("ansi_c_string").length > 0)) {
-      output.risks.push({ kind: "ambiguous-token-separator", span });
-    }
     const transportArgv = resolveShellWrapperTransportArgv(shellArgv) ?? shellArgv;
     const shellExecutable = transportArgv[0] ?? executable;
     const commandFlag = shellCommandFlag(transportArgv, 1) ?? shellCommandFlag(argv, 1);
@@ -1134,7 +1154,8 @@ function visitNode(
   } else if (node.type === "word" && /(?:\r\n|[\r\n])\\/.test(node.text)) {
     output.risks.push({ kind: "line-continuation", span });
   }
-  if (hasAmbiguousTokenSeparator(node, source)) {
+  if (hasAmbiguousTokens(node, source)) {
+    output.hasParseError ||= state.wrapperPayloadDepth === 0;
     output.risks.push({ kind: "ambiguous-token-separator", span });
   }
 
@@ -1213,7 +1234,8 @@ function visitNode(
         span: spanFromNode(nameNode, state.spanBase),
       });
     } else if (parsed) {
-      if (hasAmbiguousArguments(source, node, nameNode, parsed)) {
+      if (parsed.uncertain || hasIncompleteShellWords(source, node, nameNode, parsed)) {
+        output.hasParseError ||= state.wrapperPayloadDepth === 0;
         output.risks.push({ kind: "ambiguous-token-separator", span });
       }
       const commandId = `command-${output.commands.length}`;
@@ -1397,6 +1419,7 @@ function visitNode(
               handlerOwner: trapBody ? step : state.handlerOwner,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
+              shell: normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? ""),
               parentCommandId: commandId,
               shellArgv: wrapperPayload.shellArgv,
               outerWrapper: state.outerWrapper ?? step,
@@ -1836,6 +1859,7 @@ export async function explainShellCommand(
     walk(source, tree.rootNode, output, "top-level", {
       actions,
       allowLiteralControlArguments,
+      shell: normalizeExecutableToken(shellArgv[0] ?? ""),
       parse,
       shellArgv,
       env,

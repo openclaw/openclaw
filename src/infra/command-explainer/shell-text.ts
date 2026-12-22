@@ -45,6 +45,15 @@ export function decodeShellText(
   quoting: "unquoted" | "double" | "ansi-c" = "unquoted",
   sourceOffsets?: number[],
 ): string {
+  return readShellText(text, quoting, sourceOffsets).decoded;
+}
+
+function readShellText(
+  text: string,
+  quoting: "unquoted" | "double" | "ansi-c",
+  sourceOffsets?: number[],
+) {
+  let lossy = false;
   const prefix = quoting === "double" ? '"' : quoting === "ansi-c" ? "$'" : "";
   const hasQuotes = prefix && text.startsWith(prefix) && text.endsWith(prefix.slice(-1));
   const bodyStart = hasQuotes ? prefix.length : 0;
@@ -97,8 +106,10 @@ export function decodeShellText(
     }
     if (digits) {
       const endOffset = sourceOffset + prefixLength + digits.length;
+      const codePoint = Number.parseInt(digits, radix);
+      lossy ||= codePoint === 0 || codePoint > 0x7f || next === "u" || next === "U";
       try {
-        append(String.fromCodePoint(Number.parseInt(digits, radix)), endOffset);
+        append(String.fromCodePoint(codePoint), endOffset);
       } catch {
         append(`\\${next}${digits}`, endOffset);
       }
@@ -106,14 +117,15 @@ export function decodeShellText(
       continue;
     }
 
-    const value = quoting === "ansi-c" ? (ANSI_C_SIMPLE_ESCAPES[next] ?? next) : next;
-    append(value, sourceOffset + 2);
+    const value = quoting === "ansi-c" ? ANSI_C_SIMPLE_ESCAPES[next] : next;
+    lossy ||= value === undefined;
+    append(value ?? next, sourceOffset + 2);
     index += 1;
   }
-  return decoded;
+  return { decoded, lossy };
 }
 
-type ShellWordValue = { kind: "literal"; value: string } | { kind: "dynamic"; value: string };
+type ShellWordValue = { kind: "literal" | "dynamic"; value: string; uncertain?: boolean };
 
 const DYNAMIC_WORD_NODE_TYPES = new Set([
   "arithmetic_expansion",
@@ -136,7 +148,7 @@ function hasDynamicWordPart(root: TreeSitterNode): boolean {
   return false;
 }
 
-export function shellWordValue(node: TreeSitterNode): ShellWordValue {
+export function shellWordValue(node: TreeSitterNode, shell?: string): ShellWordValue {
   if (DYNAMIC_WORD_NODE_TYPES.has(node.type)) {
     return { kind: "dynamic", value: node.text };
   }
@@ -154,7 +166,7 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
   switch (node.type) {
     case "command_name":
     case "concatenation": {
-      const parts = node.namedChildren;
+      const parts = node.children;
       if (
         node.type === "command_name" ? parts.length === 0 : hasUnescapedDynamicPattern(node.text)
       ) {
@@ -165,8 +177,10 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
       }
       let value = "";
       let dynamic = false;
+      let uncertain = false;
       for (const part of parts) {
-        const partValue = shellWordValue(part);
+        const partValue = shellWordValue(part, shell);
+        uncertain ||= partValue.uncertain === true;
         value += partValue.value;
         if (partValue.kind !== "literal") {
           dynamic = true;
@@ -175,7 +189,7 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
           }
         }
       }
-      return { kind: dynamic ? "dynamic" : "literal", value };
+      return { kind: dynamic ? "dynamic" : "literal", value, uncertain };
     }
     case "word":
       return {
@@ -186,8 +200,14 @@ export function shellWordValue(node: TreeSitterNode): ShellWordValue {
       return { kind: "literal", value: node.text.slice(1, -1) };
     case "string":
       return { kind: "literal", value: decodeShellText(node.text, "double") };
-    case "ansi_c_string":
-      return { kind: "literal", value: decodeShellText(node.text, "ansi-c") };
+    case "ansi_c_string": {
+      const { decoded, lossy } = readShellText(node.text, "ansi-c");
+      return {
+        kind: "literal",
+        value: decoded,
+        uncertain: shell !== undefined && (lossy || (shell !== "bash" && shell !== "zsh")),
+      };
+    }
     default:
       return {
         kind: node.namedChildren.some((child) => shellWordValue(child).kind === "dynamic")

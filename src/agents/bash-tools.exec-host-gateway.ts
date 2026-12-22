@@ -88,7 +88,7 @@ import { createApprovalSlug, runExecProcess } from "./bash-tools.exec-runtime.js
 import { abortable } from "./embedded-agent-runner/run/abortable.js";
 import { resolveExecLifetime } from "./exec-tool-timeout.js";
 import { hasObservedExit, isShellCleanupCertain } from "./shell-call-receipt.js";
-import { getShellConfig } from "./shell-utils.js";
+import { buildShellCommandInvocation, getShellConfig } from "./shell-utils.js";
 
 const ONE_SHOT_ALLOW_ALWAYS: AllowAlwaysPersistenceDecision = {
   kind: "one-shot",
@@ -120,13 +120,16 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
-  const shell = process.platform === "win32" ? undefined : await getShellConfig();
   const shouldPrepareAllowlistExecution =
     hostSecurity === "allowlist" || fallbackSecurity === "allowlist";
+  const shellArgv =
+    process.platform === "win32"
+      ? undefined
+      : buildShellCommandInvocation(params.command, await getShellConfig()).argv;
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
+    shellArgv,
     command: params.command,
     enforcePlannedArgv: shouldPrepareAllowlistExecution,
-    shellArgv: shell && [shell.shell, ...shell.args],
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -396,7 +399,7 @@ export async function processGatewayAllowlist(
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
         ? { kind: "segments", segments: allowlistEval.segments }
-        : { kind: "shell", text: params.command },
+        : { kind: "shell", text: params.command, shellArgv },
       cwd: params.workdir,
       env: params.env,
     });

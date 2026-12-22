@@ -206,6 +206,24 @@ describe("command explainer tree-sitter runtime", () => {
     );
   });
 
+  it("accounts for literal arguments at the original wrapper offsets", async () => {
+    const source = "  sh -c 'tool $ == apple$'";
+    const explanation = await explainShellCommand(source);
+    const step = explanation.nestedCommands[0]!;
+    expect(step.argv).toEqual(["tool", "$", "==", "apple$"]);
+    expect(
+      step.argvSpans?.map(({ startIndex, endIndex }) => source.slice(startIndex, endIndex)),
+    ).toEqual(step.argv);
+    expect(explanation.risks.map((risk) => risk.kind)).toEqual(["shell-wrapper"]);
+  });
+
+  it("retains the inspection span of touching wrapper fields", async () => {
+    const source = "  sh -c 'true'\\$suffix";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.ok).toBe(false);
+    expect(explanation.topLevelCommands[0]?.span.startIndex).toBe(2);
+  });
+
   it("normalizes static shell words before classifying commands", async () => {
     for (const [source, argv] of [
       ["e'c'ho a\\ b \"c d\"", ["echo", "a b", "c d"]],

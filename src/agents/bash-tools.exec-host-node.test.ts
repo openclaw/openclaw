@@ -1157,6 +1157,20 @@ describe("executeNodeHostCommand", () => {
     );
   });
 
+  it("uses the prepared shell only for its payload during node approval", async () => {
+    const command = "true $'note'";
+    const argv = ["/bin/dash", "-c", command];
+    const raw = "/bin/dash -c \"true $'note'\"";
+    usePlan(nodePlan(argv, raw, command));
+    await runNode({ command });
+    expect(allowlistMock).toHaveBeenCalledWith(
+      expect.objectContaining({ command, shellArgv: argv }),
+    );
+    expect(allowlistMock).toHaveBeenCalledWith(
+      expect.objectContaining({ command: raw, shellArgv: undefined }),
+    );
+  });
+
   it("does not let transport wrapper allowlist matches approve shell payloads", async () => {
     const wrapperPlan = nodePlan(
       ["/bin/sh", "-lc", "./scripts/untrusted.sh"],

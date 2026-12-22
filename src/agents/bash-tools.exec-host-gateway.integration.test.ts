@@ -120,6 +120,25 @@ describe.skipIf(process.platform === "win32")("gateway dispatch executable bindi
     );
   });
 
+  it("checks quoted arguments using the shell selected for dispatch", async () => {
+    const program = path.join(binDir, "itemtool");
+    fs.writeFileSync(program, "", { mode: 0o755 });
+    saveExecApprovals({
+      version: 1,
+      defaults: { security: "allowlist", ask: "off", askFallback: "deny" },
+      agents: { main: { allowlist: [{ pattern: program, argPattern: "^apple$" }] } },
+    });
+    const tool = createExecTool({ agentId: "main", host: "gateway", mode: "allowlist", cwd: root });
+    const command = program + " \"app\"$'le'";
+    vi.stubEnv("SHELL", "/bin/dash");
+    await expect(tool.execute("dash", { command })).rejects.toThrow("allowlist miss");
+    expect(spawn).not.toHaveBeenCalled();
+    vi.stubEnv("SHELL", "/bin/bash");
+    const approved = await tool.execute("bash", { command });
+    expect(approved.details).toMatchObject({ status: "completed" });
+    expect(spawn).toHaveBeenCalledOnce();
+  });
+
   it("denies a cwd-changing command before approval and approves the workdir retry", async () => {
     const workdir = fs.realpathSync(root);
     const subdir = path.join(workdir, "sub");

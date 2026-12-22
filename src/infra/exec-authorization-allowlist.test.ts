@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -12,8 +13,8 @@ import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPersistenceDecision,
-  resolveSafeBins,
 } from "./exec-approvals.js";
+import { buildCwdBoundHashedArgPattern } from "./exec-command-resolution.js";
 
 function evaluate(
   command: string,
@@ -56,31 +57,17 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "[ a | other ]",
     "[ a > result ]",
     "[ a =\nother ]",
+    "true == $\nother",
   ])("does not extend builtin trust across shell syntax in %s", async (command) => {
     expect((await evaluate(command)).allowlistSatisfied).toBe(false);
   });
 
-  it.each(["[ a == b ]", "[ 'a;b' = c ]", "test a = b", "  true '==' # note"])(
+  it.each(["[ a == b ]", "[ 'a;b' = c ]", "test a = b", "test a == b", "  true '==' # note"])(
     "keeps ordinary predicates and quoted literals eligible: %s",
     async (command) => {
       expect((await evaluate(command)).allowlistSatisfied).toBe(true);
     },
   );
-
-  it.each([
-    ["cut -f1 -d ':'", true],
-    ["cut -f1 -d $ input", false],
-    ["cut -f1 --output-delimiter == input", false],
-    ["uniq -f 0", true],
-    ["uniq -f 0 `` input", false],
-    ["uniq -f 0 ` ` input `` output", false],
-  ] as const)("checks all file operands of stdin-only filters: %s", async (command, allowed) => {
-    const result = await evaluate(command, {
-      safeBins: resolveSafeBins(),
-      env: { PATH: "/usr/bin:/bin" },
-    });
-    expect(result.allowlistSatisfied).toBe(allowed);
-  });
 
   it("matches argPattern only against complete shell words", async () => {
     const cwd = makeExecApprovalsTempDir();
@@ -94,10 +81,77 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     };
     expect((await evaluate("tool 're'port", options)).allowlistSatisfied).toBe(true);
     expect((await evaluate("sh -c ./job", options)).allowlistSatisfied).toBe(true);
-    for (const command of ["tool $ report", "tool report$", "tool re `` port", "sh $ -c ./job"]) {
+    for (const command of ["tool re `` port", "sh $ -c ./job"]) {
       expect((await evaluate(command, options)).allowlistSatisfied, command).toBe(false);
     }
   });
+
+  it.each([
+    ["bash", "sh", false],
+    ["dash", "bash", true],
+  ] as const)("checks the inner dialect independently of %s", async (outer, inner, expected) => {
+    const command = inner + " -c \"true \\$'note'\"";
+    const result = await evaluate(command, { shellArgv: [outer, "-c", command] });
+    expect(result.allowlistSatisfied).toBe(expected);
+  });
+
+  it.each(["manual", "generated"])("compares %s rules in the executing shell", async (source) => {
+    const cwd = makeExecApprovalsTempDir();
+    const pattern = makeExecutable(cwd, "tool");
+    const allowlist =
+      source === "manual"
+        ? [{ pattern, argPattern: "^apple$" }]
+        : [
+            {
+              pattern,
+              argPattern: buildCwdBoundHashedArgPattern(["tool", "apple"], cwd, process.platform),
+              source: "allow-always" as const,
+            },
+          ];
+    for (const [shell, command, expected] of [
+      ["bash", "tool \"app\"$'le'", true],
+      ["dash", "tool \"app\"$'le'", false],
+      ["bash", "tool $'a\\x70ple'", true],
+      ["bash", "tool $'a\\pple'", false],
+      ["dash", "tool \"app\"'le'", true],
+      ["bash", "tool $ apple", false],
+      ["bash", "tool apple$", false],
+      ["bash", "tool apple ``", false],
+    ] as const) {
+      const result = await evaluate(command, {
+        cwd,
+        env: makePathEnv(cwd),
+        allowlist,
+        shellArgv: [shell, "-c", command],
+      });
+      expect(result.allowlistSatisfied, shell + " " + command).toBe(expected);
+    }
+  });
+
+  it.each(["true ==\nother", "./job == apple", "true > result", "python3 -c 'pass' ==\ntrue"])(
+    "keeps independent exact wrapper permission separate from inner inspection for %s",
+    async (payload) => {
+      const cwd = makeExecApprovalsTempDir();
+      const env = makePathEnv(cwd);
+      const pattern = makeExecutable(cwd, "sh");
+      const command = 'sh -c "' + payload + '"';
+      const options = {
+        cwd,
+        env,
+        allowlist: [{ pattern, argPattern: "^-c " + payload.replace(".", "\\.") + "$" }],
+      };
+      expect((await evaluate(command, { cwd, env })).allowlistSatisfied).toBe(false);
+      const result = await evaluate(command, options);
+      expect(result.allowlistSatisfied).toBe(true);
+      expect(result.segments.map((s) => s.argv)).toEqual([["sh", "-c", payload]]);
+      expect(Boolean(detectInlineEvalInSegments(result.segments))).toBe(
+        payload.startsWith("python3"),
+      );
+      for (const suffix of [" $", " {1..2}", "\\$suffix", " ``"]) {
+        expect((await evaluate(command + suffix, options)).allowlistSatisfied, suffix).toBe(false);
+      }
+    },
+  );
 
   it.each(["bash -c true", "bash -ec true", "bash -eo pipefail -c true", "bash -norc -c true"])(
     "keeps ordinary inline commands eligible for the allowlist: %s",

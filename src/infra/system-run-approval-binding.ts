@@ -337,7 +337,7 @@ export type SystemRunMutableFileBinding = {
 type SystemRunMutableFileBindingCommand =
   | { kind: "argv"; argv: string[]; shellCommand?: string | null }
   | { kind: "segments"; segments: ExecCommandSegment[]; shellCommand?: boolean }
-  | { kind: "shell"; text: string };
+  | { kind: "shell"; text: string; shellArgv?: string[] };
 
 type SystemRunMutableFileBindingResult =
   | { ok: true; binding: SystemRunMutableFileBinding }
@@ -825,6 +825,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
     command: commandText,
     unknownInheritedEnv: params.env === undefined,
     localFileBinding: true,
+    shellArgv: params.command.shellArgv,
     cwd: params.cwd,
     env: params.env,
     platform: params.platform,

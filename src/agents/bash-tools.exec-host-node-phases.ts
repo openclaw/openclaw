@@ -452,6 +452,13 @@ export async function analyzeNodeApprovalRequirement(params: {
   const approvalCommand = params.prepared.rawCommand;
   const approvalCwd = params.prepared.cwd ?? params.request.workdir;
   const analysisEnv = { ...params.target.env, PATH: "", Path: "" };
+  const preparedCommand = resolveSystemRunCommandRequest({
+    command: params.prepared.argv,
+    rawCommand: params.prepared.rawCommand,
+  });
+  const preparedShellPayload =
+    extractPreparedNodeShellPayload(params.prepared.argv) ??
+    (preparedCommand.ok ? preparedCommand.shellPayload : null);
   const evaluateCommand = (
     command: string,
     cwd: string | undefined,
@@ -460,6 +467,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   ) =>
     evaluateShellAllowlistWithAuthorization({
       command,
+      shellArgv: command.trim() === preparedShellPayload?.trim() ? params.prepared.argv : undefined,
       allowlist,
       safeBins: new Set(),
       cwd,
@@ -495,13 +503,6 @@ export async function analyzeNodeApprovalRequirement(params: {
       allowlistEval: await evaluateCommand(normalizedCommand, cwd),
     });
   };
-  const preparedCommand = resolveSystemRunCommandRequest({
-    command: params.prepared.argv,
-    rawCommand: params.prepared.rawCommand,
-  });
-  const preparedShellPayload =
-    extractPreparedNodeShellPayload(params.prepared.argv) ??
-    (preparedCommand.ok ? preparedCommand.shellPayload : null);
   await addCommandEval(bindingCommandEvals, preparedShellPayload, approvalCwd);
   const autoReviewBindingCommand = preparedShellPayload?.trim() || approvalCommand;
   const autoReviewBindingEval =

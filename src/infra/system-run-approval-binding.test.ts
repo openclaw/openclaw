@@ -1162,6 +1162,24 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32")(
+    "pins a literal dollar script before later shell flags",
+    async () => {
+      await withTempDir("openclaw-system-run-binding-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "$");
+        fs.writeFileSync(script, "true\n");
+        const binding = await bind({ kind: "shell", text: "sh $ -c true" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "false\n");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, "true\n");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "binds literal script operands without treating shell expansion as a file",
     async () => {

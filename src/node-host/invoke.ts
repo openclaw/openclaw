@@ -132,6 +132,7 @@ async function buildSystemRunAllowAlwaysCoverage(params: {
     }
     const authorizationPlan = await planShellAuthorization({
       command: shellWrapper.command,
+      shellArgv: params.argv,
       cwd,
       env: params.env,
       platform: process.platform,

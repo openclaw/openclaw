@@ -249,6 +249,27 @@ describe("resolveSystemRunExecArgv", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32").each([
+    ["/bin/bash", true],
+    ["/bin/dash", false],
+  ] as const)("matches shell words using the node transport %s", async (shell, allowed) => {
+    const shellCommand = "true \"app\"$'le'";
+    const analysis = await evaluateSystemRunAllowlist({
+      shellCommand,
+      argv: [shell, "-c", shellCommand],
+      approvals: resolveExecApprovalsFromFile({ agentId: "main", file: { version: 1 } }),
+      security: "allowlist",
+      safeBins: new Set(),
+      safeBinProfiles: {},
+      trustedSafeBinDirs: new Set(),
+      cwd: undefined,
+      env: { PATH: "/usr/bin:/bin" },
+      skillBins: [],
+      autoAllowSkills: false,
+    });
+    expect(analysis.allowlistAuthorizationSatisfied).toBe(allowed);
+  });
+
   it.runIf(process.platform !== "win32")(
     "rewrites safe-bin shell payloads that end in whitespace",
     async () => {

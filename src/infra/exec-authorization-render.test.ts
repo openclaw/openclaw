@@ -29,7 +29,7 @@ async function render(
   segmentSatisfiedBy: RenderOptions["segmentSatisfiedBy"],
   env: NodeJS.ProcessEnv = POSIX_ENV,
 ) {
-  const plan = await planShell({ command, env });
+  const plan = await planShell({ command, env, shellArgv: ["/bin/bash", "-c", command] });
   return renderAuthorized({ plan, mode, segmentSatisfiedBy });
 }
 

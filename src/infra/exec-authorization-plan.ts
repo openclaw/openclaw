@@ -2,7 +2,7 @@ import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { resolveProgramFile } from "./command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -808,6 +808,15 @@ async function planFromExplanation(params: {
     topLevelSteps,
     nestedSteps,
   });
+  if (!payloadPlan && canFallBackToExactWrapper && topLevelSteps[0]) {
+    for (const step of params.explanation.nestedCommands) {
+      const hit = detectInlineEvalArgv(step.argv);
+      if (hit) {
+        topLevelSteps[0].segment.nestedInlineEval = hit;
+        break;
+      }
+    }
+  }
   const groups =
     payloadPlan ??
     groupsFromSteps({
