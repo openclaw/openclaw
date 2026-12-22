@@ -1,5 +1,10 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { getReplyPayloadMetadata, isHostNoticePayload } from "../../auto-reply/reply-payload.js";
+import {
+  getReplyPayloadMetadata,
+  isHostNoticePayload,
+  isReplyPayloadTerminalContent,
+  stripReplyMediaFailureFallback,
+} from "../../auto-reply/reply-payload.js";
 import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import type { TranscriptEntryAnchor } from "../../config/sessions/transcript-entry-anchor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
@@ -85,11 +90,25 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
   for (const { input, kind } of replies ?? []) {
     const payload = readChatSendReplyPayload(input);
     const metadata = getReplyPayloadMetadata(payload);
-    if (payload.isReasoning || isHostNoticePayload(payload) || metadata?.continuationStatus) {
+    if (
+      !isReplyPayloadTerminalContent(payload) ||
+      isHostNoticePayload(payload) ||
+      metadata?.continuationStatus ||
+      metadata?.runFailureReply ||
+      metadata?.terminalProviderError ||
+      metadata?.rewrittenFailure
+    ) {
+      continue;
+    }
+    const textContent = stripReplyMediaFailureFallback(
+      payload.text,
+      metadata?.assistantMediaFailures ?? [],
+    );
+    if (!textContent) {
       continue;
     }
     const message = projectSessionDisplayMessage(
-      { ...payload, role: "assistant", content: payload.text },
+      { ...payload, role: "assistant", text: textContent, content: textContent },
       { maxChars: 800 },
     );
     if (message?.role === "assistant" && message.text) {

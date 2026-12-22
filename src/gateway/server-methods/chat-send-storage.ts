@@ -12,7 +12,7 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 export type ChatSendStorage = {
   release(): void;
   retain(): void;
-  trackTitle(work: Promise<unknown>): void;
+  trackTitle: (work: Promise<unknown>) => void;
 };
 
 export async function runChatSendWithStorage(

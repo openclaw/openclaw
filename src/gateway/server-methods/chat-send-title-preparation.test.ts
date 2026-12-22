@@ -1,7 +1,11 @@
 import { StatementSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
 import { observeSqliteReadSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
-import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  appendReplyMediaFailures,
+  setReplyPayloadMetadata,
+  type ReplyMediaFailure,
+} from "../../auto-reply/reply-payload.js";
 import { createReplyDispatcher } from "../../auto-reply/reply/reply-dispatcher.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import * as sessionAccessor from "../../config/sessions/session-accessor.js";
@@ -100,7 +104,24 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       const dispatcher = createReplyDispatcher(dispatch.dispatcherOptions);
       dispatcher.sendToolResult({ text: "Private tool output" });
       dispatcher.sendBlockReply({ text: "Private reasoning", isReasoning: true });
-      dispatcher.sendFinalReply({ text, isError });
+      const failures: ReplyMediaFailure[] = [
+        { kind: "image", code: "file-not-found", label: "Missing image" },
+      ];
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(
+          { text: appendReplyMediaFailures(text, failures), isError },
+          { assistantMediaFailures: failures },
+        ),
+      );
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata(
+          { text: "Rewritten failure" },
+          { runFailureReply: true, rewrittenFailure: { runId: "test" } },
+        ),
+      );
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata({ text: "Session notice" }, { hostNotice: true }),
+      );
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata({ text: "Still waiting" }, { continuationStatus: true }),
       );

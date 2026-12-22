@@ -111,7 +111,12 @@ export async function finalizeReplyAgentRun(
       const prefixNotices: ReplyPayload[] = [];
 
       if (verboseEnabled && activeIsNewSession) {
-        prefixNotices.push({ text: `🧭 New session: ${followupRun.run.sessionId}` });
+        prefixNotices.push(
+          setReplyPayloadMetadata(
+            { text: `🧭 New session: ${followupRun.run.sessionId}` },
+            { hostNotice: true },
+          ),
+        );
       }
 
       if (autoCompactionCount > 0) {
