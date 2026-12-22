@@ -113,7 +113,8 @@ sidebarTitle: "Voice and speech"
 
     If a GA Realtime voice is unsupported, the Gateway logs the requested voice and the
     voice it will use. An unsupported browser override falls back to the configured
-    voice if supported, or `alloy` otherwise. An unset voice uses the default silently.
+    voice if supported, or the Realtime profile default otherwise. An unset voice uses
+    that default without a warning.
     You cannot change the voice after a session starts.
 
     #### Custom Realtime endpoints
