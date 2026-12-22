@@ -2,12 +2,15 @@ import {
   closeOpenClawStateDatabaseForTest,
   createChannelIngressQueueForTests,
 } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import type { SignalSseEvent } from "./client-adapter.js";
 import { useSignalHttpServer } from "./client.test-support.js";
+import { createSignalEventHandler } from "./monitor/event-handler.js";
+import { createBaseSignalEventHandlerDeps } from "./monitor/event-handler.test-harness.js";
 import type { SignalDataMessage, SignalReceivePayload } from "./monitor/event-handler.types.js";
 import { startSignalIngressMonitor } from "./signal-ingress.js";
 import { runSignalSseLoop, type SignalStatusSink } from "./sse-reconnect.js";
@@ -82,6 +85,37 @@ async function receive(monitor: Monitor, ...events: SignalSseEvent[]) {
 }
 
 describe("Signal durable ingress", () => {
+  it("releases the durable lane after /stop without replaying cancelled text", async () => {
+    const runtime = createPluginRuntimeMock();
+    const seen: Array<string | undefined> = [];
+    runtime.channel.reply.dispatchReplyFromConfig = async ({ ctx }) => {
+      seen.push(ctx.CommandBody);
+      return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
+    };
+    const tasks: Promise<void>[] = [];
+    const signal = { dmPolicy: "allowlist" as const, allowFrom: ["+15550001111"] };
+    const deps = createBaseSignalEventHandlerDeps(
+      {
+        cfg: { messages: { inbound: { debounceMs: 500 } }, channels: { signal } },
+        channelRuntime: runtime.channel,
+        ...signal,
+        runTrackedTask: (task) => tasks.push(task()),
+      },
+      runtime,
+    );
+    const monitor = await start(createSignalEventHandler(deps));
+    const first = signalEvent({ timestamp: 1 });
+    await receive(monitor, first);
+    expect(await queue.listClaims()).toHaveLength(1);
+    await receive(monitor, signalEvent({ timestamp: 2 }, { message: "/stop" }));
+    await Promise.all(tasks);
+    expect(seen).toEqual(["/stop"]);
+    expect(await queue.listClaims()).toHaveLength(0);
+    await receive(monitor, first, signalEvent({ timestamp: 3 }, { message: "next" }));
+    await vi.waitFor(() => expect(seen).toEqual(["/stop", "next"]), { timeout: 5_000 });
+    await Promise.all(tasks);
+  });
+
   it.each([undefined, "group-123"])(
     "dispatches approval controls without releasing ordinary work (group: %s)",
     async (groupId) => {
