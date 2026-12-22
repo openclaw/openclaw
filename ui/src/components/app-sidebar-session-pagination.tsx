@@ -69,11 +69,22 @@ export default function SessionPagination(params: {
           onClick={() => (canShowMore() ? showMore() : collapse())}
         >
           {primaryLabel()}
-          {section().hiddenRunning ? (
-            <span aria-hidden="true" class="session-run-spinner sidebar-session-group-running" />
-          ) : undefined}
-          {section().hiddenAttention ? (
-            <span aria-hidden="true" class="sidebar-session-group-attention" />
+          {canShowMore() && section().id === "ungrouped" ? (
+            <>
+              <span
+                aria-hidden="true"
+                class="session-run-spinner sidebar-session-group-running"
+                style={{
+                  visibility: section().hiddenRunning ? "visible" : "hidden",
+                  "animation-play-state": section().hiddenRunning ? "running" : "paused",
+                }}
+              />
+              <span
+                aria-hidden="true"
+                class="sidebar-session-group-attention"
+                style={{ visibility: section().hiddenAttention ? "visible" : "hidden" }}
+              />
+            </>
           ) : undefined}
         </button>
       ) : undefined}

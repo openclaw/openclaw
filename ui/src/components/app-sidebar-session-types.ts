@@ -264,11 +264,16 @@ export type SidebarSessionHovercardRow = Pick<
 export function childShowsParentWorking(
   child: Pick<
     SidebarRecentSession,
-    "isRunVisuallyActive" | "hasActiveRun" | "backgroundProcessCount" | "subagentRunState"
+    | "isRunVisuallyActive"
+    | "hasActiveRun"
+    | "backgroundProcessCount"
+    | "subagentRunState"
+    | "yieldWaitReasons"
   >,
 ): boolean {
   return (
     (child.isRunVisuallyActive ?? child.hasActiveRun) ||
+    child.yieldWaitReasons?.includes("background-command") ||
     (child.subagentRunState === "paused" && (child.backgroundProcessCount ?? 0) > 0)
   );
 }

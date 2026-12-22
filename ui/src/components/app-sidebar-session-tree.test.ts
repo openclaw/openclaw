@@ -20,6 +20,7 @@ function present(row: GatewaySessionRow, isChild = false): SidebarRecentSession 
     isChild,
     hasActiveRun: row.hasActiveRun === true,
     backgroundProcessCount: row.backgroundProcessCount,
+    yieldWaitReasons: row.yieldWaitReasons,
     subagentRunState: row.subagentRunState,
     unread: row.unread === true,
     status: row.status,
@@ -125,6 +126,18 @@ it.each([
     expect(summarizeTeamSessionSlots([present(rows[1]!)], true).active).toBe(folds);
   },
 );
+
+it("counts a nested chat waiting for a background command as working", () => {
+  const rows = [
+    makeRow(homeKey),
+    makeRow(conversationKey, {
+      spawnedBy: homeKey,
+      hasActiveRun: false,
+      yieldWaitReasons: ["background-command"],
+    }),
+  ];
+  expect(project(rows)[0]?.runningChildCount).toBe(1);
+});
 
 it("counts background work once per descendant without marking its parent active", () => {
   const rows = [
