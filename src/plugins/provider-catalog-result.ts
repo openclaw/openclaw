@@ -47,6 +47,13 @@ export function copyProviderCatalogOutcomes(
           baseUrl: entry.modelIdCatalog.baseUrl,
           modelIds: copyModelIds(entry.modelIdCatalog.modelIds),
         };
+        const exclusions = entry.modelIdCatalog.chatExclusions;
+        if (exclusions) {
+          outcome.modelIdCatalog.chatExclusions = {
+            requestScope: exclusions.requestScope,
+            modelIds: copyModelIds(exclusions.modelIds),
+          };
+        }
         if (entry.modelIdCatalog.aliases) {
           outcome.modelIdCatalog.aliases = copyModelIds(entry.modelIdCatalog.aliases);
         }

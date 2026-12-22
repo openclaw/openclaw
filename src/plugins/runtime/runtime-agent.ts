@@ -67,6 +67,7 @@ import { createRuntimeSessionEntry } from "./runtime-agent-session-create.js";
 import { ensurePluginAgentWorkspace } from "./runtime-agent-workspace.js";
 import { defineCachedValue } from "./runtime-cache.js";
 import { createRuntimeConfig } from "./runtime-config.js";
+import { readToolPolicyCeilingOrigin } from "./tool-policy-ceiling.js";
 import type { PluginRuntime } from "./types.js";
 
 type RuntimeSession = PluginRuntime["agent"]["session"];
@@ -165,7 +166,10 @@ async function runWithSessionWorkAdmission<T>(
             owner.assertCurrent();
             const current = retained?.readCurrent();
             if (retained && !current) {
-              throw session.createSessionWorkStartChangedError(params.sessionKey);
+              throw session.createSessionWorkStartChangedError(
+                params.sessionKey,
+                "session state changed",
+              );
             }
             return current ? current.entry : initialEntry;
           });
@@ -214,11 +218,13 @@ async function runWithSessionWorkAdmission<T>(
           assertAllowed: () => {
             const currentEntry = readCurrentEntry();
             if (memory) {
-              const changed = initialEntry
-                ? !currentEntry || currentEntry.sessionId !== initialEntry.sessionId
-                : Boolean(currentEntry);
-              if (changed) {
-                throw session.createSessionWorkStartChangedError(params.sessionKey);
+              const change = initialEntry
+                ? !currentEntry
+                  ? "session removed"
+                  : currentEntry.sessionId !== initialEntry.sessionId && "session replaced"
+                : currentEntry && "session created";
+              if (change) {
+                throw session.createSessionWorkStartChangedError(params.sessionKey, change);
               }
             }
             const startError = session.resolveSessionWorkStartError(
@@ -255,7 +261,6 @@ function bindDiscordVoiceRead(
     runId,
     sessionKey,
     sessionId,
-    expiresWithRun: true,
     channelReadSource: {
       requesterAccountId: accountId,
       requesterSenderId: senderId,
@@ -357,10 +362,18 @@ export function createRuntimeAgent(
                 voice && (pluginOrigin === "bundled" || pluginTrustedOfficialInstall)
                   ? bindDiscordVoiceRead(opts)
                   : undefined;
+              const { toolPolicyCeilingSessionKey, ...ingressOpts } = opts;
+              const toolPolicyCeilingOrigin = toolPolicyCeilingSessionKey
+                ? await readToolPolicyCeilingOrigin(
+                    config.current({ clone: true }),
+                    toolPolicyCeilingSessionKey,
+                  )
+                : undefined;
               const result = await command.agentCommandFromGatewayIngress(
                 {
-                  ...identity.sanitizePublicAgentCommandIngressOpts(opts),
+                  ...identity.sanitizePublicAgentCommandIngressOpts(ingressOpts),
                   ...read?.command,
+                  toolPolicyCeilingOrigin,
                   senderIsOwner: cfg
                     ? readIngressSenderAdmission(cfg, {
                         ...opts,

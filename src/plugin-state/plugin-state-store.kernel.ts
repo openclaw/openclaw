@@ -1,6 +1,10 @@
 import { resolveExpiresAtMsFromDurationMs } from "@openclaw/normalization-core/number-coercion";
 import type { Expression, Selectable } from "kysely";
-import { jsonPathValue } from "../infra/database-engine/json-values.js";
+import {
+  jsonNativeFieldsValid,
+  jsonPathValue,
+  jsonType,
+} from "../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
   executeSqliteQuerySync,
@@ -276,7 +280,6 @@ export function selectPluginStateEntriesInKeyRange(
   params: PluginStateKeyRangeParams & {
     order: "asc" | "desc";
     now: number;
-    exclusiveStart?: boolean;
   },
 ): PluginStateReadRow[] {
   assertPluginStateKey(db, params.keyStartInclusive, "entries");
@@ -286,10 +289,32 @@ export function selectPluginStateEntriesInKeyRange(
     .where("entry_key", params.exclusiveStart ? ">" : ">=", params.keyStartInclusive)
     .where("entry_key", "<", params.keyEndExclusive);
   const filter = params.valueFilter;
-  if (filter) {
-    query = query.where((eb) =>
-      eb(jsonPathValue(db, eb.ref("value_json"), eb.val(filter.path)), "=", filter.equals),
-    );
+  const postgres = isPostgresSqlConnection(db);
+  if (filter && (postgres || filter.equals.isWellFormed())) {
+    query = query.where((eb) => {
+      const value = eb.ref("value_json");
+      const path = eb.val(filter.path);
+      const matches = postgres
+        ? eb(jsonPathValue(db, value, path, "json"), "=", JSON.stringify(filter.equals))
+        : eb.and([
+            eb(jsonType(db, value, path), "=", "text"),
+            eb(jsonPathValue(db, value, path), "=", filter.equals),
+          ]);
+      const nativeFieldsValid = jsonNativeFieldsValid(db, value);
+      return eb
+        .case()
+        .when(
+          postgres
+            ? nativeFieldsValid
+            : eb.and([
+                nativeFieldsValid,
+                eb(eb.fn<number>("instr", [value, eb.val(String.raw`\u0000`)]), "=", 0),
+              ]),
+        )
+        .then(matches)
+        .else(eb.lit(true))
+        .end();
+    });
   }
   return executeSqliteQuerySync(db, query.orderBy("entry_key", params.order).limit(params.limit))
     .rows;

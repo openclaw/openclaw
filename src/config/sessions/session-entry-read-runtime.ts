@@ -85,7 +85,7 @@ export type SessionEntryReadWorkerOwner = {
 };
 
 export async function withSessionEntryReadOnlyInWorker<T>(
-  input: SessionEntryReadScope,
+  input: SessionEntryReadScope & { signal?: AbortSignal },
   assertCallerCurrent: () => void,
   consume: (
     read: Result<SessionEntry | undefined, unknown>,
@@ -136,7 +136,7 @@ export async function withSessionEntryReadOnlyInWorker<T>(
         projection: scope.projection,
       };
       const read = await readSessionEntryWithRetainedFacts(database, readScope, () =>
-        reader.readEntryResult({ scope: readScope, continuation }),
+        reader.readEntryResult({ scope: readScope, continuation }, input.signal),
       );
       owner.assertCurrent();
       const value = await consumeRead(read, {
@@ -152,7 +152,7 @@ export async function withSessionEntryReadOnlyInWorker<T>(
       backing: true,
       lane: lane ?? sessionStoreLane,
       dataOnly: true,
-      logical: { assertCurrent: assertCallerCurrent, onReadError },
+      logical: { assertCurrent: assertCallerCurrent, onReadError, signal: input.signal },
       prepareSource,
     },
   );
@@ -559,7 +559,11 @@ export async function withSessionStoreReaderInWorker<T>(
     backing?: boolean;
     lane?: SessionHistoryWorkerLane;
     dataOnly?: boolean;
-    logical?: { assertCurrent?: () => void; onReadError?: (error: unknown) => Promise<T> };
+    logical?: {
+      assertCurrent?: () => void;
+      onReadError?: (error: unknown) => Promise<T>;
+      signal?: AbortSignal;
+    };
     prepareSource?: SessionEntryReadSourcePreparation;
     capturePhysicalSource?: boolean;
   } = {},
@@ -580,6 +584,7 @@ export async function withSessionStoreReaderInWorker<T>(
       inspection,
       preparedSource,
       allowDirect: !preparedSource && !logical,
+      signal: logical?.signal,
       pointRead: input.pointRead,
     });
     preparedSource?.assertCurrent();
@@ -729,7 +734,7 @@ export async function withSessionStoreReaderInWorker<T>(
             assertFinalCurrent();
             return value;
           }),
-        undefined,
+        logical?.signal,
         undefined,
         input.pointRead,
       );

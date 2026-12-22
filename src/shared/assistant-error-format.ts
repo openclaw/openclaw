@@ -40,8 +40,6 @@ export function formatRoleOrderingError(raw: string): string | undefined {
     : undefined;
 }
 
-export const CONTEXT_OVERFLOW_ERROR_MESSAGE =
-  "Context overflow: prompt too large for the model. Try /reset (or /new) to start a fresh session, or use a larger-context model.";
 export function formatContextOverflowLimitGuidance(provider: string, tokens: number): string {
   return (
     `The server's context limit is ${tokens.toLocaleString("en-US")} tokens. ` +
@@ -50,6 +48,10 @@ export function formatContextOverflowLimitGuidance(provider: string, tokens: num
   );
 }
 
+export const CONTEXT_OVERFLOW_ERROR_TITLE = "Context overflow: prompt too large for the model.";
+export const CONTEXT_OVERFLOW_RECOVERY_GUIDANCE =
+  "Try /reset (or /new) to start a fresh session, or use a larger-context model.";
+export const CONTEXT_OVERFLOW_ERROR_MESSAGE = `${CONTEXT_OVERFLOW_ERROR_TITLE} ${CONTEXT_OVERFLOW_RECOVERY_GUIDANCE}`;
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 
@@ -64,19 +66,45 @@ export const PROVIDER_CYBER_POLICY_NOTICE =
 const PROVIDER_REFUSAL_NOTICE_RE =
   /^The provider refused this request(?: \(category: [a-zA-Z0-9_-]{1,64}\))?\. Revise the request and try again\.$/u;
 
+export function withToolSideEffectsNotice(text: string): string {
+  const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
+  return text === PROVIDER_CYBER_POLICY_NOTICE || text.endsWith(suffix) ? text : `${text}${suffix}`;
+}
+
 export function isProviderRefusalNoticeText(text: string): boolean {
   const suffix = ` ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`;
   const notice = text.endsWith(suffix) ? text.slice(0, -suffix.length) : text;
   return (
-    text === PROVIDER_CYBER_POLICY_NOTICE ||
+    notice === PROVIDER_CYBER_POLICY_NOTICE ||
     notice === PROVIDER_PRECAUTION_NOTICE ||
     notice === PROVIDER_LEGACY_MISALIGNMENT_NOTICE ||
     PROVIDER_REFUSAL_NOTICE_RE.test(notice)
   );
 }
 
+export function resolveSettledProviderRefusalNotice(
+  settledText: string | undefined,
+  provisionalText: string | undefined,
+): string | undefined {
+  return settledText &&
+    isProviderRefusalNoticeText(settledText) &&
+    (!provisionalText || settledText === withToolSideEffectsNotice(provisionalText))
+    ? settledText
+    : undefined;
+}
+
+export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
+
+export function isPublicProviderFailureCode(code: unknown) {
+  return (
+    code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === "item_conflict" ||
+    code === "persistent_chain_lost"
+  );
+}
+
 export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
-  return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+  return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
 }
 
 export function resolvePublicLifecycleErrorNotice(

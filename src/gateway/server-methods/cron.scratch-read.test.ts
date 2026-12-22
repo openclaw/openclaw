@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { writeCronJobScratchInDatabase } from "../../cron/scratch-write.kernel.js";
 import { createCronStoreHarness } from "../../cron/service.test-harness.js";
 import { loadCronStore } from "../../cron/store.js";
@@ -33,8 +33,7 @@ it.each(["caller closes after read", "owner transfers before read"] as const)(
       enqueueSystemEvent: vi.fn(),
       runIsolatedAgentJob: async () => ({ status: "skipped" }),
     });
-    const entered = createDeferred();
-    const release = createDeferred();
+    const gate = createEnteredGate();
     let invocation: Promise<unknown> | undefined;
     try {
       const owner = { agentId: "ops", sessionKey: "agent:ops:main", accountId: "work" };
@@ -71,8 +70,7 @@ it.each(["caller closes after read", "owner transfers before read"] as const)(
       let current = true;
       context.cron.readScratch.mockImplementation(async (...args) => {
         if (change === "owner transfers before read") {
-          entered.resolve();
-          await release.promise;
+          await gate.hold();
         }
         const result = await cron.readScratch(...args);
         if (change === "caller closes after read") {
@@ -91,11 +89,7 @@ it.each(["caller closes after read", "owner transfers before read"] as const)(
         },
       ).catch((error: unknown) => ({ error }));
       if (change === "owner transfers before read") {
-        await awaitGateBeforeSettlement(
-          entered.promise,
-          invocation,
-          "scratch read was not reached",
-        );
+        await gate.waitForEntry(invocation, "scratch read was not reached");
         {
           using peer = new DatabaseSync(resolveOpenClawStateSqlitePath());
           const storeKey = cronStoreKey(storePath);
@@ -124,7 +118,7 @@ it.each(["caller closes after read", "owner transfers before read"] as const)(
           (await loadCronStore(storePath)).jobs.find((entry) => entry.id === job.id)?.agentId,
         ).toBe("worker");
         expect(cron.getJob(job.id)?.agentId).toBe("ops");
-        release.resolve();
+        gate.release();
       }
       const result = await invocation;
       if (change === "caller closes after read") {
@@ -137,7 +131,7 @@ it.each(["caller closes after read", "owner transfers before read"] as const)(
         expect(JSON.stringify(respond.mock.calls)).not.toContain("peer private scratch");
       }
     } finally {
-      release.resolve();
+      gate.release();
       await invocation;
       cron.stop();
     }

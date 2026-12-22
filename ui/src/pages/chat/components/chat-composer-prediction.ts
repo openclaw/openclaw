@@ -5,7 +5,7 @@ import type { ApplicationGateway } from "../../../app/gateway.ts";
 import { focusComposerInput, readComposerEditor } from "../../../lib/composer-input.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
 
-export type ComposerPredictionSource = {
+type ComposerPredictionSource = {
   gateway: Pick<ApplicationGateway, "subscribeEvents">;
   client: GatewayBrowserClient;
   sessionKey: string;

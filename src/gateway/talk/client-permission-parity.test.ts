@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, assert, beforeAll, describe, expect, it, vi } from "vitest";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { createExecTool } from "../../agents/bash-tools.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentHarnessHostCapabilities } from "../../agents/harness/host-capability.js";
@@ -49,7 +50,7 @@ describe("authenticated Talk permission parity", () => {
   const client = sharingPolicyClient({ deviceId: "parity-caller", scopes: ["operator.admin"] });
 
   function createRunner(
-    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]> = {},
+    overrides: Partial<Parameters<typeof createTalkClientAgentConsultRunner>[0]>,
   ) {
     return createTalkClientAgentConsultRunner({
       config,
@@ -171,13 +172,15 @@ describe("authenticated Talk permission parity", () => {
         messageProvider: "webchat",
         workspaceDir: cwd,
         cwd,
-        sessionRoot: cwd,
-        permissionMode: "guarded",
         execSession: expect.objectContaining({
           execHost: "node",
           execNode: "session-node",
           execCwd: "/node/task",
         }),
+      });
+      expect(readRunExecutionGrant(params)).toEqual({
+        permissionMode: "guarded",
+        sessionRoot: cwd,
       });
       return { payloads: [{ text: "Prepared." }], meta: {} };
     });

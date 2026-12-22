@@ -5,8 +5,6 @@ import { en } from "./en.ts";
 const enChatGoalsOptional = {
   chat: {
     goals: {
-      startHint: "Describe what “done” looks like.",
-      editHint: "Save without starting a reply.",
       cancel: "Cancel goal entry",
       replaceTitle: "Replace goal objective?",
       replaceCompletedMessage: "Do you want to replace the current goal with the new goal?",

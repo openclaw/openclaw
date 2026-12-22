@@ -7,7 +7,13 @@ import path from "node:path";
 import { Readable, Writable } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
-import { agent, methods, ndJsonStream, PROTOCOL_VERSION } from "@agentclientprotocol/sdk";
+import {
+  agent,
+  methods,
+  ndJsonStream,
+  PROTOCOL_VERSION,
+  RequestError,
+} from "@agentclientprotocol/sdk";
 
 const directory = process.argv[2];
 const modelControls = process.argv.slice(3).includes("--model-controls");
@@ -16,12 +22,24 @@ const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const offerCompact = process.argv.slice(3).includes("--offer-compact");
 const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
   .find((value) => value.startsWith("--prompt-gate-url="))
   ?.slice("--prompt-gate-url=".length);
 const captureWorkerEnv = process.argv.slice(3).includes("--capture-worker-env");
+const forgetConfigOnLoad = process.argv.slice(3).includes("--forget-config-on-load");
+const antigravity = process.argv.slice(3).includes("--antigravity");
+const backendError = process.argv
+  .slice(3)
+  .find((value) => value.startsWith("--backend-error="))
+  ?.slice("--backend-error=".length)
+  .split(":");
+let backendFailures = Number(backendError?.[0] ?? 0);
+const backendErrorOncePerSession = process.argv
+  .slice(3)
+  .includes("--backend-error-once-per-session");
 const receiptModule = process.argv
   .slice(3)
   .find((value) => value.startsWith("--receipt-module="))
@@ -103,6 +121,7 @@ agent()
       sessionCapabilities: { close: {} },
       ...(imagePrompts ? { promptCapabilities: { image: true } } : {}),
       ...(httpMcp ? { mcpCapabilities: { http: true } } : {}),
+      ...(antigravity ? { _meta: { antigravity: { tier: true } } } : {}),
     },
     authMethods: [],
   }))
@@ -127,7 +146,16 @@ agent()
   })
   .onRequest(methods.agent.session.load, async ({ params: { sessionId, mcpServers } }) => {
     const state = JSON.parse(await fs.readFile(file(sessionId), "utf8"));
+    if (process.argv.includes("--persist-on-prompt") && !state.history.length) {
+      throw RequestError.sessionNotFound(sessionId);
+    }
     state.loadedMcpServers = mcpServers;
+    if (forgetConfigOnLoad) {
+      Object.assign(state, { tone: "plain", mode: "normal", controlsAfterLoad: [] });
+      if (modelControls) {
+        Object.assign(state, { currentModelId: "initial", effort: "high" });
+      }
+    }
     sessions.set(sessionId, state);
     return describe(state);
   })
@@ -135,7 +163,9 @@ agent()
     if (holdModeControl && modeId === "review") {
       await holdControl("mode-control", modeId);
     }
-    sessions.get(sessionId).mode = modeId;
+    const state = sessions.get(sessionId);
+    state.mode = modeId;
+    state.controlsAfterLoad?.push(`mode:${modeId}`);
     await save(sessionId);
     return {};
   })
@@ -143,6 +173,7 @@ agent()
     methods.agent.session.setConfigOption,
     async ({ params: { sessionId, configId, value } }) => {
       const state = sessions.get(sessionId);
+      state.controlsAfterLoad?.push(`${configId}:${value}`);
       if (modelControls && configId === "model") {
         if (value !== "initial" && value !== "selected") {
           throw new Error("unknown model");
@@ -166,17 +197,59 @@ agent()
   )
   .onRequest(methods.agent.session.prompt, async ({ client, params: { sessionId, prompt } }) => {
     const state = sessions.get(sessionId);
+    if (offerCompact) {
+      (state.promptModes ??= []).push(state.mode);
+    }
     state.history.push(
       prompt
         .filter((block) => block.type === "text")
         .map((block) => block.text)
         .join(""),
     );
+    if (offerCompact && modelControls && state.history.at(-1) === "/compact") {
+      state.compactSettings = { model: state.currentModelId, effort: state.effort };
+    }
     await save(sessionId);
+    if (offerCompact && state.history.length === 1) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "compact", description: "Compact the conversation" }],
+        },
+      });
+      const usage = {
+        sessionUpdate: "usage_update",
+        used: 90_000,
+        size: 100_000,
+        _meta: {
+          usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
+        },
+      };
+      await client.notify(methods.client.session.update, { sessionId, update: usage });
+      if (backendErrorOncePerSession) {
+        state.reportedUsage = usage;
+        await save(sessionId);
+      }
+    }
     if (modelControls) {
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });
       await fs.writeFile(path.join(effectsDirectory, `${sessionId}.txt`), state.history.join("\n"));
+    }
+    // Persisted history keeps this opt-in failure spent across a process restart and session/load.
+    if (backendFailures > 0 && (!backendErrorOncePerSession || state.history.length === 1)) {
+      backendFailures -= 1;
+      for (const text of [
+        "Checking.",
+        `\n⚠ ${backendError[1]} (code ${backendError[2]}): Requested entity was not found.\n`,
+      ]) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+        });
+      }
+      return { stopReason: "end_turn" };
     }
     await client.notify(methods.client.session.update, {
       sessionId,

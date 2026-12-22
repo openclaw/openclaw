@@ -201,7 +201,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
     });
   });
 
-  it("rejects concurrent onboarding runs sharing one state directory", async () => {
+  it("serializes setup writes and releases the plugin lease before Gateway startup", async () => {
     await withStateDir("state-concurrent-onboard-", async (stateDir) => {
       let releaseFirstSetup!: () => void;
       const firstSetupEntered = new Promise<void>((resolve) => {
@@ -212,10 +212,15 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
           });
         });
       });
+      const { hasPluginLifecycleLease } = await import("../plugins/plugin-lifecycle-lease.js");
+      installGatewayDaemonNonInteractiveMock.mockImplementationOnce(async () => {
+        expect(hasPluginLifecycleLease(), "Gateway Doctor needs the plugin lease").toBe(false);
+        return { installed: true };
+      });
       const options = localOptions(stateDir);
 
       try {
-        const first = runNonInteractiveSetup(options, runtime);
+        const first = runNonInteractiveSetup({ ...options, installDaemon: true }, runtime);
         await firstSetupEntered;
         const writesBeforeSecond = capturedReplaceConfigFileCalls.length;
         await expect(runNonInteractiveSetup(options, runtime)).rejects.toMatchObject({
@@ -227,6 +232,7 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
 
         releaseFirstSetup();
         await first;
+        expect(installGatewayDaemonNonInteractiveMock).toHaveBeenCalledOnce();
         await runNonInteractiveSetup(options, runtime);
         expect(configWritePluginLeaseDepths).toHaveLength(2);
         expect(configWritePluginLeaseDepths.every((depth) => depth > 0)).toBe(true);
@@ -456,11 +462,17 @@ describe("onboard (non-interactive): gateway and remote auth", () => {
         await import("../infra/state-migrations.daemon-runtime-pins.js");
       initializeFreshDaemonRuntimePinMigration(process.env);
       gatewayReachableState.mock = vi.fn(async () => ({ ok: true }));
+      using welcome = vi
+        .spyOn(await import("../gateway/call.js"), "callGatewayCli")
+        .mockResolvedValue({ sessionKey: null });
 
       await withMockedPlatform("win32", () =>
         runNonInteractiveSetup(createOnboardLocalDaemonOptions(stateDir), runtime),
       );
 
+      expect(welcome).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "openclaw.setup.welcome" }),
+      );
       expect(healthCommandMock).toHaveBeenCalledWith(
         expect.objectContaining({ timeoutMs: 90_000 }),
         expect.anything(),

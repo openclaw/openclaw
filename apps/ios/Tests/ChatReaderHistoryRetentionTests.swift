@@ -105,6 +105,53 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         }
     }
 
+    func testClosingTranscriptReleasesTheReaderAndItsModel() async throws {
+        weak var retiredReader: ChatReadingPosition?
+        weak var retiredModel: OpenClawChatViewModel?
+        func closeTranscript() async throws {
+            let model = OpenClawChatViewModel(
+                sessionKey: "main",
+                transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+            retiredModel = model
+            defer { model.detachTransport() }
+            model.replaceMessages([.init(
+                role: "user",
+                content: [.init(type: "text", text: "Show the walking route")],
+                timestamp: 1)])
+            let host = UIHostingController(rootView: OpenClawChatView(
+                viewModel: model, loadsOnAppear: false, showsComposer: false))
+            let scene = try XCTUnwrap(
+                UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                    .first { $0.activationState == .foregroundActive })
+            let previous = scene.windows.first(where: \.isKeyWindow)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+                previous?.makeKeyAndVisible()
+            }
+            func reader(in view: UIView) -> ChatReadingPosition? {
+                if let marker = view as? ChatReadingPosition.Marker, marker.window != nil { return marker.owner }
+                return view.subviews.lazy.compactMap { reader(in: $0) }.first
+            }
+            for _ in 0..<50 where retiredReader == nil {
+                try await Task.sleep(for: .milliseconds(20))
+                host.view.layoutIfNeeded()
+                retiredReader = reader(in: host.view)
+            }
+            XCTAssertNotNil(retiredReader, "The transcript must mount a reading marker before closing")
+        }
+
+        try await closeTranscript()
+        for _ in 0..<100 where retiredReader != nil || retiredModel != nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertNil(retiredReader)
+        XCTAssertNil(retiredModel)
+    }
+
     func testHarnessContextLeavesVisibleRowsAndReadAnchorUnchanged() throws {
         let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
         [
@@ -194,6 +241,99 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertEqual(collection.indexPathsForVisibleItems.sorted(), visible)
     }
 
+    func testMountedReaderReleasesSupersededReplies() async throws {
+        final class Detail {
+            weak var value: NSString?
+        }
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
+        model.load()
+        await model.bootstrapTask?.value
+        defer { model.detachTransport() }
+        let prefix = [
+            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1),
+            OpenClawChatMessage(role: "assistant", content: [.init(type: "text", text: "First answer")], timestamp: 2),
+            OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Second")], timestamp: 3),
+        ]
+        let id = UUID()
+        func replace(_ text: String, tracking detail: Detail? = nil) {
+            autoreleasepool {
+                var answer = OpenClawChatMessage(
+                    id: id, role: "assistant", content: [.init(type: "text", text: text)], timestamp: 4)
+                if let detail {
+                    let value = NSString(string: UUID().uuidString)
+                    answer.details = AnyCodable(value)
+                    detail.value = value
+                }
+                model.replaceMessages(prefix + [answer])
+            }
+        }
+        let first = Detail()
+        let middle = Detail()
+        replace("Original", tracking: first)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        weak var previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: OpenClawChatView(
+            viewModel: model, loadsOnAppear: false, showsComposer: false))
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+            previous?.makeKeyAndVisible()
+        }
+        func find<T: UIView>(_ type: T.Type, in view: UIView) -> T? {
+            if let match = view as? T { return match }
+            return view.subviews.lazy.compactMap { find(type, in: $0) }.first
+        }
+        func displayed() -> String? {
+            let reader = find(ChatReadingPosition.Marker.self, in: window)?.owner
+            guard let cell = reader?.listHistory?.cells.first(where: { $0.id == .row(id) }),
+                  case let .row(.message(row))? = cell.part else { return nil }
+            return row.rawText
+        }
+        func settle(_ condition: () -> Bool) async throws {
+            for _ in 0..<100 {
+                window.layoutIfNeeded()
+                if condition() { return }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await settle { displayed() == "Original" }
+        weak var host = window.rootViewController
+        weak var list = find(UICollectionView.self, in: window)
+        weak var reader = find(ChatReadingPosition.Marker.self, in: window)?.owner
+        XCTAssertEqual(displayed(), "Original")
+        XCTAssertEqual(list?.visibleCells.isEmpty, false)
+        XCTAssertNotNil(first.value)
+        replace("Revised", tracking: middle)
+        try await settle { displayed() == "Revised" }
+        XCTAssertEqual(displayed(), "Revised")
+        XCTAssertNotNil(middle.value)
+        replace("Final")
+        try await settle { displayed() == "Final" && first.value == nil && middle.value == nil }
+        XCTAssertEqual(displayed(), "Final")
+        XCTAssertTrue(window.isKeyWindow && host != nil && window.rootViewController === host)
+        XCTAssertTrue(find(UICollectionView.self, in: window) === list)
+        XCTAssertEqual(list?.visibleCells.isEmpty, false)
+        XCTAssertTrue(reader != nil && find(ChatReadingPosition.Marker.self, in: window)?.owner === reader)
+        XCTAssertNil(first.value)
+        XCTAssertNil(middle.value)
+    }
+
+    func testFirstSendKeepsTheSameReplyFollowingModeAsLaterSends() {
+        let reader = ChatReadingPosition()
+        let first = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "First")], timestamp: 1)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 2)
+        for messages in [[first], [first, next]] {
+            reader.turnSent(in: messages, keyboardUp: true)
+            XCTAssertEqual(reader.mode, .latest)
+            reader.turnSent(in: messages, keyboardUp: false)
+            XCTAssertEqual(reader.mode, messages.last.map { .turn($0.presentationID) })
+        }
+    }
+
     func testAlreadyLoadedChatAnchorsTheFirstSend() async throws {
         let model = OpenClawChatViewModel(
             sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appleReviewDemo))
@@ -253,10 +393,79 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
                 .map(\.id),
             [a.id, b.id])
         vm.replaceMessages([a, b])
+        let readRevision = vm.fullMessageRevision(for: "m1")
         vm.removeCanceledOutboxMessage(a.id)
+        XCTAssertEqual(vm.fullMessageRevision(for: "m1"), readRevision)
         XCTAssertEqual(
             snapshot.presentation(current: vm.transcriptMessages, deletionRevision: vm.readerHistoryDeletionRevision)
                 .map(\.id),
             [b.id])
+    }
+
+    func testFullMessageReloadsWithoutReplacingSheetOnCanonicalHistoryChanges() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        func reply(_ text: String) -> OpenClawChatMessage {
+            OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: text)], timestamp: 1, transcriptMessageID: "m1")
+        }
+        func apply(_ page: [OpenClawChatMessage], replacing: Bool, hasMore: Bool) {
+            if replacing { model.invalidateHistoryCursor(replacingCanonicalHistory: true) }
+            let payload = OpenClawChatHistoryPayload(
+                sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: hasMore)
+            XCTAssertTrue(model.applyHistoryPayload(
+                payload,
+                for: model.beginHistoryRequest(),
+                preservingOptimisticLocalMessages: false,
+                decodedMessages: page))
+        }
+
+        let old = reply("Old")
+        model.replaceMessages([old])
+        let request = ChatFullMessageReaderRequest(viewModel: model, messageID: "m1")
+        let initial = model.fullMessageRevision(for: "m1")
+        apply([old], replacing: false, hasMore: true)
+        XCTAssertEqual(model.fullMessageRevision(for: "m1"), initial)
+        apply([reply("Corrected")], replacing: true, hasMore: true)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), initial)
+        XCTAssertEqual(ChatFullMessageReaderRequest(viewModel: model, messageID: "m1").id, request.id)
+        let corrected = model.fullMessageRevision(for: "m1")
+        apply([], replacing: true, hasMore: false)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "m1"), corrected)
+        XCTAssertTrue(model.messages.isEmpty)
+    }
+
+    func testCachedPageOnlyInvalidatesChangedAndRemovedFullMessages() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main", transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        func reply(_ id: String) -> OpenClawChatMessage {
+            var message = OpenClawChatMessage(
+                role: "assistant", content: [.init(type: "text", text: "Old")], timestamp: 1, transcriptMessageID: id)
+            message.isTruncated = true
+            return message
+        }
+        let changed = reply("changed")
+        let kept = reply("kept")
+        var corrected = changed
+        corrected.content = [.init(type: "text", text: "Corrected")]
+        let initial = model.fullMessageRevision(for: "confirmed")
+        model.invalidateChangedFullMessages(
+            provisional: [changed, kept, reply("removed")],
+            canonical: [kept, corrected])
+        XCTAssertEqual(model.fullMessageRevision(for: "confirmed"), initial)
+        XCTAssertEqual(model.fullMessageRevision(for: "kept"), initial)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "removed"), initial)
+        let revised = model.fullMessageRevision(for: "changed")
+        XCTAssertNotEqual(revised, initial)
+
+        var page = [kept]
+        let payload = OpenClawChatHistoryPayload(
+            sessionKey: "main", sessionId: "main", messages: [], thinkingLevel: nil, hasMore: true)
+        model.applyOlderHistoryBoundary(
+            payload, page: [kept], isDelta: false, replacingCanonicalHistory: true, to: &page)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "changed"), revised)
+        XCTAssertNotEqual(model.fullMessageRevision(for: "confirmed"), initial)
     }
 }

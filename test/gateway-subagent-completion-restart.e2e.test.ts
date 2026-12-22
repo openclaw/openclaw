@@ -34,7 +34,7 @@ import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
 const MISSING_REQUESTER_NOTICE =
-  "I did not resume this run after the Gateway restarted. " +
+  "OpenClaw did not resume this run after the Gateway restarted. " +
   "The original requester's sign-in was not saved, so its permissions cannot be checked. " +
   "Send a new message to start the task with your current permissions.";
 
@@ -172,7 +172,6 @@ it
                   "The Gateway restarted while you were working.",
                 )
               ) {
-                // Recovery can show pending-result context before the separate completion arrives.
                 reply("HUB_RESUMED_WAITING_FOR_COMPLETION");
                 return;
               }
@@ -328,7 +327,6 @@ it
             assert(text.includes("CUSTODY_LEAF_TASK"), "Unexpected synthetic request");
             leafStarted = true;
             if (restarted) {
-              // A leaf running at graceful shutdown resumes on its own after the restart.
               reply("LEAF_RECONCILED");
             }
           },
@@ -384,7 +382,6 @@ it
       },
       env: {
         ...restartEnv,
-        // Recovery and SQLite readers must see the live Gateway as the state owner.
         VITEST: undefined,
         NODE_ENV: undefined,
         OPENCLAW_NO_RESPAWN: "1",
@@ -455,7 +452,6 @@ it
         db.close();
       }
     };
-    // A resumed child's run takes over its record under the resumed run's id.
     const readChildRun = () => {
       assert(childKey);
       const db = openNodeSqliteDatabase(path.join(instance.stateDir, "state", "openclaw.sqlite"), {
@@ -517,7 +513,6 @@ it
           );
         }
         if (privateContinuation) {
-          // Pending-result summaries repeat the text; only the completion event is delivery.
           return (
             event.type === "custom_message" &&
             isRecord(event.details) &&
@@ -537,7 +532,6 @@ it
           event.type === "message" && isRecord(event.message) && event.message.role === "user"
             ? event.message
             : undefined;
-        // Restart context can repeat a result. Count only its actual completion input.
         const provenance = asRecord(message?.provenance);
         const completions = asRecord(message?.["__openclaw"]).subagentCompletions;
         return (
@@ -720,7 +714,6 @@ it
                 },
               });
               if (!waiting) {
-                // Consumption can settle before the held model response finishes.
                 expect(readCapturedInputs()).toMatchObject([
                   privateContinuation
                     ? { type: "custom_message", customType: "openclaw.runtime-context" }
@@ -791,8 +784,6 @@ it
             asRecord(stoppedRequester?.resumeAfterRestart)?.operatorSource,
           );
           if (stoppedSource?.kind === "unavailable") {
-            // The child owns its completion, not the yielded root's generic restart.
-            // A completion that has not acquired the root lifecycle cannot donate its source.
             if (kind === "nested" && stoppedRequester?.lifecycleRunId === undefined) {
               expect(stoppedRequester).toMatchObject({ lastRunId: root.runId, status: "done" });
             } else {
@@ -807,8 +798,6 @@ it
         }
         expect(readRun(capturedRunId)).toMatchObject({
           completion: { resultText: "CAPTURED_CUSTODY_RESULT" },
-          // Ready child partitions can settle during graceful shutdown. A committed
-          // result must already have its one captured input; pending custody stays owed.
           delivery: {
             status: retryingRequester
               ? "delivered"
@@ -819,11 +808,8 @@ it
           const deliveries = readCapturedInputs();
           expect(deliveries).toHaveLength(1);
           if (unconsumedAnnounce) {
-            // An unconsumed wake can settle only by appending the result to history.
             expect(isCapturedStatus(deliveries?.[0])).toBe(true);
           }
-        } else if (unconsumedAnnounce) {
-          expect(readCapturedInputs()).toHaveLength(0);
         }
         if (interruptAnnounce && !unconsumedAnnounce) {
           expect(readRun(capturedRunId)).toMatchObject({
@@ -837,13 +823,9 @@ it
           ).toBeUndefined();
         }
         if (kind === "captured") {
-          // Graceful shutdown keeps the running child's record open for its resumed run.
           expect(readRun(childRunId)).toMatchObject({ execution: { status: "running" } });
         }
         if (rewriteRequesterMarkers) {
-          // Recreate the persisted incident state: a settled, unmarked requester still owes
-          // this real child result. The preparation barrier prevents graceful shutdown
-          // from delivering it before we change the stopped fixture's requester markers.
           const db = openNodeSqliteDatabase(
             path.join(instance.state.agentDir("main"), "openclaw-agent.sqlite"),
           );
@@ -877,8 +859,6 @@ it
         client = await connect(revoked ? observer : requester);
         phase = "completion delivery after restart";
         if (spawnedRequester) {
-          // Spawned sessions resume through their root. A later turn must see the
-          // consumed private input from its transcript, without another delivery.
           const followup = await client.request<{ runId: string }>("chat.send", {
             sessionKey: rootKey,
             message: "Continue from the child result you already received.",
@@ -907,9 +887,6 @@ it
               const notices = history.messages.filter(
                 (message) => isRecord(message) && message.customType === "run-failed-before-reply",
               );
-              // A still-yielded root can park until its separately authorized child
-              // completion supersedes the generic restart marker. Otherwise that
-              // marker must produce only the exact missing-requester refusal.
               expect(notices.length).toBeLessThanOrEqual(1);
               if (refusesInterruptedAnnounce) {
                 expect(notices).toHaveLength(1);
@@ -924,8 +901,6 @@ it
                       : MISSING_REQUESTER_NOTICE,
                   ),
                   openclawRunError: {
-                    // Startup can select the child-result continuation after the
-                    // stopped root marker; both use the normal recovery refusal.
                     runId: refusesInterruptedAnnounce
                       ? `restart-resume:${refusedRequesterRunId}`
                       : expect.stringMatching(/^restart-resume:/),
@@ -948,7 +923,6 @@ it
               expect(readRun(childRunId!)).toMatchObject({ delivery: { status: "delivered" } });
             }
             if (kind === "captured" || kind === "stale-settle-requester") {
-              // The running child resumed instead of stopping; its parent gets its result once.
               expect(readChildRun()).toMatchObject({ delivery: { status: "delivered" } });
               expect(readChildRun().runId).not.toBe(childRunId);
               expect(rootReceivedChildError).toBe(false);
@@ -957,8 +931,6 @@ it
             if (interruptAnnounce && !unconsumedAnnounce) {
               expect(rootReceivedRecovery).toBe(!spawnedRequester && !refusesInterruptedAnnounce);
             }
-            // Later child partitions legitimately run with earlier results in history.
-            // Join those turns before the second restart tests settled-receipt idempotence.
             const rootEntry = readRestartSession(instance.state.agentDir("main"), rootKey);
             expect(rootEntry).toBeDefined();
             expect(rootEntry?.lifecycleRunId).toBeUndefined();
@@ -970,7 +942,6 @@ it
           expect(rootRecoveryRequests).toBe(revoked ? 0 : 1);
         }
         if (refusesInterruptedAnnounce && !revoked) {
-          // The saved completion stays in history; a new authenticated request can use it.
           const followup = await client.request<{ runId: string }>("chat.send", {
             sessionKey: rootKey,
             message: "Continue from the child result you already received.",

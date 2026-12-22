@@ -28,15 +28,20 @@ one, archive it.
 Skill Workshop ships as the bundled `skill-workshop` plugin, enabled by default.
 Disabling it (`plugins.entries.skill-workshop.enabled: false`, `plugins.enabled: false`,
 or a `plugins.allow` list without `skill-workshop`) stops loading learned skills into the
-agent's prompt.
-While it is off, the Control UI's Skill workshop page offers **Turn on Skill Workshop**
-to operators with admin scope. It enables the plugin, adding it to `plugins.allow` when
-needed, and loads the Workshop without a reload.
+agent's prompt. While it is off, the Control UI's Skill workshop page offers
+admins **Turn on Skill Workshop**, which enables the plugin (adding it to
+`plugins.allow` when needed).
 
 Skills you write yourself (workspace, project, managed, ClawHub, plugin, and
 bundled skills) are not Workshop skills. Edit them at their source; see
-[Creating skills](/tools/creating-skills). For profile-owned skills on a shared
+[Creating skills](/tools/skills#create-a-skill). For profile-owned skills on a shared
 Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library).
+
+In a [read-only session](/gateway/permission-modes), the agent can list, read,
+and use skills, but cannot save or discard drafts or change skills; it can
+suggest a change in its reply instead. A read-only background review's
+suggestion appears only in the session's Control UI chat history, never in
+channels, and nothing is saved.
 
 ## How the agent learns
 
@@ -58,21 +63,15 @@ Gateway, see [Personal library authoring](/tools/skill-workshop/personal-library
 - **Skill diet:** once a day, one oversized learned skill is shrunk without
   changing its rules. See [Skill diet](#skill-diet).
 
-When you edit a Workshop skill, the current turn keeps the skill catalog it
-received in its prompt. If the run reads the local file directly, a later
-`skills_read` call in that turn sees the updated `SKILL.md`. A worker that
-received a copy keeps using that copy for the rest of the turn. Once OpenClaw
-publishes the refreshed catalog, the next turn uses it in the same session or
-a new one.
+When you edit a Workshop skill, the current turn keeps the skill catalog in its
+prompt; the next turn uses the updated catalog.
 
 <a id="changes-and-recovery" />
 
 ## Undo
 
 When a background run changes a skill, the Control UI chat shows a compact
-**Learned** row; each skill name opens that skill in the Workshop. If a linked
-skill or draft is no longer available, the Workshop says so rather than opening
-another draft. Select **Back to workshop** to browse what is available.
+**Learned** row; each skill name opens that skill in the Workshop.
 
 Channel messages are off by default. Set `plugins.entries.skill-workshop.config.autonomous.channelNotices:
 true` to post the notice to the conversation that triggered the review
@@ -95,9 +94,8 @@ To revert everything one review changed without asking the agent:
 - Send `/learn undo <id>`, where `<id>` is the review id in the channel
   notice's command.
 
-Each restores the version saved before the review's first change of a skill
-and archives skills the review created. Pressing it again reports that the
-change was already undone. The chat command needs the owner, plus
+Each restores the version saved before the review changed a skill and archives
+skills the review created. The chat command needs the owner, plus
 `operator.admin` from Gateway clients.
 
 You can also undo one skill from its **History** tab in the Control UI or from
@@ -147,17 +145,12 @@ days, with the reason `unused for 30 days` and actor `curator` in the change
 feed. Activity is the latest of: a recorded read of its `SKILL.md`, a
 foreground `skill_workshop` `view`, and its last change (create, patch,
 restore). A skill younger than 30 days is never archived. The check runs at
-most once a day per agent, after a finished turn, and never delays the turn.
-Archive is the normal versioned archive: restore it any time.
+most once a day per agent, after a finished turn. Restore an archived skill any
+time.
 
-Cleanup only runs for agents whose default runtime is the embedded OpenClaw
-harness, in the Gateway process. The Codex app-server harness reads skills with
-its native shell, which OpenClaw cannot attribute to a skill, so cleanup stays
-off for Codex agents rather than archiving skills that are in use.
-
-Earlier versions ran a weekly curator automation
-(`skill-collection-review:<agentId>`). It is retired: the Gateway deletes those
-cron rows on upgrade and creates no replacement.
+Cleanup runs only for agents on the embedded OpenClaw harness. Codex app-server
+agents read skills through their native shell, which OpenClaw cannot track, so
+cleanup is off for them.
 
 ## Skill diet
 
@@ -172,16 +165,13 @@ cleanup also diets one oversized learned skill per agent:
    some runs need into new files under `references/` and ends `SKILL.md`
    with a `## Look up the case` index. It tightens the remaining text and adds
    no rules.
-3. **Check.** OpenClaw copies the moved sections verbatim, re-pointing their
-   relative links, and requires every link and heading anchor to resolve, every
-   new reference to be linked from `SKILL.md`, `SKILL.md` to shrink by at least
-   20%, and every file to pass normal Workshop validation. Skills that use
-   titled or reference-style Markdown links are not split.
-4. **Review.** A separate model call compares the original `SKILL.md` with the
-   rewrite rule by rule. It reports rules that were dropped or weakened, rules
-   that moved to a reference the agent would not read when they apply, and
-   added rules. Findings go back for one repair. If the second review still
-   reports any, the skill is left unchanged.
+3. **Check.** Moved sections are copied verbatim. Every link and anchor must
+   resolve, every new reference must be linked from `SKILL.md`, `SKILL.md` must
+   shrink by at least 20%, and every file must pass Workshop validation. Skills
+   that use titled or reference-style Markdown links are not split.
+4. **Review.** A separate model call compares the original with the rewrite rule
+   by rule, flagging dropped, weakened, misplaced, or added rules. Findings get
+   one repair; if any remain, the skill is left unchanged.
 5. **Publish.** The result is one versioned change by actor `curator`, with a
    summary such as `diet: SKILL.md 20.1 → 7.8 KB; moved 8 section(s) to …`. If
    the skill changed while the diet ran, nothing is written.
@@ -339,17 +329,12 @@ and why) lives in the state database and keeps the newest 500 entries per agent.
   most used first (or by recent activity or name). Skills idle for two weeks are
   flagged, since [unused-skill cleanup](#unused-skill-cleanup) may archive them
   at 30 days.
-  Selecting a skill shows its instructions, support files, and history.
-  The Workshop's **History** view lists the latest change per skill. Select a
-  change to open the skill's own **History** tab, where you can compare versions,
-  restore an earlier version, or undo a change. **Archive** and **Restore**
-  move the skill to the other list immediately. The row says **Archiving…** or
-  **Restoring…** until the Gateway confirms. If the request is refused, the skill
-  returns to its original list and the Workshop shows the error. The **Drafts** list
-  appears in `propose` mode or while drafts wait; see [Drafts](#drafts). The page
-  header holds the learning mode switch and
-  **Learn from history**. If the learning configuration cannot be loaded, the
-  page shows the error and a **Retry** button while keeping the skill library available.
+  Selecting a skill shows its instructions, support files, and history. A
+  skill's **History** tab lets you compare versions, restore an earlier version,
+  or undo a change. **Archive** and **Restore** move a skill between lists. The
+  **Drafts** list appears in `propose` mode or while drafts wait; see
+  [Drafts](#drafts). The page header holds the learning mode switch and
+  **Learn from history**.
 - **CLI:** `openclaw skills workshop list | changes | show | archive | restore`.
   See [Skills CLI](/cli/skills#skill-workshop).
 - **Plugins:** the [`skill_changed`](/plugins/hooks/reference#skill-lifecycle)
@@ -382,14 +367,11 @@ and [Skills config](/tools/skills-config#workshop-settings). Review them
 with `/learn drafts`. Proposals that an earlier Doctor exported to
 `.archive/.retired-proposals/` move to `.drafts/` on the next Doctor run.
 
-The earlier `skills.proposals.*` and `skills.curator.*` Gateway methods stay
-registered but return an error that points to the methods above. The
-`skill_proposal_evaluate` and `skill_proposal_changed` plugin hooks were removed;
-see [Removed surfaces](/plugins/sdk-migration/removed-surfaces#skill-workshop-proposal-hooks).
-
-Backups written by the earlier weekly review under
-`<agentDir>/skill-workshop/collection-backups/` are no longer read. Copy any
-files you need from them by hand; OpenClaw does not restore them.
+The `skills.proposals.*` and `skills.curator.*` Gateway methods return an error
+that points to the methods above. For removed plugin hooks, see
+[Removed surfaces](/plugins/sdk-migration/removed-surfaces#skill-workshop-proposal-hooks).
+OpenClaw does not read or restore backups under
+`<agentDir>/skill-workshop/collection-backups/`; copy any files you need by hand.
 
 ## Troubleshooting
 
@@ -403,16 +385,15 @@ files you need from them by hand; OpenClaw does not restore them.
 | A skill was split into references  | The daily [skill diet](#skill-diet) shrank it. Run `openclaw skills workshop restore <name>` to undo.                                                                                                                                           |
 
 In `auto` and `propose` modes, `openclaw doctor` runs the `skill-workshop/tool-policy`
-check for each agent. A sandbox default alone is informational: unsandboxed
-sessions can still use `skill_workshop`. To see these notices, run
-`openclaw doctor --lint --severity-min info`. Doctor still warns if a profile
-or allowlist blocks review even outside the sandbox. An explicit deny opts
+check for each agent and warns if a tool profile or allowlist blocks the review.
+A sandbox default alone is informational (run
+`openclaw doctor --lint --severity-min info` to see it). An explicit deny opts
 the agent out. Allowing the tool does not make it available inside the sandbox.
 
 ## Related
 
 - [Self-learning](/tools/self-learning) for the background review
 - [Skills](/tools/skills) for load order and visibility
-- [Creating skills](/tools/creating-skills) for hand-written `SKILL.md`
+- [Creating skills](/tools/skills#create-a-skill) for hand-written `SKILL.md`
 - [Skills config](/tools/skills-config#workshop-settings) for the Workshop settings schema
 - [Skills CLI](/cli/skills#skill-workshop) for `openclaw skills workshop`

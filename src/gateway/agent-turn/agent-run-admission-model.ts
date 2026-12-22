@@ -1,10 +1,18 @@
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
+import { resolveRunnableConfiguredAcpTarget } from "../../acp/configured-agent-target.js";
+import { resolveAgentWorkspaceDir } from "../../agents/agent-scope.js";
 import {
   NO_MODEL_CONFIGURED_MESSAGE,
   resolvePersistedOverrideModelRef,
 } from "../../agents/model-selection.js";
 import { resolveProviderIdForAuth } from "../../agents/provider-auth-aliases.js";
+import { resolveSessionConfiguredDefault } from "../../agents/session-model-ref.js";
+import { resolvePersistedSessionRuntimeId } from "../../agents/session-runtime-compat.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
+import {
+  resolveAcpSenderSpawnError,
+  resolveAcpSpawnRuntimePolicyError,
+} from "../../agents/subagents/spawn/acp-spawn-policy.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveGatewaySessionTurnModelRef } from "../session-utils-store-lineage.js";
 import type { PrepareAgentRunDispatchParams } from "./agent-run-admission-types.js";
@@ -23,7 +31,10 @@ export async function resolveAgentRunAdmissionModel(
     | "lifecycleStorePath"
     | "inputProvenance"
   > & {
-    request: Pick<PrepareAgentRunDispatchParams["request"], "thinking" | "internalEvents">;
+    request: Pick<
+      PrepareAgentRunDispatchParams["request"],
+      "thinking" | "internalEvents" | "modelRun" | "promptMode" | "acpTurnSource" | "lane"
+    >;
     io: Pick<PrepareAgentRunDispatchParams["io"], "emitAcceptance">;
   },
 ) {
@@ -55,7 +66,55 @@ export async function resolveAgentRunAdmissionModel(
         provider: effectiveProviderOverride ?? sessionModel.provider,
         model: sessionModel.model,
       };
+  const configuredDefault = resolveSessionConfiguredDefault(
+    runtimeConfig,
+    params.activeSessionAgentId,
+  );
+  const runnableAcpTarget =
+    params.request.modelRun !== true &&
+    params.request.promptMode !== "none" &&
+    !effectiveModelOverride &&
+    !effectiveProviderOverride &&
+    !resolvePersistedSessionRuntimeId(params.sessionEntry) &&
+    (!activeModel ||
+      (activeModel.provider === configuredDefault?.provider &&
+        activeModel.model === configuredDefault.model))
+      ? resolveRunnableConfiguredAcpTarget(runtimeConfig, params.activeSessionAgentId, {
+          ...params.request,
+          sessionKey: params.resolvedSessionKey,
+        })
+      : undefined;
+  const permissionMode = params.sessionEntry?.permissionMode;
+  const configuredAcpTarget =
+    runnableAcpTarget &&
+    !resolveAcpSenderSpawnError({
+      requesterAgentId: params.activeSessionAgentId,
+      targetAgentId: params.activeSessionAgentId,
+      sessionPermissionPolicy: permissionMode && {
+        root: resolveAgentWorkspaceDir(runtimeConfig, params.activeSessionAgentId),
+        mode: permissionMode,
+      },
+    }) &&
+    !(await resolveAcpSpawnRuntimePolicyError({
+      cfg: runtimeConfig,
+      requesterAgentId: params.activeSessionAgentId,
+      requesterSessionKey: params.resolvedSessionKey,
+    }))
+      ? runnableAcpTarget
+      : undefined;
+  const modelSelection = {
+    effectiveProviderOverride,
+    effectiveModelOverride,
+    effectiveThinking,
+    effectiveAllowModelOverride,
+    lifecycleStorePath: params.lifecycleStorePath,
+    configuredAcpTarget,
+  };
   if (!activeModel) {
+    if (configuredAcpTarget) {
+      const providerFacts: { providerId?: string; authProviderId?: string } = {};
+      return { resolvedRuntime: undefined, providerFacts, modelSelection };
+    }
     params.io.emitAcceptance([
       false,
       undefined,
@@ -81,12 +140,6 @@ export async function resolveAgentRunAdmissionModel(
       providerId: activeModel.provider,
       authProviderId: resolveProviderIdForAuth(activeModel.provider, { config: runtimeConfig }),
     },
-    modelSelection: {
-      effectiveProviderOverride,
-      effectiveModelOverride,
-      effectiveThinking,
-      effectiveAllowModelOverride,
-      lifecycleStorePath: params.lifecycleStorePath,
-    },
+    modelSelection,
   };
 }

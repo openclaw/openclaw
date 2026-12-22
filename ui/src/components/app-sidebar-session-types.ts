@@ -6,7 +6,7 @@ import type {
   SessionPlacementMachine,
 } from "../../../packages/gateway-protocol/src/schema/session-placement.js";
 import type { SessionCatalogPullRequestSummary } from "../../../packages/gateway-protocol/src/schema/sessions-catalog.js";
-import type { SessionsPatchMutation } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
+import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import type { SessionVisibility } from "../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
 import type {
   SessionObserverDigest,
@@ -149,8 +149,13 @@ export type SidebarRecentSession = Readonly<{
   kind?: string;
   pinned: boolean;
   pinnable: boolean;
+  hasSidebarParent?: boolean;
   offPageRoot?: boolean;
+  /** Parents with links outside the Involving me roster; observed even while collapsed. */
+  involvementParentKeys?: readonly string[];
   sidebarRoot?: boolean;
+  sidebarParentKey?: string;
+  sidebarParentHidden?: boolean;
   snoozedUntil?: number;
   archived?: boolean;
   visibility?: SessionVisibility;
@@ -207,6 +212,7 @@ export type SidebarRecentSession = Readonly<{
     SessionObserverDigest,
     "agentId" | "runId" | "headline" | "health" | "updatedAt" | "revision"
   >;
+  parentSessionKey?: string;
   spawnedBy?: string;
   forkSource?: { sessionKey: string; sessionId: string; entryId?: string };
   status?: SessionRunStatus;
@@ -216,6 +222,7 @@ export type SidebarRecentSession = Readonly<{
   updatedAt?: number | null;
   endedAt?: number;
   childSessionKeys: readonly string[];
+  hasSidebarMoves?: boolean;
   childLoadParentKeys?: readonly string[];
   children: readonly SidebarRecentSession[];
   isChild: boolean;
@@ -348,10 +355,15 @@ export type SidebarCatalogSessionMutationScope = SidebarSessionMutationScope & {
 };
 
 export type SidebarSessionPatch = Pick<
-  SessionsPatchMutation,
+  SessionsPatchParams,
+  | "expectedSidebarRoot"
+  | "expectedSidebarParentKey"
+  | "expectedCategory"
+  | "expectedArchived"
   | "archived"
   | "pinned"
   | "sidebarRoot"
+  | "sidebarParentKey"
   | "snoozedUntil"
   | "unread"
   | "label"

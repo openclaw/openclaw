@@ -1,5 +1,6 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import {
+  PROVIDER_MODEL_INPUT,
   getApiProvider,
   getEnvApiKey,
   resolveProviderContext,
@@ -13,6 +14,7 @@ import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-run
 import {
   createProviderHttpError,
   providerOperationRetryConfig,
+  resolveGoogleVertexOrigin,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";
@@ -48,6 +50,7 @@ import {
 import { parseGeminiAuth } from "./gemini-auth.js";
 import { stripGoogleProviderPrefix } from "./model-id.js";
 import { readGooglePlanAuthError } from "./plan-errors.js";
+import { GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS } from "./plan-models.js";
 import { isGoogleGeminiTextModelId } from "./provider-models.js";
 import { isOfficialGoogleAiStudioBaseUrl, normalizeGoogleApiBaseUrl } from "./provider-policy.js";
 import { resolveGoogleVertexBaseUrlLocation } from "./src/google-api-base-url.js";
@@ -123,7 +126,7 @@ function normalizeGoogleTransportModelRoute(model: GoogleTransportModel): Google
 function canonicalGoogleModel(model: GoogleTransportModel): Model<GoogleTransportApi> {
   return {
     ...model,
-    input: model.input.filter((type) => type !== "video"),
+    input: model.input.filter((type) => type === "text" || type === "image"),
   } as Model<GoogleTransportApi>;
 }
 
@@ -227,13 +230,7 @@ function resolveGoogleVertexBaseOrigin(model: GoogleTransportModel, location: st
       return configured.replace(/\/+$/u, "");
     }
   }
-  if (location === "global") {
-    return "https://aiplatform.googleapis.com";
-  }
-  if (location === "eu" || location === "us") {
-    return `https://aiplatform.${location}.rep.googleapis.com`;
-  }
-  return `https://${location}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(location);
 }
 
 export function buildGoogleGenerativeAiParams(
@@ -241,6 +238,7 @@ export function buildGoogleGenerativeAiParams(
   context: Context | ProviderContext,
   options?: GoogleTransportOptions,
   videoSlots?: GoogleVideoSlots,
+  historicalAudio?: WeakSet<object>,
 ): GoogleGenerateContentRequest {
   const generationConfig: Record<string, unknown> = buildGoogleGenerationConfig(
     model,
@@ -267,6 +265,7 @@ export function buildGoogleGenerativeAiParams(
     ) as ProviderContext["messages"],
     tools: context.tools,
     replay: "managed",
+    historicalAudio,
     requiresToolCallSignature: true,
     videoPart: (video) =>
       createGoogleVideoPlaceholder(video, videoSlots, { text: GOOGLE_VIDEO_SLOT_OMISSION }),
@@ -314,6 +313,7 @@ function buildGoogleGemini3FirstResponseRetryParams(params: {
   const thinkingLevel = resolveGoogleGemini3ThinkingLevel({
     modelId: params.model.id,
     thinkingLevel: "off",
+    thinkingLevelMap: params.model.thinkingLevelMap,
   });
   if (!thinkingLevel) {
     return undefined;
@@ -363,7 +363,11 @@ async function openGoogleSseAttempt(params: GoogleSseAttemptParams): Promise<Goo
       : undefined;
   const signal = attemptSignal?.signal ?? params.parentSignal;
   try {
-    const wireJson = serializeGoogleRequest(params.request, params.videoSlots);
+    const wireJson = serializeGoogleRequest(
+      params.request,
+      params.videoSlots,
+      params.historicalAudio,
+    );
     const body = params.finalJson ? await params.finalJson(wireJson) : wireJson;
     if (typeof body !== "string") {
       assertGoogleRequestSize(body.byteLength);
@@ -450,11 +454,22 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           new URL(clawRouterRequestUrl).pathname.includes("/v1/native/google-gemini/");
         let continuation: ReturnType<typeof prepareGoogleContinuation> | undefined;
         let continuationHeaders: Record<string, string> | undefined;
-        const providerContext = supportsGoogleNativeVideo(model)
-          ? await resolveProviderContext(context, options)
-          : context;
+        const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
+        const requestModel = input === model.input ? model : { ...model, input };
+        const providerContext =
+          supportsGoogleNativeVideo(requestModel) ||
+          (kind === "google-generative-ai" && input.includes("audio"))
+            ? await resolveProviderContext(context, options)
+            : context;
         const videoSlots: GoogleVideoSlots = new Map();
-        let params = buildGoogleGenerativeAiParams(model, providerContext, options, videoSlots);
+        const historicalAudio = input.includes("audio") ? new WeakSet<object>() : undefined;
+        let params = buildGoogleGenerativeAiParams(
+          requestModel,
+          providerContext,
+          options,
+          videoSlots,
+          historicalAudio,
+        );
         const finalJson = prepareFinalModelRequestJson(
           options,
           routedContinuation
@@ -570,6 +585,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             headers,
             request,
             videoSlots: trustedVideoSlots,
+            historicalAudio,
             finalJson,
             requireEof: routedContinuation,
           };
@@ -677,7 +693,12 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 ? bearer.slice("Bearer ".length)
                 : requestApiKey,
             ...(perUserQuota
-              ? { perUserQuota }
+              ? {
+                  perUserQuota,
+                  streamFunctionCallArguments: GOOGLE_PLAN_STREAMED_TOOL_ARGUMENT_MODEL_IDS.has(
+                    model.id,
+                  ),
+                }
               : bearer
                 ? {
                     headers: { Authorization: bearer, "x-goog-api-key": null, ...options?.headers },
@@ -693,10 +714,6 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
                 planAuthError === "scope-missing"
                   ? "google_plan_scope_missing"
                   : "google_plan_client_disabled";
-              if (planAuthError === "scope-missing") {
-                const { requestGooglePlanReconsent } = await import("./plan-oauth.js");
-                await requestGooglePlanReconsent();
-              }
             }
           }
           if (!first.done && first.value.type === "error" && !perUserQuota) {

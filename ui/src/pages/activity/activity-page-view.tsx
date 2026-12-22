@@ -25,20 +25,9 @@ import "../../styles/activity.css";
 
 registerEnglishCatalog(registerActivityEnglish);
 
-function toggle(ids: ReadonlySet<string>, id: string, open = !ids.has(id)) {
-  const next = new Set(ids);
-  if (open) {
-    next.add(id);
-  } else {
-    next.delete(id);
-  }
-  return next;
-}
-
 export function ActivityPageView(pageProps: { page: ActivityPageState }) {
   const state = () => pageProps.page.read();
   const pageRevision = () => pageProps.page.revision() + pageProps.page.agents.revision();
-  const [expandedAutomationDays, setExpandedAutomationDays] = createSignal(new Set<string>());
   const route = createMemo(() => state().routeData ?? state().presentedRoute?.data);
   const location = createMemo(() => state().routeLocation ?? state().presentedRoute?.location);
   const sessionRoute = createMemo(() => {
@@ -71,14 +60,18 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
         when={!profile()}
         fallback={<ShellLayoutBoundary traits={{ hubHeader: true }}>{null}</ShellLayoutBoundary>}
       >
-        <HubPageHeader active="activity" wide subtitle="" class="activity-hub-header" />
+        <HubPageHeader
+          active="activity"
+          wide
+          subtitle=""
+          class={sessionRoute() ? "activity-feed-header" : undefined}
+        />
       </Show>
       <SettingsWorkspace fillHeight>
         <div id="activity-mode-panel">
           <Switch>
             <Match when={route()?.mode === "sessions"}>
               <SessionActivityView
-                expandedAutomationDays={expandedAutomationDays()}
                 filters={{
                   ...(sessionRoute()?.filters ?? {
                     personId: null,
@@ -96,6 +89,11 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                 result={state().sessionActivity.result}
                 read={state().sessionActivity.read}
                 loading={pending()}
+                reserveProfile={
+                  profile() &&
+                  (state().sessionActivity.loading ||
+                    state().context.gateway.snapshot.phase === "connecting")
+                }
                 retrying={state().sessionActivity.retrying}
                 error={state().sessionActivity.error}
                 denied={state().sessionActivity.denied}
@@ -115,9 +113,6 @@ export function ActivityPageView(pageProps: { page: ActivityPageState }) {
                   )
                     ? (row) => state().sessionActivity.retrySummary(row)
                     : undefined
-                }
-                onAutomationDayToggle={(day) =>
-                  setExpandedAutomationDays((days) => toggle(days, day))
                 }
                 onFiltersChange={(nextFilters) =>
                   state().context.navigate(

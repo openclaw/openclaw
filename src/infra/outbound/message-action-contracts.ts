@@ -4,6 +4,7 @@ import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { DurableMessageSendIntent, OutboundReplyFacts } from "../../channels/message/types.js";
@@ -33,6 +34,7 @@ import type {
   OutboundMessageGatewayOptionsInput,
 } from "./message-gateway-options.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
+import type { OutboundSessionRoute } from "./outbound-session.js";
 import type { ResolvedMessagingTarget } from "./target-resolver.js";
 
 export type MessageActionGateway = Omit<
@@ -107,6 +109,11 @@ export type MessageActionInput = Pick<
   gatewayOwnedDelivery?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
+  /** @internal Vets the session route this send resolved; throwing stops the send before any post. */
+  checkSessionRoute?: (
+    route: OutboundSessionRoute | null,
+    accountId: string | undefined,
+  ) => Promise<void>;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
   requireQueuePersistence?: boolean;
   /** @internal Captured conversation storage facts, excluded from plugins and durable payloads. */
@@ -158,8 +165,10 @@ export type MessageActionResult =
       payload: unknown;
       normalization?: MessageActionNormalization;
       deliveredText?: string;
+      deliveredPayloads?: ReplyPayload[];
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      sessionRoute?: { sessionKey: string; threadId?: string };
       dryRun: boolean;
     }
   | {
@@ -203,6 +212,19 @@ export type MessageActionResult =
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;
     };
+
+export function isQueuedMessageActionPayload(payload: unknown): payload is {
+  status: "delivery_queued";
+  delivered: false;
+  message: string;
+} {
+  return (
+    isRecord(payload) &&
+    payload.status === "delivery_queued" &&
+    payload.delivered === false &&
+    typeof payload.message === "string"
+  );
+}
 
 function resolveMessageSendOutcome(
   sendResult: MessageSendResult | undefined,

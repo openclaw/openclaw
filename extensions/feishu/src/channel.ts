@@ -356,7 +356,7 @@ const collectFeishuSecurityWarnings = createAllowlistProviderGroupPolicyWarningC
     }
     const account = resolveFeishuAccount({ cfg, accountId });
     return [
-      `- Feishu[${account.accountId}] groups: groupPolicy="open" allows any member to trigger (mention-gated). Set channels.feishu.groupPolicy="allowlist" + channels.feishu.groupAllowFrom to restrict senders.`,
+      `- Feishu[${account.accountId}] groups: groupPolicy="open" permits groups outside groupAllowFrom; mention and sender policies still apply. Set groupPolicy="allowlist" and groupAllowFrom for this Feishu account to restrict groups.`,
     ];
   },
 });
@@ -889,14 +889,19 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
             if (ctx.action === "thread-reply" && !replyToMessageId) {
               throw new Error("Feishu thread-reply requires messageId.");
             }
-            const text = readFirstString(ctx.params, ["text", "message"]);
+            const { mediaUrl, fileName: attachmentFileName } = resolveFeishuSendAttachmentMedia(
+                ctx.params,
+            );
+            const text = readFirstString(
+              ctx.params,
+              ctx.action === "thread-reply" && mediaUrl
+                ? ["text", "message", "caption"]
+                : ["text", "message"],
+            );
             const textCard = readNativeFeishuCardJson(text, {
               responsePrefix: resolveFeishuMessageActionResponsePrefix(ctx),
             });
             const { interactive, presentation } = resolveFeishuRichReply(ctx.params);
-            const { mediaUrl, fileName: attachmentFileName } = resolveFeishuSendAttachmentMedia(
-              ctx.params,
-            );
             const explicitFileName = readFirstString(ctx.params, ["filename", "fileName"]);
             const fileName = explicitFileName ?? attachmentFileName;
             const audioAsVoice = readBooleanParam(ctx.params, ["asVoice", "audioAsVoice"]);

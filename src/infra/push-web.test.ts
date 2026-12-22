@@ -113,10 +113,10 @@ function targets(approvalId: string) {
   return listWebPushApprovalDeliveryTargets({ approvalId, stateDir: tmpDir });
 }
 
-async function writeLegacy(name: string, contents = "{}") {
+async function writeLegacy(name: string) {
   const legacyPath = path.join(tmpDir, "push", name);
   await fs.mkdir(path.dirname(legacyPath), { recursive: true });
-  await fs.writeFile(legacyPath, contents, "utf8");
+  await fs.writeFile(legacyPath, "{}", "utf8");
   return legacyPath;
 }
 
@@ -533,6 +533,25 @@ describe("subscription CRUD", () => {
       ...nextBinding,
       devicePreferences: defaultDevicePreferences,
     });
+  });
+
+  it("keeps device preferences when the same browser re-registers under an OpenClaw ID v2 grant", async () => {
+    await registerBound(endpoint);
+    const preferences = { enabled: false, label: "Laptop" };
+    expect(await setPreferences(endpoint, preferences)).toBe(true);
+    const openclawIdPrincipal = {
+      kind: "owner" as const,
+      peerKey: `iroh:${"ab".repeat(32)}`,
+      authority: { v: 2 as const, clawId: "studio", generation: "g1", grantId: "owner-1" },
+    };
+    await registerSubscription(endpoint, { binding: { ...browserBinding, openclawIdPrincipal } });
+    expect(await findBound(endpoint)).toMatchObject({
+      ...browserBinding,
+      openclawIdPrincipal,
+      devicePreferences: preferences,
+    });
+    await registerSubscription(endpoint, { binding: browserBinding });
+    expect(await findBound(endpoint)).not.toHaveProperty("openclawIdPrincipal");
   });
 
   it("preserves unrelated concurrent registrations", async () => {

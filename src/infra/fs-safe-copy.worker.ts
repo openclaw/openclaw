@@ -6,18 +6,11 @@ import { setImmediate } from "node:timers/promises";
 import { serialize } from "node:v8";
 import { parentPort } from "node:worker_threads";
 import { configureFsSafeNative, getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
-import {
-  copyTree,
-  createCloneSource,
-  probeTreeClone,
-  readCloneFileMetadata,
-} from "@openclaw/fs-safe/copy";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { inspectDarwinAcl } from "@openclaw/fs-safe/permissions";
-import { fileStore } from "@openclaw/fs-safe/store";
 import type {
   WorkspaceFilesystemCommand,
   WorkspaceFilesystemReadCommand,
+  WorkspaceFilesystemReadReply,
 } from "../agents/workspace-filesystem.types.js";
 import { hasErrnoCode } from "./errno.js";
 import type {
@@ -29,6 +22,8 @@ import type {
   FsSafeExecCommand,
   FsSafeStoreCommand,
   FsSafeProvisionCopy,
+  FsSafeSessionMemoryCommand,
+  FsSafeWorkspaceObservationCommand,
   ProvisionCopyDetails,
 } from "./fs-safe-copy-worker-contract.js";
 import { normalizeFsSafeNativeEnv } from "./fs-safe-env.js";
@@ -82,7 +77,7 @@ function failure(error: unknown): FsSafeCopyReply {
   return {
     type: "failed",
     message: error instanceof Error ? error.message : String(error),
-    ...(error instanceof FsSafeError ? { fsSafeCode: error.code } : {}),
+    ...(error instanceof FsSafeError ? { fsSafeCode: error.code, details: error.details } : {}),
     ...(error instanceof Error && error.cause !== undefined
       ? { cause: encodeNativeWorkerFailure(error.cause) }
       : {}),
@@ -139,12 +134,21 @@ if (parentPort) {
     | FsSafeStoreCommand
     | FsSafeBundledIdentityCommand
     | FsSafeExecCommand
+    | FsSafeSessionMemoryCommand
     | FsSafeCanonicalPathsCommand
+    | FsSafeWorkspaceObservationCommand
     | ScratchTreeRequest
   >(async (command, channel, control) => {
     let copyDetails: ProvisionCopyDetails | undefined;
     try {
       switch (command.type) {
+        case "probe-workspace-file":
+        case "inspect-workspace-directory": {
+          const { observeWorkspacePath } = await import("./workspace-file-observation.js");
+          return await control.runNativeSection(() =>
+            withWorkerFsSafeNativeMode(command.nativeMode, () => observeWorkspacePath(command)),
+          );
+        }
         case "bundled-plugin-identity":
           return await control.runNativeSection(async () => {
             const { captureBundledPluginRuntimeIdentity } =
@@ -184,6 +188,13 @@ if (parentPort) {
             );
             return { type: "exec-scratch", directory };
           });
+        case "publish-session-memory-note": {
+          const { writeSessionMemoryNote } = await import("./session-memory-note-filesystem.js");
+          return await withWorkerFsSafeNativeMode(command.nativeMode, async () => ({
+            type: "publish-session-memory-note",
+            path: await writeSessionMemoryNote(command, control.throwIfCancelled),
+          }));
+        }
         case "scratch": {
           if (!channel) {
             throw new Error("Scratch cleanup requires its live host channel");
@@ -202,9 +213,10 @@ if (parentPort) {
             }),
           );
         }
+        case "create-host-file-exclusive":
         case "publish-guarded-media-buffer": {
           if (!channel) {
-            throw new Error("Guarded media publication requires its live host channel");
+            throw new Error("Guarded file publication requires its live host channel");
           }
           const assertCurrent = workerMutationAssertion(
             command.decision,
@@ -213,13 +225,30 @@ if (parentPort) {
           );
           return await control.runNativeSection(() =>
             withWorkerFsSafeNativeMode(command.nativeMode, async () => {
-              const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
-              await writeReadScopeMediaBuffer({
-                dir: command.dir,
-                id: command.id,
-                bytes: command.bytes,
-                assertCommitAllowed: assertCurrent,
-              });
+              if (command.type === "create-host-file-exclusive") {
+                const { root } = await import("./fs-safe.js");
+                const parent = await root(path.dirname(command.filePath));
+                const name = path.basename(command.filePath);
+                await parent.create(
+                  process.platform === "win32" ? name : `./${name}`,
+                  command.content,
+                  {
+                    atomic: true,
+                    durable: false,
+                    mkdir: false,
+                    mode: command.mode,
+                    assertBeforeMutation: assertCurrent,
+                  },
+                );
+              } else {
+                const { writeReadScopeMediaBuffer } = await import("../media/store.read-scope.js");
+                await writeReadScopeMediaBuffer({
+                  dir: command.dir,
+                  id: command.id,
+                  bytes: command.bytes,
+                  assertCommitAllowed: assertCurrent,
+                });
+              }
               return { type: "written" as const };
             }),
           );
@@ -228,6 +257,7 @@ if (parentPort) {
         case "remove-store-file":
           return await control.runNativeSection<FsSafeCopyReply>(() =>
             withWorkerFsSafeNativeMode(command.nativeMode, async () => {
+              const { fileStore } = await import("@openclaw/fs-safe/store");
               const store = fileStore({ rootDir: command.rootDir, dirMode: 0o700, mode: 0o600 });
               if (command.type === "prune-store") {
                 await store.pruneExpired(command.options);
@@ -240,7 +270,7 @@ if (parentPort) {
         case "workspace-read":
           return await control.runNativeSection(async () => {
             const { executeWorkspaceFilesystemRead } =
-              await import("../agents/workspace-filesystem.worker.js");
+              await import("../agents/workspace-file-read.js");
             return withWorkerFsSafeNativeMode(command.nativeMode, () =>
               executeWorkspaceFilesystemRead(command),
             );
@@ -258,7 +288,7 @@ if (parentPort) {
             const { executeWorkspaceFilesystemOperation } =
               await import("../agents/workspace-filesystem.worker.js");
             return withWorkerFsSafeNativeMode(command.nativeMode, () =>
-              executeWorkspaceFilesystemOperation(command, assertCurrent),
+              executeWorkspaceFilesystemOperation(command, assertCurrent, control.signal),
             );
           });
         }
@@ -330,16 +360,22 @@ if (parentPort) {
             };
           });
         }
-        case "probe":
+        case "probe": {
+          const { probeTreeClone } = await import("@openclaw/fs-safe/copy");
           return {
             type: "probe",
             backend: probeTreeClone(command.parent),
             nativeMode: getFsSafeNativeConfig().mode,
           };
-        case "acl":
+        }
+        case "acl": {
+          const { inspectDarwinAcl } = await import("@openclaw/fs-safe/permissions");
           return { type: "acl", acl: inspectDarwinAcl(command.path) };
-        case "metadata":
+        }
+        case "metadata": {
+          const { readCloneFileMetadata } = await import("@openclaw/fs-safe/copy");
           return { type: "metadata", entries: await readCloneFileMetadata(command.paths) };
+        }
         default:
           throw new Error("Unknown native worktree read operation");
       }
@@ -347,12 +383,12 @@ if (parentPort) {
       if (command.type === "workspace-read") {
         return {
           type: "workspace-read",
-          result: {
+          results: command.filePaths.map((): WorkspaceFilesystemReadReply["results"][number] => ({
             ok: false,
             reason: error instanceof RangeError ? "validation" : "io",
             error: encodeNativeWorkerFailure(error),
             ...(error instanceof FsSafeError ? { fsCode: error.code, details: error.details } : {}),
-          },
+          })),
         };
       }
       if (command.type === "workspace") {
@@ -394,10 +430,13 @@ if (parentPort) {
           rmSync(command.destination, { recursive: true, force: true });
         }
         break;
-      case "create":
+      case "create": {
+        const { createCloneSource } = await import("@openclaw/fs-safe/copy");
         await createCloneSource(command.destination, { signal: controller.signal });
         break;
+      }
       case "copy": {
+        const { copyTree } = await import("@openclaw/fs-safe/copy");
         const before = readCloneWriteBytes();
         await copyTree(command.source, command.destination, {
           clone: "always",

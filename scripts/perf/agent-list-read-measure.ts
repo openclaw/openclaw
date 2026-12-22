@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
@@ -9,7 +8,7 @@ import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { OpenClawConfig } from "../../src/config/types.openclaw.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -81,8 +80,6 @@ runOpenClawStateWriteTransaction((database) => {
   });
 });
 const inspector = new Session();
-const allocationBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-  node.selfSize + node.children.reduce((sum, child) => sum + allocationBytes(child), 0);
 try {
   const golden = JSON.stringify(await listAgents(cfg));
   assert.equal(JSON.parse(golden).agents.length, 39);
@@ -143,7 +140,7 @@ try {
       digest: createHash("sha256").update(golden.replaceAll(root, "/synthetic")).digest("hex"),
       cpuUsPerCall: (used.user + used.system) / iterations,
       mainThreadCpuUsPerCall: (mainThread.user + mainThread.system) / iterations,
-      allocationBytesPerCall: profile ? allocationBytes(profile.head) / iterations : undefined,
+      allocationBytesPerCall: profile ? sumSampledHeapBytes(profile.head) / iterations : undefined,
       workerRequestsPerCall: workerRequests,
       p50Ms: latencies[Math.floor(iterations * 0.5)],
       p99Ms: latencies[Math.floor(iterations * 0.99)],

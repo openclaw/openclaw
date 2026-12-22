@@ -3,6 +3,34 @@ import Vision
 import XCTest
 
 extension OpenClawSnapshotUITests {
+    func testFirstSendStaysBelowHeaderWhileWaitingForReply() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, appearance: "light", additionalArguments: [
+            "--openclaw-empty-chat-fixture", "--openclaw-hold-initial-chat-run",
+        ])
+        let app = try XCTUnwrap(self.app)
+        try self.startNewChatFromSidebar()
+        let input = self.chatMessageInput(in: app)
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        let prompt = "What should I prepare for the project review next week?"
+        input.typeText(prompt)
+        let send = app.buttons["chat-send-message"]
+        self.waitForEnabled(send)
+        send.tap()
+
+        let sent = app.staticTexts[prompt].firstMatch
+        let working = app.descendants(matching: .any)["chat-working-status"].firstMatch
+        XCTAssertTrue(sent.waitForExistence(timeout: 5))
+        XCTAssertTrue(working.waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        let header = app.buttons["RootTabs.Sidebar.Show"]
+        XCTAssertTrue(header.exists)
+        self.attachScreenshot(named: "first-send-waiting")
+        XCTAssertGreaterThanOrEqual(sent.frame.minY, header.frame.maxY)
+        XCTAssertLessThan(sent.frame.minY, header.frame.maxY + header.frame.height * 2)
+        XCTAssertGreaterThanOrEqual(working.frame.minY, sent.frame.maxY)
+    }
+
     func testPendingSendStaysNearActivityPillsWithKeyboardOpen() throws {
         var gaps: [CGFloat] = []
         for (history, appearance) in [("shared-chat", "dark"), ("empty-chat", "light")] {
@@ -51,6 +79,32 @@ extension OpenClawSnapshotUITests {
             gaps.append(gap)
         }
         XCTAssertTrue(gaps.allSatisfy { (-1...20).contains($0) }, "Pending response gaps: \(gaps)")
+    }
+
+    func testSlashSuggestionsScrollWithoutMovingChat() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .phone, "Phone composer")
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-slash-catalog-fixture", "--openclaw-numbered-prompt-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        input.tap()
+        input.typeText("/")
+        let row = app.buttons["/dashboard"]
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        let reply = app.staticTexts["The observations are ready for review."]
+        XCTAssertTrue(reply.exists)
+        let replyY = reply.frame.minY
+        let rowY = row.frame.minY
+        let start = row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = app.buttons["/commands"].coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.25)
+        XCTAssertLessThan(row.frame.minY, rowY - row.frame.height)
+        XCTAssertEqual(reply.frame.minY, replyY, accuracy: 1)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
+        row.tap()
+        XCTAssertEqual(input.value as? String, "/dashboard ")
+        XCTAssertFalse(row.exists)
     }
 
     func testLiveGatewayNewChatDraftAndSlashCommandCompletion() throws {
@@ -746,6 +800,35 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "stop-guard-deliberate-stop-cancelled-response")
     }
 
+    func testNotSentMenuReturnsTheMessageToTheComposer() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: [
+            "--openclaw-hold-initial-chat-run", "--openclaw-queue-menu-fixture", "--openclaw-empty-chat-fixture",
+        ])
+        let app = try XCTUnwrap(self.app)
+        let input = self.chatMessageInput(in: app)
+        input.tap()
+        input.typeText("Plan a weekend in Lisbon.")
+        let send = app.buttons["chat-send-message"].firstMatch
+        self.waitForEnabled(send)
+        send.tap()
+        XCTAssertTrue(app.buttons["chat-stop-response"].waitForExistence(timeout: 8))
+        let followUp = "Include a walk along the river."
+        input.tap()
+        input.typeText(followUp)
+        self.waitForEnabled(send)
+        send.press(forDuration: 0.8)
+        app.buttons["Queue next"].firstMatch.tap()
+
+        let status = app.descendants(matching: .any)["Not sent"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 5))
+        status.tap()
+        XCTAssertTrue(app.buttons["Try Again"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Discard"].firstMatch.exists)
+        app.buttons["Edit"].firstMatch.tap()
+        XCTAssertTrue(status.waitForNonExistence(timeout: 5))
+        XCTAssertEqual(input.value as? String, followUp)
+    }
+
     func testSendLongPressKeepsKeyboardUpDuringActiveResponse() throws {
         self.launchApp(
             for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "chat-send-menu"),
@@ -772,10 +855,10 @@ extension OpenClawSnapshotUITests {
         let inputBottom = input.frame.maxY
         self.attachScreenshot(named: "send-menu-before-press")
         send.press(forDuration: 0.8)
-        let queueNext = app.buttons["Queue next"].firstMatch
+        let queueNext = app.buttons["Queue Next"].firstMatch
         XCTAssertTrue(queueNext.waitForExistence(timeout: 5))
         self.attachScreenshot(named: "send-menu-open")
-        XCTAssertTrue(queueNext.isHittable, "Queue next must be available in the menu")
+        XCTAssertTrue(queueNext.isHittable, "Queue Next must be available in the menu")
         // UIKit retains an accessibility keyboard even after its keys slide offscreen.
         // A dismissed keyboard also drops the composer to the bottom safe area.
         XCTAssertTrue(keyboard.exists)
@@ -919,6 +1002,48 @@ extension OpenClawSnapshotUITests {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "VOICE_SPOKEN_FIRST"))
             .firstMatch
         XCTAssertTrue(spokenFirst.exists, "SPOKEN_ROW_FOLDED_INTO_WORK")
+    }
+
+    func testTemplatePluginReceipts() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "template-plugin-receipts"),
+            additionalArguments: ["--openclaw-template-plugin-receipts-fixture", "--openclaw-no-reactions-fixture"])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["Set up the weekly report template."].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "template-plugin-receipts")
+        XCTAssertTrue(app.staticTexts["Installed Calendar Notes"].waitForExistence(timeout: 5))
+        let failed = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Install Report Export"))
+            .firstMatch
+        XCTAssertTrue(failed.label.contains("Failed"))
+        XCTAssertTrue(failed.label.contains("Package version unavailable."))
+        XCTAssertFalse(app.buttons["Installed Calendar Notes"].exists)
+    }
+
+    func testRestartNotices() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "restart-notices"),
+            additionalArguments: ["--openclaw-restart-notices-fixture", "--openclaw-no-reactions-fixture"])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["Export the review notes when the build finishes."].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "restart-notices")
+        XCTAssertTrue(app.buttons["Background task"].exists)
+        XCTAssertTrue(app.staticTexts["Gateway restarted after installing an update."].exists)
+        XCTAssertTrue(app.staticTexts["Gateway restarted mid-reply. Molty was asked to finish the response."].exists)
+        app.buttons["Background task"].tap()
+        XCTAssertTrue(app.staticTexts["The background export finished. The review notes are ready."]
+            .waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "restart-notices-open")
+    }
+
+    func testCatalogTruncation() throws {
+        self.launchApp(
+            for: ScreenshotTarget(initialTab: "chat", initialDestination: "chat", name: "catalog-truncation"),
+            additionalArguments: ["--openclaw-catalog-truncation-fixture", "--openclaw-no-reactions-fixture"])
+        let app = try XCTUnwrap(self.app)
+        XCTAssertTrue(app.staticTexts["Which tools did that session have?"].waitForExistence(timeout: 8))
+        self.attachScreenshot(named: "catalog-truncation")
+        XCTAssertTrue(app.staticTexts["Output truncated"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["Output truncated"].exists)
     }
 
     func testSystemNoticesExpandAndCollapseWithoutLosingTheirBody() throws {
@@ -1205,6 +1330,7 @@ extension OpenClawSnapshotUITests {
         let work = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Worked")).firstMatch
         XCTAssertTrue(work.waitForExistence(timeout: 5))
         work.tap()
+        app.buttons["Ran 3 commands"].tap()
         // A command row names what ran: "Ran" once it finished, "Run" while its outcome is unknown
         // (web chat-tool-card-row.solid.tsx:128-139).
         for (command, expectedStatus, verb) in [
@@ -1536,6 +1662,51 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "chat-dark-soft-bottom-edge")
     }
 
+    func testRewindRequiresConfirmationAndCancelKeepsDraft() throws {
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-reaction-tool-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let message = app.staticTexts["Great"]
+        let input = self.chatMessageInput(in: app)
+        let confirm = app.buttons["Rewind"]
+        let toast = app.staticTexts["Toast.Text"]
+        XCTAssertTrue(message.waitForExistence(timeout: 8))
+        input.tap()
+        input.typeText("Keep this draft")
+
+        func requestRewind() {
+            message.press(forDuration: 0.8)
+            let rewind = app.buttons["Rewind to Here"]
+            XCTAssertTrue(rewind.waitForExistence(timeout: 3))
+            rewind.tap()
+        }
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "rewind-request")
+        XCTAssertFalse(toast.exists)
+        // A popover drops its Cancel button. Its Rewind button sits at the edge facing the message,
+        // so a tap on the far side of the message lands outside it.
+        if app.buttons["Cancel"].exists {
+            app.buttons["Cancel"].tap()
+        } else {
+            let opensAbove = confirm.frame.midY < message.frame.midY
+            let y = opensAbove ? message.frame.maxY + 48 : message.frame.minY - 48
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 12, dy: y)).tap()
+        }
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 3))
+        XCTAssertFalse(toast.exists)
+        XCTAssertEqual(input.value as? String, "Keep this draft")
+        XCTAssertTrue(app.staticTexts["React to my message with an emoji"].exists)
+
+        requestRewind()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 3))
+        confirm.tap()
+        XCTAssertTrue(
+            toast.waitForExistence(timeout: 3),
+            "Only confirmation should reach the unsupported demo transport")
+        XCTAssertEqual(toast.label, "Couldn’t go back to this message.")
+    }
+
     func testSavedPromptReactionsAndQuickPalette() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone message reaction proof only")
         let prompt = "Check the release status and prepare the next steps."
@@ -1720,6 +1891,81 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "assistant-message-menu")
     }
 
+    func testShortMessageTextSelectionStartsAtMediumAndExpands() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sheet detents only")
+        self.launchApp(for: Self.chatScreenshotTarget)
+        let app = try XCTUnwrap(self.app)
+        let text = "Ready when you are. I can check a project, coordinate an agent, or prepare the next step."
+        let reply = app.staticTexts[text]
+        XCTAssertTrue(reply.waitForExistence(timeout: 8))
+        reply.press(forDuration: 0.8)
+        app.buttons["Select Text"].tap()
+
+        let title = app.navigationBars["Select Text"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        let body = app.textViews["chat-selectable-text"]
+        XCTAssertEqual(body.value as? String, text)
+        self.attachScreenshot(named: "select-text-initial")
+        XCTAssertGreaterThan(title.frame.minY, app.frame.height / 3)
+
+        title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)))
+        XCTAssertLessThan(title.frame.minY, app.frame.height / 4)
+        XCTAssertEqual(body.value as? String, text)
+        self.attachScreenshot(named: "select-text-expanded")
+    }
+
+    func testLongMessageTextSelectionOpensExpanded() throws {
+        XCUIDevice.shared.orientation = .portrait
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone sheet detents only")
+        self.launchApp(for: Self.chatScreenshotTarget, additionalArguments: ["--openclaw-numbered-prompt-fixture"])
+        let app = try XCTUnwrap(self.app)
+        let item = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Review item 3 ")).firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 8))
+        item.press(forDuration: 0.8)
+        app.buttons["Select Text"].tap()
+
+        let title = app.navigationBars["Select Text"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5))
+        XCTAssertLessThan(title.frame.minY, app.frame.height / 4)
+        let text = try XCTUnwrap(app.textViews["chat-selectable-text"].value as? String)
+        XCTAssertTrue(text.hasSuffix("End of review."))
+    }
+
+    func testSelectedTextStagesOnlyTheExcerptInCurrentAndNewChat() throws {
+        try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone edit menu proof only")
+        for command in ["Add to Chat", "Ask in New Chat"] {
+            self.launchApp(for: Self.chatScreenshotTarget)
+            let app = try XCTUnwrap(self.app)
+            let reply = app.staticTexts[
+                "Ready when you are. I can check a project, coordinate an agent, or prepare the next step.",
+            ]
+            let cancel = app.buttons["chat-reply-pill-cancel"]
+            XCTAssertTrue(reply.waitForExistence(timeout: 8))
+            reply.press(forDuration: 0.8)
+            let select = app.buttons["Select Text"]
+            XCTAssertTrue(select.waitForExistence(timeout: 3))
+            select.tap()
+            let text = app.textViews["chat-selectable-text"]
+            XCTAssertTrue(text.waitForExistence(timeout: 3))
+            text.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 42, dy: 26)).doubleTap()
+            XCTAssertTrue(app.menuItems["Copy"].waitForExistence(timeout: 3))
+            if command == "Add to Chat" { self.attachScreenshot(named: "selection-menu") }
+            let action = app.menuItems[command]
+            if !action.exists, app.buttons["Next Page"].isHittable { app.buttons["Next Page"].tap() }
+            guard action.waitForExistence(timeout: 3) else { return XCTFail("Missing \(command)") }
+            action.tap()
+            XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Ready"].exists)
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["chat-agent-identity"].exists, command == "Add to Chat")
+            self.attachScreenshot(named: command == "Add to Chat" ? "selection-current" : "selection-new")
+            cancel.tap()
+            XCTAssertTrue(cancel.waitForNonExistence(timeout: 3))
+        }
+    }
+
     func testCodeBlockCopyButtonCopiesRawCode() throws {
         try XCTSkipIf(UIDevice.current.userInterfaceIdiom != .phone, "Phone code block copy proof only")
         self.launchApp(for: ScreenshotTarget(
@@ -1892,7 +2138,12 @@ extension OpenClawSnapshotUITests {
         self.attachScreenshot(named: "document-\(stage)")
         XCTAssertTrue(available, "MANAGED_DOCUMENT_DOWNLOAD_MISSING")
         XCTAssertTrue(download.isEnabled)
+        XCTAssertTrue(download.label.contains("CSV · 18 bytes"), download.label)
         download.tap()
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 10), "The system preview must offer sharing")
+        self.attachScreenshot(named: "document-system-preview")
+        share.tap()
         let saveToFiles = app.descendants(matching: .any)["Save to Files"].firstMatch
         XCTAssertTrue(saveToFiles.waitForExistence(timeout: 10), "Downloaded file must reach the system exporter")
         self.attachScreenshot(named: "document-system-share")
@@ -1913,16 +2164,31 @@ extension OpenClawSnapshotUITests {
         let reloaded = self.relaunchConnectedLiveGatewayApp(initialTab: "chat", initialDestination: "chat")
         let reloadedDownload = reloaded.buttons["chat-file-download"]
         XCTAssertTrue(reloadedDownload.waitForExistence(timeout: 15))
+        let retryURL = fixtureBaseURL.appendingPathComponent("attachment-fail-once")
+        _ = try await URLSession.shared.data(from: retryURL)
+        reloadedDownload.tap()
+        let retry = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Couldn’t download · Try again"))
+            .firstMatch
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
+        reloadedDownload.tap()
+        XCTAssertTrue(reloaded.buttons["Share"].firstMatch.waitForExistence(timeout: 10))
+        let done = reloaded.buttons["Done"].firstMatch
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        done.tap()
         let deniedURL = try XCTUnwrap(URL(string: fixtureURL + "/attachment-denied"))
         _ = try await URLSession.shared.data(from: deniedURL)
         reloadedDownload.tap()
-        XCTAssertTrue(reloaded.alerts["Unable to Download File"].waitForExistence(timeout: 10))
+        let unavailable = reloaded.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Unavailable")).firstMatch
+        XCTAssertTrue(unavailable.waitForExistence(timeout: 10))
+        XCTAssertFalse(unavailable.isEnabled)
+        XCTAssertFalse(reloaded.alerts.firstMatch.exists)
         self.attachScreenshot(named: "document-expired")
         let (reloadedStatusData, _) = try await URLSession.shared.data(from: statusURL)
         let reloadedStatus = try XCTUnwrap(JSONSerialization.jsonObject(with: reloadedStatusData) as? [String: Any])
         let reloadedRequests = try XCTUnwrap(reloadedStatus["requests"] as? [[String: Any]])
         let refreshedArtifacts = reloadedRequests.filter { $0["method"] as? String == "artifacts.download" }
-        XCTAssertEqual(refreshedArtifacts.count, 2, "Relaunch must obtain fresh artifact access, not reuse a ticket")
+        XCTAssertEqual(refreshedArtifacts.count, 4, "Each user-initiated download obtains fresh artifact access")
         XCTAssertEqual(refreshedArtifacts.last?["artifactId"] as? String, artifacts.first?["artifactId"] as? String)
         XCTAssertEqual(refreshedArtifacts.last?["sessionKey"] as? String, artifacts.first?["sessionKey"] as? String)
     }

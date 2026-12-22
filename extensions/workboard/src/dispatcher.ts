@@ -87,6 +87,11 @@ type WorkboardDispatchStartParams = {
 };
 
 const pendingWorkboardDispatches = new WeakMap<WorkboardStore, Promise<void>>();
+const startingCardByStore = new WeakMap<WorkboardStore, string>();
+
+export function isWorkboardCardStarting(store: WorkboardStore, cardId: string): boolean {
+  return startingCardByStore.get(store) === cardId;
+}
 
 function cardHasActiveClaim(card: WorkboardCard, now: number): boolean {
   const claim = card.metadata?.claim;
@@ -454,6 +459,7 @@ async function runWorkboardDispatch(
         );
         workspaceMutation = { before: workspaceBase, after: materializedCard };
       }
+      startingCardByStore.set(params.store, card.id);
       const prepared = await params.store.prepareExecutionLaunch(card.id, {
         requestedSessionKey: sessionKey,
         now,
@@ -509,35 +515,20 @@ async function runWorkboardDispatch(
         startedAt: now,
         updatedAt: now,
       };
-      const acceptedCard = {
-        ...launched,
-        sessionKey: acceptedSessionKey,
-        runId: run.runId,
-        execution: acceptedExecution,
-      };
-      const updated =
-        (await params.store
-          .acceptExecutionLaunch(card.id, {
-            expectedLaunch: prepared.launch,
-            acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
-            expectedSessionKey: sessionKey,
-            expectedRunId: runId,
-            sessionKey: acceptedSessionKey,
-            runId: run.runId,
-            execution: acceptedExecution,
-          })
-          .catch(() => undefined)) ?? acceptedCard;
-      activeByOwner.set(ownerId, (activeByOwner.get(ownerId) ?? 0) + 1);
-      started.push({
-        cardId: updated.id,
-        title: updated.title,
-        sessionKey: acceptedSessionKey,
-        runId: run.runId,
-        ...(directCardId ? { card: updated } : {}),
-      });
-      await params.store
+      const associated = await params.store
+        .acceptExecutionLaunch(card.id, {
+          expectedLaunch: prepared.launch,
+          acceptedAt: Math.max(Date.now(), prepared.launch.preparedAt),
+          expectedSessionKey: sessionKey,
+          expectedRunId: runId,
+          sessionKey: acceptedSessionKey,
+          runId: run.runId,
+          execution: acceptedExecution,
+        })
+        .catch(() => undefined);
+      const logged = await params.store
         .addWorkerLog(
-          updated.id,
+          card.id,
           {
             level: "info",
             message: `Dispatcher started subagent run ${run.runId}.`,
@@ -547,6 +538,15 @@ async function runWorkboardDispatch(
           { ownerId, token: claimValue },
         )
         .catch(() => undefined);
+      const updated = logged ?? associated ?? launched;
+      activeByOwner.set(ownerId, (activeByOwner.get(ownerId) ?? 0) + 1);
+      started.push({
+        cardId: updated.id,
+        title: updated.title,
+        sessionKey: acceptedSessionKey,
+        runId: run.runId,
+        ...(directCardId ? { card: updated } : {}),
+      });
     } catch (error) {
       const message = formatErrorMessage(error);
       startFailures.push({ cardId: card.id, title: card.title, error: message });
@@ -580,6 +580,8 @@ async function runWorkboardDispatch(
           }).catch(() => undefined);
         }
       }
+    } finally {
+      startingCardByStore.delete(params.store);
     }
   }
 

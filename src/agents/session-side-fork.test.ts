@@ -1,0 +1,315 @@
+import { describe, expect, it, vi } from "vitest";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
+
+const sessionKey = "agent:main:dashboard:btw-in-progress";
+const inProgressPrompt = "Run the migration and report the row count.";
+
+const activePrompt = vi.hoisted(() => vi.fn<(key: string) => string | undefined>());
+const forkLatestTurn = vi.hoisted(() => vi.fn());
+const selectHarness = vi.hoisted(() => vi.fn(() => ({ id: "embedded", label: "Embedded" })));
+const nativeOwnership = vi.hoisted(() => ({
+  current: undefined as { modelRef: { provider: string; model: string } } | undefined,
+}));
+const cliExecutionProvider = vi.hoisted(() =>
+  vi.fn<(params: { authProfileId?: string }) => string | undefined>(() => undefined),
+);
+const cliBackends = vi.hoisted(() =>
+  vi.fn<() => { id: string; subscriptionAuthDispatch?: boolean }[]>(() => []),
+);
+const sessionAuthSelection = vi.hoisted(() =>
+  vi.fn<() => Promise<{ profileId: string; source: "auto" | "user" } | undefined>>(
+    async () => undefined,
+  ),
+);
+
+vi.mock("./model-runtime-aliases.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./model-runtime-aliases.js")>()),
+  resolveCliRuntimeExecutionProvider: cliExecutionProvider,
+}));
+vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/cli-backends.runtime.js")>()),
+  resolveRuntimeCliBackends: cliBackends,
+}));
+vi.mock("./auth-profiles/session-override.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/session-override.js")>()),
+  resolveSessionAuthSelection: sessionAuthSelection,
+}));
+
+vi.mock("./embedded-agent-runner/runs.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./embedded-agent-runner/runs.js")>()),
+  getActiveEmbeddedRunPrompt: activePrompt,
+}));
+vi.mock("./session-fork-run.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-fork-run.js")>()),
+  forkSessionLatestTurn: forkLatestTurn,
+}));
+vi.mock("./harness/runtime-plugin.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/runtime-plugin.js")>()),
+  ensureSelectedAgentHarnessPlugin: async () => {},
+}));
+vi.mock("./harness/selection.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./harness/selection.js")>()),
+  selectAgentHarness: selectHarness,
+  selectAgentHarnessForPreparedModelProviders: selectHarness,
+}));
+vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-side-fork-runtime.js")>()),
+  withSideForkPreparedRuntime: async (
+    input: { config: OpenClawConfig; agentId: string; agentDir?: string; workspaceDir: string },
+    run: (snapshot: unknown) => Promise<unknown>,
+  ) =>
+    await run({
+      config: input.config,
+      agentId: input.agentId,
+      agentDir: input.agentDir,
+      workspaceDir: input.workspaceDir,
+      pluginRegistry: {},
+    }),
+  resolveRuntimeModel: async () => ({
+    model: { provider: "fixture", id: "model", api: "openai-completions", baseUrl: "" },
+    authProfileId: "fixture:primary",
+    authProfileIdSource: "auto",
+    runtimeAuthPreparation: { attempts: [] },
+    ...(nativeOwnership.current ? { nativeOwnership: nativeOwnership.current } : {}),
+  }),
+  prepareSideForkHarnessToolPolicies: async () => ({}),
+  resolveSideForkPreparedRuntimeAuth: async ({ model }: { model: unknown }) => ({
+    plan: {},
+    model,
+  }),
+  recordSideForkUsage: async () => {},
+}));
+
+const { createTestOperatorAuthority } = await import("./admitted-run-context.test-support.js");
+const { runSessionSideFork, SideQuestionUnavailableError } = await import("./session-side-fork.js");
+const { SessionForkNoContextError } = await import("./session-fork-run.js");
+const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
+  await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
+
+const sideQuestion = (
+  cfg: OpenClawConfig = {},
+  overrides: Pick<
+    Parameters<typeof runSessionSideFork>[0],
+    "operatorAuthority" | "assertCurrent" | "sideForkHistory"
+  > &
+    Partial<Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt">> = {},
+) =>
+  runSessionSideFork({
+    owner: "btw",
+    prompt: { sideQuestion: "what is it doing?" },
+    tools: [],
+    cfg,
+    agentId: "main",
+    agentDir: "/tmp/btw-in-progress/agent",
+    provider: "fixture",
+    model: "model",
+    question: "what is it doing?",
+    sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+    sessionKey,
+    storePath: "/tmp/btw-in-progress/sessions.json",
+    isNewSession: false,
+    resolvedThinkLevel: "off",
+    resolvedReasoningLevel: "off",
+    ...overrides,
+  });
+
+describe("runSessionSideFork", () => {
+  it("releases the operator hold when side question admission fails", async () => {
+    const release = vi.fn();
+    const retain = vi.fn(() => release);
+    const expired = new Error("Source ended before admission");
+    const runSideQuestion = vi.fn(async () => ({ text: "unexpected" }));
+    const harness = { id: "fixture", label: "Fixture", runSideQuestion };
+    selectHarness.mockReturnValueOnce(harness).mockReturnValueOnce(harness);
+    try {
+      await expect(
+        sideQuestion(
+          {},
+          {
+            operatorAuthority: createTestOperatorAuthority({
+              profileId: "reviewer",
+              scopes: [],
+              retain,
+            }),
+            assertCurrent() {
+              throw expired;
+            },
+          },
+        ),
+      ).rejects.toThrow(expired);
+      expect(runSideQuestion).not.toHaveBeenCalled();
+      expect(retain).toHaveBeenCalledOnce();
+      expect(release).toHaveBeenCalledOnce();
+    } finally {
+      selectHarness.mockReset();
+    }
+  });
+
+  it("reads the running turn's prompt by session key and appends it after the question frame", async () => {
+    activePrompt.mockImplementation((key) => (key === sessionKey ? inProgressPrompt : undefined));
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "It is migrating." } });
+
+    await expect(sideQuestion()).resolves.toEqual({ text: "It is migrating." });
+
+    expect(activePrompt).toHaveBeenCalledWith(sessionKey);
+    expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe("full");
+    const prompt: string = forkLatestTurn.mock.calls[0]?.[0]?.prompt;
+    expect(prompt).toContain(`<in_progress_request>\n${inProgressPrompt}\n</in_progress_request>`);
+    expect(prompt.indexOf("<in_progress_request>")).toBeLessThan(
+      prompt.indexOf("what is it doing?"),
+    );
+  });
+
+  it.each([undefined, "recent"] as const)(
+    "passes the plugin fork history option %s through unchanged",
+    async (sideForkHistory) => {
+      forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Review." } });
+      await sideQuestion(
+        {},
+        { owner: "plugin:reviewer", prompt: "Review the work.", sideForkHistory },
+      );
+      expect(forkLatestTurn.mock.lastCall?.[0]?.sideForkHistory).toBe(sideForkHistory);
+    },
+  );
+
+  it("forks with the auth selection the runtime resolved, not the raw session override", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+
+    await sideQuestion();
+
+    expect(forkLatestTurn.mock.lastCall?.[0]?.currentModel).toEqual({
+      provider: "fixture",
+      model: "model",
+      auth: { profileId: "fixture:primary", source: "auto" },
+    });
+  });
+
+  it("keeps a read-only side question read-only in the embedded fork", async () => {
+    forkLatestTurn.mockResolvedValueOnce({ status: "settled", value: { text: "Answer." } });
+
+    await runSessionSideFork({
+      owner: "side-chat",
+      prompt: { sideQuestion: "what is it doing?" },
+      tools: [],
+      optionalTools: ["read"],
+      readOnly: true,
+      cfg: {},
+      agentId: "main",
+      agentDir: "/tmp/btw-in-progress/agent",
+      provider: "fixture",
+      model: "model",
+      question: "what is it doing?",
+      sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+      sessionKey,
+      storePath: "/tmp/btw-in-progress/sessions.json",
+      isNewSession: false,
+      resolvedThinkLevel: "off",
+      resolvedReasoningLevel: "off",
+    });
+
+    expect(forkLatestTurn.mock.lastCall?.[0]).toMatchObject({ readOnly: true });
+  });
+
+  it("refuses a picked model when the session's runtime keeps its own model", async () => {
+    nativeOwnership.current = { modelRef: { provider: "codex", model: "native-model" } };
+    const forksBefore = forkLatestTurn.mock.calls.length;
+    try {
+      const refused = await runSessionSideFork({
+        owner: "side-chat",
+        prompt: { sideQuestion: "what is it doing?" },
+        tools: [],
+        explicitModel: true,
+        cfg: {},
+        agentId: "main",
+        agentDir: "/tmp/btw-in-progress/agent",
+        provider: "fixture",
+        model: "model",
+        question: "what is it doing?",
+        sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1 },
+        sessionKey,
+        storePath: "/tmp/btw-in-progress/sessions.json",
+        isNewSession: false,
+        resolvedThinkLevel: "off",
+        resolvedReasoningLevel: "off",
+      }).catch((error: unknown) => error);
+
+      expect(refused).toBeInstanceOf(SideQuestionUnavailableError);
+      expect(refused).toMatchObject({ reason: "runtime-unsupported" });
+      expect(forkLatestTurn.mock.calls.length).toBe(forksBefore);
+    } finally {
+      nativeOwnership.current = undefined;
+    }
+  });
+
+  it("tells the user to ask again when the fork answers with no text", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockImplementation(async (request) => ({
+      status: "settled",
+      value: await request.onSettled({ ok: true, text: "  " }, undefined),
+    }));
+
+    const failure = sideQuestion().catch((error: unknown) => error);
+    await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+    await expect(failure).resolves.toMatchObject({
+      message: "The side question produced no answer. Try asking again.",
+    });
+  });
+  it("decides CLI eligibility with the session's selected auth profile", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+    cliBackends.mockReturnValue([{ id: "fixture-cli" }]);
+    cliExecutionProvider.mockImplementation(({ authProfileId }) =>
+      authProfileId === "fixture:direct" ? undefined : "fixture-cli",
+    );
+    try {
+      sessionAuthSelection.mockResolvedValue({ profileId: "fixture:direct", source: "user" });
+      await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
+
+      sessionAuthSelection.mockResolvedValue({ profileId: "fixture-cli:sub", source: "user" });
+      const failure = sideQuestion().catch((error: unknown) => error);
+      await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+      await expect(failure).resolves.toMatchObject({
+        message: expect.stringContaining("fixture-cli CLI backend"),
+      });
+    } finally {
+      cliBackends.mockReturnValue([]);
+      cliExecutionProvider.mockReturnValue(undefined);
+      sessionAuthSelection.mockResolvedValue(undefined);
+    }
+  });
+
+  it("agrees with CLI dispatch when a directly registered provider has a CLI alias", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockResolvedValue({ status: "settled", value: { text: "ok" } });
+    cliBackends.mockReturnValue([
+      { id: "fixture-cli" },
+      { id: "fixture", subscriptionAuthDispatch: true },
+    ]);
+    cliExecutionProvider.mockReturnValue("fixture-cli");
+    try {
+      await expect(sideQuestion()).resolves.toEqual({ text: "ok" });
+      await expect(
+        resolveEmbeddedCliBackendDispatchEligibilityAsync({
+          provider: "fixture",
+          model: "model",
+          preparedAuthStore: { version: 1, profiles: {} },
+        }),
+      ).resolves.toEqual({ provider: "fixture" });
+    } finally {
+      cliBackends.mockReturnValue([]);
+      cliExecutionProvider.mockReturnValue(undefined);
+    }
+  });
+
+  it("tells the user to wait for the first saved message when the chat has nothing saved", async () => {
+    activePrompt.mockReturnValue(undefined);
+    forkLatestTurn.mockRejectedValue(new SessionForkNoContextError("No active session context."));
+
+    const failure = sideQuestion().catch((error: unknown) => error);
+    await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
+    await expect(failure).resolves.toMatchObject({
+      message: expect.stringContaining("Wait until your first message is saved"),
+    });
+  });
+});

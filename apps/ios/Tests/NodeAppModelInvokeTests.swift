@@ -2217,6 +2217,38 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         #expect(prompt.allowedDecisions == ["allow-once", "deny"])
     }
 
+    @Test @MainActor func `participant approvals carry their arguments verbatim with allow once`() throws {
+        let prompt = try #require(
+            try NodeAppModel._test_decodeUnifiedExecApprovalPrompt(
+                #"""
+                {
+                  "approval": {
+                    "id": "plugin:participant",
+                    "status": "pending",
+                    "urlPath": "/approve/plugin%3Aparticipant",
+                    "createdAtMs": 100,
+                    "expiresAtMs": 200,
+                    "presentation": {
+                      "kind": "plugin",
+                      "title": "Allow Carol to use write?",
+                      "description": "Carol is a participant in this session.",
+                      "detail": "{\n  \"content\": \"a  b\"\n}",
+                      "severity": "warning",
+                      "pluginId": null,
+                      "toolName": "write",
+                      "agentId": "main",
+                      "allowedDecisions": ["allow-once", "deny"]
+                    }
+                  },
+                  "canDecide": true
+                }
+                """#,
+                approvalID: "plugin:participant"))
+        #expect(prompt.detailText == "{\n  \"content\": \"a  b\"\n}")
+        #expect(prompt.allowedDecisions == ["allow-once", "deny"])
+        #expect(prompt.cardDecisions == [.deny, .allowOnce])
+    }
+
     @Test @MainActor func `unified approval get accepts matching exec and plugin presentations`() throws {
         let execJSON = #"""
         {
@@ -8221,7 +8253,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
         }
     }
 
-    @Test(arguments: ["history", "legacy", "removal", "side", "side-error"])
+    @Test(arguments: ["history", "legacy", "budget", "removal", "side", "side-error"])
     @MainActor func `Watch reconnect resumes accepted readback after the old observer exits`(
         scenario: String) async throws
     {
@@ -8297,12 +8329,28 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
                         if holdingHistory || side {
                             payload = ["sessionKey": command.context.deliverySessionKey, "messages": []]
                         } else {
-                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": [[
+                            var messages: [[String: Any]] = [[
                                 "role": "assistant",
                                 "content": [["type": "text", "text": "Recovered after reconnect"]],
                                 "stopReason": "stop",
                                 "__openclaw": ["runId": command.commandId],
-                            ]]]
+                            ]]
+                            if scenario == "budget" {
+                                // The accepted reply fits the server's 512 KiB recovery window, but not a UI page.
+                                let newer: [[String: Any]] = (0..<40).map { index in
+                                    ["role": "user", "content": [[
+                                        "type": "text",
+                                        "text": "Newer \(index): " + String(repeating: "x", count: 8192),
+                                    ]]]
+                                }
+                                let maxBytes = (frame["params"] as? [String: Any])?["maxBytes"] as? Int ??
+                                    512 * 1024
+                                messages += newer
+                                while try JSONSerialization.data(withJSONObject: messages).count > maxBytes {
+                                    messages.removeFirst()
+                                }
+                            }
+                            payload = ["sessionKey": command.context.deliverySessionKey, "messages": messages]
                         }
                     default:
                         Issue.record("Accepted recovery unexpectedly requested \(method)")
@@ -8367,6 +8415,7 @@ private final class TimingOutDeviceStatusService: DeviceStatusServicing {
             #expect(!requests.commandIDs.contains("chat.send"))
             let stored = try #require(try await fixture.journal.entries(owner: owner).first)
             #expect(stored.receipt?.terminal?.outcome == expected)
+            #expect(stored.receipt?.terminal?.isSideAnswer == (scenario == "side"))
             #expect(stored.attemptVersion == claim.attemptVersion)
         }
     }

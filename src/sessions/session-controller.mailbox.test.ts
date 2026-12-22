@@ -12,6 +12,7 @@ import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authori
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
+import { expectCollected, expectLiveObjects } from "../test-utils/retention.js";
 import { withSessionTurn } from "./session-controller.admission.js";
 import { registerReplyOperationSuccessorBarrier } from "./session-controller.barriers.js";
 import { deferSessionControllerClaimBeforeExecution } from "./session-controller.mailbox-claim.js";
@@ -20,6 +21,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  releaseSessionControllerSourceTurn,
   retireSessionControllerInput,
   holdSessionControllerSourceWithdrawal,
   abortSessionControllerInput,
@@ -159,8 +161,6 @@ describe("controller mailbox scheduling", () => {
   });
 
   describe("queued turn whose dispatcher's work scope closes while it waits", () => {
-    // A turn queued behind a long-running turn can outlive the work scope that queued it:
-    // the dispatching turn's cleanup or a plugin replacement drains that scope first.
     function blockBehindYieldingTurn(sessionId: string) {
       const active = activeOperation(sessionId);
       const released = createDeferredCore();
@@ -205,7 +205,6 @@ describe("controller mailbox scheduling", () => {
       const release = blockBehindYieldingTurn(`${sessionId}-active`);
       const dispatcherWork = new AsyncWorkScope();
       const { turn, ran } = queueTurnIn(dispatcherWork, sessionId);
-      // Both shutdowns use AsyncWorkScope.drain(), which aborts without a reason.
       void dispatcherWork.drain();
       release();
       await expect(turn).resolves.toBe("delivered");
@@ -433,6 +432,19 @@ describe("controller mailbox scheduling", () => {
     expect(dispatch).not.toHaveBeenCalled();
     expect(findSessionControllerEntry(key)).toBeUndefined();
   });
+  it("admits a waiting turn while an interrupt-priority source finishes its reply", async () => {
+    const replying = interruptSource();
+    const next = reserveSource();
+    const claim = claimSessionControllerTask(next, () => {});
+    try {
+      releaseSessionControllerSourceTurn(replying);
+      expect(next.claim).toBeDefined();
+    } finally {
+      retireSessionControllerInput(replying);
+      releaseSessionControllerClaim(await claim);
+    }
+  });
+
   it("reserves interrupt D before A settles, then keeps B,C in original order", async () => {
     const a = activeOperation("a");
     const order: string[] = [];
@@ -480,6 +492,22 @@ describe("controller mailbox scheduling", () => {
     expect(abortSessionControllerInput(input, undefined)).toBe(true);
     expect(cancel).toHaveBeenCalledOnce();
     expect(findSessionControllerEntry(key)).toBeUndefined();
+  });
+  it("collects followups across a pending cost reply that yielded its turn", async () => {
+    const active = activeOperation("collect-cost-predecessor");
+    const settings = { mode: "collect" as const, debounceMs: 0 };
+    const prompts: string[] = [];
+    const dispatch = async (run: ReturnType<typeof source>) => {
+      prompts.push(run.prompt);
+    };
+    const after = source("after cost");
+    enqueueFollowupRun(key, source("before cost"), settings, "none", dispatch);
+    releaseSessionControllerSourceTurn(reserveSource({ policy: settings }));
+    enqueueFollowupRun(key, after, settings, "none", dispatch);
+    active.complete();
+    await after.controllerInput!.settlement.promise;
+    await after.controllerInput!.claim?.settlement.promise;
+    expect(prompts).toEqual([expect.stringMatching(/before cost.*after cost/s)]);
   });
   it("runs an explicit source task between collect-mode followups instead of collecting its payload", async () => {
     const active = activeOperation("collect-task-predecessor");
@@ -709,6 +737,18 @@ describe("early source injection custody", () => {
 });
 
 describe("committed source withdrawal", () => {
+  it("releases a held input after its owner explicitly cancels it", async () => {
+    const cancel = vi.fn();
+    const input = earlySource({ cancel });
+    const hold = holdSessionControllerSourceWithdrawal(input);
+    const reason = new Error("input producer completed");
+    expect(abortSessionControllerInput(input, reason, () => {}, true)).toBe(true);
+    await captureSessionControllerSourceSettlement(input);
+    expect(input.withdrawalHolds).toBe(0);
+    expect(hold.commit(reason)).toBe(false);
+    expect(cancel).toHaveBeenCalledExactlyOnceWith(reason);
+  });
+
   it("commits after revocation and retirement without touching a same-ID successor", async () => {
     const authority = new AbortController();
     const cancel = vi.fn();
@@ -764,6 +804,44 @@ describe("committed source withdrawal", () => {
     expect(hold.commit("late callback")).toBe(false);
     expect(selected).toHaveBeenCalledOnce();
   });
+});
+
+it("releases a settled mailbox claim and tool authority while the reply operation is still referenced", async () => {
+  const ownerWork = createDeferredCore();
+  const {
+    operation: completedOperation,
+    settledClaim,
+    settledAuthority,
+  } = await (async () => {
+    const input = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+    const claim = await claimSessionControllerTask(input, () => {});
+    const operation = activeOperation("settled-claim", { mailboxClaim: claim });
+    const authority = {
+      requesterPrincipalKey: "requester",
+      fingerprint: () => "fingerprint",
+      fingerprintAsync: async () => "fingerprint",
+      project: () => "fingerprint",
+    };
+    await operation.bindToolAuthoritySnapshotAsync(authority);
+    operation.completeWithAfterClearBarrier(ownerWork.promise);
+    await releaseClaim(claim);
+    await input.settlement.promise;
+    return {
+      operation,
+      settledClaim: new WeakRef(claim),
+      settledAuthority: new WeakRef(authority),
+    };
+  })();
+
+  try {
+    expect(completedOperation.result?.kind).toBe("completed");
+    await expectLiveObjects([settledAuthority], 1);
+  } finally {
+    ownerWork.resolve();
+  }
+  await completedOperation.ownerSettlement;
+  await expectCollected(settledClaim, settledAuthority);
+  expect(completedOperation.requesterPrincipalKey).toBe("requester");
 });
 
 describe("exact source cancellation authority", () => {

@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import * as timers from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
@@ -6,6 +7,7 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import { expectCollected } from "../../test-utils/retention.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
 import { loadTranscriptEventsFromDatabase } from "./session-accessor.sqlite-read.js";
 import { resolveSqliteTranscriptScope } from "./session-accessor.sqlite-scope.js";
@@ -184,19 +186,18 @@ it.each([
         await closing;
         await waiting;
       } else if (boundary === "queued-status") {
-        const {
-          historyLane: { pool: historyPages },
-        } = await import("./session-transcript-worker-resources.js");
+        const { sessionStoreLane } = await import("./session-transcript-worker-resources.js");
+        const storePool = sessionStoreLane.pool;
         const { withSessionHistoryWorkerDatabase } =
           await import("./session-transcript-worker-runtime.js");
         const preparing = createDeferred();
         const releasePreparation = createDeferred();
         const queued = createDeferred();
-        const run = historyPages.run.bind(historyPages);
-        const capacity = historyPages.getSnapshot().maxWorkers;
+        const run = storePool.run.bind(storePool);
+        const capacity = storePool.getSnapshot().maxWorkers;
         let submissions = 0;
         let enteredCount = 0;
-        using _ = vi.spyOn(historyPages, "run").mockImplementation((input, taskOptions) => {
+        using _ = vi.spyOn(storePool, "run").mockImplementation((input, taskOptions) => {
           if (submissions++ >= capacity) {
             const pending = run(input, taskOptions);
             queued.resolve();
@@ -211,8 +212,10 @@ it.each([
           }, taskOptions);
         });
         const blockers = Array.from({ length: capacity }, () =>
-          withSessionHistoryWorkerDatabase(options, (owner) =>
-            owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+          withSessionHistoryWorkerDatabase(
+            options,
+            (owner) => owner.readProjectionStatus({ env: options.env, sessionId: scope.sessionId }),
+            sessionStoreLane,
           ),
         );
         const controller = new AbortController();
@@ -229,12 +232,12 @@ it.each([
             (error: unknown) => ({ kind: "rejected" as const, error }),
           );
           await queued.promise;
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity + 1,
           });
           controller.abort(reason);
-          expect(historyPages.getSnapshot()).toMatchObject({
+          expect(storePool.getSnapshot()).toMatchObject({
             activeTasks: capacity,
             pendingTasks: capacity,
           });
@@ -259,20 +262,41 @@ it.each([
             inspected.resolve();
             return pending;
           });
-        const controller = new AbortController();
-        const waiting = waitForSessionTranscriptProjection(scope, controller.signal);
-        await inspected.promise;
         if (boundary === "publication-cancel") {
-          const reason = new Error("cancel projection publication wait");
-          controller.abort(reason);
-          await expect(waiting).rejects.toMatchObject({ name: "AbortError", cause: reason });
+          const requestContext = new AsyncLocalStorage<object>();
+          const cancelReader = async () => {
+            const context = {};
+            const controller = new AbortController();
+            const waiting = requestContext.run(context, () =>
+              waitForSessionTranscriptProjection(scope, controller.signal),
+            );
+            await inspected.promise;
+            await timers.setImmediate();
+            const reason = new Error("cancel projection publication wait");
+            controller.abort(reason);
+            let aborted = false;
+            try {
+              await waiting;
+            } catch (error) {
+              aborted =
+                error instanceof Error && error.name === "AbortError" && error.cause === reason;
+            }
+            return { cancelled: new WeakRef(context), aborted };
+          };
+          const { cancelled, aborted } = await cancelReader();
+          expect(aborted).toBe(true);
+          expect(status).toHaveBeenCalledTimes(1);
+          status.mockClear();
+          await expectCollected(cancelled);
           expect(isSessionTranscriptIndexReconcileRunning(options)).toBe(true);
         } else {
+          const waiting = waitForSessionTranscriptProjection(scope);
+          await inspected.promise;
           const closing = retire();
           await expect(waiting).resolves.toBeUndefined();
           await closing;
+          expect(status).toHaveBeenCalledTimes(1);
         }
-        expect(status).toHaveBeenCalledTimes(1);
       }
     } finally {
       resume?.();

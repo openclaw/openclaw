@@ -45,11 +45,20 @@ export const DecisionRouteCapabilitiesSchema = DecisionAnswerCapabilitiesSchema.
     .string()
     .max(64)
     .regex(/^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/),
+  // Released v3 readers drop the whole decision route on an unknown input enum.
+  // They ignore additive fields, so advertise new modalities as optional flags.
   input: z
     .array(z.enum(["text", "image"]))
     .min(1)
     .max(2)
     .refine((values) => new Set(values).size === values.length),
+  mediaInput: z
+    .object({
+      audio: z.boolean().optional(),
+      video: z.boolean().optional(),
+      document: z.boolean().optional(),
+    })
+    .optional(),
   reasoning: reasoning.optional(),
   grounding: z
     .object({

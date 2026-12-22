@@ -9,6 +9,7 @@ const DiscoveryStatus = lazy(() => import("../../components/mcp-app-discovery-st
 
 export default function AppsConversation(props: {
   launch: McpAppOpenDetail | undefined;
+  missingApp?: boolean;
   connectionRevision: number;
   request: { promise: Promise<void> } | undefined;
 }) {
@@ -23,7 +24,7 @@ export default function AppsConversation(props: {
           <Loading fallback={<p role="status">{t("mcpApp.loading")}</p>}>
             <DiscoveryStatus
               request={props.request}
-              emptyMessage={t("mcpApp.invalidLink")}
+              emptyMessage={props.missingApp ? t("appsPage.missingApp") : t("mcpApp.invalidLink")}
               emptyRole="alert"
             />
           </Loading>

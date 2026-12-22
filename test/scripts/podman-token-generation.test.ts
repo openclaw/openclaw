@@ -5,7 +5,6 @@ import { podmanEntrypoints, podmanFixture } from "./podman.test-support.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
-// Synthetic rootless fixture (including root CI); never used by a real Gateway.
 const fixtureToken = "ab".repeat(32);
 const tokenLine = `OPENCLAW_GATEWAY_TOKEN=${fixtureToken}\n`;
 const backends = ["openssl", "python3", "od"] as const;
@@ -16,7 +15,6 @@ function runFixture(entrypoint: string, backend: (typeof backends)[number], exit
   const calls = path.join(root, "podman-calls");
   command("podman", 'printf "%s\\n" "$*" >> "$PODMAN_CALLS"');
   const emitted = backend === "od" ? `${" ab".repeat(32)}\n` : `${fixtureToken}\n`;
-  // Python also normalizes config after success; that operation may decline.
   command(
     backend,
     `${backend === "python3" ? '[[ "$#" -eq 1 ]] || exit 0\n' : ""}if [[ "$GENERATOR_EXIT" -ne 0 ]]; then

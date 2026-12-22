@@ -226,18 +226,22 @@ describe("provider failures in configured shared rooms", () => {
       expect(notice).toBe(terminal);
       expect(getReplyPayloadMetadata(terminal)).toBe(metadata);
       if (ctx === room || ctx === dm) {
-        expect(notice?.text).toBe(originalText);
+        expect(notice?.text).toBe(
+          ctx === dm ? originalText : originalText?.split("\n\nError details: ")[0],
+        );
         return;
       }
       expect(notice?.text).toMatch(
         overloaded ? /AI service is busy/iu : /AI service couldn’t complete/iu,
       );
       expect(notice?.text).toMatch(/check the conversation for completed work/iu);
-      expect(notice?.text).not.toMatch(privateLabels);
+      const [copy, detail] = notice?.text?.split("\n\nError details: ") ?? [];
+      expect(copy).not.toMatch(privateLabels);
+      expect(detail).toBeUndefined();
       if (ctx === owner) {
         expect(notice?.text).toMatch(/Gateway owner.*Models/u);
       } else {
-        expectMemberNotice(notice?.text);
+        expectMemberNotice(copy);
         expect(notice?.text).not.toContain("Models");
       }
       if (overloaded) {
@@ -533,7 +537,9 @@ describe("provider failures in configured shared rooms", () => {
         ],
       });
       const { text } = await replyTo(chain);
-      expect(text).toMatch(/context|too (?:large|long)/iu);
+      expect(text).toBe(
+        "⚠️ This chat has more information than the model can accept at once. If your message is long, try a shorter version.",
+      );
       expect(text).not.toMatch(/billing|sign in|credit/iu);
     },
   );

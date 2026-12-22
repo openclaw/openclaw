@@ -13,6 +13,7 @@ import {
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
 import type { ReplyOperation } from "../../sessions/session-controller.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -86,7 +87,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
 
   async function runPrivateFinalCase(params: {
     messagingToolSentTargets?: unknown[];
-    messagingToolSourceReplyPayloads?: Array<{ text?: string }>;
+    messagingToolSourceReplyPayloads?: Array<{ text?: string; sourceReplyFinal?: boolean }>;
     didDeliverSourceReplyViaMessageTool?: boolean;
     finalAssistantText?: string;
     finalAssistantRawText?: string;
@@ -97,11 +98,14 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
     transcriptPrompt?: string;
     summaryLine?: string;
     strandedReplyRetry?: boolean;
+    persistedFallback?: boolean;
     sendPolicyDenied?: boolean;
     chatType?: "direct" | "group";
     terminalReplyExpectation?: "required" | "optional";
     pendingContinuation?: boolean;
     implicitContinuation?: boolean;
+    intentionalTerminalCompletion?: "pending-yield";
+    resolveReplyDelivery?: () => Promise<"delivered">;
     onDeliberateSilentTerminalReply?: () => void;
     onObservedReplyDelivery?: () => Promise<void> | void;
     onReplyOperationOwned?: (operation: ReplyOperation) => boolean | void;
@@ -114,6 +118,15 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       updatedAt: Date.now(),
       totalTokens: 1_000,
       ...(params.sendPolicyDenied ? { sendPolicy: "deny" as const } : {}),
+      ...(params.persistedFallback
+        ? {
+            providerOverride: "anthropic",
+            modelOverride: "claude",
+            modelOverrideSource: "auto" as const,
+            modelOverrideFallbackOriginProvider: "openai",
+            modelOverrideFallbackOriginModel: "gpt-4o-mini",
+          }
+        : {}),
     };
     await replaceSessionEntry({ storePath, sessionKey }, sessionEntry);
 
@@ -129,6 +142,7 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
         stopReason: params.stopReason,
         yielded: params.pendingContinuation,
         continuationPending: params.implicitContinuation,
+        intentionalTerminalCompletion: params.intentionalTerminalCompletion,
         finalAssistantRawText: retryText ?? params.finalAssistantRawText,
         terminalReply: prepareAgentRunTerminalReply({
           rawText: retryText ?? params.finalAssistantRawText ?? finalAssistantText,
@@ -203,11 +217,12 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
             typingMode: "instant",
             opts: {
               runId,
-              toolsAllow: queuedRun.toolsAllow,
+              ...projectToolGrant(queuedRun.toolsAllow),
 
               onDeliberateSilentTerminalReply: params.onDeliberateSilentTerminalReply,
               onObservedReplyDelivery: params.onObservedReplyDelivery,
               onReplyOperationOwned: params.onReplyOperationOwned,
+              resolveReplyDelivery: params.resolveReplyDelivery,
             },
           }),
         );
@@ -293,19 +308,26 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
 
   it.each([
     { name: "delivered", outcome: "delivered", emptyPayloads: false },
+    {
+      name: "delivered after a persisted fallback without payloads",
+      outcome: "delivered",
+      emptyPayloads: true,
+      persistedFallback: true,
+    },
     { name: "missed", outcome: "missed", emptyPayloads: false },
     { name: "missed without payloads", outcome: "missed", emptyPayloads: true },
     { name: "silent", outcome: "silent", emptyPayloads: false },
     { name: "retry decides no reply is needed", outcome: "retry-silent", emptyPayloads: false },
-  ] as const)(
+  ])(
     "settles message-tool-only terminal outcome: $name",
-    async ({ outcome, emptyPayloads }) => {
+    async ({ outcome, emptyPayloads, persistedFallback }) => {
       vi.mocked(enqueueFollowupRun).mockReturnValue(true);
       vi.mocked(routeReply).mockClear();
       const initial = await runPrivateFinalCase({
         finalAssistantText: outcome === "silent" ? "NO_REPLY" : "Done — deployed v2 to staging.",
         transcriptPrompt: "Deploy v2 to staging.",
         payloads: emptyPayloads ? [] : undefined,
+        persistedFallback,
       });
       expect(normalizeReplyPayloads(initial.result).some((payload) => payload.isError)).toBe(false);
       if (outcome === "silent") {
@@ -421,6 +443,24 @@ describe("runReplyAgent stranded message_tool_only finals (#85714)", () => {
       const expected = prepareAgentRunTerminalReply({ rawText: finalAssistantText }).terminalReply;
       expect(terminalEvent?.data.terminalReply).toEqual(expected);
       expect(runResult.meta.terminalReply).toEqual(expected);
+      expectNoRecovery();
+    },
+  );
+
+  it.each([false, true])(
+    "does not recover a pending yield after a progress message (observed=%s)",
+    async (observed) => {
+      const { result, runResult, terminalEvent } = await runPrivateFinalCase({
+        intentionalTerminalCompletion: "pending-yield",
+        finalAssistantText: "",
+        payloads: [],
+        didDeliverSourceReplyViaMessageTool: true,
+        messagingToolSourceReplyPayloads: [{ text: "Working on it.", sourceReplyFinal: false }],
+        resolveReplyDelivery: observed ? async () => "delivered" : undefined,
+      });
+      expect(hasCompletedSourceReplyDeliveryEvidence(runResult)).toBe(false);
+      expect(terminalEvent?.data.terminalReply).toEqual({ disposition: "empty" });
+      expect(normalizeReplyPayloads(result)).toEqual([]);
       expectNoRecovery();
     },
   );

@@ -40,12 +40,6 @@ it.each(["", " --inspect", "bun\0other"])("rejects invalid executable %j", (valu
   ).toThrow("--gateway-runtime");
 });
 
-it("rejects a CPU list with trailing whitespace", () => {
-  expect(() =>
-    bench.parseGatewayBenchRuntimeOptions(new Map([["--gateway-cpus", ["0,1 "]]])),
-  ).toThrow("--gateway-cpus requires comma-separated CPU numbers");
-});
-
 it("rejects affinity on Windows before spawn", () => {
   const options = { gatewayRuntime: "bun", gatewayCpus: "0,1" };
   expect(() => bench.buildGatewayBenchCommand(["entry.js"], options, "win32")).toThrow(

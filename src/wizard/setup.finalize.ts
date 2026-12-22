@@ -29,7 +29,9 @@ import {
   resolveLocalControlUiProbeLinks,
 } from "../commands/onboard-helpers.js";
 import type { OnboardOptions } from "../commands/onboard-types.js";
+import type { requestOnboardingWelcome } from "../commands/onboard-welcome.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { detectServiceContainer } from "../daemon/container-host.js";
 import { isGatewayServiceInstalled } from "../daemon/service-load-state.js";
 import {
   describeGatewayServiceRestart,
@@ -58,6 +60,7 @@ import {
   resolveGatewayLocalPassword,
 } from "./setup.finalize-gateway-auth.js";
 import { resolveWebSearchCredentialSummary } from "./setup.finalize-search.js";
+import { resolveOnboardingContainerBlock } from "./setup.gateway-service-offer.js";
 import { getLocalizedGatewayDaemonRuntimeOptions } from "./setup.service-runtime.js";
 import type { GatewayWizardSettings, WizardFlow } from "./setup.types.js";
 
@@ -66,6 +69,7 @@ type FinalizeOnboardingOptions = {
   opts: OnboardOptions;
   baseConfig: OpenClawConfig;
   hadExistingConfig?: boolean;
+  requestWelcome?: typeof requestOnboardingWelcome;
   nextConfig: OpenClawConfig;
   workspaceDir: string;
   settings: GatewayWizardSettings;
@@ -74,6 +78,7 @@ type FinalizeOnboardingOptions = {
 };
 
 const HATCH_TUI_TIMEOUT_MS = 5 * 60 * 1000;
+const SKIP_HEALTH_STARTUP_DEADLINE_MS = 45_000;
 
 async function startSessionGatewayForOnboarding(params: {
   port: number;
@@ -114,8 +119,11 @@ export type GatewayServiceSetupOutcome =
       status: "ready";
       action: "installed" | "started" | "reused" | "restarted" | "restart-scheduled";
     }
-  | { status: "skipped"; reason: "explicit" | "systemd-unavailable" | "external" }
-  | { status: "failed"; error: string };
+  | {
+      status: "skipped";
+      reason: "explicit" | "systemd-unavailable" | "external" | "container-host";
+    }
+  | { status: "failed"; error: string; reason?: "container-host" };
 
 function buildGatewayRecoveryProjection(params: {
   gateway: GatewayServiceSetupOutcome;
@@ -129,6 +137,14 @@ function buildGatewayRecoveryProjection(params: {
   const notDetected = t("wizard.finalize.gatewayNotDetected");
   if (params.reachable && gateway.status !== "failed") {
     return { detail: t("wizard.finalize.gatewayReachable"), summary: t("wizard.guided.complete") };
+  }
+  if (gateway.status !== "ready" && gateway.reason === "container-host") {
+    const lines = [
+      ...(params.reachable ? [] : [notDetected]),
+      ...(gateway.status === "failed" ? [gateway.error] : []),
+      t("wizard.finalize.startGatewayNow", { command: formatCliCommand("openclaw gateway run") }),
+    ];
+    return { detail: lines.join("\n"), summary: lines.join(" ") };
   }
   if (gateway.status === "ready") {
     const service = params.serviceLabel ?? t("wizard.finalize.gatewayService");
@@ -168,9 +184,13 @@ function buildGatewayRecoveryProjection(params: {
       notDetected,
       t("wizard.finalize.noBackgroundGatewayExpected"),
       startGuidance,
-      t("wizard.finalize.rerunInstallDaemon", {
-        command: formatCliCommand("openclaw onboard --install-daemon"),
-      }),
+      ...(detectServiceContainer(process.env)
+        ? []
+        : [
+            t("wizard.finalize.rerunInstallDaemon", {
+              command: formatCliCommand("openclaw onboard --install-daemon"),
+            }),
+          ]),
       t("wizard.finalize.skipHealthNextTime", {
         command: formatCliCommand("openclaw onboard --skip-health"),
       }),
@@ -214,6 +234,24 @@ export async function ensureGatewayServiceForOnboarding(params: {
       ),
       containerWithoutUserSystemd ? t("wizard.finalize.containerRuntimeTitle") : "Systemd",
     );
+  }
+
+  const containerBlock =
+    linuxWithoutUserSystemd || opts.installDaemon === false
+      ? undefined
+      : await resolveOnboardingContainerBlock();
+  if (containerBlock) {
+    await prompter.note(
+      [containerBlock.message, ...containerBlock.hints].join("\n"),
+      t("wizard.finalize.gatewayService"),
+    );
+    return {
+      gateway:
+        opts.installDaemon === true
+          ? { status: "failed", error: containerBlock.message, reason: "container-host" }
+          : { status: "skipped", reason: "container-host" },
+      containerWithoutUserSystemd,
+    };
   }
 
   if (process.platform === "linux" && systemdAvailable && opts.installDaemon !== false) {
@@ -467,8 +505,11 @@ export async function finalizeSetupWizard(
     });
   }
 
+  const startedService = gateway.status === "ready" && gateway.action !== "reused";
+  const skipHealth = opts.skipHealth && !sessionGateway;
+  const setupSignal = getAsyncWorkSignal();
   try {
-    if (!opts.skipHealth || sessionGateway) {
+    if (!skipHealth) {
       const showHealthCheckHelp = () =>
         prompter.note(
           [
@@ -486,7 +527,9 @@ export async function finalizeSetupWizard(
         tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
       });
       const probeOptions = {
-        signal: readinessAbort.signal,
+        signal: setupSignal
+          ? AbortSignal.any([setupSignal, readinessAbort.signal])
+          : readinessAbort.signal,
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
@@ -496,7 +539,7 @@ export async function finalizeSetupWizard(
           ? probeGatewayReachable(probeOptions)
           : waitForGatewayReachable({
               ...probeOptions,
-              ...(sessionGateway || (gateway.status === "ready" && gateway.action !== "reused")
+              ...(sessionGateway || startedService
                 ? resolveGatewayStartupTiming()
                 : { deadlineMs: 15_000 }),
             });
@@ -508,6 +551,7 @@ export async function finalizeSetupWizard(
             }),
           ])
         : readiness);
+      setupSignal?.throwIfAborted();
       if (gatewayProbe.ok && !opts.skipHealth) {
         try {
           const healthConfig: OpenClawConfig =
@@ -588,12 +632,21 @@ export async function finalizeSetupWizard(
     };
     const displayLinks = await resolveAdvertisedControlUiLinks(controlUiLinkOptions);
     const probeLinks = resolveLocalControlUiProbeLinks(controlUiLinkOptions);
-    if ((opts.skipHealth && !sessionGateway) || (!gatewayProbe.ok && gateway.status !== "failed")) {
-      gatewayProbe = await probeGatewayReachable({
+    if (skipHealth || (!gatewayProbe.ok && gateway.status !== "failed")) {
+      const probeOptions = {
         url: probeLinks.wsUrl,
         token: settings.authMode === "token" ? settings.gatewayToken : undefined,
         password: probePassword,
-      });
+        signal: setupSignal,
+      };
+      gatewayProbe =
+        skipHealth && startedService
+          ? await waitForGatewayReachable({
+              ...probeOptions,
+              deadlineMs: SKIP_HEALTH_STARTUP_DEADLINE_MS,
+            })
+          : await probeGatewayReachable(probeOptions);
+      setupSignal?.throwIfAborted();
     }
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
@@ -704,13 +757,16 @@ export async function finalizeSetupWizard(
 
     let launchedTui = false;
     const shouldLaunchTui = !opts.skipUi;
+    const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {
       if (hasBootstrap) {
         await prompter.note(
           [
             t("wizard.finalize.workspaceReady"),
-            ...(shouldSeedBootstrapHatch ? [t("wizard.finalize.firstTerminalChat")] : []),
+            ...(shouldSeedBootstrapHatch && !requestWelcome
+              ? [t("wizard.finalize.firstTerminalChat")]
+              : []),
             t("wizard.finalize.editBootstrap"),
           ].join("\n"),
           t("wizard.finalize.hatchYourAgent"),
@@ -890,6 +946,11 @@ export async function finalizeSetupWizard(
       }
       restoreTerminalState("pre-setup tui", { resumeStdinIfPaused: false });
       try {
+        const welcomeSession = await requestWelcome?.(nextConfig, {
+          localPortOverride: settings.port,
+          token: settings.authMode === "token" ? settings.gatewayToken : undefined,
+          password: probePassword,
+        });
         await runTui({
           ...(gatewayProbe.ok
             ? {
@@ -914,9 +975,11 @@ export async function finalizeSetupWizard(
               }
             : { local: true }),
           deliver: false,
-          message: shouldSeedBootstrapHatch
-            ? t("wizard.finalize.bootstrapHatchMessage")
-            : undefined,
+          ...(welcomeSession ? { session: welcomeSession } : {}),
+          message:
+            shouldSeedBootstrapHatch && !welcomeSession
+              ? t("wizard.finalize.bootstrapHatchMessage")
+              : undefined,
           initialMessageTimeoutMs: HATCH_TUI_TIMEOUT_MS,
         });
       } finally {

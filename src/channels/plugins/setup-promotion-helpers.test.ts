@@ -13,7 +13,6 @@ function resolveSingleAccountKeysToMove(
   params: Parameters<typeof resolveSingleAccountPromotion>[0],
 ): string[] {
   const promotion = resolveSingleAccountPromotion(params);
-  expect(promotion.kind).toBe("promote");
   if (promotion.kind !== "promote") {
     throw new Error("Expected ordinary account promotion");
   }

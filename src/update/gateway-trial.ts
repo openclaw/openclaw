@@ -1,14 +1,19 @@
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isGatewayProtocolResponseError } from "../../packages/gateway-client/src/protocol-request.js";
+import { settleOwedServiceDefinition } from "../cli/update-cli/update-command-owed.js";
 import { wakeUpdateRunWatcher } from "../gateway/update-run-watcher.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
+import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
-import type { UpdateRunStep } from "../infra/update-run-record.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
-import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import {
+  finishUpdateRunAsync,
+  recordUpdateRunStepAsync,
+  reportReleaseCleanup,
+} from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -28,28 +33,34 @@ import {
 
 const log = createSubsystemLogger("gateway/update-run");
 
-export function schedulePluginMaintenance(): void {
-  wakeUpdateRunWatcher(undefined, () =>
-    withCommandProcessScope(async () => {
-      const phase = (await readTrial(resolvePrefix()))?.phase;
-      if (phase === "pending" || phase === "trial" || phase === "restoring") {
-        return;
-      }
+export function schedulePluginMaintenance(observer: { pluginMaintenanceRunning?: boolean }): void {
+  wakeUpdateRunWatcher(undefined, async () => {
+    const phase = (await readTrial(resolvePrefix()))?.phase;
+    if (phase === "pending" || phase === "trial" || phase === "restoring") {
+      return;
+    }
+    if (observer.pluginMaintenanceRunning) {
+      return;
+    }
+    observer.pluginMaintenanceRunning = true;
+    await withCommandProcessScope(async () => {
       let pluginIds: string[] = [];
-      let step: UpdateRunStep | undefined;
+      let step: UpdateRunStepInput | undefined;
       try {
         const [
           { runPluginMaintenance },
           { readUpdateChannelConfig },
           { resolveEffectiveUpdateChannel },
-          { resolveStartupInstallStatus },
+          { currentUpdateCheckLifecycle },
           { resolvePluginBatchReload },
+          { pluginConvergenceSettled },
         ] = await Promise.all([
-          import("./run.js"),
+          import("./release-commands.js"),
           import("../cli/update-cli/update-command-config.js"),
           import("../infra/update-channels.js"),
-          import("../infra/update-install-status.js"),
+          import("../infra/update-check-lifecycle.js"),
           import("../cli/plugins-lifecycle-client.js"),
+          import("../cli/update-cli/update-command-plugins-internals.js"),
         ]);
         const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
         if (!root) {
@@ -57,7 +68,7 @@ export function schedulePluginMaintenance(): void {
         }
         const [{ storedChannel }, { status }, reload] = await Promise.all([
           readUpdateChannelConfig(false),
-          resolveStartupInstallStatus(false, new AbortController().signal),
+          currentUpdateCheckLifecycle().initialize(),
           resolvePluginBatchReload(),
         ]);
         const result = await runPluginMaintenance({
@@ -74,6 +85,8 @@ export function schedulePluginMaintenance(): void {
           timeoutMs: 10 * 60_000,
         });
         step = result.step;
+        // A Gateway that just booted serves every installed plugin; reload targets must confirm.
+        step.settlePluginConvergence = pluginConvergenceSettled(result.plugins);
         const targets = result.plugins?.reloadTargets ?? [];
         pluginIds = targets.map((target) => target.pluginId);
         if (targets.length > 0) {
@@ -89,14 +102,17 @@ export function schedulePluginMaintenance(): void {
             ) {
               throw error;
             }
-            getAsyncWorkSignal()?.throwIfAborted();
-            return reload(targets);
+            const warnings = [`${pluginIds.join(", ")} replacement waits for running turns.`];
+            return { pluginIds: new Array<string>(), warnings, restartRequired: false };
           });
           if (application.restartRequired) {
             throw new Error(
               application.warnings?.join("\n") || "Gateway restart required to load edited code.",
             );
           }
+          step.settlePluginConvergence &&= pluginIds.every((id) =>
+            application.pluginIds.includes(id),
+          );
           if (application.warnings?.length) {
             step.detail = redactSensitiveText(
               [step.detail, ...application.warnings].filter(Boolean).join("\n"),
@@ -137,8 +153,10 @@ export function schedulePluginMaintenance(): void {
       } else if (step.detail || step.failureFacts) {
         log.warn([step.detail, step.failureFacts?.[0]?.message].filter(Boolean).join("\n"));
       }
-    }, getAsyncWorkSignal()),
-  );
+    }, getAsyncWorkSignal()).finally(() => {
+      observer.pluginMaintenanceRunning = false;
+    });
+  });
 }
 
 async function attachInstallerGitWrapper(previous: string, prefix: string): Promise<void> {
@@ -159,41 +177,38 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   void collectReleases(prefix)
-    .then(({ warnings }) => {
-      for (const warning of warnings) {
-        log.warn(warning);
-      }
-    })
-    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
+    .catch((e: unknown) => ({ warnings: [`Release collection failed: ${String(e)}`] }))
+    .then(({ warnings }) => reportReleaseCleanup(warnings, trial?.outcome && trial.runId));
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&
     run &&
     (!trial.reported || run.status === "running" || !run.verification.coreReady)
   ) {
-    const outcome = trial.outcome;
     const buildId = resolveRuntimeServiceBuildId();
-    if (outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
+    if (trial.outcome.status === "succeeded" && trial.buildId && buildId !== trial.buildId) {
       return;
     }
-    if (outcome.status === "succeeded") {
+    if (trial.outcome.status === "succeeded") {
+      const { writeLauncher } = await import("./launcher.js");
+      await writeLauncher(prefix).catch((e: unknown) =>
+        log.warn(`Launcher refresh failed: ${String(e)}`),
+      );
       await attachInstallerGitWrapper(trial.previous, prefix);
+      await settleOwedServiceDefinition(trial.runId);
     }
     if (!trial.reported) {
       trial.reported = true;
       await writeTrial(trial, prefix);
     }
-    const preparationLock = await readUpdateLock(prefix);
-    if (preparationLock?.dead) {
-      await retireDeadUpdateLock(preparationLock, prefix);
-    }
+    await retireDeadUpdateLock(await readUpdateLock(prefix), prefix);
     const finished = await settleTrialHistory(trial, {
       runningVersion: VERSION,
       ...(buildId ? { runningBuildId: buildId } : {}),
       booted: true,
       serviceRunning: true,
       coreReady: true,
-      ...(outcome.status === "succeeded" ? { versionMatch: true } : {}),
+      ...(trial.outcome.status === "succeeded" ? { versionMatch: true } : {}),
     });
     if (!finished) {
       return;
@@ -211,12 +226,10 @@ async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix())
     return;
   }
   const lock = await readUpdateLock(prefix);
-  if (lock?.dead) {
-    if ((await getUpdateRunAsync(lock.runId))?.status === "running") {
-      await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
-    }
-    await retireDeadUpdateLock(lock, prefix);
+  if (lock?.dead && (await getUpdateRunAsync(lock.runId))?.status === "running") {
+    await finishUpdateRunAsync(lock.runId, { status: "failed", reason: "interrupted" });
   }
+  await retireDeadUpdateLock(lock, prefix);
 }
 
 export async function observeLegacyTrialReadiness(
@@ -227,10 +240,10 @@ export async function observeLegacyTrialReadiness(
   const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
     await import("./legacy-trial.js");
   const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
-  if (!trial) {
+  if (!trial || !runningRoot) {
     return undefined;
   }
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  const receipt = await disarmLegacyTrial(runningRoot, trial);
   if (receipt) {
     const prefix = resolvePrefix();
     await attachInstallerGitWrapper(
@@ -247,13 +260,7 @@ export async function announceReady(buildId: string | null): Promise<void> {
   }
   const { promise, resolve, reject } = Promise.withResolvers<Trial | null>();
   const onMessage = (message: unknown) => {
-    if (
-      message &&
-      typeof message === "object" &&
-      "type" in message &&
-      message.type === "openclaw.trial" &&
-      "trial" in message
-    ) {
+    if (isRecord(message) && message.type === "openclaw.trial" && "trial" in message) {
       // SAFETY: the launcher is the only peer on this private Node IPC channel and sends its trial record.
       resolve(message.trial as Trial | null);
     }

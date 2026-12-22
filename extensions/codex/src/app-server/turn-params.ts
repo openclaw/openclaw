@@ -15,11 +15,13 @@ import {
   type CodexProjectedImageGroup,
 } from "./context-engine-projection.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
-import type {
-  CodexSandboxPolicy,
-  CodexTurnEnvironmentParams,
-  CodexTurnStartParams,
-  CodexUserInput,
+import type { CodexDynamicToolBridge } from "./dynamic-tools.js";
+import {
+  flattenCodexDynamicToolFunctions,
+  type CodexSandboxPolicy,
+  type CodexTurnEnvironmentParams,
+  type CodexTurnStartParams,
+  type CodexUserInput,
 } from "./protocol.js";
 import {
   readCodexSupportedReasoningEfforts,
@@ -88,6 +90,7 @@ export async function buildTurnStartParams(
     clearInheritedServiceTier?: boolean;
     sessionStatusAvailable?: boolean;
     messageToolAvailable?: boolean;
+    taskSuggestionTools?: Pick<CodexDynamicToolBridge, "specs" | "callableTools">;
     requireExplicitMessageTarget?: boolean;
     historyProvenancePrefix?: string;
   },
@@ -140,6 +143,13 @@ export async function buildTurnStartParams(
           requireExplicitMessageTarget: options.requireExplicitMessageTarget,
           messageToolFinalByDefault: params.messageToolFinalByDefault,
         }),
+        ...flattenCodexDynamicToolFunctions(options.taskSuggestionTools?.specs)
+          .filter(({ name }) => name === "suggest_task" || name === "dismiss_task")
+          .map(({ name }) =>
+            options.taskSuggestionTools?.callableTools.some((tool) => tool.name === name)
+              ? `${name}: available.`
+              : `${name}: unavailable. Do not call it, even if listed.`,
+          ),
       ].join("\n"),
     },
   };

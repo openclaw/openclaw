@@ -75,6 +75,9 @@ export function resolveClaudeModelIdentity(ref: ClaudeModelRef): string {
     : modelId;
   const normalized = unprefixed.replace(/[._\s]+/g, "-");
   const match = /(?:^|[-/])(claude-[^/]+)$/.exec(normalized);
+  if (normalized === "opus-5-6" || normalized === "sonnet-5-6") {
+    return `claude-${normalized}`;
+  }
   return match?.[1] ?? normalized;
 }
 
@@ -141,6 +144,7 @@ const CLAUDE_ASSISTANT_PREFILL = releases(
 );
 
 const CLAUDE_WITHOUT_FAST_MODE = releases(
+  release("claude-opus-5-6", "claude-sonnet-5-6"),
   String.raw`claude-(?:3|haiku-4|sonnet-4|opus-4(?!-8(?!\d)))`,
   release("claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5"),
   release("claude-fable-5", "claude-fable-5-1"),
@@ -188,6 +192,14 @@ export function requiresClaudeMandatoryAdaptiveThinking(ref: ClaudeModelRef): bo
   }
   const id = resolveClaudeContractId(ref);
   return id !== undefined && !CLAUDE_OPTIONAL_THINKING.test(id);
+}
+
+export function resolveClaudeOpusSonnet56ModelIdentity(ref: ClaudeModelRef) {
+  const id = resolveClaudeModelIdentity(ref);
+  if (/^claude-opus-5-6(?=$|[^a-z0-9])/.test(id)) {
+    return "claude-opus-5-6";
+  }
+  return /^claude-sonnet-5-6(?=$|[^a-z0-9])/.test(id) ? "claude-sonnet-5-6" : undefined;
 }
 
 export function resolveClaudeSonnet5ModelIdentity(ref: ClaudeModelRef): string | undefined {
@@ -244,6 +256,25 @@ export function isReleasedAdaptiveClaudeGeneration(ref: ClaudeModelRef): boolean
       modelId,
     )
   );
+}
+
+export function resolveClaudeMessagesThinkingProfile(ref: ClaudeModelRef) {
+  if (resolveClaudeOpusSonnet56ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
+  if (resolveClaudeHaiku55ModelIdentity(ref)) {
+    return CLAUDE_HAIKU_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeOpus55ModelIdentity(ref)) {
+    return CLAUDE_OPUS_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeSonnet55ModelIdentity(ref)) {
+    return CLAUDE_SONNET_55_THINKING_PROFILE;
+  }
+  if (resolveClaudeFable5ModelIdentity(ref)) {
+    return CLAUDE_FABLE_5_THINKING_PROFILE;
+  }
+  return undefined;
 }
 
 export function supportsClaudeAdaptiveThinking(ref: ClaudeModelRef): boolean {

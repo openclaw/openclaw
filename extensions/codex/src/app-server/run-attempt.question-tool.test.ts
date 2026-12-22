@@ -6,6 +6,7 @@ import { flattenCodexDynamicToolFunctions, type CodexDynamicToolSpec } from "./p
 import {
   createCodexRuntimePlanFixture,
   createParams,
+  createResumeHarness,
   createRuntimeDynamicTool,
   createStartedThreadHarness,
   runCodexAppServerAttempt,
@@ -116,3 +117,45 @@ it.each([false, true])(
     }
   },
 );
+
+it("refreshes task card guidance when an automation reuses an interactive thread", async () => {
+  const params = createParams(path.join(tempDir, "cards.jsonl"), path.join(tempDir, "workspace"));
+  setCodexTestModelSupportsTools(params, true);
+  params.runtimePlan = createCodexRuntimePlanFixture();
+  const names = ["suggest_task", "dismiss_task"];
+  for (const [index, allowed] of [names, [], ["suggest_task"]].entries()) {
+    const harness = index
+      ? createResumeHarness("thread-1")
+      : createStartedThreadHarness(undefined, { persistedThreads: [] });
+    params.trigger = index === 1 ? "cron" : "user";
+    setCodexTestToolFactory(params, () =>
+      names.map((name) => {
+        const tool = createRuntimeDynamicTool(name);
+        return allowed.includes(name) ? tool : gateAgentToolExecution(tool, "No grant this turn");
+      }),
+    );
+    const run = runCodexAppServerAttempt(params);
+    await run.waitForTurnAccepted();
+    try {
+      const lifecycle = harness.requests.find(
+        ({ method }) => method === "thread/start" || method === "thread/resume",
+      );
+      expect(lifecycle?.method).toBe(index ? "thread/resume" : "thread/start");
+      const turn = harness.requests.find(({ method }) => method === "turn/start")?.params as {
+        threadId: string;
+        additionalContext?: AdditionalContext;
+      };
+      expect(turn.threadId).toBe("thread-1");
+      const delivery = turn.additionalContext?.openclaw_source_delivery?.value;
+      for (const name of names) {
+        expect(delivery).toContain(
+          `${name}: ${allowed.includes(name) ? "available." : "unavailable. Do not call"}`,
+        );
+      }
+    } finally {
+      await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
+      await run;
+      harness.close();
+    }
+  }
+});

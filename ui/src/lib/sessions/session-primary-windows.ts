@@ -21,8 +21,18 @@ function presentedSnapshot(
   if (!entry.query.involvingMe || !result?.sessions.some((row) => row.hiddenFromInvolvingMe)) {
     return snapshot;
   }
-  const sessions = result.sessions.filter((row) => !row.hiddenFromInvolvingMe);
-  return { ...snapshot, result: { ...result, sessions, count: sessions.length } };
+  const activityExclusions = result.agentActivity ? new Map(result.activityExclusions) : undefined;
+  const sessions = result.sessions.filter((row) => {
+    if (row.hiddenFromInvolvingMe) {
+      activityExclusions?.set(row.key, "hidden");
+      return false;
+    }
+    return true;
+  });
+  return {
+    ...snapshot,
+    result: { ...result, activityExclusions, sessions, count: sessions.length },
+  };
 }
 
 export function createSessionPrimaryWindows(
@@ -80,7 +90,29 @@ export function createSessionPrimaryWindows(
       }
       entry.coordinator.setActive(false, entry.queued !== null);
       entry.queued = null;
-      entry.retainSnapshot = false;
+      if (
+        entry.retainSnapshot &&
+        entry.scope.source === "sidebar" &&
+        entry.query.excludeSubagentKeys
+      ) {
+        entry.retainSnapshot = isPrimarySessionListQuery({
+          ...entry.scope,
+          excludeSubagentKeys: false,
+          excludeCronKeys: false,
+        });
+        entry.readGeneration += 1;
+        entry.readRevision = 0;
+        entry.receivedKeys.clear();
+        entry.snapshot = {
+          result: null,
+          agentId: null,
+          loading: false,
+          error: null,
+          readSucceeded: entry.snapshot.readSucceeded ?? false,
+        };
+      } else {
+        entry.retainSnapshot = false;
+      }
       release(entry);
     };
   };
