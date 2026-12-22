@@ -586,7 +586,8 @@ it.for(
     true,
   );
   const newest = await fs.readFile(configPath, "utf8");
-  expect(await fs.readFile(`${configPath}.bak`, "utf8")).not.toBe(newest);
+  const backup = await fs.readFile(`${configPath}.bak`, "utf8");
+  expect(backup).not.toBe(newest);
 
   const edited = `${JSON.stringify({ gateway: { mode: "local" }, ...config }, null, 2)}\n`;
   await fs.writeFile(configPath, edited);
@@ -602,7 +603,7 @@ it.for(
   }
 
   await expectFiles({
-    [configPath]: restored ? newest : edited,
+    [configPath]: restored ? (route === "doctor" ? newest : backup) : edited,
     ...(newestMissing ? {} : { [`${configPath}.last-good`]: newest }),
   });
   await expectClobbered(configPath, restored ? edited : undefined);

@@ -315,12 +315,9 @@ function* planSuspiciousConfigRead(
     return null;
   }
   const lastGoodPath = `${configPath}.last-good`;
-  const promotedHash = entry.lastPromotedGood?.hash;
-  const promotedIsNewest = promotedHash && promotedHash === entry.lastKnownGood?.hash;
   const candidates = [
-    ...(promotedIsNewest ? [lastGoodPath] : []),
     ...(!backupMissing ? [rotatingBackupPath] : []),
-    ...(doctorRepair && promotedHash && !promotedIsNewest ? [lastGoodPath] : []),
+    ...(doctorRepair && entry.lastPromotedGood?.hash ? [lastGoodPath] : []),
   ];
   let selected:
     | { path: string; original: ConfigRecoveryCandidate; prepared: ConfigRecoveryCandidate }
