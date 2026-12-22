@@ -236,9 +236,12 @@ export function detectInlineEvalArgv(
 
 export function segmentsForInspection(
   segments: readonly ExecCommandSegment[],
-): ExecCommandSegment[] {
+): readonly ExecCommandSegment[] {
+  if (!segments.some((segment) => segment.inspection)) {
+    return segments;
+  }
   return segments.flatMap((segment) =>
-    segment.wrapperPayload ? [segment, ...segment.wrapperPayload] : segment,
+    segment.inspection ? [segment, ...segment.inspection] : segment,
   );
 }
 
@@ -278,7 +281,7 @@ export function detectOpaqueInterpreterProgram(
   command: string,
   segments: readonly ExecCommandSegment[],
 ): ExecProgramVisibility {
-  const opaque = segments.some((segment) => {
+  const opaque = segmentsForInspection(segments).some((segment) => {
     const candidates = buildCommandPayloadArgvCandidates(segment.argv);
     if (!candidates.some(runsProgramOutsideArgv)) {
       return false;

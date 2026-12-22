@@ -1634,15 +1634,31 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(invoke.sendInvokeResult, "app-ok");
   });
 
-  it.runIf(process.platform !== "win32")(
-    "does not trust a special assignment through a skill's shell",
-    async () => {
+  it
+    .runIf(process.platform !== "win32")
+    .each(["PATH=bin\nsh task.sh", "bash -c 'PATH=bin\nsh task.sh'"])(
+    "refuses uncertain executable lookup on the node for %j",
+    async (command) => {
+      approvalsStore.saveExecApprovals(allowlistPolicy());
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: ["/bin/sh", "-c", command],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "executable lookup");
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each(["other", "${PWD}"])(
+    "does not trust a special assignment through a skill's shell (%s)",
+    async (value) => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
       vi.stubEnv("PATH", "/bin:/usr/bin");
       const invoke = await runLocal({
         security: "allowlist",
         ask: "on-miss",
-        command: ["/bin/sh", "-c", "bash -c 'HOME=other; ls'"],
+        command: ["/bin/sh", "-c", "bash -c 'HOME=" + value + "; ls'"],
         skillBinsCurrent: async () => [
           { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
         ],
@@ -1652,29 +1668,33 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.runIf(process.platform !== "win32")(
-    "checks automatic export on the transport shell",
-    async () => {
-      approvalsStore.saveExecApprovals(allowlistPolicy());
-      const invoke = await runLocal({
-        security: "allowlist",
-        ask: "on-miss",
-        command: ["/bin/bash", "-ac", "BASH_ENV=/dev/null; bash -c true"],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
-    },
-  );
-
-  it("keeps wrapped inline programs visible after a special assignment", async () => {
-    setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
-    approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+  it.runIf(process.platform !== "win32").each([
+    { args: ["-ac"], name: "BASH_ENV" },
+    { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
+    { args: ["-ac"], name: "ZDOTDIR" },
+  ])("checks automatic export on the transport shell ($name)", async ({ args, name }) => {
+    approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
-      command: ["/bin/sh", "-c", "bash -c 'HOME=other; node -e 0'"],
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["/bin/bash", ...args, name + "=/dev/null; bash -c true"],
     });
     expect(invoke.runCommand).not.toHaveBeenCalled();
-    expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
   });
+
+  it.runIf(process.platform !== "win32").each(["other", "${PWD}"])(
+    "keeps wrapped inline programs visible after a special assignment (%s)",
+    async (value) => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const invoke = await runLocal({
+        command: ["/bin/sh", "-c", "bash -c 'HOME=" + value + "; node -e 0'"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
 
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");

@@ -35,7 +35,8 @@ export type CommandStep = {
   span: SourceSpan;
   executableSpan: SourceSpan;
   argvSpans?: SourceSpan[];
-  hasSpecialAssignment?: boolean;
+  assignment?: "literal" | "effect";
+  afterPathChange?: boolean;
 };
 
 export type CommandOperatorKind =

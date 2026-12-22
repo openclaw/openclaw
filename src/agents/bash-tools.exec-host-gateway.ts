@@ -342,12 +342,7 @@ export async function processGatewayAllowlist(
   const requiresInlineEvalApproval = inlineEvalHit !== null;
   const requiresOpaqueProgramApproval =
     !durableApprovalSatisfied &&
-    (await opaqueProgramAsk(
-      params,
-      { ...allowlistEval, segments: inspectionSegments },
-      hostSecurity,
-      hostAsk,
-    ));
+    (await opaqueProgramAsk(params, allowlistEval, hostSecurity, hostAsk));
   const requiresAllowlistPlanApproval =
     hostSecurity === "allowlist" &&
     analysisOk &&
@@ -414,7 +409,7 @@ export async function processGatewayAllowlist(
   if (policyRequiresAsk || durableApprovalRequiresBinding) {
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
-        ? { kind: "segments", segments: inspectionSegments }
+        ? { kind: "segments", segments: allowlistEval.segments }
         : { kind: "shell", text: params.command },
       cwd: params.workdir,
       env: params.env,
@@ -502,7 +497,7 @@ export async function processGatewayAllowlist(
     policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true &&
-    inspectionSegments.length === allowlistEval.segments.length
+    !allowlistEval.segments.some((segment) => segment.inspection)
       ? gatewayEnforcedCommand.command
       : undefined;
   const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>

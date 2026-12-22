@@ -66,6 +66,7 @@ type WalkState = {
   spanBase: SpanBase;
   shellArgv: readonly string[];
   outerWrapper?: RecordedCommandStep;
+  afterPathChange?: boolean;
   parentCommandId?: string;
 };
 
@@ -307,7 +308,7 @@ function isSpecialAssignmentTarget(name: string, argv: readonly string[]): boole
   if (name === "PS4" || name === "PATH" || name === "HOME") {
     return true;
   }
-  if (name === "BASH_ENV" || name === "ENV") {
+  if (name === "BASH_ENV" || name === "ENV" || name === "ZDOTDIR") {
     return hasPosixAutoExportBeforeInlineCommand(argv);
   }
   const shell = normalizeExecutableToken(argv[0] ?? "");
@@ -337,14 +338,33 @@ function recordStandaloneAssignment(
     (value?.type === "array" &&
       value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
     node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0;
-  if (!dynamic && !isSpecialAssignmentTarget(name.text, state.shellArgv)) {
+  const target = name?.type === "subscript" ? name.firstNamedChild?.text : name?.text;
+  if (dynamic) {
+    output.risks.push({ kind: "dynamic-assignment", span });
+  }
+  if (!target || !isSpecialAssignmentTarget(target, state.shellArgv)) {
     return;
   }
-  if (!dynamic && state.outerWrapper) {
-    state.outerWrapper.hasSpecialAssignment = true;
-    return;
+  const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
+  const word = value && shellWordValue(value);
+  const literal =
+    !dynamic &&
+    word?.kind === "literal" &&
+    node.text.startsWith(target + "=") &&
+    node.parent?.type === "program" &&
+    node.parent.namedChildCount === 2 &&
+    node.nextNamedSibling?.type === "command" &&
+    state.wrapperPayloadDepth <= 1 &&
+    ((shell === "bash" && target === "RANDOM" && /^[0-9]+$/u.test(word.value)) ||
+      (shell === "dash" && target === "PS4" && /^[A-Za-z0-9_ .:-]*$/u.test(word.value)));
+  if (target === "PATH" || target === "path") {
+    state.afterPathChange = true;
   }
-  output.risks.push({ kind: "dynamic-assignment", span });
+  if (state.outerWrapper) {
+    state.outerWrapper.assignment = literal ? "literal" : "effect";
+  } else if (!dynamic && !literal) {
+    output.risks.push({ kind: "dynamic-assignment", span });
+  }
 }
 
 function recordShape(node: TreeSitterNode, output: MutableExplanation): void {
@@ -643,6 +663,9 @@ function visitNode(
           step.executableSpan,
           ...parsed.arguments.map((argument) => argument.span),
         ];
+      }
+      if (state.afterPathChange) {
+        step.afterPathChange = true;
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;

@@ -4,7 +4,8 @@ export type ExecCommandSegment = {
   raw: string;
   argv: string[];
   sourceArgv?: string[];
-  wrapperPayload?: ExecCommandSegment[];
+  inspection?: ExecCommandSegment[];
+  shellBinding?: "parsed" | "changed-path";
   resolution: CommandResolution | null;
 };
 

@@ -339,8 +339,8 @@ In allowlist mode:
 - Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
 - The allowlist alone doesn’t cover `NAME=value cmd`, `NAME+=value cmd`, `$((...))`, `${...}`, subscripts, or keyed arrays.
 - Simple reads like `x=$HOME` and unkeyed arrays work.
-- Assignments to `PATH`, `HOME`, `PS4`, Zsh’s `path` or `PROMPT4`, and shell integers like Bash’s `RANDOM`
-  need separate permission. This also applies to automatically exported `BASH_ENV` and `ENV`.
+- Assignments that trigger arithmetic, expand trace text, or change program lookup need separate permission.
+  Automatically exported `BASH_ENV`, `ENV`, or `ZDOTDIR` can change shell startup.
 - The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
@@ -443,10 +443,12 @@ Set `safeBins`, `safeBinTrustedDirs`, and `safeBinProfiles` under `tools.exec.*`
 
 ## Interpreter/runtime commands
 
-When a command needs approval and runs a script or an interpreter, OpenClaw must identify one local script file, so that it
-can detect changes. This works for direct forms such as `python3 script.py`, and for `pnpm exec`, `pnpm node`, `npm exec`,
-and `npx` when they lead to one file. If it cannot find exactly one file, for example for package scripts, inline code, or
-several files, the run is denied. Use a sandbox, a separate host, or an explicit allowlist or full policy instead.
+For script approvals, OpenClaw must identify one local file to check for changes. This works for `python3 script.py`
+and for `pnpm exec`, `pnpm node`, `npm exec`, and `npx` when they resolve to one script. OpenClaw denies requests
+it can’t tie to one file, such as package scripts, inline code, or multiple files. Use a sandbox, a separate host,
+or an explicit allowlist or full policy instead.
+
+If a `PATH` change makes program lookup uncertain, use absolute paths for every executable.
 
 In `mode=auto`, some commands always go to a human instead of the reviewer:
 

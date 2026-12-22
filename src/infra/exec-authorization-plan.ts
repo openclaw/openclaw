@@ -87,7 +87,7 @@ type CommandStepWithSegment = {
 type PlanningContext = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
-  platform?: NodeJS.Platform;
+  platform?: string | null;
 };
 
 const POWERSHELL_NAMES = new Set(["powershell", "pwsh"]);
@@ -113,12 +113,19 @@ function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | 
   }
 }
 
-async function commandSegmentFromStep(
+export async function commandSegmentFromStep(
   step: CommandStep,
   context: PlanningContext,
 ): Promise<ExecCommandSegment> {
   const segment = await commandSegmentFromArgv(step.argv, context);
   segment.raw = step.text;
+  if (
+    step.afterPathChange &&
+    (!step.executable.startsWith("/") ||
+      !segment.resolution?.execution.rawExecutable.startsWith("/"))
+  ) {
+    segment.shellBinding = "changed-path";
+  }
   return segment;
 }
 
@@ -135,7 +142,7 @@ async function commandSegmentFromArgv(
       argv,
       context.cwd,
       context.env,
-      context.platform,
+      normalizePlanningPlatform(context.platform),
     ),
   };
 }
@@ -416,6 +423,20 @@ async function wrapperPayloadPlan(params: {
   ) {
     return null;
   }
+  if (wrapper.step.assignment === "literal") {
+    const child = nestedStepsForWrapper[0];
+    if (
+      !child ||
+      carriedSteps ||
+      params.nestedSteps.length !== 1 ||
+      hasCommandPrelude(child.step)
+    ) {
+      return null;
+    }
+    wrapper.segment.inspection = undefined;
+    wrapper.segment.shellBinding = "parsed";
+    child.segment.inspection = [wrapper.segment];
+  }
   const transport: ExecAuthorizationTransport = {
     kind: "shell-wrapper",
     wrapperSegment: wrapper.segment,
@@ -466,12 +487,12 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const topLevelSteps: CommandStepWithSegment[] = [];
-  const exactWrappers = new Map<string, ExecCommandSegment>();
+  const wrappers = new Map<string, ExecCommandSegment>();
   for (const step of params.explanation.topLevelCommands) {
     const segment = await commandSegmentFromStep(step, params.context);
     topLevelSteps.push({ step, segment });
-    if (step.hasSpecialAssignment && step.id) {
-      exactWrappers.set(step.id, segment);
+    if (step.assignment && step.id) {
+      wrappers.set(step.id, segment);
     }
   }
   const nestedSteps: CommandStepWithSegment[] = [];
@@ -479,11 +500,11 @@ async function planFromExplanation(params: {
     if (step.context === "wrapper-payload") {
       const segment = await commandSegmentFromStep(step, params.context);
       nestedSteps.push({ step, segment });
-      const wrapper = step.parentCommandId && exactWrappers.get(step.parentCommandId);
+      const wrapper = step.parentCommandId && wrappers.get(step.parentCommandId);
       if (wrapper) {
-        (wrapper.wrapperPayload ??= []).push(segment);
+        (wrapper.inspection ??= []).push(segment);
         if (step.id) {
-          exactWrappers.set(step.id, wrapper);
+          wrappers.set(step.id, wrapper);
         }
       }
     }
@@ -507,7 +528,8 @@ async function planFromExplanation(params: {
 
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
-    allowNestedPayload: !blockingRisk && exactWrappers.size === 0,
+    allowNestedPayload:
+      !blockingRisk && (wrappers.size === 0 || topLevelStep?.assignment === "literal"),
     topLevelSteps,
     nestedSteps,
     operators: params.explanation.operators ?? [],
@@ -561,7 +583,7 @@ export async function planShellAuthorization(params: {
       context: {
         cwd: params.cwd,
         env: params.env,
-        platform: normalizePlanningPlatform(params.platform),
+        platform: params.platform,
       },
     });
   } catch (error) {

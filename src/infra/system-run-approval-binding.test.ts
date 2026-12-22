@@ -278,6 +278,35 @@ describe("mutable file operand binding", () => {
   });
 
   afterEach(() => vi.restoreAllMocks());
+  it.runIf(process.platform !== "win32")(
+    "binds an explicit script interpreter after a search path change and refuses an uncertain lookup",
+    async () => {
+      await withTempDir("approval-path-", async (cwd) => {
+        const file = path.join(cwd, "task.sh");
+        await fsp.writeFile(file, "true\n");
+        for (const command of [
+          "bash -c 'PATH=bin\nsh task.sh'",
+          "zsh -c 'path=(bin); sh task.sh'",
+        ]) {
+          expect(
+            await prepareSystemRunMutableFileBinding({
+              command: { kind: "shell", text: command },
+              cwd,
+            }),
+          ).toMatchObject({ ok: false });
+        }
+        const binding = await bind(
+          { kind: "shell", text: "bash -c 'PATH=bin\n/bin/sh task.sh'" },
+          cwd,
+        );
+        expect(scriptPaths(binding)).toEqual([file]);
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
   it("prepares and revalidates executable approval bindings without synchronous filesystem calls", async () => {
     await withTempDir("openclaw-approval-async-", async (cwd) => {
       const executable = path.join(cwd, "approved-command");

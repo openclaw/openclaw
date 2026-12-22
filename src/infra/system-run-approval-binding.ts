@@ -1,5 +1,6 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { segmentsForInspection } from "./command-analysis/risks.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -343,7 +344,8 @@ async function prepareMutableFileBindingsForSegments(params: {
     };
   }
   const ordinaryCommands: string[][] = [];
-  for (const [index, segment] of params.segments.entries()) {
+  const segments = segmentsForInspection(params.segments);
+  for (const [index, segment] of segments.entries()) {
     const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(segment.argv);
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
@@ -365,7 +367,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell source operands",
       };
     }
-    if (SHELL_CWD_MUTATORS.has(executable) && index < params.segments.length - 1) {
+    if (SHELL_CWD_MUTATORS.has(executable) && index < segments.length - 1) {
       return {
         ok: false,
         message: APPROVAL_CWD_CHANGE_DENIED_MESSAGE,
@@ -384,7 +386,21 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
       };
     }
-    ordinaryCommands.push(segment.argv);
+    if (segment.shellBinding === "parsed") {
+      const shell = await resolveSystemRunMutableFileOperandTarget({
+        argv: segment.argv,
+        cwd: params.cwd,
+        shellCommand: null,
+      });
+      if (!shell.ok) {
+        return shell;
+      }
+      if (shell.argvIndex !== null) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+    } else {
+      ordinaryCommands.push(segment.argv);
+    }
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
@@ -395,6 +411,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const executables = await prepareSystemRunExecutableIdentityBinding({
     ...params,
+    segments,
     shellCommand: params.shellCommand ?? true,
   });
   if (!executables.ok) {
@@ -410,13 +427,20 @@ async function prepareMutableFileBindingsForSegments(params: {
 }
 
 export async function prepareSystemRunExecutableIdentityBinding(params: {
-  segments: ExecCommandSegment[];
+  segments: readonly ExecCommandSegment[];
   env?: NodeJS.ProcessEnv;
   cwd?: string;
   shellCommand: boolean;
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
+    if (segment.shellBinding === "changed-path") {
+      return {
+        ok: false,
+        message:
+          "SYSTEM_RUN_DENIED: approval cannot safely bind executable lookup after PATH changes",
+      };
+    }
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
     const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);
     let shellCommandPosition = params.shellCommand;

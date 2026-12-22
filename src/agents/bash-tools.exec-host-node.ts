@@ -171,6 +171,11 @@ async function reviewNodeHostCommand(
   ) {
     throw execHostShared.execDeniedError("exec denied: host=node allowlist miss (ask=off)");
   }
+  if (requiresAsk && approvalAnalysis.unboundExecutableLookup) {
+    throw execHostShared.execDeniedError(
+      "exec denied: cannot safely bind executable lookup after PATH changes",
+    );
+  }
   if (requiresAsk && params.nonInteractiveApproval) {
     const text = `Exec denied (approval_required): ${params.command}`;
     return buildExecApprovalDeniedToolResult(text, prepared.cwd, "approval_required");

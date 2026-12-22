@@ -95,6 +95,7 @@ type NodeApprovalAnalysis = {
   nodeAsk?: ExecAsk;
   inlineEvalHit: InterpreterInlineEvalHit | null;
   autoReviewBlockedByShellStartup: boolean;
+  unboundExecutableLookup: boolean;
   autoReviewEligibility: ReturnType<typeof resolveNodeAutoApprovalEligibility>;
   autoReviewArgv?: string[];
   allowAlwaysPersistence: AllowAlwaysPersistenceDecision;
@@ -548,6 +549,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       nodeApprovalPolicyKnown: false,
       inlineEvalHit,
       autoReviewBlockedByShellStartup: false,
+      unboundExecutableLookup: false,
       autoReviewEligibility: { eligible: false, reason: "SSH commands need one-time approval." },
       allowAlwaysPersistence: { kind: "one-shot", reasons: ["no-reusable-pattern"] },
     };
@@ -698,9 +700,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
-  const autoReviewBlockedByShellStartup = segmentsForInspection(
-    autoReviewBindingEval.segments,
-  ).some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
+  const inspection = segmentsForInspection(autoReviewBindingEval.segments);
   return {
     analysisOk,
     allowlistSatisfied,
@@ -710,7 +710,10 @@ export async function analyzeNodeApprovalRequirement(params: {
     nodeSecurity: params.prepared.execPolicy?.security,
     nodeAsk: params.prepared.execPolicy?.ask,
     inlineEvalHit,
-    autoReviewBlockedByShellStartup,
+    autoReviewBlockedByShellStartup: inspection.some((segment) =>
+      hasPosixShellStartupBeforeInlineCommand(segment.argv),
+    ),
+    unboundExecutableLookup: inspection.some((segment) => segment.shellBinding === "changed-path"),
     autoReviewEligibility,
     allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
       agentId: params.prepared.agentId,

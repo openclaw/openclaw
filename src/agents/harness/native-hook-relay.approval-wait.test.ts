@@ -208,7 +208,16 @@ describe("native hook relay approval wait handling", () => {
     expect(cards[0]!.detail).not.toBe(cards[1]!.detail);
   });
 
-  it("denies when a script operand changes during the permission approval", async () => {
+  const scriptCommands =
+    process.platform === "win32"
+      ? ["sh script.sh"]
+      : [
+          "sh script.sh",
+          "bash -c 'RANDOM=2\nsh script.sh'",
+          "bash -c 'RANDOM=2; sh script.sh'",
+          "bash -c 'RANDOM=2+1\nsh script.sh'",
+        ];
+  it.each(scriptCommands)("denies script drift during approval for %j", async (command) => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-drift-"));
     const script = path.join(cwd, "script.sh");
     try {
@@ -226,7 +235,7 @@ describe("native hook relay approval wait handling", () => {
       const relay = registerRelay({ relayId: "codex-script-drift" });
 
       const response = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
 
@@ -243,7 +252,7 @@ describe("native hook relay approval wait handling", () => {
       await fs.rm(cwd, { recursive: true, force: true });
     }
   });
-  it("does not reuse allow-always after bound script bytes change", async () => {
+  it.each(scriptCommands)("checks script bytes on reuse for %j", async (command) => {
     const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-native-hook-always-"));
     const script = path.join(cwd, "script.sh");
     try {
@@ -255,16 +264,21 @@ describe("native hook relay approval wait handling", () => {
       const relay = registerRelay({ relayId: "codex-script-always" });
 
       const first = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
       expect(JSON.parse(first.stdout).hookSpecificOutput.decision).toEqual({ behavior: "allow" });
 
+      const repeat = await invokeBindingRequest(relay.relayId, { command, cwd });
+      expect(JSON.parse(repeat.stdout).hookSpecificOutput.decision).toEqual({
+        behavior: "allow",
+      });
+      expect(mockCallGatewayTool).toHaveBeenCalledOnce();
       await fs.writeFile(script, "#!/bin/sh\necho changed\n");
       mockCallGatewayTool.mockReset();
       mockCallGatewayTool.mockResolvedValueOnce({ id: "approval-changed", decision: "deny" });
       const second = await invokeBindingRequest(relay.relayId, {
-        command: "sh script.sh",
+        command,
         cwd,
       });
 

@@ -7,7 +7,6 @@ import {
 import { isInterpreterLikeAllowlistPattern } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
-import type { CommandStep } from "./command-explainer/types.js";
 import {
   isDispatchWrapperExecutable,
   resolveDispatchWrapperTrustPlan,
@@ -32,6 +31,7 @@ import {
 import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.types.js";
 import {
   canUseReusableWrapperPayloadCandidates,
+  commandSegmentFromStep,
   isPathScopedExecutableToken,
   planShellAuthorization,
   type ExecAuthorizationPlan,
@@ -75,38 +75,19 @@ function hasShellLineContinuation(command: string): boolean {
   return /\\(?:\r\n|\n|\r)/.test(command);
 }
 
-async function commandStepToPolicySegment(
-  step: CommandStep,
-  params: {
-    cwd?: string;
-    env?: NodeJS.ProcessEnv;
-    platform?: string | null;
-  },
-): Promise<ExecCommandSegment> {
-  return {
-    raw: step.text,
-    argv: step.argv,
-    resolution: await resolveCommandResolutionFromArgv(
-      step.argv,
-      params.cwd,
-      params.env,
-      (params.platform ?? undefined) as NodeJS.Platform | undefined,
-    ),
-  };
-}
-
 async function explainShellPolicySegments(params: {
   command: string;
+  shellArgv?: readonly string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
 }): Promise<ExecCommandSegment[]> {
   try {
-    const explanation = await explainShellCommand(params.command);
+    const explanation = await explainShellCommand(params.command, { shellArgv: params.shellArgv });
     const steps = [...explanation.topLevelCommands, ...explanation.nestedCommands];
     const segments: ExecCommandSegment[] = [];
     for (const step of steps) {
-      segments.push(await commandStepToPolicySegment(step, params));
+      segments.push(await commandSegmentFromStep(step, params));
     }
     return segments;
   } catch {
@@ -766,7 +747,7 @@ async function evaluateAuthorizationPlan(params: {
         context,
       });
       match = evaluation.match;
-      if (!candidate.sourceStep.hasSpecialAssignment || match) {
+      if (!candidate.sourceStep.assignment || match) {
         satisfiedBy = await resolveSegmentSatisfaction({
           match,
           segment,

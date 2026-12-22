@@ -56,6 +56,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "zsh -f -c 'HISTSIZE=6+1; true'",
     "zsh -f -c 'path=(bin); true'",
     "zsh -f -o PROMPT_SUBST -xc 'PROMPT4=trace; true'",
+    "bash -oo errexit allexport -c 'BASH_ENV=/dev/null; true'",
+    "bash -Oo nullglob allexport -c 'ENV=/dev/null; true'",
+    "bash -ac 'ZDOTDIR=profile; true'",
     "bash -ac 'BASH_ENV=/dev/null; true'",
     "bash -o allexport -c 'ENV=/dev/null; true'",
     "zsh -f -oALL_EXPORT -c 'BASH_ENV=/dev/null; true'",
@@ -105,6 +108,11 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -c 'PROMPT4=trace; BASH_ENV=local; true'",
     "bash -a +a -c 'BASH_ENV=local; true'",
     "bash -o allexport +o allexport -c 'BASH_ENV=local; true'",
+    "bash -oo errexit allexport +o allexport -c 'ZDOTDIR=local; true'",
+    "bash -c 'ZDOTDIR=local; true'",
+    "bash -c 'RANDOM=2; true'",
+    "dash -xc 'PS4=label; true'",
+    "bash -o allexport +oo errexit allexport -c 'BASH_ENV=local; true'",
     "bash -ac 'fruit=apple; true'",
   ])("keeps ordinary values eligible across shell option changes: %s", async (command) => {
     expect((await evaluate(command)).allowlistSatisfied).toBe(true);

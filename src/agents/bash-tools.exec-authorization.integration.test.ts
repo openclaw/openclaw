@@ -303,9 +303,17 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).not.toHaveBeenCalled();
   });
 
-  it.skipIf(!python3).each(["stable", "changed", "startup"])(
-    "checks the script inside a wrapper before approved dispatch (%s)",
-    async (scenario) => {
+  it.skipIf(!python3).each([
+    ["stable", "RANDOM=2\n"],
+    ["changed", "RANDOM=2\n"],
+    ["startup", "RANDOM=2\n"],
+    ["stable", "RANDOM=2; "],
+    ["changed", "RANDOM=2; "],
+    ["changed", "RANDOM=2+1\n"],
+    ["lookup", "PATH=bin\n"],
+  ])(
+    "checks the script inside a wrapper before approved dispatch (%s, %j)",
+    async (scenario, prefix) => {
       vi.stubEnv("BASH_ENV", scenario === "startup" ? "/dev/null" : undefined);
       vi.stubEnv("ENV", undefined);
       if (!python3) {
@@ -318,9 +326,11 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
         scenario === "changed" ? () => fs.writeFileSync(script, "print(2)\n") : undefined,
       );
       const result = await tool(reviewer(), "ask", [path.dirname(python3)]).execute("script", {
-        command: "bash -c 'RANDOM=2\npython3 task.py'",
+        command: "bash -c '" + prefix + "python3 task.py'",
       });
-      if (scenario === "startup") {
+      if (scenario === "lookup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+      } else if (scenario === "startup") {
         expect(callGatewayTool).not.toHaveBeenCalled();
         expect(result.content).toContainEqual(
           expect.objectContaining({

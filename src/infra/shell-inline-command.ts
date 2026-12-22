@@ -135,19 +135,21 @@ export function createPosixShellOptionNormalizer(
 
 const POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES = new Set(["ksh", "mksh", "yash", "zsh"]);
 
-function countSeparateValueOptionChars(token: string, shell: string): number {
+function countSeparateValueOptionChars(
+  token: string,
+  shell: string,
+  visit?: (flag: string, offset: number, attached?: string) => void,
+): number {
   const attachedValues = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell);
   let count = 0;
   for (let index = 1; index < token.length; index += 1) {
-    const char = token[index];
-    if (char === "o") {
-      if (attachedValues) {
-        return index === token.length - 1 ? count + 1 : count;
-      }
-      count += 1;
-      continue;
+    const char = token.charAt(index);
+    if (char === "o" && attachedValues && index + 1 < token.length) {
+      visit?.(char, count, token.slice(index + 1));
+      break;
     }
-    if (char === "O" && !attachedValues) {
+    visit?.(char, count);
+    if (char === "o" || (char === "O" && !attachedValues)) {
       count += 1;
     }
   }
@@ -348,6 +350,10 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
+function isAutoExportOption(name: string | undefined): boolean {
+  return name?.replaceAll("_", "").toLowerCase() === "allexport";
+}
+
 export function hasPosixAutoExportBeforeInlineCommand(argv: readonly string[]): boolean {
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const normalizeOption = createPosixShellOptionNormalizer(argv);
@@ -357,20 +363,23 @@ export function hasPosixAutoExportBeforeInlineCommand(argv: readonly string[]): 
     if (token === "--" || !/^[+-]/u.test(token)) {
       break;
     }
-    const advance = advancePosixInlineOptionScan(token, shell);
-    let flags = token;
-    let option: string | undefined;
-    const optionIndex = token.indexOf("o", 1);
+    let advance;
     if (token.startsWith("--")) {
-      option = token.slice(2);
-    } else if (optionIndex > 0) {
-      if (POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)) {
-        flags = token.slice(0, optionIndex);
+      if (isAutoExportOption(token.slice(2))) {
+        enabled = true;
       }
-      option = advance > 1 ? argv[i + 1] : token.slice(optionIndex + 1);
-    }
-    if (/^[+-][^-]*a/u.test(flags) || option?.replaceAll("_", "").toLowerCase() === "allexport") {
-      enabled = token[0] === "-";
+      advance = advancePosixInlineOptionScan(token, shell);
+    } else {
+      advance =
+        1 +
+        countSeparateValueOptionChars(token, shell, (flag, offset, attached) => {
+          if (
+            flag === "a" ||
+            (flag === "o" && isAutoExportOption(attached ?? argv[i + 1 + offset]))
+          ) {
+            enabled = token[0] === "-";
+          }
+        });
     }
     if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
       return enabled;
