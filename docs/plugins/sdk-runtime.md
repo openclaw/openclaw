@@ -94,21 +94,21 @@ const unsubscribe = onResourceProfileChange((nextProfile) => {
 api.lifecycle.onDispose(unsubscribe);
 ```
 
-The value is `standard` before Gateway initialization and in standalone commands. Changing `gateway.resources.profile` requires a Gateway restart. Under `lean`, a plugin can defer optional startup and retire idle resources, but must keep watches, accepted operations, and durable maintenance.
+Changing `gateway.resources.profile` needs a Gateway restart. Under `lean`, defer optional startup and release idle resources. Keep watches, accepted operations and durable maintenance.
 
 ## Settled agent lifecycle events
 
-Use `api.agent.events.registerAgentEventSubscription` with `streams: ["lifecycle"]` and `phases: ["end", "error"]` to observe run outcomes. `data.executionSettled === true` marks the final outcome across fallback attempts; `agent_end` fires per attempt. Settlement does not imply reply delivery.
+Subscribe through `api.agent.events.registerAgentEventSubscription` with `streams: ["lifecycle"]` and `phases: ["end", "error"]`. Each attempt emits `agent_end`. `data.executionSettled === true` marks the final outcome across fallbacks. Delivery can still fail.
 
 From `openclaw/plugin-sdk/agent-lifecycle`, `isAgentLifecycleYieldedWaiting(data)` identifies a parent still waiting, and `resolveAgentRunLifecycleTerminalFacts({ phase, data })` classifies success, failure, cancellation, and timeout. Match the session and run identity before updating plugin state.
 
 ## Exec approval waits
 
-When a Gateway-host exec waits for approval, the `lifecycle` stream publishes `phase: "waiting-approval"` with `approvalId`, `toolCallId`, `command`, and `host`, then `phase: "approval-resolved"` with `approvalId` and `toolCallId`. Show that command instead of rebuilding it from `tool` events. With `payload: "metadata"`, strings longer than 256 characters are dropped. Narration-mode subscribers receive no `command`.
+When a Gateway-host exec waits for approval, the `lifecycle` stream publishes `phase: "waiting-approval"` with `approvalId`, `toolCallId`, `command`, and `host`, then `phase: "approval-resolved"` with `approvalId` and `toolCallId`. With `payload: "metadata"`, strings longer than 256 characters are dropped. Narration-mode subscribers receive no `command`.
 
 ## Reply session initialization conflicts
 
-Use `isReplySessionInitConflictError(error)` from `openclaw/plugin-sdk/reply-runtime` to recognize an exhausted initialization conflict. Send a busy notice or record the suppression before completing the inbound event; if the notice fails, keep the event retryable.
+Detect exhausted conflicts with `isReplySessionInitConflictError(error)` from `openclaw/plugin-sdk/reply-runtime`. Before completing the inbound event, record suppression or send a busy notice. If delivery fails, keep the inbound event retryable.
 
 ## Module loading and host identity
 
@@ -118,14 +118,14 @@ Use `api.logger` for logs, `createStreamFn`/`wrapStreamFn` or your own fetch wra
 
 ## Session forks
 
-A fork is a hidden agent run on a copy of a session's conversation. `forkSession` and `runForkedTurn` reuse the session's system prompt, tools, thinking setting, and history, so the provider can serve its cached prefix. Check the returned cache-read usage; compaction, images, and payload hooks can prevent reuse.
+`forkSession` and `runForkedTurn` run a prompt against a hidden copy of a conversation. They reuse the system prompt, tools, thinking setting and history, so providers can often reuse the prompt cache.
 
 - Every session tool stays listed, but the fork runs only the client tools it was given. Other calls return a result such as `exec is not available in this background run.`
 - A tool-free fork whose request carries a provider-hosted tool fails before sending, except on OpenAI Responses, Chat Completions, and Anthropic Messages.
 - The model is locked: no fallbacks and no transient retries. The one exception is described under [forked turns](#forked-turns-with-plugin-tools).
-- It stops on the caller's signal or timeout, a Gateway restart drain, or a reset, replacement, or deletion of the source session. It never writes the source transcript, appears in the Control UI, or delivers a reply.
+- It stops on your signal or timeout, a Gateway restart, or a reset, replacement, or deletion of the source session. It never writes the source transcript, appears in the Control UI, or delivers a reply.
 
-Conversation access is required: through capability review when the manifest declares `contracts.conversationAccess: ["read"]`, or `plugins.entries.<id>.hooks.allowConversationAccess` (on by default only for bundled plugins). The caller also needs `sessions.get` read access. Tool policy is checked as the anchored turn's requester; owner status comes from the caller.
+Require conversation access through reviewed `contracts.conversationAccess: ["read"]` or `plugins.entries.<id>.hooks.allowConversationAccess` (default only for bundled plugins). Require caller `sessions.get` access. Check tool policy as the anchored requester, taking owner status from the caller.
 
 A session on a CLI backend's subscription login (for example `claude-cli`) forks through that CLI when supported. Otherwise it runs in a fresh CLI session on the same account without prompt-cache reuse, subject to the [history account boundary](/gateway/cli-backends#history-account-boundaries) and [CLI image limits](/gateway/cli-backends#images). A fork that grants plugin tools or sets `maxTokens` uses the direct provider route.
 
@@ -165,7 +165,7 @@ if (result.status === "refused") {
 - `through.sessionId` must be the current session id. `outcome.source` reports the `sessionId` and `lifecycleRevision` the fork read.
 - The fork uses the anchored turn's model; another `provider`/`model` follows the subagent override policy. Forks of one plugin run one at a time on the `plugin:<id>` lane.
 - When the chat's model runs only in a plugin agent runtime (for example an ACP agent's own models) and no `provider`/`model` was passed, `runForkedTurn` runs on the agent's default model instead. If there is no default model, or it also runs only in a plugin agent runtime, the call rejects before any model call with an error naming both models.
-- Model selection and authorization failures (an unusable model, or a model the caller may not use) make the call reject before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
+- A model that is unusable or not allowed makes the call reject before any model call; `onSettled` does not run. Failures during the run, including provider errors, reach `onSettled`.
 - `onSettled` receives `{ runId, source?, model, fallback?, ok: true, text? }` or `{ runId, source?, model, fallback?, ok: false, error, cancelled }`. `model` is the `{ provider, model }` the fork ran on; `fallback` is `"runtime-only-chat-model"` when it ran on the agent's default model for that reason; its return value becomes `value` in `{ status: "settled", runId, value }`. If the plugin unloads first, the call rejects and `onSettled` does not run. A plugin reload waits for in-flight forks.
 - Tools inside the fork see `toolContext.backgroundRun` (`{ sourceSessionKey, ownerPluginId }`).
 
@@ -232,15 +232,13 @@ Use `createPluginRuntimeStore` to keep the runtime reference for use outside `re
   </Step>
 </Steps>
 
-Prefer `pluginId` over the lower-level `key`, which is for plugins that need several runtime slots.
+Use `pluginId` unless you need multiple slots per plugin (`key`).
 
-Each plugin instance has its own store slot. Gateway-hosted turns reuse the Gateway's instance of an unchanged plugin. Plugins the Gateway lacks or configures differently load a separate instance.
-
-The GitHub publication service's opaque-requester and synchronous methods are deprecated in favor of V2 methods; see [GitHub publication migration](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations).
+The deprecated opaque-requester and synchronous GitHub publication methods are replaced by [V2 methods](/plugins/sdk-migration/how-to-migrate#await-github-publication-operations).
 
 ## Plugin lifecycle and cleanup
 
-Native plugins run in the Gateway process and are not sandboxed. `plugins.allow` permits loading without verifying source provenance. Retiring an instance stops new calls and gives admitted ones a bounded window to finish.
+Native plugins run unsandboxed in the Gateway. `plugins.allow` permits loading without verifying provenance.
 
 | Field                                         | Purpose                                                                                                                                                      |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -249,15 +247,15 @@ Native plugins run in the Gateway process and are not sandboxed. `plugins.allow`
 | `api.lifecycle.runInBackgroundContext(run)`   | See [Instance-bound background context](#instance-bound-background-context).                                                                                 |
 | `api.lifecycle.registerRuntimeLifecycle(...)` | Register cleanup for plugin-owned host state.                                                                                                                |
 
-These fields are optional in the SDK type; feature-detect them. `onDiagnosticEvent` and `onInternalDiagnosticEvent` subscriptions are removed automatically.
+Feature-detect these optional fields. OpenClaw removes `onDiagnosticEvent` and `onInternalDiagnosticEvent` subscriptions automatically.
 
-Release your own timers, listeners, sockets, watchers, and child processes in `onDispose` or the service's `stop()`, and set stored handles to `undefined`, because Node can keep an old module's variables after replacement.
+In `onDispose` or service `stop()`, release your timers, listeners, sockets, watchers and child processes, and set their handles to `undefined`.
 
-Gateway stop and restart keep plugin session state and run cleanup hooks with reason `restart`. Disabling or removing a plugin deletes that state.
+Gateway stops and restarts preserve plugin session state and call cleanup hooks with `restart`. Disabling or removing a plugin deletes its state.
 
 ### Reload-safe plugins
 
-By default, `openclaw plugins reload` waits for running turns that used the plugin, and a long turn can make it time out and roll back. With `reload.turnHandover` in `openclaw.plugin.json`, each turn stops at its next model step, the plugin is swapped, and the turn continues on the new version:
+By default, `openclaw plugins reload` waits for turns using the plugin. Long turns can trigger timeout and rollback. Set `reload.turnHandover` in `openclaw.plugin.json` to pause each turn at its next model step and resume on the new version.
 
 ```json
 {
@@ -275,13 +273,15 @@ Declare it for new plugins and any plugin that meets these rules:
 
 A long tool call still delays handover, and a turn hands over only when every replaced plugin it uses declares the field. If the new version drops the turn's context engine, the turn ends with an error. Reload status names the plugins that kept a turn waiting.
 
-A reload validates metadata and config, waits for in-flight work, stops services and channels, runs `gateway_stop`, sends `cleanup` callbacks `reason: "restart"`, and registers the new instance. A timeout keeps the old instance, and failed registration restores the previous code and config. A plugin cannot reload itself from its own active call.
+If a reload times out, the old version keeps running. If the new version fails to register, OpenClaw restores the previous code and config. A plugin cannot reload itself from one of its own calls. Cleanup hooks receive `reason: "restart"`.
 
-Plugins can declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) when each generation owns its registration, services, state, and cleanup. Both generations must opt in. New work moves to the successor while admitted turns finish on the predecessor. Shared module globals and exclusive ports are unsafe.
+To let old and new versions run side by side during a reload, declare [`generationOverlap: true`](/plugins/manifest#generation-overlap) in both. Each version must own its registrations, services, state and cleanup. Avoid shared module globals and exclusive ports.
+
+If versions share a resource, omit `generationOverlap` and register `retireBuild({ packageVersion })` through `api.lifecycle.registerRuntimeLifecycle`. The new version uses it to close the previous version's resources. It does not run for same-version reloads. After a timeout, retry when cleanup finishes. Restart the Gateway if cleanup fails or the host or the new version lacks support.
 
 ### Plugin value boundary
 
-Hook results, tool results, stream events, and SessionManager append payloads cross the plugin boundary by reference. Do not mutate a value, including nested objects and byte buffers, after handing it to the host. Tool arguments, tool results, and transcript text are not secret-masked.
+The host receives hook and tool results, stream events and SessionManager append payloads by reference. Never mutate them afterward, including nested objects and byte buffers. Tool arguments, results and transcript text can expose secrets.
 
 - `before_tool_call` inputs and approval parameters are detached snapshots.
 - `before_prompt_build` and `agent_turn_prepare` receive frozen transcript payloads. Return contribution fields instead; see the [prompt-hook migration](/plugins/sdk-migration#prompt-hook-history-is-read-only).
@@ -289,13 +289,13 @@ Hook results, tool results, stream events, and SessionManager append payloads cr
 
 ### Handle native client errors
 
-Attach an `error` listener before connecting any long-lived client that emits error events, including `pg.Client` and `pg.Pool`. A `try`/`catch` around queries does not catch errors emitted while idle, and an unhandled emitter error can terminate the Gateway.
+Before connecting long-lived error emitters such as `pg.Client` and `pg.Pool`, attach an `error` listener. Query `try`/`catch` misses idle errors, which can terminate the Gateway.
 
-In the listener, log without throwing, mark affected tools unavailable, and replace the client. Services can call `ctx.serviceHealth?.reportFailure(error)`, then `clearFailure()` after recovery; see [service health reporting](/plugins/sdk-runtime/gateway-and-nodes#gateway-service-events). Release the client in `api.lifecycle.onDispose(...)` or `stop()`. A PostgreSQL disconnect can emit `57P01` and then an uncoded termination error.
+Log without throwing, disable affected tools and replace the client. Services can call `ctx.serviceHealth?.reportFailure(error)` and [`clearFailure()` after recovery](/plugins/sdk-runtime/gateway-and-nodes#gateway-service-events). Release clients in `api.lifecycle.onDispose(...)` or `stop()`.
 
 ### Instance-bound background context
 
-`api.lifecycle.runInBackgroundContext<T>(run: () => T): T` runs the callback immediately, detached from the calling turn but bound to the plugin instance. Use it to install timers, watchers, and listeners, and to deliver each background callback. Return async work so the instance keeps it until it settles. `onDispose` runs without waiting for it, so cleanup can stop it. New calls reject after admission closes, unless `generationOverlap: true` applies.
+`api.lifecycle.runInBackgroundContext<T>(run: () => T): T` runs immediately under the plugin instance, detached from the turn. Use it to set up timers, watchers and listeners, and inside each callback. Return async work so OpenClaw can wait for it. New calls fail once the instance is closing, unless `generationOverlap: true` applies.
 
 ### Background session notices
 
@@ -320,11 +320,11 @@ const result = await api.runtime.system.postSessionNotice({
 - The result is `{ status: "posted", delivered }` or `{ status: "failed", stage: "delivery" | "transcript", error }`. A failed send writes no row; retry with the same `idempotencyKey`.
 - The call throws if the plugin unloads. A send queued across a Gateway restart goes out only if the plugin is still enabled.
 
-`await api.runtime.agent.session.createSessionEntryListReader({ agentId, storePath, env? })` returns a function that reads `{ entries, assertCurrent }` from a session store. Entries are immutable. `assertCurrent` checks source identity, not access.
+`await api.runtime.agent.session.createSessionEntryListReader({ agentId, storePath, env? })` returns a function that reads `{ entries, assertCurrent }` from a session store. Entries are immutable. `assertCurrent` checks the source, not access.
 
 ### Memory runtime replacement
 
-Memory runtimes may implement `prepareReload({ retireRuntime, retiringEmbeddingProviders })` returning `drain()` (optionally `{ errors }`) and `resume()`. Block new managers whose embedding adapter objects are retiring, and never publish from them into a replacement's caches. Without this hook, OpenClaw calls `closeAllMemorySearchManagers`, when provided.
+Memory runtimes can expose `prepareReload({ retireRuntime, retiringEmbeddingProviders })` returning `drain()` (optionally `{ errors }`) and `resume()`. Do not create managers or fill caches from the retiring embedding adapters. Without this hook OpenClaw calls `closeAllMemorySearchManagers` if available.
 
 ## Storage helpers
 
@@ -344,11 +344,11 @@ Memory runtimes may implement `prepareReload({ retireRuntime, retiringEmbeddingP
 | `resolveDatabaseEngineInput(config)`                                                                                 | `database-engine-runtime`        | External stores follow `database.engine`.                                                                             |
 | `openEngineStore`                                                                                                    | `database-engine-worker-runtime` | Open PostgreSQL connections.                                                                                          |
 
-Unscoped writes and schema changes invalidate all write tokens. Tokens never grant effect authority.
+Unscoped writes and schema changes invalidate all write tokens. Tokens grant no permission.
 
 The deprecated `withOpenClawAgentDatabaseRuntime` and `withOpenClawAgentDatabaseAsync` work through 2026-12-31 and are removed in the first January 2027 stable release; see the [SQLite migration guide](/plugins/sdk-migration/sqlite-async#debug-proxy-capture-and-raw-sqlite).
 
-`openclaw database port` and the built-in backup and restore cover only the families in the [PostgreSQL support matrix](/gateway/postgresql#support-matrix); private PostgreSQL stores need their own. See [Database engine adapters](/plugins/sdk-overview/infrastructure#database-engine-adapters-experimental). A worker created outside core transports, such as with `createCpuTrackedWorker`, opens its own pool, reported as `openclaw.postgres.pool.self-root` and `postgresPoolSelfRootCount`.
+`openclaw database port` and the built-in backup and restore cover only the families in the [PostgreSQL support matrix](/gateway/postgresql#support-matrix); private PostgreSQL stores need their own. See [Database engine adapters](/plugins/sdk-overview/infrastructure#database-engine-adapters-experimental). A worker you create yourself, such as with `createCpuTrackedWorker`, opens its own connection pool.
 
 <a id="browser-meeting-transport-builders" />
 <a id="browser-meeting-configuration" />
@@ -380,19 +380,20 @@ For the optional participation methods on `MeetingSessionRuntime`, supply `parti
 
 ## Worker providers
 
-See [worker providers](/plugins/sdk-overview/capabilities#worker-providers) for the full contract. Call the supplied `assertCurrent()` in `provision` and `prepareProvision` after awaited preparation and right before an allocation, checkpoint fork, or adoption, together with `project.assertCurrent()` when preparing a project. Never serialize or persist it. Teardown must still settle an owned lease after the run ends.
+See [worker providers](/plugins/sdk-overview/capabilities#worker-providers) for the full contract.
 
-Grants may include `nodeBootstrap.linuxToolchainSetup`, a credential-free POSIX script that prepares Node. Run it only for Linux targets; macOS and Windows use the image's Node.
-
-Project preparation can return `recipePreparation` diagnostics (up to 16 KiB of output); `recordRecipePreparation` records them before a recipe rejects. A `captureSkipped` reason means setup failed best effort: continue enrollment but skip checkpoint capture.
+- In `provision` and `prepareProvision`, call the supplied `assertCurrent()` after awaited preparation and right before an allocation, checkpoint fork, or adoption. When preparing a project, also call `project.assertCurrent()`. Never store it.
+- Teardown must still settle an owned lease after the run ends.
+- Grants may include `nodeBootstrap.linuxToolchainSetup`, a credential-free POSIX script that prepares Node. Run it only for Linux targets; macOS and Windows use the image's Node.
+- Project preparation can return `recipePreparation` diagnostics (up to 16 KiB of output); `recordRecipePreparation` records them before a recipe rejects. A `captureSkipped` reason means setup failed: continue enrollment but skip checkpoint capture.
 
 ### Worker provisioning status
 
-Call `options.reportStartStatus` during provisioning to publish snapshot or cold-start facts, shown as `startStatus`. Report capture progress only when capture is claimed. Set `startupPhase` to `allocating`, `booting`, `preparing-repository`, `enrolling`, `starting`, or `saving` when that work starts, and keep `mode`, `reason`, and `phase` for older clients.
+Publish snapshot or cold-start facts as `startStatus` through `options.reportStartStatus`. As each phase starts, set `startupPhase` to `allocating`, `booting`, `preparing-repository`, `enrolling`, `starting` or `saving`. Keep `mode`, `reason` and `phase` for older clients.
 
 ## Setup secret egress
 
-Worker providers can implement `runSetupCommand` to run repository-binding lifecycle commands over their lease transport. Recheck the supplied authority guard after awaits and before launch. Return `undefined` to use the normal node tunnel, but reject on a protected transport error.
+Worker providers can run repository setup commands over their own connection through `runSetupCommand`. Recheck authority after awaits and before launch. Return `undefined` to use the normal node tunnel, and reject on transport errors.
 
 The private official-plugin entrypoint `openclaw/plugin-sdk/secret-egress-runtime` exports `withSetupSecretEgress(options, run)` and `withConfiguredModelEgress`. Setup options need a job-owned `AbortSignal` and a map of environment names to shared-store SecretRefs:
 
@@ -429,17 +430,17 @@ Both errors come from `openclaw/plugin-sdk/agent-harness-runtime`. Return them a
 | `AgentHarnessModelRequestPolicyError`    | The harness confirmed a deployment model-request gate refusal. Stops credential and model fallback and shows fixed operator guidance. Not for ordinary upstream 401/403 or an unverified code.                                                                                          |
 | `AgentHarnessRuntimeUpdateRequiredError` | The harness runtime is too old for the requested model. The message must name the update. The failure notice records `harness_update_required`, and Control UI offers **Start a new session** on the OpenClaw harness to perform the update. OpenClaw never updates the runtime itself. |
 
-The harness host's `preparedEnvironment()` returns non-secret execution facts. When `hostExecutionRequired` is true, use the host's `createToolSurfaceAsync()` execution tools instead of a native shell environment overlay; the host binds credential selection at child launch and tool overrides cannot replace it.
+The harness host's `preparedEnvironment()` returns non-secret execution facts. When `hostExecutionRequired` is true, use the execution tools from the host's `createToolSurfaceAsync()` instead of a native shell. Tool overrides cannot replace the credentials the host selects.
 
 ## Other helpers
 
 <a id="decision-model-runtime" />
 
-**Decision model runtime.** `api.runtime.decisions` is an optional capability for small typed Choice, ordered Score, and Boolean-probability batches. Retained handles reject after the consumer retires. See [decision models](/plugins/sdk-overview/capabilities#decision-models-contract-version-1).
+**Decision model runtime.** `api.runtime.decisions` is an optional capability for small typed Choice, ordered Score, and Boolean-probability batches. See [decision models](/plugins/sdk-overview/capabilities#decision-models-contract-version-1).
 
 <a id="bounded-stale-reads" />
 
-**Bounded stale reads.** `createStaleWhileRevalidateCache` from `openclaw/plugin-sdk/collection-runtime` coalesces refreshes, bounds entries and loads, and returns `{ value, stale }`. The load callback receives the previous value or `undefined`. `allowStale: false` waits for freshness, `refresh: true` replaces an older load, and `clear()` drops pending results. Include the owning identity in cache keys and check each caller's access before returning a result.
+**Bounded stale reads.** `createStaleWhileRevalidateCache` from `openclaw/plugin-sdk/collection-runtime` returns `{ value, stale }` and shares refreshes between callers. The load callback receives the previous value or `undefined`. `allowStale: false` waits for a fresh value, `refresh: true` replaces an older load, and `clear()` drops pending results. Include the owner in cache keys and check each caller's access before returning a result.
 
 <a id="runtime-schema-validation" />
 

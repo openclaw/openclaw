@@ -1,6 +1,4 @@
-import path from "node:path";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
-import { MATERIALIZED_SANDBOX_DOCS } from "../../shared/sandbox-workspace-paths.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { computeSandboxConfigHash } from "./config-hash.js";
 import { SANDBOX_DOCKER_CREATE_ARGS_EPOCH } from "./constants.js";
@@ -109,7 +107,6 @@ type EnsureSandboxContainerParams = {
   agentWorkspaceDir: string;
   skillsWorkspaceDir?: string;
   readOnlyResourceMounts?: Array<{ hostPath: string; containerPath: string }>;
-  beforeCreate?: () => Promise<void>;
   cfg: SandboxConfig;
   requireCurrentConfig?: boolean;
 };
@@ -330,10 +327,6 @@ async function ensureSandboxContainerLifecycle<T>(
               containerName: containerId,
               plan: mountPlan,
               mounts: state.mounts,
-              deferredResourceTarget: path.posix.join(
-                params.cfg.docker.workdir,
-                MATERIALIZED_SANDBOX_DOCS,
-              ),
             });
         if (
           mounts === "protected-mounts-added" &&
@@ -357,8 +350,6 @@ async function ensureSandboxContainerLifecycle<T>(
         }
       }
       if (!isHot) {
-        params.assertCurrent?.();
-        await params.beforeCreate?.();
         params.assertCurrent?.();
         phases.mark("attempt.setup.sandbox.backend.container_replace");
         const removed = await execContainer(engine, ["rm", "-f", containerId], {
@@ -412,11 +403,6 @@ async function ensureSandboxContainerLifecycle<T>(
     return prepare ? await prepare(allocation) : allocation;
   };
   if (!hasContainer) {
-    if (!state.exists) {
-      params.assertCurrent?.();
-      await params.beforeCreate?.();
-      params.assertCurrent?.();
-    }
     if (params.workspaceSource === "managed-worktree" || needsSetupReservation) {
       params.assertCurrent?.();
       phases.mark("attempt.setup.sandbox.backend.registry_reserve");

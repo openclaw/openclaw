@@ -18,7 +18,7 @@ const catalog = {
       restoreChat: "Restore the chat that started this automation or recreate it in another chat.",
       deliveryFailed: "{name} finished, but delivery failed",
       notStarted: "{name} couldn’t start",
-      continueTask: "Send a message to continue.",
+      taskWaiting: "A task needs your input.",
       automationFailed: "An automation failed",
       automationIncomplete: "{name} couldn’t finish all its checks",
       incomplete: "Results may be incomplete. Review the missing items in Automations.",
@@ -42,7 +42,8 @@ const catalog = {
       resendImages: "Send the missing images again.",
       helperResult: "A helper’s result couldn’t reach this chat",
       openHelper: "Open the helper’s chat in Codex to see the result.",
-      askHelper: "Send a message to get the saved update.",
+      taskSaved: "Task update saved.",
+      viewTaskUpdate: "View update",
       backgroundResult: "OpenClaw couldn’t deliver a background task’s result",
       restoreAccess:
         "The person who started the task lost access. Ask an admin to restore it, then start the task again.",

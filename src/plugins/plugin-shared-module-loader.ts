@@ -83,7 +83,7 @@ export function bindSharedPluginModuleLoader(params: {
   const { instance, cache, loader } = params;
   const { root, digest, warning } =
     params.preparedIdentity ??
-    (params.source
+    (params.source && !isEmbeddedStandaloneModule(params.sourcePath)
       ? captureBundledPluginRuntimeIdentity(instance.pluginId, params.rootDir)
       : captureBundledEntryIdentitySync(params.rootDir, params.sourcePath));
   if (warning !== undefined) {

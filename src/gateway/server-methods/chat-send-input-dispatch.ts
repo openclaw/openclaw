@@ -34,7 +34,7 @@ import { resolveChatAbortDiagnosticReason } from "../chat-abort-diagnostics.js";
 import { acceptGatewayDeviceSourceAuthority } from "../device-revocation.js";
 import {
   captureChatRunRecoveryStart,
-  captureQueuedOperatorRecoverySource,
+  captureOrdinaryOperatorRecoverySource,
 } from "../operator-run-recovery-source.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../operator-tool-gateway-authority.js";
 import { readQueuedChatInputAdmission } from "../queued-chat-input-admission.js";
@@ -67,6 +67,7 @@ import {
 } from "./chat-send-retry-comparison.js";
 import { createChatSendSessionInitialization } from "./chat-send-session-binding.js";
 import { prepareAndAdmitChatSend } from "./chat-send-setup.js";
+import type { ChatSendStorage } from "./chat-send-storage.js";
 import { prepareChatSendUserTurn } from "./chat-send-user-turn.js";
 import { createChatSendPendingInputAdmission } from "./chat-send-work-admission.js";
 import { prepareChatSendAckTiming } from "./chat-server-timing.js";
@@ -83,7 +84,7 @@ export async function handleChatSendWithStorage(
   onAdmissionOwned?: () => Promise<boolean>,
   externalAuthorityAdmission?: ChatSendExternalAuthorityAdmission,
   options?: ChatSendInternalOptions,
-  storage?: { release(): void; retain(): void },
+  storage?: ChatSendStorage,
 ): Promise<void> {
   const { req, respond, context, client, hasCurrentClientAuthority, sessionMutationCommitGuard } =
     handlerOptions;
@@ -418,7 +419,7 @@ export async function handleChatSendWithStorage(
           ...pendingAdmission,
           recoverySource: client?.internal?.agentToolCaller?.workerMessageOwner
             ? undefined
-            : captureQueuedOperatorRecoverySource(admission.operatorAuthority),
+            : captureOrdinaryOperatorRecoverySource(admission.operatorAuthority),
         }),
       );
       stagePhase?.finish();
@@ -736,6 +737,7 @@ export async function handleChatSendWithStorage(
         chatSendTiming,
       },
       turn: preparedUserTurn,
+      trackTitle: storage?.trackTitle,
       userTurn: {
         ...userTurn,
         persist: persistGatewayUserTurnTranscript,

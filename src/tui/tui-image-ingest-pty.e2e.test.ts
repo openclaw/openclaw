@@ -429,7 +429,7 @@ it("waits for an in-flight Ctrl+V clipboard image read before submitting Enter",
   });
 }, 30_000);
 
-it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion", async (context) => {
+it("restores unsent text and ignores the late image path when Esc cancels a paste", async (context) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-osc-cancel-"));
   context.onTestFinished(async () => {
     await rm(dir, { recursive: true, force: true });
@@ -453,6 +453,8 @@ it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion
     onTimeout: () => new Error("timed out waiting for OSC 5522 cancelable text read request"),
   });
 
+  await fixture.write("Describe this\rMore detail\rfresh draft");
+  await fixture.row((row) => row.includes("fresh draft"));
   await fixture.write("\u001b");
   await fixture.row((row) => row.includes("canceled pending image attachment"));
 
@@ -462,10 +464,10 @@ it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion
   );
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
-  await fixture.write("fresh draft\r");
+  await fixture.write("\r");
   const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
   const payload = entry.payload as { message?: unknown; attachments?: unknown };
-  expect(payload.message).toBe("fresh draft");
+  expect(payload.message).toBe("Describe this\nMore detail\nfresh draft");
   expect(payload.attachments).toBeUndefined();
 }, 30_000);
 
@@ -580,7 +582,11 @@ it("includes pending OSC 5522 text in the submitted draft for both non-empty and
   expect((second.payload as { message?: unknown }).message).toBe("fresh paste only");
 }, 30_000);
 
-it("keeps typing after a deferred Enter out of the first submission", async (context) => {
+it("keeps text and images pasted after a deferred Enter in the next draft", async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-draft-"));
+  context.onTestFinished(() => rm(dir, { recursive: true, force: true }));
+  const pngPath = path.join(dir, "second.png");
+  await writeFile(pngPath, TINY_PNG);
   const fixture = await imageFixture(context);
 
   await fixture.write("\u001b[?5522;2$y");
@@ -594,7 +600,7 @@ it("keeps typing after a deferred Enter out of the first submission", async (con
 
   await fixture.write("\r");
   await fixture.frame((rows) => !rows.some((row) => row.includes("Describe this")));
-  await fixture.write("SECOND DRAFT");
+  await fixture.write(`SECOND DRAFT\u001b[200~${pngPath}\u001b[201~`);
   await fixture.row((row) => row.includes("SECOND DRAFT"));
 
   await fixture.write("\u001b]5522;type=read:status=OK:id=oc-1\u001b\\");
@@ -642,5 +648,5 @@ it("keeps typing after a deferred Enter out of the first submission", async (con
   );
   const secondPayload = second.payload as { message?: unknown; attachments?: unknown };
   expect(secondPayload.message).toBe("SECOND DRAFT");
-  expect(secondPayload.attachments).toBeUndefined();
+  expect(secondPayload.attachments).toEqual([expect.objectContaining({ fileName: "second.png" })]);
 }, 30_000);

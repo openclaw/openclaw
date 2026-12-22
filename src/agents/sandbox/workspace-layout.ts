@@ -34,9 +34,6 @@ const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
 
 export type PreparedTemporarySkills = {
   mountPlan: SandboxMountPlan;
-  finalizeMountPlan?: (
-    readOnlyResourceMounts: SandboxMountPlanInput["readOnlyResourceMounts"],
-  ) => Promise<SandboxMountPlan>;
   sync: () => Promise<void>;
 };
 
@@ -179,32 +176,7 @@ export async function ensureSandboxWorkspaceLayout(
     prepareSandboxMountSources(mountSources(skillsDir), assertCurrent, guard?.stateOwnerPath);
   const namespace = params.dockerNamespace;
   let mountPlan: SandboxMountPlan | undefined;
-  let buildProtectedMountPlan:
-    | ((
-        skillsDir: string,
-        finalReadOnlyResourceMounts: SandboxMountPlanInput["readOnlyResourceMounts"],
-      ) => Promise<SandboxMountPlan | undefined>)
-    | undefined;
   if (temporarySkillsDir) {
-    buildProtectedMountPlan = async (
-      skillsDir: string,
-      finalReadOnlyResourceMounts: SandboxMountPlanInput["readOnlyResourceMounts"],
-    ) => {
-      const plan = await prepareSandboxMounts(
-        {
-          ...mountSources(skillsDir),
-          namespace,
-          binds: cfg.docker.binds,
-          tmpfs: cfg.docker.tmpfs,
-          readOnlyResourceMounts: finalReadOnlyResourceMounts,
-        },
-        assertCurrent,
-        guard?.stateOwnerPath,
-      );
-      return protectsTemporarySkills(plan, cfg.docker.workdir, Boolean(namespace))
-        ? plan
-        : undefined;
-    };
     const prepareProtectedPlan = async (skillsDir: string) => {
       try {
         await prepareSources(skillsDir);
@@ -217,8 +189,18 @@ export async function ensureSandboxWorkspaceLayout(
         }
         throw error;
       }
-      const plan = await buildProtectedMountPlan!(skillsDir, params.readOnlyResourceMounts);
-      if (!plan) {
+      const plan = await prepareSandboxMounts(
+        {
+          ...mountSources(skillsDir),
+          namespace,
+          binds: cfg.docker.binds,
+          tmpfs: cfg.docker.tmpfs,
+          readOnlyResourceMounts: params.readOnlyResourceMounts,
+        },
+        assertCurrent,
+        guard?.stateOwnerPath,
+      );
+      if (!protectsTemporarySkills(plan, cfg.docker.workdir, Boolean(namespace))) {
         return undefined;
       }
       if (reusableSkills) {
@@ -314,20 +296,8 @@ export async function ensureSandboxWorkspaceLayout(
   if (mountPlan) {
     const owner = reusableSkills;
     const directory = path.join(skillsWorkspaceDir, "skills");
-    const finalize = buildProtectedMountPlan;
     result.temporarySkills = {
       mountPlan,
-      finalizeMountPlan: finalize
-        ? async (finalReadOnlyResourceMounts) => {
-            const plan = await finalize(skillsWorkspaceDir, finalReadOnlyResourceMounts);
-            if (!plan) {
-              throw new Error(
-                "Docker cannot protect the temporary sandbox skills from writable mounts. Choose a separate workspace with --cwd. To retain session state, use --state-dir with an existing directory outside writable mounts.",
-              );
-            }
-            return plan;
-          }
-        : undefined,
       sync: async () => {
         if (owner) {
           const { prepareTemporarySkillsMount } =

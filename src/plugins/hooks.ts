@@ -84,6 +84,7 @@ import {
   runPluginCleanup,
 } from "./plugin-instance-scope.js";
 import {
+  formatKnowledgeHookTiming,
   KNOWLEDGE_INDEX_REGISTRATION_ID,
   PROJECT_MEMORY_BUDGET_MS,
   ProjectMemoryBudget,
@@ -315,10 +316,11 @@ export function createHookRunner(
     hookName: PluginHookName;
     pluginId: string;
     error: unknown;
+    logDetail?: string;
   }): never | void => {
     const msg = `[hooks] ${params.hookName} handler from ${params.pluginId} failed: ${formatHookErrorForLog(params.error)}`;
     if (shouldCatchHookErrors(params.hookName)) {
-      logger?.error(msg);
+      logger?.error(msg + (params.logDetail ?? ""));
       return;
     }
     throw new Error(msg, { cause: params.error });
@@ -536,6 +538,7 @@ export function createHookRunner(
           Array.isArray(event.messages)
             ? clonePromptHookEvent(hookName, { ...event, messages: event.messages })
             : event;
+        let memoryStartedAt: number | undefined;
         try {
           const handlerEvent = policy.eventForHandler
             ? policy.eventForHandler(dispatchEvent, result)
@@ -566,7 +569,8 @@ export function createHookRunner(
                 ),
               );
             outcome = budget
-              ? await budget.run(async (remainingMs) => {
+              ? await budget.run(async (remainingMs, startedAt) => {
+                  memoryStartedAt = startedAt;
                   if (!remainingMs) {
                     return await withHookTimeout(invoke(true), 1);
                   }
@@ -609,7 +613,15 @@ export function createHookRunner(
           if (err instanceof HookIsolationError) {
             throw err;
           }
-          handleHookError({ hookName, pluginId: current.pluginId, error: err });
+          handleHookError({
+            hookName,
+            pluginId: current.pluginId,
+            error: err,
+            logDetail:
+              memoryStartedAt === undefined
+                ? undefined
+                : formatKnowledgeHookTiming(current.registrationId, memoryStartedAt),
+          });
         }
         assertActive();
       }

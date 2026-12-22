@@ -70,6 +70,10 @@ const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-
 const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
   export: "ChatPullRequestsContent",
 });
+const ChatPublicationConfirmations = lazy(
+  () => import("./components/chat-publication-confirmations.tsx"),
+  { export: "ChatPublicationConfirmations" },
+);
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
   {
@@ -104,6 +108,12 @@ function ChatFooterContent(
     branchDismissed: input.props.pullRequestsBranchDismissed,
     publication: publicationOutsidePills(input.activities, input.props.githubPublication),
   });
+  const pendingPublications = () => [
+    ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+      ? [input.props.githubPublication]
+      : []),
+    ...(input.props.githubPublicationTasks ?? []),
+  ];
   return (
     <>
       <Show
@@ -178,6 +188,14 @@ function ChatFooterContent(
           />
         </ChatImportBoundary>
       </Show>
+      <Show when={pendingPublications().length > 0}>
+        <ChatLazyBoundary>
+          <ChatPublicationConfirmations
+            publications={pendingPublications()}
+            presented={input.presented}
+          />
+        </ChatLazyBoundary>
+      </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>
           <ChatSessionSuggestions
@@ -219,8 +237,13 @@ function ChatComposerView(input: ChatViewInput) {
         ? { activities: listSubagents(input.props), onOpen: destinations.onOpenSubagents }
         : undefined,
       goal:
-        goal && destinations.goal
-          ? { ...destinations.goal, value: goal, pending: input.props.goalPending }
+        goal && destinations.onOpenGoal
+          ? {
+              onOpen: destinations.onOpenGoal,
+              value: goal,
+              goalRunState: input.props.selectedSession?.goalRunState,
+              pending: input.props.goalPending,
+            }
           : undefined,
       progress:
         card && destinations.onOpenProgress

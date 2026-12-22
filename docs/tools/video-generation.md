@@ -1,5 +1,5 @@
 ---
-summary: "Generate videos via video_generate from text, image, or video references across 18 provider backends"
+summary: "Generate videos via video_generate from text, image, or video references"
 read_when:
   - Generating videos via the agent
   - Configuring video-generation providers and models
@@ -25,10 +25,9 @@ The reference inputs in the call select the mode:
 | `imageToVideo` | One or more reference images |
 | `videoToVideo` | One or more reference videos |
 
-Reference audio does not change the mode and works only with providers that
-declare `maxInputAudios`. Use one reference type per request; mixing images and
-videos is not supported consistently. `video_generate action=list` shows the modes
-each provider supports.
+Reference audio does not change the mode and works only with some providers. Use
+either images or videos in one request, not both. `video_generate action=list` shows
+what each provider supports.
 
 ## Quick start
 
@@ -53,9 +52,6 @@ each provider supports.
   <Step title="Ask the agent">
     > Generate a 5-second cinematic video of a friendly lobster surfing at sunset.
 
-    The agent calls `video_generate` automatically. No tool allowlisting
-    is needed.
-
   </Step>
 </Steps>
 
@@ -63,12 +59,10 @@ each provider supports.
 
 `video_generate` returns a task id immediately. Generation typically takes 30 seconds
 to several minutes. When the video is ready, OpenClaw wakes the same session and the
-agent posts it. If the session is inactive or the reply omits the media, OpenClaw sends
-the media directly.
+agent posts it.
 
 While a job is in flight, another `video_generate` call in the same chat returns the
-current task status instead of starting a second generation. Outside session-backed agent
-runs, the tool generates inline and returns the media path in the same turn.
+current task status instead of starting a second generation.
 
 Videos are saved in OpenClaw-managed media storage. The default cap is 16MB;
 `agents.defaults.mediaMaxMb` raises it. If a file is too large to save but the provider also
@@ -82,8 +76,6 @@ returned a hosted URL, OpenClaw delivers that URL.
 | `running`   | Provider is processing.                                        |
 | `succeeded` | Video ready; the agent wakes and posts it to the conversation. |
 | `failed`    | Provider error or timeout; the agent wakes with error details. |
-
-Status names the selected provider first, then the one that produced the video.
 
 ## Supported providers
 
@@ -204,13 +196,13 @@ Generated-video downloads block private-network URLs, including redirects.
 
 #### Fallback and typed options
 
-A candidate is skipped, and the next one tried, when:
+OpenClaw skips a provider and tries the next one when the request does not fit it:
 
-- the request has more reference images, videos, or audio files than its `maxInputImages`, `maxInputVideos`, or `maxInputAudios` allows
-- `durationSeconds` exceeds its `maxDurationSeconds` and it declares no `supportedDurationSeconds`
-- `providerOptions` has keys or value types outside its declared schema. Providers without a schema receive the options as-is; an empty schema (`capabilities.providerOptions: {}`) opts out of all options
+- too many reference images, videos, or audio files
+- a duration above its maximum
+- `providerOptions` keys or value types it does not accept
 
-The first skip logs at `warn`. If every candidate is skipped, the error lists each reason.
+If every provider is skipped, the error lists each reason.
 
 ## Actions
 
@@ -220,8 +212,9 @@ The first skip logs at `warn`. If every candidate is skipped, the error lists ea
 | `status`   | Check the session's in-flight video task without starting another generation. |
 | `list`     | Show available providers, models, and their capabilities.                     |
 
-An exact retry reuses an active or recently completed task. Replacing a local reference file at the
-same path starts new work; changed content behind a remote URL does not.
+Repeating the exact same request returns the active or recently completed task. Replacing
+the content behind a remote reference URL does not start new work; a changed local file
+does.
 
 ## Model selection
 
@@ -234,8 +227,7 @@ OpenClaw resolves the model in this order:
    configured. The current default provider comes first, then the others
    alphabetically.
 
-If a provider fails, the next candidate is tried. If all fail, the error includes details from
-each attempt.
+If a provider fails, the next one is tried.
 
 <a id="configuration" />
 
@@ -352,51 +344,12 @@ each attempt.
   </Accordion>
 </AccordionGroup>
 
-## Provider capability modes
+<a id="provider-capability-modes" />
 
-Provider plugins must declare `generate`, `imageToVideo`, and `videoToVideo` explicitly. Flat fields
-such as `maxInputImages` alone do not advertise transform support:
-
-```typescript
-capabilities: {
-  generate: {
-    maxVideos: 1,
-    maxDurationSeconds: 10,
-    supportsResolution: true,
-  },
-  imageToVideo: {
-    enabled: true,
-    maxVideos: 1,
-    maxInputImages: 1,
-    supportedImageRoles: ["first_frame"],
-    maxInputImagesByModel: { "provider/reference-to-video": 9 },
-    maxDurationSeconds: 5,
-  },
-  videoToVideo: {
-    enabled: true,
-    maxVideos: 1,
-    maxInputVideos: 1,
-    maxDurationSeconds: 5,
-  },
-}
-```
-
-When one model accepts more reference inputs than the rest, use `maxInputImagesByModel`,
-`maxInputVideosByModel`, or `maxInputAudiosByModel`. See
-[provider role capabilities](/plugins/sdk-provider-plugins/media-and-search).
-
-## Live tests
-
-```bash
-OPENCLAW_LIVE_TEST=1 pnpm test:live -- extensions/video-generation-providers.live.test.ts
-pnpm test:live:media video # repo wrapper
-pnpm test:live:media video --video-providers fal # fal is opt-in because its queue is slow
-```
-
-By default the tests run one `generate` smoke per provider except fal, and provider env vars take
-precedence over stored auth profiles. `OPENCLAW_LIVE_VIDEO_GENERATION_TIMEOUT_MS` sets the
-per-provider cap (`180000` by default). `OPENCLAW_LIVE_VIDEO_GENERATION_FULL_MODES=1` also runs
-declared `imageToVideo` and `videoToVideo` modes that work with local media.
+To add a video provider, see
+[provider role capabilities](/plugins/sdk-provider-plugins/media-and-search). When one model
+accepts more reference inputs than the others, set `maxInputImagesByModel`,
+`maxInputVideosByModel`, or `maxInputAudiosByModel`.
 
 ## Related
 
