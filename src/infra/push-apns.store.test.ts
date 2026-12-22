@@ -22,6 +22,7 @@ import {
   clearApnsRegistrationIfCurrent,
   loadApnsRegistration,
   loadApnsRegistrations,
+  sendApnsAgentFinished,
   sendApnsAlert,
   registerApnsRegistration,
 } from "./push-apns.js";
@@ -262,6 +263,58 @@ describe("push APNs registration store", () => {
     await expect(two.publish()).resolves.toBe("registered");
     await expect(one.publish()).resolves.toBe("relay_registration_stale");
   });
+
+  it.each(["viewed", "aborted"] as const)(
+    "separates completion eligibility from destination evidence after dispatch: %s",
+    async (change) => {
+      const { nodeId, publish, push } = await pairedRelay();
+      const registration = await load(nodeId);
+      if (registration?.transport !== "relay" || !registration.relayOrigin) {
+        throw new Error("expected stored relay registration");
+      }
+      const entered = Promise.withResolvers<void>();
+      const response = Promise.withResolvers<Response>();
+      const fetchRelay = vi.fn(() => {
+        entered.resolve();
+        return response.promise;
+      });
+      vi.stubGlobal("fetch", fetchRelay);
+      let viewed = false;
+      const controller = new AbortController();
+      const completion = sendApnsAgentFinished({
+        registration,
+        nodeId,
+        gatewayDeviceId: mockApnsRelayIdentity().deviceId,
+        relayConfig: { baseUrl: registration.relayOrigin, timeoutMs: 10_000 },
+        title: "Agent finished",
+        body: "Completion",
+        sessionId: "test",
+        signal: controller.signal,
+        isCurrent: async () => !viewed,
+      });
+      await entered.promise;
+      if (change === "viewed") {
+        viewed = true;
+      } else {
+        controller.abort(new Error("transport cancelled"));
+      }
+      const rejection = { ok: false, status: 410, reason: "Unregistered" };
+      response.resolve(Response.json(rejection));
+      await expect(completion).rejects.toThrow(
+        change === "viewed" ? "APNs send invalidated" : "transport cancelled",
+      );
+      expect(fetchRelay).toHaveBeenCalledOnce();
+      await expect(load(nodeId)).resolves.toEqual(registration);
+      if (change === "aborted") {
+        await expect(publish()).resolves.toBe("registered");
+        return;
+      }
+      await expect(publish()).resolves.toBe("relay_renew_once");
+      await expect(publish()).resolves.toBe("relay_registration_stale");
+      await expect(push()).resolves.toMatchObject(rejection);
+      expect(fetchRelay).toHaveBeenCalledOnce();
+    },
+  );
 
   it("discards late relay rejection after a replacement commits", async () => {
     const { nodeId, publish, push } = await pairedRelay();

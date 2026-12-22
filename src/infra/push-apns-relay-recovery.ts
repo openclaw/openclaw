@@ -111,14 +111,12 @@ export async function captureRelayRejection(
   const knownStale = () => currentPairing() && remembers(rejected.get(pairing), fingerprint);
   return {
     knownStale,
-    record: (requireCurrent: () => Promise<void>) =>
+    record: () =>
       apnsRegistrationQueue.enqueue(registration.nodeId, async () => {
         if (!currentPairing() || remembers(rejected.get(pairing), fingerprint)) {
-          await requireCurrent();
           return;
         }
         const current = await loadApnsRegistration(registration.nodeId, source.stateDir);
-        await requireCurrent();
         if (
           current?.transport === "relay" &&
           current.updatedAtMs === registration.updatedAtMs &&

@@ -610,6 +610,16 @@ async function sendApnsPush(
       },
     });
     if (
+      !signal.aborted &&
+      (response.ok || response.status === 410) &&
+      body.ok === false &&
+      body.status === 410 &&
+      body.reason === "Unregistered" &&
+      (body.environment === undefined || body.environment === registration.environment)
+    ) {
+      await rejection?.record();
+    }
+    if (
       !result.ok &&
       result.status === 410 &&
       result.reason === "Unregistered" &&
@@ -617,15 +627,6 @@ async function sendApnsPush(
       (controls?.signal || controls?.isCurrent)
     ) {
       await requireCurrentApnsSend(lifecycleControls);
-    }
-    if (
-      (response.ok || response.status === 410) &&
-      body.ok === false &&
-      body.status === 410 &&
-      body.reason === "Unregistered" &&
-      (body.environment === undefined || body.environment === registration.environment)
-    ) {
-      await rejection?.record(() => requireCurrentApnsSend(lifecycleControls));
     }
     return result;
   }
