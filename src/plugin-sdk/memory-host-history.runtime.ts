@@ -37,7 +37,11 @@ export async function openMemoryHistoryReader(
     await import("./memory-core-host-engine-sessions.js");
   assertMemoryCallerCurrent(caller);
   const excludedSessionKey = caller.authority.sessionKey;
-  const dispatch = resolveInProcessGatewayDispatch("memory.get", { agentId: params.agentId });
+  const dispatch = resolveInProcessGatewayDispatch(
+    "memory.get",
+    { agentId: params.agentId },
+    { syntheticScopes: ["operator.read"], syntheticScopeMode: "minimum" },
+  );
   const admitted = await prepareMemoryProviderRead({
     client: dispatch.operatorSourceClient,
     context: dispatch.context,

@@ -417,8 +417,9 @@ export function createKnowledgeService(
           decision && "noDurableFacts" in decision ? decision.noDurableFacts.trim() : undefined;
         const check = input.operation === "check" ? input : undefined;
         const history =
-          Boolean(check) &&
-          !check?.cursor &&
+          check !== undefined &&
+          !check.cursor &&
+          check.files === undefined &&
           hasMemorySourceSelection(selection) &&
           selection.sources.includes("sessions");
         let requestedFiles = check?.files;

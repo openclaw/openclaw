@@ -3,8 +3,10 @@ import { getEventListeners } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { MemoryScribeWork } from "../agents/knowledge-memory-scribe.js";
 import { resolveMemorySearchIndexConfig } from "../agents/memory-search.js";
+import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import { resolveSessionTranscriptsDirForAgent } from "../config/sessions/paths.js";
 import {
   appendTranscriptEvent,
@@ -15,7 +17,10 @@ import {
   createMemoryOperatorClient,
   withMemoryOperatorRequest,
 } from "../gateway/server-methods/memory-provider.test-support.js";
-import { createOperatorClient } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import {
+  createContext,
+  createOperatorClient,
+} from "../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { resolveMemoryAudienceFromEntry } from "../plugins/memory-audience.js";
 import {
   AUDIENCE_ROOT_KEY,
@@ -23,6 +28,7 @@ import {
   childMemoryContext,
   withChildAudience,
 } from "../plugins/memory-provider-runtime.audience.test-support.js";
+import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import {
   SecretSurfaceUnavailableError,
   setActiveDegradedSecretOwners,
@@ -73,6 +79,28 @@ it("reads selected raw history without embedding secrets while honoring source s
         touchSessionEntry: true,
         updateMode: "none",
       },
+    );
+    await withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: AUDIENCE_CHILD_KEY,
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: null,
+          scopes: ["operator.read", "operator.sessions.write"],
+        }),
+      },
+      () =>
+        withPluginRuntimeGatewayRequestScope(
+          { context: createContext([], () => cfg), isWebchatConnect: () => false },
+          async () => {
+            const reader = await openMemoryHistoryReader({
+              agentId: "main",
+              context: childMemoryContext(audience),
+            });
+            using _ = { [Symbol.dispose]: () => reader.close() };
+            await expect(reader.listSources()).resolves.toContain(sourcePath);
+          },
+        ),
     );
     setActiveDegradedSecretOwners([
       {
@@ -166,6 +194,25 @@ it("keeps failed and disappeared partial history pending through the scribe bind
       const hidden = path.join(tempDirs.make("history-unavailable-"), "partial.jsonl");
       await fs.rename(archive, hidden);
       await expect(f.run()).rejects.toThrow("unavailable");
+      const workspaceDir = tempDirs.make("history-note-");
+      await fs.writeFile(path.join(workspaceDir, "MEMORY.md"), "Keep the blue notebook.\n");
+      await expect(
+        withMemoryOperatorRequest(cfg, () =>
+          f.service.memory_import_progress(
+            { operation: "check", files: [{ path: "MEMORY.md" }] },
+            {
+              ...f.tool,
+              tool: {
+                ...f.tool.tool,
+                workspaceDir,
+                toolBindings: {
+                  knowledge_scribe: { kind: "memory", sources: ["sessions", "memory-md"] },
+                },
+              },
+            },
+          ),
+        ),
+      ).resolves.toMatchObject({ files: [{ path: "MEMORY.md" }] });
       expect(work.report()).toMatch(/^Scribe status: needs attention/);
       await fs.rename(hidden, archive);
       const publications = (await f.service.history({}, f.tool)).mutations;
