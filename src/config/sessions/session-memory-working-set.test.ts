@@ -110,3 +110,64 @@ it("classifies a message-bearing large transcript without retaining its complete
     expect(snapshot.store[options.sessionKey]?.sessionId).toBe(options.sessionId);
   });
 }, 30_000);
+
+it.each(["mirror facts", "full history"] as const)(
+  "reads %s while a long transcript projection is rebuilding",
+  async (kind) => {
+    const { withTranscriptWriteSequence } = await import("./session-accessor.js");
+    await withOpenClawTestState({ label: "mirror-working-set" }, async (state) => {
+      const options = {
+        agentId: "main",
+        sessionId: "long-mirror",
+        sessionKey: "agent:main:chat:long-mirror",
+        storePath: path.join(state.sessionsDir(), "sessions.json"),
+      };
+      replaceSessionEntrySync(options, { sessionId: options.sessionId, updatedAt: 1 });
+      const count = 48294;
+      const targetBytes = 546353783;
+      const rowBytes = Math.floor(targetBytes / count);
+      const entries = Array.from({ length: count }, (_, index) => {
+        const event = {
+          type: "message",
+          id: "event-" + String(index).padStart(6, "0"),
+          parentId: index ? "event-" + String(index - 1).padStart(6, "0") : null,
+          timestamp: "2026-01-01T00:00:00.000Z",
+          message: {
+            role: index % 2 ? "assistant" : "user",
+            content: [{ type: "text", text: "" }],
+            ...(index === count - 1 ? { idempotencyKey: "existing-last" } : {}),
+          },
+        };
+        const bytes = rowBytes + (index === count - 1 ? targetBytes % count : 0);
+        event.message.content[0]!.text = "x".repeat(
+          bytes - Buffer.byteLength(JSON.stringify(event)),
+        );
+        return event;
+      });
+      expect(replaceTranscriptEventsSync(options, entries)).toBe(true);
+      entries.length = 0;
+      await withTranscriptWriteSequence(options, async (writer) => {
+        if (kind === "mirror facts") {
+          const facts = await writer.readMessageFacts({
+            idempotencyKeys: ["existing-last", "absent"],
+          });
+          expect([...facts.existingIdempotencyKeys]).toEqual(["existing-last"]);
+          expect(facts.messagesByIdempotencyKey.has("existing-last")).toBe(true);
+        } else {
+          const events = await writer.readEvents();
+          expect(events).toHaveLength(count);
+          expect(events.at(-1)).toMatchObject({ message: { idempotencyKey: "existing-last" } });
+        }
+        const appended = await writer.appendMessageWithMessageSequence({
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "Checkpoint completed." }],
+            idempotencyKey: "checkpoint-result",
+          },
+        });
+        expect(appended.result?.appended).toBe(true);
+      });
+    });
+  },
+  300000,
+);

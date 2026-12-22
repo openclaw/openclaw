@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assertDatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../../state/openclaw-agent-execution.js";
@@ -39,6 +40,8 @@ import { withLockedSessionTranscriptReads } from "./session-transcript-execution
 import { withTranscriptLockSettlement } from "./session-transcript-lock-settlement.js";
 import { assertLegacyTranscriptPreparation } from "./session-transcript-preparation.js";
 import { startSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
+import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 import { captureOwnedTranscriptWriteAssertion } from "./transcript-write-context.js";
 
@@ -234,6 +237,21 @@ export async function withWorkerTranscriptWriteLock<T>(
           sources: owned.checks.map((check) => check.predicate),
         };
         let snapshot: SqliteTranscriptSnapshotState | undefined;
+        // Match readTranscriptEventRowsDigest without cloning the entire prefix to the writer.
+        const snapshotWitness = () => {
+          if (snapshot?.kind !== "current") {
+            return snapshot;
+          }
+          const hash = createHash("sha256");
+          for (const row of snapshot.rows) {
+            hash.update(JSON.stringify([row.seq, row.eventJson]));
+          }
+          return {
+            kind: "current" as const,
+            digest: { count: snapshot.rows.length, sha256: hash.digest("hex") },
+            lastSeq: snapshot.rows.at(-1)?.seq,
+          };
+        };
         const value = await withTranscriptLockSettlement((queue) => {
           const queued = <R>(operation: () => Promise<R>, signal?: AbortSignal): Promise<R> =>
             queue(() => {
@@ -256,7 +274,12 @@ export async function withWorkerTranscriptWriteLock<T>(
             if (receipt.result?.anchor) {
               Object.freeze(receipt.result.anchor);
             }
-            if (snapshot) {
+            if (receipt.snapshot?.kind === "appended") {
+              if (snapshot?.kind !== "current") {
+                throw new Error("Locked transcript append omitted its checked prefix");
+              }
+              snapshot = { kind: "current", rows: snapshot.rows.concat(receipt.snapshot.rows) };
+            } else {
               snapshot = receipt.snapshot;
             }
             return receipt;
@@ -320,7 +343,7 @@ export async function withWorkerTranscriptWriteLock<T>(
                               : undefined,
                         },
               },
-              snapshot,
+              snapshot: snapshotWitness(),
               custody: custody?.facts,
               relocation: custody?.relocation,
             };
@@ -415,17 +438,45 @@ export async function withWorkerTranscriptWriteLock<T>(
                 publishUpdate: (update) => queued(() => publishTranscriptUpdate(fenced, update)),
                 readEvents: () =>
                   queued(async () => {
-                    const read = await executeSessionMessageRewriteOperation(
-                      worker,
-                      database.agentId,
-                      {
-                        type: "session.transcript.lock.read",
-                        input: { scope: resolved },
-                      },
+                    const read = await withSessionHistoryWorkerDatabase(
+                      database,
+                      (owner) =>
+                        owner.readTranscript({
+                          caller: "history-mutation",
+                          includeEventJson: true,
+                          target: {
+                            agentId: resolved.agentId,
+                            sessionId: resolved.sessionId,
+                            sessionKey: resolved.sessionKey,
+                            storePath: scope.path,
+                            env: resolved.env,
+                          },
+                          resolvedScope: resolved,
+                          expectedIdentity: identity,
+                        }),
+                      sessionStoreLane,
                     );
                     assertCurrent();
-                    snapshot = { kind: "current", rows: read.rows };
-                    return read.events;
+                    if (read.kind !== "full") {
+                      throw new Error("Locked transcript read requires its complete history");
+                    }
+                    const { events, eventJson, eventSeqs } = read.snapshot;
+                    if (
+                      !eventJson ||
+                      !eventSeqs ||
+                      eventSeqs.length !== events.length ||
+                      eventJson.length !== events.length
+                    ) {
+                      throw new Error("Locked transcript read omitted its source rows");
+                    }
+                    snapshot = {
+                      kind: "current",
+                      rows: eventJson.map((json, index) => ({
+                        eventJson: json,
+                        seq: eventSeqs[index]!,
+                      })),
+                    };
+                    return events;
                   }),
                 readMessageFacts: (params) =>
                   queued(async () => {
@@ -457,13 +508,12 @@ export async function withWorkerTranscriptWriteLock<T>(
                     if (snapshot?.kind === "stale") {
                       throw new SqliteTranscriptMutationConflictError(resolved.sessionId);
                     }
-                    const receipt = await mutate({
+                    await mutate({
                       ...target,
                       kind: "replace",
                       events,
-                      snapshot,
+                      snapshot: snapshotWitness(),
                     });
-                    snapshot = receipt.snapshot;
                   }),
               }),
           );

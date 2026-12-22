@@ -1,3 +1,4 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   jsonLastStringValue,
@@ -14,7 +15,6 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
-  loadTranscriptEventsFromDatabase,
   readTranscriptEventAtSeqInTransaction,
   readTranscriptEventMessage,
 } from "./session-accessor.sqlite-read.js";
@@ -22,16 +22,23 @@ import { getSessionKysely, type ResolvedTranscriptScope } from "./session-access
 import { createTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
+import { projectTranscriptNavigationFields } from "./transcript-navigation-fields.js";
 import {
   transcriptEventJsonSql,
   transcriptEventNavigationSql,
   transcriptEventRunIdSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
-import { selectVisibleTranscriptEvents } from "./transcript-visible-events.js";
+import {
+  scanSessionTranscriptTree,
+  selectSessionTranscriptTreePathNodes,
+} from "./transcript-tree.js";
 
 // Keep supplied-key probes below SQLite's conservative variable ceiling.
 const TRANSCRIPT_MIRROR_KEY_QUERY_BATCH_SIZE = 900;
@@ -143,11 +150,11 @@ export function readTranscriptMirrorFacts(
           );
           return facts;
         }
-        const fallbackEvents = loadTranscriptEventsFromDatabase(database, resolved.sessionId);
-        return readMirrorFactsFromEvents(
-          params.activeBranchOnly ? selectVisibleTranscriptEvents(fallbackEvents) : fallbackEvents,
+        return readMirrorFactsWithoutProjection(
+          database,
+          resolved.sessionId,
           new Set(idempotencyKeys),
-          params.sourceRunId,
+          params,
         );
       }
 
@@ -381,24 +388,58 @@ function readBoundedMirrorFactsWithoutProjection(
   }
 }
 
-function readMirrorFactsFromEvents(
-  events: readonly TranscriptEvent[],
+/** Extracts supplied mirror identities from authoritative transcript events. */
+function readMirrorFactsWithoutProjection(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
   candidateKeys: ReadonlySet<string>,
-  sourceRunId?: string,
+  params: { activeBranchOnly?: boolean; sourceRunId?: string },
 ): TranscriptMirrorFacts {
   const facts: TranscriptMirrorFacts = {
     anchorsByIdempotencyKey: new Map(),
     existingIdempotencyKeys: new Set(),
     messagesByIdempotencyKey: new Map(),
+    ...(params.sourceRunId ? { sourceEvents: [] } : {}),
   };
-  if (sourceRunId) {
-    facts.sourceEvents = selectVisibleTranscriptEvents(events).filter((event) => {
-      const message = readTranscriptEventMessage(event);
-      return message?.role === "assistant" && readSessionTranscriptRunId(message) === sourceRunId;
-    });
+  let visibleSeqs: Set<number> | undefined;
+  if (params.activeBranchOnly || params.sourceRunId) {
+    const navigation = iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+      page.select(transcriptEventNavigationSql(database.db).as("event_json")),
+    );
+    const tree = scanSessionTranscriptTree(
+      (function* () {
+        for (const row of navigation) {
+          const event: unknown = JSON.parse(row.event_json);
+          yield {
+            seq: row.seq,
+            ...(isRecord(event) ? projectTranscriptNavigationFields(event) : {}),
+          };
+        }
+      })(),
+    );
+    const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
+    if (path.length || tree.hasLeafControl) {
+      visibleSeqs = new Set(path.map((node) => node.entry.seq));
+    }
   }
-  for (const event of events) {
+  const rows = iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+    page.select(transcriptEventJsonSql(database.db).as("event_json")),
+  );
+  for (const row of rows) {
+    const visible = !visibleSeqs || visibleSeqs.has(row.seq);
+    if (params.activeBranchOnly && !visible) {
+      continue;
+    }
+    const event = JSON.parse(row.event_json) as TranscriptEvent;
     const message = readTranscriptEventMessage(event);
+    if (
+      params.sourceRunId &&
+      visible &&
+      message?.role === "assistant" &&
+      readSessionTranscriptRunId(message) === params.sourceRunId
+    ) {
+      facts.sourceEvents?.push(event);
+    }
     const idempotencyKey = readMessageIdempotencyKey(message);
     if (!idempotencyKey || !candidateKeys.has(idempotencyKey)) {
       continue;

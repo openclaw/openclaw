@@ -27,7 +27,8 @@ import {
   findTranscriptEventInDatabase,
   readTranscriptIdentityByEventId,
   readTranscriptEventRows,
-  readTranscriptSnapshot,
+  readTranscriptEventRowsDigest,
+  type SqliteTranscriptSnapshotDigest,
   type SqliteTranscriptSnapshotRow,
   type SqliteTranscriptSnapshotState,
 } from "./session-accessor.sqlite-read.js";
@@ -101,10 +102,6 @@ export type SessionMessageRewriteOperations = {
     input: { scope: ResolvedTranscriptScope; readCustody?: readonly SessionStoreReadCustody[] };
     output: SessionColdMetadataWorkerResult;
   };
-  "session.transcript.lock.read": {
-    input: { scope: ResolvedTranscriptScope };
-    output: ReturnType<typeof readTranscriptSnapshot>;
-  };
   "session.transcript.lock.prepare": {
     input: LockedTranscriptTarget & { options: LockedMessageOptions };
     output: ReturnType<typeof prepareLockedTranscriptAppend>;
@@ -165,8 +162,6 @@ export function bindSqliteWorkerBackend(
             command.input.scope.sessionId,
             command.input.readCustody,
           );
-        case "session.transcript.lock.read":
-          return readTranscriptSnapshot(database, command.input.scope.sessionId);
         case "session.transcript.lock.prepare":
           return withLockedCustody(command.input, context, () =>
             prepareLockedTranscriptAppend(command.input, database),
@@ -217,11 +212,15 @@ export type LockedTranscriptCommitted = {
   custody?: SessionPendingInputWorkerReceipt;
   authority?: SessionPendingInputAuthorityFacts;
   projectionNeedsReconcile: boolean;
-  snapshot?: SqliteTranscriptSnapshotState;
+  snapshot?:
+    | SqliteTranscriptSnapshotState
+    | { kind: "appended"; rows: SqliteTranscriptSnapshotRow[] };
 };
 type LockedTranscriptMutation = LockedTranscriptTarget & {
   sources: SessionSourcePredicate[];
-  snapshot?: SqliteTranscriptSnapshotState;
+  snapshot?:
+    | { kind: "current"; digest: SqliteTranscriptSnapshotDigest; lastSeq?: number }
+    | { kind: "stale" };
 } & (
     | { kind: "replace"; events: readonly TranscriptEvent[] }
     | {
@@ -307,10 +306,13 @@ function commitLockedTranscript(
           projectionNeedsReconcile = true;
         },
       };
-      const snapshotRows = input.snapshot?.kind === "current" ? input.snapshot.rows : undefined;
+      const prefix = input.snapshot?.kind === "current" ? input.snapshot : undefined;
       const snapshotCurrent =
-        snapshotRows !== undefined &&
-        isDeepStrictEqual(snapshotRows, readTranscriptEventRows(database, input.scope.sessionId));
+        prefix !== undefined &&
+        isDeepStrictEqual(
+          prefix.digest,
+          readTranscriptEventRowsDigest(database, input.scope.sessionId),
+        );
       let result: TranscriptMessageAppendResult<unknown> | undefined;
       let messageSeq: number | undefined;
       let replacementRows: SqliteTranscriptSnapshotRow[] | undefined;
@@ -393,17 +395,10 @@ function commitLockedTranscript(
         snapshot: replacementRows
           ? { kind: "current", rows: replacementRows }
           : input.snapshot
-            ? snapshotCurrent && snapshotRows
+            ? snapshotCurrent && prefix
               ? {
-                  kind: "current",
-                  // The checked prefix cannot change during this prepared append.
-                  rows: snapshotRows.concat(
-                    readTranscriptEventRows(
-                      database,
-                      input.scope.sessionId,
-                      snapshotRows.at(-1)?.seq,
-                    ),
-                  ),
+                  kind: "appended",
+                  rows: readTranscriptEventRows(database, input.scope.sessionId, prefix.lastSeq),
                 }
               : { kind: "stale" }
             : undefined,
