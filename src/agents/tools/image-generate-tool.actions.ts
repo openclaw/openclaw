@@ -31,7 +31,7 @@ function summarizeImageGenerationCapabilities(provider: ImageGenerationProvider)
       typeof provider.capabilities.edit.maxInputImages === "number"
         ? provider.capabilities.edit.maxInputImages
         : undefined;
-    const nestedModelLimits = allCapabilities.flatMap((capability) =>
+    const nestedModelLimits = editCapabilities.flatMap((capability) =>
       Object.values(capability.edit.maxInputImagesByModel ?? {})
         .concat(Object.values(capability.edit.maxInputImagesByModelPrefix ?? {}))
         .filter((value) => Number.isFinite(value)),
@@ -56,16 +56,33 @@ function summarizeImageGenerationCapabilities(provider: ImageGenerationProvider)
       `editing${typeof maxRefs === "number" ? ` up to ${maxRefs} ref${maxRefs === 1 ? "" : "s"}` : ""}${hasModelSpecificEditLimit ? " depending on model" : ""}`,
     );
   }
-  const { geometry, output } = provider.capabilities;
-  for (const [label, values, separator] of [
-    ["resolutions", geometry?.resolutions, "/"],
-    ["sizes", geometry?.sizes, ", "],
-    ["aspect ratios", geometry?.aspectRatios, ", "],
-    ["formats", output?.formats, "/"],
-    ["backgrounds", output?.backgrounds, "/"],
+  const { generate, edit, geometry, output } = provider.capabilities;
+  for (const [label, values, byModel, support, separator] of [
+    ["resolutions", geometry?.resolutions, geometry?.resolutionsByModel, "supportsResolution", "/"],
+    ["sizes", geometry?.sizes, geometry?.sizesByModel, "supportsSize", ", "],
+    [
+      "aspect ratios",
+      geometry?.aspectRatios,
+      geometry?.aspectRatiosByModel,
+      "supportsAspectRatio",
+      ", ",
+    ],
+    ["qualities", output?.qualities, output?.qualitiesByModel, undefined, "/"],
+    ["formats", output?.formats, output?.formatsByModel, undefined, "/"],
+    ["backgrounds", output?.backgrounds, output?.backgroundsByModel, undefined, "/"],
   ] as const) {
-    if (values?.length) {
-      caps.push(`${label} ${values.join(separator)}`);
+    const forGenerate = !support || generate[support];
+    const forEdit = edit.enabled && (!support || edit[support]);
+    if (!forGenerate && !forEdit) {
+      continue;
+    }
+    const varies = byModel && Object.keys(byModel).length > 0;
+    if (values?.length || varies) {
+      const scope =
+        edit.enabled && !forEdit ? " (generate only)" : !forGenerate ? " (edit only)" : "";
+      caps.push(
+        `${label}${scope}${values?.length ? " " + values.join(separator) : ""}${varies ? " (varies by model)" : ""}`,
+      );
     }
   }
   return caps.join("; ");
