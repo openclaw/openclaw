@@ -154,7 +154,6 @@ for (const changedIndex of [false, true]) {
     const retried = await runImport();
     const manifestPath = requireMigrationManifestPath(retried.migrationRun?.manifestPath);
     const manifest = readManifest(manifestPath);
-    expect(readManifest(snapshot.file).targets[0]?.plannedMoves).toEqual([]);
     const moves = expectDefined(manifest.targets[0], "retried migration target").completedMoves;
     expect(moves).toHaveLength(originals.size);
     for (const move of moves) {
@@ -168,6 +167,7 @@ for (const changedIndex of [false, true]) {
     });
     expect(restored.manifestPaths).toEqual(expect.arrayContaining([snapshot.file, manifestPath]));
     expect(restored.conflicts).toEqual([]);
+    expect(readManifest(snapshot.file).targets[0]?.plannedMoves).toEqual([]);
     expect(restored.restoredFiles).toHaveLength(originals.size);
     for (const [name, bytes] of originals) {
       expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
