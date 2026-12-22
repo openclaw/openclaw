@@ -3086,6 +3086,7 @@ src/sessions/user-turn-transcript.message.ts
 src/shared/assistant-display-content.ts
 src/shared/automation-creation.ts
 src/shared/automation-saved-definition.ts
+src/shared/catalog-icon-url.ts
 src/shared/chat-content.ts
 src/shared/chat-envelope.ts
 src/shared/failure-causes.ts
