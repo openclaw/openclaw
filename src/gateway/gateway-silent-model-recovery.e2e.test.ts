@@ -92,6 +92,7 @@ async function startSuite() {
   const cfg = {
     gateway: { mode: "local", auth: { mode: "token", token } },
     agents: {
+      ownership: "explicit",
       entries: {
         main: {},
         solo: { workspace: state.workspaceDir, model: { primary: primaryRef, fallbacks: [] } },
