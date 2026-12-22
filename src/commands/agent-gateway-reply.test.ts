@@ -50,14 +50,23 @@ it("keeps a deadline outcome when a follow-up result arrives after it", async ()
 });
 
 it.each([
-  { json: false, text: RUN_LIMIT_TEXT, advised: true },
-  { json: true, text: RUN_LIMIT_TEXT, advised: true },
-  { json: false, text: "Done.", advised: false },
-])("shows how to raise the run limit: %j", async ({ json, text, advised }) => {
+  { json: false, advised: true },
+  { json: true, advised: true },
+  { json: false, advised: false },
+  { json: true, advised: false },
+])("advises on the run limit only when it ended the run: %j", async ({ json, advised }) => {
   const runtime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
   const reply = {
-    status: "timeout",
-    result: { payloads: [{ text }], meta: { durationMs: 10_000 } },
+    status: advised ? "timeout" : "ok",
+    result: {
+      payloads: [{ text: RUN_LIMIT_TEXT }],
+      meta: {
+        durationMs: 10_000,
+        ...(advised
+          ? { error: { kind: "incomplete_turn" as const, message: RUN_LIMIT_TEXT } }
+          : {}),
+      },
+    },
   };
   await printGatewayAgentReply(reply, { json }, runtime);
   expect(vi.mocked(runtime.error).mock.calls).toEqual(

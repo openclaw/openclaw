@@ -61,12 +61,12 @@ export function formatGatewayAgentJsonEnvelope(reply: GatewayAgentResponse): obj
 }
 
 function printRunLimitAdvice(result: GatewayAgentResponse["result"], runtime: RuntimeEnv): void {
-  if (!result?.payloads?.some((payload) => payload.text === RUN_LIMIT_TEXT)) {
+  const meta = result?.meta;
+  if (meta?.error?.message !== RUN_LIMIT_TEXT) {
     return;
   }
-  const elapsed = result.meta ? ` after ${formatDurationHuman(result.meta.durationMs)}` : "";
   runtime.error(
-    `The run reached its time limit${elapsed}. Raise it with \`--timeout <seconds>\`, or \`agents.defaults.timeoutSeconds\` in the Gateway config.`,
+    `The run reached its time limit after ${formatDurationHuman(meta.durationMs)}. Raise it with \`--timeout <seconds>\`, or \`agents.defaults.timeoutSeconds\` in the Gateway config.`,
   );
 }
 
