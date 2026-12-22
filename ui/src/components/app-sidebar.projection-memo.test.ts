@@ -493,6 +493,7 @@ async function restoreCachedRows(
   rows: GatewaySessionRow[],
   section: Omit<SidebarSnapshotModel["sections"][number], "id" | "rows" | "renderHeader">,
   grouping?: SidebarSnapshotModel["grouping"],
+  id: "ungrouped" | "work" = "ungrouped",
 ) {
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
   vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
@@ -503,7 +504,8 @@ async function restoreCachedRows(
     grouping,
     sections: [
       {
-        id: "ungrouped",
+        id,
+        work: id === "work",
         rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
         renderHeader: false,
         ...section,
@@ -926,6 +928,24 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it("refreshes collapsed Other when a background wait starts and ends", async () => {
+    const chat = session("background", { hasActiveRun: false });
+    const peer = session("peer", { category: "Planning" });
+    const { sidebar, publish } = await mount([chat, peer]);
+    const other = sidebar.querySelector('[data-session-section="ungrouped"]')!;
+    other.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    const dot = () => other.querySelector(".sidebar-session-group-running");
+    expect(dot()).toBeNull();
+    publish([{ ...chat, yieldWaitReasons: ["background-command"] }, peer]);
+    await vi.waitFor(() => expect(dot()).not.toBeNull());
+    const toggle = other.querySelector(".sidebar-session-group-toggle");
+    expect(toggle?.getAttribute("aria-description")).toBe("Active run");
+    publish([chat, peer]);
+    await vi.waitFor(() => expect(dot()).toBeNull());
+    expect(toggle?.hasAttribute("aria-description")).toBe(false);
+  });
+
   it("shares one cached row graph between navigation, geometry and badge consumers", async () => {
     const target = session("shared-cached-row", { unread: true });
     const mounted = await mount([target]);
@@ -949,37 +969,26 @@ describe("sidebar projection memo", () => {
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
   });
 
-  it("fulfills a cached disclosure across a smaller live window", async () => {
-    const rows = Array.from({ length: 120 }, (_, index) =>
-      session("row-" + index, { updatedAt: 120 - index }),
+  it("keeps saved Coding rows readable without paging a retired section", async () => {
+    const rows = Array.from({ length: 45 }, (_, i) =>
+      session(`saved-${i}`, { updatedAt: 100 - i }),
     );
-    const mounted = await mount(rows.slice(0, 60));
-    const { sidebar, sessions } = mounted;
-    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
-    sessions.publishList({ result: first });
-    sessions.refresh.mockImplementation(async (options) => {
-      const offset = options?.offset ?? 0;
-      if (!offset) {
-        return;
-      }
-      const loaded = rows.slice(0, offset + 15);
-      sessions.publishList({
-        result: {
-          ...first,
-          sessions: loaded,
-          count: loaded.length,
-          nextOffset: loaded.length,
-          totalCount: rows.length,
-          hasMore: loaded.length < rows.length,
-        },
-      });
-    });
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
     const owner = await restoreCachedRows(
       mounted,
-      rows.slice(0, 75),
-      { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+      rows.slice(0, 15),
+      { totalRowCount: 45, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
       "category",
+      "work",
     );
+    const saved = sidebar.querySelector('[data-session-section="work"]');
+    expect(saved?.querySelectorAll(".sidebar-recent-session")).toHaveLength(15);
+    expect(saved?.querySelector('[aria-label="Show more"]')).toBeNull();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelector('[data-session-section="work"]')).toBeNull();
     const more = await vi.waitFor(() => {
       const button = sidebar.querySelector<HTMLButtonElement>(
         '[data-session-section="ungrouped"] button[aria-label="Show more"]',
@@ -988,15 +997,79 @@ describe("sidebar projection memo", () => {
       return button!;
     });
     more.click();
-    owner.releaseSidebarSnapshot();
-    owner.invalidate();
-    await vi.waitFor(() =>
-      expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
-    );
-    expect(
-      sessions.refresh.mock.calls.flatMap(([options]) => (options?.offset ? [options.offset] : [])),
-    ).toEqual([60, 75]);
+    await vi.waitFor(() => expect(mounted.row(rows[29]!.key)).not.toBeNull());
   });
+
+  it("does not page a collapsed group absent from the live roster", async () => {
+    const { sidebar, sessions } = await mount([session("other")]);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 1 },
+    });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const id = "category:Archived";
+    owner.sessionOrganizer.collapsedSessionSections = new Set([id]);
+    owner.setVisibleSessionLimit(id, 30);
+    sessions.refresh.mockClear();
+    await owner.loadMoreSidebarSessions(new Set([id]));
+    expect(sessions.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "fulfills a cached disclosure across a smaller live window (stale collapse: %s)",
+    async (stale) => {
+      const rows = Array.from({ length: 120 }, (_, index) =>
+        session("row-" + index, { updatedAt: 120 - index }),
+      );
+      const mounted = await mount(rows.slice(0, 60));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
+      sessions.publishList({ result: first });
+      sessions.refresh.mockImplementation(async (options) => {
+        const offset = options?.offset ?? 0;
+        if (!offset) {
+          return;
+        }
+        const loaded = rows.slice(0, offset + 15);
+        sessions.publishList({
+          result: {
+            ...first,
+            sessions: loaded,
+            count: loaded.length,
+            nextOffset: loaded.length,
+            totalCount: rows.length,
+            hasMore: loaded.length < rows.length,
+          },
+        });
+      });
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, 75),
+        { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+        "category",
+      );
+      const more = await vi.waitFor(() => {
+        const button = sidebar.querySelector<HTMLButtonElement>(
+          '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      if (stale) {
+        owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+      }
+      more.click();
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
+      );
+      expect(
+        sessions.refresh.mock.calls.flatMap(([options]) =>
+          options?.offset ? [options.offset] : [],
+        ),
+      ).toEqual([60, 75]);
+    },
+  );
 
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
