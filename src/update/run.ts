@@ -40,6 +40,7 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
+  reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -57,7 +58,6 @@ import { canWriteUpdatePackage } from "./package-write-access.js";
 import { checkGatewayReleasePin, checkNodeNpm, preflight, runsOnBun } from "./preflight.js";
 import { prepareGit, type PrepareResult } from "./prepare-git.js";
 import { preparePackage } from "./prepare-package.js";
-import { cleanUpReleases } from "./release-cleanup.js";
 import { runCheckRelease, runPluginMaintenance } from "./release-commands.js";
 import {
   captureServingRelease,
@@ -68,6 +68,7 @@ import {
 import {
   acquireUpdateLock,
   allocateStaging,
+  collectReleases,
   createTrialPending,
   hasReleaseUpdateOwner,
   publishStaging,
@@ -355,7 +356,10 @@ export async function prepareUpdate(params: {
       if (pinRefusal) {
         return await fail(pinRefusal.reason, pinRefusal.message);
       }
-      await cleanUpReleases(prefix, params.runId, { env, keep });
+      const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
+        (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
+      );
+      await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
