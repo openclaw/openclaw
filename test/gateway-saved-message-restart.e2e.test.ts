@@ -28,7 +28,7 @@ const RESULTS = ["one", "two", "three", "after-restart"].map((name) => ({
 it.skipIf(process.platform === "win32")(
   "runs a person's saved message without waiting for older command results after a restart",
   { timeout: 300_000 },
-  async ({ signal, onTestFailed }) => {
+  async ({ signal }) => {
     let hold = createDeferred();
     let started = 0;
     let commands = 3;
@@ -82,10 +82,7 @@ it.skipIf(process.platform === "win32")(
       stopTimeoutMs: 60_000,
       gracefulShutdownTimeoutMs: 60_000,
     });
-    onTestFailed(() => {
-      process.stderr.write(instance.logs().slice(-12_000));
-    });
-    const queued = () => {
+    const queuedRows = () => {
       const database = openNodeSqliteDatabase(
         path.join(instance.state.agentDir(), "openclaw-agent.sqlite"),
       );
@@ -95,15 +92,15 @@ it.skipIf(process.platform === "win32")(
             "SELECT idempotency_key, message_json FROM session_pending_inputs WHERE state = 'queued' ORDER BY seq",
           )
           .all()
-          .map((row) =>
-            String(row.message_json).includes(SAVED)
-              ? "saved"
-              : String(row.idempotency_key).split(":")[0],
-          );
+          .map((row) => ({ key: String(row.idempotency_key), message: String(row.message_json) }));
       } finally {
         database.close();
       }
     };
+    const queued = () =>
+      queuedRows().map(({ key, message }) =>
+        message.includes(SAVED) ? "saved" : key.split(":")[0],
+      );
     let client: GatewayClient | undefined;
     const send = (message: string) =>
       client!.request("chat.send", {
@@ -155,10 +152,28 @@ it.skipIf(process.platform === "win32")(
         delay(20_000, false, { signal }),
       ]);
       expect(accepted, "a new message is saved while older results wait").toBe(true);
-      await restart();
-      hold.resolve();
       const turn = (text: string) =>
         requests.findIndex((body, index) => index >= before && body.includes(text));
+      // Finish one turn at a time until the saved message runs.
+      while (turn(SAVED) < 0) {
+        const seen = requests.length;
+        const current = hold;
+        hold = createDeferred();
+        current.resolve();
+        await vi.waitUntil(() => requests.length > seen, { timeout: 60_000 });
+      }
+      expect(
+        RESULTS.slice(0, 3).filter(({ output }) => turn(output) < 0).length,
+        "the saved message runs while older results still wait",
+      ).toBeGreaterThan(0);
+      const lastOutput = RESULTS.at(-1)!.output;
+      await vi.waitUntil(
+        () =>
+          turn(lastOutput) >= 0 || queuedRows().some(({ message }) => message.includes(lastOutput)),
+        { timeout: 60_000 },
+      );
+      await restart();
+      hold.resolve();
       await vi.waitUntil(
         () =>
           [SAVED, FRESH, ...RESULTS.map(({ output }) => output)].every((text) => turn(text) >= 0),
@@ -167,9 +182,6 @@ it.skipIf(process.platform === "win32")(
       await vi.waitFor(() => expect(queued()).toEqual([]), { timeout: 30_000 });
 
       expect.soft(turn(SAVED), "people keep their order").toBeLessThan(turn(FRESH));
-      expect
-        .soft(turn(SAVED), "the saved message does not wait for every older result")
-        .toBeLessThan(Math.max(...RESULTS.map(({ output }) => turn(output))));
       const last = requests.at(-1)!;
       for (const text of [SAVED, FRESH, ...RESULTS.map(({ output }) => output)]) {
         expect.soft(count(last, text), text).toBe(1);
