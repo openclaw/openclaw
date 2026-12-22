@@ -172,6 +172,14 @@ describe("memory forget session boundaries", () => {
 });
 
 describe("memory forget", () => {
+  it("keeps unrelated headings that contain session-like web links", async () => {
+    const note =
+      "# https://events.example.org/conference(2026)/sessions/main/target\nKeep these notes.\n";
+    await h.write("MEMORY.md", note);
+    await forget("target", false);
+    expect(await h.read("MEMORY.md")).toBe(note);
+  });
+
   const h = memoryForgetHarness();
   const { origins, tombstones, readText } = h;
   const forget = (sessionId: string, dryRun = false) =>

@@ -1,5 +1,6 @@
 import { parseUsageCountedSessionIdFromFileName } from "openclaw/plugin-sdk/session-key-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
+const WEB_URL = /https?:\/\/(?:\[[\da-f:.]+\])?(?:[^\s<>`[\]]|\[\])+/giu;
 
 export function referencesSession(
   value: string,
@@ -14,7 +15,7 @@ export function referencesSession(
   // Decode archive filenames with the session owner's grammar; a shared prefix
   // or an arbitrary dotted suffix is not the selected session's identity.
   return (
-    [...value.matchAll(references)].some(([, reference]) =>
+    [...value.replace(WEB_URL, " ").matchAll(references)].some(([, reference]) =>
       sessionIds.has(parseUsageCountedSessionIdFromFileName(reference!) ?? reference!),
     ) ||
     [...value.matchAll(/\bSession ID:\s*([^;\s]+)/giu)].some(([, sessionId]) =>
