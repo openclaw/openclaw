@@ -5,6 +5,7 @@ import { readDirectChannelInputProvenance } from "openclaw/plugin-sdk/channel-in
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import * as configMutation from "openclaw/plugin-sdk/config-mutation";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { MediaFetchError } from "openclaw/plugin-sdk/media-runtime";
 import { addChannelAllowFromStoreEntry } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import * as replyRuntime from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
@@ -105,6 +106,29 @@ it.each(["/exec security=full ask=off run the report", "/status", "/status@other
     expect(ctx?.BodyForAgent).toContain(text);
   },
 );
+
+it("combines the document limit and missing answer in one reply to the original message", async () => {
+  const bot = await configuredBot({ ...openUnstreamed, mediaMaxMb: 8 });
+  const messageId = nextTelegramTestMessageId();
+  harness.saveRemoteMedia.mockRejectedValueOnce(new MediaFetchError("max_bytes", "file too large"));
+  harness.replySpy.mockResolvedValueOnce(undefined);
+  await handleMessage(bot, nextTelegramTestMessageId(), {
+    ...messageBase,
+    message_id: messageId,
+    caption: "Review this document",
+    document: { file_id: "report", file_unique_id: "report-id", file_name: "report.pdf" },
+  });
+  expect(harness.replySpy).toHaveBeenCalledOnce();
+  expect(apiPayloads("sendMessage")).toEqual([
+    expect.objectContaining({
+      chat_id: String(chat.id),
+      reply_to_message_id: messageId,
+      text: expect.stringMatching(
+        /8MB limit.*\n\nNo answer was returned\. Ask again if you still need one\./u,
+      ),
+    }),
+  ]);
+});
 
 it("still runs a directive the sender types", async () => {
   const bot = await configuredBot(openUnstreamed, { commands: { native: true } });

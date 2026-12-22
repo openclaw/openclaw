@@ -351,32 +351,27 @@ export async function buildTelegramInboundContextPayload(
         forwardedFrom: visibleForwardOrigin?.from,
         forwardedDate: visibleForwardOrigin?.date ? visibleForwardOrigin.date * 1000 : undefined,
       });
-  const unavailableMedia = allMedia.flatMap((media) =>
-    media.unavailable ? [media.unavailable] : [],
-  );
-  const unavailableReason =
-    allMedia.length > 1
-      ? `${unavailableMedia.length} of ${allMedia.length} attachments could not be downloaded`
-      : unavailableMedia[0]?.reason === "oversize"
-        ? `file exceeds ${unavailableMedia[0].limit} limit`
-        : "download failed";
-  const failed = unavailableMedia.length;
+  const unavailableMedia = allMedia.flatMap((media) => media.unavailable ?? []);
   const first = unavailableMedia[0];
+  let unavailableReason = "download failed";
   let mediaDownloadNotice: string | undefined;
   if (first && allMedia.length > 1) {
+    const failed = unavailableMedia.length;
     const kind = allMedia[0]?.kind;
     const noun =
       kind && allMedia.every((media) => media.kind === kind)
         ? ALBUM_MEDIA_NOUNS[kind]
         : "attachments";
+    unavailableReason = `${failed} of ${allMedia.length} attachments could not be downloaded`;
     mediaDownloadNotice = `⚠️ Received ${allMedia.length - failed} of ${allMedia.length} ${noun} — ${failed} could not be fetched and ${failed === 1 ? "was" : "were"} skipped.`;
-  } else if (first?.reason === "download-failed") {
+  } else if (first?.reason === "oversize") {
+    unavailableReason = `file exceeds ${first.limit} limit`;
+    mediaDownloadNotice = first.detail && `⚠️ ${first.detail}`;
+  } else if (first) {
     mediaDownloadNotice = "⚠️ Failed to download media. Please try again.";
-  } else if (first?.detail) {
-    mediaDownloadNotice = `⚠️ ${first.detail}`;
   }
   const appendMediaUnavailableNotice = (text: string) =>
-    unavailableMedia.length > 0
+    first
       ? formatInboundMediaUnavailableText({
           body: text,
           notice: `[media unavailable: ${unavailableReason}]`,

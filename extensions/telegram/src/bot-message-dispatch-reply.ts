@@ -11,6 +11,7 @@ import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { normalizeMessagePresentation } from "openclaw/plugin-sdk/interactive-runtime";
 import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-sdk/reply-dispatch-runtime";
 import {
+  copyReplyPayloadMetadata,
   isFastModeAutoProgressPayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
@@ -351,7 +352,17 @@ async function deliverReplyWithNormalization(
   }
   if (info.kind === "final" && effectivePayload.isStatusNotice === true) {
     await turn.materializeAnswerLaneBeforeRotation();
-    const result = await sendPayload(turn, effectivePayload, {
+    const { mediaDownloadNotice, msg } = turn.context;
+    const notice =
+      effectivePayload.isError === true && mediaDownloadNotice
+        ? copyReplyPayloadMetadata(effectivePayload, {
+            ...effectivePayload,
+            text: [mediaDownloadNotice, effectivePayload.text].filter(Boolean).join("\n\n"),
+            replyToId: String(msg.message_id),
+            replyToCurrent: true,
+          })
+        : effectivePayload;
+    const result = await sendPayload(turn, notice, {
       durable: true,
       onPlatformSendDispatch: info.onPlatformSendDispatch,
       assertPlatformSendAuthorized: info.assertPlatformSendAuthorized,
