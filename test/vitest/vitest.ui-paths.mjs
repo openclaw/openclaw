@@ -187,6 +187,7 @@ const uiE2eRealGatewayTestFiles = [
   "ui/src/e2e/guest-sidebar-pins.real-gateway.e2e.test.ts",
   "ui/src/e2e/guest-typing.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-widget-runtime-error-wake.real-gateway.e2e.test.ts",
+  "ui/src/e2e/hidden-home-landing.real-gateway.e2e.test.ts",
   "ui/src/e2e/home-readonly.real-gateway.e2e.test.ts",
   "ui/src/e2e/chat-daybreak.real-gateway.e2e.test.ts",
   "ui/src/e2e/plugin-inline-view.real-gateway.e2e.test.ts",

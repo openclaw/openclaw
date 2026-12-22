@@ -49,7 +49,44 @@ function pendingContext() {
   return { ...fixture, pending };
 }
 describe("gateway-backed session route resolution", () => {
-  it.each(["none", "view"] as const)(
+  it("waits for hello before mounting a warm Home saved by a restricted account", async () => {
+    const { context, request, publishGateway } = contextFor({ ok: false });
+    context.gateway.snapshot.phase = "connecting";
+    Object.defineProperty(context, "offlineSessionDefaults", {
+      value: { mainKey: "main", scope: "per-sender", homeRequiresConfirmation: true },
+    });
+    const router = createApplicationRouter();
+    onTestFinished(() => router.stop());
+    context.router = router;
+    vi.spyOn(router.getRoute("chat")!, "component").mockResolvedValue({
+      renderSolid: () => null,
+    });
+    const location = locationFor("/chat/roboclaw");
+    const started = startApplicationRouter(
+      router,
+      { location: () => location, push: () => {}, replace: () => {}, listen: () => () => {} },
+      "",
+      context,
+    );
+    await vi.dynamicImportSettled();
+    expect(router.getState().matches[0]?.data).toBeUndefined();
+
+    const hello = gatewayHelloForMethods(["sessions.resolve"], ["operator.sessions.write"]);
+    hello.auth!.sessionCap = "invited";
+    publishGateway({ phase: "connected", hello });
+    await started;
+    expect(router.getState().matches[0]?.data).toMatchObject({
+      kind: "unavailable-home",
+      agentId: "roboclaw",
+    });
+    expect(
+      request.mock.calls
+        .filter(([, params]) => JSON.stringify(params ?? {}).includes("agent:roboclaw:main"))
+        .map(([method]) => method),
+    ).toEqual(["sessions.resolve"]);
+  });
+
+  it.each(["none", "invited", "view"] as const)(
     "revalidates a warm Home after %s authentication and restores access on reconnect",
     async (sessionCap) => {
       const { context, request, publishGateway } = contextFor({ ok: false });

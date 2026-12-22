@@ -15,6 +15,10 @@ import {
 import { routeIdFromPath, type ApplicationRouter } from "../app-routes.ts";
 import { sessionRefFromPath } from "../app-session-route-paths.ts";
 import { parseCatalogSessionKey } from "../lib/sessions/catalog-key.ts";
+import {
+  homeSessionRequiresConfirmation,
+  resolveHomeSession,
+} from "../lib/sessions/home-session.ts";
 import { sessionNavigationTarget } from "../lib/sessions/route-navigation.ts";
 import {
   buildAgentMainSessionKey,
@@ -26,7 +30,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import { resolveChatSnapshotKey } from "../pages/chat/session-snapshot-key.ts";
 import { isDefaultChatLanding } from "../pages/model-setup/first-run.ts";
-import { newSessionLocationFromSearch } from "../pages/new-session/location.ts";
+import { newSessionLocationFromSearch, newSessionSearch } from "../pages/new-session/location.ts";
 import { finishBootFrame } from "./boot-composer.ts";
 import type {
   ApplicationContext,
@@ -34,6 +38,7 @@ import type {
   ApplicationNavigationOptions,
 } from "./context.ts";
 import { waitForGatewayClient } from "./gateway-readiness.ts";
+import { guestWelcomeApplies } from "./guest-welcome-handle.ts";
 import { releasedSessionQuery, resolvePersistedAgentId } from "./released-session-query.ts";
 import { loadGatewaySessionSelection } from "./settings.ts";
 
@@ -74,10 +79,13 @@ export function normalizeInitialApplicationLocation(
   return { ...location, pathname: options.pathname, search: search.size ? `?${search}` : "" };
 }
 
+// Home stays out of the connect-time catalog target until a hello shows this
+// operator can open it; restricted operators would otherwise ask for a hidden session.
 export function resolveBootstrapModelCatalogTarget(
   location: RouteLocation,
   basePath: string,
   gatewayUrl: string,
+  home: { visible: boolean; mainKey: string },
 ): ModelCatalogTarget | undefined {
   if (routeIdFromPath(location.pathname, basePath) === "new-session") {
     const agentId = newSessionLocationFromSearch(location.search).agentId;
@@ -92,28 +100,40 @@ export function resolveBootstrapModelCatalogTarget(
     basePath,
     selection.sessionKey,
     selection.selectedAgentId ?? "",
+    home.mainKey,
   );
   const target = sessionRefFromPath(initial.pathname, basePath);
-  if (target?.kind === "literal") {
-    return { agentId: target.agentId, sessionKey: target.sessionKey };
-  }
-  if (target?.kind === "main") {
-    return {
-      agentId: target.agentId,
-      sessionKey: buildAgentMainSessionKey({ agentId: target.agentId }),
-    };
-  }
-  if (target?.kind === "short") {
-    return {
-      agentId: target.agentId,
-      shortId: target.shortId,
-      ...(target.slugHint ? { slugHint: target.slugHint } : {}),
-    };
+  if (target) {
+    const { agentId } = target;
+    const isHome =
+      target.kind === "main" ||
+      (target.kind === "literal" &&
+        parseAgentSessionKey(target.sessionKey)?.rest === home.mainKey.toLowerCase());
+    if (isHome && !home.visible) {
+      return { agentId };
+    }
+    return target.kind === "short"
+      ? {
+          agentId,
+          shortId: target.shortId,
+          ...(target.slugHint ? { slugHint: target.slugHint } : {}),
+        }
+      : {
+          agentId,
+          sessionKey:
+            target.kind === "main" ? buildAgentMainSessionKey({ agentId }) : target.sessionKey,
+        };
   }
   if (isDefaultChatLanding(location, basePath)) {
-    const agentId =
-      parseAgentSessionKey(selection.sessionKey)?.agentId ?? selection.selectedAgentId;
-    return { sessionKey: selection.sessionKey, ...(agentId ? { agentId } : {}) };
+    const parsed = parseAgentSessionKey(selection.sessionKey);
+    const agentId = parsed?.agentId ?? selection.selectedAgentId;
+    const agentScope = agentId ? { agentId } : {};
+    const isHome =
+      isUiGlobalSessionKey(selection.sessionKey) ||
+      (parsed?.rest ?? selection.sessionKey).toLowerCase() === home.mainKey.toLowerCase();
+    return isHome && !home.visible
+      ? agentScope
+      : { sessionKey: selection.sessionKey, ...agentScope };
   }
   return undefined;
 }
@@ -272,6 +292,34 @@ export async function resolveInitialApplicationLocation(params: {
     }
     if (resolved && !resolved.ok) {
       sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
+    }
+  }
+
+  if ((isMain || resolved?.ok === false) && homeSessionRequiresConfirmation({ hello })) {
+    let available: boolean;
+    try {
+      available = await resolveHomeSession({ client, hello }, { sessionKey, agentId, mainKey });
+    } catch (error) {
+      params.signal.throwIfAborted();
+      const { snapshot } = params.gateway;
+      if (
+        snapshot.phase === "connected" &&
+        snapshot.client === client &&
+        snapshot.hello === hello
+      ) {
+        throw error;
+      }
+      return resolveInitialApplicationLocation(params);
+    }
+    params.signal.throwIfAborted();
+    if (params.gateway.snapshot.client !== client || params.gateway.snapshot.hello !== hello) {
+      return resolveInitialApplicationLocation(params);
+    }
+    if (!available && !guestWelcomeApplies({ hello })) {
+      return {
+        ...locationForRoute("new-session", params.basePath),
+        search: newSessionSearch(agentId),
+      };
     }
   }
 
