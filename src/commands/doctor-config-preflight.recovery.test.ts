@@ -122,7 +122,7 @@ it.for(["valid-truncation", "invalid-live-config"] as const)(
         ],
       });
       const live = JSON.stringify({
-        gateway: { mode: "local", port: input === "valid-truncation" ? undefined : "invalid" },
+        gateway: { mode: "local", port: input === "valid-truncation" ? 19202 : "invalid" },
       });
       await fs.writeFile(configPath, live);
       await using cache = createPluginCache();
@@ -154,7 +154,7 @@ it.for([
   "repeated-edited-truncation",
   "observed-repeated-truncation",
 ] as const)(
-  "explicitly repairs an observed truncation only while its gateway is unchanged: %s",
+  "explicitly repairs an already-observed valid truncation using %s",
   async (candidate, { configPath, home }) => {
     const healthy = JSON.stringify({
       gateway: {
@@ -189,7 +189,7 @@ it.for([
     if (candidate !== "last-good-only") {
       await fs.writeFile(`${configPath}.bak`, expected);
     }
-    const truncated = '{"gateway":{"mode":"local","port":19201}}\n';
+    const truncated = '{"gateway":{"mode":"local","port":19202}}\n';
     await fs.writeFile(configPath, truncated);
     const observed = await io.readConfigFileSnapshot();
     expect(observed.valid).toBe(true);
@@ -251,12 +251,11 @@ it.for([
 
     const result = await runDoctorConfigPreflight(repairOptions);
     expect(result.snapshot.valid).toBe(true);
-    const edited = edits.length > 0;
     await expectFiles({
-      [configPath]: edited ? rejected : expected,
+      [configPath]: expected,
       [`${configPath}.last-good`]: healthy,
     });
-    await expectClobbered(configPath, edited ? undefined : rejected);
+    await expectClobbered(configPath, rejected);
   },
 );
 
@@ -558,7 +557,7 @@ it.for(
       config: { gateway: { mode: "local", port: 19201 } },
       newestMissing: true,
     },
-    { edit: "only an unchanged gateway left", config: {}, restored: true },
+    { edit: "only an unchanged gateway left", config: {} },
     { edit: "gateway mode missing", config: { gateway: { port: 19202 } }, restored: true },
   ].flatMap((row) => (["load", "loadAsync", "doctor"] as const).map((route) => ({ row, route }))),
 )("$route after an external edit: $row.edit", async ({ row, route }, { configPath }) => {

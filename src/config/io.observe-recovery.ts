@@ -1,11 +1,8 @@
 import type fs from "node:fs";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { replaceFileAtomic, replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import JSON5 from "json5";
 import { stateRootDirectoryMode } from "../infra/private-dir-mode.js";
-import { resolveFutureConfigActionBlock } from "./future-version-guard.js";
 import {
   enqueueConfigAuditRecord,
   captureConfigAuditAppender,
@@ -257,27 +254,12 @@ function* recoverSuspiciousConfigRead(
   return applied.error instanceof ConfigMutationConflictError ? { raw, parsed } : plan.candidate;
 }
 
-function isContainedIn(value: unknown, whole: unknown): boolean {
-  return isRecord(value) && isRecord(whole)
-    ? Object.entries(value).every(([key, entry]) => isContainedIn(entry, whole[key]))
-    : isDeepStrictEqual(value, whole);
-}
-
-function isBareGatewayRemnant(parsed: unknown, backup: unknown): boolean {
-  return (
-    isRecord(parsed) &&
-    isRecord(backup) &&
-    Object.keys(parsed).every((key) => key === "gateway" || key === "meta") &&
-    isContainedIn(parsed.gateway, backup.gateway)
-  );
-}
-
 function* planSuspiciousConfigRead(
   params: ConfigReadRecoveryParams,
   requireIdentity = false,
 ): ConfigRecoveryOperation<SuspiciousConfigRecoveryPlan | null> {
   const { deps, configPath, raw, parsed } = params;
-  if (resolveIsConfigReadOnly(deps.env)) {
+  if (resolveIsConfigReadOnly(deps.env) || resolveGatewayMode(parsed)) {
     return null;
   }
   const rotatingBackupPath = `${configPath}.bak`;
@@ -369,13 +351,6 @@ function* planSuspiciousConfigRead(
       continue;
     }
     const original = { raw: candidateRaw, parsed: candidateParse.parsed };
-    if (
-      current.gatewayMode &&
-      (candidateHash !== entry.lastKnownGood?.hash ||
-        !isBareGatewayRemnant(parsed, original.parsed))
-    ) {
-      continue;
-    }
     const prepared = (yield {
       sync: () => params.prepareBackup(original),
       async: () => params.prepareBackupAsync?.(original) ?? params.prepareBackup(original),
@@ -383,17 +358,6 @@ function* planSuspiciousConfigRead(
     if (
       !prepared.ok ||
       (promotedFallback && collectPollutedSecretPlaceholders(prepared.candidate.parsed).length > 0)
-    ) {
-      continue;
-    }
-    if (
-      current.gatewayMode &&
-      prepared.candidate.config &&
-      resolveFutureConfigActionBlock({
-        action: "recover config",
-        config: prepared.candidate.config,
-        env: deps.env,
-      })
     ) {
       continue;
     }
