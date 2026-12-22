@@ -384,6 +384,9 @@ function buildMessageCutSessionEntry(
             entryId: params.entryId,
           },
           parentSessionKey: params.canonicalSourceKey,
+          ...(currentEntry.communication
+            ? { communication: { ...currentEntry.communication } }
+            : {}),
           ...(currentEntry.visibility === "draft" ? { visibility: "draft" as const } : {}),
           ...params.forkWorkspace,
           ...(params.creation ? buildSessionCreationStamp(params.creation) : {}),

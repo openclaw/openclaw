@@ -459,6 +459,26 @@ describe("session message-cut methods", () => {
     }
   });
 
+  it.each([{ send: "never", receive: "ask" }, undefined] as const)(
+    "forks with an independent copy of communication preferences %j",
+    async (communication) => {
+      if (communication) {
+        await patchSessionEntryCore(sourceScope, () => ({ communication }));
+      }
+      const fork = await invoke("sessions.fork", "user-entry");
+      expectReplyFields(fork, { sessionKey: expect.any(String) });
+      const forkKey = (fork.mock.calls[0]?.[1] as { sessionKey?: string } | undefined)?.sessionKey;
+      const source = await readEntry();
+      const forkEntry = await readEntry(forkKey ?? "");
+      expect(forkEntry).toBeDefined();
+      expect(source?.communication).toEqual(communication);
+      expect(forkEntry?.communication).toEqual(communication);
+      if (communication) {
+        expect(forkEntry?.communication).not.toBe(source?.communication);
+      }
+    },
+  );
+
   it("restores editor text and deduplicated inbound media for rewind and fork", async () => {
     await patchSessionEntryCore(sourceScope, () => ({
       sandboxMode: "off",
