@@ -248,9 +248,9 @@ export class CustomEditor extends Editor {
 
     if (
       this.onBackspaceEmpty &&
+      matchesKey(data, Key.backspace) &&
       this.getText().length === 0 &&
       !this.isShowingAutocomplete() &&
-      matchesKey(data, Key.backspace) &&
       this.onBackspaceEmpty()
     ) {
       if (internals && internals.jumpMode != null) {

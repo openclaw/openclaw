@@ -69,6 +69,7 @@ type PreparedPlan = Pick<
         typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
+  exactGrantDisabledControls?: boolean;
 };
 
 export function prepareAgentHarnessToolSurface(

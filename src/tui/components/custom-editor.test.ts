@@ -110,6 +110,18 @@ describe("CustomEditor", () => {
     expect(onBackspaceEmpty).toHaveBeenCalledTimes(1);
   });
 
+  it("does not read the whole draft for a printable key", () => {
+    editor.onBackspaceEmpty = vi.fn(() => true);
+    editor.setText("first line\nsecond line");
+    const getText = vi.spyOn(editor, "getText");
+    for (const key of "hello") {
+      editor.handleInput(key);
+    }
+
+    expect(getText).not.toHaveBeenCalled();
+    expect(editor.onBackspaceEmpty).not.toHaveBeenCalled();
+  });
+
   it("replaces complete emoji shortcodes atomically on the closing colon", () => {
     const changes: string[] = [];
     editor.onChange = (value) => changes.push(value);
