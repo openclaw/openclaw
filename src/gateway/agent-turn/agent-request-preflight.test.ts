@@ -4,11 +4,13 @@ import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-
 import * as scheduler from "../../agents/subagents/swarm/swarm-scheduler.js";
 import { enqueueSwarmRun } from "../../agents/subagents/swarm/swarm-scheduler.lifecycle.test-support.js";
 import * as sessionEntryRead from "../../config/sessions/session-entry-read-runtime.js";
+import * as databaseAdmission from "../../state/agent-database-admission.js";
 import {
   createAgentDatabaseInspectionRefusal,
   inspectAgentDatabaseAdmission,
   recordAgentDatabaseAdmissions,
 } from "../../state/agent-database-admission.js";
+import * as databasePreparation from "../../state/agent-database-preparation-context.js";
 import type { DedupeEntry } from "../server-shared.js";
 import { prepareAgentRequestPreflight } from "./agent-request-preflight.js";
 import { createAgentTurnService } from "./agent-turn-service.js";
@@ -76,6 +78,36 @@ async function expectCachedReplay(
   );
 }
 
+describe("agent selector preflight", () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each(["work 中文", "missing"])(
+    "rejects raw agentId-only selector %j before target lookup",
+    async (agentId) => {
+      const waitForAdmission = vi.spyOn(databasePreparation, "waitForAgentDatabaseWriteAdmission");
+      const readAdmission = vi.spyOn(databaseAdmission, "readAgentDatabaseAdmissionRefusal");
+      const outcome = await runRequest(
+        { message: "hello", agentId, deliver: false, idempotencyKey: "raw-selector" },
+        () => ({
+          agents: {
+            ownership: "explicit",
+            defaults: { systemAgent: { agentId: "main" } },
+            entries: { main: {}, work: {} },
+          },
+        }),
+        "write-client",
+      );
+
+      expectRejected(outcome, {
+        code: "INVALID_REQUEST",
+        message: `invalid agent params: unknown agent id "${agentId}"`,
+      });
+      expect(waitForAdmission).not.toHaveBeenCalled();
+      expect(readAdmission).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("agent database admission preflight", () => {
   afterEach(() => recordAgentDatabaseAdmissions([]));
 
@@ -96,11 +128,14 @@ describe("agent database admission preflight", () => {
               pending: state === "pending",
             });
       recordAgentDatabaseAdmissions([refusal]);
-      const outcome = await runRequest({
-        message: "continue",
-        agentId: "worker",
-        idempotencyKey: "inspection-retry",
-      });
+      const outcome = await runRequest(
+        {
+          message: "continue",
+          agentId: "worker",
+          idempotencyKey: "inspection-retry",
+        },
+        () => ({ agents: { entries: { worker: {} } } }),
+      );
 
       expect(outcome.result).toBeUndefined();
       expect(outcome.respond).toHaveBeenCalledWith(false, undefined, {

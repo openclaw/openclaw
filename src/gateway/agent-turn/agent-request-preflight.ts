@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { GATEWAY_CLIENT_MODES } from "../../../packages/gateway-protocol/src/client-info.js";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { readAcpSessionMetaForEntries } from "../../acp/runtime/session-meta-readonly.js";
-import { tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
+import { listAgentIds, tryResolveLegacyCompatibilityAgentId } from "../../agents/agent-scope.js";
 import { parseExecApprovalFollowupApprovalId } from "../../agents/bash-tools.exec-approval-followup-state.js";
 import type { BootstrapContextRunKind } from "../../agents/bootstrap-mode.js";
 import { normalizeSpawnedRunMetadata } from "../../agents/spawned-context.js";
@@ -19,7 +19,7 @@ import { getSwarmRunExecutionLane } from "../../agents/subagents/swarm/swarm-sch
 import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { CommandLaneConfiguration } from "../../process/lanes.js";
-import { parseAgentSessionKey } from "../../routing/session-key.js";
+import { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   isExecCompletionInputProvenance,
   isProgressCardRefreshInputProvenance,
@@ -63,6 +63,13 @@ export async function prepareAgentRequestPreflight(params: {
     return undefined;
   };
   const cfg = params.context.getRuntimeConfig();
+  const agentIdRaw = normalizeOptionalString(request.agentId);
+  const selector = agentIdRaw ? normalizeAgentIdSelectorStrict(agentIdRaw) : undefined;
+  const knownAgents = listAgentIds(cfg);
+  if (selector && (!selector.ok || !knownAgents.includes(selector.value))) {
+    return rejectInvalidRequest(`invalid agent params: unknown agent id "${request.agentId}"`);
+  }
+  const requestedAgentId = selector?.value;
   // The declared mode is caller-chosen; only in-process or handshake-attested local backends qualify.
   const canUseInternalRuntimeHandoff =
     params.client?.connect?.client?.mode === GATEWAY_CLIENT_MODES.BACKEND &&
@@ -74,7 +81,7 @@ export async function prepareAgentRequestPreflight(params: {
     : undefined;
   const preparingAgentId =
     parsedRequestSessionKey?.agentId ??
-    normalizeOptionalString(request.agentId) ??
+    requestedAgentId ??
     tryResolveSessionCompatibilityOwnerAgentId(cfg, requestSessionKey);
   if (preparingAgentId) {
     await waitForAgentDatabaseWriteAdmission(preparingAgentId, {
@@ -92,7 +99,7 @@ export async function prepareAgentRequestPreflight(params: {
   const selectedAgentId =
     parsedRequestSessionKey?.agentId ??
     bareSessionAgent?.agentId ??
-    normalizeOptionalString(request.agentId) ??
+    requestedAgentId ??
     tryResolveLegacyCompatibilityAgentId(cfg);
   const refusal = selectedAgentId ? readAgentDatabaseAdmissionRefusal(selectedAgentId) : undefined;
   if (refusal) {
@@ -303,6 +310,8 @@ export async function prepareAgentRequestPreflight(params: {
     request,
     bootstrapContextRunKind,
     cfg,
+    knownAgents,
+    requestedAgentId,
     runId,
     allowModelOverride,
     canUseInternalRuntimeHandoff,
