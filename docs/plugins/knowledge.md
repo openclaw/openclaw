@@ -57,14 +57,13 @@ Saved LanceDB memories are copied directly.
 Each import goes to the agent's configured Knowledge store. If agents share a
 store, they can see memories copied into it.
 
-Done means every selected note was verified as imported or reviewed with nothing to save.
-If a note cannot be read or confirmed, the import stays incomplete.
+If a note fails, OpenClaw keeps Knowledge on and continues with the other notes.
+Under **Knowledge → Scribes → Learn from Memory**, choose **Start again** to
+retry unfinished notes. OpenClaw skips unchanged notes it already finished.
 
-If an import fails, OpenClaw tries to restore Memory Core without overwriting
-newer settings. Original files and any facts already imported stay in place.
-Retry the switch to pick up unfinished work. If the browser closes or loses
-its connection, check each agent under **Knowledge → Scribes**. Run **Learn
-from Memory** there to finish an import.
+If an agent can't run the import, OpenClaw tries to restore Memory Core without
+overwriting newer settings. Original files and saved facts stay in place.
+If the browser disconnects, check each agent under **Knowledge → Scribes**.
 
 To switch without importing, select Knowledge for the memory slot in your configuration:
 

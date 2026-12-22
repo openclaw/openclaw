@@ -3338,12 +3338,17 @@ final class NodeAppModel {
             let payload = self.talkMode.endPushToTalk(expectedTranscriptionOnly: false)
             return try Self.successfulInvokeResponse(req, payload: payload)
         case OpenClawTalkCommand.pttCancel.rawValue:
-            self.talkPttCommandEpoch &+= 1
-            let payload = self.talkMode.cancelPushToTalk(expectedTranscriptionOnly: false)
+            let payload = self.cancelGatewayPushToTalk()
             return try Self.successfulInvokeResponse(req, payload: payload)
         default:
             return Self.unknownInvokeResponse(req)
         }
+    }
+
+    @discardableResult
+    func cancelGatewayPushToTalk() -> OpenClawTalkPTTStopPayload {
+        self.talkPttCommandEpoch &+= 1
+        return self.talkMode.cancelPushToTalk(expectedTranscriptionOnly: false)
     }
 
     /// Captures one locally recognized utterance for the chat draft. Unlike
