@@ -63,6 +63,7 @@ import {
   archiveImportedLegacySessionStores,
   planImportedTranscriptArtifactsToArchive,
   planSessionJsonlArchiveMove,
+  resolveSessionJsonlArchivePath,
   tryArchiveImportedSessionDirectory,
 } from "./doctor-session-sqlite-archive.js";
 import {
@@ -1176,10 +1177,14 @@ async function archiveLegacyArtifacts(
     }
   }
   const reservedArchivePaths = new Set<string>();
-  const deferArchiveDirectory = Boolean(directoryArchive && assertCurrent && publishSourceRemoval);
+  const directoryPlan = Boolean(directoryArchive && assertCurrent && publishSourceRemoval);
   const planned = new Map<
     string,
-    { move: SessionSqliteMigrationMove; owners: Map<LegacyArchiveTarget, string | undefined> }
+    {
+      archiveKey: string;
+      move: SessionSqliteMigrationMove;
+      owners: Map<LegacyArchiveTarget, string | undefined>;
+    }
   >();
   const recordFailure = (
     owner: LegacyArchiveTarget,
@@ -1224,7 +1229,7 @@ async function archiveLegacyArtifacts(
         source,
         reservedArchivePaths,
         capturedSources,
-        deferArchiveDirectory,
+        directoryPlan,
       );
       const imports = refs.map(({ owner, record }) =>
         record.sourceFingerprint
@@ -1302,6 +1307,7 @@ async function archiveLegacyArtifacts(
           }
         } else {
           planned.set(move.sourcePath, {
+            archiveKey: first.record.sessionKey,
             move,
             owners: new Map(refs.map((ref) => [ref.owner, ref.record.sessionKey])),
           });
@@ -1326,7 +1332,7 @@ async function archiveLegacyArtifacts(
       try {
         const move = planSessionJsonlArchiveMove({
           archiveKey: "archive-tier",
-          deferArchiveDirectory,
+          directoryPlan,
           kind,
           reservedArchivePaths,
           sourcePathRaw: source,
@@ -1339,8 +1345,14 @@ async function archiveLegacyArtifacts(
           dependencies: [],
           disposal: { state: "retained" },
         };
-        reservedArchivePaths.add(move.archivePath);
-        planned.set(source, { move, owners: new Map([[owner, undefined]]) });
+        if (!directoryPlan) {
+          reservedArchivePaths.add(move.archivePath);
+        }
+        planned.set(source, {
+          archiveKey: "archive-tier",
+          move,
+          owners: new Map([[owner, undefined]]),
+        });
         return true;
       } catch (error) {
         recordFailure(owner, source, error, true);
@@ -1539,6 +1551,23 @@ async function archiveLegacyArtifacts(
       }
     }
   }
+  if (directoryPlan) {
+    for (const [source, { archiveKey, move, owners: referencingOwners }] of planned) {
+      try {
+        move.archivePath = resolveSessionJsonlArchivePath({
+          archiveKey,
+          reservedArchivePaths,
+          sourcePath: source,
+        });
+        reservedArchivePaths.add(move.archivePath);
+      } catch (error) {
+        planned.delete(source);
+        for (const owner of referencingOwners.keys()) {
+          recordFailure(owner, source, error, move.kind === "unreferenced-jsonl");
+        }
+      }
+    }
+  }
   for (const owner of owners) {
     assertCurrent?.();
     recordPlannedMigrationMoves(activeRun, owner.target, movesForOwner(owner));
@@ -1547,7 +1576,7 @@ async function archiveLegacyArtifacts(
   const preparedArchiveDirectories = new Set<string>();
   for (const { move, owners: referencingOwners } of planned.values()) {
     try {
-      if (deferArchiveDirectory) {
+      if (directoryPlan) {
         const archiveDir = path.dirname(move.archivePath);
         if (!preparedArchiveDirectories.has(archiveDir)) {
           assertCurrent?.();
