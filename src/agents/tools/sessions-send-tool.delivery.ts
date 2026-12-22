@@ -1,6 +1,8 @@
 import crypto from "node:crypto";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../config/sessions/transcript-write-context-store.js";
+import { captureOwnedTranscriptSenderAssertion } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readAgentSelfHeldRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import { runWithInProcessGatewaySessionMutation } from "../../gateway/server-plugin-in-process-dispatch.js";
@@ -258,7 +260,12 @@ export async function trySessionsSendActiveRunDelivery(
         }
         return {};
       }
-      const queue = async (
+      let assertSenderWrite =
+        inputProvenance.sourceSessionKey &&
+        inputProvenance.sourceSessionKey !== params.sessionStoreTarget.canonicalKey
+          ? captureOwnedTranscriptSenderAssertion(inputProvenance.sourceSessionKey)
+          : undefined;
+      const steerTarget = async (
         assertCurrent: () => void,
         lifecycle: Pick<ReplyMessageInjectionOptions, "onQueueAccepted" | "onQueueSettled"> = {},
       ) => {
@@ -266,11 +273,15 @@ export async function trySessionsSendActiveRunDelivery(
         const assertInputCurrent = () => {
           assertCurrent();
           if (!accepted) {
+            assertSenderWrite?.();
             params.assertSendCurrent?.();
           }
         };
         const guarded = Boolean(
-          selection.operatorAuthority || assertCaller || params.assertSendCurrent,
+          selection.operatorAuthority ||
+          assertCaller ||
+          params.assertSendCurrent ||
+          assertSenderWrite,
         );
         assertInputCurrent();
         const queueOptions: ReplyMessageInjectionOptions = {
@@ -285,7 +296,10 @@ export async function trySessionsSendActiveRunDelivery(
           ...lifecycle,
           onQueueAccepted: (value) => {
             // Accepted guidance belongs to the receiver, not the sender's later policy.
-            accepted ||= value;
+            if (value) {
+              accepted = true;
+              assertSenderWrite = undefined;
+            }
             lifecycle.onQueueAccepted?.(value);
           },
           // Source-bound authority admits only guarded (V2) injection.
@@ -329,6 +343,10 @@ export async function trySessionsSendActiveRunDelivery(
           options: queueOptions,
         });
       };
+      const queue = (...args: Parameters<typeof steerTarget>) =>
+        assertSenderWrite
+          ? runWithoutOwnedSessionTranscriptWrites(() => steerTarget(...args))
+          : steerTarget(...args);
       const steer = selection.operatorAuthority
         ? await queueSessionsSendSteeringWithCustody(
             {

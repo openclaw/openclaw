@@ -7,6 +7,10 @@ import {
   listSessionParticipantsReadOnly,
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
+import {
+  assertOwnedTranscriptWriteCommit,
+  withOwnedSessionTranscriptWrites,
+} from "../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { clearAgentRunContext, registerAgentRunContext } from "../infra/agent-run-registry.js";
 
@@ -330,5 +334,75 @@ it.each([
       await Promise.allSettled(pending);
       clearAgentRunContext(runId);
     }
+  },
+);
+
+it.each(["current", "revoked"] as const)(
+  "checks a %s parent writer independently of active child steering",
+  async (writer) => {
+    const childKey = "agent:leasing-ops:subagent:steering-child";
+    const { dir, scope, testConfig } = await steeringFixture(childKey);
+    const parent = {
+      agentId: scope.agentId,
+      sessionKey: "agent:leasing-ops:main",
+      sessionId: "parent-session",
+      storePath: scope.storePath,
+    };
+    await upsertSessionEntryCore(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+    await upsertSessionEntryCore(scope, {
+      sessionId: scope.sessionId,
+      updatedAt: Date.now(),
+      spawnedBy: parent.sessionKey,
+    });
+    const queued = await activeRun(childKey, {
+      config: testConfig,
+      requesterSessionKey: parent.sessionKey,
+    });
+    const tool = sendTool(testConfig, parent.sessionKey);
+    const assertParent = vi.fn(() => {
+      if (writer === "revoked") {
+        throw new Error("parent writer revoked");
+      }
+    });
+    await withOwnedSessionTranscriptWrites(
+      {
+        sessionTarget: parent,
+        assertCommitAllowed: assertParent,
+        withTranscriptWrite: async (write) => await write(),
+      },
+      async () => {
+        const result = await withGatewayToolCallerIdentity(
+          createSessionsSendTestCaller(parent.sessionKey),
+          () =>
+            tool.execute("steer-child", {
+              mode: "steer",
+              sessionKey: childKey,
+              message: "check the latest revision",
+              timeoutSeconds: 0,
+            }),
+        );
+        expect(assertParent).toHaveBeenCalled();
+        if (writer === "revoked") {
+          expect(result.details).toMatchObject({ status: "error", error: "parent writer revoked" });
+          return;
+        }
+        expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+        assertOwnedTranscriptWriteCommit(parent);
+        expect(() => assertOwnedTranscriptWriteCommit(scope)).toThrow(
+          "session writer claim changed",
+        );
+      },
+    );
+    if (writer === "revoked") {
+      expect(queued).not.toHaveBeenCalled();
+      expect(userEntries(scope, dir)).toHaveLength(0);
+    } else {
+      expect(queued).toHaveBeenCalledOnce();
+      expect(userEntries(scope, dir)).toMatchObject([
+        { content: expect.stringContaining("check the latest revision") },
+      ]);
+    }
+    expect(userEntries(parent, dir)).toHaveLength(0);
+    expect(callGatewayMock.mock.calls.some(([req]) => req.method === "agent")).toBe(false);
   },
 );

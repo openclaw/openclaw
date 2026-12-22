@@ -545,6 +545,13 @@ export function captureOwnedTranscriptWriteAssertion(
   );
 }
 
+export function captureOwnedTranscriptSenderAssertion(sessionKey: string) {
+  const target = ownedTranscriptWriteContext.getStore()?.sessionTarget;
+  return target?.sessionKey === sessionKey
+    ? captureOwnedTranscriptWriteAssertion(target)
+    : undefined;
+}
+
 /** Applies the admitted-run fence inherited by a matching writer. */
 export function withOwnedSessionTranscriptWriterFence<T extends SessionTranscriptWriteTarget>(
   scope: T,
