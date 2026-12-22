@@ -51,6 +51,8 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
   const [pendingKind, setPendingKind] = createSignal<"submit" | "skip" | null>(null);
   let resolving = false;
   let panel: HTMLElement | undefined;
+  let header: HTMLElement | undefined;
+  let heading: HTMLElement | undefined;
   let expandButton: HTMLButtonElement | undefined;
   let answerControl: HTMLInputElement | HTMLTextAreaElement | undefined;
   let hostsInput: HTMLInputElement | undefined;
@@ -101,6 +103,24 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     setDraftRevision((revision) => revision + 1);
     props.panel.onChange?.();
   };
+  const moveQuestion = (step: -1 | 1) => {
+    setCurrentQuestionIndex((index) => index + step);
+    onSettled(() => {
+      const prompt = heading?.isConnected ? heading : header;
+      if (!prompt || !panel) {
+        return;
+      }
+      const scrollOptions = {
+        block:
+          prompt.offsetHeight > Math.min(panel.clientHeight, window.innerHeight)
+            ? "start"
+            : "center",
+        inline: "nearest",
+        container: "nearest",
+      } as const;
+      prompt.scrollIntoView(scrollOptions);
+    });
+  };
   const toggleOption = (item: QuestionPanelQuestion, value: string, advance = true) => {
     const previous = model().drafts.get(item.questionId);
     const selected = new Set(item.multiSelect ? previous?.selected : []);
@@ -111,7 +131,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
     }
     updateDraft(item, { selected, freeText: item.multiSelect ? (previous?.freeText ?? "") : "" });
     if (advance && !item.multiSelect && currentQuestionIndex() < model().questions.length - 1) {
-      setCurrentQuestionIndex((index) => index + 1);
+      moveQuestion(1);
     }
   };
   const setFreeText = (item: QuestionPanelQuestion, value: string) => {
@@ -166,7 +186,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       return;
     }
     if (currentQuestionIndex() < model().questions.length - 1) {
-      setCurrentQuestionIndex((index) => index + 1);
+      moveQuestion(1);
     } else {
       void resolve("submit");
     }
@@ -226,7 +246,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       if (option) {
         event.preventDefault();
         toggleOption(item, option.value ?? option.label, false);
-        next.focus({ preventScroll: true });
+        next.focus();
         return;
       }
     }
@@ -245,9 +265,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
       index === item.options.length
     ) {
       event.preventDefault();
-      [hostsInput, answerControl]
-        .find((element) => element?.isConnected)
-        ?.focus({ preventScroll: true });
+      [hostsInput, answerControl].find((element) => element?.isConnected)?.focus();
     }
   };
   const requestNavigation = () =>
@@ -356,7 +374,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               data-chat-autotype-shortcuts="active"
               onKeyDown={(event) => handleKeyDown(event, item())}
             >
-              <div class="chat-question-panel__header">
+              <div class="chat-question-panel__header" ref={(element) => (header = element)}>
                 <div
                   class={[
                     "chat-question-panel__topline",
@@ -398,7 +416,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
               </div>
               <QuestionMessage message={model().message} />
               {!model().nonBlocking && item().question !== model().message && (
-                <div class="chat-question-panel__heading">
+                <div class="chat-question-panel__heading" ref={(element) => (heading = element)}>
                   <QuestionMessage
                     class="chat-question-message chat-question-panel__prompt"
                     message={item().question}
@@ -583,7 +601,7 @@ function QuestionPanelRequest(props: { panel: QuestionPanelProps }) {
                   <Action
                     name="back"
                     label={t("chat.questions.back")}
-                    onClick={() => setCurrentQuestionIndex((index) => index - 1)}
+                    onClick={() => moveQuestion(-1)}
                   />
                 )}
                 {props.panel.onSkip && (
