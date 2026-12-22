@@ -7,17 +7,11 @@ read_when:
 title: "Moonshot AI"
 ---
 
-Moonshot provides the Kimi API with OpenAI-compatible endpoints. Kimi Coding is a
-separate service.
+Moonshot's OpenAI-compatible API and Kimi Coding use separate plugins, endpoints, and keys.
 
 <Warning>
-Moonshot and Kimi Coding are **separate providers** with separate plugins. Keys are not interchangeable, and endpoints and model refs differ (`moonshot/...` vs `kimi/...`).
+With Kimi Coding configured, Doctor won't suggest Moonshot for models or search from `KIMI_API_KEY` alone. Select Moonshot or set `MOONSHOT_API_KEY` to use both.
 </Warning>
-
-When you configure Kimi Coding, Doctor does not treat `KIMI_API_KEY` alone as a
-reason to install Moonshot for inference or web search. To use both, configure
-Moonshot explicitly or set `MOONSHOT_API_KEY`. Without an explicit Kimi Coding
-configuration, Doctor can still discover both plugins from `KIMI_API_KEY`.
 
 ## Built-in model catalog
 
