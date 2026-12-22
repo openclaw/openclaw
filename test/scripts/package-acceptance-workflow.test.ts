@@ -8270,8 +8270,21 @@ NODE
       "uses: ./.release-harness/.github/actions/setup-pnpm-store-cache",
       "package-manager-file: .release-harness/package.json",
       "working-directory: .release-harness",
-      "pnpm install --frozen-lockfile --prefer-offline --ignore-scripts",
     ]);
+    const harness = parse(setupReleaseHarnessAction) as { runs: { steps: WorkflowStep[] } };
+    const install = workflowStep(harness.runs, "Install trusted release harness dependencies");
+    const script = `pnpm() { echo "$@"; }\n${install.run}`;
+    const firstHop = "update-first-hop-compat-2026.11.7";
+    for (const lanes of [firstHop, `${firstHop} release-update-survivor`, ""]) {
+      const args = execFileSync("bash", ["-eu", "-c", script], {
+        encoding: "utf8",
+        env: { PATH: process.env.PATH, DOCKER_E2E_LANES: lanes },
+      });
+      expect(args.trim()).toBe(
+        "install --frozen-lockfile --prefer-offline --ignore-scripts" +
+          (lanes === firstHop ? " --filter openclaw..." : ""),
+      );
+    }
 
     const setupNodeAction = readFileSync(".github/actions/setup-node-env/action.yml", "utf8");
     expect(setupNodeAction).toContain("Normalize container toolcache");
