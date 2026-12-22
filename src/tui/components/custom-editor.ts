@@ -44,6 +44,7 @@ type EditorRuntimeInternals = {
   cancelAutocomplete?: () => void;
   autocompleteList?: { getSelectedItem: () => AutocompleteItem | null };
   renderedAutocompleteHeight?: number;
+  isOnFirstVisualLine?: () => boolean;
 };
 
 function isEditorRuntimeState(value: unknown): value is EditorRuntimeState {
@@ -330,6 +331,7 @@ export class CustomEditor extends Editor {
       !this.isShowingAutocomplete() &&
       keybindings.matches(data, "tui.editor.cursorUp") &&
       this.getCursor().line === 0 &&
+      internals?.isOnFirstVisualLine?.() !== false &&
       this.onRecallQueued()
     ) {
       return;

@@ -1060,6 +1060,7 @@ async function runTuiUnlocked(
       state.isConnected &&
       state.historyLoaded &&
       captureMessageAdmission().sessionTransition === null,
+    awaitsAnswer: () => questions.awaitsAnswer(),
     shouldQueueCommand: (command) => {
       const name = /^\/([^\s:]+)/u.exec(command)?.[1]?.toLowerCase();
       return (
@@ -1527,6 +1528,7 @@ async function runTuiUnlocked(
     isLocalBtwRunId: localBtwRunIds.has,
     forgetLocalBtwRunId: localBtwRunIds.forget,
     clearLocalBtwRunIds: localBtwRunIds.clear,
+    pauseMessageQueue: () => busyQueue.pause(),
   });
   let localCliInstance:
     | ReturnType<typeof import("./tui-local-cli.js").createTuiLocalCliRunner>

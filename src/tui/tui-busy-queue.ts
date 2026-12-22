@@ -17,6 +17,7 @@ import type { TuiStateAccess } from "./tui-types.js";
 type TuiBusyQueueContext = {
   state: TuiStateAccess;
   canDispatch: () => boolean;
+  awaitsAnswer: () => boolean;
   shouldQueueCommand: (command: string) => boolean;
   allowLocalShell: () => Promise<boolean>;
   takeAttachments: (command?: string) => TuiPendingImageAttachment[];
@@ -189,6 +190,7 @@ export function createTuiBusyQueue(context: TuiBusyQueueContext) {
       } else if (
         isAbortRequestText(value) ||
         isTuiBtwCommand(value) ||
+        (!holdDraft && context.awaitsAnswer()) ||
         (state.activeChatRunId &&
           !hasPendingSubmit(state) &&
           !isDispatching() &&

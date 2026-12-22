@@ -1323,4 +1323,33 @@ describe("tui command handlers", () => {
     await h.handleCommand("/stop");
     expect(clearMessageQueue).toHaveBeenCalledOnce();
   });
+
+  it("does not bring back an unconfirmed message after /stop", async () => {
+    const pauseMessageQueue = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({
+      pauseMessageQueue,
+      clearMessageQueue: vi.fn(),
+      sendChat: vi.fn(() => ack.promise),
+    });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).not.toHaveBeenCalled();
+  });
+
+  it("keeps an unconfirmed message when another session is stopped", async () => {
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    h.state.currentSessionKey = "agent:main:elsewhere";
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).toHaveBeenCalledOnce();
+  });
 });

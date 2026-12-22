@@ -38,6 +38,7 @@ import {
   toTuiImageSource,
   type TuiPendingImageAttachment,
 } from "./tui-image-attachments.js";
+import { isSameTuiQueueScope } from "./tui-message-queue.js";
 import {
   captureTuiSessionIncarnation,
   captureTuiSessionSelection,
@@ -842,7 +843,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     },
     stop: async () => {
       context.localCli?.cancel();
-      context.clearMessageQueue?.();
+      clearQueue();
       await abortActive({ wholeSession: true });
     },
     settings: openSettings,
@@ -897,6 +898,17 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     tui.requestRender();
   };
 
+  const unconfirmedSends = new Set<SessionSelection>();
+  const clearQueue = () => {
+    const selection = captureTuiSessionSelection(state);
+    for (const send of unconfirmedSends) {
+      if (isSameTuiQueueScope(send, selection)) {
+        unconfirmedSends.delete(send);
+      }
+    }
+    context.clearMessageQueue?.();
+  };
+
   const sendMessage = async (
     text: string,
     timeoutMs = opts.timeoutMs,
@@ -916,7 +928,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
     const isBtw = isTuiBtwCommand(text);
     const forgetRunId = isBtw ? forgetLocalBtwRunId : forgetLocalRunId;
     if (isAbortRequestText(text)) {
-      context.clearMessageQueue?.();
+      clearQueue();
       await abortActive({ wholeSession: true });
       return;
     }
@@ -936,9 +948,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       isCurrent: isCurrentSendViewport,
     } = captureTuiSessionIncarnation(state);
     const sendScope = readTuiSessionProjectionScope(state);
-    let sendSettled = false;
+    if (!isBtw) {
+      unconfirmedSends.add(sendSelection);
+    }
     const holdQueueAfterFailedSend = () => {
-      if (!isBtw && !sendSettled) {
+      if (unconfirmedSends.delete(sendSelection)) {
         input?.restoreFailedSend?.();
         context.pauseMessageQueue?.(sendSelection);
       }
@@ -1010,7 +1024,7 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       if (terminalAckFailure) {
         holdQueueAfterFailedSend();
       }
-      sendSettled = true;
+      unconfirmedSends.delete(sendSelection);
       if (!current || (isBtw && terminalAck)) {
         forgetRunId?.(runId);
         if (rekeyed) {

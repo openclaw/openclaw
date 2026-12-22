@@ -78,14 +78,16 @@ What Enter does during a run depends on **Busy Enter** in `/settings`:
 | `steer`          | Sends the message into the current run.                                                                                                          |
 | `queue`          | Holds the message above the input until the run ends.                                                                                            |
 
-Commands that start work, such as `/compact` or a skill, and `!` shell lines always wait for the run to end. Commands such as `/status`, `/approve`, `/steer`, `/btw`, and `/stop` run at once.
+Commands that start work, such as `/compact` or a skill, and `!` shell lines always wait for the run to end. Commands such as `/status`, `/approve`, `/steer`, `/btw`, and `/stop` run at once. While something is queued, new messages wait behind it in every mode.
+
+If the agent is waiting for an answer to a [question](#questions), a message you send goes straight to it, even when other items are queued.
 
 Queued items run one at a time, in order, in the session you typed them in:
 
 - Press Up on the first line to edit queued messages. Commands and shell lines come back one at a time, into an empty input.
 - Press Ctrl+Enter, or Ctrl+X then Ctrl+S, to stop the current run and send the next item now. Text in the input is added to the end of the queue first.
 - Esc stops the current run, and the next queued item starts. `/stop` also clears the queue.
-- If a send fails or you use `/reset`, the queue pauses. Press Enter on a new message or send now to continue.
+- If a send fails or the session is reset, the queue pauses. Press Enter on a new message or send now to continue.
 
 The queue exists only while the TUI is open. If you exit with items waiting, the TUI prints them so you can copy them.
 
@@ -102,7 +104,7 @@ Esc or Ctrl+C closes a picker. In the session picker, the first press clears the
 
 When the agent calls [`ask_user`](/tools/ask-user), the TUI opens a question prompt with the time remaining. Choose with arrow or number keys, then press Enter. **Other…** lets you type an answer, and **Skip** declines the whole prompt.
 
-Press Esc to return to the composer. The question stays pending; `/question` reopens it. In local mode, pending questions are lost when you close the TUI.
+Press Esc to return to the composer. The question stays pending: type your answer and press Enter, or use `/question` to reopen the prompt. In local mode, pending questions are lost when you close the TUI.
 
 [`secrets`](/tools/secrets) requests use a masked input that keeps the value out of chat and input history. Check the allowed hosts before you submit; to edit them, use the Control UI. Local mode cannot answer these requests. Use `openclaw secrets store` instead. Enter credentials only in a masked prompt, never in the composer.
 

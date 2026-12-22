@@ -25,6 +25,7 @@ function createHarness(state: Partial<TuiStateAccess> = {}) {
   const context = {
     state: current,
     canDispatch: vi.fn(() => true),
+    awaitsAnswer: vi.fn(() => false),
     shouldQueueCommand: vi.fn((command: string) => command === "/compact"),
     allowLocalShell: vi.fn(async () => true),
     takeAttachments: vi.fn((_command?: string): TuiPendingImageAttachment[] => []),
@@ -243,4 +244,32 @@ it("tells attachment capture which queued command is asking", () => {
   harness.enter("/compact");
   harness.enter("look");
   expect(harness.takeAttachments.mock.calls).toEqual([["/compact"], [undefined]]);
+});
+
+it.each([
+  ["followup sessions", {}],
+  ["Busy Enter queue", { busyEnterMode: "queue", sessionInfo: { effectiveQueueMode: "steer" } }],
+] as const)("sends an answer to a pending question straight away in %s", async (_name, state) => {
+  const harness = createHarness(state);
+  expect(harness.enter("typed before the question")).toBe(true);
+  harness.awaitsAnswer.mockReturnValue(true);
+  expect(harness.enter("Blue")).toBe(false);
+  expect(harness.enter("/compact")).toBe(true);
+  expect(harness.enter("!git status")).toBe(true);
+  expect(harness.rows()).toEqual(["typed before the question", "/compact", "!git status"]);
+
+  harness.awaitsAnswer.mockReturnValue(false);
+  expect(harness.enter("after the answer")).toBe(true);
+  await harness.settle();
+  expect(harness.sent).toEqual([]);
+});
+
+it("still queues a draft that is sent now while a question is pending", async () => {
+  const harness = createHarness();
+  harness.awaitsAnswer.mockReturnValue(true);
+  expect(harness.queue.submitForSendNow(() => void harness.enter("never mind"))).toBe(true);
+  harness.queue.sendNow();
+  await harness.settle();
+  expect(harness.abortTurn).toHaveBeenCalledOnce();
+  expect(harness.sent).toEqual(["never mind"]);
 });
