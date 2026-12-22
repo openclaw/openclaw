@@ -15,7 +15,7 @@ who contributed, with links to the source changes.
 
 <CardGroup cols={2}>
   <Card title="v2026.12.18" href="/releases/2026.12.18">
-    Review suggestions for recurring automations, try Claude Opus 5.6 and Sonnet 5.6, and pick up coding sessions you started outside OpenClaw.
+    Try Claude Opus 5.6 and Sonnet 5.6, ask a side question about a file while OpenClaw works, and review suggestions for recurring automations.
   </Card>
   <Card title="v2026.12.17" href="/releases/2026.12.17">
     Patch fixes for interrupted chats, message delivery, updates and model settings.
