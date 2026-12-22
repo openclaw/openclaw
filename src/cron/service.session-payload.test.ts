@@ -157,6 +157,22 @@ describe("ordinary session agent turns", () => {
           enabled: false,
         });
       }
+      const pending = await loadCronStore(storePath);
+      await expect(
+        cron.update(
+          job.id,
+          { payload: { kind: "agentTurn", toolsAllow: ["calendar_search"] } },
+          {
+            captureRuntimeAuthority: () => ({
+              version: 1,
+              runtimeId: "fixture-runtime",
+              namespace: "fixture-calendar",
+              payload: { account: "former-owner" },
+            }),
+          },
+        ),
+      ).rejects.toThrow("new owner’s signed-in account");
+      expect(await loadCronStore(storePath)).toEqual(pending);
       await cron.update(job.id, { name: "Still awaiting reauthorization" });
       await cron.run(job.id, "force");
       expect(run).not.toHaveBeenCalled();

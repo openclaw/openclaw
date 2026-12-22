@@ -25,6 +25,7 @@ import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js"
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBindingForUpdate,
+  isCronReceivingOwnerSource,
   reconcileCronChannelRequesterAuthority,
   reconcileCronOperatorSource,
   resolveCronOperatorExecutionRevision,
@@ -415,8 +416,7 @@ export function planCronJobMutation(
         ) &&
         !(
           options.operatorSourceCaptured &&
-          options.operatorSource?.kind === "gateway" &&
-          options.operatorSource.snapshot.profileId === destination
+          isCronReceivingOwnerSource(options.operatorSource, destination)
         )
       ) {
         nextJob.pendingOwnerProfileId = destination;
@@ -494,9 +494,6 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    if (mutation.kind === "update" && options.runtimeAuthority) {
-      delete nextJob.ownerTransferPending;
-    }
     if (nextJob.runtimeAuthority) {
       delete nextJob.inferenceBinding;
     }
@@ -520,13 +517,23 @@ export function planCronJobMutation(
     resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
+    const receivingOwnerCaptured =
+      options.operatorSourceCaptured === true &&
+      isCronReceivingOwnerSource(options.operatorSource, nextJob.ownerProfileId);
+    if (previousJob?.ownerTransferPending && options.runtimeAuthority && !receivingOwnerCaptured) {
+      throw new TypeError(
+        "Accept the transfer from the new owner’s signed-in account before authorizing app tools.",
+      );
+    }
     if (!options.requireOwnerReauthorization && !changedOwner) {
       const acceptingPendingOwner =
-        previousJob?.ownerTransferPending === true &&
-        options.operatorSourceCaptured &&
-        options.operatorSource?.kind === "gateway" &&
-        options.operatorSource.snapshot.profileId === nextJob.ownerProfileId;
+        previousJob?.ownerTransferPending === true && receivingOwnerCaptured;
       if (acceptingPendingOwner) {
+        if (previousJob.runtimeAuthority && !options.runtimeAuthority) {
+          throw new TypeError(
+            "This automation needs its new owner's app authorization before it can transfer.",
+          );
+        }
         nextJob.useTransferredOwnerAccount = true;
       }
       reconcileCronOperatorSource({
@@ -548,10 +555,7 @@ export function planCronJobMutation(
         defaultAgentId,
       });
       if (acceptingPendingOwner) {
-        if (
-          nextJob.operatorSource?.source.kind !== "gateway" ||
-          nextJob.operatorSource.source.snapshot.profileId !== nextJob.ownerProfileId
-        ) {
+        if (!isCronReceivingOwnerSource(nextJob.operatorSource?.source, nextJob.ownerProfileId)) {
           throw new TypeError(
             "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
           );
@@ -590,12 +594,7 @@ export function planCronJobMutation(
         delete nextJob.streamOperatorSource;
         delete nextJob.systemEventAccount;
         const recipient = options.operatorSource;
-        if (
-          !options.requireOwnerReauthorization &&
-          options.operatorSourceCaptured &&
-          recipient?.kind === "gateway" &&
-          recipient.snapshot.profileId === nextJob.ownerProfileId
-        ) {
+        if (!options.requireOwnerReauthorization && receivingOwnerCaptured) {
           if (hasAppAuthority && previousJob?.runtimeAuthority) {
             throw new TypeError(
               "This automation needs its new owner's app authorization before it can transfer.",
@@ -613,10 +612,7 @@ export function planCronJobMutation(
             requestedExecutionRevision,
             defaultAgentId,
           });
-          if (
-            !nextJob.operatorSource ||
-            nextJob.operatorSource.source.snapshot.profileId !== nextJob.ownerProfileId
-          ) {
+          if (!isCronReceivingOwnerSource(nextJob.operatorSource?.source, nextJob.ownerProfileId)) {
             throw new TypeError(
               "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
             );

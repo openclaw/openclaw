@@ -3,6 +3,7 @@ import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -145,6 +146,23 @@ export function canRetainCronRecipientSource(
     sealed &&
     sealed.executionRevision === resolveCronOperatorExecutionRevision(job) &&
     (next === job || sealed.executionRevision === resolveCronOperatorExecutionRevision(next)),
+  );
+}
+
+export function isCronReceivingOwnerSource(
+  source: NonNullable<CronStoredJob["operatorSource"]>["source"] | undefined,
+  recipient: string | undefined,
+): boolean {
+  const principal = source?.snapshot.openclawIdPrincipal;
+  return Boolean(
+    recipient &&
+    source?.kind === "gateway" &&
+    source.snapshot.profileId === recipient &&
+    operatorScopeSatisfied("operator.write", source.snapshot.scopes) &&
+    (recipient !== GATEWAY_OWNER_PROFILE_ID ||
+      (principal?.kind === "owner" &&
+        principal.authority &&
+        operatorScopeSatisfied("operator.admin", source.snapshot.scopes))),
   );
 }
 

@@ -2458,6 +2458,77 @@ it("checks paused Shared destinations at read and commit without requiring the s
   });
 });
 
+it("requires the verified Shared owner to finish a paused assignment", async () => {
+  await withSharedOwner(async ({ cron, admin, tokenAdmin, rpc, readJobs }) => {
+    const alice = profileWriter("pending-alice");
+    const job = await cron.add(jobInput, {
+      createdActor: profileActor(expectDefined(alice.authenticatedUserProfile, "owner").profileId),
+    });
+    await cron.update(job.id, { ownerProfileId: "gateway-owner" });
+    const before = await readJobs();
+    expect(before.jobs[0]).toMatchObject({ ownerTransferPending: true, enabled: false });
+    await expect(rpc(tokenAdmin, { id: job.id, patch: { enabled: true } })).rejects.toThrow(
+      "new owner’s signed-in account",
+    );
+    expect(await readJobs()).toEqual(before);
+    await rpc(admin, { id: job.id, patch: { enabled: true } });
+    const saved = expectDefined((await readJobs()).jobs[0], "accepted Shared job");
+    expect(saved).toMatchObject({
+      enabled: true,
+      useTransferredOwnerAccount: true,
+      operatorSource: { source: { snapshot: { openclawIdPrincipal: { kind: "owner" } } } },
+    });
+    expect(saved.ownerTransferPending).toBeUndefined();
+  });
+});
+
+it.each(["enable", "instructions"] as const)(
+  "lets the assigned recipient replace a foreign parent source when changing %s",
+  async (mode) => {
+    await withSharedOwner(async ({ cron, context, stateDir, source, rpc, readJobs }) => {
+      const writer = profileWriter("pending-recipient");
+      const profileId = expectDefined(writer.authenticatedUserProfile, "recipient").profileId;
+      const { client } = await recoveryFixture(stateDir, profileId, {
+        context,
+        config: context.getRuntimeConfig(),
+      });
+      const job: CronStoredJob = {
+        ...createCronJob({ ...jobInput, ownerProfileId: profileId }),
+        ownerTransferPending: true,
+      };
+      job.operatorSource = {
+        source: {
+          version: 1,
+          agentId: "main",
+          sessionKey: "agent:main:old-parent",
+          sourceRunId: "old-parent-bind",
+          snapshot: source.snapshot,
+        },
+        executionRevision: resolveCronOperatorExecutionRevision(job),
+      };
+      await saveCronStore(context.cronStorePath, { version: 1, jobs: [job] });
+      await cron.status();
+      await rpc(client, {
+        id: job.id,
+        patch:
+          mode === "enable"
+            ? { enabled: true }
+            : { payload: { kind: "agentTurn", message: "Recipient's instructions" } },
+      });
+      const saved = expectDefined((await readJobs()).jobs[0], "accepted recipient job");
+      expect(saved).toMatchObject({
+        ownerProfileId: profileId,
+        useTransferredOwnerAccount: true,
+        operatorSource: { source: { kind: "gateway", snapshot: { profileId } } },
+      });
+      expect(saved.ownerTransferPending).toBeUndefined();
+      expect(saved.operatorSource?.executionRevision).toBe(
+        resolveCronOperatorExecutionRevision(saved),
+      );
+    });
+  },
+);
+
 it("directs paused system event assignments to an available personal profile", async () => {
   await withSharedOwner(async ({ admin, tokenAdmin, cron, call, rpc, readJobs }) => {
     const alice = profileWriter("alice");

@@ -29,6 +29,7 @@ import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   canRetainCronRecipientSource,
   clearCronInferenceBindingForUpdate,
+  isCronReceivingOwnerSource,
   resolveCronExecutionChanges,
   cronOwnerDeviceSource,
   resolveCronOperatorExecutionRevision,
@@ -517,6 +518,15 @@ export const cronHandlers: GatewayRequestHandlers = {
         currentJob,
         nextJob,
       );
+      const acceptingPendingOwner =
+        currentJob.ownerTransferPending === true &&
+        !changingOwner &&
+        !transferredCreator &&
+        editorProfileId === currentJob.ownerProfileId &&
+        (patch.enabled === true ||
+          executionChanged ||
+          accountOnly ||
+          runtimeAuthority !== undefined);
       if (transferredCreator || callerScope?.personalEditsOnly) {
         const changesExecution =
           accountOnly ||
@@ -536,6 +546,9 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob.enabled = false;
         }
       }
+      if (acceptingPendingOwner) {
+        keepExecutionSource = false;
+      }
       operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(nextJob);
       if (
         sharedOffer &&
@@ -550,6 +563,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       if (
         sealed &&
         !changingOwner &&
+        !acceptingPendingOwner &&
         !executionChanged &&
         sealed.executionRevision !== resolveCronOperatorExecutionRevision(currentJob)
       ) {
@@ -622,6 +636,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         human.directWriter &&
         human.owns(currentJob);
       const captureSource =
+        acceptingPendingOwner ||
         ownerSaving ||
         ownerDeviceAction === "replace" ||
         requiresStreamExec ||
@@ -660,12 +675,16 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged
+              currentJob.operatorSource &&
+              !takingOwnership &&
+              !acceptingPendingOwner &&
+              !scriptExecutionChanged
                 ? true
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
             captureIndependentOperatorSource:
               takingOwnership ||
+              acceptingPendingOwner ||
               (personalEdit &&
                 !currentJob.owner?.sessionKey &&
                 client?.internal?.operatorRunAuthority?.recoverySnapshot)
@@ -676,12 +695,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
         editorProfileId ??= operatorCapture.operatorSource?.snapshot.profileId;
         processSource = operatorCapture.streamOperatorSource;
-        if (takingOwnership) {
+        if (takingOwnership || acceptingPendingOwner) {
           if (
-            operatorCapture.operatorSource?.kind !== "gateway" ||
-            operatorCapture.operatorSource.snapshot.profileId !== transferTo ||
-            (assigningSharedOwner &&
-              operatorCapture.operatorSource.snapshot.openclawIdPrincipal?.kind !== "owner")
+            !isCronReceivingOwnerSource(
+              operatorCapture.operatorSource,
+              takingOwnership ? transferTo : currentJob.ownerProfileId,
+            )
           ) {
             throw new TypeError("Accept the transfer from the new owner’s signed-in account.");
           }
