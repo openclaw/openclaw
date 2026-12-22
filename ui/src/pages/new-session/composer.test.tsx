@@ -553,6 +553,35 @@ describe("new-session composer keyboard submission", () => {
     expect(onSubmit).toHaveBeenCalledOnce();
   });
 
+  it("starts a session on the Enter that commits a Korean syllable", () => {
+    const onSubmit = vi.fn();
+    const { composer } = renderComposer({ message: "", onSubmit });
+    const textarea = getComposerTextarea(composer);
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    const composingEnter = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Enter",
+      keyCode: 229,
+      isComposing: true,
+    });
+    textarea.dispatchEvent(composingEnter);
+    expect(onSubmit).not.toHaveBeenCalled();
+    const compositionEnd = new CompositionEvent("compositionend", { bubbles: true, data: "ㅋ" });
+    textarea.dispatchEvent(compositionEnd);
+    const commitEnter = new KeyboardEvent("keydown", {
+      bubbles: true,
+      cancelable: true,
+      key: "Enter",
+      keyCode: 13,
+    });
+    Object.defineProperty(commitEnter, "timeStamp", { value: compositionEnd.timeStamp + 1 });
+    textarea.dispatchEvent(commitEnter);
+
+    expect(commitEnter.defaultPrevented).toBe(true);
+    expect(onSubmit).toHaveBeenCalledOnce();
+  });
+
   it("forwards Enter to onSubmit while a reasoned gate blocks submission", () => {
     const onSubmit = vi.fn();
     const { composer } = renderComposer({

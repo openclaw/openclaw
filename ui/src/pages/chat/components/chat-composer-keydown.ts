@@ -1,6 +1,6 @@
 import type { ChatFollowUpMode, ChatSendShortcut } from "../../../app/settings.ts";
 import { keepMobileReturnNative } from "../../../lib/browser-platform.ts";
-import { isComposingKeyboardEvent } from "../../../lib/ime.ts";
+import { isComposingChatKeyboardEvent } from "../../../lib/ime.ts";
 import { steerableQueuedMessage } from "../chat-queue.ts";
 import { restoreHistoryCaret } from "./chat-composer-dom.ts";
 import type { GoalComposer } from "./chat-composer-goal-mode.tsx";
@@ -67,7 +67,7 @@ export function createComposerKeyDownHandler({
     if (keepMobileReturnNative(event)) {
       return;
     }
-    if (state.composerComposing || isComposingKeyboardEvent(event)) {
+    if (state.composerComposing || isComposingChatKeyboardEvent(event)) {
       return;
     }
 
@@ -263,7 +263,7 @@ export function handleQueueEditKeydown(
   if (keepMobileReturnNative(event)) {
     return;
   }
-  if (isComposingKeyboardEvent(event)) {
+  if (isComposingChatKeyboardEvent(event)) {
     return;
   }
   if (event.key === "Escape") {

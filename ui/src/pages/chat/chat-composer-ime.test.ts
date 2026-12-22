@@ -106,3 +106,117 @@ it("leaves active IME keys to the browser and recovers Enter-send after blur", (
   expect(enterEvent.defaultPrevented).toBe(true);
   expect(props.onSend).toHaveBeenCalledOnce();
 });
+
+function composeInto(textarea: HTMLTextAreaElement, steps: string[]): CompositionEvent {
+  const base = textarea.value;
+  textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  for (const step of steps) {
+    textarea.value = base + step;
+    textarea.dispatchEvent(
+      new CompositionEvent("compositionupdate", { bubbles: true, data: step }),
+    );
+    textarea.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+  }
+  const data = steps.at(-1) ?? "";
+  const end = new CompositionEvent("compositionend", { bubbles: true, data });
+  textarea.dispatchEvent(end);
+  textarea.dispatchEvent(new InputEvent("input", { bubbles: true, data }));
+  return end;
+}
+
+it.each([
+  {
+    browser: "Chrome",
+    composingEnter: { keyCode: 229, isComposing: true },
+    commitEnter: { keyCode: 13 },
+  },
+  { browser: "Safari", composingEnter: null, commitEnter: { keyCode: 229 } },
+] as const)(
+  "sends a Korean draft once, last syllable included, on the Enter that commits it in $browser",
+  ({ composingEnter, commitEnter }) => {
+    const { container, props } = renderComposerFixture({ draft: "" });
+    const textarea = getComposerTextarea(container);
+    textarea.value = "안녕하세";
+    textarea.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+    for (const step of ["ㅇ", "요"]) {
+      textarea.value = `안녕하세${step}`;
+      textarea.dispatchEvent(
+        new CompositionEvent("compositionupdate", { bubbles: true, data: step }),
+      );
+      textarea.dispatchEvent(new InputEvent("input", { bubbles: true, isComposing: true }));
+    }
+    if (composingEnter) {
+      const first = keyEvent("keydown", composingEnter);
+      textarea.dispatchEvent(first);
+      expect(first.defaultPrevented).toBe(false);
+      expect(props.onSend).not.toHaveBeenCalled();
+    }
+    const end = new CompositionEvent("compositionend", { bubbles: true, data: "요" });
+    textarea.dispatchEvent(end);
+
+    const commit = timedEnter(end, 1, commitEnter);
+    textarea.dispatchEvent(commit);
+
+    expect(commit.defaultPrevented).toBe(true);
+    expect(props.onDraftChange).toHaveBeenLastCalledWith("안녕하세요", undefined);
+    expect(props.onSend).toHaveBeenCalledOnce();
+  },
+);
+
+it("sends consonant-only Korean replies like ㅇㅋ on one Enter", () => {
+  const { container, props } = renderComposerFixture({ draft: "" });
+  const textarea = getComposerTextarea(container);
+  composeInto(textarea, ["ㅇ"]);
+  const end = composeInto(textarea, ["ㅋ"]);
+  textarea.dispatchEvent(keyEvent("keydown", { keyCode: 229, isComposing: true }));
+
+  const commit = timedEnter(end, 1, { keyCode: 13 });
+  textarea.dispatchEvent(commit);
+
+  expect(commit.defaultPrevented).toBe(true);
+  expect(props.onDraftChange).toHaveBeenLastCalledWith("ㅇㅋ", undefined);
+  expect(props.onSend).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { label: "Japanese", data: "日本語" },
+  { label: "Chinese", data: "中文" },
+])("keeps the Enter that confirms $label conversion in the draft", ({ data }) => {
+  const { container, props } = renderComposerFixture({ draft: "" });
+  const textarea = getComposerTextarea(container);
+  const end = composeInto(textarea, [data]);
+  for (const options of [{ keyCode: 229 }, { keyCode: 13 }]) {
+    const enter = timedEnter(end, 1, options);
+    textarea.dispatchEvent(enter);
+    expect(enter.defaultPrevented).toBe(false);
+  }
+  expect(props.onSend).not.toHaveBeenCalled();
+  expect(textarea.value).toBe(data);
+});
+
+it("keeps Shift+Enter as a line break after Korean composition", () => {
+  const { container, props } = renderComposerFixture({ draft: "" });
+  const textarea = getComposerTextarea(container);
+  const end = composeInto(textarea, ["한", "한ㄱ", "한글"]);
+
+  const shiftEnter = timedEnter(end, 1, { keyCode: 13, shiftKey: true });
+  textarea.dispatchEvent(shiftEnter);
+
+  expect(shiftEnter.defaultPrevented).toBe(false);
+  expect(props.onSend).not.toHaveBeenCalled();
+});
+
+it("leaves Enter to the browser while a Korean syllable is still composing", () => {
+  const { container, props } = renderComposerFixture({ draft: "" });
+  const textarea = getComposerTextarea(container);
+  textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+  textarea.value = "가";
+  textarea.dispatchEvent(new CompositionEvent("compositionupdate", { bubbles: true, data: "가" }));
+
+  const enter = keyEvent("keydown", { keyCode: 229, isComposing: true });
+  textarea.dispatchEvent(enter);
+
+  expect(enter.defaultPrevented).toBe(false);
+  expect(props.onSend).not.toHaveBeenCalled();
+});

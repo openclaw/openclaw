@@ -42,7 +42,7 @@ Choose **Settings → Appearance → Chat → Send shortcut** to control desktop
 | **Cmd/Ctrl+Enter** | Cmd+Enter on macOS; Ctrl+Enter on Windows/Linux | Enter or Shift+Enter |
 
 - With **Enter** selected and an active run, Cmd/Ctrl+Enter submits the opposite follow-up action for that message (see [Stop and abort](#stop-and-abort)).
-- With a Chinese, Japanese, or Korean input method, Enter that confirms a composition stays with the input method. Finish composing, then send. Choose **Cmd/Ctrl+Enter** if you prefer plain Enter to add a line.
+- With a Chinese or Japanese input method, Enter that confirms a conversion stays with the input method. Finish composing, then send. With a Korean input method, Enter finishes the syllable you are typing and sends it in one press, including consonant-only replies such as `ㅇㅋ`. Choose **Cmd/Ctrl+Enter** if you prefer plain Enter to add a line.
 - On iPhone, iPad (including desktop mode), and Android, Return adds a line break; use the **Send**, **Start**, **Ask**, or queued-edit save button. Keyboard modifiers do not submit.
 - With the caret at the start, ArrowUp recalls earlier prompts and ArrowDown returns to your draft.
 
