@@ -177,7 +177,18 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
       }
       const create = async () => {
         const manager = await prepared.create();
-        this.track(manager, prepared.key);
+        const owner = this.track(manager, prepared.key);
+        if (this.reload?.retireRuntime) {
+          owner.retiring = true;
+          await this.closeEntry(prepared.key, manager);
+          if (params.purpose === "maintenance") {
+            return null;
+          }
+          throw new MemoryManagerReloadError();
+        }
+        if (params.purpose === "default") {
+          this.cache.set(prepared.key, manager);
+        }
         return manager;
       };
       if (params.purpose !== "default") {
@@ -193,9 +204,7 @@ export class MemoryManagerRegistry<T extends ClosableMemoryManager> {
       if (existing) {
         return existing;
       }
-      const manager = await create();
-      this.cache.set(prepared.key, manager);
-      return manager;
+      return await create();
     });
   }
 

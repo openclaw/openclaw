@@ -142,6 +142,45 @@ it("joins pending manager cleanup across overlapping reload drains", async () =>
   }
 });
 
+it.each(["default", "maintenance"] as const)(
+  "closes a %s manager created after runtime drain starts",
+  async (purpose) => {
+    const lifecycle: MemoryManagerLifecycle = {};
+    const registry = new MemoryManagerRegistry(lifecycle);
+    const manager = managerFixture();
+    const started = createDeferred<void>();
+    const created = createDeferred<typeof manager>();
+    const acquisition = registry.acquire(
+      { agentId: "main", purpose },
+      {
+        prepare: () => ({
+          key: `main:${purpose}`,
+          create: () => {
+            started.resolve();
+            return created.promise;
+          },
+          reuse: () => true,
+        }),
+      },
+    );
+    await started.promise;
+    const reload = retireRuntime(lifecycle);
+    const drain = reload.drain();
+    created.resolve(manager);
+    try {
+      if (purpose === "maintenance") {
+        await expect.soft(acquisition).resolves.toBeNull();
+      } else {
+        await expect.soft(acquisition).rejects.toThrow("reloading");
+      }
+      await expect(drain).resolves.toEqual({ errors: [] });
+      expect(manager.close).toHaveBeenCalledOnce();
+    } finally {
+      reload.resume();
+    }
+  },
+);
+
 it("fences acquisition when reload starts before the manager owner initializes", async () => {
   const lifecycle: MemoryManagerLifecycle = {};
   const reload = retireRuntime(lifecycle);
