@@ -932,11 +932,14 @@ it.each(["read", "exec", "read-then-exec"] as const)(
     expect(tools.map((message) => message.toolName)).toEqual(
       scenario === "read-then-exec" ? ["read", "exec"] : [scenario],
     );
-    expect(result.status).toBe(scenario === "exec" ? "completed" : "failed");
-    expect(gateway.inferenceRequests).toHaveLength(scenario === "read" ? 3 : 4);
-    if (scenario === "exec") {
-      expect(assistants.at(-1)?.content).toEqual([{ type: "text", text: "worker reply" }]);
-    }
+    expect(result.status).toBe("completed");
+    expect(gateway.inferenceRequests).toHaveLength(scenario === "read-then-exec" ? 5 : 4);
+    const retry = gateway.inferenceRequests.at(-1)?.context;
+    expect(retry?.tools ?? []).toEqual([]);
+    expect(
+      JSON.stringify(retry?.messages.filter((message) => message.role === "assistant")),
+    ).not.toContain(echo);
+    expect(assistants.at(-1)?.content).toEqual([{ type: "text", text: "worker reply" }]);
   },
 );
 

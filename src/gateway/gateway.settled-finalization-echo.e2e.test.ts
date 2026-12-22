@@ -271,6 +271,20 @@ async function runEchoGatewayScenario(params: {
   });
 }
 
+function expectNoEchoPreviews(result: Awaited<ReturnType<typeof runEchoGatewayScenario>>) {
+  const previews = JSON.stringify([
+    ...result.agentEvents.filter((payload) => payload.stream === "assistant"),
+    ...result.chatEvents.filter((payload) => payload.state === "delta"),
+  ]);
+  for (const echoed of result.echoedPayloads) {
+    const chunkSize = Math.ceil(echoed.length / 4);
+    for (let offset = 0; offset < echoed.length; offset += chunkSize) {
+      const fragment = echoed.slice(offset, offset + chunkSize);
+      expect(previews).not.toContain(JSON.stringify(fragment).slice(1, -1));
+    }
+  }
+}
+
 it(
   "holds streamed echo previews, omits echoed text from final chat, and delivers clean history",
   { timeout: 90_000 },
@@ -289,16 +303,7 @@ it(
       extractAssistantInputTexts(result.turnBodies[3]!).some((text) => text.includes(echoed)),
     ).toBe(false);
 
-    const leakedAgentEvents = result.agentEvents.filter(
-      (payload) =>
-        payload.stream === "assistant" && JSON.stringify(payload.data ?? "").includes(echoed),
-    );
-    expect(leakedAgentEvents).toEqual([]);
-
-    const leakedChatDeltas = result.chatEvents.filter(
-      (payload) => payload.state === "delta" && JSON.stringify(payload).includes(echoed),
-    );
-    expect(leakedChatDeltas).toEqual([]);
+    expectNoEchoPreviews(result);
 
     expect(result.finalChat.state).toBe("final");
     expect(messageText(result.finalChat.message as HistoryMessage | undefined)).toBe(answer);
@@ -334,19 +339,7 @@ it(
       ),
     ).toBe(false);
 
-    for (const echoed of result.echoedPayloads) {
-      expect(
-        result.agentEvents.filter(
-          (payload) =>
-            payload.stream === "assistant" && JSON.stringify(payload.data ?? "").includes(echoed),
-        ),
-      ).toEqual([]);
-      expect(
-        result.chatEvents.filter(
-          (payload) => payload.state === "delta" && JSON.stringify(payload).includes(echoed),
-        ),
-      ).toEqual([]);
-    }
+    expectNoEchoPreviews(result);
 
     expect(result.finalChat.state).toBe("error");
     expect(result.waitResult.status).toBe("error");

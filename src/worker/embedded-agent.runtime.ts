@@ -716,7 +716,7 @@ export async function runWorkerEmbeddedTurn(
           resolveReplyCompletion(inputAllowed.replyExpectation, "silent").outcome === "missing";
         const payloadCount = answer.visibleText || answer.hasMedia ? 1 : 0;
         // Like the local run owner, an optional reply gets no settled-tool finalization.
-        const continuation =
+        const resolveContinuation = (candidate: typeof attempt) =>
           inputAllowed.replyExpectation === "optional"
             ? null
             : resolveSettledToolTerminalContinuation({
@@ -724,13 +724,14 @@ export async function runWorkerEmbeddedTurn(
                 modelId: model.id,
                 modelApi: model.api,
                 terminalReplyExpectation: inputAllowed.replyExpectation,
-                replyDeliveryState,
+                replyDeliveryState: completion.getSourceReplyDeliveryState() ?? "missing",
                 aborted: false,
                 timedOut: false,
-                attempt,
+                attempt: candidate,
                 allowEmptyStopContinuation: !answer.silent || silenceRequiresResult,
                 payloadCount,
               });
+        const continuation = resolveContinuation(attempt);
         const settledStop =
           terminalAssistant?.stopReason === "stop" || terminalAssistant?.stopReason === "length";
         let settledAttempt = attempt;
@@ -764,86 +765,93 @@ export async function runWorkerEmbeddedTurn(
         const settledBatchCurrent =
           !continuedOutputLimit || attempt.toolMetas.length > toolCountBeforeOutputLimit;
         if (continuation && settledStop && settledBatchCurrent) {
-          recoveryInstruction = continuation.instruction;
           const settledCutOff = isSettledTurnCutOffByLengthLimit(settledAttempt);
           let emptyFinalization: EmptySettledTurnFinalizationError | undefined;
           let silentFinalization = false;
-          let echoedFinalization = false;
-          const runContinuationAttempt = async () => {
-            await session.sendCustomMessage(
-              {
-                customType: "openclaw.settled-tool-finalization",
-                content: continuation.instruction,
-                display: false,
-              },
-              { triggerTurn: true },
-            );
-            await completion.waitForPendingEvents();
-            params.signal?.throwIfAborted();
-            terminalAssistant = completion.getCurrentAttemptAssistant();
-            emptyFinalization = undefined;
-            silentFinalization = false;
-            echoedFinalization =
-              terminalAssistant !== undefined &&
-              isEchoedAssistantMessage(terminalAssistant, continuation.instruction);
-            try {
-              assertSettledTurnFinalizationResult(
-                { assistant: terminalAssistant! },
-                { injectedInstruction: continuation.instruction },
-              );
-            } catch (error) {
-              if (!(error instanceof EmptySettledTurnFinalizationError)) {
-                throw error;
-              }
-              emptyFinalization = error;
-              silentFinalization =
-                emptyFinalization.result.preparedTerminalReply.terminalReply.disposition ===
-                "silent";
-            }
-          };
-
-          if (continuation.disableTools) {
-            session.agent.state.tools = [];
-            const settledMessages = [...session.agent.state.messages];
-            const maxFinalizationAttempts = 2;
-            for (
-              let finalizationAttempt = 1;
-              finalizationAttempt <= maxFinalizationAttempts;
-              finalizationAttempt += 1
-            ) {
-              if (finalizationAttempt > 1) {
-                session.agent.state.messages = [...settledMessages];
-              }
+          let next = continuation;
+          for (let index = 0; index < 2; index += 1) {
+            recoveryInstruction = next.instruction;
+            const settledMessages = next.disableTools
+              ? [...session.agent.state.messages]
+              : undefined;
+            if (settledMessages) {
+              session.agent.state.tools = [];
               transcriptRuntime.beginBufferedAttempt();
+            }
+            try {
+              await session.sendCustomMessage(
+                {
+                  customType: "openclaw.settled-tool-finalization",
+                  content: next.instruction,
+                  display: false,
+                },
+                { triggerTurn: true },
+              );
+              await completion.waitForPendingEvents();
+              params.signal?.throwIfAborted();
+              terminalAssistant = completion.getCurrentAttemptAssistant();
+              emptyFinalization = undefined;
+              silentFinalization = false;
               try {
-                await runContinuationAttempt();
-                const acceptedSilent =
-                  silentFinalization && !silenceRequiresResult && !settledAttempt.lastToolError;
-                if (!emptyFinalization || acceptedSilent) {
+                assertSettledTurnFinalizationResult(
+                  { assistant: terminalAssistant! },
+                  { injectedInstruction: next.instruction },
+                );
+              } catch (error) {
+                if (!(error instanceof EmptySettledTurnFinalizationError)) {
+                  throw error;
+                }
+                emptyFinalization = error;
+                silentFinalization =
+                  error.result.preparedTerminalReply.terminalReply.disposition === "silent";
+              }
+              const echoed =
+                terminalAssistant && isEchoedAssistantMessage(terminalAssistant, next.instruction);
+              if (settledMessages) {
+                if (
+                  !emptyFinalization ||
+                  (silentFinalization && !silenceRequiresResult && !settledAttempt.lastToolError)
+                ) {
                   await transcriptRuntime.commitBufferedAttempt();
                   break;
                 }
                 transcriptRuntime.discardBufferedAttempt();
-                session.agent.state.messages = [...settledMessages];
+                session.agent.state.messages = settledMessages;
                 terminalAssistant = emptyFinalization.result.assistant;
-                if (
-                  !echoedFinalization ||
-                  silentFinalization ||
-                  finalizationAttempt >= maxFinalizationAttempts
-                ) {
+                if (!echoed) {
                   break;
                 }
-              } catch (error) {
-                transcriptRuntime.discardBufferedAttempt();
-                throw error;
+                continue;
               }
+              if (echoed && emptyFinalization) {
+                terminalAssistant = emptyFinalization.result.assistant;
+              }
+              settledAttempt = readAttempt();
+              requiredResultMissingText = settledAttempt.replayMetadata.hadPotentialSideEffects
+                ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
+                : MISSING_REPLY_NOTICE_TEXT;
+              if (!echoed || !emptyFinalization) {
+                break;
+              }
+              const last = session.agent.state.messages.at(-1);
+              if (!last || !isEchoedAssistantMessage(last, next.instruction)) {
+                break;
+              }
+              const summary = resolveContinuation({
+                ...settledAttempt,
+                currentAttemptReplayMetadata: undefined,
+              });
+              if (!summary?.disableTools) {
+                break;
+              }
+              session.agent.state.messages = session.agent.state.messages.slice(0, -1);
+              next = summary;
+            } catch (error) {
+              if (settledMessages) {
+                transcriptRuntime.discardBufferedAttempt();
+              }
+              throw error;
             }
-          } else {
-            await runContinuationAttempt();
-            settledAttempt = readAttempt();
-            requiredResultMissingText = settledAttempt.replayMetadata.hadPotentialSideEffects
-              ? MISSING_REPLY_SIDE_EFFECT_NOTICE_TEXT
-              : MISSING_REPLY_NOTICE_TEXT;
           }
           if (silentFinalization && silenceRequiresResult) {
             throw settledIncompleteFailure(requiredResultMissingText);
