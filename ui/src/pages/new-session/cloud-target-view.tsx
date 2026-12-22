@@ -86,7 +86,6 @@ function DeviceUpdateAction(props: {
   };
   const result = () => {
     const refused = requestError();
-    // A status from a newer request replaces the error of the one sent from here.
     const reason =
       refused && refused.after === status()?.requestId
         ? refused.text
@@ -132,7 +131,6 @@ function UnavailableReason(props: {
   reason: string;
   item: Pick<NativeSessionMenuItem, "remediation" | "updateStatus" | "onUpdate">;
 }) {
-  // The commands are the way out when no update is offered or the last one failed.
   const needsCommands = () =>
     props.item.updateStatus ? props.item.updateStatus.phase === "failed" : !props.item.onUpdate;
   return (
@@ -154,7 +152,6 @@ function UnavailableReason(props: {
             <code class="new-session-page__command">openclaw node restart</code>
           </Show>
           <Show when={props.item.updateStatus?.phase === "done"}>
-            {/* The newest release may still not work with this Gateway. */}
             <div>{t("newSession.updateNeeded")}</div>
           </Show>
         </>

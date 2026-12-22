@@ -387,6 +387,32 @@ describe("requested node update", () => {
     },
   );
 
+  it("keeps the unsaved-update warning in every later result and after a reconnect", async () => {
+    mocks.discover.mockResolvedValue({ tag: "latest", version: null });
+    const host = start();
+    await host.advance(0, { discover: 1 });
+    const warning = "It could not be saved for the next start.";
+    host.controller.reportOutcome({ requestId: "first", phase: "done", reason: warning });
+    host.controller.request({ requestId: "again" });
+    await host.advance(0, { discover: 2, prepare: 0 });
+    const again = host.statuses().at(-1);
+    expect(again).toMatchObject({ requestId: "again", phase: "done" });
+    expect(again?.reason).toMatch(/^Already on the newest usable version .*It could not be saved/);
+    const sent = host.statuses().length;
+    host.controller.wake();
+    await host.advance(0, { discover: 3 });
+    expect(host.statuses().slice(sent)).toEqual([again]);
+
+    mocks.discover.mockResolvedValue({ tag: "latest", version: null, error: "offline" });
+    host.controller.request({ requestId: "offline" });
+    await host.advance(0, { discover: 4 });
+    expect(host.statuses().at(-1)).toMatchObject({
+      requestId: "offline",
+      phase: "failed",
+      reason: expect.stringMatching(/offline.*It could not be saved/),
+    });
+  });
+
   it("reports a refused state schema and local policy as failures", async () => {
     recentActivation();
     const host = start();

@@ -483,7 +483,6 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
       }
       const payload = coerceNodeInvokePayload(evt.payload);
       if (payload?.command === NODE_UPDATE_COMMAND) {
-        // Not a runtime invocation: that would count as the active work an update waits for.
         void requestUpdate(payload);
         return;
       }
@@ -706,9 +705,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
     ? onNodeHostLauncherUpdateOutcome(({ requestId, version, error }) => {
         void loadAutoUpdater().then(
           () =>
-            autoUpdater?.report({
+            autoUpdater?.reportOutcome({
               requestId,
-              // This process running the requested version means only saving it can have failed.
               phase: error && version !== VERSION ? "failed" : "done",
               targetVersion: version,
               ...(error ? { reason: error } : {}),

@@ -89,6 +89,8 @@ openclaw connect <join-url> --service \
 
 The flag is repeatable, and the list is saved: omitting it later keeps the saved list. Startup fails if none of the commands is available. An allowlist also disables computer use, skill scanning and publication, plugin-tool publication, MCP servers, and worker hosting. It does not enable a disabled plugin.
 
+To update such a node with the [**Update** button](/install/updating/automatic-updates#update-a-node-now), include `node.update.v1` in the list. Automatic updates work without it.
+
 To restore all commands, run `openclaw node run --all-commands`, `openclaw node install --force --all-commands`, or `openclaw connect` with `--all-commands`. Do not combine it with `--commands`.
 
 ### Start a node host (service)

@@ -82,7 +82,6 @@ export async function reconcileNodePairingOnConnect(params: {
     admittedCommands: declared,
     withheldCommands,
   });
-  // node.update.v1 is private: node.update dispatches it without pairing approval.
   const reportedWithheld = withheldCommands.filter((command) => command !== NODE_UPDATE_COMMAND);
   if (reportedWithheld.length > 0) {
     const key = JSON.stringify([nodeId, [...new Set(reportedWithheld)].toSorted()]);

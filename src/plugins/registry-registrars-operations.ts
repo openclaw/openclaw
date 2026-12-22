@@ -13,8 +13,6 @@ import {
   isPrivateNodeInvokeCommand,
   NODE_SYSTEM_NOTIFY_COMMAND,
   NODE_SYSTEM_RUN_COMMANDS,
-  NODE_UPDATE_COMMAND,
-  NODE_WORKER_PRIVATE_COMMANDS,
 } from "../infra/node-commands.js";
 import {
   isReservedCommandName,
@@ -192,8 +190,6 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     ...NODE_SYSTEM_RUN_COMMANDS,
     ...NODE_EXEC_APPROVALS_COMMANDS,
     NODE_SYSTEM_NOTIFY_COMMAND,
-    ...NODE_WORKER_PRIVATE_COMMANDS,
-    NODE_UPDATE_COMMAND,
   ]);
 
   const registerNodeHostCommand = (
@@ -207,7 +203,10 @@ export function createOperationRegistrars(state: PluginRegistryState) {
     }
     const bundledSystemNotify =
       record.origin === "bundled" && command === NODE_SYSTEM_NOTIFY_COMMAND;
-    if (reservedNodeHostCommands.has(command) && !bundledSystemNotify) {
+    if (
+      isPrivateNodeInvokeCommand(command) ||
+      (reservedNodeHostCommands.has(command) && !bundledSystemNotify)
+    ) {
       reportRegistrationError(record, `node host command reserved by core: ${command}`);
       return;
     }

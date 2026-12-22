@@ -410,7 +410,6 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
       };
       const previous = readNodeUpdateStatus(context.nodeRegistry, nodeId);
       const requestId = randomUUID();
-      // Recorded before dispatch: the node's own status events may arrive before its reply.
       publish({ requestId, phase: "preparing", targetVersion: VERSION });
       const result = await invokeNodeUpdate(context.nodeRegistry, {
         nodeId,

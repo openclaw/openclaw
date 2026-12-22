@@ -530,7 +530,6 @@ export async function runNodeHostLauncher({ entryPath, packageRoot }) {
   let pending;
   let lastAcceptedRestartAt;
   let releaseActivation;
-  // An explicitly requested update. The next process that connects reports how it ended.
   let requestedUpdate;
   let stoppingSignal;
   let child;

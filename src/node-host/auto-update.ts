@@ -124,7 +124,11 @@ export type NodeHostAutoUpdater = {
   wake: () => void;
   /** Update as soon as the node is idle. Returns false once a restart is under way. */
   request: (request: NodeUpdateRequest) => boolean;
-  report: (status: NodeUpdateStatus) => void;
+  /**
+   * Report how a requested restart ended. A reason on a done update means it was not saved for the
+   * next start; every later result repeats it, because only another version can clear it.
+   */
+  reportOutcome: (status: NodeUpdateStatus) => void;
 };
 
 export function startNodeHostAutoUpdate(params: {
@@ -146,6 +150,7 @@ export function startNodeHostAutoUpdate(params: {
   let recheck = false;
   let unavailable: string | undefined;
   let unconfirmed: NodeUpdateStatus | undefined;
+  let unsavedWarning: string | undefined;
   let handedOff = false;
   let waitingLogged = false;
   let sleeping: AbortController | undefined;
@@ -157,11 +162,14 @@ export function startNodeHostAutoUpdate(params: {
     }
     params.sendStatus(status).then(
       () => {
-        if (unconfirmed === status && (status.phase === "done" || status.phase === "failed")) {
+        if (
+          !unsavedWarning &&
+          unconfirmed === status &&
+          (status.phase === "done" || status.phase === "failed")
+        ) {
           unconfirmed = undefined;
         }
       },
-      // Sent again after the next Gateway connection.
       () => {},
     );
   };
@@ -188,6 +196,9 @@ export function startNodeHostAutoUpdate(params: {
       phase,
       targetVersion: request.targetVersion,
       ...details,
+      ...(unsavedWarning && (phase === "done" || phase === "failed")
+        ? { reason: [details.reason, unsavedWarning].filter(Boolean).join(" ") }
+        : {}),
     });
   };
   const disable = (reason: string) => {
@@ -288,7 +299,6 @@ export function startNodeHostAutoUpdate(params: {
       const intervalAllowed = request !== undefined || (await activationAllowed());
       const policy = await readPolicy();
       signal.throwIfAborted();
-      // A newer request selects its own target in the next check.
       const superseded = request !== requested;
       if (
         superseded ||
@@ -452,6 +462,9 @@ export function startNodeHostAutoUpdate(params: {
       }
       return true;
     },
-    report,
+    reportOutcome: (status) => {
+      unsavedWarning = status.phase === "done" ? status.reason : undefined;
+      report(status);
+    },
   };
 }
