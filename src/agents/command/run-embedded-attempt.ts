@@ -140,6 +140,7 @@ export async function runEmbeddedAgentAttempt(params: RunEmbeddedAgentAttemptPar
         cwd: cwd ?? workspaceDir,
         runId,
         source: sessionEffectsSource,
+        privateSession: sessionEntry?.privateSession,
         storePath,
       })
     : undefined;

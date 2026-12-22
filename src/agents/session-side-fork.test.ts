@@ -1,5 +1,10 @@
-import { describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { getRegisteredAgentHarness, registerAgentHarness } from "./harness/registry.js";
+import type { AgentHarnessSideQuestionParamsV2 } from "./harness/types.js";
 
 const sessionKey = "agent:main:dashboard:btw-in-progress";
 const inProgressPrompt = "Run the migration and report the row count.";
@@ -70,6 +75,7 @@ vi.mock("./session-side-fork-runtime.js", async (importOriginal) => ({
     authProfileId: "fixture:primary",
     authProfileIdSource: "auto",
     runtimeAuthPreparation: { attempts: [] },
+    authProfileStore: { version: 1, profiles: {} },
     ...(nativeOwnership.current ? { nativeOwnership: nativeOwnership.current } : {}),
   }),
   prepareSideForkHarnessToolPolicies: async () => ({}),
@@ -92,7 +98,12 @@ const sideQuestion = (
     Parameters<typeof runSessionSideFork>[0],
     "operatorAuthority" | "assertCurrent" | "sideForkHistory"
   > &
-    Partial<Pick<Parameters<typeof runSessionSideFork>[0], "owner" | "prompt">> = {},
+    Partial<
+      Pick<
+        Parameters<typeof runSessionSideFork>[0],
+        "owner" | "prompt" | "optionalTools" | "sessionEntry"
+      >
+    > = {},
 ) =>
   runSessionSideFork({
     owner: "btw",
@@ -144,6 +155,42 @@ describe("runSessionSideFork", () => {
       selectHarness.mockReset();
     }
   });
+
+  it.each([
+    [true, "deny"],
+    [undefined, undefined],
+  ] as const)(
+    "denies a runtime's own tools for a side question in a private session (%s)",
+    async (privateSession, toolCalls) => {
+      const runSideQuestion = vi.fn(async (_params: AgentHarnessSideQuestionParamsV2) => ({
+        text: "Answer.",
+      }));
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      onTestFinished(resetPluginRuntimeStateForTest);
+      registerAgentHarness({
+        id: "fixture",
+        label: "Fixture",
+        supports: () => ({ supported: true }),
+        runAttempt: vi.fn(),
+        runSideQuestion,
+      });
+      const { harness } = expectDefined(getRegisteredAgentHarness("fixture"), "fixture harness");
+      selectHarness.mockReturnValueOnce(harness).mockReturnValueOnce(harness);
+      try {
+        await sideQuestion(
+          {},
+          {
+            optionalTools: ["read"],
+            sessionEntry: { sessionId: "btw-in-progress", updatedAt: 1, privateSession },
+          },
+        );
+        expect(runSideQuestion).toHaveBeenCalledOnce();
+        expect(runSideQuestion.mock.calls[0]?.[0].toolCalls).toBe(toolCalls);
+      } finally {
+        selectHarness.mockReset();
+      }
+    },
+  );
 
   it("reads the running turn's prompt by session key and appends it after the question frame", async () => {
     activePrompt.mockImplementation((key) => (key === sessionKey ? inProgressPrompt : undefined));

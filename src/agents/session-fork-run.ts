@@ -988,6 +988,7 @@ async function runSessionForkInner(
       sessionKey: forkSession.sessionKey,
       sandboxSessionKey: sessionKey,
       sandboxAgentId: agentId,
+      ...(entry?.privateSession ? { privateSession: true as const } : {}),
       ...(params.sourceReadsOnly ? { sessionReadScopeKey: sessionKey } : {}),
       ...sessionConversationFacts(entry),
       ...(routePeerId ? { conversationRoutePeerId: routePeerId } : {}),
