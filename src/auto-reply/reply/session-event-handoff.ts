@@ -740,7 +740,14 @@ export function enqueueSessionEventForHost(
       wakeRouteMatchesOrigin(delivery.channelRoute, wakeOrigin)
         ? wakeOrigin
         : undefined;
-    const result = await dispatchInboundMessageWithRoutedChannelDispatcher({
+    const requesterGateway = operatorAuthority && getGatewayContextResolver(target);
+    const dispatchTurn: typeof dispatchInboundMessageWithRoutedChannelDispatcher = (params) =>
+      requesterGateway
+        ? withPluginRuntimeGatewayContextResolver(requesterGateway, () =>
+            dispatchInboundMessageWithRoutedChannelDispatcher(params),
+          )
+        : dispatchInboundMessageWithRoutedChannelDispatcher(params);
+    const result = await dispatchTurn({
       cfg: { ...cfg, session: { ...cfg.session, store: storePath } },
       ctx,
       dispatcherOptions: {
@@ -1050,18 +1057,12 @@ export function enqueueSessionEventForHost(
     finish();
     return settled.then(() => undefined);
   };
-  const resolveGatewayContext =
-    options.expectedTarget && getGatewayContextResolver(options.expectedTarget);
-  const executeOnTargetGateway = () =>
-    resolveGatewayContext
-      ? withPluginRuntimeGatewayContextResolver(resolveGatewayContext, execute)
-      : execute();
   void runWithoutOwnedSessionTranscriptWrites(() =>
     runWithGatewayDetachedWorkContinuation(async () => {
       admissionStarted = true;
       const runOutsideAdmittedTurnScopes = await loadTurnReadmission();
       return runOutsideAdmittedTurnScopes(() =>
-        executeOnTargetGateway()
+        execute()
           .catch(settleExecutionFailure)
           .finally(() => generationLease?.release()),
       );
