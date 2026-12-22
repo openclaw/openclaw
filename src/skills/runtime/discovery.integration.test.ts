@@ -180,20 +180,26 @@ function holdFirstScan() {
   const blocked = pauseAfter(() => Promise.resolve());
   // oxlint-disable-next-line typescript/unbound-method
   const run = WorkerTaskPoolCore.prototype.run;
-  let progress = (_request = 0) => {};
+  let progress = (_index: number) => {};
   const runs = vi.spyOn(WorkerTaskPoolCore.prototype, "run").mockImplementationOnce(async function (
     this: WorkerTaskPoolCore<unknown, unknown>,
     input,
     options,
   ) {
     const { requests } = input as { requests: Array<{ key: string }> };
-    progress = (index = 0) => options.onNotification?.(requests[index]?.key);
+    progress = (index) => options.onNotification?.(requests[index]?.key);
     const response = await run.call(this, input, options);
-    progress();
+    progress(0);
     await blocked.run();
     return response;
   });
-  return { blocked, progress: (index?: number) => progress(index), runs };
+  const scannedWorkspaces = () =>
+    runs.mock.calls.map(([input]) =>
+      (
+        input as { requests: Array<{ selection: { request: WorkspaceSkillSourceRequest } }> }
+      ).requests.map(({ selection }) => selection.request.sourcePlan.workspaceDir),
+    );
+  return { blocked, progress: (index = 0) => progress(index), runs, scannedWorkspaces };
 }
 
 it("releases another workspace only when a scan stops progressing and drops its late result", async () => {
@@ -253,15 +259,9 @@ it("keeps a stalled workspace out of the next batch and rescans it once it settl
   await write("Slow instructions");
   const other = temporary.make("skills-stalled-refresh-");
   await write("Before refresh", other);
-  const { blocked, runs } = holdFirstScan();
+  const { blocked, scannedWorkspaces } = holdFirstScan();
   const slow = descriptions(request(), false);
   const released = descriptions(request(other), false);
-  const scannedWorkspaces = () =>
-    runs.mock.calls.map(([input]) =>
-      (
-        input as { requests: Array<{ selection: { request: WorkspaceSkillSourceRequest } }> }
-      ).requests.map(({ selection }) => selection.request.sourcePlan.workspaceDir),
-    );
   let refresh: Promise<void> | undefined;
   try {
     await blocked.entered;
@@ -279,6 +279,27 @@ it("keeps a stalled workspace out of the next batch and rescans it once it settl
   }
   expect(await slow).toEqual(["After refresh"]);
   expect(scannedWorkspaces().slice(3)).toEqual([[workspace]]);
+});
+
+it("holds new requests for a stalled workspace without spending a spare worker on them", async () => {
+  await write("Slow instructions");
+  const other = temporary.make("skills-stalled-peer-");
+  await write("Other instructions", other);
+  const { blocked, scannedWorkspaces } = holdFirstScan();
+  const slow = descriptions(request(), false);
+  let peer: Promise<string[]> | undefined;
+  try {
+    await blocked.entered;
+    await vi.advanceTimersByTimeAsync(1_000);
+    peer = descriptions({ ...request(), additionalBins: ["peer-bin"] }, false);
+    expect(await descriptions(request(other), false)).toEqual(["Other instructions"]);
+    expect(scannedWorkspaces()).toEqual([[workspace], [other]]);
+  } finally {
+    blocked.release();
+    await Promise.allSettled([slow, peer]);
+  }
+  expect(await peer).toEqual(["Slow instructions"]);
+  expect(scannedWorkspaces()).toEqual([[workspace], [other], [workspace]]);
 });
 
 it("does no discovery work during five unchanged minutes", async () => {

@@ -211,12 +211,22 @@ async function scanDirtySources(): Promise<void> {
 
 async function settleSource({ key, source }: { key: string; source: Source }): Promise<void> {
   while (state.sources.get(key) === source && (source.dirty || source.scan)) {
-    await (source.scan ?? state.scan ?? startScan()).progress;
+    await (findWorkspaceScan(source) ?? state.scan ?? startScan()).progress;
   }
 }
 
+function findWorkspaceScan({ workspaceDir }: Source): Scan | undefined {
+  return [...state.sources.values()].find(
+    (source) => source.workspaceDir === workspaceDir && source.scan,
+  )?.scan;
+}
+
+function listWaitingSources() {
+  return [...state.sources].filter(([, source]) => source.dirty && !findWorkspaceScan(source));
+}
+
 function startScan(): Scan {
-  const selected = [...state.sources].filter(([, source]) => source.dirty && !source.scan);
+  const selected = listWaitingSources();
   let progress = trackProgress();
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let scanningWorkspace: string | undefined;
@@ -367,7 +377,7 @@ function startScan(): Scan {
       });
     }
     finishScan();
-    if (!state.scan && [...state.sources.values()].some((source) => source.dirty && !source.scan)) {
+    if (!state.scan && listWaitingSources().length) {
       startScan();
     }
   }).finally(finishScan);
