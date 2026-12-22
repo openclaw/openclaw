@@ -143,6 +143,7 @@ export type RunCliAgentParams = Pick<
     firstModelCallStarted?: boolean;
   }) => void;
   emitCommentaryText?: boolean;
+  omitPreToolText?: boolean;
   cleanupCliLiveSessionOnRunEnd?: boolean;
 } & AgentRunExecutionContext;
 

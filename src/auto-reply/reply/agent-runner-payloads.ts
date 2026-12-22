@@ -26,7 +26,6 @@ import { resolveOriginMessageProvider } from "./origin-routing.js";
 import type { ProviderNoticeOptions } from "./provider-failure-payload.js";
 import { normalizeReplyPayloadDirectives, type DirectBlockDelivery } from "./reply-delivery.js";
 import { shouldRetryReplyDispatch } from "./reply-dispatch-outcome.js";
-import type { ReplyMediaContext } from "./reply-media-paths.js";
 import { applyReplyThreading, resolveReplyThreadingPayloads } from "./reply-payloads-base.js";
 import { createReplyDeliveryContext } from "./reply-threading.js";
 
@@ -37,7 +36,7 @@ const BUN_FETCH_SOCKET_ERROR_RE = /socket connection was closed unexpectedly/i;
 
 async function normalizeSentMediaUrlsForDedupe(params: {
   sentMediaUrls: string[];
-  normalizeMediaPaths?: ReplyMediaContext["normalizePayload"];
+  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
 }): Promise<string[]> {
   if (params.sentMediaUrls.length === 0 || !params.normalizeMediaPaths) {
     return params.sentMediaUrls;
@@ -51,10 +50,10 @@ async function normalizeSentMediaUrlsForDedupe(params: {
     }
     normalizedUrls.add(trimmed);
     try {
-      const normalized = await params.normalizeMediaPaths(
-        { mediaUrl: trimmed, mediaUrls: [trimmed] },
-        { separateCopies: true },
-      );
+      const normalized = await params.normalizeMediaPaths({
+        mediaUrl: trimmed,
+        mediaUrls: [trimmed],
+      });
       const normalizedMediaUrls = resolveSendableOutboundReplyParts(normalized).mediaUrls;
       for (const mediaUrl of normalizedMediaUrls) {
         normalizedUrls.add(mediaUrl);
@@ -105,7 +104,7 @@ export async function buildReplyPayloads(params: {
   originatingThreadId?: string | number;
   accountId?: string;
   extractMarkdownImages?: boolean;
-  normalizeMediaPaths?: ReplyMediaContext["normalizePayload"];
+  normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
 }): Promise<{ replyPayloads: ReplyPayload[] }> {
   const sanitizedPayloads: ReplyPayload[] = [];
   for (const payload of params.payloads) {

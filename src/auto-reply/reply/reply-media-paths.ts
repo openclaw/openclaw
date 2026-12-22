@@ -1,5 +1,3 @@
-import { createHash } from "node:crypto";
-import fs from "node:fs/promises";
 import path from "node:path";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
@@ -133,8 +131,6 @@ export type PreparedReplyMedia = readonly {
   outcome: PreparedReplyMediaSource | { failure: ReplyMediaFailure };
 }[];
 
-export type ReplyMediaCopyOptions = { separateCopies?: boolean };
-
 type ReplyMediaSourcePreparationParams = {
   cfg: OpenClawConfig;
   sessionKey?: string;
@@ -157,14 +153,12 @@ type ReplyMediaSourcePreparationParams = {
   htmlPublication?: "explicit";
   workspaceMediaRoot?: string;
   localMediaMaxBytes?: number;
-  reuseCopies?: boolean;
 };
 
 export function createReplyMediaSourcePreparer(
   params: ReplyMediaSourcePreparationParams,
   readSource?: CapturedSessionEntryReadSource,
-  sharedCopies?: Map<string, { path: string; contentType?: string }>,
-): (sources: readonly string[], options?: ReplyMediaCopyOptions) => Promise<PreparedReplyMedia> {
+): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
   const agentId =
     params.agentId ??
     (params.sessionKey
@@ -193,9 +187,6 @@ export function createReplyMediaSourcePreparer(
       })
     : undefined;
   const persistedMediaBySource = new Map<string, Promise<{ path: string; contentType?: string }>>();
-  const replyCopies = params.reuseCopies
-    ? new Map<string, { path: string; contentType?: string }>()
-    : undefined;
 
   const resolveSandboxWorkspace = async () => {
     sandboxWorkspacePromise ??= import("../../agents/sandbox/context.js").then(
@@ -309,22 +300,6 @@ export function createReplyMediaSourcePreparer(
         ...saved,
         contentType: saved.contentType ?? mimeTypeFromFilePath(media) ?? "application/octet-stream",
       }))
-      .then(async (saved) => {
-        if (!sharedCopies) {
-          return saved;
-        }
-        const digest = createHash("sha256")
-          .update(await fs.readFile(saved.path))
-          .digest("hex");
-        const copyKey = `${cacheKey}:${digest}`;
-        const earlier = sharedCopies.get(copyKey);
-        if (!earlier) {
-          sharedCopies.set(copyKey, saved);
-          return saved;
-        }
-        await fs.rm(saved.path, { force: true });
-        return earlier;
-      })
       .catch((err: unknown) => {
         persistedMediaBySource.delete(cacheKey);
         throw err;
@@ -495,9 +470,9 @@ export function createReplyMediaSourcePreparer(
     params.allowHostWorkspace === false ||
     resolveSandboxConfigForAgent(params.cfg, agentId).backend !== "ssh"
   ) {
-    return (sources) => prepareSources(sources);
+    return prepareSources;
   }
-  return async (sources, options) => {
+  return async (sources) => {
     if (!sources.some(isLikelyLocalMediaSource)) {
       return prepareSources(sources);
     }
@@ -545,27 +520,23 @@ export function createReplyMediaSourcePreparer(
           return prepareSources(sources);
         }
         const readable = sandbox.workspaceAccess !== "none";
-        return await createReplyMediaSourcePreparer(
-          {
-            ...params,
-            workspaceDir: sandbox.workspaceDir,
-            sandboxRoot: sandbox.workspaceDir,
-            sandboxContainerWorkdir: sandbox.containerWorkdir,
-            workspaceMediaRoot: sandbox.containerWorkdir,
-            allowHostWorkspace: readable,
-            workspaceMediaAccess: readable
-              ? {
-                  localRoots: [sandbox.workspaceDir],
-                  workspaceDir: sandbox.workspaceDir,
-                  readFile: createSandboxBridgeReadFile({
-                    sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge! },
-                  }),
-                }
-              : undefined,
-          },
-          readSource,
-          options?.separateCopies ? undefined : replyCopies,
-        )(sources);
+        return await createReplyMediaSourcePreparer({
+          ...params,
+          workspaceDir: sandbox.workspaceDir,
+          sandboxRoot: sandbox.workspaceDir,
+          sandboxContainerWorkdir: sandbox.containerWorkdir,
+          workspaceMediaRoot: sandbox.containerWorkdir,
+          allowHostWorkspace: readable,
+          workspaceMediaAccess: readable
+            ? {
+                localRoots: [sandbox.workspaceDir],
+                workspaceDir: sandbox.workspaceDir,
+                readFile: createSandboxBridgeReadFile({
+                  sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge! },
+                }),
+              }
+            : undefined,
+        })(sources);
       },
     );
   };
@@ -670,20 +641,17 @@ export function applyPreparedReplyMedia(
 export function createReplyMediaPathNormalizer(
   params: Parameters<typeof createReplyMediaSourcePreparer>[0],
   readSource?: CapturedSessionEntryReadSource,
-): ReplyMediaContext["normalizePayload"] {
+): (payload: ReplyPayload) => Promise<ReplyPayload> {
   const prepare = createReplyMediaSourcePreparer(params, readSource);
-  return async (payload, options) =>
+  return async (payload) =>
     applyPreparedReplyMedia(
       payload,
-      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls, options),
+      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls),
     );
 }
 
 export type ReplyMediaContext = {
-  normalizePayload: (
-    payload: ReplyPayload,
-    options?: ReplyMediaCopyOptions,
-  ) => Promise<ReplyPayload>;
+  normalizePayload: (payload: ReplyPayload) => Promise<ReplyPayload>;
 };
 
 export function createReplyMediaContext(
@@ -695,6 +663,6 @@ export function createReplyMediaContext(
     normalizePayload:
       params.mediaNormalizationOwner === "gateway"
         ? async (payload) => payload
-        : createReplyMediaPathNormalizer({ ...params, reuseCopies: true }),
+        : createReplyMediaPathNormalizer(params),
   };
 }

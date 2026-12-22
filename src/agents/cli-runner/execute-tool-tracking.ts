@@ -259,9 +259,6 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
     }
     const toolArgs = params.args;
     const content = isMessagingSend ? extractCliMessagingContent(toolArgs, params.result) : {};
-    if (classified.partialDelivery) {
-      delete content.mediaUrls;
-    }
     if (params.isLatestToolResult) {
       terminalSourceReply =
         deliveredCurrentSourceReply && sourceReplyFinal === true
@@ -694,7 +691,13 @@ export function createCliToolTracking(context: PreparedCliRunContext) {
       return {
         ...output,
         ...(shouldSuppressAssistantOutput()
-          ? { text: "", rawText: "", rawFinalText: "", textParts: undefined }
+          ? {
+              text: "",
+              rawText: "",
+              rawFinalText: "",
+              textParts: undefined,
+              streamedTextParts: undefined,
+            }
           : {}),
         ...(yieldTurnEnd.yielded() ? { yielded: true as const } : {}),
         ...(yieldAcknowledgment ? { yieldAcknowledgment } : {}),

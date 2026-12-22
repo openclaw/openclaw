@@ -190,21 +190,6 @@ describe("subscribeEmbeddedAgentSession", () => {
     });
   });
 
-  it.each([
-    { name: "a complete send", partialDelivery: false, sent: ["file:///tmp/a.txt"] },
-    { name: "a send that failed partway", partialDelivery: true, sent: [] },
-  ])("reports files as already sent only after $name", async ({ partialDelivery, sent }) => {
-    const { emit, subscription } = createBlockReplyHarness("message_end");
-    await emitMessageToolLifecycle(emit, "Files", {
-      media: "file:///tmp/a.txt",
-      details: {
-        messageDelivery: { status: "settled", partialDelivery, createdThreadIds: [] },
-      },
-    });
-    await vi.waitFor(() => expect(subscription.getMessagingToolSentTargets()).toHaveLength(1));
-    expect(subscription.getMessagingToolSentMediaUrls()).toEqual(sent);
-  });
-
   it("suppresses a distinct automatic final after confirmed current-source thread delivery", async () => {
     const { emit, onBlockReply, subscription } = createBlockReplyHarness("message_end", {
       sourceReplyDeliveryMode: "automatic",

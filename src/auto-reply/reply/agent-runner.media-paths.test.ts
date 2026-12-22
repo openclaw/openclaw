@@ -1,17 +1,12 @@
-import fs, { writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
-import {
-  createSubscribedSessionHarness,
-  emitMessageStartAndEndForAssistantText,
-} from "../../agents/embedded-agent-subscribe.e2e-harness.js";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import type { runEmbeddedAgent } from "../../agents/embedded-agent.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import { createReplyOperation as createRegisteredReplyOperation } from "../../sessions/session-controller.operation.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { formatAudioTranscriptForAgent } from "../../shared/audio-transcript.js";
 import type { TemplateContext } from "../templating.js";
-import type { ReplyPayload } from "../types.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
   createMediaFollowupRun,
@@ -19,7 +14,6 @@ import {
   enqueueFollowupRunMock,
   makeRunReplyAgentParams as makeReplyParams,
   reserveSteerCandidateMock,
-  resolveOutboundAttachmentFromUrlMock,
   parkedSteerConsumeMock,
   parkedSteerFallbackMock,
   backendQueueMessageMock as queueMessageMock,
@@ -39,64 +33,6 @@ import { createTypingSignaler } from "./typing-mode.js";
 describe("runReplyAgent media path normalization", () => {
   beforeEach(resetAgentRunnerMediaTestState);
   afterEach(cleanupAgentRunnerMediaTestState);
-
-  it("delivers a file rewritten after the message tool sent it", async () => {
-    const file = path.join(testWorkspaceDir, "report.txt");
-    await fs.writeFile(file, "draft");
-    let copies = 0;
-    resolveOutboundAttachmentFromUrlMock.mockImplementation(async (source: string) => {
-      const saved = path.join(testWorkspaceDir, `saved-${++copies}.txt`);
-      await fs.copyFile(source, saved);
-      return { path: saved, contentType: "text/plain" };
-    });
-    const delivered: string[] = [];
-    const deliver = async (payload: ReplyPayload) => {
-      for (const url of payload.mediaUrls ?? []) {
-        delivered.push(await fs.readFile(url, "utf8"));
-      }
-    };
-    runEmbeddedAgentMock.mockImplementationOnce(
-      async (run: Parameters<typeof createSubscribedSessionHarness>[0]) => {
-        const { emit, subscription } = createSubscribedSessionHarness({
-          runId: "run",
-          messageChannel: "telegram",
-          onBlockReply: run.onBlockReply,
-          blockReplyBreak: "message_end",
-        });
-        const tool = { toolName: "message", toolCallId: "send-draft" };
-        const args = { action: "send", to: "chat-1", message: "Draft", media: file, final: false };
-        emit({ type: "tool_execution_start", ...tool, args });
-        await Promise.resolve();
-        const messageDelivery = { status: "settled", partialDelivery: false, createdThreadIds: [] };
-        const result = { details: { deliveryStatus: "sent", messageDelivery } };
-        emit({ type: "tool_execution_end", ...tool, isError: false, result });
-        await vi.waitFor(() =>
-          expect(subscription.getMessagingToolSentMediaUrls()).toEqual([file]),
-        );
-        await fs.writeFile(file, "revised");
-        emitMessageStartAndEndForAssistantText({ emit, text: "Updated.\n\nMEDIA:./report.txt" });
-        await subscription.waitForPendingEvents();
-        const sent = {
-          messagingToolSentMediaUrls: subscription.getMessagingToolSentMediaUrls(),
-          messagingToolSentTargets: subscription.getMessagingToolSentTargets(),
-        };
-        subscription.unsubscribe();
-        return { payloads: [{ text: "Updated.", mediaUrls: ["./report.txt"] }], ...sent, meta: {} };
-      },
-    );
-
-    const params = await makeReplyParams({ provider: "telegram" });
-    setRuntimeConfigSnapshot(params.followupRun.run.config);
-    const reply = await runReplyAgent({
-      ...params,
-      replyOperation: undefined,
-      opts: { onBlockReply: deliver },
-    });
-    for (const payload of [reply ?? []].flat()) {
-      await deliver(payload);
-    }
-    expect(delivered).toContain("revised");
-  });
 
   it("sends the accepted voice instruction to the model instead of the new transcription", async () => {
     const voiceTranscript = "Cancel the booking";

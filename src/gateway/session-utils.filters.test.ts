@@ -162,19 +162,19 @@ it("lists awaited commands without inventing runs or exposing detached and priva
     yieldWaitReasons: ["background-command"],
   });
   expect(waiting[0]?.status).toBeUndefined();
-  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 1 }]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 1 }]);
   await Promise.all(retireExecYieldWake("awaited", sessionKey("awaited"), "main"));
   expect((await active()).sessions).toEqual([]);
-  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 0 }]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
   await markProcessAwaitedByYield(commands[0]!, "awaited");
   expect((await active()).sessions).toHaveLength(1);
   markExited(commands[0]!, 0, null, "completed");
   expect((await active()).sessions).toEqual([]);
   const worker = addCommand("subagent:worker");
   await markProcessAwaitedByYield(worker, worker.id);
-  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 2 }]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 2 }]);
   markExited(worker, 0, null, "completed");
-  expect(await running()).toEqual([{ profileId: adaId, open: 4, running: 0 }]);
+  expect(await running()).toEqual([{ profileId: adaId, open: 3, running: 0 }]);
 });
 
 it.each([true, false])("pages owner-first rows with full-roster facets (ordered=%s)", (ordered) => {

@@ -1505,23 +1505,6 @@ it("retains partial delivery from unknown MCP outcome", async () => {
     ],
   });
 });
-it.each([
-  { name: "a complete send", partialDelivery: false, sent: ["https://example.com/a.txt"] },
-  { name: "a send that failed partway", partialDelivery: true, sent: undefined },
-])("counts files as sent only after $name", async ({ partialDelivery, sent }) => {
-  const result = await captureMessage(
-    {
-      action: "send",
-      channel: TEST_MESSAGE_CHANNEL,
-      target: "chat123",
-      message: "Files",
-      mediaUrl: "https://example.com/a.txt",
-    },
-    { details: { messageDelivery: { status: "settled", partialDelivery, createdThreadIds: [] } } },
-  );
-  expect(result.messagingToolSentTexts).toEqual(["Files"]);
-  expect(result.messagingToolSentMediaUrls).toEqual(sent);
-});
 it("retains confirmed implicit reply current-target evidence", async () => {
   const result = await captureMessage(
     { action: "reply", message: "done" },
