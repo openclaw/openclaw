@@ -385,7 +385,14 @@ describe("openclaw launcher", () => {
       const nodePath = path.join(home, ".openclaw/tools/cli-node/tools/node/bin/node");
       if (params.cached) {
         await fs.mkdir(path.dirname(nodePath), { recursive: true });
-        await fs.symlink(testNodeExecPath, nodePath);
+        await fs.symlink(testNodeExecPath, `${nodePath}.real`);
+        await fs.writeFile(
+          nodePath,
+          `#!/bin/sh
+exec "$0.real" --import 'data:text/javascript,Object.defineProperty(process.versions,"node",{value:"26.15.1"})' "$@"
+`,
+          { mode: 0o755 },
+        );
       }
       const installLog = path.join(root, "installer.json");
       const preload = path.join(root, "legacy-node.mjs");
@@ -395,7 +402,7 @@ describe("openclaw launcher", () => {
         import childProcess from "node:child_process";
         import fs from "node:fs";
         import path from "node:path";
-        import { syncBuiltinESMExports } from "node:module";
+        import module, { syncBuiltinESMExports } from "node:module";
         if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") {
           Object.defineProperty(process.versions, "node", { value: ${JSON.stringify(params.version ?? "20.0.0")} });
           if (process.versions.node.startsWith("18.")) {
@@ -403,6 +410,7 @@ describe("openclaw launcher", () => {
             Reflect.deleteProperty(process, "getBuiltinModule");
           }
           if (process.versions.node.startsWith("20.")) {
+            Reflect.deleteProperty(module, "getCompileCacheDir");
             const getBuiltinModule = process.getBuiltinModule;
             process.getBuiltinModule = (id) => id === "node:sqlite" ? undefined : getBuiltinModule(id);
           }
@@ -446,12 +454,17 @@ describe("openclaw launcher", () => {
           'if (process.env.OPENCLAW_NODE_UPDATE_RESPAWNED !== "1") throw new Error("legacy lifecycle loaded"); export function completePendingPackageLifecycle() {}',
         );
       }
-      const run = (input: string, args = ["status"], env: NodeJS.ProcessEnv = {}, cwd = root) =>
+      const run = (
+        input: string,
+        args = ["status"],
+        env: NodeJS.ProcessEnv = {},
+        entry = "openclaw.mjs",
+      ) =>
         spawnSync(
           testNodeExecPath,
-          ["--import", pathToFileURL(preload).href, path.join(root, "openclaw.mjs"), ...args],
+          ["--import", pathToFileURL(preload).href, path.join(root, entry), ...args],
           {
-            cwd,
+            cwd: root,
             env: {
               ...launcherEnv(),
               HOME: home,
@@ -496,13 +509,14 @@ describe("openclaw launcher", () => {
     );
 
     it.each([
-      { compileCache: false, args: ["status", "--json"] },
-      { compileCache: true, args: ["status", "--json"] },
-      { compileCache: false, args: ["status"] },
+      { version: "24.21.0", compileCache: false, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: true, args: ["status", "--json"] },
+      { version: "24.21.0", compileCache: false, args: ["status"] },
+      { version: "26.15.0", compileCache: false, args: ["status", "--json"] },
     ])(
-      "warns once on stderr without installing for a certificate-only gap ($args, cache=$compileCache)",
-      async ({ compileCache, args }) => {
-        const fixture = await prepareRecovery({ version: "24.21.0" });
+      "warns once on stderr without installing on $version ($args, cache=$compileCache)",
+      async ({ version, compileCache, args }) => {
+        const fixture = await prepareRecovery({ version });
         await writeEntry(`
         const { emitNodeSecurityWarning } = await import("../node-version.mjs");
         emitNodeSecurityWarning?.(process.versions.node);
@@ -520,23 +534,78 @@ describe("openclaw launcher", () => {
         expect(result.status, result.stderr).toBe(0);
         expect(JSON.parse(result.stdout)).toEqual({ started: true });
         expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
-        expect(result.stderr).toContain("eMudhra");
+        expect(result.stderr).toContain(version === "26.15.0" ? "CVE-2026-143945" : "eMudhra");
         expect(result.stderr).toContain("24.24.0+");
+        expect(result.stderr).toContain("Restart all affected Node.js processes after upgrading.");
         expect(result.stderr).toContain("26.15.1+");
         expect(result.stderr).not.toContain("Update NodeJS:");
         await expectAbsent(fixture.installLog);
       },
     );
 
-    it("prefers an installed patched Node for a certificate-only gap", async () => {
-      const fixture = await prepareRecovery({ version: "24.21.0", cached: true });
-      const result = fixture.run("", ["status", "--json"]);
-      expect(result.status, result.stderr).toBe(17);
-      expect(JSON.parse(result.stdout).recovered).toBe(true);
-      expect(result.stderr).toContain("recommended security patch");
-      expect(result.stderr).not.toContain("SECURITY WARNING");
-      await expectAbsent(fixture.installLog);
-    });
+    it.each(["24.21.0", "26.15.0"])(
+      "prefers an installed patched Node over %s",
+      async (version) => {
+        const fixture = await prepareRecovery({ version, cached: true });
+        const result = fixture.run("", ["status", "--json"]);
+        expect(result.status, result.stderr).toBe(17);
+        expect(JSON.parse(result.stdout).recovered).toBe(true);
+        expect(result.stderr).toContain("recommended security patch");
+        expect(result.stderr).not.toContain("SECURITY WARNING");
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each([
+      { args: ["status"], cache: false },
+      { args: ["gateway", "run"], cache: true },
+    ])(
+      "returns to the importing host when a patched Node is cached ($args)",
+      async ({ args, cache }) => {
+        const fixture = await prepareRecovery({ version: "26.15.0", cached: true });
+        await writeFixture(
+          "host.mjs",
+          'process.stdout.write("host\\n"); await import("./openclaw.mjs"); process.stdout.write("\\nresumed");',
+        );
+        await writeEntry("process.stdout.write(process.versions.node);");
+        const result = fixture.run(
+          "",
+          args,
+          cache ? { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") } : {},
+          "host.mjs",
+        );
+        expectOutput(result, "host\n26.15.0\nresumed");
+        expect(result.stderr).toContain("CVE-2026-143945");
+        expect(result.stderr.match(/SECURITY WARNING/g)).toHaveLength(1);
+        await expectAbsent(fixture.installLog);
+      },
+    );
+
+    it.each(["20.19.5", "26.15.0"])(
+      "keeps Gateway main uncached and scopes worker caching when switching from Node %s",
+      async (version) => {
+        const fixture = await prepareRecovery({ version, cached: true });
+        await writeEntry(`
+          import module from "node:module";
+          process.stdout.write(JSON.stringify({
+            cached: Boolean(module.getCompileCacheDir?.()),
+            workerCache: process.env.NODE_COMPILE_CACHE,
+          }));
+        `);
+        const env = { NODE_COMPILE_CACHE: path.join(fixture.home, "cache") };
+        const result = fixture.run("", ["gateway", "run"], env);
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toEqual({
+          cached: false,
+          workerCache: resolveOpenClawCompileCacheDirectory({
+            installRoot: root,
+            env,
+            foregroundGateway: true,
+          }),
+        });
+        expect(result.stderr).toContain("cached OpenClaw runtime");
+      },
+    );
 
     it("accepts Yes before pending lifecycle imports, installs only Node, and retries exact arguments", async () => {
       const fixture = await prepareRecovery({ pendingLifecycle: true });

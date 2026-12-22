@@ -88,7 +88,7 @@ export function formatNodeSecurityWarning(value) {
   if (isAffectedNode27Alpha(value)) {
     return (
       `Node.js ${value} is below the recommended security patch level: ${NODE_SECURITY_ADVISORIES[0].risk}. ` +
-      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+.`
+      `Upgrade to Node 27.0.0-alpha.${NODE_27_ALPHA_JSON_PARSE_FIX.join(".")}+ or use Node ${node26}+. Restart all affected Node.js processes after upgrading.`
     );
   }
   const minimum = NODE_SECURITY_RELEASE_FLOORS.find((floor) => floor.major === version.major);
@@ -103,7 +103,7 @@ export function formatNodeSecurityWarning(value) {
   return (
     `Node.js ${value} is below the recommended security patch level` +
     (risks.length > 0 ? `: ${risks.join("; ")}. ` : ". ") +
-    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+.`
+    `Upgrade to Node ${node24}+ on the 24.x line or Node ${node26}+. Restart all affected Node.js processes after upgrading.`
   );
 }
 
