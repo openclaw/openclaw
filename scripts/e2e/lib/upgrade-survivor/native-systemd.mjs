@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// Native managed-service proof with shared survivor seeds and assertions.
-// Run as root on a disposable Linux Crabbox guest; never on an operator host.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+// Native managed-service proof with shared survivor seeds and assertions.
+// Run as root on a disposable Linux Crabbox guest; never on an operator host.
+import { gatewayListenerPid } from "./gateway-listener-pid.mjs";
 import {
   assertNativeUnit,
   assertNativeUpdate,
@@ -255,6 +256,25 @@ try {
       assertNativeUnit(record.before, { home, uid });
       assert.equal(record.beforeRpc.rpc?.ok, true);
       assert.equal(record.beforeRpc.rpc.server.buildId, baseline.buildId);
+      const gateway = (stage, method, params = {}) =>
+        JSON.parse(
+          asUser(stage, cli, [
+            "gateway",
+            "call",
+            method,
+            "--url",
+            `ws://127.0.0.1:${port}`,
+            "--token",
+            token,
+            "--params",
+            JSON.stringify(params),
+            "--json",
+          ]).stdout,
+        );
+      const beforePid = gateway("before-status", "status").pid;
+      if (beforePid !== undefined) {
+        gatewayListenerPid(Number(record.before.MainPID), port, beforePid);
+      }
       // This is the installed published updater. Only it may stop/restart the
       // service between these observations; no harness start follows this call.
       const update = asUser(
@@ -278,7 +298,21 @@ try {
       record.afterRpc = probe("after");
       record.after = unit("after-unit");
       assertNativeUnit(record.after, { home, uid });
+      if (record.update.phase !== undefined) {
+        record.live = {
+          beforePid,
+          afterPid: gatewayListenerPid(
+            Number(record.after.MainPID),
+            port,
+            gateway("after-status", "status").pid,
+            beforePid,
+          ),
+          readyz: JSON.parse(fs.readFileSync(path.join(cellDir, "after-readyz.json"), "utf8")),
+          health: gateway("after-health", "health", { probe: true }),
+        };
+      }
       assertNativeUpdate({
+        live: record.live,
         result: record.update,
         before: record.before,
         after: record.after,

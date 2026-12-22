@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, copyFileSync } from "node:fs";
 import path from "node:path";
 import { classifyReleaseTrain, parseReleaseVersion } from "../../../lib/release-version.mjs";
+import { assertCompletedUpdate } from "./update-receipt.mjs";
 
 export function prepareNativeRuntimePath(runtime) {
   // A runner's selected Node may live below private toolchain directories.
@@ -44,31 +45,55 @@ export function assertNativeUnit(unit, { home, uid }) {
   assert(unit.ControlGroup.endsWith("/openclaw-gateway.service"));
 }
 
-export function assertNativeUpdate({ result, before, after, rpc, candidate }) {
-  assert.equal(result.status, "ok", `Native update failed: ${result.reason}`);
-  assert.equal(result.run?.status, "succeeded", "Updater did not record success");
-  const verification = result.run.verification;
-  for (const fact of [
-    "serviceRunning",
-    "versionMatch",
-    "channelsReady",
-    "readyz",
-    "coreReady",
-    "settled",
-  ]) {
+export function assertNativeUpdate({ result, before, after, rpc, candidate, live }) {
+  if (result.phase === undefined) {
+    assert.equal(result.status, "ok", `Native update failed: ${result.reason}`);
+  }
+  const modern = assertCompletedUpdate(result);
+  const receipt = modern ? result : result.run;
+  assert.equal(receipt?.status, "succeeded", "Updater did not record success");
+  const verification = receipt.verification;
+  for (const fact of ["serviceRunning", "versionMatch", "coreReady"]) {
     assert.equal(verification?.[fact], true, `Updater verification missing ${fact}`);
   }
-  assert.deepEqual(verification.pluginErrors, []);
-  assert(
-    result.steps.some((step) => step.name === "gateway verification" && step.exitCode === 0),
-    "Updater did not verify its restart",
-  );
+  if (modern) {
+    assert.equal(verification.booted, true, "Updater did not confirm candidate boot");
+    assert.equal(verification.runningVersion, candidate.version);
+    assert.equal(verification.runningBuildId, candidate.buildId);
+    assert(
+      receipt.steps.some((step) => step.step === "restarting" && step.status === "completed"),
+      "Updater did not verify its restart",
+    );
+    assert(Number.isSafeInteger(live?.beforePid) && live.beforePid > 1);
+    assert(Number.isSafeInteger(live?.afterPid) && live.afterPid > 1);
+    assert.notEqual(live.beforePid, live.afterPid, "Serving Gateway PID did not change");
+    assert.equal(live.readyz.status, 200);
+    assert.equal(live.readyz.body.ready, true);
+    assert.equal(live.readyz.body.coreReady, true);
+    assert.deepEqual(live.readyz.body.failing, []);
+    assert.equal(live.health.ok, true);
+    assert.equal(live.health.coreReady, true);
+    assert.deepEqual(live.health.channels, {}, "Disabled channels appeared in the fixture");
+    if (live.health.plugins !== undefined) {
+      assert.deepEqual(live.health.plugins.errors, []);
+      assert.deepEqual(live.health.plugins.unavailable, []);
+    }
+  } else {
+    for (const fact of ["channelsReady", "readyz", "settled"]) {
+      assert.equal(verification?.[fact], true, `Updater verification missing ${fact}`);
+    }
+    assert.deepEqual(verification.pluginErrors, []);
+    assert(
+      result.steps.some((step) => step.name === "gateway verification" && step.exitCode === 0),
+      "Updater did not verify its restart",
+    );
+    assert.equal(
+      Number(verification.pid),
+      Number(after.MainPID),
+      "Recorded PID differs from native MainPID",
+    );
+  }
   assert.notEqual(before.MainPID, after.MainPID, "Native MainPID did not change");
-  assert.equal(
-    Number(verification.pid),
-    Number(after.MainPID),
-    "Recorded PID differs from native MainPID",
-  );
   assert.equal(rpc.rpc?.ok, true, "Authenticated candidate RPC failed");
   assert.equal(rpc.rpc.server.version, candidate.version);
   assert.equal(rpc.rpc.server.buildId, candidate.buildId, "Serving build differs from candidate");
