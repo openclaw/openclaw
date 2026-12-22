@@ -202,12 +202,8 @@ openclaw-chat-summary-automations {
 }
 
 .chat-summary__automation-copy {
-  flex: 1;
-  min-width: 0;
-}
-
-.chat-summary__automation-heading {
   display: flex;
+  flex: 1;
   align-items: center;
   gap: 8px;
   min-width: 0;

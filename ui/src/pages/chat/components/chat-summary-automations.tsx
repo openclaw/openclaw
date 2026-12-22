@@ -344,34 +344,32 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   {job().autoDisabled && <span class="chat-summary__automation-attention" />}
                 </span>
                 <span class="chat-summary__automation-copy">
-                  <span class="chat-summary__automation-heading">
-                    <HoverMarquee
-                      class="chat-summary__automation-title"
-                      content={job().name.trim() || job().id}
-                      options={{ host: () => row }}
-                    />
-                    {state() && (
-                      <span
-                        class={[
-                          "chat-summary__automation-state",
-                          { "is-attention": Boolean(job().autoDisabled) },
-                        ]}
-                      >
-                        {running() ? (
-                          <>
-                            <span class="session-run-spinner" aria-hidden="true" />
-                            <span class="sr-only">{state()}</span>
-                          </>
-                        ) : (
-                          <HoverMarquee
-                            class="chat-summary__automation-metadata"
-                            content={state()}
-                            options={{ host: () => row, stationary: true }}
-                          />
-                        )}
-                      </span>
-                    )}
-                  </span>
+                  <HoverMarquee
+                    class="chat-summary__automation-title"
+                    content={job().name.trim() || job().id}
+                    options={{ host: () => row }}
+                  />
+                  {state() && (
+                    <span
+                      class={[
+                        "chat-summary__automation-state",
+                        { "is-attention": Boolean(job().autoDisabled) },
+                      ]}
+                    >
+                      {running() ? (
+                        <>
+                          <span class="session-run-spinner" aria-hidden="true" />
+                          <span class="sr-only">{state()}</span>
+                        </>
+                      ) : (
+                        <HoverMarquee
+                          class="chat-summary__automation-metadata"
+                          content={state()}
+                          options={{ host: () => row, stationary: true }}
+                        />
+                      )}
+                    </span>
+                  )}
                 </span>
               </a>
             </Tooltip>
