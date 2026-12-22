@@ -55,21 +55,25 @@ const databaseAdmissions = new Map<
   string,
   { admission: ReturnType<typeof createPermitPool>; users: number }
 >();
-const children = new Map<
-  string,
-  {
-    child: ChildProcess;
-    stdin: Writable;
-    stdout: Readable;
-    stderr: Readable;
-    broker: ReturnType<typeof getSpawnBroker>;
-    idleTimer?: ReturnType<typeof setTimeout>;
-    started?: boolean;
-    retire: () => void;
-  }
->();
+type VectorKnnWorker = {
+  child: ChildProcess;
+  stdin: Writable;
+  stdout: Readable;
+  stderr: Readable;
+  broker: ReturnType<typeof getSpawnBroker>;
+  referenced: boolean;
+  idleTimer?: ReturnType<typeof setTimeout>;
+  started?: boolean;
+  retire: () => void;
+};
+const children = new Map<string, VectorKnnWorker>();
 
-function setChildReferenced(child: ChildProcess, referenced: boolean) {
+function setWorkerReferenced(worker: VectorKnnWorker, referenced: boolean) {
+  if (worker.referenced === referenced) {
+    return;
+  }
+  worker.referenced = referenced;
+  const { child } = worker;
   const method = referenced ? "ref" : "unref";
   child[method]();
   for (const pipe of [child.stdin, child.stdout, child.stderr]) {
@@ -246,11 +250,12 @@ async function runAdmittedVectorKnn<Row>(
       stdout,
       stderr,
       broker,
+      referenced: true,
       retire: () => {
         if (children.get(params.databasePath) !== ownedWorker) {
           return;
         }
-        setChildReferenced(child, true);
+        setWorkerReferenced(ownedWorker, true);
         children.delete(params.databasePath);
         clearTimeout(ownedWorker.idleTimer);
         stdin.destroy();
@@ -274,7 +279,7 @@ async function runAdmittedVectorKnn<Row>(
   clearTimeout(worker.idleTimer);
   worker.idleTimer = undefined;
   stdout.removeAllListeners("data");
-  setChildReferenced(child, true);
+  setWorkerReferenced(worker, true);
   return await new Promise<VectorKnnResponse<Row>>((resolve, reject) => {
     const stderrChunks: Buffer[] = [];
     let closed = false;
@@ -377,7 +382,7 @@ async function runAdmittedVectorKnn<Row>(
           if (vectorKnnAdmission.pendingCount > 0) {
             ownedWorker.retire();
           } else {
-            setChildReferenced(child, false);
+            setWorkerReferenced(ownedWorker, false);
           }
         } catch (error) {
           requestTermination(error instanceof Error ? error : new Error(String(error)));

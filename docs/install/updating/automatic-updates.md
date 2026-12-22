@@ -16,6 +16,8 @@ default. Part of the [Updating](/install/updating) guide.
 Installed node services and foreground `openclaw node run` check for a new release
 after they connect, then hourly. The node downloads it separately and switches to it
 when idle. A node update does not change the global `openclaw` package or any Gateway.
+A node that the Gateway refuses because their protocols no longer match also checks for a
+compatible release.
 
 - The node waits for commands, terminals, worker sessions, and plugin work to finish. A busy node can postpone the update indefinitely.
 - Automatic restarts are at least 12 hours apart.
@@ -46,14 +48,15 @@ can differ.
 
 The node's stderr or service log shows why an update is waiting or was rolled back.
 
-| Problem                                                      | What to do                                                                                                                             |
-| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- |
-| The release needs a migration or repair                      | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`. |
-| A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                    |
-| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                        |
-| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                       |
-| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                              |
-| Stale `node-runtime/activation.lock`                         | Confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.      |
+| Problem                                                      | What to do                                                                                                                                                                                                       |
+| ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The release needs to migrate or repair the state database    | Run `openclaw node stop`, `openclaw update`, then `openclaw node start`. For a foreground node, stop and relaunch `openclaw node run`.                                                                           |
+| A plugin does not report that it is idle                     | Update the plugin, or finish its work, run `openclaw update`, and restart the node.                                                                                                                              |
+| The node refuses to start and names an installation          | Run `openclaw doctor --fix` with that installation. The node retries by itself.                                                                                                                                  |
+| The service points directly at `dist/index.js`               | Run `openclaw doctor --fix` on the node machine.                                                                                                                                                                 |
+| A Gateway on the same state directory rejects the newer node | Update that Gateway once.                                                                                                                                                                                        |
+| The Gateway refuses the node and it does not update itself   | Check that node updates are on and that the last update was more than 12 hours ago. Otherwise the installed `openclaw` package may be too old: run `openclaw update` on the node machine, then restart the node. |
+| A lock message for `node-runtime/activation.lock`            | The node clears a lock left by a crash. If the message stays, confirm that no node update is running, remove the exact path from the message, and restart the node. Keep the other files there.                  |
 
 ## Auto-updater
 

@@ -465,7 +465,7 @@ export async function ensureGatewayServiceForOnboarding(params: {
 
 export async function finalizeSetupWizard(
   options: FinalizeOnboardingOptions,
-): Promise<{ launchedTui: boolean }> {
+): Promise<{ launchedTui: boolean; requestedServiceFailed?: true }> {
   const { flow, opts, baseConfig, nextConfig, settings, prompter, runtime } = options;
   let gatewayProbe: { ok: boolean; detail?: string } = { ok: true };
   let gatewayHealthCheckFailed = false;
@@ -509,6 +509,7 @@ export async function finalizeSetupWizard(
     });
   }
 
+  const requestedServiceFailed = opts.installDaemon === true && gateway.status === "failed";
   const startedService = gateway.status === "ready" && gateway.action !== "reused";
   const skipHealth = opts.skipHealth && !sessionGateway;
   const setupSignal = getAsyncWorkSignal();
@@ -655,7 +656,10 @@ export async function finalizeSetupWizard(
     const controlUiEnabled =
       nextConfig.gateway?.controlUi?.enabled ?? baseConfig.gateway?.controlUi?.enabled ?? true;
     let dashboardReady = controlUiEnabled && opts.skipUi === true;
-    if (!opts.skipUi && controlUiEnabled && gatewayProbe.ok) {
+    // A failed reinstall can leave the old Gateway reachable. Waiting for its
+    // dashboard delays recovery and cancellation can discard the failure.
+    const shouldLaunchTui = !opts.skipUi && !requestedServiceFailed;
+    if (shouldLaunchTui && controlUiEnabled && gatewayProbe.ok) {
       let progress: ReturnType<WizardPrompter["progress"]> | undefined;
       try {
         const target = await resolveControlUiHandoffTarget({
@@ -760,7 +764,6 @@ export async function finalizeSetupWizard(
     );
 
     let launchedTui = false;
-    const shouldLaunchTui = !opts.skipUi;
     const requestWelcome = gatewayProbe.ok ? options.requestWelcome : undefined;
 
     if (shouldLaunchTui) {
@@ -984,7 +987,7 @@ export async function finalizeSetupWizard(
       launchedTui = true;
     }
 
-    return { launchedTui };
+    return { launchedTui, ...(requestedServiceFailed ? { requestedServiceFailed } : {}) };
   } finally {
     readinessAbort.abort();
     if (sessionGateway) {

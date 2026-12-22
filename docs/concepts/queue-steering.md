@@ -123,7 +123,8 @@ history.
 
 - A Gateway owner with `operator.admin` can steer an active automation, loop, or visible subagent turn in a session they can access.
 - When a subagent completion or a background command resumes your conversation, you can steer that turn from the channel it answers on. Other people and other channels wait for the next turn.
-- These always wait for a follow-up turn: private or silent wakes, cron and scheduled turns, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
+- If a scheduled job runs silently in your chat, your channel message waits for its own reply. Owners can still steer a job that announces its result.
+- Messages wait for a follow-up turn during private or silent wakes, recovery turns with no original requester, and turns that run with a narrower tool list than the conversation.
 - Messages from `sessions_send` carry no authority. See [Session tools](/concepts/session-tool#sending-cross-session-messages).
 
 ### What steering never does
