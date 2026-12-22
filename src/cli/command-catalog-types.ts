@@ -3,6 +3,7 @@ export type CliPluginRegistryScope =
   | "all"
   | "channels"
   | "configured-channels"
+  | "local-agent"
   | "memory"
   | "sandbox-backends"
   | "sandbox-management";
@@ -50,6 +51,7 @@ export type CliCommandCatalogEntry = {
       | "models-status"
       | "channels-list"
       | "channels-status"
-      | "plugins-list";
+      | "plugins-list"
+      | "tui";
   };
 };

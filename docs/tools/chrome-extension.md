@@ -139,11 +139,12 @@ once per minute. Conditions:
 The relay exits after ten minutes without clients, or when an update replaces its
 installation; CDP clients must then reconnect.
 
-It accepts **v2 authentication only** unless
-[`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser) is
-set. The Gateway can join a running standalone relay when both run matching versions with the
-same profile, port, and key. Otherwise it reports an error. Stopping the Gateway leaves the
-relay running.
+The relay supports [v3 and existing v2 clients](#relay-authentication-migration).
+Legacy authentication requires explicit
+[`browser.extensionRelay.allowLegacyAuth=true`](/gateway/config-browser-ui-desktop#browser).
+The Gateway can join a standalone relay when both support owner access and the
+profile, port, key and authentication policy match. Stopping the Gateway leaves
+the relay running. Update and restart an older standalone daemon to enable v3.
 
 ### Choose tab access
 
@@ -249,18 +250,47 @@ openclaw browser extension pair \
 Non-loopback URLs require `wss://`, and the Gateway must expose the exact `/browser/extension`
 WebSocket path without a path-rewriting proxy prefix.
 
+## Relay authentication migration
+
+Update OpenClaw first to avoid a second CLI startup. Restart its services,
+reload the updated Chrome extension, then update MCPorter.
+
+With the local Gateway running, the native host can refresh matching local pairings
+automatically. Standalone and manual pairings can stay on v2 without listener
+binding even when MCPorter uses v3. If rollback interrupts a v3 connection,
+restore the updated host.
+
+To upgrade manually, match the saved URL path and run the command on the pairing host.
+
+- For a direct relay or tunnel (`/extension`), run `openclaw browser extension pair --auth-version 3`.
+- For a Gateway (`/browser/extension`), run `openclaw browser extension pair --auth-version 3 --gateway-url wss://gateway.example.com` with your Gateway’s base URL and port.
+
+Add `--browser-profile <name>` after `openclaw browser` for named profiles.
+For tunnels, replace only the address before `/extension` with the local
+endpoint. Preserve the listener and key. Paste the result in Settings and
+choose **Pair manually**. Keeping the address preserves tab access mode.
+Changing it creates a new connection.
+
+If MCPorter requests explicit retirement, finish active Chrome calls, run
+`mcporter daemon stop` and retry.
+
 ## External CDP clients
 
-The relay supports Browser Relay Authentication v2 clients such as mcporter. They share the same
+External clients such as MCPorter share the same
 tabs as OpenClaw, so navigation by one client can invalidate another client's refs. Print the
 endpoint metadata, without secrets:
 
 ```bash
 openclaw browser extension cdp
 openclaw browser extension cdp --json
+openclaw browser extension cdp --json --auth-version 3
 ```
 
-`cdp --legacy-bearer` prints the legacy credential for clients that cannot use v2. It works only
+The default JSON keeps the released v2 format. Use `--auth-version 3` to include the
+paired listener. If an older daemon serves the port, the CLI reports
+`servingAuthVersion: 2` with its existing endpoint.
+
+`cdp --legacy-bearer` prints the legacy credential for clients that cannot use v2 or v3. It works only
 while `browser.extensionRelay.allowLegacyAuth=true`.
 
 - Use distinct Runtime binding names when clients need separate context selection.
@@ -289,13 +319,14 @@ It does not request `activeTab`, `contextMenus`, `scripting`, or `sidePanel`.
 
 The native host is `ai.openclaw.browser_bootstrap`. It answers one request, then exits.
 
-- It accepts two requests: `{v:1, op:"bootstrap", nonce}` and
+- It accepts `{v:1, op:"bootstrap", nonce}` (optionally with `authVersion: 3`) and
   `{v:1, op:"ensure_relay", nonce, relayPort}`, up to 4 KiB each. A request cannot supply a host,
   executable path, or credential.
 - It checks the caller against the installed manifest, which allows the official Store extension
   and approved OpenClaw-owned development paths.
 - Pairing keys never appear in launcher arguments, manifests, status JSON, or diagnostics. The
-  per-host key is never sent during v2 authentication, which uses connection-bound HMAC proofs.
+  per-host key stays local during v2 and v3 authentication. Both use connection-bound
+  HMAC proofs. V3 also binds each proof to the paired listener.
 - On POSIX, the launcher and manifest directory has mode `0700`, and manifests and the key file
   have mode `0600`. Symlinks, foreign ownership, and unsafe modes are rejected. Windows uses its
   ACL policy.

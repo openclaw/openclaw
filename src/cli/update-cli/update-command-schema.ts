@@ -122,8 +122,9 @@ export async function previewUpdateCommand(params: {
     }));
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
-    if (prepared.nodeSecurityWarning) {
-      preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
+    const securityNote = `SECURITY WARNING: ${prepared.nodeSecurityWarning}`;
+    if (prepared.nodeSecurityWarning && !preflight.preflightNotes.includes(securityNote)) {
+      preflight.preflightNotes.push(securityNote);
     }
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);

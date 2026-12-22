@@ -10,10 +10,10 @@ read_when:
 
 ## Config hot reload
 
-The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files, and applies valid changes automatically. Most settings do not need a manual restart.
+The Gateway watches `~/.openclaw/openclaw.json` and its `$include` files and automatically applies valid changes.
 
-- **File edits** are validated first. An invalid edit leaves the last good runtime active and your file unchanged. An edit that raises no file event is found by a check every five minutes.
-- **Writes through the Gateway** apply directly, without waiting for the file watcher. See [Strict validation](/gateway/configuration#strict-validation) for the rules on every write.
+- **File edits** are validated first. Invalid edits leave the running config and file untouched. The Gateway checks for missed events every five minutes.
+- **Gateway writes** apply without waiting for file events. [Strict validation](/gateway/configuration#strict-validation) applies to every write.
 - **Running work** finishes under the configuration it started with; edits apply to the next turn. Stop, cancellation, revoked access, and agent deletion still end it. Work that is queued but not started is admitted again when routing, sharing, storage, tool, or model policy changes.
 
 ### Reload modes
@@ -51,19 +51,19 @@ If the state database is busy, the Gateway keeps the previous runtime active and
 
 ### What hot-applies vs what needs a restart
 
-Each changed path has one of three outcomes:
+- **Gateway restart (`restart`)**: automatic in `hybrid` mode.
+- **Hot reload (`hot`)**: channels or cron may restart, but the Gateway stays up.
+- **No reload action (`none`)**: the next read uses the new value.
 
-- **Gateway restart (`restart`)**: restart the Gateway process. In `hybrid` mode this is automatic.
-- **Hot reload (`hot`)**: apply the change while the Gateway keeps running. This can restart the owning subsystem, such as a channel or cron.
-- **No reload action (`none`)**: the new value is used the next time it is read.
+The longest matching prefix wins. Only loaded plugins contribute rules. Unmatched paths require a restart.
 
-The longest matching config prefix decides. Plugin rules apply only while that plugin is loaded, and a path that matches no rule defaults to a restart.
+In `config.patch` or `config.apply` responses, `sentinel.payload.stats.requiresRestart: true` means a restart is needed, not complete. In `hybrid` mode the Gateway handles it even without a `restart` field. Don't restart again. Reconnect and check that `hello-ok.server.bootId` changed.
 
 | Category                  | Fields                                                                                                                                                                                                                                                             | Gateway restart needed?                                                                        |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
-| Channels                  | `channels.*`, `web` (WhatsApp)                                                                                                                                                                                                                                     | Depends on setting and loaded plugin                                                           |
+| Channels                  | `channels.*`, `web` (WhatsApp), channel credentials in `env.vars.*` or `env.<KEY>`                                                                                                                                                                                 | Depends on setting. Env credentials restart the channel if loaded, otherwise the Gateway.      |
 | Agent & models            | `agents`, `models`, `auth.order`, `auth.profiles`, `broadcast`, `worktreeRoot`, `worktreeAcceleration`                                                                                                                                                             | No                                                                                             |
-| Environment variables     | `env.vars.*` (and flat `env.<KEY>`), except `OPENCLAW_*` runtime flags and process-selector keys (`HOME`, `XDG_CONFIG_HOME`, etc.)                                                                                                                                 | No (re-resolves secrets and provider auth)                                                     |
+| Environment variables     | Ordinary `env.vars.*` and flat `env.<KEY>` settings (see Channels and Infrastructure for exceptions)                                                                                                                                                               | No (re-resolves secrets and provider auth)                                                     |
 | Automation                | `hooks`, `cron`                                                                                                                                                                                                                                                    | No (reloads the owning subsystem)                                                              |
 | Sessions & messages       | `session`, `messages`                                                                                                                                                                                                                                              | No                                                                                             |
 | Tools & media             | `tools`, `skills`, `mcp` except Apps listener settings, `audio`, `talk`, `tts`, `memory.citations`, `attachments.ttlHours`                                                                                                                                         | No                                                                                             |
@@ -87,7 +87,7 @@ The longest matching config prefix decides. Plugin rules apply only while that p
 | Browser defaults          | `browser.profiles`, `browser.defaultProfile`, `browser.headless`, `browser.executablePath`, `browser.attachOnly`, `browser.cdpUrl`, `browser.noSandbox`, `browser.extraArgs`, `browser.snapshotDefaults`, `browser.tabCleanup`, `browser.allowSystemProfileImport` | No                                                                                             |
 | Browser control policy    | `browser.enabled`, `browser.evaluateEnabled`, `browser.ssrfPolicy`, `browser.extensionRelay.allowLegacyAuth`                                                                                                                                                       | No (replaces Browser control service)                                                          |
 | Gateway server            | Other `gateway.*` settings (port, bind, auth mode, tailscale, TLS)                                                                                                                                                                                                 | **Yes**                                                                                        |
-| Infrastructure            | `env.shellEnv`, `OPENCLAW_*` and process-selector `env.vars.*` keys, other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                                                                                                   | **Yes**                                                                                        |
+| Infrastructure            | `env.shellEnv`, `OPENCLAW_*`, `OTEL_*`, `TELNYX_*`, `PLIVO_*`, `NGROK_*`, `TWILIO_*`, process selectors (such as `HOME` and `XDG_CONFIG_HOME`), other `discovery` and `browser` settings, MCP Apps listener settings, `secrets.egressProxy`                        | **Yes**                                                                                        |
 
 Changes to `gateway.reload` and `gateway.remote` don't trigger a restart either. An explicit `--port` or `OPENCLAW_GATEWAY_PORT` takes precedence over a changed `gateway.port`.
 
@@ -117,7 +117,7 @@ Changes to `gateway.reload` and `gateway.remote` don't trigger a restart either.
 
 ### Control UI and terminal
 
-- These `gateway.controlUi` settings apply live: `enabled`, `environment`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
+- These `gateway.controlUi` settings apply live: `enabled`, `environment`, `github`, `sessionObserver`, `embedSandbox`, `allowExternalEmbedUrls`, `experimental.customPlugins`, `experimental.templates`, `experimental.composerPredictions`, `automaticallyFetchFavicons`, `allowedOrigins`, and `dangerouslyAllowHostHeaderOriginFallback`. Serving paths still need a restart.
 - Reload open pages to pick up display settings, or to clear JavaScript from a disabled custom plugin.
 - Browser connections from an origin you remove are closed, and their accepted runs and delegated work are revoked.
 - Disabling the Control UI stops serving its pages; Gateway connections and runs continue. After re-enabling, requests return `503` until assets are ready.

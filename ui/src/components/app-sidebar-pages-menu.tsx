@@ -53,7 +53,7 @@ export function SidebarPluginSection(props: { host: AppSidebarRenderHost }): JSX
         )
       : [];
   });
-  const zone = createMemo(() => props.host.reconciledSidebarZone());
+  const zone = () => props.host.sidebarZone();
   return (
     <nav class="sidebar-pages sidebar-plugin-section" aria-label={section()?.value.label}>
       <For each={keys()}>
@@ -121,7 +121,7 @@ export function SidebarPagesMenu(props: {
   current: (key: string, section: boolean) => boolean;
   onNavigate: (entry: SidebarZoneEntry | null) => void;
 }): JSX.Element {
-  const zone = createMemo(() => props.host.reconciledSidebarZone());
+  const zone = () => props.host.sidebarZone();
   const routes = createMemo(() =>
     SIDEBAR_NAV_ROUTES.filter(
       (route) => route !== "sessions" && props.host.sidebarMenus.isRouteEnabled(route),

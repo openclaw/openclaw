@@ -30,14 +30,33 @@ async function identifyInboundFile(
   await using saved = await store.open(`inbound/${reference.id}`, { symlinks: "reject" });
   const { digest, bytes } = await sha256File(saved.handle, { maxBytes: STAGED_INPUT_MAX_BYTES });
   if (!direct) {
-    if (!cwd || cwd !== workspaceDir || !path.isAbsolute(cwd)) {
+    if (
+      !cwd ||
+      !path.isAbsolute(cwd) ||
+      typeof workspaceDir !== "string" ||
+      !path.isAbsolute(workspaceDir)
+    ) {
       return undefined;
     }
-    const relative = path.relative(cwd, location).split(path.sep).join("/");
-    if (path.join(cwd, relative) !== location) {
+    const relative = path.relative(workspaceDir, location).split(path.sep).join("/");
+    if (path.join(workspaceDir, relative) !== location) {
       return undefined;
     }
-    const root = await fsRoot(cwd);
+    // allocateHostInputRoot stages each delivery in a fresh child of the media store.
+    const hostRootName = workspaceDir === cwd ? undefined : path.basename(workspaceDir);
+    if (
+      hostRootName !== undefined &&
+      (path.dirname(workspaceDir) !== mediaDir ||
+        !/^turn-input-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(
+          hostRootName,
+        ))
+    ) {
+      return undefined;
+    }
+    const root = await fsRoot(workspaceDir);
+    if (hostRootName !== undefined && root.rootReal !== path.join(store.rootReal, hostRootName)) {
+      return undefined;
+    }
     if (!(await createStagedInputPathMatcher(root)(relative))) {
       return undefined;
     }
@@ -49,31 +68,56 @@ async function identifyInboundFile(
       return undefined;
     }
   }
-  return digest;
+  return { digest, hostInputRoot: !direct && workspaceDir !== cwd };
 }
 
 export async function identifyInboundMedia(media: readonly unknown[], cwd?: string) {
   const identities: unknown[] = [];
-  const locations: ({ path: string; url?: string } | undefined)[] = [];
+  const legacyIdentities: unknown[] = [];
+  let hasHostIdentity = false;
+  let hasExistingIdentity = false;
+  const locations: ({ path: string; url?: string; workspaceDir?: string } | undefined)[] = [];
   for (const entry of media) {
     const fact = asOptionalRecord(entry);
     if (
       fact &&
       typeof fact.path === "string" &&
-      (fact.url === undefined || typeof fact.url === "string")
+      (fact.url === undefined || typeof fact.url === "string") &&
+      (fact.workspaceDir === undefined || typeof fact.workspaceDir === "string")
     ) {
       const { path: location, url, ...metadata } = fact;
-      const digest = await identifyInboundFile(location, url, fact.workspaceDir, cwd).catch(
+      const workspaceDir = fact.workspaceDir;
+      const identity = await identifyInboundFile(location, url, workspaceDir, cwd).catch(
         () => undefined,
       );
-      if (digest) {
-        identities.push({ metadata, sha256: digest });
-        locations.push({ path: location, ...(url !== undefined ? { url } : {}) });
+      if (identity) {
+        // Keep the identity of existing workspace receipts; only host roots vary per delivery.
+        if (identity.hostInputRoot) {
+          delete metadata.workspaceDir;
+        }
+        const verified = { metadata, sha256: identity.digest };
+        identities.push(verified);
+        legacyIdentities.push(identity.hostInputRoot ? { exact: entry } : verified);
+        hasHostIdentity ||= identity.hostInputRoot;
+        hasExistingIdentity ||= !identity.hostInputRoot;
+        locations.push({
+          path: location,
+          ...(url !== undefined ? { url } : {}),
+          ...(workspaceDir !== undefined ? { workspaceDir } : {}),
+        });
         continue;
       }
     }
-    identities.push({ exact: entry });
+    const exact = { exact: entry };
+    identities.push(exact);
+    legacyIdentities.push(exact);
     locations.push(undefined);
   }
-  return locations.some(Boolean) ? { identities, locations } : undefined;
+  return locations.some(Boolean)
+    ? {
+        identities,
+        locations,
+        ...(hasHostIdentity && hasExistingIdentity ? { legacyIdentities } : {}),
+      }
+    : undefined;
 }

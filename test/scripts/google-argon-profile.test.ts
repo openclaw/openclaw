@@ -11,6 +11,7 @@ import {
   registerProviderPlugins,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const profileId = "openclaw/google-gemini-4-argon";
@@ -110,11 +111,9 @@ it("preserves Google's decline, stale candidate and catalog precedence paths", (
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });
-    expect(resolveThinkingSelection({ ...input, catalogResolver })).toEqual({
-      requestedLevel: level,
-      level,
-      supported: true,
-    });
+    expect(resolveThinkingSelection({ ...input, catalogResolver })).toEqual(
+      expectedThinking(level, level, true),
+    );
   }
 });
 
@@ -256,11 +255,9 @@ it.each([
       };
       // Keep the original Google preparation here to exercise candidate rejection.
       const input = { ...query, provider, model: modelId, cfg: {} };
-      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual({
-        requestedLevel: "medium",
-        level: "medium",
-        supported: true,
-      });
+      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual(
+        expectedThinking("medium", "medium", true),
+      );
       const listed = {
         ...model,
         compat: { ...model.compat, defaultThinkingLevel: "low" as const },

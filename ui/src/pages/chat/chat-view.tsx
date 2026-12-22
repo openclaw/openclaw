@@ -70,6 +70,10 @@ const ExecApprovalCard = lazy(() => import("../../components/exec-approval-card-
 const ChatPullRequestsContent = lazy(() => import("./components/chat-pull-requests-content.tsx"), {
   export: "ChatPullRequestsContent",
 });
+const ChatPublicationConfirmations = lazy(
+  () => import("./components/chat-publication-confirmations.tsx"),
+  { export: "ChatPublicationConfirmations" },
+);
 const ChatSessionSuggestions = lazy(
   () => import("./components/chat-session-suggestions.solid.tsx"),
   {
@@ -104,6 +108,12 @@ function ChatFooterContent(
     branchDismissed: input.props.pullRequestsBranchDismissed,
     publication: publicationOutsidePills(input.activities, input.props.githubPublication),
   });
+  const pendingPublications = () => [
+    ...(input.props.githubPublication?.result?.status === "needs_confirmation"
+      ? [input.props.githubPublication]
+      : []),
+    ...(input.props.githubPublicationTasks ?? []),
+  ];
   return (
     <>
       <Show
@@ -177,6 +187,14 @@ function ChatFooterContent(
             onOpenSessionDiff={input.props.onOpenSessionDiff}
           />
         </ChatImportBoundary>
+      </Show>
+      <Show when={pendingPublications().length > 0}>
+        <ChatLazyBoundary>
+          <ChatPublicationConfirmations
+            publications={pendingPublications()}
+            presented={input.presented}
+          />
+        </ChatLazyBoundary>
       </Show>
       <Show when={input.props.sessionSuggestions?.length}>
         <ChatLazyBoundary>

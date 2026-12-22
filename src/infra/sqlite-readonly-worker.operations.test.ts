@@ -152,6 +152,55 @@ beforeAll(async () => {
   child = lastChild();
 });
 
+it("rejects a read cancelled while its completed worker retires", async ({ signal }) => {
+  const capabilities = vi.spyOn(sqliteRuntime, "getSqliteRuntimeCapabilities").mockReturnValue({
+    ...sqliteRuntime.getSqliteRuntimeCapabilities(),
+    explicitSqliteCloseReleasesNativeResources: false,
+  });
+  const retiring = createDeferredCore();
+  const release = createDeferredCore();
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const closeMocks: Array<MockInstance<() => Promise<void>>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    const close = session.close.bind(session);
+    closeMocks.push(
+      vi.spyOn(session, "close").mockImplementation(async () => {
+        retiring.resolve();
+        await release.promise;
+        await close();
+      }),
+    );
+    return session;
+  });
+  const controller = new AbortController();
+  const reading = pool.run(
+    source,
+    { ...readOptions(), mode: "operation", command: readCommand(), signal: controller.signal },
+    captureSqliteReadOnlyWorkerLaunch(env, "canonical"),
+  );
+  try {
+    await withinTest(
+      awaitGateBeforeSettlement(retiring.promise, reading, "read settled before retirement"),
+      signal,
+    );
+    const failure = new Error("inspection cancelled during retirement");
+    controller.abort(failure);
+    release.resolve();
+    await expect(reading).rejects.toBe(failure);
+    await Promise.all(sessions.map((session) => session.closed));
+  } finally {
+    release.resolve();
+    await Promise.allSettled([reading]);
+    for (const close of closeMocks) {
+      close.mockRestore();
+    }
+    await Promise.all(sessions.map((session) => session.close()));
+    capabilities.mockRestore();
+  }
+});
+
 it("preserves off-thread reads, queued inputs, and cancellation ownership", async ({ signal }) => {
   {
     using exec = vi.spyOn(DatabaseSync.prototype, "exec");
@@ -318,6 +367,7 @@ it("closes a queued scope without waiting for an unrelated active transfer", asy
 it("runs a compatible read on free capacity instead of queueing behind an active read", async ({
   signal,
 }) => {
+  await cleanupSnapshotOperations();
   const memoryPressure = vi.spyOn(hostMemory, "isMemoryPressureHigh").mockReturnValue(false);
   await runRead();
   const activeChild = lastChild();
@@ -500,6 +550,55 @@ it("shares one replacement for compatible reads after pressure retires every rea
     const reads = Promise.all([readFromPool(), readFromPool()]);
     releaseClose();
     await expect(reads).resolves.toEqual([expected, expected]);
+    expect(sessions).toHaveLength(3);
+  } finally {
+    releaseClose();
+    await Promise.all(sessions.map((session) => session.close()));
+  }
+});
+
+it("takes a released slot instead of waiting for a compatible reader still closing", async () => {
+  using pressure = vi.spyOn(hostMemory, "isMemoryPressureHigh");
+  pressure.mockReturnValue(false);
+  const sessions: Array<ReturnType<typeof createScopedSqliteReadOnlyWorker>> = [];
+  const pool = createSqliteReadOnlyWorkerPool((launch) => {
+    const session = createScopedSqliteReadOnlyWorker(launch);
+    sessions.push(session);
+    return session;
+  });
+  const launch = captureSqliteReadOnlyWorkerLaunch(env, "canonical");
+  const readFromPool = () =>
+    pool.run(source, { ...readOptions(), mode: "operation", command: readCommand() }, launch);
+  const expected = { operation: "agentRetirement.sessionStoreBlocker", value: blocker };
+  let releaseClose = () => {};
+  try {
+    await expect(Promise.all([readFromPool(), readFromPool()])).resolves.toEqual([
+      expected,
+      expected,
+    ]);
+    expect(sessions).toHaveLength(2);
+    const close = sessions[0]!.close.bind(sessions[0]);
+    const held = new Promise<void>((resolve) => {
+      releaseClose = resolve;
+    });
+    using closing = vi.spyOn(sessions[0]!, "close").mockImplementation(async () => {
+      const closed = close();
+      await held;
+      await closed;
+    });
+    const secondClosed = vi.spyOn(sessions[1]!, "close");
+    channel("openclaw.memory.critical").publish(true);
+    await expect.poll(() => closing.mock.calls.length).toBe(1);
+    expect(sessions[0]!.isRetired()).toBe(true);
+    await expect.poll(() => secondClosed.mock.calls.length).toBe(1);
+    await secondClosed.mock.results[0]!.value;
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    const blocked = new Promise<"blocked">((resolve) => {
+      setTimeout(resolve, 5_000, "blocked").unref();
+    });
+    await expect(Promise.race([readFromPool(), blocked])).resolves.toEqual(expected);
     expect(sessions).toHaveLength(3);
   } finally {
     releaseClose();
