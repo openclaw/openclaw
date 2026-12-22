@@ -713,4 +713,84 @@ describe("zalouser monitor group mention gating", () => {
     const secondDispatch = dispatchReplyCall(dispatchReply, 1);
     expect(secondDispatch?.ctx?.InboundHistory).toStrictEqual([]);
   });
+
+  describe("delivered/seen receipts", () => {
+    function withEvent<T extends ZaloInboundMessage>(message: T): T {
+      return {
+        ...message,
+        eventMessage: {
+          msgId: message.msgId ?? "m-1",
+          cliMsgId: "cli-1",
+          uidFrom: message.senderId ?? "123",
+          idTo: message.threadId,
+          msgType: "webchat",
+          st: 0,
+          at: 0,
+          cmd: 0,
+          ts: message.timestampMs,
+        },
+      };
+    }
+
+    function expectNoReceipts() {
+      expect(sendDeliveredZalouserMock).not.toHaveBeenCalled();
+      expect(sendSeenZalouserMock).not.toHaveBeenCalled();
+    }
+
+    it("acknowledges a dispatched direct message", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({ message: withEvent(createDmMessage()) });
+      expect(dispatchReply).toHaveBeenCalledTimes(1);
+      expect(sendDeliveredZalouserMock).toHaveBeenCalledTimes(1);
+      expect(sendSeenZalouserMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("acknowledges a dispatched mentioned group message", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({ message: withEvent(mentionedGroup()) });
+      expect(dispatchReply).toHaveBeenCalledTimes(1);
+      expect(sendDeliveredZalouserMock).toHaveBeenCalledTimes(1);
+      expect(sendSeenZalouserMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("leaves a group message without a mention unread", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({ message: withEvent(createGroupMessage()) });
+      expect(dispatchReply).not.toHaveBeenCalled();
+      expectNoReceipts();
+    });
+
+    it("leaves a message from a disabled group unread", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({
+        message: withEvent(mentionedGroup()),
+        account: createAccount({ groupPolicy: "disabled" }),
+      });
+      expect(dispatchReply).not.toHaveBeenCalled();
+      expectNoReceipts();
+    });
+
+    it("leaves a message from a group outside the allowlist unread", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({
+        message: withEvent(mentionedGroup()),
+        account: createAccount({
+          groupPolicy: "allowlist",
+          groups: { "g-other": { requireMention: true } },
+        }),
+      });
+      expect(dispatchReply).not.toHaveBeenCalled();
+      expectNoReceipts();
+    });
+
+    it("leaves a direct message from a sender outside allowFrom unread", async () => {
+      const { dispatchReply } = installRuntime();
+      await processMessageThroughMonitor({
+        message: withEvent(createDmMessage()),
+        account: createAccount({ dmPolicy: "allowlist", allowFrom: ["999"] }),
+      });
+      expect(dispatchReply).not.toHaveBeenCalled();
+      expectNoReceipts();
+    });
+  });
 });
