@@ -187,7 +187,8 @@ function countSeparateValueOptionChars(
 }
 
 function shortOptionFlags(token: string, shell: string): string {
-  if (!token.startsWith("-") || token.startsWith("--")) {
+  const isOption = token.startsWith("-") || (POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell) && token.startsWith("+"));
+  if (!isOption || token[1] === "-") {
     return "";
   }
   const attachedName = POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)
@@ -200,16 +201,12 @@ function parseCombinedCommandFlag(
   token: string,
   shell: string,
 ): { attachedCommand: string | null; separateValueCount: number } | null {
-  const plusCommand = token[0] === "+" && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
-  if (token.length < 2 || (token[0] !== "-" && !plusCommand) || token[1] === "-") {
+  const flags = shortOptionFlags(token, shell);
+  const commandFlagIndex = flags.indexOf("c");
+  if (commandFlagIndex === -1 || token.includes("-", 1)) {
     return null;
   }
-  const optionChars = token.slice(1);
-  const commandFlagIndex = shortOptionFlags(plusCommand ? "-" + token.slice(1) : token, shell).indexOf("c");
-  if (commandFlagIndex === -1 || optionChars.includes("-")) {
-    return null;
-  }
-  const suffix = optionChars.slice(commandFlagIndex + 1);
+  const suffix = (shell === "zsh" ? flags : token.slice(1)).slice(commandFlagIndex + 1);
   if (suffix && !/^[A-Za-z]+$/.test(suffix)) {
     return { attachedCommand: suffix, separateValueCount: 0 };
   }
@@ -290,7 +287,7 @@ function scanInlineCommand(
   let startup: PosixStartup = null;
   let keywordMode = false;
   let unsafeStartup = false;
-  const noteOption = (token: string, index: number) => {
+  const noteOption = (token: string, index: number, enabledOption?: string) => {
     if (
       (shell === "bash" || shell === "sh") &&
       (isPosixShortOption(token, "k") ||
@@ -301,21 +298,18 @@ function scanInlineCommand(
     ) {
       keywordMode = true;
     }
-    const shortFlags = shortOptionFlags(token, shell);
-    const namedOption =
-      shell === "zsh" && shortFlags.endsWith("o")
-        ? (token.slice(shortFlags.length + 1) || argv[index + 1])?.replaceAll("_", "").toLowerCase()
-        : undefined;
+    const shortFlags = token.startsWith("-") ? shortOptionFlags(token, shell) : "";
     if (
       token === "--interactive" ||
       shortFlags.includes("i") ||
-      namedOption === "interactive" ||
+      enabledOption === "interactive" ||
       token === "-ointeractive"
     ) {
       startup = "interactive";
     } else if (
       !startup &&
       (token === "--login" ||
+        enabledOption === "login" ||
         shortFlags.includes("l") ||
         ((shell === "bash" || shell === "sh") && /^\+[^-]*l/u.test(token)))
     ) {
@@ -323,6 +317,7 @@ function scanInlineCommand(
     }
     if (
       startup === "interactive" ||
+      enabledOption === "stdin" ||
       shortFlags.includes("s") ||
       /^--(?:stdin|init-file|rcfile|startup-file|startup-script)(?:=|$)/iu.test(token)
     ) {
@@ -333,7 +328,7 @@ function scanInlineCommand(
   const scan = createShellOptionScanner(argv, options.allowCombinedC === true);
   const scanAfterC = options.allowCombinedC && POSIX_SHELLS_WITH_PLUS_COMMAND.has(shell);
   for (let i = 1; i < argv.length;) {
-    const { token, terminator } = scan(i, options.allowCombinedC ? argv[i] : argv[i]?.trim());
+    const { token, terminator, enabledOption } = scan(i, options.allowCombinedC ? argv[i] : argv[i]?.trim());
     if (options.allowCombinedC && (!token || (token === "+" && !scanAfterC))) {
       break;
     }
@@ -344,7 +339,7 @@ function scanInlineCommand(
     const lower = normalizeLowercaseStringOrEmpty(token);
     const comparableToken = options.allowCombinedC ? token : lower;
     if (options.allowCombinedC && comparableToken !== "--") {
-      noteOption(token, i);
+      noteOption(token, i, enabledOption);
     }
     const exact = flags.has(comparableToken);
     const combined =
@@ -361,13 +356,13 @@ function scanInlineCommand(
       }
       const firstValue = i + 1 + (combined?.separateValueCount ?? 0);
       let commandIndex = firstValue;
-      if (scanAfterC) {
+      if (scanAfterC && !terminator) {
         while (commandIndex < argv.length) {
           const next = scan(commandIndex);
           if (!next.token.startsWith("-") && !next.token.startsWith("+")) {
             break;
           }
-          noteOption(next.token, commandIndex);
+          noteOption(next.token, commandIndex, next.enabledOption);
           commandIndex += advancePosixInlineOptionScan(next.token, shell);
           if (next.terminator) {
             break;

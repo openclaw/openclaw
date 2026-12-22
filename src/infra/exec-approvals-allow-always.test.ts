@@ -1419,6 +1419,39 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "only saves and reuses a zsh script grant when b actually ends option processing",
+  async () => {
+    const f = scriptFixture();
+    const script = f.write("-c");
+    const tail = ["printf ok", ""];
+    const grant = [{ pattern: script, argPattern: f.hash([script, ...tail]) }];
+    for (const flags of [
+      ["-o", "SH_OPTION_LETTERS", "-b"],
+      ["--sh-option-letters", "+b"],
+      ["+o", "no_sh_option_letters", "-b"],
+    ]) {
+      const argv = ["zsh", ...flags, "-c", ...tail];
+      const analysis = mockSystemShell(argv);
+      expect(await f.allowed(analysis, grant)).toBe(false);
+      expect(await f.patterns(analysis)).toEqual([]);
+      const exact = [{ pattern: "/bin/zsh", argPattern: f.hash(argv) }];
+      expect(await f.allowed(analysis, exact)).toBe(true);
+      expect(await f.allowed(mockSystemShell(argv.slice(0, -1)), exact)).toBe(false);
+    }
+    for (const flags of [
+      ["-b"],
+      ["-boSH_OPTION_LETTERS"],
+      ["-oshoptionletters", "+o", "shoptionletters", "-b"],
+      ["--sh-option-letters", "--"],
+    ]) {
+      const analysis = mockSystemShell(["zsh", ...flags, "-c", ...tail]);
+      expect(await f.patterns(analysis)).toEqual(grant);
+      expect(await f.allowed(analysis, grant)).toBe(true);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps Bash login startup outside a script grant",
   async () => {
     const f = scriptFixture();

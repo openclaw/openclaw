@@ -2564,6 +2564,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     .each([
       { command: ["/bin/sh", "-c", '"$0" "$@"', "python3", "-c", "pass"] },
       { command: ["/bin/zsh", "-c", "--", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-osh_option_letters", "-b", "-c", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-c", "--sh-option-letters", "+b", "--", "python3 -c pass"] },
+      { command: ["/bin/zsh", "-coSH_OPTION_LETTERS", "-b", "-f", "python3 -c pass"] },
       { command: ["env=dev/python3", "-c", "pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "'env=dev/python3' -c pass"] },
       { command: ["/bin/sh", "-c", "--", "python3 -c pass"] },
