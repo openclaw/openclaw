@@ -115,7 +115,7 @@ The Labs model selector offers **Utility model** (default), **Session model**, o
 The **+** menu lists attachment choices first, then session capability controls:
 
 - **Skills** enables or disables individual skills for this session.
-- **Plugins** enables or disables configured MCP servers for this session. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to toggle individual tools once a run has discovered them. Sessions on the Codex harness keep MCP connections inside Codex, so their tools do not appear here.
+- **Plugins** toggles configured MCP servers for this session. **Not available for this agent** means policy locks the switch but preserves your saved choice. Select a server marked **Needs attention**, then **Show details**, to read the error. Expand a server to toggle tools after discovery. The Codex harness manages MCP connections internally, so its tools do not appear here.
 - **Web search** toggles managed web search plus native OpenAI and Codex search. When `tools.web.search.enabled` is `false`, it stays off.
 - **Plugins → Manage plugins** opens the Plugins page. Administrators can select **Add MCP server**: **This session** saves the definition globally but disabled, enabled only here; **Everywhere** saves it enabled globally. See [Connect MCP servers](/tools/mcp).
 

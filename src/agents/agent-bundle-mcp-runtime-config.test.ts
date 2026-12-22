@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
+import {
+  loadSessionMcpConfig,
+  resolveSessionMcpConfigSummary,
+} from "./agent-bundle-mcp-runtime-config.js";
 
 const mocks = vi.hoisted(() => ({
   diagnostics: [] as Array<{ pluginId: string; message: string }>,
@@ -32,6 +35,32 @@ afterEach(() => {
 });
 
 describe("session MCP config projection", () => {
+  it("reports a policy-blocked server even when the session turned it off", () => {
+    const cfg = { mcp: { servers: { docs: { command: "docs" }, notes: { command: "notes" } } } };
+    const params = { workspaceDir: "/policy-workspace", cfg, toolDenylist: ["notes__*"] };
+    const toolOverrides = { mcpServers: { notes: false } };
+    const restricted = resolveSessionMcpConfigSummary({ ...params, toolOverrides });
+    expect(restricted.policyBlockedServerNames).toEqual(["notes"]);
+    expect(restricted.serverNames).toEqual(["docs"]);
+    const allowed = resolveSessionMcpConfigSummary({ ...params, toolDenylist: [], toolOverrides });
+    expect(allowed.policyBlockedServerNames).toEqual([]);
+    expect(allowed.serverNames).toEqual(["docs"]);
+  });
+
+  it("preserves the active server's namespace when a colliding server is off", () => {
+    const cfg = {
+      mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },
+    };
+    const result = resolveSessionMcpConfigSummary({
+      workspaceDir: "/collision-workspace",
+      cfg,
+      toolOverrides: { mcpServers: { "alpha?": false } },
+      toolDenylist: ["alpha--2__*"],
+    });
+    expect(result.serverNames).toEqual(["alpha!"]);
+    expect(result.policyBlockedServerNames).toEqual([]);
+  });
+
   it("filters denied servers without renaming colliding survivors across config reloads", () => {
     const cfg = {
       mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },
@@ -39,6 +68,9 @@ describe("session MCP config projection", () => {
     const params = { workspaceDir: "/policy-workspace", toolDenylist: ["alpha-__*"] };
     const filtered = loadSessionMcpConfig({ ...params, cfg });
     expect(Object.keys(filtered.loaded.mcpServers)).toEqual(["alpha!"]);
+    expect(filtered.policyBlockedServerNames).toEqual(["alpha?"]);
+    const unrestricted = loadSessionMcpConfig({ workspaceDir: params.workspaceDir, cfg });
+    expect(unrestricted.policyBlockedServerNames).toEqual([]);
     expect([...filtered.safeServerNamesByServer]).toEqual([
       ["alpha?", "alpha-"],
       ["alpha!", "alpha--2"],
