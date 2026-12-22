@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -219,7 +220,8 @@ export async function finalizeReplyAgentRun(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
         const recovery =
-          prepared.replyCompletion.outcome === "pending"
+          prepared.replyCompletion.outcome === "pending" ||
+          hasPendingAutomationContinuation(runResult.meta)
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,

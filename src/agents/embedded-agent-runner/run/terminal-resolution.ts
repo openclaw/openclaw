@@ -58,7 +58,7 @@ import {
   DEFAULT_REASONING_ONLY_RETRY_LIMIT,
   isRejectedBeforeDispatch,
   resolveNonVisibleTurnRetryInstructions,
-  resolveSettledToolBatchEvidence,
+  resolveIntentionalToolCompletion,
   shouldTreatEmptyAssistantReplyAsSilent,
 } from "./incomplete-turn-recovery.js";
 import {
@@ -176,9 +176,7 @@ export async function resolveEmbeddedRunTerminal(input: {
     attempt: completionAttempt,
   };
   const intentionalTerminalCompletion =
-    !terminalAborted &&
-    !terminalTimedOut &&
-    resolveSettledToolBatchEvidence(attempt).intentionalTermination;
+    terminalAborted || terminalTimedOut ? undefined : resolveIntentionalToolCompletion(attempt);
   // A failed isolated finalization is terminal for this user turn. Do not let
   // its settled side effects cascade into any ordinary retry family.
   const settledTurnFinalizationAttempted = input.settledTurnFinalizationOutcome !== "not-attempted";
@@ -278,7 +276,7 @@ export async function resolveEmbeddedRunTerminal(input: {
         ...terminalFacts,
         externalAbort: externalAbort || signalOwnedInterruption,
         hadPotentialSideEffects: input.replayState.hadPotentialSideEffects,
-        hasIntentionalTerminalCompletion: intentionalTerminalCompletion,
+        hasIntentionalTerminalCompletion: intentionalTerminalCompletion !== undefined,
         terminalFailure: input,
       }) ??
       ((authoredSilenceRequiresResult || settledTurnFinalizationAttempted) &&
@@ -416,7 +414,7 @@ async function completeEmbeddedRun(
     payloadCount: number;
     payloadsForTerminalPath?: EmbeddedAgentRunResult["payloads"];
     emptyAssistantReplyIsSilent?: boolean;
-    intentionalTerminalCompletion?: boolean;
+    intentionalTerminalCompletion?: EmbeddedAgentRunResult["meta"]["intentionalTerminalCompletion"];
     incompleteTurnText?: string;
     incompleteTurnFallbackSafe?: boolean;
     terminalToolPresentation?: string;
@@ -683,7 +681,7 @@ async function completeEmbeddedRun(
                 : {}),
               ...(continuationPending ? { continuationPending: true as const } : {}),
               ...(input.intentionalTerminalCompletion
-                ? { intentionalTerminalCompletion: "tool-batch" as const }
+                ? { intentionalTerminalCompletion: input.intentionalTerminalCompletion }
                 : {}),
               pendingToolCalls: input.attempt.clientToolCalls?.map((call) => ({
                 id: randomBytes(5).toString("hex").slice(0, 9),

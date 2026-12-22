@@ -12,12 +12,14 @@ export function hasPendingAutomationContinuation(
         yielded?: boolean;
         continuationPending?: boolean;
         pendingToolCalls?: readonly unknown[];
+        intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
       }
     | undefined,
 ): boolean {
   return (
     meta?.yielded === true ||
     meta?.continuationPending === true ||
+    meta?.intentionalTerminalCompletion === "pending-yield" ||
     (meta?.pendingToolCalls?.length ?? 0) > 0
   );
 }

@@ -94,6 +94,30 @@ function emptyStop(overrides: Partial<EmbeddedRunAttemptResult> = {}) {
 const helper = { runId: "run-child", childSessionKey: "agent:main:subagent:child" };
 
 describe("runEmbeddedAgent incomplete-turn safety", () => {
+  it.each([
+    ["running", true, true, true],
+    ["paused", true, true, false],
+    ["running", false, true, false],
+    ["running", true, false, false],
+  ] as const)(
+    "records only a resuming yield (%s, armed=%s, terminal=%s)",
+    (state, wakeArmed, terminate, expected) => {
+      const assistant = toolAssistant(["yield-1", "sessions_yield"]);
+      const result = {
+        ...makeTextToolResult("yield-1", "sessions_yield", "already_pending", false, 0),
+        details: { status: "already_pending", pendingChildren: [{ state, wakeArmed }] },
+      };
+      const attempt = makeAttempt({
+        currentAttemptAssistant: assistant,
+        lastAssistant: assistant,
+        messagesSnapshot: [assistant, result],
+        toolMetas: [{ toolCallId: "yield-1", toolName: "sessions_yield", terminate }],
+        itemLifecycle: { startedCount: 1, completedCount: 1, activeCount: 0 },
+      });
+      expect(resolveSettledToolBatchEvidence(attempt).terminatedAtPendingYield).toBe(expected);
+    },
+  );
+
   it("marks incomplete-turn retries as replay-invalid abandoned runs", () => {
     const attempt = makeAttempt({
       lastAssistant: textAssistant(undefined, { stopReason: "toolUse", model: "gpt-5.4" }),

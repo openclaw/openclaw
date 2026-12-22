@@ -171,7 +171,7 @@ export type EmbeddedAgentRunMeta = {
     | "provider_review_continuation";
   agentHarnessResultClassification?: "empty" | "reasoning-only" | "planning-only";
   /** An exact, successfully settled tool batch intentionally completed the turn without a reply. */
-  intentionalTerminalCompletion?: "tool-batch";
+  intentionalTerminalCompletion?: "tool-batch" | "pending-yield";
   terminalReply?: AgentRunTerminalReplySnapshot;
   terminalReplyExpectation?: ReplyExpectation;
   /** Retain a failed internal result without a user-facing retry notice. */
