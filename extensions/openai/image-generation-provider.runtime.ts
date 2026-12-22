@@ -289,7 +289,7 @@ function inferImageUploadFileName(params: {
 async function resolveOptionalImageAuth(
   req: ImageGenerationRequest,
   apiKeyOnly = false,
-  refresh?: { profileId: string },
+  refresh?: { profileId: string; signal?: AbortSignal },
 ) {
   const { resolveApiKeyForProvider } = await import("openclaw/plugin-sdk/provider-auth-runtime");
   try {
@@ -299,7 +299,16 @@ async function resolveOptionalImageAuth(
       cfg: apiKeyOnly ? forceOpenAIImageApiKeyAuth(req.cfg) : req.cfg,
       agentDir: req.agentDir,
       store: req.authStore,
-      ...(refresh ? { profileId: refresh.profileId, forceRefresh: true } : {}),
+      // Recovery must stay on the profile that supplied the rejected token: without
+      // lockedProfile the resolver may fall back to another OAuth account.
+      ...(refresh
+        ? {
+            profileId: refresh.profileId,
+            forceRefresh: true,
+            lockedProfile: true,
+            signal: refresh.signal,
+          }
+        : {}),
       ...(apiKeyOnly &&
       (!hasConfiguredSecretInput(
         req.cfg?.models?.providers?.openai?.apiKey,
@@ -374,8 +383,13 @@ async function generateOpenAICodexImage(params: {
   req: ImageGenerationRequest;
   apiKey: string;
   authMode?: unknown;
+  // Retries only the rejected request after the caller refreshed the credentials,
+  // so completed images and the selected Responses model survive the retry.
+  recoverInvalidatedAuth?: () => Promise<{ apiKey: string; authMode?: unknown } | null>;
 }): Promise<ImageGenerationResult> {
-  const { req, apiKey } = params;
+  const { req } = params;
+  let apiKey = params.apiKey;
+  let authMode = params.authMode;
   const timeoutMs = resolveOpenAIImageTimeoutMs(req.timeoutMs);
   const { createSubsystemLogger: createLogger } = await import("openclaw/plugin-sdk/logging-core");
   const model = resolveOpenAIImageRequestModel(req, {
@@ -384,7 +398,7 @@ async function generateOpenAICodexImage(params: {
   const log = createLogger("image-generation/openai");
   log.info(
     `image auth selected: provider=openai mode=${sanitizeLogValue(
-      params.authMode,
+      authMode,
     )} transport=codex-responses requestedModel=${sanitizeLogValue(
       model,
     )} responsesModel=${DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL} timeoutMs=${timeoutMs}`,
@@ -445,9 +459,12 @@ async function generateOpenAICodexImage(params: {
     })),
   ];
   const requestImage = async (responsesModel: string): Promise<ImageGenerationResult> => {
+    // Per-request header copy so a refreshed token cannot mutate an earlier request's headers.
+    const requestHeaders = new Headers(headers);
+    requestHeaders.set("Authorization", `Bearer ${apiKey}`);
     const requestResult = await postJsonRequest({
       url: `${baseUrl}/responses`,
-      headers,
+      headers: requestHeaders,
       body: {
         model: responsesModel,
         input: [
@@ -489,6 +506,7 @@ async function generateOpenAICodexImage(params: {
   };
   let retryResponsesModels: string[] | undefined;
   let responsesModel = DEFAULT_OPENAI_CODEX_IMAGE_RESPONSES_MODEL;
+  let refreshAttempted = false;
   const results: ImageGenerationResult[] = [];
   for (let index = 0; index < count; index += 1) {
     for (;;) {
@@ -496,6 +514,27 @@ async function generateOpenAICodexImage(params: {
         results.push(await requestImage(responsesModel));
         break;
       } catch (error) {
+        if (
+          params.recoverInvalidatedAuth &&
+          !refreshAttempted &&
+          isCodexImageTokenInvalidated(error)
+        ) {
+          // Refresh once and replay only this request: images already generated in
+          // this batch and the Responses model selected so far are kept.
+          refreshAttempted = true;
+          const recovered = await params.recoverInvalidatedAuth();
+          if (!recovered) {
+            throw error;
+          }
+          apiKey = recovered.apiKey;
+          authMode = recovered.authMode;
+          log.info(
+            `codex image access token invalidated: refreshed credentials and retried request mode=${sanitizeLogValue(
+              authMode,
+            )}`,
+          );
+          continue;
+        }
         if (
           !(error instanceof ProviderHttpError) ||
           error.status !== 400 ||
@@ -573,28 +612,38 @@ export function buildOpenAIImageGenerationRuntime(
         if (!auth.apiKey) {
           throw new Error("OpenAI Codex OAuth missing");
         }
-        try {
-          return await generateOpenAICodexImage({
-            req,
-            apiKey: auth.apiKey,
-            authMode: auth.mode,
-          });
-        } catch (error) {
-          if (auth.mode !== "oauth" || !auth.profileId || !isCodexImageTokenInvalidated(error)) {
-            throw error;
-          }
-          const refreshed = await resolveOptionalImageAuth(req, false, {
-            profileId: auth.profileId,
-          }).catch(() => null);
-          if (!refreshed?.apiKey || refreshed.apiKey === auth.apiKey) {
-            throw error;
-          }
-          return generateOpenAICodexImage({
-            req,
-            apiKey: refreshed.apiKey,
-            authMode: refreshed.mode,
-          });
-        }
+        const profileId = auth.profileId;
+        return generateOpenAICodexImage({
+          req,
+          apiKey: auth.apiKey,
+          authMode: auth.mode,
+          recoverInvalidatedAuth:
+            auth.mode === "oauth" && profileId
+              ? async () => {
+                  let refreshed: ImageAuth | null;
+                  try {
+                    refreshed = await resolveOptionalImageAuth(req, false, {
+                      profileId,
+                      signal: req.signal,
+                    });
+                  } catch {
+                    // Cancellation during the refresh wait must surface as cancellation,
+                    // not as the original 401; any other refresh failure keeps the
+                    // original 401 as the reported error.
+                    req.signal?.throwIfAborted();
+                    return null;
+                  }
+                  if (
+                    !refreshed?.apiKey ||
+                    refreshed.apiKey === auth.apiKey ||
+                    refreshed.profileId !== profileId
+                  ) {
+                    return null;
+                  }
+                  return { apiKey: refreshed.apiKey, authMode: refreshed.mode };
+                }
+              : undefined,
+        });
       };
       let imageAuth: ImageAuth | null | undefined;
       if (explicitOpenAIApiKeyConfig) {

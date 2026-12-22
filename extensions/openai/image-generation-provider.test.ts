@@ -42,9 +42,7 @@ const {
         .map(([profileId]) => profileId),
   ),
   resolveApiKeyForProviderMock: vi.fn(
-    async (
-      _params?: AuthResolutionCall,
-    ): Promise<{ apiKey?: string; source?: string; mode?: string }> => ({
+    async (_params?: AuthResolutionCall): Promise<Partial<AuthResolutionResult>> => ({
       apiKey: "openai-key",
     }),
   ),
@@ -147,6 +145,9 @@ type RequestCall = Parameters<ProviderHttp["postJsonRequest"]>[0];
 type AuthResolutionCall = Parameters<
   typeof import("openclaw/plugin-sdk/provider-auth-runtime").resolveApiKeyForProvider
 >[0];
+type AuthResolutionResult = Awaited<
+  ReturnType<typeof import("openclaw/plugin-sdk/provider-auth-runtime").resolveApiKeyForProvider>
+>;
 
 function jsonRequestCall(callIndex = 0): RequestCall {
   return expectDefined(
@@ -1005,7 +1006,7 @@ describe("openai image generation provider", () => {
     it("sanitizes auth logs and truncates without splitting surrogate pairs", async () => {
       resolveApiKeyForProviderMock.mockResolvedValue({
         apiKey: "codex-key",
-        mode: "oauth\nfake\u202eignored",
+        mode: "oauth\nfake\u202eignored" as AuthResolutionResult["mode"],
       });
       await generateOpenAIImage("Safe logs", {
         model: `${"a".repeat(255)}😀tail`,
@@ -1187,6 +1188,124 @@ describe("openai image generation provider", () => {
         capability: "image-generation",
         profileId: "openai:default",
         forceRefresh: true,
+        lockedProfile: true,
+      });
+    });
+
+    it("keeps completed batch images when only the second request loses its token", async () => {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      resolveApiKeyForProviderMock.mockImplementation(async (params?: AuthResolutionCall) =>
+        params?.forceRefresh
+          ? {
+              apiKey: "fresh-codex-key",
+              mode: "oauth",
+              profileId: "openai:default",
+              source: "profile:openai:default",
+            }
+          : {
+              apiKey: "stale-codex-key",
+              mode: "oauth",
+              profileId: "openai:default",
+              source: "profile:openai:default",
+            },
+      );
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(async () => {});
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(
+            JSON.stringify({
+              error: { code: "token_invalidated", message: "Token was invalidated." },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          ),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+
+      const result = await generateOpenAIImage("Batch with one rejected token", { count: 2 });
+
+      expect(result.images).toHaveLength(2);
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(3);
+      expect(jsonRequestCall(0).headers?.get("authorization")).toBe("Bearer stale-codex-key");
+      expect(jsonRequestCall(1).headers?.get("authorization")).toBe("Bearer stale-codex-key");
+      expect(jsonRequestCall(2).headers?.get("authorization")).toBe("Bearer fresh-codex-key");
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("reports the original 401 when the profile refresh fails", async () => {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      resolveApiKeyForProviderMock.mockImplementation(async (params?: AuthResolutionCall) => {
+        if (params?.forceRefresh) {
+          throw new Error("refresh rejected");
+        }
+        return {
+          apiKey: "stale-codex-key",
+          mode: "oauth",
+          profileId: "openai:default",
+          source: "profile:openai:default",
+        };
+      });
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(
+            JSON.stringify({
+              error: { code: "token_invalidated", message: "Token was invalidated." },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          ),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+
+      await expect(generateOpenAIImage("Refresh fails")).rejects.toThrow("Token was invalidated.");
+
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+      expect(resolveApiKeyForProviderMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("surfaces cancellation during the forced refresh instead of the original 401", async () => {
+      const { assertOkOrThrowHttpError } = await vi.importActual<ProviderHttp>(
+        "openclaw/plugin-sdk/provider-http",
+      );
+      const controller = new AbortController();
+      resolveApiKeyForProviderMock.mockImplementation(async (params?: AuthResolutionCall) => {
+        if (params?.forceRefresh) {
+          controller.abort();
+          throw new Error("refresh interrupted");
+        }
+        return {
+          apiKey: "stale-codex-key",
+          mode: "oauth",
+          profileId: "openai:default",
+          source: "profile:openai:default",
+        };
+      });
+      assertOkOrThrowHttpErrorMock.mockImplementationOnce(() =>
+        assertOkOrThrowHttpError(
+          new Response(
+            JSON.stringify({
+              error: { code: "token_invalidated", message: "Token was invalidated." },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          ),
+          "OpenAI Codex image generation failed",
+        ),
+      );
+
+      await expect(
+        generateOpenAIImage("Cancel during refresh", { signal: controller.signal }),
+      ).rejects.toThrow(/abort/i);
+
+      expect(postJsonRequestMock).toHaveBeenCalledTimes(1);
+      expect(resolveApiKeyForProviderMock.mock.calls[1]?.[0]).toMatchObject({
+        profileId: "openai:default",
+        forceRefresh: true,
+        lockedProfile: true,
+        signal: controller.signal,
       });
     });
 
