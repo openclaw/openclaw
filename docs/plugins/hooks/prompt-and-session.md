@@ -423,11 +423,13 @@ edits are sent too. Handlers run in priority order and see the previous replacem
 The context carries the usual agent fields (`agentId`, `sessionKey`, `sessionId`,
 `runId`, channel and sender fields when known) plus `modelProviderId` and `modelId`.
 A `"background"` request carries only `agentId` (when known), `modelProviderId`, and
-`modelId`. Model calls a handler makes, including
-work it starts, are not screened again.
+`modelId`. Background completions a handler starts, such as `llm.complete`, are not
+screened again. Do not start agent runs from a handler: their requests are screened and
+call it again.
 
 Some background requests run in a separate instance of the plugin whose services are not
-started. Set up what the handler needs in `register`, not in a service or a startup hook.
+started. Set up what the handler needs in `register`, not in a service or a startup hook. A handler
+that returns nothing because it is not set up lets the request through.
 
 A thrown error or a timeout (10 seconds by default) fails the model request, and the
 original payload is never sent. For a `"background"` request, OpenClaw also stops

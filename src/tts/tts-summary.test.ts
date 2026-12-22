@@ -119,11 +119,15 @@ describe("TTS summary visible text", () => {
     },
   );
 
-  it("sends no text to speech after a policy blocks the summary", async () => {
-    completion.complete.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
-    await expect(applySummaryToSpeech()).resolves.toEqual({ text: originalText });
-    expect(tts.synthesizeMock).not.toHaveBeenCalled();
-  });
+  it.each([originalText, `[[tts:text]]${originalText}[[/tts:text]]`])(
+    "keeps the reply as text without speech after a policy blocks the summary",
+    async (reply) => {
+      completion.complete.mockRejectedValue(new AgentHarnessModelRequestPolicyError());
+      const result = await applySummaryToSpeech(reply);
+      expect(result.text?.trim()).toBe(originalText.trim());
+      expect(tts.synthesizeMock).not.toHaveBeenCalled();
+    },
+  );
 
   it("does not recover unterminated reasoning as summary text at the transport boundary", async () => {
     completion.complete.mockImplementation(async ({ options }) => {

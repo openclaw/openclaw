@@ -226,7 +226,7 @@ export async function maybeApplyTtsToPayloadCore(
       } catch (error) {
         if (error instanceof AgentHarnessModelRequestPolicyError) {
           logVerbose("TTS: a policy blocked this text; skipping audio.");
-          return nextPayload;
+          return applyExplicitSpeechVisibleFallback(nextPayload, params.channel, explicitTtsText);
         }
         logVerbose("TTS: summarization failed, truncating instead.");
         textForAudio = `${truncateUtf16Safe(textForAudio, maxLength - 3)}...`;
