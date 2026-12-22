@@ -48,7 +48,10 @@ import {
   runSqliteSessionDeletionTransaction as runOpenClawAgentWriteTransaction,
   withSqliteSessionDeletions,
 } from "./session-accessor.sqlite-deletion.js";
-import { readLifecycleTargetSnapshot } from "./session-accessor.sqlite-entry-store.js";
+import {
+  normalizeLifecycleTarget,
+  readLifecycleTargetSnapshot,
+} from "./session-accessor.sqlite-entry-store.js";
 import { emitArchivedTranscriptUpdates } from "./session-accessor.sqlite-events.js";
 import { publishCommittedSessionEntryRemoval } from "./session-accessor.sqlite-identity.js";
 import type { SqliteSessionReclamationPlan } from "./session-accessor.sqlite-lifecycle-types.js";
@@ -67,6 +70,7 @@ import {
   captureLifecycleDatabaseScope,
   withPreparedSqliteScope,
   resolveSqliteAgentId,
+  resolveSqliteSessionKey,
   resolveSqliteStoreScope,
   resolveSqliteTranscriptArchiveDirectory,
   runExclusiveSqliteSessionWrite,
@@ -287,12 +291,20 @@ const DELETE_EXPECTED_ENTRY_MISMATCH = Symbol("delete-expected-entry-mismatch");
 
 async function deleteSqliteSessionEntryLifecycleLocked(
   requestedScope: ReturnType<typeof resolveSqliteStoreScope>,
-  params: DeleteSessionEntryLifecycleParams,
+  input: DeleteSessionEntryLifecycleParams,
   allowLockedEntryRemoval: boolean,
   expectedPluginOwnerId: string | undefined,
   recordCommit: (database: OpenClawAgentDatabase) => void,
   markCommitted: () => void,
 ): Promise<DeleteSessionEntryLifecycleResult> {
+  // Lookup, reference checks and removal must agree on the exact key. Qualify
+  // a lone request only after choosing the store. Explicit aliases stay distinct.
+  const target = normalizeLifecycleTarget(input.target);
+  if (target.storeKeys.length === 1) {
+    target.canonicalKey = resolveSqliteSessionKey(target.canonicalKey, requestedScope.agentId);
+    target.storeKeys[0] = target.canonicalKey;
+  }
+  const params = { ...input, target };
   const requestedDatabaseOptions = toDatabaseOptions(requestedScope);
   const useWorker =
     isMainThread &&
@@ -337,9 +349,8 @@ async function deleteSqliteSessionEntryLifecycleLocked(
     !expectedPluginOwnerId &&
     params.expectedEntry &&
     params.expectedEntry.modelSelectionLocked !== true &&
-    params.target.storeKeys.length === 1 &&
-    params.target.storeKeys[0] === params.target.canonicalKey
-      ? [{ sessionKey: params.target.canonicalKey, entry: params.expectedEntry }]
+    target.storeKeys.length === 1
+      ? [{ sessionKey: target.canonicalKey, entry: params.expectedEntry }]
       : undefined;
   try {
     const {
@@ -578,23 +589,13 @@ async function deleteSqliteSessionEntryLifecycleLocked(
         {
           additionalIdentities: prepared.admissionSessionIds,
           receiptsOnCommit: {
-            generations: [
-              ...new Set([
-                params.target.canonicalKey,
-                ...params.target.storeKeys,
-                ...prepared.targetSnapshot.map((row) => row.sessionKey),
-              ]),
-            ].map((sessionKey) => {
-              const entry =
-                prepared.targetSnapshot.find((row) => row.sessionKey === sessionKey)?.entry ??
-                prepared.current.entry;
-              return {
-                agentId: resolved.agentId,
-                sessionKey,
-                sessionId: entry.sessionId,
-                lifecycleRevision: entry.lifecycleRevision ?? null,
-              };
-            }),
+            // Lookup rejects multiple live rows. Every alias names the same generation.
+            generations: target.storeKeys.map((sessionKey) => ({
+              agentId: resolved.agentId,
+              sessionKey,
+              sessionId: prepared.current.entry.sessionId,
+              lifecycleRevision: prepared.current.entry.lifecycleRevision ?? null,
+            })),
           },
         },
       );
