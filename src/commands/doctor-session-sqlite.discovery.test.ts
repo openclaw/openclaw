@@ -5,6 +5,7 @@ import { deleteSessionEntryLifecycle } from "../config/sessions/session-accessor
 import { loadExactSessionEntry as loadEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { importSqliteSessionRows } from "../config/sessions/session-accessor.sqlite-import.test-support.js";
 import { searchSessionTranscriptsReadOnlySync as searchTranscripts } from "../config/sessions/session-transcript-search.worker.js";
+import * as boundaryPaths from "../infra/boundary-path.js";
 import {
   readMigrationArtifactIdentity,
   moveMigrationArtifact,
@@ -25,6 +26,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { listUnreferencedJsonlFiles } from "./doctor-session-sqlite-discovery.js";
 import { collectRecoveryInventory } from "./doctor-session-sqlite-recovery-inventory.js";
 import { restoreSessionSqliteMigrationRun } from "./doctor-session-sqlite-restore.js";
 import {
@@ -139,6 +141,33 @@ function completeRun(run: MigrationRun, target: MigrationTarget) {
 function transcript(id: string, phrase: string) {
   return jsonl({ type: "session", id, version: 3 }, messageEvent(`${id}-user`, "user", phrase));
 }
+
+it("skips path resolution for referenced transcripts and emptied archive sources", () =>
+  withOpenClawTestState({ label: "doctor-referenced-discovery" }, async (state) => {
+    const { sessions, store, writeTranscript } = discoveryState(state);
+    const source = path.join(sessions, "session.jsonl");
+    const unrelated = path.join(state.sessionsDir("other"), "session.jsonl");
+    writeTranscript("session.jsonl", "session", "retained");
+    using resolve = vi.spyOn(boundaryPaths, "resolveRealpathOrAbsolute");
+    expect(listUnreferencedJsonlFiles(store, [source, unrelated])).toEqual([]);
+    expect(resolve).not.toHaveBeenCalled();
+    fs.unlinkSync(source);
+    expect(listUnreferencedJsonlFiles(store, [source, unrelated])).toEqual([]);
+    expect(resolve).not.toHaveBeenCalled();
+  }));
+
+it.skipIf(process.platform === "win32")("preserves references through transcript aliases", () =>
+  withOpenClawTestState({ label: "doctor-alias-discovery" }, async (state) => {
+    const { sessions, store, writeTranscript } = discoveryState(state);
+    writeTranscript("referenced.jsonl", "referenced", "retained");
+    writeTranscript("orphan.jsonl", "orphan", "unreferenced");
+    const alias = path.join(sessions, "reference-alias");
+    fs.symlinkSync(path.join(sessions, "referenced.jsonl"), alias);
+    expect(listUnreferencedJsonlFiles(store, [alias])).toEqual([
+      path.join(sessions, "orphan.jsonl"),
+    ]);
+  }),
+);
 
 it("retains growing duplicate archives and the restore refusal without leaking its descriptor", () =>
   withOpenClawTestState({ label: "doctor-restore-growing-archive" }, async (state) => {
