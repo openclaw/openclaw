@@ -15,6 +15,7 @@ import {
   renderAssistantFormatFailureCopy,
 } from "./assistant-request-failure-copy.js";
 import { classifyFailoverReason } from "./classify.js";
+import { findRequestedFallbackAttempt } from "./error.js";
 import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { classifyProviderRequestFacets } from "./request-error-facets.js";
 import { resolveRetryAfterMs } from "./retry-evidence.js";
@@ -26,12 +27,7 @@ export function resolveReplyFailoverFacts(
   config?: OpenClawConfig,
 ) {
   const failover = isFailoverError(error) ? error : undefined;
-  const requested = failover?.requested;
-  const route = requested
-    ? failover?.attempts?.findLast(
-        (attempt) => attempt.provider === requested.provider && attempt.model === requested.model,
-      )
-    : undefined;
+  const route = findRequestedFallbackAttempt(failover);
   const summary = describeFailoverError(error);
   const described = route ?? summary;
   const routeError = route?.code === MODEL_FALLBACK_SKIPPED_CODE ? undefined : route?.error;

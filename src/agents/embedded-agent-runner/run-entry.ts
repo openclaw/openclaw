@@ -675,6 +675,7 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
           } finally {
             clearObservedModel();
             if (attempted?.provider && attempted.model) {
+              options.onAttemptedModel?.({ provider: attempted.provider, model: attempted.model });
               if (attempted.cyberAccessProgramFallback) {
                 await persistAccessProgramTranscriptNotice(
                   params,
