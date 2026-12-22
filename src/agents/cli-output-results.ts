@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { splitMediaFromOutput } from "../media/parse.js";
 import type { PluginTextReplacement } from "../plugins/cli-backend.types.js";
 import type { CliOutput } from "./cli-output-contracts.js";
 import { applyPluginTextReplacements } from "./plugin-text-transforms.js";
@@ -44,11 +45,13 @@ export function transformCliResultText(
     output.preToolText?.length && replacements?.length
       ? mapPreToolText(output.preToolText, replacements)
       : undefined;
+  const transformPart = (part: string) => applyPluginTextReplacements(part, replacements);
+  const streamedTextParts = output.streamedTextParts?.map(mapping?.transformPart ?? transformPart);
   const textParts = output.textParts?.map(
-    mapping?.transformPart ?? ((part) => applyPluginTextReplacements(part, replacements)),
+    (!streamedTextParts && mapping?.transformPart) || transformPart,
   );
   const text =
-    mapping && !textParts
+    mapping && !textParts && !streamedTextParts
       ? mapping.transformPart(output.text)
       : applyPluginTextReplacements(output.text, replacements);
   return {
@@ -60,6 +63,7 @@ export function transformCliResultText(
       : {}),
     text,
     ...(textParts && { textParts }),
+    ...(streamedTextParts && { streamedTextParts }),
   };
 }
 
@@ -71,17 +75,42 @@ export function withCliRawFinalText(output: CliOutput, finalMessageText: string)
   return current;
 }
 
-export function appendCliResultText(previous: CliOutput | null, nextText: string) {
+function resultTextParts(output: CliOutput | null): string[] {
+  const text = output?.text.trim();
+  return output?.textParts ?? (text ? [text] : []);
+}
+
+export function appendCliResultText(
+  previous: CliOutput | null,
+  nextText: string,
+  streamedText = nextText,
+) {
+  const previousParts = resultTextParts(previous);
+  const previousStreamedParts = previous?.streamedTextParts ?? previousParts;
+  const completed = Boolean(nextText) && streamedText !== previousStreamedParts.at(-1);
+  const completedText = completed ? nextText : "";
+  const textParts = completed ? [...previousParts, nextText] : previousParts;
   const previousText = previous?.text.trim() ?? "";
-  const previousParts = previous?.textParts ?? (previousText ? [previousText] : []);
-  const completedText = nextText === previousParts.at(-1) ? "" : nextText;
-  const text = completedText
-    ? previousText
-      ? `${previousText}\n${completedText}`
-      : completedText
-    : previousText;
-  const textParts = completedText ? [...previousParts, completedText] : previousParts;
-  return { text, textParts, completedText };
+  return {
+    text:
+      completed && previousText ? `${previousText}\n${nextText}` : completedText || previousText,
+    textParts,
+    completedText,
+    streamedTextParts: completed ? [...previousStreamedParts, streamedText] : previousStreamedParts,
+  };
+}
+
+export function omitCliPreToolText(streamedText: string, answer: string): string {
+  const notes = splitMediaFromOutput(streamedText.slice(0, streamedText.length - answer.length));
+  const answerMedia = new Set(splitMediaFromOutput(answer).mediaUrls);
+  const mediaUrls = [...new Set(notes.mediaUrls)].filter((url) => !answerMedia.has(url));
+  return notes.mediaUrls?.length
+    ? [
+        ...(notes.audioAsVoice ? ["[[audio_as_voice]]"] : []),
+        ...mediaUrls.map((url) => `MEDIA:${url}`),
+        answer,
+      ].join("\n")
+    : answer;
 }
 
 export function recordItemText(

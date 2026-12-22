@@ -44,7 +44,12 @@ import {
   readGeminiCliStreamJsonError,
   supportsCliJsonlToolEvents,
 } from "./cli-output-records.js";
-import { appendCliResultText, recordItemText, withCliRawFinalText } from "./cli-output-results.js";
+import {
+  appendCliResultText,
+  omitCliPreToolText,
+  recordItemText,
+  withCliRawFinalText,
+} from "./cli-output-results.js";
 import {
   chargeClaudeStreamJsonLine,
   CLI_STREAM_JSON_OUTPUT_LIMITS,
@@ -460,29 +465,36 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
       const streamedText = assistantText.slice(segmentStart).trim();
       const preservedCandidate = assistantText.slice(preserveFrom).trim();
-      const keepStreamed =
-        !params.omitPreToolText &&
-        preferStreamedClaudeTextOverResult({
-          streamedText: preservedCandidate,
-          finalMessageText: assistantText.slice(currentMessageStart).trim(),
-          resultText: result.text.trim(),
-        });
-      const nextText = (
+      const keepStreamed = preferStreamedClaudeTextOverResult({
+        streamedText: preservedCandidate,
+        finalMessageText: assistantText.slice(currentMessageStart).trim(),
+        resultText: result.text.trim(),
+      });
+      const candidate = (
         keepStreamed ? preservedCandidate : result.text || streamedText || texts.join("\n").trim()
       ).trim();
-      const { text, textParts, completedText } = appendCliResultText(output, nextText);
+      const nextText =
+        keepStreamed && params.omitPreToolText
+          ? omitCliPreToolText(candidate, result.text.trim())
+          : candidate;
+      const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
+        output,
+        nextText,
+        candidate,
+      );
+      const completedStreamedText = completedText && streamedTextParts.at(-1);
       const partIndex = textParts.length - 1;
       let accepted = output?.preToolText;
-      if (completedText && preToolText?.length) {
+      if (completedStreamedText && preToolText?.length) {
         accepted = [...(accepted ?? [])];
         const streamEnd = assistantText.trimEnd().length;
-        const start = streamEnd - completedText.length;
-        if (start >= segmentStart && assistantText.startsWith(completedText, start)) {
-          const partStart = text.length + partIndex - completedText.length;
+        const start = streamEnd - completedStreamedText.length;
+        if (start >= segmentStart && assistantText.startsWith(completedStreamedText, start)) {
+          const partStart = streamedTextParts.join("\n\n").length - completedStreamedText.length;
           for (const part of preToolText) {
             const relative = Math.max(0, part.offset - start);
             const visible = part.text.slice(Math.max(0, start - part.offset));
-            if (visible && completedText.startsWith(visible, relative)) {
+            if (visible && completedStreamedText.startsWith(visible, relative)) {
               accepted.push({ ...part, offset: partStart + relative, text: visible });
             }
           }
@@ -495,6 +507,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const settled: CliOutput = {
         ...result,
         ...(accepted?.length ? { preToolText: accepted } : {}),
+        ...(params.omitPreToolText ? { streamedTextParts } : {}),
         ...(resumeCheckpointId ? { resumeCheckpointId } : {}),
         ...(diagnosticUsage ? { diagnosticUsage } : {}),
       };

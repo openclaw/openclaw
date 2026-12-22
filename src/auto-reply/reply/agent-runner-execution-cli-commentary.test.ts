@@ -9,6 +9,7 @@ import {
 import type { BlockReplyContext, GetReplyOptions, ReplyPayload } from "../types.js";
 import { setupCliExecutionTest } from "./agent-runner-execution-cli.test-support.js";
 import { loadActualRunCliAgentForTest } from "./agent-runner-execution.test-support.js";
+import { prepareCliReplyPayload } from "./cli-reply-payload.js";
 
 const {
   state,
@@ -163,7 +164,14 @@ const progressNotes = Array.from({ length: 13 }, (_, index) => ({
 }));
 const answer = "**It probably did not work.**\n\n- First detail.\n- Second detail.";
 
-it.each<{ name: string; messages: ScriptedMessage[]; preview?: boolean; expected: string[] }>([
+it.each<{
+  name: string;
+  messages: ScriptedMessage[];
+  preview?: boolean;
+  expected: string[];
+  expectedMedia?: string[];
+  expectedVoice?: boolean;
+}>([
   {
     name: "sends only the answer after a run of progress notes",
     messages: [...progressNotes, { blocks: [answer], result: answer }],
@@ -202,6 +210,42 @@ it.each<{ name: string; messages: ScriptedMessage[]; preview?: boolean; expected
     expected: ["First answer.", "Second answer."],
   },
   {
+    name: "keeps attachments declared in omitted notes",
+    messages: [
+      {
+        blocks: [
+          "Here are the files.\nMEDIA:https://example.com/chart.png\n[report](file:///tmp/my%20report.pdf)",
+          { tool: "tool-1" },
+        ],
+      },
+      {
+        blocks: ["Both are ready.\nMEDIA:https://example.com/chart.png"],
+        result: "Both are ready.\nMEDIA:https://example.com/chart.png",
+      },
+    ],
+    expected: ["Both are ready."],
+    expectedMedia: ["/tmp/my report.pdf", "https://example.com/chart.png"],
+  },
+  {
+    name: "sends a repeated answer again after more tool work",
+    messages: [
+      { blocks: ["Tests pass."], result: "Tests pass." },
+      { blocks: ["Rerunning.", { tool: "tool-1" }] },
+      { blocks: ["Tests pass."], result: "Tests pass." },
+    ],
+    expected: ["Tests pass.", "Tests pass."],
+  },
+  {
+    name: "keeps a voice tag for audio repeated in the answer",
+    messages: [
+      { blocks: ["[[audio_as_voice]]\nMEDIA:/tmp/note.ogg", { tool: "tool-1" }] },
+      { blocks: ["Listen.\nMEDIA:/tmp/note.ogg"], result: "Listen.\nMEDIA:/tmp/note.ogg" },
+    ],
+    expected: ["Listen."],
+    expectedMedia: ["/tmp/note.ogg"],
+    expectedVoice: true,
+  },
+  {
     name: "keeps streamed text when the run ends without a result",
     messages: [{ blocks: ["Checking.", { tool: "tool-1" }] }, { blocks: ["Partial answer."] }],
     expected: ["Checking.\n\nPartial answer."],
@@ -215,12 +259,17 @@ it.each<{ name: string; messages: ScriptedMessage[]; preview?: boolean; expected
     preview: true,
     expected: ["Checking.\n\nDone."],
   },
-])("$name", async ({ messages, preview, expected }) => {
+])("$name", async ({ messages, preview, expected, expectedMedia = [], expectedVoice }) => {
   scriptCliMessages(messages);
   const { onPartialReply } = replySpies();
   const result = await executeCliTurn(preview ? { onPartialReply } : {}, false);
   assert(result.kind === "success");
-  expect(result.runResult.payloads?.map((payload) => payload.text)).toEqual(expected);
+  const replies = result.runResult.payloads?.map((payload) =>
+    prepareCliReplyPayload(payload.text ?? ""),
+  );
+  expect(replies?.map((reply) => reply.text)).toEqual(expected);
+  expect(replies?.flatMap((reply) => reply.mediaUrls ?? [])).toEqual(expectedMedia);
+  expect(replies?.some((reply) => reply.audioAsVoice === true)).toBe(expectedVoice ?? false);
 });
 
 it.each([
