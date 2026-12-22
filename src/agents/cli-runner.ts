@@ -55,7 +55,7 @@ import {
   attachCliMessagingDeliveryEvidence,
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
-import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
+import { resolvePreparedCliChildEnv } from "./cli-runner/execution-env.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
@@ -112,7 +112,7 @@ export async function isCliBindingFlushed(
   sessionId: string | undefined,
   provider: string | undefined,
   workspaceDir?: string,
-  options?: { skipTranscriptProbe?: boolean },
+  options?: { skipTranscriptProbe?: boolean; env?: NodeJS.ProcessEnv },
 ): Promise<boolean> {
   if (!provider || !isClaudeCliBackend(provider)) {
     return true;
@@ -127,7 +127,9 @@ export async function isCliBindingFlushed(
     if (delayMs > 0) {
       await sleep(delayMs);
     }
-    if (await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir })) {
+    if (
+      await claudeCliSessionTranscriptHasContent({ sessionId, workspaceDir, env: options?.env })
+    ) {
       return true;
     }
   }
@@ -403,7 +405,9 @@ async function runPreparedCliAgentOwned(
       resolveCliSessionId(context.reusableCliSession) ||
       sessionBindingDisabled ||
       !isClaudeCliBackend(params.provider) ||
-      !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir))
+      !(await isCliBindingFlushed(sessionId, params.provider, context.cwd ?? context.workspaceDir, {
+        env: resolvePreparedCliChildEnv(params, context.preparedBackend),
+      }))
     ) {
       return;
     }
@@ -599,6 +603,15 @@ async function runPreparedCliAgentOwned(
   };
 
   const executeRun = async (): Promise<EmbeddedAgentRunResult> => {
+    if (
+      context.reusableCliSession.mode === "invalidate" &&
+      context.reusableCliSession.invalidatedReason === "missing-transcript"
+    ) {
+      const sessionId = params.cliSessionBinding?.sessionId ?? params.cliSessionId;
+      if (sessionId) {
+        await params.onMissingCliSessionTranscript?.(sessionId);
+      }
+    }
     ({ executePreparedCliRun } = await import("./cli-runner/execute.runtime.js"));
     if (needsHookHistory || context.beforeModelRequest) {
       historyMessages = await loadCliSessionHistoryMessages(params);
@@ -658,7 +671,10 @@ async function runPreparedCliAgentOwned(
               effectiveCliSessionId,
               params.provider,
               context.cwd ?? context.workspaceDir,
-              { skipTranscriptProbe: acceptsCliLiveSession(context) },
+              {
+                skipTranscriptProbe: acceptsCliLiveSession(context),
+                env: resolvePreparedCliChildEnv(params, context.preparedBackend),
+              },
             );
         let childUsage: Awaited<ReturnType<typeof readClaudeChildUsage>> | undefined;
         if (
@@ -667,7 +683,7 @@ async function runPreparedCliAgentOwned(
           context.backendResolved.pluginId === "anthropic" &&
           context.backendResolved.id === "claude-cli"
         ) {
-          const { env } = resolveCliChildEnv(context.preparedBackend);
+          const env = resolvePreparedCliChildEnv(params, context.preparedBackend);
           childUsage = await readClaudeChildUsage(output.childRuns, {
             workspaceDir: context.cwd ?? context.workspaceDir,
             homeDir: env.HOME,

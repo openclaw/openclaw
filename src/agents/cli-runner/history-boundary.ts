@@ -10,7 +10,6 @@ import {
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import type { SessionEntryWithForkRequesterInput } from "../../config/sessions/session-entry-lineage.js";
 import { sha256Hex } from "../../infra/crypto-digest.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { resolveAdmittedRunActiveAssertion } from "../admitted-run-context.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
 import {
@@ -18,7 +17,7 @@ import {
   resolveNativeCliLoginOwner,
 } from "../cli-credentials.js";
 import { readLiveCliForkRequester, type LiveCliForkRequester } from "../cli-fork-requester.js";
-import { resolveCliChildEnv } from "./execution-env.js";
+import { resolvePreparedCliChildEnv } from "./execution-env.js";
 import { resolveCliExecutionTarget } from "./execution-target.js";
 import type { PreparedCliRunContext } from "./types.js";
 
@@ -33,24 +32,6 @@ export type CliHistoryAdmission = {
   accountFingerprint?: string;
   bindsNativeLogin: boolean;
 };
-
-function resolvePreparedChildEnv(
-  params: PreparedCliRunContext["params"],
-  preparedBackend: Parameters<typeof resolveCliChildEnv>[0],
-): Record<string, string> {
-  const restoreSkillEnv =
-    params.skillsSnapshot && !params.controlOperation
-      ? applySkillEnvOverridesFromSnapshot({
-          snapshot: params.skillsSnapshot,
-          config: params.config,
-        })
-      : undefined;
-  try {
-    return resolveCliChildEnv(preparedBackend).env;
-  } finally {
-    restoreSkillEnv?.();
-  }
-}
 
 function cliHistoryAccountDecision(
   entry: Pick<SessionEntryWithForkRequesterInput, "sessionId" | "cliHistoryBoundary">,
@@ -78,7 +59,7 @@ export async function admitCliHistoryAccount(
   params: PreparedCliRunContext["params"],
   identity: {
     credential?: AuthProfileCredential;
-    preparedBackend?: Parameters<typeof resolveCliChildEnv>[0];
+    preparedBackend?: Parameters<typeof resolvePreparedCliChildEnv>[1];
   },
   forkSource?: PreparedCliRunContext["params"]["cliForkHistorySource"],
 ): Promise<CliHistoryAdmission | undefined> {
@@ -107,7 +88,7 @@ export async function admitCliHistoryAccount(
       : (
           await resolveNativeCliLoginOwner(
             provider,
-            resolvePreparedChildEnv(params, preparedBackend),
+            resolvePreparedCliChildEnv(params, preparedBackend),
           )
         ).owner;
   const owner =

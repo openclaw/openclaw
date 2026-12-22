@@ -423,6 +423,8 @@ On macOS, a nonempty secure-storage directory selects its own Keychain entry and
 
 When the two directories differ, OpenClaw cannot attest the native login for [history recovery](#history-account-boundaries). Native resume still works.
 
+A skill can also set `CLAUDE_CONFIG_DIR` through `skills.entries.<skill>.env`. The directory then applies only to runs that load that skill, and OpenClaw resumes their Claude sessions from it. Keep the skill available on later turns; without it, the session file is not found and a new Claude session starts.
+
 <a id="limitations" />
 
 ## Troubleshooting

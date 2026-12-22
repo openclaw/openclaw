@@ -140,6 +140,7 @@ import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js
 import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
+import { resolvePreparedCliChildEnv } from "./execution-env.js";
 import {
   resolveCliExecutionTarget,
   retainCliPluginExecutionConsumer,
@@ -1428,7 +1429,11 @@ async function prepareCliRunContextWithinReadFence(
     const candidateId = resolveCliSessionId(reusableCliSession)?.trim();
     let managedClaudeLiveSessionGeneration: string | undefined;
     if (candidateId && localClaude && !isControlOperation) {
-      const transcript = { sessionId: candidateId, workspaceDir: cwd };
+      const transcript = {
+        sessionId: candidateId,
+        workspaceDir: cwd,
+        env: resolvePreparedCliChildEnv(params, preparedBackendFinal),
+      };
       if (await claudeCliSessionTranscriptHasContent(transcript)) {
         if (
           await claudeCliSessionTranscriptHasOrphanedToolUse({

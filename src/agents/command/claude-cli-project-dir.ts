@@ -5,11 +5,14 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 
 const MAX_SANITIZED_PROJECT_LENGTH = 200;
 
-export function resolveClaudeCliProjectsDir(homeDir?: string): string {
-  const configuredDir = homeDir === undefined ? process.env.CLAUDE_CONFIG_DIR?.trim() : undefined;
+export function resolveClaudeCliProjectsDir(
+  homeDir?: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const configuredDir = homeDir === undefined ? env.CLAUDE_CONFIG_DIR?.trim() : undefined;
   const configDir = configuredDir
     ? path.resolve(configuredDir)
-    : path.join(normalizeOptionalString(homeDir) || process.env.HOME || os.homedir(), ".claude");
+    : path.join(normalizeOptionalString(homeDir) || env.HOME || os.homedir(), ".claude");
   return path.join(configDir.normalize("NFC"), "projects");
 }
 
@@ -42,12 +45,13 @@ export function resolveClaudeCliProjectDirForWorkspace(params: {
   workspaceDir: string;
   homeDir?: string;
   configDir?: string;
+  env?: NodeJS.ProcessEnv;
 }): string {
   const canonicalWorkspaceDir = canonicalizeWorkspaceDir(params.workspaceDir);
   return path.join(
     params.configDir
       ? path.resolve(params.configDir, "projects")
-      : resolveClaudeCliProjectsDir(params.homeDir),
+      : resolveClaudeCliProjectsDir(params.homeDir, params.env),
     sanitizeClaudeCliProjectKey(canonicalWorkspaceDir),
   );
 }
