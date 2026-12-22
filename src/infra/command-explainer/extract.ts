@@ -74,12 +74,19 @@ type VariableAttribute = {
 };
 type ShellVariables = Map<string, VariableAttribute | undefined>;
 type ShellOptions = ReturnType<typeof resolvePosixShellOptions>;
+type ChildShellOptions = ShellOptions & { importsFunctions: boolean };
 type FunctionLocals = {
   variables: ShellVariables;
   conditional?: Set<string>;
   options?: ShellOptions;
 };
+type FunctionDefinition = {
+  body: FunctionAction[];
+  prior?: FunctionDefinition;
+  exported?: boolean;
+};
 type ShellAttributes = ShellOptions & {
+  definitions: Map<string, FunctionDefinition>;
   variables: ShellVariables;
   shadowed: Map<string, FunctionLocals>;
 };
@@ -104,7 +111,7 @@ type FunctionAction =
       name?: string;
       exitTrap?: boolean;
       conditional?: boolean;
-      options?: ShellOptions;
+      options?: ChildShellOptions;
       loop?: boolean;
       subshell?: boolean;
     };
@@ -405,15 +412,20 @@ function variableState(shell: ShellAttributes, name: string, global = false) {
 function recordDeclaration(
   argv: string[],
   index: number,
-  expanded: ReadonlySet<string>,
+  { expanded, unknown }: ReturnType<typeof declarationRisks>,
   shell: ShellAttributes,
   conditional: boolean,
   locals: FunctionLocals | undefined,
   state: WalkState,
+  output: MutableExplanation,
 ) {
   const wrapper = state.outerWrapper;
+  if (wrapper && unknown) {
+    wrapper.assignment = "opaque";
+  }
   const owner = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const declaration = argv[index] !== "export";
+  let functions = false;
   let global = false;
   let array = false;
   let readOnly = argv[index] === "readonly";
@@ -425,9 +437,7 @@ function recordDeclaration(
     if (!/^[+-][a-zA-Z]+$/u.test(option)) {
       break;
     }
-    if (option.includes("f") || option.includes("F")) {
-      return;
-    }
+    functions ||= option.includes("f") || option.includes("F");
     if (declaration) {
       if (option.startsWith("-")) {
         global ||= option.includes("g");
@@ -445,6 +455,21 @@ function recordDeclaration(
     } else if (option.includes("n")) {
       enabled = false;
     }
+  }
+  if (functions) {
+    if (enabled === undefined || (!enabled && (conditional || unknown))) {
+      return;
+    }
+    if (unknown) {
+      output.remainingNodes -= shell.definitions.size;
+    }
+    for (const name of unknown ? shell.definitions.keys() : argv.slice(start)) {
+      const definition = shell.definitions.get(name);
+      if (definition) {
+        shell.definitions.set(name, { ...definition, exported: enabled });
+      }
+    }
+    return;
   }
   for (const token of argv.slice(start)) {
     if (token === "-" && argv[index] === "local" && locals) {
@@ -1083,16 +1108,12 @@ function visitNode(
           builtin === "local" ||
           builtin === "readonly"
         ) {
-          const { unknown, expanded } = declarationRisks(parsed);
-          const wrapper = state.outerWrapper;
+          const risks = declarationRisks(parsed);
           calls.push({
             conditional,
             builtin: step.executable,
             update(shell, uncertain, locals) {
-              if (wrapper && unknown) {
-                wrapper.assignment = "opaque";
-              }
-              recordDeclaration(step.argv, index, expanded, shell, uncertain, locals, state);
+              recordDeclaration(step.argv, index, risks, shell, uncertain, locals, state, output);
             },
           });
         } else if (builtin === "set" || builtin === "shopt") {
@@ -1152,9 +1173,13 @@ function visitNode(
               });
             }
             const actions: FunctionAction[] = [];
+            const child = normalizeExecutableToken(wrapperPayload.shellArgv[0] ?? "");
             calls.push({
               body: actions,
-              options: resolvePosixShellOptions(wrapperPayload.shellArgv),
+              options: {
+                ...resolvePosixShellOptions(wrapperPayload.shellArgv),
+                importsFunctions: child === "bash" || child === "sh",
+              },
             });
             walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               ...state,
@@ -1202,10 +1227,8 @@ function applyShellActions(
   output: MutableExplanation,
   initial: ShellOptions,
 ) {
-  type Definition = { body: FunctionAction[]; prior?: Definition };
   type Scope = ShellAttributes & {
     traps: Map<string, string | undefined>;
-    definitions: Map<string, Definition>;
     inspected: Set<FunctionAction[]>;
   };
   type Loop = { scope: Scope; calls: Set<string | undefined>; outer?: Loop };
@@ -1219,8 +1242,12 @@ function applyShellActions(
     endScope?: boolean;
     locals?: FunctionLocals;
   };
-  const newScope = (parent?: Scope, options?: ShellOptions): Scope => ({
-    definitions: new Map(options ? undefined : parent?.definitions),
+  const newScope = (parent?: Scope, options?: ChildShellOptions): Scope => ({
+    definitions: new Map(
+      options && parent
+        ? [...parent.definitions].filter(([, def]) => options.importsFunctions && def.exported)
+        : parent?.definitions,
+    ),
     inspected: new Set(),
     autoExport: options?.autoExport ?? parent?.autoExport ?? initial.autoExport,
     errexit: options?.errexit ?? parent?.errexit ?? initial.errexit,
@@ -1359,8 +1386,12 @@ function applyShellActions(
         }
       }
     } else if (action.name) {
-      const prior = conditional ? definitions.get(action.name) : undefined;
-      definitions.set(action.name, { body: action.body, prior });
+      const previous = definitions.get(action.name);
+      definitions.set(action.name, {
+        body: action.body,
+        prior: conditional ? previous : undefined,
+        exported: scope.autoExport || previous?.exported,
+      });
       if (action.exitTrap) {
         scope.traps.set("EXIT", conditional ? undefined : action.name);
       }
@@ -1406,8 +1437,7 @@ function applyShellActions(
       if (action.subshell && scope.errexit && scope.traps.has("EXIT")) {
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
-      output.remainingNodes -=
-        action.body.length + scope.variables.size + (action.options ? 0 : definitions.size);
+      output.remainingNodes -= action.body.length + scope.variables.size + definitions.size;
       pending.push({
         body: action.body,
         index: 0,

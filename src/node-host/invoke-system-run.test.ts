@@ -1842,6 +1842,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "x=${missing:-ok}; node -e 0",
       'x=local; sh -c "node -e 0"',
       "x=local; f() { node -e 0; }; f",
+      "x=local; f() { node -e 0; }; export -f f; bash -c f",
       "x=local; f() { node -e 0; }; trap f EXIT; function trap { :; }; trap - EXIT",
       'x=local; f() { node -e 0; }; trap f EXIT; : "${1:?missing}"; trap - EXIT',
       "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
