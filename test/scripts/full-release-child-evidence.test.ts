@@ -47,6 +47,7 @@ function fixture(role = "normalCi") {
     },
     jobs,
     attempts: [jobs],
+    firstListing: undefined as typeof jobs | undefined,
     role,
   };
 }
@@ -83,7 +84,11 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
   process.stdout.write(JSON.stringify(fixture.run));
 } else if (endpoint.startsWith("repos/openclaw/openclaw/actions/runs/101/attempts/")) {
   const attempt = Number(endpoint.split("/").at(-2));
-  const jobs = fixture.attempts[attempt - 1];
+  const jobs = fixture.firstListing ?? fixture.attempts[attempt - 1];
+  if (fixture.firstListing) {
+    delete fixture.firstListing;
+    fs.writeFileSync(process.env.FRV_FIXTURE, JSON.stringify(fixture));
+  }
   const page = Number(new URL("https://example.invalid/" + endpoint).searchParams.get("page") ?? 1);
   process.stdout.write(JSON.stringify({total_count: jobs.length, jobs: jobs.slice((page - 1) * 100, page * 100)}));
 } else {
@@ -92,7 +97,15 @@ if (endpoint === "repos/openclaw/openclaw/actions/runs/101") {
 `,
   );
   chmodSync(gh, 0o755);
-  const result = spawnSync(process.execPath, [SCRIPT], {
+  const clock = join(root, "clock.mjs");
+  writeFileSync(
+    clock,
+    `import timers from "node:timers/promises";
+import { syncBuiltinESMExports } from "node:module";
+timers.setTimeout = async () => {};
+syncBuiltinESMExports();`,
+  );
+  const result = spawnSync(process.execPath, ["--import", clock, SCRIPT], {
     encoding: "utf8",
     timeout: 10_000,
     env: {
@@ -250,6 +263,33 @@ describe("full release child evidence producer", () => {
       { name: "openclaw/ci-gate", acceptedRunAttempt: 2, conclusion: "failure" },
       { name: "resolve target", acceptedRunAttempt: 1, conclusion: "success" },
     ]);
+  });
+
+  it.each(["normalCi", "pluginPrereleaseCandidate"])(
+    "waits for mixed predecessors in %s",
+    (role) => {
+      const data = fixture(role);
+      data.jobs[0]!.conclusion = "skipped";
+      data.jobs[1]!.conclusion = "failure";
+      data.firstListing = structuredClone(data.jobs);
+      Object.assign(data.firstListing[0]!, { status: "queued", conclusion: null });
+      Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+      const { evidence } = sealed(data);
+      expect(evidence.workloadConclusion).toBe("failure");
+      expect(evidence.jobs).toEqual([
+        expect.objectContaining({ name: "node tests", conclusion: "failure" }),
+      ]);
+    },
+  );
+
+  it.each([0, 1, 2])("refuses to seal after job %i is replaced during settlement", (index) => {
+    const data = fixture();
+    data.firstListing = structuredClone(data.jobs);
+    Object.assign(data.firstListing[1]!, { status: "in_progress", conclusion: null });
+    data.jobs[index]!.id = 99;
+    const { result, receipt } = seal(data);
+    expect(result.stderr).toContain("job identity changed");
+    expect(existsSync(receipt)).toBe(false);
   });
 
   it("identifies nonterminal predecessors and leaves the receipt unwritten", () => {
