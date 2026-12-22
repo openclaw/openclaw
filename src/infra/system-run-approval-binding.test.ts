@@ -497,6 +497,64 @@ describe("mutable file operand binding", () => {
   });
 
   it.runIf(process.platform !== "win32")(
+    "retains the outer shell when binding a selected script from a wrapper payload",
+    async () => {
+      await withTempDir("openclaw-outer-shell-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const env = { PATH: cwd + path.delimiter + "/bin:/usr/bin" };
+        const outer = path.join(cwd, "bash");
+        const script = path.join(cwd, "-x");
+        fs.writeFileSync(outer, "# initial", { mode: 0o755 });
+        fs.writeFileSync(script, "# initial");
+        const command = "bash -c 'sh - -x report'";
+        const plan = expectOk(await planShellAuthorization({ command, cwd, env }));
+        const segments = plan.groups.flatMap((group) =>
+          group.candidates.map((c) => c.sourceSegment),
+        );
+        const bindings = [
+          await bind({ kind: "shell", text: command }, cwd, env),
+          await bind({ kind: "segments", segments }, cwd, env),
+        ];
+        const direct = await bind({ kind: "shell", text: "sh - -x report" }, cwd, env);
+        for (const target of [outer, script]) {
+          fs.writeFileSync(target, "# changed");
+          for (const binding of bindings) {
+            await expectRevalidation(binding, cwd, false);
+          }
+          await expectRevalidation(direct, cwd, target === outer);
+          fs.writeFileSync(target, "# initial");
+          for (const binding of bindings) {
+            await expectRevalidation(binding, cwd);
+          }
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "declines an environment dispatch with an unbound launcher or changed directory",
+    async () => {
+      await withTempDir("openclaw-env-chain-", async (cwd) => {
+        fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+        fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+        for (const file of ["sh", "sub/sh", "job.sh", "sub/job.sh", "nice"]) {
+          fs.writeFileSync(path.join(cwd, file), "# " + file, { mode: 0o755 });
+        }
+        for (const text of [
+          "command env LANG=C ./nice /bin/sh ./job.sh",
+          "command env -Csub /bin/sh ./job.sh",
+          "command env -C sub -v /bin/sh ./job.sh",
+          "command env -S '-C sub -v' /bin/sh ./job.sh",
+          "command env LANG=C ./link/../sh ./job.sh",
+        ]) {
+          const result = await prepareSystemRunMutableFileApproval({ command: text, cwd });
+          expect(result.ok, text).toBe(false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "rechecks the shell behind a modified env invocation separately from its script",
     async () => {
       await withTempDir("openclaw-env-launcher-", async (cwd) => {
@@ -762,6 +820,8 @@ describe("mutable file operand binding", () => {
           [["deno", "run", "--config", "deno.json", "app.ts"], runtime],
           ["cd sub && sh script.sh", cannotBind + "commands after cwd changes"],
           [["env", "-C", "sub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "-Csub", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
+          [["env", "-C", "sub", "-v", "sh", "script.sh"], cannotBind + "dispatch cwd options"],
           ["sh missing.sh", "SYSTEM_RUN_DENIED: approval requires an existing script operand"],
           [
             "command-that-does-not-exist",

@@ -6,7 +6,8 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
-import { isEnvAssignmentToken } from "./command-carriers.js";
+import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
+import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import { isPosixScriptShell } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
@@ -49,6 +50,7 @@ import {
   hasPosixShellCodeLoadingOption,
   hasPosixShellStartupEnvironment,
   isAmbiguousShellScriptPath,
+  resolvePosixShellOperand,
   resolvePosixShellScriptOperand,
 } from "./system-run-shell-file-operand.js";
 
@@ -107,27 +109,6 @@ function unwrapArgvForMutableOperand(argv: string[]): {
     baseIndex += current.length - next.length;
     current = next;
   }
-}
-
-function hasDispatchCwdOption(argv: string[]): boolean {
-  if (normalizeExecutableToken(argv[0] ?? "") !== "env") {
-    return false;
-  }
-  for (const token of argv.slice(1)) {
-    const normalized = token.trim().toLowerCase();
-    if (
-      normalized === "-c" ||
-      normalized.startsWith("-c=") ||
-      normalized === "--chdir" ||
-      normalized.startsWith("--chdir=")
-    ) {
-      return true;
-    }
-    if (!normalized.startsWith("-") && !normalized.includes("=")) {
-      return false;
-    }
-  }
-  return false;
 }
 
 export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] {
@@ -428,6 +409,39 @@ async function resolveMutableFileOperandIndex(
   return genericIndex === null ? null : unwrapped.baseIndex + genericIndex;
 }
 
+async function hasUnboundShellScript(
+  command: string,
+  cwd: string | undefined,
+  depth = 0,
+): Promise<boolean> {
+  if (depth >= MAX_DISPATCH_WRAPPER_DEPTH) {
+    return true;
+  }
+  const plan = await planShellAuthorization({ command, cwd });
+  if (!plan.ok) {
+    return true;
+  }
+  for (const group of plan.groups) {
+    for (const { sourceSegment } of group.candidates) {
+      const shell = resolveMutablePosixShellArgv(
+        sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv,
+      );
+      if (!shell) {
+        continue;
+      }
+      const operand = resolvePosixShellOperand(shell, normalizeExecutableToken(shell[0] ?? ""));
+      if (
+        operand &&
+        (!operand.inline ||
+          (await hasUnboundShellScript(shell[operand.index] ?? "", cwd, depth + 1)))
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function shellPayloadNeedsStableBinding(
   shellCommand: string,
   cwd: string | undefined,
@@ -488,24 +502,8 @@ async function shellPayloadNeedsStableBinding(
       argv = plan.argv;
       payload = plan.shellInlineCommand;
     }
-    if (payload !== null) {
-      const nested = await planShellAuthorization({ command: payload, cwd });
-      if (!nested.ok) {
-        return true;
-      }
-      for (const group of nested.groups) {
-        for (const { sourceSegment } of group.candidates) {
-          const inner = resolveMutablePosixShellArgv(
-            sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv,
-          );
-          if (
-            inner &&
-            resolvePosixShellScriptOperand(inner, normalizeExecutableToken(inner[0] ?? ""))
-          ) {
-            return true;
-          }
-        }
-      }
+    if (payload !== null && (await hasUnboundShellScript(payload, cwd))) {
+      return true;
     }
   }
   if (
@@ -637,7 +635,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   cwd: string | undefined;
   shellCommand: string | null;
 }): Promise<{ ok: true; argvIndex: number | null } | SystemRunBindingFailure> {
-  if (hasDispatchCwdOption(params.argv)) {
+  if (inspectEnvInvocation(params.argv).changesCwd) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind dispatch cwd options",

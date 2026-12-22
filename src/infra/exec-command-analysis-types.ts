@@ -4,6 +4,7 @@ export type ExecCommandSegment = {
   raw: string;
   argv: string[];
   sourceArgv?: string[];
+  wrapperArgv?: string[];
   resolution: CommandResolution | null;
 };
 

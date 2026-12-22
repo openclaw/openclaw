@@ -562,6 +562,7 @@ describe("hardenApprovedExecutionPaths", () => {
         "exec /bin/sh - -x report",
         "LANG=C /bin/sh - -x report",
         "LANG=C exec /bin/sh - -x report",
+        "LANG=C sh -c 'sh - -x report'",
         "command env LANG=C /bin/sh - -x report",
         "bash -c 'sh - -x report'",
         "bash -c '/bin/sh - -x report'",
@@ -571,6 +572,7 @@ describe("hardenApprovedExecutionPaths", () => {
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("command env LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("bash -c '/bin/echo okay'", cwd)).ok).toBe(true);
     },

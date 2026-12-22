@@ -756,10 +756,7 @@ async function evaluateAuthorizationPlan(params: {
         env: context.env,
         shellCommand: true,
         transportArgv: context.transportArgv,
-        wrapperArgv:
-          candidate.transport.kind === "shell-wrapper"
-            ? candidate.transport.wrapperArgv
-            : undefined,
+        wrapperArgv: segment.wrapperArgv,
       });
       shellLaunch.blocksScript ||= !hasLiteralShellWords(segment);
       segment = { ...segment, resolution: { ...resolution, shellLaunch } };

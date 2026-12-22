@@ -1,5 +1,6 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { inspectEnvInvocation } from "./command-carriers.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -41,6 +42,7 @@ import {
 import {
   hasLiteralShellWords,
   hasPosixShellStartupEnvironment,
+  isAmbiguousShellScriptPath,
   isLookupPreservingAssignment,
 } from "./system-run-shell-file-operand.js";
 import { analyzeWindowsShellCommand } from "./windows-shell-command.js";
@@ -437,7 +439,11 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
   for (const segment of params.segments) {
     const { launchers } =
       segment.resolution?.shellLaunch ??
-      (await resolveExternalLaunchers({ ...params, argv: segment.sourceArgv ?? segment.argv }));
+      (await resolveExternalLaunchers({
+        ...params,
+        argv: segment.sourceArgv ?? segment.argv,
+        wrapperArgv: segment.wrapperArgv,
+      }));
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
     for (const execution of launchers) {
       if (!execution.resolvedRealPath && !execution.resolvedPath) {
@@ -448,12 +454,19 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
     executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
     const effective =
       params.shellCommand && segment.resolution?.policyBlocked && segment.resolution.effectiveArgv;
+    const invocation = effective && inspectEnvInvocation(effective);
+    if (invocation && invocation.changesCwd) {
+      return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+    }
     const shell = effective && resolveMutablePosixShellArgv(effective);
     if (shell) {
-      const prefix = effective.slice(1, effective.length - shell.length);
+      const prelude = invocation && invocation.prelude;
       if (
-        !looksLikeExplicitPathToken(shell[0] ?? "") &&
-        !prefix.every(isLookupPreservingAssignment)
+        !prelude ||
+        prelude.splitArgv ||
+        prelude.commandIndex !== effective.length - shell.length ||
+        !effective.slice(1, prelude.commandIndex).every(isLookupPreservingAssignment) ||
+        (await isAmbiguousShellScriptPath(shell[0] ?? "", params.cwd))
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }

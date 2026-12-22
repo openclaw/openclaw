@@ -103,7 +103,7 @@ export function resolvePosixShellScriptOperand(
   return operand?.inline ? null : operand;
 }
 
-function resolvePosixShellOperand(
+export function resolvePosixShellOperand(
   argv: string[],
   executable: string,
   rejectOption?: (token: string) => boolean,
