@@ -226,3 +226,38 @@ it("invalidates an overlapping plugin-state read without throwing on the boolean
     }
   });
 });
+
+it("keeps read captures current across unrelated namespace commits", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const target = createPluginStateKeyedStoreV2<string>(
+      "read-capture-target",
+      { namespace: "bindings", maxEntries: 16 },
+      { assertCurrent() {} },
+    );
+    const unrelated = createPluginStateKeyedStoreV2<string>(
+      "read-capture-other",
+      { namespace: "sync", maxEntries: 16 },
+      { assertCurrent() {} },
+    );
+    await target.register("k1", "initial");
+
+    const capture = await capturePluginStateReadDependencies(() => target.lookup("k1"));
+    try {
+      expect(capture.value).toBe("initial");
+      expect(capture.dependencies.every((d) => Object.isFrozen(d) && Object.isFrozen(d.keys))).toBe(
+        true,
+      );
+
+      await unrelated.register("k1", "other-namespace");
+      expect(capture.isCurrent()).toBe(true);
+
+      await target.register("k2", "other-key");
+      expect(capture.isCurrent()).toBe(true);
+
+      await target.delete("k1");
+      expect(capture.isCurrent()).toBe(false);
+    } finally {
+      capture.release();
+    }
+  });
+});
