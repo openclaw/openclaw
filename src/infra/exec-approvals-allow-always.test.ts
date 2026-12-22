@@ -471,6 +471,51 @@ it.skipIf(process.platform === "win32")(
 );
 
 it.skipIf(process.platform === "win32")(
+  "does not delegate a saved option-like script to a workspace shell",
+  async () => {
+    const f = fixture(true);
+    const pattern = f.write("-x");
+    const shell = f.exe("bash");
+    const { entries } = await f.persist("/bin/sh - -x report");
+    expect(entries).toEqual([{ pattern, argPattern: f.hash([pattern, "report"]) }]);
+    const grants = entries.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    for (const command of ["./bash -- -x report", "bash -- -x report", "bash ./-x report"]) {
+      await f.reject(command, grants);
+      expect((await f.persist(command)).entries).toEqual([]);
+    }
+    const analysis = await f.analyze(["./bash", "--", "-x", "report"]);
+    expect(await f.allowed(analysis, grants)).toBe(false);
+    expect(await f.patterns(analysis)).toEqual([]);
+    expect(await f.allowed(analysis, [{ pattern }])).toBe(false);
+    expect(await f.allowed(analysis, [{ pattern: shell, argPattern: "^-- -x report$" }])).toBe(
+      true,
+    );
+    await f.expectAllowed("/bin/bash -- -x report", grants, true);
+    await f.expectAllowed("bash ./-x report", [{ pattern }], true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires a complete shell launch to reuse or save a script rule",
+  async () => {
+    const f = fixture(true);
+    f.exe("bash");
+    const rule = [{ pattern: f.write("-x") }];
+    for (const command of [
+      "bash -c 'sh - -x report'",
+      "exec -l /bin/sh - -x report",
+      "exec -a -sh /bin/sh - -x report",
+    ]) {
+      await f.reject(command, rule);
+      expect((await f.persist(command)).entries).toEqual([]);
+    }
+    await f.expectAllowed("exec /bin/sh - -x report", rule, true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
   "keeps blank arguments from granting an extra interpreter",
   async () => {
     const f = fixture();

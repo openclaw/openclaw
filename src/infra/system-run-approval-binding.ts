@@ -9,6 +9,7 @@ import type {
 import { planShellAuthorization } from "./exec-authorization-plan.js";
 import {
   type ExecutableResolution,
+  isPosixScriptShell,
   realpathForExec,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
@@ -344,7 +345,15 @@ async function prepareMutableFileBindingsForSegments(params: {
   }
   const ordinaryCommands: string[][] = [];
   for (const [index, segment] of params.segments.entries()) {
-    const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(segment.argv);
+    const effective = segment.resolution?.effectiveArgv;
+    const scriptArgv =
+      params.shellCommand !== false &&
+      effective &&
+      !segment.resolution?.policyBlocked &&
+      isPosixScriptShell(effective[0] ?? "")
+        ? effective
+        : segment.argv;
+    const effectiveArgv = unwrapSystemRunMutableFileOperandArgv(scriptArgv);
     const executableIndex = SHELL_BUILTIN_DISPATCHERS.has(effectiveArgv[0]?.trim() ?? "") ? 1 : 0;
     const executable = effectiveArgv[executableIndex]?.trim() ?? "";
     if (
@@ -384,7 +393,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
       };
     }
-    ordinaryCommands.push(segment.argv);
+    ordinaryCommands.push(scriptArgv);
   }
   const ordinary = await prepareMutableFileBindingsForArgv({
     commands: ordinaryCommands,
@@ -417,8 +426,8 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
-    const launchers =
-      segment.resolution?.shellLaunch?.launchers ??
+    const { launchers } =
+      segment.resolution?.shellLaunch ??
       (await resolveExternalLaunchers({ ...params, argv: segment.sourceArgv ?? segment.argv }));
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
     for (const execution of launchers) {

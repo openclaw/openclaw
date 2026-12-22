@@ -31,7 +31,7 @@ export type CommandResolution = {
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
-  shellLaunch?: { launchers: ExecutableResolution[]; expandsArguments: boolean };
+  shellLaunch?: { launchers: ExecutableResolution[]; blocksScript: boolean };
   policyBlocked?: boolean;
   blockedWrapper?: string;
 };
@@ -133,29 +133,38 @@ export async function resolveExternalLaunchers(params: {
   env?: NodeJS.ProcessEnv;
   shellCommand: boolean;
   transportArgv?: string[];
-}): Promise<ExecutableResolution[]> {
+  wrapperArgv?: string[];
+}) {
   const launchers: ExecutableResolution[] = [];
+  let blocksScript = params.wrapperArgv !== undefined;
   const lookup = { cwd: params.cwd, env: params.env, useCache: false };
-  const collect = async (argv: string[], transport: boolean) => {
+  const collect = async (argv: string[], position: "outer" | "wrapper" | "command") => {
     const plan = resolveExecWrapperTrustPlan(argv);
-    let shellPosition = !transport && params.shellCommand;
+    blocksScript ||=
+      plan.policyBlocked || (position === "outer" && plan.shellInlineCommand === null);
+    let shellPosition = params.shellCommand && position !== "outer";
     for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
       if (shellPosition && (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")) {
+        blocksScript ||=
+          wrapper === "exec" && (sourceArgv[1] ?? "").startsWith("-") && sourceArgv[1] !== "--";
         shellPosition = wrapper !== "exec";
         continue;
       }
       shellPosition = false;
       launchers.push(await buildExecutableResolution(sourceArgv[0] ?? "", lookup));
     }
-    if (transport) {
+    if (position !== "command") {
       launchers.push(await buildExecutableResolution(plan.argv[0] ?? "", lookup));
     }
   };
   if (params.transportArgv) {
-    await collect(params.transportArgv, true);
+    await collect(params.transportArgv, "outer");
   }
-  await collect(params.argv, false);
-  return launchers;
+  if (params.wrapperArgv) {
+    await collect(params.wrapperArgv, "wrapper");
+  }
+  await collect(params.argv, "command");
+  return { launchers, blocksScript };
 }
 
 function resolveExecutableCandidatePathFromResolution(

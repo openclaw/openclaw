@@ -401,6 +401,26 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each(["command", "exec", "command --"])(
+    "rechecks the script behind %s while retaining the launcher",
+    async (prefix) => {
+      await withTempDir("openclaw-builtin-script-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "-x");
+        fs.writeFileSync(script, "# initial");
+        const binding = await bind({ kind: "shell", text: prefix + " /bin/sh - -x report" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        expect(
+          binding.operands.some((op) => op.executable && op.invocationPath === "/bin/sh"),
+        ).toBe(true);
+        fs.writeFileSync(script, "# changed");
+        await expectRevalidation(binding, cwd, false);
+        fs.writeFileSync(script, "# initial");
+        await expectRevalidation(binding, cwd);
+      });
+    },
+  );
+
   it.runIf(process.platform !== "win32")("refuses ambiguous shell script snapshots", async () => {
     await withTempDir("openclaw-shell-operand-", async (cwd) => {
       fs.writeFileSync(path.join(cwd, "-x"), "");

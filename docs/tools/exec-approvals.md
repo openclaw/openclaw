@@ -454,8 +454,9 @@ In `mode=auto`, some commands always go to a human instead of the reviewer:
 
 Interactive shells (`-i`, `--interactive`, `-ic`) are rejected.
 
-For node commands, only the main executable and one script are checked for changes while you decide, not every program inside
-a shell wrapper.
+For remote commands, the device checks the main executable and one script for changes while you decide.
+It can miss changes to programs inside a wrapper. If the wrapper hides the script, the device can refuse
+the command before you get a prompt.
 
 ## MCP tool grants
 

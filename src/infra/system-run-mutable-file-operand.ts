@@ -7,6 +7,8 @@ import {
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
+import { planShellAuthorization } from "./exec-authorization-plan.js";
+import { isPosixScriptShell } from "./exec-command-resolution.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
   POSIX_PARSEABLE_SHELL_WRAPPERS,
@@ -441,8 +443,8 @@ async function shellPayloadNeedsStableBinding(
   if (argv.length === 0) {
     return false;
   }
+  const plan = resolveExecWrapperTrustPlan(argv);
   if (needsLiteralCheck) {
-    const plan = resolveExecWrapperTrustPlan(argv);
     const executableIndex = argv.length - plan.argv.length;
     const firstToken = readTrimmedArgToken(plan.argv, 0);
     if (
@@ -473,6 +475,20 @@ async function shellPayloadNeedsStableBinding(
       return true;
     }
     argv = plan.argv;
+  } else if (plan.shellWrapperExecutable && isPosixScriptShell(plan.argv[0] ?? "")) {
+    argv = plan.argv;
+    if (plan.shellInlineCommand !== null) {
+      const nested = await planShellAuthorization({ command: shellCommand, cwd });
+      for (const group of nested.ok ? nested.groups : []) {
+        for (const { sourceSegment } of group.candidates) {
+          const inner = sourceSegment.resolution?.effectiveArgv ?? sourceSegment.argv;
+          const shell = normalizeExecutableToken(inner[0] ?? "");
+          if (isPosixScriptShell(shell) && resolvePosixShellScriptOperand(inner, shell)) {
+            return true;
+          }
+        }
+      }
+    }
   }
   if (
     (await resolveMutableFileOperandIndex(argv, cwd)) !== null ||

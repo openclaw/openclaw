@@ -1085,6 +1085,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
       for (const command of [
         ["./env", "/bin/sh", "-c", "sh - -x report"],
+        ["/usr/bin/env", "-C", "sub", "/bin/sh", "-c", "/bin/bash - -x report"],
+        ["/bin/bash", "-c", "exec -l /bin/sh - -x report"],
+        ["/bin/bash", "-c", "exec -a -sh /bin/sh - -x report"],
         ["/bin/sh", "-c", "sh - -x[1] report"],
         ["/bin/sh", "-c", "sh - -x -x[1]"],
       ]) {
@@ -1093,6 +1096,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectApprovalRequired(result.sendNodeEvent, result.sendInvokeResult);
       }
       for (const command of [
+        ["/usr/bin/env", "/bin/sh", "-c", "/bin/bash - -x report"],
         ["/bin/sh", "-", "-x[1]", "report"],
         ["/bin/sh", "-c", "sh - '-x[1]' report"],
         ["/bin/sh", "-c", "sh - -x '-x[1]'"],

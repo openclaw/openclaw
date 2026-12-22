@@ -552,6 +552,22 @@ describe("hardenApprovedExecutionPaths", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32")(
+    "rejects an unbound shell script behind a builtin or nested command",
+    async () => {
+      const cwd = createFixtureDir("openclaw-carried-script-");
+      fs.writeFileSync(path.join(cwd, "-x"), "# inert");
+      for (const command of [
+        "command /bin/sh - -x report",
+        "exec /bin/sh - -x report",
+        "bash -c 'sh - -x report'",
+      ]) {
+        expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
+      }
+      expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+    },
+  );
+
   it("keeps fail-closed behavior for mutable or ambiguous shell payload files", async () => {
     for (const [fileName, body] of [
       ["run.sh", "#!/bin/sh\necho SAFE\n"],
