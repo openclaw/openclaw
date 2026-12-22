@@ -1,9 +1,5 @@
 import type { ExecCommandAnalysis } from "./exec-command-analysis-types.js";
-import { resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
-import {
-  normalizeExecutableToken,
-  POSIX_PARSEABLE_SHELL_WRAPPERS,
-} from "./exec-wrapper-resolution.js";
+import { isPosixScriptShell, resolveCommandResolutionFromArgv } from "./exec-command-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 
 export async function analyzeArgvCommand(params: {
@@ -17,12 +13,7 @@ export async function analyzeArgvCommand(params: {
   }
   if (argv.length !== params.argv.length) {
     const plan = resolveExecWrapperTrustPlan(argv);
-    const shell = normalizeExecutableToken(plan.argv[0] ?? "");
-    if (
-      plan.shellInlineCommand === null &&
-      POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) &&
-      shell !== "fish"
-    ) {
+    if (plan.shellInlineCommand === null && isPosixScriptShell(plan.argv[0] ?? "")) {
       argv = [...params.argv];
     }
   }

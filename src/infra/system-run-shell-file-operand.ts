@@ -1,5 +1,7 @@
+import path from "node:path";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
+import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
   advancePosixInlineOptionScan,
@@ -32,20 +34,28 @@ function isPosixShellStdinOption(token: string): boolean {
   );
 }
 
-export function isAmbiguousShellScriptPath(token: string): boolean {
+export async function isAmbiguousShellScriptPath(token: string, cwd?: string): Promise<boolean> {
   if (token !== token.trim()) {
     return true;
   }
   const parts = token.split("/");
   const parent = parts.lastIndexOf("..");
-  return parent > 0 && parts.slice(0, parent).some((part) => part && part !== "." && part !== "..");
+  if (
+    parent <= 0 ||
+    !parts.slice(0, parent).some((part) => part && part !== "." && part !== "..")
+  ) {
+    return false;
+  }
+  const raw = path.isAbsolute(token) ? token : `${cwd ?? process.cwd()}/${token}`;
+  const physical = await resolveExecutableRealPath(raw);
+  return !physical || physical !== (await resolveExecutableRealPath(path.resolve(raw)));
 }
 
 export function resolvePosixShellScriptOperand(
   argv: string[],
   executable: string,
   rejectOption?: (token: string) => boolean,
-): { index: number; shellTerminator: boolean } | null {
+): { index: number; terminator?: string } | null {
   const supportsPlusOptions = POSIX_SHELLS_WITH_PLUS_OPTIONS.has(executable);
   if (
     resolveInlineCommandMatch(argv, POSIX_INLINE_COMMAND_FLAGS, {
@@ -60,14 +70,14 @@ export function resolvePosixShellScriptOperand(
   for (let i = 1; i < argv.length;) {
     const token = normalizeOption(argv[i] ?? "", i);
     if (!isPosixShellOptionToken(token, supportsPlusOptions)) {
-      return { index: i, shellTerminator: false };
+      return { index: i };
     }
     if (isPosixShellStdinOption(token) || rejectOption?.(token)) {
       return null;
     }
     const next = i + advancePosixInlineOptionScan(token, executable);
     if (isShellOptionTerminator(token, executable, supportsPlusOptions)) {
-      return next < argv.length ? { index: next, shellTerminator: true } : null;
+      return next < argv.length ? { index: next, terminator: token } : null;
     }
     if (token === "-") {
       return null;

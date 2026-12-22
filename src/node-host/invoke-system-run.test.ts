@@ -1072,6 +1072,39 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "checks retained launchers and shell expansion before using a script rule",
+    async () => {
+      const cwd = fixtureDir("script-launch-");
+      const names = ["-x", "-x[1]", "-x1", "env"];
+      for (const name of names) {
+        fs.writeFileSync(path.join(cwd, name), "# inert", { mode: 0o755 });
+      }
+      const allowlist = names.slice(0, 2).map((name) => ({ pattern: path.join(cwd, name) }));
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents: { main: { allowlist } } }));
+      const invoke = (command: string[]) =>
+        runLocal({ security: "allowlist", ask: "on-miss", cwd, command });
+      for (const command of [
+        ["./env", "/bin/sh", "-c", "sh - -x report"],
+        ["/bin/sh", "-c", "sh - -x[1] report"],
+        ["/bin/sh", "-c", "sh - -x -x[1]"],
+      ]) {
+        const result = await invoke(command);
+        expect(result.runCommand).not.toHaveBeenCalled();
+        expectApprovalRequired(result.sendNodeEvent, result.sendInvokeResult);
+      }
+      for (const command of [
+        ["/bin/sh", "-", "-x[1]", "report"],
+        ["/bin/sh", "-c", "sh - '-x[1]' report"],
+        ["/bin/sh", "-c", "sh - -x '-x[1]'"],
+      ]) {
+        const result = await invoke(command);
+        expectOk(result.sendInvokeResult);
+        expect(result.runCommand).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "checks the selected shell script before node dispatch",
     async () => {
       const cwd = fixtureDir("shell-operand-");

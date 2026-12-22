@@ -36,7 +36,12 @@ import {
   planShellAuthorization,
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
-import { resolveExecutableRealPath } from "./exec-command-resolution.js";
+import { hasArgumentShellExpansionSource } from "./exec-authorization-risks.js";
+import {
+  isPosixScriptShell,
+  resolveExecutableRealPath,
+  resolveExternalLaunchers,
+} from "./exec-command-resolution.js";
 import {
   DEFAULT_SAFE_BINS,
   SAFE_BIN_PROFILES,
@@ -195,6 +200,7 @@ type ExecAllowlistContext = {
   skillBins?: readonly SkillBinTrustEntry[];
   autoAllowSkills?: boolean;
   allowShellBuiltins?: boolean;
+  transportArgv?: string[];
   remoteAbsolutePaths?: boolean;
 };
 
@@ -502,7 +508,7 @@ async function resolveSegmentAllowlistMatch(params: {
           allowlistSegment,
           params.context,
           powerShellFileScriptArgv,
-          params.segment.argv,
+          params.segment,
         )
       : undefined;
   const shellScriptMatch = script
@@ -734,14 +740,34 @@ async function evaluateAuthorizationPlan(params: {
   for (const [index, candidate] of candidates.entries()) {
     let match: ExecAllowlistEntry | null = null;
     let satisfiedBy: ExecSegmentSatisfiedBy = null;
-    const segment = candidate.sourceSegment;
+    let segment = candidate.sourceSegment;
     const context = index < trustedCount ? params.context : unbound;
+    const resolution = segment.resolution;
+    if (
+      resolution &&
+      isPosixScriptShell(resolution.execution.rawExecutable) &&
+      extractBindableShellWrapperInlineCommand(resolution.effectiveArgv ?? segment.argv) === null
+    ) {
+      const launchers = await resolveExternalLaunchers({
+        argv: segment.argv,
+        cwd: context.cwd,
+        env: context.env,
+        shellCommand: true,
+        transportArgv: context.transportArgv,
+      });
+      const shellLaunch = {
+        launchers,
+        expandsArguments: hasArgumentShellExpansionSource(candidate.sourceStep),
+      };
+      segment = { ...segment, resolution: { ...resolution, shellLaunch } };
+      result.segments[index] = segment;
+    }
     if (
       candidate.trustMode !== "prompt-only" &&
       (index < trustedCount || hasIndependentLookup(segment, context))
     ) {
       const evaluation = await resolveSegmentAllowlistMatch({
-        segment: candidate.sourceSegment,
+        segment,
         context,
       });
       match = evaluation.match;
@@ -887,7 +913,7 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
   }
   const { argv } = segment;
   const shell = normalizeExecutableToken(argv[0] ?? "");
-  const posix = POSIX_SHELL_WRAPPERS.has(shell) && shell !== "fish";
+  const posix = isPosixScriptShell(shell);
   const operand = posix
     ? resolvePosixShellScriptOperand(
         argv,
@@ -897,23 +923,21 @@ function resolveShellWrapperScriptOperand(segment: ExecCommandSegment) {
           POSIX_INLINE_COMMAND_FLAGS.has(option) ||
           /^-[^-]*[cs][^-]*$/i.test(option),
       )
-    : { index: resolveOtherShellScriptIndex(argv, shell), shellTerminator: false };
+    : { index: resolveOtherShellScriptIndex(argv, shell), terminator: undefined };
   if (operand?.index == null) {
     return undefined;
   }
-  const { index, shellTerminator } = operand;
+  const { index, terminator } = operand;
   const token = argv[index];
   if (
     !token ||
     (posix
-      ? isAmbiguousShellScriptPath(token) ||
-        token.startsWith("~") ||
-        hasPosixShellStartupBeforeInlineCommand(argv)
+      ? token.startsWith("~") || hasPosixShellStartupBeforeInlineCommand(argv)
       : token !== token.trim())
   ) {
     return undefined;
   }
-  return { index, shellTerminator, token, posix };
+  return { index, terminator, token, posix };
 }
 
 async function isTrustedSystemExecutable(
@@ -939,7 +963,7 @@ async function resolveShellScriptCandidate(
   segment: ExecCommandSegment,
   context: Pick<ExecAllowlistContext, "cwd" | "env">,
   powerShellFile: [string, ...string[]] | null,
-  sourceArgv: string[],
+  source: ExecCommandSegment,
 ) {
   const { cwd, env } = context;
   if (powerShellFile) {
@@ -951,25 +975,36 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const { token, index, posix } = operand;
+  const launch = source.resolution?.shellLaunch;
+  if (posix && (launch?.expandsArguments || (await isAmbiguousShellScriptPath(token, cwd)))) {
+    return undefined;
+  }
   const expanded = token.startsWith("~") ? expandHomePrefix(token) : token;
   const base = cwd?.trim() ? cwd : process.cwd();
   const candidate = path.isAbsolute(expanded) ? expanded : path.resolve(base, expanded);
   const checkIdentity =
     posix &&
-    (operand.shellTerminator ||
-      segment.argv.slice(0, index).some((arg) => path.resolve(base, arg) === candidate));
+    ((operand.terminator !== undefined && operand.terminator !== "--") ||
+      segment.argv.some(
+        (arg, i) => !arg.trim() || (i < index && path.resolve(base, arg) === candidate),
+      ));
   if (
     checkIdentity &&
     !(await isTrustedSystemExecutable(segment.argv[0] ?? "", segment.resolution?.execution))
   ) {
     return undefined;
   }
-  if (posix && sourceArgv.length > segment.argv.length) {
-    const { wrapperInvocations } = resolveExecWrapperTrustPlan(sourceArgv);
-    for (const wrapper of wrapperInvocations) {
-      const name = wrapper.sourceArgv[0] ?? "";
-      const resolution = await resolveCommandResolutionFromArgv([name], cwd, env);
-      if (!(await isTrustedSystemExecutable(name, resolution?.execution))) {
+  if (posix && (launch || source.argv.length > segment.argv.length)) {
+    const launchers =
+      launch?.launchers ??
+      (await resolveExternalLaunchers({
+        argv: source.argv,
+        cwd,
+        env,
+        shellCommand: false,
+      }));
+    for (const execution of launchers) {
+      if (!(await isTrustedSystemExecutable(execution.rawExecutable, execution))) {
         return undefined;
       }
     }
@@ -1196,7 +1231,7 @@ async function collectAllowAlwaysPatterns(
       segment,
       params,
       powerShellFileScriptArgv,
-      inputSegment.argv,
+      inputSegment,
     );
     if (script && !(script.posix && /[*?]/u.test(script.trustPath))) {
       const argPattern = buildCwdBoundHashedArgPattern(

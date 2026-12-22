@@ -10,9 +10,9 @@ import { planShellAuthorization } from "./exec-authorization-plan.js";
 import {
   type ExecutableResolution,
   realpathForExec,
+  resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
-import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import { normalizeHostOverrideEnvVarKey } from "./host-env-security.js";
 import { resolveEnvironmentValue } from "./process-env.js";
 import {
@@ -417,30 +417,15 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
 }): Promise<SystemRunMutableFileBindingResult> {
   const operands: SystemRunMutableFileBinding["operands"] = [];
   for (const segment of params.segments) {
+    const launchers =
+      segment.resolution?.shellLaunch?.launchers ??
+      (await resolveExternalLaunchers({ ...params, argv: segment.sourceArgv ?? segment.argv }));
     const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
-    const plan = resolveExecWrapperTrustPlan(segment.sourceArgv ?? segment.argv);
-    let shellCommandPosition = params.shellCommand;
-    for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
-      if (
-        shellCommandPosition &&
-        (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")
-      ) {
-        if (wrapper === "exec") {
-          shellCommandPosition = false;
-        }
-        continue;
-      }
-      shellCommandPosition = false;
-      const argv = sourceArgv.slice(0, 1);
-      const execution = (
-        await resolveCommandResolutionFromArgv(argv, params.cwd, params.env, process.platform, {
-          useCache: false,
-        })
-      )?.execution;
-      if (!execution?.resolvedRealPath && !execution?.resolvedPath) {
+    for (const execution of launchers) {
+      if (!execution.resolvedRealPath && !execution.resolvedPath) {
         return { ok: false, message: "SYSTEM_RUN_DENIED: approval requires a resolved executable" };
       }
-      executions.push({ argv, execution });
+      executions.push({ argv: [execution.rawExecutable], execution });
     }
     executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
     for (const { argv, execution } of executions) {

@@ -7,6 +7,10 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import {
+  normalizeExecutableToken,
+  POSIX_PARSEABLE_SHELL_WRAPPERS,
+} from "./exec-wrapper-resolution.js";
 import { resolveExecWrapperTrustPlan } from "./exec-wrapper-trust-plan.js";
 import {
   resolveExecutablePathAsync as resolveExecutableCandidatePath,
@@ -27,6 +31,7 @@ export type CommandResolution = {
   policy: ExecutableResolution;
   effectiveArgv?: string[];
   wrapperChain?: string[];
+  shellLaunch?: { launchers: ExecutableResolution[]; expandsArguments: boolean };
   policyBlocked?: boolean;
   blockedWrapper?: string;
 };
@@ -80,6 +85,11 @@ async function buildExecutableResolution(
   };
 }
 
+export function isPosixScriptShell(executable: string): boolean {
+  const shell = normalizeExecutableToken(executable);
+  return shell !== "fish" && POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell);
+}
+
 export async function resolveCommandResolutionFromArgv(
   argv: string[],
   cwd?: string,
@@ -93,7 +103,14 @@ export async function resolveCommandResolutionFromArgv(
   if (!rawExecutable) {
     return null;
   }
-  const resolutionOptions = { cwd, env, useCache: options?.useCache };
+  const resolutionOptions = {
+    cwd,
+    env,
+    useCache:
+      plan.shellInlineCommand === null && isPosixScriptShell(rawExecutable)
+        ? false
+        : options?.useCache,
+  };
   const execution = await buildExecutableResolution(rawExecutable, resolutionOptions);
   const policyRawExecutable = plan.policyArgv[0]?.trim();
   return {
@@ -108,6 +125,37 @@ export async function resolveCommandResolutionFromArgv(
     policyBlocked: plan.policyBlocked,
     blockedWrapper: plan.blockedWrapper,
   };
+}
+
+export async function resolveExternalLaunchers(params: {
+  argv: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  shellCommand: boolean;
+  transportArgv?: string[];
+}): Promise<ExecutableResolution[]> {
+  const launchers: ExecutableResolution[] = [];
+  const lookup = { cwd: params.cwd, env: params.env, useCache: false };
+  const collect = async (argv: string[], transport: boolean) => {
+    const plan = resolveExecWrapperTrustPlan(argv);
+    let shellPosition = !transport && params.shellCommand;
+    for (const { wrapper, sourceArgv } of plan.wrapperInvocations) {
+      if (shellPosition && (wrapper === "builtin" || wrapper === "command" || wrapper === "exec")) {
+        shellPosition = wrapper !== "exec";
+        continue;
+      }
+      shellPosition = false;
+      launchers.push(await buildExecutableResolution(sourceArgv[0] ?? "", lookup));
+    }
+    if (transport) {
+      launchers.push(await buildExecutableResolution(plan.argv[0] ?? "", lookup));
+    }
+  };
+  if (params.transportArgv) {
+    await collect(params.transportArgv, true);
+  }
+  await collect(params.argv, false);
+  return launchers;
 }
 
 function resolveExecutableCandidatePathFromResolution(

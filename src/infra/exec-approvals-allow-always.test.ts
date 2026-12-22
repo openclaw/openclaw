@@ -409,6 +409,8 @@ it.skipIf(process.platform === "win32")(
       "sh -l -",
       "zsh -l-",
       "zsh -o login -",
+      "zsh --Lo_gin -",
+      "zsh --INTERACTIVE --",
       "sh -l --",
       "sh -i --",
     ]) {
@@ -449,6 +451,7 @@ it.skipIf(process.platform === "win32")(
     await f.reject(command, [{ pattern, argPattern: "^report$" }]);
     expect((await f.persist(command)).entries).toEqual([]);
     await f.expectAllowed("sh -x -- -x report", [{ pattern, argPattern: "^report$" }], true);
+    await f.expectAllowed("sh -x -- sub/../-x report", [{ pattern }], true);
   },
 );
 
@@ -462,7 +465,40 @@ it.skipIf(process.platform === "win32")(
     expect((await f.persist("bash - -x")).entries).toEqual([]);
     await f.expectAllowed("bash ./-x", rule, true);
     await f.expectAllowed("bash -e ./-x", rule, true);
+    await f.expectAllowed("bash -- ./-x", rule, true);
     await f.expectAllowed("bash - -x", [{ pattern: shell, argPattern: "^- -x$" }], true);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "keeps blank arguments from granting an extra interpreter",
+  async () => {
+    const f = fixture();
+    const pattern = f.write("job.sh");
+    const shell = f.exe("bash");
+    const analysis = await f.analyze(["./bash", "./job.sh", "", "report"]);
+    expect(await f.allowed(analysis, [{ pattern, argPattern: "^ report$" }])).toBe(false);
+    expect(await f.patterns(analysis)).toEqual([]);
+    expect(await f.allowed(analysis, [{ pattern: shell, argPattern: "^./job.sh  report$" }])).toBe(
+      true,
+    );
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks current external wrappers while retaining shell command builtins",
+  async () => {
+    const f = fixture();
+    const rule = [{ pattern: f.write("-x") }];
+    await f.expectAllowed("command /bin/sh ./-x", rule, true);
+    f.env.PATH = f.dir + ":/usr/bin:/bin";
+    const command = "env /bin/sh - -x report";
+    await f.expectAllowed(command, rule, true);
+    const shadow = f.exe("env");
+    await f.reject(command, rule);
+    expect((await f.persist(command)).entries).toEqual([]);
+    fs.unlinkSync(shadow);
+    await f.expectAllowed(command, rule, true);
   },
 );
 

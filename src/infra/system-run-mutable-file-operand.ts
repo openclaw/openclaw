@@ -661,7 +661,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   if (
     !rawOperand ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
-      isAmbiguousShellScriptPath(params.argv[argvIndex] ?? ""))
+      (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
   ) {
     return {
       ok: false,
