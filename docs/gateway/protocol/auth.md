@@ -33,7 +33,7 @@ After pairing, `hello-ok.auth.deviceToken` holds a token for this device and rol
 - `hello-ok.auth.scopes` is what this connection may do now. If you request explicit scopes, they limit the connection.
 - After a downgrade to an older Gateway, people must sign in again.
 
-Over HTTP, send the device token as a bearer credential. Tailscale or trusted-proxy identity without it gives the Control UI session reads only. `x-openclaw-scopes` can reduce those reads, not extend them. Trusted-proxy HTTP APIs follow [their own scope rules](/gateway/operator-scopes#identity-scope-grants).
+Over HTTP, send the device token as a bearer credential. Without it, Tailscale and trusted-proxy sign-ins allow the Control UI to read sessions. While connected through verified Tailscale Serve, you can also load your own background if your browser has read access. `x-openclaw-scopes` can reduce those reads, not extend them. Trusted-proxy HTTP APIs follow [their own scope rules](/gateway/operator-scopes#identity-scope-grants).
 
 **Setup-code pairing** returns a node token in `deviceToken` and a limited operator token in `hello-ok.auth.deviceTokens`. The operator token cannot manage pairing and has no `operator.admin`. Store `deviceTokens` only when you connected with a bootstrap token over `wss://` or loopback.
 

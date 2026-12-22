@@ -70,6 +70,7 @@ import { matchesVerifiedIdentity } from "./operator-identity-scopes.js";
 import { resolveBrowserOriginPolicy } from "./origin-check.js";
 import { withSerializedCredentialFallbackAttempt } from "./rate-limit-attempt-serialization.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
+import type { GatewayWsClient } from "./server/ws-types.js";
 import {
   GATEWAY_DELEGATION_DENIED,
   hasGatewayDelegationClaim,
@@ -116,6 +117,7 @@ type ControlUiReadAuthParams = Omit<GatewayHttpRequestAuthParams, "auth"> & {
   allowQueryToken?: boolean;
   replyOnFailure?: boolean;
   requiredOperatorMethod?: string;
+  clients?: ReadonlySet<GatewayWsClient>;
   resolveDeviceLogin?: (identity: HttpOperatorDeviceToken["identity"]) => string | undefined;
   onPluginFrameGrants?: (grants: readonly ControlUiPluginFrameGrantAck[]) => void;
 };
@@ -138,12 +140,42 @@ function readControlUiQueryToken(req: IncomingMessage): string | undefined {
   }
 }
 
+function hasTailscaleBackgroundReader(
+  params: ControlUiReadAuthParams,
+  profileId: string | undefined,
+): boolean {
+  const { requiredOperatorMethod: method, clients } = params;
+  if (method !== "users.background.get" || !clients || !profileId) {
+    return false;
+  }
+  const ingress = readPreparedGatewayIngressAttribution(params.req);
+  if (ingress?.kind !== "tailscale-serve") {
+    return false;
+  }
+  for (const client of clients) {
+    if (
+      client.internal?.authenticatedControlUi &&
+      !client.internal.operatorDeviceTokenIdentity &&
+      !client.invalidated &&
+      !client.connectionSignal?.aborted &&
+      client.authPolicy?.authMethod === "tailscale" &&
+      client.clientIp === ingress.clientIp &&
+      client.authenticatedUserProfile?.profileId === profileId &&
+      authorizeOperatorScopesForMethod(method, client.connect.scopes ?? []).allowed
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function resolveControlUiReadOperatorScopes(
-  req: IncomingMessage,
+  params: ControlUiReadAuthParams,
   authResult: GatewayAuthResult,
   deviceScopes: string[] | undefined,
-  authenticatedRequest?: Pick<AuthorizedGatewayHttpRequest, "operatorRolePolicy">,
+  authenticatedRequest: AuthenticatedHttpUserProfile,
 ): string[] {
+  const { req } = params;
   const authMethod = authResult.method ?? "none";
   if (authMethod === "remote-ingress") {
     return getRemoteControlUiIngressContext(req)?.resolvePrincipal().scopes ?? [];
@@ -156,6 +188,12 @@ function resolveControlUiReadOperatorScopes(
       trustDeclaredOperatorScopes: true,
       ...authenticatedRequest,
     });
+    if (
+      authMethod === "tailscale" &&
+      hasTailscaleBackgroundReader(params, authenticatedRequest.personProfileId)
+    ) {
+      return intersectOperatorScopes(["operator.read"], scopes);
+    }
     return authResult.openclawId || authResult.delegation
       ? scopes
       : intersectOperatorScopes(["operator.sessions.read"], scopes);
@@ -472,7 +510,7 @@ export async function authorizeControlUiReadRequestOrReply(
   }
   const authMethod = authResult.method ?? "none";
   const operatorScopes = resolveControlUiReadOperatorScopes(
-    params.req,
+    params,
     authResult,
     deviceToken?.scopes,
     authenticatedProfile,
