@@ -44,16 +44,14 @@ function readProviderErrorField(
 }
 
 function isGenericTransportCode(code: string | undefined): boolean {
-  return (
-    !code ||
-    code === "401" ||
-    code === "403" ||
-    code === "ERR_BAD_REQUEST" ||
-    code === "ERR_BAD_RESPONSE"
-  );
+  return !code || /^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)$/.test(code);
 }
 
 function specificDiagnosticCode(record?: Record<string, unknown>) {
+  const status = record?.status ?? record?.statusCode;
+  if (typeof status === "number" && status !== 401 && status !== 403) {
+    return Number.isInteger(status) && status >= 400 && status < 600 ? status : "provider_error";
+  }
   const code = readProviderErrorField(record, "code");
   if (!isGenericTransportCode(code)) {
     return code;
@@ -170,11 +168,14 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
         specificDiagnosticCode(nestedError) ??
         (error?.cause ? readCauseCode(error, true) : undefined);
       const conflict = wrapped ?? specificDiagnosticCode(record) ?? specificDiagnosticCode(message);
-      if (!conflict) {
+      if (conflict === undefined) {
         errorCode =
           label === "not_in_session"
             ? "gateway_provider_not_in_session"
             : "gateway_credential_missing";
+      } else if (status === undefined && typeof conflict === "number") {
+        errorCode = String(conflict);
+        errorMessage = `${conflict}: ${errorMessage}`;
       } else if (wrapped || (record && message)) {
         errorCode =
           conflict === "invalid_api_key" || conflict === "api_key_expired"

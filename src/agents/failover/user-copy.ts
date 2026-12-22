@@ -440,12 +440,14 @@ function resolveProviderRequestFailureCode(params: {
 
 export function resolveProviderRequestFailureCopy(params: {
   rawError?: string;
+  body?: string;
   classification: FailoverClassification | null;
   facet: ProviderRequestFacet | null;
   status?: number;
   code?: string;
 }) {
-  const gateway = readGatewayCredentialFailure(params.rawError, params.code, params.status);
+  const { rawError, code: providerCode, status, body } = params;
+  const gateway = readGatewayCredentialFailure(rawError, providerCode, status, body);
   if (gateway) {
     return { code: gateway, userMessage: GATEWAY_CREDENTIAL_COPY[gateway] };
   }

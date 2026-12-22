@@ -1,4 +1,5 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnostics.js";
 import {
@@ -43,6 +44,7 @@ export function resolveReplyFailoverFacts(
     : route.errorIsProviderDiagnostic
       ? routeError
       : undefined;
+  const body = route ? undefined : readStringField(asOptionalRecord(error), "errorBody");
   const diagnosticStatus = extractErrorHttpStatus(providerDiagnostic ?? "")?.code;
   const providerStatus = described.status ?? diagnosticStatus;
   const providerRuntimeFailureKind =
@@ -81,6 +83,7 @@ export function resolveReplyFailoverFacts(
   );
   const specificProviderAccessFailure = classifySpecificProviderAccessFailure({
     message: providerDiagnostic,
+    body,
     code: described.code,
     status: providerStatus,
   });
@@ -129,6 +132,7 @@ export function resolveReplyFailoverFacts(
           : undefined),
     providerRequestError: resolveProviderRequestFailureCopy({
       rawError: route ? providerDiagnostic : rawError,
+      body,
       classification,
       facet: classifyProviderRequestFacets({
         status,

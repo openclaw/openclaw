@@ -84,12 +84,12 @@ describe("renderAssistantRequestFailureCopy", () => {
         ...(withLabel ? { error: "no_service" } : {}),
         code: "invalid_api_key",
       });
-      const assistant = makeAssistant({
-        stopReason: "error",
-        errorCode: "401",
-        errorMessage: "401 " + (inBody ? summary : detail),
-        errorBody: inBody ? detail : summary,
-      });
+      const errorMessage = "401 " + (inBody ? summary : detail);
+      const errorBody = inBody ? detail : summary;
+      const assistant = makeAssistant({ errorCode: "401", errorMessage, errorBody });
+      const error = Object.assign(new Error(errorMessage), { errorBody });
+      const reply = resolveReplyFailoverFacts(error, errorMessage).providerRequestError;
+      expect(reply?.code).not.toBe("gateway_credential_missing");
       for (const copy of copies(assistant)) {
         expect(copy).toBeTruthy();
         expect(copy).not.toContain("credential gateway");
@@ -147,11 +147,12 @@ describe("renderAssistantRequestFailureCopy", () => {
       expect(text).toContain("credential gateway");
     }
   });
-  it("does not misdiagnose a 503 outage as a gateway credential failure", () => {
-    const projection = projectProviderError({
-      status: 503,
-      errorBody: { error: "no_service", message: "offline" },
-    });
+  it.each([
+    { status: 503, errorBody: { error: "no_service", message: "offline" } },
+    { message: '{"status":503,"error":"no_service"}' },
+  ])("does not misdiagnose a 503 outage as a gateway credential failure: %j", (input) => {
+    const projection = projectProviderError(input);
+    expect(projection.errorCode).toBe("503");
     for (const text of copies(makeAssistant(projection))) {
       expect(text).not.toContain("credential gateway");
     }

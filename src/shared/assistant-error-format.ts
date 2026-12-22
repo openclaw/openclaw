@@ -330,14 +330,7 @@ function apiErrorInfo(initialPayload: ErrorPayload, status?: number) {
 }
 
 function isSpecificProviderCode(value: unknown): boolean {
-  return (
-    typeof value === "string" &&
-    value !== "" &&
-    value !== "401" &&
-    value !== "403" &&
-    value !== "ERR_BAD_REQUEST" &&
-    value !== "ERR_BAD_RESPONSE"
-  );
+  return typeof value === "string" && !/^(?:40[13]|ERR_BAD_REQUEST|ERR_BAD_RESPONSE)?$/.test(value);
 }
 
 function gatewayFailureFromPayload(
@@ -369,14 +362,18 @@ function gatewayFailureFromPayload(
       : label === "credential_not_found" || label === "no_service"
         ? "gateway_credential_missing"
         : undefined);
-  if (
-    !failure ||
-    isSpecificProviderCode(payload?.code) ||
-    isSpecificProviderCode(details?.code) ||
-    isSpecificProviderCode(asOptionalRecord(payload?.error)?.code) ||
-    isSpecificProviderCode(asOptionalRecord(details?.error)?.code)
-  ) {
+  if (!failure) {
     return undefined;
+  }
+  for (const record of [payload, details]) {
+    const http = record?.status ?? record?.statusCode;
+    if (
+      (typeof http === "number" && http !== 401 && http !== 403) ||
+      isSpecificProviderCode(record?.code) ||
+      isSpecificProviderCode(asOptionalRecord(record?.error)?.code)
+    ) {
+      return undefined;
+    }
   }
   return failure;
 }
@@ -399,12 +396,8 @@ export function readGatewayCredentialFailure(
     return undefined;
   }
   const response = raw ? extractErrorHttpStatus(raw) : null;
-  return gatewayFailureFromPayload(
-    readDiagnostic(response?.rest ?? raw),
-    code,
-    body,
-    response?.code,
-  );
+  const payload = readDiagnostic(response?.rest ?? raw);
+  return gatewayFailureFromPayload(payload, code, body, response?.code);
 }
 
 export function formatGatewayCredentialError(
