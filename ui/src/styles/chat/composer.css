@@ -3041,6 +3041,10 @@ html[dir="rtl"] .chat-attachments-preview .chat-attachment-loading__line > span 
 .chat-controls__reasoning-track {
   background: color-mix(in srgb, var(--text) 8%, var(--card));
   overflow: hidden;
+
+  &:dir(rtl) {
+    transform: scaleX(-1);
+  }
 }
 
 .chat-controls__reasoning-fill {

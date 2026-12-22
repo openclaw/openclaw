@@ -399,7 +399,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 ref={liveValue(committedSliderValue)}
                 data-chat-thinking-slider="true"
                 data-chat-thinking-values={view()
-                  .sliderStops.map((stop) => stop.value)
+                  .sliderStops.map((stop) => stop.value || "default")
                   .join(",")}
                 aria-label={t("chat.selectors.thinkingLevel")}
                 aria-valuetext={view().reasoningValueLabel}
@@ -437,14 +437,19 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   const input = event.currentTarget;
                   const current = Math.round(Number(input.value));
                   const last = view().sliderStops.length - 1;
+                  const rtl = getComputedStyle(input).direction === "rtl";
                   const next =
                     event.key === "Home"
                       ? 0
                       : event.key === "End"
                         ? last
-                        : ["ArrowRight", "ArrowUp", "PageUp"].includes(event.key)
+                        : [rtl ? "ArrowLeft" : "ArrowRight", "ArrowUp", "PageUp"].includes(
+                              event.key,
+                            )
                           ? Math.min(last, current + 1)
-                          : ["ArrowLeft", "ArrowDown", "PageDown"].includes(event.key)
+                          : [rtl ? "ArrowRight" : "ArrowLeft", "ArrowDown", "PageDown"].includes(
+                                event.key,
+                              )
                             ? Math.max(0, current - 1)
                             : undefined;
                   if (next === undefined) {
@@ -474,7 +479,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                   "chat-controls__reasoning-option--selected": view().onlyStopSelected,
                 },
               ]}
-              data-chat-thinking-option={view().onlyStop?.value}
+              data-chat-thinking-option={view().onlyStop?.value || "default"}
               type="button"
               aria-pressed={view().onlyStopSelected ? "true" : "false"}
               disabled={props.thinkingDisabled}

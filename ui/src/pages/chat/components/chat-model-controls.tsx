@@ -564,7 +564,8 @@ function createChatModelControls(props: ChatModelControlsProps): Accessor<{
       commonDisabled ||
       effortMutationDisabled ||
       !catalogState.hasSnapshot ||
-      (thinking.options.length === 0 && thinking.selection.source === "default");
+      (!thinking.options.some((option) => option.value !== "") &&
+        thinking.selection.source === "default");
     // One owner supplies the whole tuple: mixing an override session's fields with
     // the defaults row can render the default model's options for a session whose
     // model declares none, then patch an invalid option id.

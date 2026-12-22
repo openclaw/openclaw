@@ -345,6 +345,37 @@ it("maps actual supported stops and handles a single available effort", async ()
   ).toBe("true");
 });
 
+it("keeps Default and Ultra on one slider without inventing native levels", async () => {
+  const unknown = [
+    ...["off", "minimal", "low", "medium", "high"].map((id) => ({ id, label: id, fallback: true })),
+    "ultra",
+  ];
+  const saved = await fixture(unknown, "high");
+  expect(saved.input.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
+  expect(summary().textContent?.trim()).toBe("High");
+  expect(saved.onThinkingSelect).not.toHaveBeenCalled();
+  const inherited = await fixture(unknown, "medium", true);
+  expect(summary().getAttribute("aria-label")).toBe("Effort: Default");
+  expect(inherited.input.value).toBe("0");
+  inherited.input.focus();
+  await userEvent.keyboard("{End}");
+  expect(inherited.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("ultra", "effort-preview");
+  const ultra = await fixture(unknown, "ultra");
+  expect(ultra.input.value).toBe("1");
+  ultra.input.focus();
+  await userEvent.keyboard("{Home}");
+  expect(ultra.onThinkingSelect).toHaveBeenCalledExactlyOnceWith("", "effort-preview");
+  const inheritedUltra = await fixture(["medium", "high", "ultra"], "ultra", true);
+  expect(inheritedUltra.input.value).toBe("2");
+  expect(inheritedUltra.onThinkingSelect).not.toHaveBeenCalled();
+  const gauge = () =>
+    host!.querySelector(".chat-controls__effort-gauge-progress")?.getAttribute("stroke");
+  expect(gauge()).toMatch(/^url\(/);
+  const unavailable = await fixture(["low", "high"], "ultra");
+  expect(unavailable.input.getAttribute("data-chat-thinking-values")).toBe("low,high");
+  expect(gauge()).toBe("var(--muted)");
+});
+
 it("plays Ultra feedback only when entering Ultra, including an uncommitted drag", async () => {
   const { input, onThinkingSelect } = await fixture(["low", "high", "ultra"], "ultra");
   const feedback = () => host!.querySelector(".chat-controls__reasoning-glow")!.getAnimations()[0];
@@ -358,11 +389,15 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   expect(feedback()).toBeUndefined();
   input.dispatchEvent(new PointerEvent("pointermove", { buttons: 1 }));
   preview("2");
+  const sweep = () => host!.querySelector(".chat-controls__reasoning-sweep")!.getAnimations()[0];
+  const firstSweep = sweep();
+  assert.isDefined(firstSweep);
   const first = feedback();
   assert.isDefined(first);
   expect(onThinkingSelect).not.toHaveBeenCalled();
   preview("2");
   expect(feedback()).toBe(first);
+  expect(sweep()).toBe(firstSweep);
   first.pause();
   first.currentTime = 150;
   preview("1");
@@ -392,16 +427,32 @@ it("plays Ultra feedback only when entering Ultra, including an uncommitted drag
   expect(host!.querySelector(".chat-controls__effort-value")!.getAnimations()).toHaveLength(0);
 });
 
-it("keeps keyboard changes on real effort levels when pointer input is continuous", async () => {
+it.each(["ltr", "rtl"])("aligns effort fill and keyboard steps in %s", async (direction) => {
   const levels = ["low", "high", "ultra"];
   let committed = "high";
+  const { input: paintInput } = await fixture(levels, committed);
+  host!.dir = direction;
+  const fill = host!.querySelector<HTMLElement>(".chat-controls__reasoning-fill")!;
+  const bounds = paintInput.getBoundingClientRect();
+  paintInput.style.pointerEvents = "none";
+  fill.style.pointerEvents = "auto";
+  expect(
+    [0.25, 0.75].map((position) =>
+      fill.contains(
+        document.elementFromPoint(bounds.x + bounds.width * position, bounds.y + bounds.height / 2),
+      ),
+    ),
+  ).toEqual(direction === "rtl" ? [false, true] : [true, false]);
+  paintInput.style.pointerEvents = "";
+  fill.style.pointerEvents = "";
   for (const { key, expected } of [
-    { key: "ArrowRight", expected: "ultra" },
-    { key: "ArrowLeft", expected: "high" },
+    { key: direction === "rtl" ? "ArrowLeft" : "ArrowRight", expected: "ultra" },
+    { key: direction === "rtl" ? "ArrowRight" : "ArrowLeft", expected: "high" },
     { key: "Home", expected: "low" },
     { key: "End", expected: "ultra" },
   ]) {
     const { input, onThinkingSelect } = await fixture(levels, committed);
+    host!.dir = direction;
     input.focus();
     await userEvent.keyboard(`{${key}}`);
     expect(onThinkingSelect).toHaveBeenCalledExactlyOnceWith(expected, "effort-preview");

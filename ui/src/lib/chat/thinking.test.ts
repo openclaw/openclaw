@@ -169,6 +169,26 @@ it("normalizes canonical Ultra command input", () => {
   expect(resolveThinkingLevelInput("ultra", session, undefined)).toBe("ultra");
 });
 
+it("keeps confirmed levels in order and puts advertised Ultra last exactly once", () => {
+  const thinkingLevels = ["ultra", "high", "medium", "ultra"].map((id) => ({ id, label: id }));
+  const state = select({ session: { thinkingLevels, thinkingDefault: "high" } });
+  expect(state.options.map(({ value }) => value)).toEqual(["high", "medium", "ultra"]);
+  expect(state.selection).toMatchObject({ source: "default", value: "high", index: 0 });
+});
+
+it("offers Default for Ultra-only and fallback-only lists without changing the inherited level", () => {
+  const ultra = { id: "ultra", label: "Ultra" };
+  const route = (thinkingDefault: string, thinkingLevels = [ultra]) =>
+    select({ session: { thinkingLevels, thinkingDefault } });
+  const inherited = route("medium");
+  expect(inherited.options.map(({ value }) => value)).toEqual(["", "ultra"]);
+  expect(inherited.inherited.value).toBe("medium");
+  expect(inherited.selection).toMatchObject({ index: 0, displayLabel: "Default" });
+  expect(route("ultra").selection).toMatchObject({ index: 1, value: "ultra" });
+  const fallback = [{ ...ultra, fallback: true }];
+  expect(route("medium", fallback).options).toEqual([{ value: "", label: "Default" }]);
+});
+
 it("does not promote an unsupported persisted Ultra override into a slider stop", () => {
   const state = select({
     sessionsResult: roster({

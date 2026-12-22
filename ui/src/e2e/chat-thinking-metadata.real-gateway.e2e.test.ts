@@ -56,12 +56,15 @@ async function expectSendEnabled(page: Page) {
 async function expectUnselectedUltraChoice(page: Page, currentValue: "" | "off") {
   const control = page.locator('[data-chat-thinking-select="true"]');
   expect(await control.getAttribute("data-chat-thinking-value")).toBe(currentValue);
-  expect(await control.textContent()).toContain(currentValue === "off" ? "Off" : "Unknown");
+  expect(await control.textContent()).toContain(currentValue === "off" ? "Off" : "Default");
   await control.click();
-  const ultra = page.locator('[data-chat-thinking-option="ultra"]');
-  await ultra.waitFor({ state: "visible" });
-  expect(await page.locator("[data-chat-thinking-option]").count()).toBe(1);
-  expect(await ultra.getAttribute("aria-pressed")).toBe("false");
+  const slider = page.getByRole("slider", { name: "Effort" });
+  await slider.waitFor({ state: "visible" });
+  expect(await slider.getAttribute("data-chat-thinking-values")).toBe("default,ultra");
+  expect(await slider.getAttribute("aria-valuetext")).toBe(
+    currentValue === "off" ? "Off" : "Default",
+  );
+  expect(await slider.inputValue()).toBe("0");
   await control.click();
 }
 
