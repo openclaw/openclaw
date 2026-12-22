@@ -55,7 +55,8 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
           selected.entry.pendingShellCalls.calls.some(
             (call) => call.key === expectedState.pendingShellCall?.key,
           ))) &&
-        selected.entry.abortedLastRun === expectedState.abortedLastRun &&
+        // Recovery clears this flag and a run start writes false; both mean "not aborted".
+        (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
         (expectedState.pendingFinalDelivery === undefined ||
           isDeepStrictEqual(
             selected.entry.pendingFinalDelivery,
