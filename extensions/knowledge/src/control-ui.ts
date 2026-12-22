@@ -546,6 +546,7 @@ export default defineControlUiPlugin({
           toolbar.replaceChildren();
           ++s.suggestGeneration;
           clearTimeout(s.timer);
+          s.timer = undefined;
           if (
             s.selectedId ||
             s.tab === "settings" ||
