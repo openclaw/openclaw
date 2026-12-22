@@ -126,17 +126,17 @@ function extractComparableText(
       }
     }
   }
-  if (parts.length === 0) {
-    return { hasCliImageMentions: false };
-  }
-  const rawText = parts.join("\n");
-  const joined = rawText.trim();
-  if (!joined) {
-    return { hasCliImageMentions: false };
-  }
   const meta = asOptionalRecord(record["__openclaw"]);
   const isClaudeImport =
     imported && role === "user" && normalizeOptionalString(meta?.importedFrom) === "claude-cli";
+  const storedImageTurnKey = isClaudeImport
+    ? normalizeOptionalString(meta?.cliImageTurnKey)
+    : undefined;
+  const rawText = parts.join("\n");
+  const joined = rawText.trim();
+  if (!joined) {
+    return { hasCliImageMentions: false, cliImageTurnKey: storedImageTurnKey };
+  }
   const stripResult = isClaudeImport
     ? stripTrailingCliImageMentions(joined)
     : { text: joined, stripped: false };
@@ -154,14 +154,12 @@ function extractComparableText(
     withoutDriftNote !== rawText
       ? normalizeText(stripTrailingCliImageMentions(withoutDriftNote.trim()).text)
       : undefined;
-  const storedImageTurnKey = normalizeOptionalString(meta?.cliImageTurnKey);
   const hasPromptImageRefs =
     !imported && role === "user" && detectImageReferences(joined).length > 0;
   return {
     hasCliImageMentions: stripResult.stripped,
-    cliImageTurnKey: isClaudeImport
-      ? (storedImageTurnKey ?? (stripResult.stripped ? readCliImageTurnContext(joined) : undefined))
-      : undefined,
+    cliImageTurnKey:
+      storedImageTurnKey ?? (stripResult.stripped ? readCliImageTurnContext(joined) : undefined),
     ...(hasPromptImageRefs ? { hasPromptImageRefs } : {}),
     ...(normalized ? { text: normalized } : {}),
     ...(driftNoteText ? { driftNoteText } : {}),

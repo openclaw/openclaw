@@ -445,6 +445,7 @@ it("filters main aliases without comparing each chat to every agent", async () =
       result: owner.sessionData.sessionsResult,
       compareSessions: () => 0,
       resolveAttention: owner.resolveSessionAttention,
+      route: { sessionKey: "", activeKey: null, stable: false },
     });
     expect(projected.map((item) => item.key)).toEqual([chat.key, work.key]);
     expect(compare).not.toHaveBeenCalledWith(work.key, key("main"));
@@ -473,6 +474,7 @@ it("does not prepare unreachable worker keys for single-agent root promotion", a
       agentIds: ["main"],
       compareSessions: () => 0,
       resolveAttention: owner.resolveSessionAttention,
+      route: { sessionKey: "", activeKey: null, stable: false },
     });
     expect(projected.map((item) => item.key)).toEqual([visible.key]);
     expect(normalize.mock.calls.filter(([value]) => value === worker.key)).toHaveLength(0);
@@ -491,6 +493,7 @@ async function restoreCachedRows(
   rows: GatewaySessionRow[],
   section: Omit<SidebarSnapshotModel["sections"][number], "id" | "rows" | "renderHeader">,
   grouping?: SidebarSnapshotModel["grouping"],
+  id: "ungrouped" | "work" = "ungrouped",
 ) {
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
   vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
@@ -501,7 +504,8 @@ async function restoreCachedRows(
     grouping,
     sections: [
       {
-        id: "ungrouped",
+        id,
+        work: id === "work",
         rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
         renderHeader: false,
         ...section,
@@ -514,6 +518,90 @@ async function restoreCachedRows(
 }
 
 describe("sidebar projection memo", () => {
+  it("switches between listed sessions with one shared zone build and no projection or row-key work", async () => {
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      session(`row-${index}`, { updatedAt: 100 - index }),
+    );
+    const { sidebar, row } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, { activeRouteId: "chat", sessionKey: key("row-0") });
+    const readAll = () => {
+      const navigation = sidebar.getSessionNavigationState();
+      sidebar.zonedVisibleSections(sidebar.selectedAgentSessionRows(navigation));
+      sidebar.sessionProjection.visibleTree(sidebar.visibleSessionRowsInOrder(), sidebar);
+      sidebar.childSessionParents();
+      sidebar.readSessionPullRequestRows();
+    };
+    readAll();
+    const sections = vi.spyOn(sidebar.sessionProjection, "project");
+    const zones = vi.spyOn(owner, "reconciledSidebarZone");
+    const parses = vi.spyOn(sessionKeys, "parseAgentSessionKey");
+    // Row flag lookups by key: only the rows leaving and entering the route read theirs.
+    const flagReads: string[] = [];
+    const flags = owner.routeFlags;
+    owner.routeFlags = new Proxy(flags, {
+      get(target, property) {
+        if (typeof property === "string") {
+          flagReads.push(property);
+        }
+        return Reflect.get(target, property);
+      },
+    });
+    onTestFinished(() => {
+      owner.routeFlags = flags;
+    });
+    const changed = new Set<string>();
+    const collect = (records: MutationRecord[]) => {
+      for (const record of records) {
+        const target =
+          record.target instanceof Element ? record.target : record.target.parentElement;
+        const owned = target?.closest("[data-session-key]")?.getAttribute("data-session-key");
+        if (owned) {
+          changed.add(owned);
+        }
+      }
+    };
+    const observer = new MutationObserver(collect);
+    observer.observe(sidebar.hostElement, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: true,
+    });
+    onTestFinished(() => observer.disconnect());
+    for (const [from, to] of [
+      ["row-0", "row-5"],
+      ["row-5", "row-1"],
+    ] as const) {
+      projectRows.mockClear();
+      sections.mockClear();
+      zones.mockClear();
+      parses.mockClear();
+      flagReads.length = 0;
+      changed.clear();
+      // The shell clears the key while the destination route loads, then sets it.
+      await update(sidebar, { sessionKey: "" });
+      readAll();
+      expect(sidebar.hostElement.querySelector("[aria-current=page]")).toBeNull();
+      await update(sidebar, { sessionKey: key(to) });
+      readAll();
+      await waitForSolid(() =>
+        expect(row(key(to))?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+      );
+      collect(observer.takeRecords());
+      expect(projectRows).not.toHaveBeenCalled();
+      expect(sections).not.toHaveBeenCalled();
+      // One shared zone build per route change; it finds the zone unchanged, so no reader reruns.
+      expect(zones.mock.calls.length).toBeLessThanOrEqual(2);
+      // The route key itself is resolved once; no listed row's key is parsed.
+      expect(parses.mock.calls.filter(([value]) => value !== key(to))).toEqual([]);
+      expect([...changed].toSorted()).toEqual([key(from), key(to)].toSorted());
+      expect(new Set(flagReads)).toEqual(new Set([key(from), key(to)]));
+      expect(row(key(to))?.querySelector("[aria-current=page]") ?? null).not.toBeNull();
+      expect(row(key(from))?.querySelector("[aria-current=page]")).toBeNull();
+    }
+  });
+
   it("does not reclassify the held roster when selecting another visible root", async () => {
     const first = session("first-root", { updatedAt: 3 });
     const second = session("second-root", { updatedAt: 2 });
@@ -525,7 +613,7 @@ describe("sidebar projection memo", () => {
       for (const selected of [second, first]) {
         sidebar.sessionKey = selected.key;
         const navigation = sidebar.getSessionNavigationState();
-        expect(navigation.activeRowKey).toBe(selected.key);
+        expect(sidebar.sidebarRouteSelection().activeKey).toBe(selected.key);
         expect(navigation.visibleSessionRows.map((row) => row.key)).toEqual([
           first.key,
           second.key,
@@ -646,6 +734,108 @@ describe("sidebar projection memo", () => {
     );
   });
 
+  it("marks the destination after leaving an unlisted session through a loading route", async () => {
+    const rows = [session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    const unlisted = "agent:main:dashboard:unlisted";
+    await update(sidebar, { activeRouteId: "chat", sessionKey: unlisted });
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionKey: rows[0]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[0]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(sidebar.getSessionNavigationState().routeOnlyRow).toBeUndefined();
+    expect(row(unlisted)).toBeNull();
+  });
+
+  it("drops a hidden row opened directly once its route loads another session", async () => {
+    const job = session("cron:weekly");
+    const rows = [job, session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionKey: rows[1]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[1]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(row(job.key)).toBeNull();
+  });
+
+  it("drops a hidden row opened directly when its route settles on a notice", async () => {
+    const job = session("cron:weekly");
+    const { sidebar, row } = await mount([job, session("listed")]);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await waitForSolid(() => expect(row(job.key)).toBeNull());
+  });
+
+  it("keeps a listed session's rows while its route loads", async () => {
+    const rows = [session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { activeRouteId: "chat", sessionKey: rows[0]!.key });
+    const listed = row(rows[0]!.key);
+    await update(sidebar, { sessionKey: "" });
+    expect(row(rows[0]!.key)).toBe(listed);
+    expect(sidebar.hostElement.querySelector("[aria-current=page]")).toBeNull();
+  });
+
+  it("drops a held job row when scheduled jobs are hidden while its route loads", async () => {
+    const job = session("cron:weekly");
+    const rows = [job, session("listed"), session("other")];
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, { sessionsShowCron: true });
+    await update(sidebar, { activeRouteId: "chat", sessionKey: job.key });
+    expect(row(job.key)).not.toBeNull();
+    await update(sidebar, { sessionKey: "" });
+    await update(sidebar, { sessionsShowCron: false });
+    await update(sidebar, { sessionKey: rows[1]!.key });
+    await waitForSolid(() =>
+      expect(row(rows[1]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+    );
+    expect(row(job.key)).toBeNull();
+  });
+
+  it.each([false, true])(
+    "restores the page window after leaving a row opened past it (through loading: %s)",
+    async (throughLoading) => {
+      const rows = Array.from({ length: 40 }, (_, index) =>
+        session(`row-${index + 1}`, { updatedAt: 100 - index }),
+      );
+      const { sidebar, row } = await mount(rows);
+      const owner = getAppSidebarOwner(sidebar.hostElement)!;
+      setSessionsGrouping(owner.sessionOrganizer, "none");
+      await update(sidebar, { activeRouteId: "chat", sessionKey: rows[39]!.key });
+      await waitForSolid(() => expect(row(rows[39]!.key)).not.toBeNull());
+      expect(row(rows[29]!.key)).toBeNull();
+      if (throughLoading) {
+        await update(sidebar, { sessionKey: "" });
+      }
+      await update(sidebar, { sessionKey: rows[0]!.key });
+      await waitForSolid(() =>
+        expect(row(rows[0]!.key)?.querySelector("[aria-current=page]") ?? null).not.toBeNull(),
+      );
+      expect(row(rows[29]!.key)).not.toBeNull();
+      expect(row(rows[39]!.key)).not.toBeNull();
+    },
+  );
+
+  it("keeps the shared zone parked while navigation is hidden", async () => {
+    const rows = [session("first"), session("second")];
+    const { sidebar, publish } = await mount(rows);
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    await update(sidebar, { activeRouteId: "chat", sessionKey: rows[0]!.key });
+    const zones = vi.spyOn(owner, "reconciledSidebarZone");
+    await update(sidebar, { navigationVisible: false });
+    zones.mockClear();
+    publish([{ ...rows[0]!, label: "Renamed" }, rows[1]!]);
+    await update(sidebar, {});
+    expect(zones).not.toHaveBeenCalled();
+    await update(sidebar, { navigationVisible: true });
+    await waitForSolid(() => expect(zones).toHaveBeenCalled());
+  });
+
   it("reuses the forest when switching explicitly pinned system rows", async () => {
     const pins = ["first-pin", "second-pin"].map((name) =>
       session(name, { createdActor: { type: "system", id: "test-system" } }),
@@ -738,6 +928,24 @@ describe("sidebar projection memo", () => {
     expect(enumerate).not.toHaveBeenCalled();
   });
 
+  it("refreshes collapsed Other when a background wait starts and ends", async () => {
+    const chat = session("background", { hasActiveRun: false });
+    const peer = session("peer", { category: "Planning" });
+    const { sidebar, publish } = await mount([chat, peer]);
+    const other = sidebar.querySelector('[data-session-section="ungrouped"]')!;
+    other.querySelector<HTMLButtonElement>(".sidebar-session-group-toggle")!.click();
+    await settleLitElement(sidebar);
+    const dot = () => other.querySelector(".sidebar-session-group-running");
+    expect(dot()).toBeNull();
+    publish([{ ...chat, yieldWaitReasons: ["background-command"] }, peer]);
+    await vi.waitFor(() => expect(dot()).not.toBeNull());
+    const toggle = other.querySelector(".sidebar-session-group-toggle");
+    expect(toggle?.getAttribute("aria-description")).toBe("Active run");
+    publish([chat, peer]);
+    await vi.waitFor(() => expect(dot()).toBeNull());
+    expect(toggle?.hasAttribute("aria-description")).toBe(false);
+  });
+
   it("shares one cached row graph between navigation, geometry and badge consumers", async () => {
     const target = session("shared-cached-row", { unread: true });
     const mounted = await mount([target]);
@@ -754,43 +962,33 @@ describe("sidebar projection memo", () => {
     expect(badgeRow()).toBe(navigationRow);
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
     await update(sidebar, { activeRouteId: "chat", sessionKey: target.key });
-    const selected = owner.findSidebarMenuSessionByKey(target.key);
-    expect(selected?.visuallyActive).toBe(true);
-    expect(badgeRow()).toBe(selected);
-    expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(selected);
+    // The route marks the row at render time; every consumer keeps the same row.
+    expect(owner.sidebarRouteSelection().highlightedKey).toBe(target.key);
+    expect(owner.findSidebarMenuSessionByKey(target.key)).toBe(navigationRow);
+    expect(badgeRow()).toBe(navigationRow);
+    expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
   });
 
-  it("fulfills a cached disclosure across a smaller live window", async () => {
-    const rows = Array.from({ length: 120 }, (_, index) =>
-      session("row-" + index, { updatedAt: 120 - index }),
+  it("keeps saved Coding rows readable without paging a retired section", async () => {
+    const rows = Array.from({ length: 45 }, (_, i) =>
+      session(`saved-${i}`, { updatedAt: 100 - i }),
     );
-    const mounted = await mount(rows.slice(0, 60));
-    const { sidebar, sessions } = mounted;
-    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
-    sessions.publishList({ result: first });
-    sessions.refresh.mockImplementation(async (options) => {
-      const offset = options?.offset ?? 0;
-      if (!offset) {
-        return;
-      }
-      const loaded = rows.slice(0, offset + 15);
-      sessions.publishList({
-        result: {
-          ...first,
-          sessions: loaded,
-          count: loaded.length,
-          nextOffset: loaded.length,
-          totalCount: rows.length,
-          hasMore: loaded.length < rows.length,
-        },
-      });
-    });
+    const mounted = await mount(rows);
+    const { sidebar } = mounted;
     const owner = await restoreCachedRows(
       mounted,
-      rows.slice(0, 75),
-      { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+      rows.slice(0, 15),
+      { totalRowCount: 45, visibleRowCount: 15, visibleLimit: 15, collapsedVisibleRowCount: 15 },
       "category",
+      "work",
     );
+    const saved = sidebar.querySelector('[data-session-section="work"]');
+    expect(saved?.querySelectorAll(".sidebar-recent-session")).toHaveLength(15);
+    expect(saved?.querySelector('[aria-label="Show more"]')).toBeNull();
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(sidebar);
+    expect(sidebar.querySelector('[data-session-section="work"]')).toBeNull();
     const more = await vi.waitFor(() => {
       const button = sidebar.querySelector<HTMLButtonElement>(
         '[data-session-section="ungrouped"] button[aria-label="Show more"]',
@@ -799,15 +997,79 @@ describe("sidebar projection memo", () => {
       return button!;
     });
     more.click();
-    owner.releaseSidebarSnapshot();
-    owner.invalidate();
-    await vi.waitFor(() =>
-      expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
-    );
-    expect(
-      sessions.refresh.mock.calls.flatMap(([options]) => (options?.offset ? [options.offset] : [])),
-    ).toEqual([60, 75]);
+    await vi.waitFor(() => expect(mounted.row(rows[29]!.key)).not.toBeNull());
   });
+
+  it("does not page a collapsed group absent from the live roster", async () => {
+    const { sidebar, sessions } = await mount([session("other")]);
+    sessions.publishList({
+      result: { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 1 },
+    });
+    const owner = getAppSidebarOwner(sidebar.hostElement)!;
+    const id = "category:Archived";
+    owner.sessionOrganizer.collapsedSessionSections = new Set([id]);
+    owner.setVisibleSessionLimit(id, 30);
+    sessions.refresh.mockClear();
+    await owner.loadMoreSidebarSessions(new Set([id]));
+    expect(sessions.refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    "fulfills a cached disclosure across a smaller live window (stale collapse: %s)",
+    async (stale) => {
+      const rows = Array.from({ length: 120 }, (_, index) =>
+        session("row-" + index, { updatedAt: 120 - index }),
+      );
+      const mounted = await mount(rows.slice(0, 60));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
+      sessions.publishList({ result: first });
+      sessions.refresh.mockImplementation(async (options) => {
+        const offset = options?.offset ?? 0;
+        if (!offset) {
+          return;
+        }
+        const loaded = rows.slice(0, offset + 15);
+        sessions.publishList({
+          result: {
+            ...first,
+            sessions: loaded,
+            count: loaded.length,
+            nextOffset: loaded.length,
+            totalCount: rows.length,
+            hasMore: loaded.length < rows.length,
+          },
+        });
+      });
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, 75),
+        { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+        "category",
+      );
+      const more = await vi.waitFor(() => {
+        const button = sidebar.querySelector<HTMLButtonElement>(
+          '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      if (stale) {
+        owner.sessionOrganizer.collapsedSessionSections = new Set(["ungrouped"]);
+      }
+      more.click();
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
+      );
+      expect(
+        sessions.refresh.mock.calls.flatMap(([options]) =>
+          options?.offset ? [options.offset] : [],
+        ),
+      ).toEqual([60, 75]);
+    },
+  );
 
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
@@ -980,7 +1242,7 @@ describe("sidebar projection memo", () => {
     try {
       await settleLitElement(sidebar);
       expect(sidebar.getRouteSessionKey()).toBe(created.key);
-      expect(sidebar.findSidebarSessionByKey(old.key)?.visuallyActive).toBe(false);
+      expect(sidebar.sidebarRouteSelection().highlightedKey).toBeNull();
       expect(sidebar.querySelector(".skeleton")).toBeNull();
       expect(row(created.key)).toBeNull();
       creation.admitted = true;
@@ -1028,7 +1290,7 @@ describe("sidebar projection memo", () => {
     const secondRow = row(second.key);
     describeState.mockClear();
     await update(sidebar, { activeRouteId: "chat", sessionKey: first.key });
-    expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(true);
+    expect(sidebar.sidebarRouteSelection().highlightedKey).toBe(first.key);
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     const owner = getAppSidebarOwner(sidebar.hostElement)!;
     projectRows.mockClear();
@@ -1041,8 +1303,8 @@ describe("sidebar projection memo", () => {
     expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
     await update(sidebar, { sessionKey: second.key });
     expect(projectRows).not.toHaveBeenCalled();
-    expect(sidebar.findSidebarSessionByKey(first.key)?.visuallyActive).toBe(false);
-    expect(sidebar.findSidebarSessionByKey(second.key)?.visuallyActive).toBe(true);
+    expect(sidebar.sidebarRouteSelection().highlightedKey).toBe(second.key);
+    expect(row(first.key)?.querySelector("a")?.getAttribute("aria-current")).toBeNull();
     expect(row(first.key)).toBe(firstRow);
     expect(row(second.key)).toBe(secondRow);
     expect(firstRow?.querySelector("a")?.getAttribute("aria-current")).toBeNull();

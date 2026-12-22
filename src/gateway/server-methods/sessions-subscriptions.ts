@@ -156,6 +156,7 @@ export const sessionSubscriptionHandlers: GatewayRequestHandlers = {
             | { ok: false; error: NonNullable<Parameters<RespondFn>[2]> }
             | undefined;
           if (params.initialHistory) {
+            mark?.("initialHistory");
             const unavailable = errorShape(
               ErrorCodes.UNAVAILABLE,
               "initial chat history unavailable",

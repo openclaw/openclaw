@@ -1534,6 +1534,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       );
       assert(prepared);
       const payload = prepared.ctxPayload;
+      expect(replies).toHaveBeenCalledTimes(2);
       expect(payload.ThreadStarterBody).toBe(mpim ? "starter from mpim" : undefined);
       const history = payload.ThreadHistoryBody;
       const reused = payload.ThreadHistoryBodyForReusedSession;
@@ -1564,6 +1565,17 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(reused.body).toContain(rootText);
           expect(reused.body).toContain("unseen discussion");
           expect(reused.body).not.toContain(followUpText);
+          if (historyKind === "unseen") {
+            const { invalidateSlackThreadStarter } = await import("../thread.js");
+            await invalidateSlackThreadStarter({
+              channelId: "D123",
+              threadTs: rootTs,
+              workspaceScope: { accountId: ctx.accountId, teamId: ctx.teamId },
+            });
+            replies.mockResolvedValue({ messages: [{ ...root, text: "corrected opener" }] });
+            const latest = await prepared.readQueuedThreadStarter?.(new AbortController().signal);
+            expect(latest?.body).toBe(reused.body.replace(rootText, "corrected opener"));
+          }
         } else if (
           historyKind === "no-usable-history" ||
           historyKind === "unchanged-window" ||
@@ -1572,7 +1584,6 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           expect(payload).not.toHaveProperty("ThreadHistoryBodyForReusedSession");
         }
       }
-      expect(replies).toHaveBeenCalledTimes(2);
     },
   );
 

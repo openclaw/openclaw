@@ -806,6 +806,22 @@ describe("runSetupWizard", () => {
     },
   );
 
+  it("keeps the old workspace if creation fails after confirmation", async () => {
+    const current = await makeCaseDir("fleet-current-");
+    const workspace = path.join(current, "next");
+    readInitialConfig({
+      agents: { defaults: { workspace: current }, entries: { main: {} } },
+    });
+    const confirm = async () => {
+      await fs.writeFile(workspace, "occupied");
+      return true;
+    };
+    await expect(
+      runWizard({ workspace }, createRuntime(), buildWizardPrompter({ confirm })),
+    ).rejects.toMatchObject({ code: "EEXIST" });
+    expect(persistedWizardConfigs()).toEqual([]);
+  });
+
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
       ...config,

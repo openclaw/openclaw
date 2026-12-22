@@ -139,9 +139,10 @@ function routesSharePeer(left?: OutboundSessionRoute | null, right?: OutboundSes
   return Boolean(
     left &&
     right &&
-    left.baseSessionKey === right.baseSessionKey &&
-    left.peer.kind === right.peer.kind &&
-    left.peer.id === right.peer.id,
+    left.peer.id === right.peer.id &&
+    ((left.baseSessionKey === right.baseSessionKey && left.peer.kind === right.peer.kind) ||
+      (left.peer.kind === "group" && right.peer.kind === "channel") ||
+      (left.peer.kind === "channel" && right.peer.kind === "group")),
   );
 }
 
@@ -544,21 +545,33 @@ export async function resolveDeliveryTarget(
     toCandidate = routeTo;
   }
   let canUseSessionThread = false;
-  if (options?.inheritSessionThread !== false && isNonEmptyThreadId(resolved.threadId)) {
-    if (explicitTo) {
-      const lastTo = resolved.lastTo;
-      const lastRoute =
-        lastTo && resolved.lastChannel === channel
+  if (
+    options?.inheritSessionThread !== false &&
+    isNonEmptyThreadId(resolved.threadId) &&
+    resolved.lastChannel === channel
+  ) {
+    const defaultAccountId =
+      !resolved.lastAccountId || !accountId
+        ? deliveryTargetRuntime.resolveChannelDefaultAccountIdForDelivery({ cfg, channel, agentId })
+        : undefined;
+    if (
+      normalizeAccountId(resolved.lastAccountId ?? defaultAccountId) ===
+      normalizeAccountId(accountId ?? defaultAccountId)
+    ) {
+      if (explicitTo) {
+        const lastTo = resolved.lastTo;
+        const lastRoute = lastTo
           ? await resolveRoute({
               accountId: resolved.lastAccountId ?? accountId,
               target: lastTo,
               threadId: resolved.lastThreadId,
             })
           : null;
-      canUseSessionThread = routesSharePeer(route, lastRoute);
-    } else {
-      canUseSessionThread =
-        resolved.channel === resolved.lastChannel && resolved.to === resolved.lastTo;
+        canUseSessionThread = routesSharePeer(route, lastRoute);
+      } else {
+        canUseSessionThread =
+          resolved.channel === resolved.lastChannel && resolved.to === resolved.lastTo;
+      }
     }
   }
   const threadId =

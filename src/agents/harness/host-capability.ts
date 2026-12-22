@@ -20,6 +20,7 @@ import {
   withPluginRuntimeGatewayRequestScope,
 } from "../../plugins/runtime/gateway-request-scope.js";
 import { warnPluginSdkDeprecation } from "../../plugins/sdk-deprecation.js";
+import { readCommittedSteeredInputs } from "../../sessions/reply-operation-steered-input.js";
 import { bindUserTurnTranscriptAnnotation } from "../../sessions/user-turn-transcript-annotation.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { isDeeplyFrozenPlainData } from "../../shared/immutable-data.js";
@@ -63,7 +64,7 @@ import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
 import { createRuntimeToolMatcher } from "../tool-policy-match.js";
 import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
-import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { canReadInstalledSkills, copyToolGrant } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import {
@@ -185,8 +186,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     if (loopbackAttempt.skipPreparedUserTurnMessage || loopbackAttempt.trigger === "memory") {
       return [];
     }
-    const message = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
-    return message ? [message] : [];
+    const opener = loopbackAttempt.userTurnTranscriptRecorder?.getPersistedMessage?.();
+    return [
+      ...(opener ? [opener] : []),
+      ...readCommittedSteeredInputs(loopbackAttempt.replyOperation),
+    ];
   };
   const callerSource = {
     agentId: attempt.agentId,
@@ -297,7 +301,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     requiredRoot: requiredWorkspace?.root,
     readable:
       attempt.operation !== "settled-tool-finalization" &&
-      (!attempt.toolExecutionAllow || isToolExecutionAllowed(attempt.toolExecutionAllow, "read")),
+      canReadInstalledSkills(attempt.toolExecutionAllow),
     assertCurrent: assertActive,
   });
   const preparedRunEnvironment = prepareAgentHarnessEnvironment({

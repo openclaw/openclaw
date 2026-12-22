@@ -8,7 +8,7 @@ title: "Policy findings, repair, and exit codes"
 sidebarTitle: "Findings and repair"
 ---
 
-Interpreting a policy finding, repairing it, and the exit codes. Part of the [`openclaw policy`](/cli/policy) reference.
+What each policy finding means, and what can be repaired automatically. Part of the [`openclaw policy`](/cli/policy) reference.
 
 ## Findings
 
@@ -72,8 +72,8 @@ Interpreting a policy finding, repairing it, and the exit codes. Part of the [`o
 | `policy/secrets-insecure-provider`                       | A secret provider opts into insecure posture when policy denies it.               |
 | `policy/auth-profile-invalid-metadata`                   | A config auth profile is missing valid provider or mode metadata.                 |
 | `policy/auth-profile-unapproved-mode`                    | A config auth profile mode is outside the policy allowlist.                       |
-| `policy/exec-approvals-missing`                          | Policy requires the SQLite exec approvals document, but its row is missing.       |
-| `policy/exec-approvals-invalid`                          | The configured SQLite exec approvals document cannot be parsed.                   |
+| `policy/exec-approvals-missing`                          | Policy requires exec approvals, but none are stored.                              |
+| `policy/exec-approvals-invalid`                          | The stored exec approvals cannot be parsed.                                       |
 | `policy/exec-approvals-default-security-unapproved`      | Exec approval defaults use a security mode outside the policy allowlist.          |
 | `policy/exec-approvals-agent-security-unapproved`        | A per-agent effective exec approval security mode is outside the allowlist.       |
 | `policy/exec-approvals-auto-allow-skills-enabled`        | An exec approval agent implicitly auto-allows skill CLIs when policy denies it.   |
@@ -85,12 +85,7 @@ Interpreting a policy finding, repairing it, and the exit codes. Part of the [`o
 | `policy/tools-missing-owner`                             | A governed tool declaration is missing owner metadata.                            |
 | `policy/tools-unknown-sensitivity-token`                 | A governed tool declaration uses an unknown sensitivity value.                    |
 
-A finding can include both `target` (the observed workspace thing that does
-not conform) and `requirement` (the authored rule that made it a finding).
-Both are `oc://` address strings, but the field names describe policy
-role rather than address format.
-
-Example findings:
+Example:
 
 ```json
 {
@@ -106,156 +101,13 @@ Example findings:
 }
 ```
 
-```json
-{
-  "checkId": "policy/tools-missing-risk-level",
-  "severity": "error",
-  "message": "AGENTS.md tool 'deploy' has no explicit risk classification.",
-  "source": "policy",
-  "path": "AGENTS.md",
-  "line": 12,
-  "ocPath": "oc://AGENTS.md/tools/deploy",
-  "target": "oc://AGENTS.md/tools/deploy",
-  "requirement": "oc://policy.jsonc/tools/requireMetadata"
-}
-```
-
-```json
-{
-  "checkId": "policy/mcp-unapproved-server",
-  "severity": "error",
-  "message": "MCP server 'remote' is not in the policy allowlist.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/mcp/servers/remote",
-  "target": "oc://openclaw.config/mcp/servers/remote",
-  "requirement": "oc://policy.jsonc/mcp/servers/allow"
-}
-```
-
-```json
-{
-  "checkId": "policy/models-unapproved-provider",
-  "severity": "error",
-  "message": "Model ref 'anthropic/claude-sonnet-4.7' uses unapproved provider 'anthropic'.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/agents/defaults/model/fallbacks/#0",
-  "target": "oc://openclaw.config/agents/defaults/model/fallbacks/#0",
-  "requirement": "oc://policy.jsonc/models/providers/allow"
-}
-```
-
-```json
-{
-  "checkId": "policy/network-private-access-enabled",
-  "severity": "error",
-  "message": "Network setting 'browser-private-network' allows private-network access.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/browser/ssrfPolicy/dangerouslyAllowPrivateNetwork",
-  "target": "oc://openclaw.config/browser/ssrfPolicy/dangerouslyAllowPrivateNetwork",
-  "requirement": "oc://policy.jsonc/network/privateNetwork/allow"
-}
-```
-
-```json
-{
-  "checkId": "policy/gateway-non-loopback-bind",
-  "severity": "error",
-  "message": "Gateway bind setting 'gateway-bind' permits non-loopback exposure.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/gateway/bind",
-  "target": "oc://openclaw.config/gateway/bind",
-  "requirement": "oc://policy.jsonc/gateway/exposure/allowNonLoopbackBind"
-}
-```
-
-```json
-{
-  "checkId": "policy/gateway-node-command-denied",
-  "severity": "error",
-  "message": "Gateway node command 'system.run' is denied by policy but not denied by OpenClaw config.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/gateway/nodes/commands/deny",
-  "target": "oc://openclaw.config/gateway/nodes/commands/deny",
-  "requirement": "oc://policy.jsonc/gateway/nodes/denyCommands",
-  "fixHint": "Add 'system.run' to gateway.nodes.commands.deny or update policy after review."
-}
-```
-
-```json
-{
-  "checkId": "policy/agents-workspace-access-denied",
-  "severity": "error",
-  "message": "agents.defaults sandbox workspaceAccess 'rw' is not allowed by policy.",
-  "source": "policy",
-  "path": "openclaw config",
-  "ocPath": "oc://openclaw.config/agents/defaults/sandbox/workspaceAccess",
-  "target": "oc://openclaw.config/agents/defaults/sandbox/workspaceAccess",
-  "requirement": "oc://policy.jsonc/agents/workspace/allowedAccess"
-}
-```
+`target` is the setting that does not conform. `requirement` is the rule it breaks. A finding in a file such
+as `AGENTS.md` also has a `line`.
 
 ## Repair
 
-`doctor --lint` and `policy check` are read-only.
-
-`doctor --fix` only edits policy-managed workspace settings when
-`workspaceRepairs` is explicitly enabled; otherwise checks report what they
-would repair and leave settings unchanged.
-
-Repair can disable channels denied by `channels.denyRules` and
-apply the automatic narrowing repairs listed below. Enable `workspaceRepairs`
-only after the policy file has been reviewed, because a valid rule can change
-workspace config:
-
-- set `tools.elevated.enabled=false` when a global policy forbids elevated tools
-- add missing required-deny tool ids to `tools.deny` or
-  `agents.entries.*.tools.deny` when policy requires those tools to be denied
-- set insecure `gateway.controlUi.*` toggles to `false`
-- set `gateway.mode=local` when policy denies remote gateway mode
-- set reported `gateway.http.endpoints.*.enabled` paths to `false` when policy
-  denies Gateway HTTP API endpoints
-- set reported channel ingress `groupPolicy` paths to `allowlist` when policy
-  denies open group ingress
-- set reported channel ingress `requireMention` paths to `true` when policy
-  requires group mentions
-- set `diagnostics.otel.captureContent=false`, or
-  `diagnostics.otel.captureContent.enabled=false` for object-form telemetry
-  capture settings, when policy denies telemetry content capture
-
-Scoped elevated-tools repairs are detect-only. Scoped data-handling repairs are
-also skipped when the finding reports shared telemetry config, because changing
-the shared setting would affect more than the scoped policy target.
-
-`dataHandling.sensitiveLogging.requireRedaction` has no check and no repair.
-Sensitive log redaction is unconditional in OpenClaw, so nothing can report it
-as disabled. The key stays a supported policy rule: `openclaw policy` validates
-its shape, `openclaw policy compare` still requires a candidate policy to be at
-least as strict as the baseline for it, and `openclaw policy check` records the
-runtime invariant `oc://openclaw.invariant/logging/redaction` in the
-`dataHandling` evidence and attestation as proof the requirement is satisfied.
-
-Scoped required-deny repairs are skipped when the finding reports inherited
-root `tools.deny`, because adding the required tool to root config would affect
-more than the scoped policy target. Agent-local required-deny repairs can update
-the reported `agents.entries.*.tools.deny` path.
-
-Scoped channel ingress repairs are skipped when the finding reports inherited
-`channels.defaults.*`, because changing the shared channel default would affect
-more than the scoped policy target. Gateway HTTP URL-fetch allowlist findings
-remain manual because automatic repair cannot choose the correct endpoint URL
-allowlist values.
-
-Gateway bind and node-command findings stay review-required. When
-`policy/gateway-non-loopback-bind` or `policy/gateway-node-command-denied`
-can be mapped to a config path, `doctor --fix` reports the proposed
-`gateway.bind` or `gateway.nodes.commands.deny` change as skipped preview
-guidance. It does not apply the change, and the finding does not count as
-repaired until an operator reviews and updates config or policy.
+`policy check` and `doctor --lint` never change anything. `doctor --fix` repairs policy findings only when you
+turn on `workspaceRepairs`:
 
 ```jsonc
 {
@@ -270,6 +122,29 @@ repaired until an operator reviews and updates config or policy.
   },
 }
 ```
+
+<Warning>
+Review your policy file first. With this setting, a valid rule can turn off channels and tools.
+</Warning>
+
+| When policy                      | `doctor --fix` does this                                                    |
+| -------------------------------- | --------------------------------------------------------------------------- |
+| Denies a channel                 | Disables the channel.                                                       |
+| Forbids elevated tools (global)  | Sets `tools.elevated.enabled=false`.                                        |
+| Requires denied tools            | Adds them to `tools.deny` or `agents.entries.*.tools.deny`.                 |
+| Denies an insecure Control UI    | Sets the reported `gateway.controlUi.*` toggles to `false`.                 |
+| Denies remote Gateway mode       | Sets `gateway.mode=local`.                                                  |
+| Denies Gateway HTTP endpoints    | Sets the reported `gateway.http.endpoints.*.enabled` to `false`.            |
+| Denies open groups               | Sets the reported `groupPolicy` to `allowlist`.                             |
+| Requires group mentions          | Sets the reported `requireMention` to `true`.                               |
+| Denies telemetry content capture | Sets `diagnostics.otel.captureContent` (or its `enabled` field) to `false`. |
+
+You must fix everything else yourself, including:
+
+- Gateway bind and node-command findings. `doctor --fix` only shows the proposed `gateway.bind` or `gateway.nodes.commands.deny` change.
+- URL allowlists for Gateway HTTP requests.
+- Routing findings, because changing a binding can send private messages to another agent.
+- Scoped rules whose value comes from a shared setting, such as root `tools.deny` or `channels.defaults.*`, and all scoped elevated-tool rules.
 
 ## Exit codes
 

@@ -50,8 +50,9 @@ export function ChatRunFailureNotice(props: {
           <ChatRunFailureHeading
             repeatCount={props.repeatCount}
             waiting={Boolean(waiting())}
-            title={
-              <Show when={waiting()} fallback={props.title}>
+            title={props.title}
+            waitingTitle={
+              <Show when={waiting()}>
                 {(wait) => (
                   <Show
                     when={wait().resetAt - readVisibleTime(1_000) <= 60_000}
