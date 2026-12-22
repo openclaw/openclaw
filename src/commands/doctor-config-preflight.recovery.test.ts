@@ -128,7 +128,8 @@ it.for(["valid-truncation", "invalid-live-config"] as const)(
         ],
       });
       const live = JSON.stringify({
-        gateway: { mode: "local", port: input === "valid-truncation" ? 19202 : "invalid" },
+        gateway:
+          input === "valid-truncation" ? { port: 19202 } : { mode: "local", port: "invalid" },
       });
       await fs.writeFile(configPath, live);
       await using cache = createPluginCache();
@@ -195,7 +196,7 @@ it.for([
     if (candidate !== "last-good-only") {
       await fs.writeFile(`${configPath}.bak`, expected);
     }
-    const truncated = '{"gateway":{"mode":"local","port":19202}}\n';
+    const truncated = '{"gateway":{"port":19202}}\n';
     await fs.writeFile(configPath, truncated);
     const observed = await io.readConfigFileSnapshot();
     expect(observed.valid).toBe(true);
@@ -217,7 +218,7 @@ it.for([
         ? [
             {
               port: 19203,
-              trustedProxies: Array.from({ length: 6 }, (_, index) => `198.51.100.${index + 1}`),
+              trustedProxies: Array.from({ length: 7 }, (_, index) => `198.51.100.${index + 1}`),
             },
             { port: 19204, trustedProxies: undefined },
           ]
@@ -246,7 +247,9 @@ it.for([
       expect(
         readConfigHealthStateFromStore({ env: process.env, homedir: () => home, logger: console })
           .entries?.[configPath]?.lastObservedSuspiciousSignature,
-      ).toBe(`${reread.hash}:size-drop-vs-last-good:${baselineBytes}->${rejectedBytes}`);
+      ).toBe(
+        `${reread.hash}:size-drop-vs-last-good:${baselineBytes}->${rejectedBytes},gateway-mode-missing-vs-last-good`,
+      );
     }
     if (candidate === "newer-backup") {
       await fs.writeFile(`${configPath}.bak`, expected);
