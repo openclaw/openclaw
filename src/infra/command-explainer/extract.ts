@@ -269,6 +269,18 @@ function isCommandLikeNode(node: TreeSitterNode): boolean {
   );
 }
 
+const DYNAMIC_ASSIGNMENT_TARGETS = new Set([
+  "BASHPID",
+  "HISTCMD",
+  "LINENO",
+  "OPTIND",
+  "RANDOM",
+  "SRANDOM",
+  "PS4",
+  "PATH",
+  "HOME",
+]);
+
 function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
   if (node.type !== "variable_assignment") {
     return false;
@@ -277,9 +289,11 @@ function isDynamicStandaloneAssignment(node: TreeSitterNode): boolean {
   if (parentType === "command" || parentType === "declaration_command") {
     return false;
   }
+  const name = node.childForFieldName("name");
   const value = node.childForFieldName("value");
   return (
-    node.childForFieldName("name")?.type === "subscript" ||
+    name?.type !== "variable_name" ||
+    DYNAMIC_ASSIGNMENT_TARGETS.has(name.text) ||
     (value?.type === "array" &&
       value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
     node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0

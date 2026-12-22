@@ -44,6 +44,28 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
+  it.each([
+    "RANDOM='6+1'; true",
+    "bash -c 'SRANDOM=6+1; true'",
+    "OPTIND+=6+1; true",
+    "HISTCMD=6+1; true",
+    "BASHPID=6+1; true",
+    "LINENO=6+1; true",
+    String.raw`bash -xc 'PS4="trace-\$? "; true'`,
+    String.raw`dash -xc 'PS4="trace-\$? "; true'`,
+    "PATH=bin; bash -c true",
+    "HOME=alternate; true",
+  ])("does not authorize a special assignment through the next command: %s", async (command) => {
+    const result = await evaluate(command);
+    expect(result.allowlistSatisfied).toBe(false);
+    expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...result })).toBe(true);
+  });
+
+  it("keeps ordinary locals eligible for the allowlist", async () => {
+    const result = await evaluate("random='6+1'; home=$HOME; x=(one two); true");
+    expect(result.allowlistSatisfied).toBe(true);
+  });
+
   it.each(["\r", "\v", "\f"])(
     "requires approval for shell text containing %j",
     async (separator) => {

@@ -337,7 +337,9 @@ In allowlist mode:
 
 - Chains (`&&`, `||`, `;`) are allowed when every part is allowed.
 - Redirections and command substitution (`$()` and backticks) are not supported. For literal text, use single quotes.
-- `NAME=value cmd` never passes on the allowlist alone. Neither do assignments with `$((...))` or `${...}`.
+- The allowlist alone doesn’t cover `NAME=value cmd`, `NAME+=value cmd`, `$((...))`, `${...}`, subscripts, or keyed arrays.
+- Simple reads like `x=$HOME` and unkeyed arrays work.
+- Assignments to `PATH`, `HOME`, `PS4`, or shell integers like Bash’s `RANDOM` need separate permission.
 - The macOS app treats any command with shell syntax as not allowed, unless the shell itself is allowlisted.
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
