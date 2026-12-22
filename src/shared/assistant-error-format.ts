@@ -66,9 +66,11 @@ export function isProviderRefusalNoticeText(text: string): boolean {
   );
 }
 
+export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
+
 /** User-facing copy for the exact provider code; never use it for retry decisions. */
 export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
-  return errorCode === "cyber_policy" ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
+  return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
 }
 
 export function formatProviderRefusalText(message: {
