@@ -111,6 +111,52 @@ async function seed(
   return sessionKey;
 }
 
+test("rejects rewritten agent selectors without changing search scope defaults", async () => {
+  await withSearchState(async () => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        ownership: "explicit",
+        defaults: { sessionStore: { agentId: "main" } },
+        entries: { main: {}, work: {} },
+      },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const owner = ensureProfileForEmail("search-selector@example.test").id;
+    const main = await seed("main", "main", owner, "needle");
+    const work = await seed("work", "main", owner, "needle");
+    const context = requestContext(cfg);
+    const client = identifiedClient(owner);
+
+    for (const params of [
+      { agentId: "work 中文", sessionKeys: [work] },
+      { scope: { agentId: "work 中文" } },
+      { scope: { agentId: "" } },
+      // November cannot infer the owner of a bare main key on explicit multi-agent profiles.
+      {},
+    ]) {
+      expect(await search(context, client, { query: "needle", ...params })).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST" },
+      });
+    }
+    for (const [params, keys] of [
+      [{ agentId: "WORK", sessionKeys: [work] }, [work]],
+      [{ scope: { agentId: "work" } }, [work]],
+      [{ scope: { agentId: " WORK " } }, [work]],
+      [{ scope: { agentId: "main" } }, [main]],
+      [{ scope: { agentId: "missing-agent" } }, []],
+      [{ scope: { agentId: "   " } }, [main]],
+      [{ scope: {} }, [main, work]],
+    ] as const) {
+      const result = await search(context, client, { query: "needle", ...params });
+      expect(result.ok, result.error?.message).toBe(true);
+      expect(
+        result.payload?.results.map((hit) => hit.sessionKey).toSorted((a, b) => a.localeCompare(b)),
+      ).toEqual(keys.toSorted((a, b) => a.localeCompare(b)));
+    }
+  });
+});
+
 const paletteScope = {
   configuredAgentsOnly: true,
   includeGlobal: false,

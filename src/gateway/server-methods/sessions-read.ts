@@ -27,6 +27,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import {
   isIncognitoSessionKey,
   normalizeAgentId,
+  normalizeAgentIdSelectorStrict,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
 import { errorShapeFromError } from "../error-shape.js";
@@ -69,6 +70,14 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
     if (!assertValidParams(params, validateSessionsSearchParams, "sessions.search", respond)) {
       return;
     }
+    if (params.agentId !== undefined && !normalizeAgentIdSelectorStrict(params.agentId).ok) {
+      respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${params.agentId}"`),
+      );
+      return;
+    }
     const query = params.query.trim();
     if (!query) {
       respond(false, undefined, errorShape(ErrorCodes.INVALID_REQUEST, "query must not be empty"));
@@ -87,6 +96,15 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
       return;
     }
     if (params.scope !== undefined) {
+      const agentId = params.scope.agentId;
+      if (agentId?.trim() && !normalizeAgentIdSelectorStrict(agentId).ok) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.INVALID_REQUEST, `Unknown agent id "${agentId}"`),
+        );
+        return;
+      }
       try {
         await searchProjectedSessionTranscripts({
           query,
