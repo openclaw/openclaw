@@ -136,9 +136,11 @@ function autoTitleSessionKind(sessionKey: string): "dashboard" | "native" | unde
 export function isDashboardSessionTitleCandidate(params: {
   sessionKey: string;
   userMessage: string;
+  openingReply?: SessionTitleParams["openingReply"];
 }): boolean {
-  const sourceText = params.userMessage.trim();
-  return Boolean(sourceText && autoTitleSessionKind(params.sessionKey));
+  return Boolean(
+    (params.userMessage.trim() || params.openingReply) && autoTitleSessionKind(params.sessionKey),
+  );
 }
 
 const TITLE_LEAD_IN =
@@ -580,24 +582,26 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       (!transcriptText || (currentText && currentText === transcriptText)
         ? resolveSessionTitleSource(params.userMessage, skillCommands)
         : transcriptText);
-    if (!sourceText) {
+    if (!sourceText && !deferred) {
       return false;
     }
 
-    let titleSource = sourceText;
+    let titleSource = sourceText ?? "";
     if (deferred) {
       const reply = await params.openingReply;
       const current = await readSessionEntryReadOnlyInWorker(scope, assertMemoryCurrent);
       if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
       }
-      if (!reply && preview) {
+      if (!reply && (preview || !sourceText)) {
         return false;
       }
       markStarted();
       if (reply) {
         titleSource = truncateUtf16Safe(
-          `User: ${truncateUtf16Safe(sourceText, SESSION_TITLE_OPENING_MAX_CHARS)}\nAssistant: ${reply}`,
+          sourceText
+            ? `User: ${truncateUtf16Safe(sourceText, SESSION_TITLE_OPENING_MAX_CHARS)}\nAssistant: ${reply}`
+            : `Assistant: ${reply}`,
           SESSION_TITLE_SOURCE_MAX_CHARS,
         );
       }
