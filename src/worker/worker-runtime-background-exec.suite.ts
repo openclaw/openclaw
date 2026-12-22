@@ -509,7 +509,9 @@ type WorkerManagedExecGateway = {
 
 type WorkerManagedExecFixture<Gateway extends WorkerManagedExecGateway> = {
   setup: (options: {
-    inferencePlans: Array<"background-tool" | "text" | "hold" | "process-poll" | "process-kill">;
+    inferencePlans: Array<
+      "background-tool" | "text" | "empty-terminal" | "hold" | "process-poll" | "process-kill"
+    >;
     backgroundCommand?: string;
     backgroundYieldMs?: number;
   }) => Promise<{ gateway: Gateway; launch: WorkerLaunchDescriptor; workspaceDir: string }>;
@@ -538,6 +540,28 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
   workerSessions,
   waitForFast,
 }: WorkerManagedExecFixture<Gateway>) {
+  it("finalizes an empty stop after a background command and keeps the command", async () => {
+    const { gateway, launch } = await setup({
+      inferencePlans: ["background-tool", "empty-terminal", "text"],
+    });
+    const { send, waitResults, results, settled, close } = managedCommand();
+    try {
+      send(launch);
+      await waitResults(1);
+      expect(results[0]).toMatchObject({ result: { status: "completed" }, retainWorker: true });
+      expect(workerSessions()).toHaveLength(1);
+      expect(gateway.inferenceRequests).toHaveLength(3);
+      expect(gateway.inferenceRequests[2]?.context.tools ?? []).toEqual([]);
+      expect(gateway.messages.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "worker reply" }],
+      });
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      await close();
+    }
+    expect(workerSessions()).toHaveLength(0);
+  });
   it.each(["running", "completed", "cancelled", "ordinary-yield"] as const)(
     "owns completed-turn commands across the next managed turn (%s)",
     async (scenario) => {
@@ -589,16 +613,14 @@ export function registerWorkerManagedExecLifecycleTests<Gateway extends WorkerMa
         const running = workerSessions();
         expect(running).toHaveLength(1);
         const sessionId = running[0]!.id;
-        const messages = gateway.messages;
-        expect(messages.at(-1)).toMatchObject({
+        expect(gateway.messages.at(-1)).toMatchObject({
           role: "assistant",
-          content: [{ type: "text", text: expect.stringContaining("still running") }],
+          content: [{ type: "text", text: "worker reply" }],
         });
-        expect(JSON.stringify(messages.at(-1))).toContain(sessionId);
         expect(gateway.inferenceRequests).toHaveLength(2);
         expect(
           gateway.liveEventRequests.findLast(({ event }) => event.kind === "assistant"),
-        ).toMatchObject({ event: { payload: { text: expect.stringContaining("still running") } } });
+        ).toMatchObject({ event: { payload: { text: "worker reply" } } });
         expect(settled).not.toHaveBeenCalled();
         if (processState === "completed") {
           releaseBackground.resolve();
