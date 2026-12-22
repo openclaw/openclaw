@@ -10,6 +10,7 @@ import { resolveGeneratedImageDownloadMaxBytes } from "openclaw/plugin-sdk/media
 import { isProviderApiKeyConfiguredAsync } from "openclaw/plugin-sdk/provider-auth";
 import type { resolveApiKeyForProvider } from "openclaw/plugin-sdk/provider-auth-runtime";
 import { postJsonResponse } from "openclaw/plugin-sdk/provider-http";
+import { isMinimaxCnHost } from "./api-host.js";
 import { resolveMinimaxMediaRequestConfig } from "./media-provider-runtime.js";
 
 const DEFAULT_MINIMAX_IMAGE_BASE_URL = "https://api.minimax.io";
@@ -233,16 +234,6 @@ function buildLegacyImageRequestBody(
     ];
   }
   return body;
-}
-
-function isMinimaxCnHost(value: string | undefined): boolean {
-  const trimmed = value?.trim();
-  if (!trimmed) {
-    return false;
-  }
-  const candidate = /^[a-z][a-z\d+.-]*:\/\//iu.test(trimmed) ? trimmed : `https://${trimmed}`;
-  const hostname = URL.parse(candidate)?.hostname.toLowerCase();
-  return hostname === "minimaxi.com" || (hostname?.endsWith(".minimaxi.com") ?? false);
 }
 
 function resolveMinimaxImageBaseUrl(

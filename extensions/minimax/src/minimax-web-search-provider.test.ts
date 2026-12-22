@@ -117,6 +117,11 @@ describe("minimax web search provider", () => {
     ["explicit CN", cnEndpoint, { MINIMAX_CODE_PLAN_KEY: apiKey }, {}, "cn"],
     ["CN model provider", cnEndpoint, {}, cnProvider()],
     ["CN portal provider", cnEndpoint, {}, cnProvider("minimax-portal")],
+    ["current CN host", cnEndpoint, { MINIMAX_API_HOST: "https://api.minimax.cn" }],
+    ["CN host with port", cnEndpoint, { MINIMAX_API_HOST: "api.minimaxi.com:443/anthropic" }],
+    ["similar host", globalEndpoint, { MINIMAX_API_HOST: "https://notminimaxi.com" }],
+    ["CN name in a path", globalEndpoint, { MINIMAX_API_HOST: "proxy.example/minimaxi.com" }],
+    ["absolute path", globalEndpoint, { MINIMAX_API_HOST: "/api.minimaxi.com" }],
     [
       "shared CN host with coding key",
       cnEndpoint,

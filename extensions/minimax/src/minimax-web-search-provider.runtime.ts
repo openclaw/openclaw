@@ -26,6 +26,7 @@ import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isMinimaxCnHost } from "../api-host.js";
 
 const MINIMAX_SEARCH_ENDPOINT_GLOBAL = "https://api.minimax.io/v1/coding_plan/search";
 const MINIMAX_SEARCH_ENDPOINT_CN = "https://api.minimaxi.com/v1/coding_plan/search";
@@ -39,14 +40,6 @@ type MiniMaxRelatedSearch = {
   query?: string;
 };
 
-function isMiniMaxCnHost(value: string | undefined): boolean {
-  const trimmed = normalizeOptionalString(value);
-  if (!trimmed) {
-    return false;
-  }
-  return URL.parse(trimmed)?.hostname.endsWith("minimaxi.com") ?? trimmed.includes("minimaxi.com");
-}
-
 function resolveMiniMaxRegion(
   searchConfig?: SearchConfigRecord,
   config?: Record<string, unknown>,
@@ -57,7 +50,7 @@ function resolveMiniMaxRegion(
     return configuredRegion === "cn" ? "cn" : "global";
   }
 
-  if (isMiniMaxCnHost(process.env.MINIMAX_API_HOST)) {
+  if (isMinimaxCnHost(process.env.MINIMAX_API_HOST)) {
     return "cn";
   }
 
@@ -67,7 +60,7 @@ function resolveMiniMaxRegion(
   const portalProvider = providers?.["minimax-portal"] as Record<string, unknown> | undefined;
   const baseUrl = typeof minimaxProvider?.baseUrl === "string" ? minimaxProvider.baseUrl : "";
   const portalBaseUrl = typeof portalProvider?.baseUrl === "string" ? portalProvider.baseUrl : "";
-  if (isMiniMaxCnHost(baseUrl) || isMiniMaxCnHost(portalBaseUrl)) {
+  if (isMinimaxCnHost(baseUrl) || isMinimaxCnHost(portalBaseUrl)) {
     return "cn";
   }
 

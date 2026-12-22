@@ -119,7 +119,10 @@ Select a media model in `agents.defaults.mediaModels`. With OAuth, use `minimax-
 
 H3 output is capped at 20,000,000 total pixels for `png` and 80,000,000 for `jpeg`/`webp`. H3 requests wait up to 610 seconds by default.
 
-Image generation ignores `models.providers.minimax.baseUrl`. Set `MINIMAX_API_HOST=https://api.minimaxi.com` for the China endpoint. See [Image Generation](/tools/image-generation).
+For the China endpoint, set `MINIMAX_API_HOST=https://api.minimax.cn` or
+`MINIMAX_API_HOST=https://api.minimaxi.com`. Image generation also uses the
+selected provider's `baseUrl` to detect the region. Requests always go to the
+dedicated MiniMax image endpoint for that region. See [Image Generation](/tools/image-generation).
 
 ### Text-to-speech
 
