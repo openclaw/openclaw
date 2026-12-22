@@ -782,7 +782,8 @@ struct ChatProTab: View {
                 showsTurnRecap: false,
                 talkControl: Self.shouldExposeCaptureControl(
                     isAttachmentOwnerPinned: viewModel.isAttachmentOwnerPinned,
-                    isCaptureInFlight: self.appModel.talkMode.isEnabled)
+                    isCaptureInFlight: self.appModel.talkMode.isEnabled ||
+                        self.appModel.talkMode.isGatewayPushToTalkRecording)
                     ? self.chatTalkControl
                     : nil,
                 dictationControl: Self.shouldExposeCaptureControl(
@@ -1080,8 +1081,9 @@ struct ChatProTab: View {
     }
 
     static func talkControl(appModel: NodeAppModel) -> OpenClawChatTalkControl {
+        let showsGatewayPushToTalk = !appModel.talkMode.isEnabled && appModel.talkMode.isGatewayPushToTalkRecording
         var control = OpenClawChatTalkControl(
-            isEnabled: appModel.talkMode.isEnabled,
+            isEnabled: appModel.talkMode.isEnabled || showsGatewayPushToTalk,
             isListening: appModel.talkMode.isListening,
             isSpeaking: appModel.talkMode.isSpeaking,
             isGatewayConnected: appModel.talkMode.isGatewayConnected,
@@ -1116,11 +1118,19 @@ struct ChatProTab: View {
                 }
             },
             toggle: { sessionKey in
+                if showsGatewayPushToTalk {
+                    appModel.cancelGatewayPushToTalk()
+                    return
+                }
                 if !appModel.talkMode.isEnabled {
                     appModel.focusChatSession(sessionKey)
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
+        if showsGatewayPushToTalk {
+            control.isMicrophoneMuted = false
+            control.toggleMicrophone = nil
+        }
         if UIDevice.current.userInterfaceIdiom != .phone {
             control.cameraFacing = appModel.preferredCameraFacing == .front ? .front : .back
             control.flipCamera = { appModel.flipPreferredCameraFacing() }
