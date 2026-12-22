@@ -366,8 +366,8 @@ export function markLastProviderPromptContextRejected(
   return attempted;
 }
 
-export function wrapStreamFnWithProviderPromptState(params: {
-  streamFn: StreamFn;
+export function wrapStreamFnWithProviderPromptState<T>(params: {
+  streamFn: (...args: Parameters<StreamFn>) => T | Promise<T>;
   persistent?: boolean;
   readBranch?: () => readonly SessionEntry[];
   state: ProviderPromptState;
@@ -380,7 +380,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
     options: Parameters<StreamFn>[2],
   ) => Promise<unknown>;
   finalizePayload?: (payload: Record<string, unknown>) => void;
-}): StreamFn {
+}): (...args: Parameters<StreamFn>) => Promise<T> {
   return async (model, context, options) => {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;

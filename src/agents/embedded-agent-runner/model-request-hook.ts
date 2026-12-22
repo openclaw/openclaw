@@ -129,6 +129,37 @@ export function wrapStreamFnWithModelRequestGate(
   });
 }
 
+export function gateBackgroundCompletion<T>(
+  complete: (...args: Parameters<StreamFn>) => Promise<T>,
+  hookContext: PluginHookAgentContext,
+): typeof complete {
+  const transform = createModelRequestTransformer(hookContext, "background");
+  let refusal: AgentHarnessModelRequestPolicyError | undefined;
+  const gated = wrapStreamFnWithProviderPromptState({
+    streamFn: complete,
+    state: {},
+    effectiveContextTokenBudget: 0,
+    transformPayload: async (payload, model, context) => {
+      refusal = undefined;
+      try {
+        return await transform(payload, model, context);
+      } catch (cause) {
+        refusal = new AgentHarnessModelRequestPolicyError({ cause });
+        throw refusal;
+      }
+    },
+  });
+  return async (...args) => {
+    const result = await gated(...args).catch((error: unknown) => {
+      throw refusal ?? error;
+    });
+    if (refusal) {
+      throw refusal;
+    }
+    return result;
+  };
+}
+
 export function createAttemptModelRequestTransformer(
   attempt: EmbeddedRunAttemptParams,
   agentId: string,
