@@ -342,9 +342,12 @@ export function createReplyDispatcher(
           !retryableNoSend &&
           resolveDeliveryNotSentRetryability(error) !== false);
       hasPendingDelivery ||= pendingDelivery;
-      const outcome = deliveryStarted
-        ? resolveReplyDispatchErrorOutcome(error)
-        : "failed-before-deliver";
+      const rejectedBlock =
+        info.kind === "block" && resolveDeliveryNotSentRetryability(error) === false;
+      const outcome =
+        deliveryStarted && !rejectedBlock
+          ? resolveReplyDispatchErrorOutcome(error)
+          : "failed-before-deliver";
       if (retryableNoSend) {
         retryableNoSendError ??= toErrorObject(error, "reply delivery failed before dispatch");
       }
