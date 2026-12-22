@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import { resolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../../agents/defaults.js";
@@ -31,7 +32,7 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
-import { normalizeAgentId } from "../../routing/session-key.js";
+import { normalizeAgentIdStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
 
@@ -228,13 +229,13 @@ export function resolveModelRefsFromEntries(params: {
 }
 
 function resolveKnownAgentId(cfg: OpenClawConfig, rawAgentId: string): string {
-  const agentId = normalizeAgentId(rawAgentId);
-  if (!listAgentIds(cfg).includes(agentId)) {
-    throw new Error(
-      `Unknown agent id "${rawAgentId}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
+  const normalized = normalizeAgentIdStrict(rawAgentId);
+  if (!normalized.ok || !listAgentIds(cfg).includes(normalized.value)) {
+    throwExpectedCliError(
+      `Unknown agent id "${sanitizeTerminalText(rawAgentId)}". Use "${formatCliCommand("openclaw agents list")}" to see configured agents.`,
     );
   }
-  return agentId;
+  return normalized.value;
 }
 
 type ModelsTargetMode = { kind: "read"; agentDirOverride?: string } | { kind: "mutation" };
@@ -258,7 +259,10 @@ export function resolveModelsTargetAgent(
         })
       : (requestedAgentId ??
         resolveSoleAgentId(cfg, { surface: "the model command", hint: "Pass --agent <id>." }));
-  const agentId = resolveKnownAgentId(cfg, resolvedAgentId);
+  const agentId =
+    requestedAgentId !== undefined && resolvedAgentId === requestedAgentId
+      ? requestedAgentId
+      : resolveKnownAgentId(cfg, resolvedAgentId);
   const agentDirOverride = mode.kind === "read" ? mode.agentDirOverride : undefined;
   const agentDir = resolveAgentDir(cfg, agentId);
   return { agentId, agentDir: agentDirOverride ?? agentDir };
