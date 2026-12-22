@@ -593,7 +593,7 @@ export function buildFalVideoGenerationProvider(): VideoGenerationProvider {
             maxBytes,
             validateBinaryResponse: true,
             overflowUrl: url,
-            readOptions: { chunkTimeoutMs: 0, requestHeaders: headers },
+            readOptions: { chunkTimeoutMs: 0 },
           })),
         };
       } finally {

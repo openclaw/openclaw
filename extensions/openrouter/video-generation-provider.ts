@@ -367,7 +367,7 @@ export function buildOpenRouterVideoGenerationProvider(): VideoGenerationProvide
           validateBinaryResponse: true,
           overflowUrl:
             unsignedUrl && !usesOpenRouterVideoAuth(unsignedUrl, baseUrl) ? unsignedUrl : undefined,
-          readOptions: { chunkTimeoutMs: 0, requestHeaders: headers },
+          readOptions: { chunkTimeoutMs: 0 },
         });
       } finally {
         await releaseDownload();

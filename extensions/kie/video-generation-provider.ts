@@ -443,7 +443,6 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
         videos.push(
           await downloadGeneratedVideoAsset({
             url,
-            providerHeaders: http.headers,
             timeoutMs,
             defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
             fetchFn: fetch,

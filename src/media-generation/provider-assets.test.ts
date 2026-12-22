@@ -116,24 +116,13 @@ describe("downloadGeneratedVideoAsset", () => {
     expect(fetchFn.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
   });
 
-  it.each(["?api_key=private", "?ref=provider%2Fsecret"])(
-    "withholds an oversized video URL containing a key (%s)",
-    async (query) => {
-      const fetchFn = videoFetch({ headers: { "content-type": "video/mp4" } });
-      await expect(
-        download({
-          url: `https://cdn.example/video.mp4${query}`,
-          providerHeaders: new Headers({ Authorization: "Bearer provider/secret" }),
-          fetchFn,
-          maxBytes: 1,
-        }),
-      ).rejects.toThrow("exceeds 1 bytes");
-    },
-  );
-
-  it("does not assume a custom download URL works without provider auth", async () => {
+  it.each([
+    undefined,
+    "https://user@cdn.example/video.mp4",
+    "https://cdn.example/video.mp4?api_key=private",
+  ])("withholds missing or credentialed custom download links (%s)", async (overflowUrl) => {
     await expect(
-      download({ maxBytes: 1, fetchResponse: respond(videoResponse("too-large")) }),
+      download({ maxBytes: 1, fetchResponse: respond(videoResponse("too-large")), overflowUrl }),
     ).rejects.toThrow("exceeds 1 bytes");
   });
 

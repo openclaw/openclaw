@@ -333,7 +333,6 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
       }
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
-        providerHeaders: headers,
         timeoutMs,
         defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
         fetchFn: fetch,

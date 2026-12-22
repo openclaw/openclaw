@@ -5,10 +5,6 @@ import { readProviderBinaryResponse } from "../agents/provider-http-errors.js";
 import { readResponseWithLimit } from "../infra/http-body.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import {
-  collectRequestHeaderSecretValues,
-  createNormalizedSecretRedactor,
-} from "../infra/request-header-secrets.js";
-import {
   createProviderOperationDeadline,
   createProviderOperationTimeoutResolver,
   fetchProviderDownload,
@@ -27,18 +23,14 @@ type GeneratedVideoResponseFactory = (params: {
   timeoutMs: () => number;
 }) => Promise<GeneratedVideoResponseHandle>;
 
-function canShareVideoUrl(value: string, providerHeaders?: HeadersInit): boolean {
+function canShareVideoUrl(value: string): boolean {
   const url = URL.parse(value);
   if (!url || !["https:", "http:"].includes(url.protocol) || url.username || url.password) {
     return false;
   }
-  for (const name of url.searchParams.keys()) {
-    if (/^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name)) {
-      return false;
-    }
-  }
-  const secrets = collectRequestHeaderSecretValues(providerHeaders ?? {});
-  return createNormalizedSecretRedactor(secrets)(value) === value;
+  return !Array.from(url.searchParams.keys()).some((name) =>
+    /^(?:key|(?:x[-_](?:goog[-_])?)?api[-_]?key)$/iu.test(name),
+  );
 }
 
 export async function readGeneratedVideoAsset(
@@ -74,11 +66,7 @@ export async function readGeneratedVideoAsset(
       : await readResponseWithLimit(response, maxBytes, readOptions);
     return { buffer, ...asset };
   } catch (error) {
-    if (
-      exceededMaxBytes &&
-      params.overflowUrl &&
-      canShareVideoUrl(params.overflowUrl, params.readOptions?.requestHeaders)
-    ) {
+    if (exceededMaxBytes && params.overflowUrl && canShareVideoUrl(params.overflowUrl)) {
       return { url: params.overflowUrl, ...asset };
     }
     throw error;
@@ -99,7 +87,6 @@ export async function downloadGeneratedVideoAsset(params: {
   chunkTimeoutMs?: number;
   metadata?: Record<string, unknown>;
   dispatcherPolicy?: PinnedDispatcherPolicy;
-  providerHeaders?: Headers;
   fetchResponse?: GeneratedVideoResponseFactory;
   overflowUrl?: string;
 }): Promise<GeneratedVideoAsset> {
@@ -129,7 +116,6 @@ export async function downloadGeneratedVideoAsset(params: {
       overflowUrl: params.fetchResponse ? params.overflowUrl : params.url,
       validateBinaryResponse: params.validateBinaryResponse,
       readOptions: {
-        requestHeaders: params.providerHeaders,
         chunkTimeoutMs: params.chunkTimeoutMs,
         timeoutMs,
         onTimeout: ({ timeoutMs: bodyTimeoutMs }) =>

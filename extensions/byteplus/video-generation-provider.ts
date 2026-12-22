@@ -225,7 +225,6 @@ export function buildBytePlusVideoGenerationProvider(): VideoGenerationProvider 
       }
       const video = await downloadGeneratedVideoAsset({
         url: videoUrl,
-        providerHeaders: headers,
         timeoutMs: createProviderOperationTimeoutResolver({
           deadline,
           defaultTimeoutMs: DEFAULT_TIMEOUT_MS,
