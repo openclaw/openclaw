@@ -303,7 +303,6 @@ async function buildModelsCommandReply(
         ...providers.map((entry) => `- ${formatProviderEntry(entry, nameOf(entry))}`),
         "",
         "Use: /models <provider>",
-        "(another provider? connect it first with /login)",
       ].join("\n"),
     };
   }

@@ -191,6 +191,29 @@ describe("provider login choices", () => {
       status: "resolved",
       choice: { mode: "setup" },
     });
+    declarations.read.mockReturnValue([
+      choice({
+        choiceId: "vllm",
+        methodId: "custom",
+        credentialOnly: undefined,
+        appGuidedAuth: undefined,
+        appGuidedSecret: undefined,
+      }),
+      choice({
+        choiceId: "acme-api-key",
+        methodId: "api-key",
+        credentialOnly: undefined,
+        appGuidedAuth: undefined,
+        appGuidedSecret: true,
+      }),
+    ]);
+    // Only setup methods the Connect a provider catalog omits need the wizard-only flag.
+    expect(resolveProviderChannelLoginChoice("demo/vllm")).toMatchObject({
+      choice: { mode: "setup", appSetupWizardOnly: true },
+    });
+    expect(resolveProviderChannelLoginChoice("demo/acme-api-key")).not.toMatchObject({
+      choice: { appSetupWizardOnly: true },
+    });
   });
 
   it("normalizes valid chat declarations without enabling malformed ones", () => {

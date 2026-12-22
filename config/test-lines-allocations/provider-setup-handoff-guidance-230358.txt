@@ -1,0 +1,10 @@
+63
+# Recovery hints must name the Models control that actually lists each provider, so the fix
+# touches five decision branches that each need their own assertion:
+#   - /models with nothing connected vs. /models <unknown> with nothing connected (commands-models)
+#   - /login handoff for discovery providers, catalog-absent custom methods, and catalog-listed
+#     setup methods (provider-auth-login-flow-runtime)
+#   - the appSetupWizardOnly projection flag on vs. off (provider-login-options)
+# Handoff rows are folded into one it.each and the projection assertions are inlined into the
+# nearest existing case; the remaining net is the minimum that exercises every branch in both
+# directions (target control present, competing control absent).

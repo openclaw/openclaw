@@ -32,6 +32,7 @@ export type ProviderChannelLoginChoice = {
   command: string;
   mode: "chat" | "secret" | "setup" | "sign-in";
   appGuidedDiscovery?: true;
+  appSetupWizardOnly?: true;
 };
 export type ProviderOAuthLoginGroup = { pluginId: string; providerId: string; label: string };
 export type ProviderChannelLoginResolution =
@@ -57,6 +58,16 @@ function loginKind(choice: ProviderAuthChoiceMetadata): ProviderLoginOption["kin
     return undefined;
   }
   return choice.appGuidedAuth ?? (choice.appGuidedSecret ? "secret" : undefined);
+}
+
+// Mirrors the reachability rules the "Connect a provider" catalog applies in
+// model-provider-capabilities.ts + login-providers.ts. A setup method that fails
+// both checks has no catalog entry, so pointing users there is a dead end.
+function isShownInProviderCatalog(choice: ProviderAuthChoiceMetadata): boolean {
+  return (
+    loginKind(choice) !== undefined ||
+    (choice.methodId === "api-key" && choice.appGuidedSecret === true)
+  );
 }
 
 export function matchesProviderLoginMethod(
@@ -224,6 +235,14 @@ function projectChannelChoice(
   params?: Parameters<typeof resolveManifestDeclaredProviderAuthChoices>[0],
 ): ProviderChannelLoginChoice {
   const kind = choice.credentialOnly === true ? loginKind(choice) : undefined;
+  const mode =
+    choice.channelLogin && kind && choice.appGuidedAuth
+      ? "chat"
+      : kind === "secret"
+        ? "secret"
+        : kind
+          ? "sign-in"
+          : "setup";
   const name = resolveProviderDisplayName(choice.providerId, {
     config: params?.config,
     owners: params?.metadataSnapshot?.owners,
@@ -237,15 +256,11 @@ function projectChannelChoice(
     label: choice.choiceLabel,
     providerLabel: name,
     command: formatProviderLoginChoiceRef(choice),
-    mode:
-      choice.channelLogin && kind && choice.appGuidedAuth
-        ? "chat"
-        : kind === "secret"
-          ? "secret"
-          : kind
-            ? "sign-in"
-            : "setup",
+    mode,
     ...(choice.appGuidedDiscovery === true ? { appGuidedDiscovery: true as const } : {}),
+    ...(mode === "setup" && !isShownInProviderCatalog(choice)
+      ? { appSetupWizardOnly: true as const }
+      : {}),
   };
 }
 

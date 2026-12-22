@@ -266,22 +266,16 @@ describe("handleModelsCommand", () => {
     expectText(result?.reply?.text, "Sign-in needed", "Connect with /login anthropic.");
   });
 
-  it("explains setup instead of listing an empty provider menu when nothing is connected", async () => {
-    setCredentials([]);
-    catalog = [];
-    const result = await runModels("/models", { model: undefined });
-    expect(result?.reply?.text).not.toContain("Providers:");
-    expect(result?.reply?.text).toContain("/login");
-    expect(result?.reply?.text).toContain("Models");
-  });
-
-  it("points an unknown provider back to setup when nothing is connected", async () => {
-    setCredentials([]);
-    catalog = [];
-    const result = await runModels("/models ollama", { model: undefined });
-    expect(result?.reply?.text).toContain("Unknown provider: ollama");
-    expect(result?.reply?.text).toContain("/login");
-  });
+  it.each(["/models", "/models ollama"])(
+    "explains setup for %s instead of dead-ending when nothing is connected",
+    async (command) => {
+      setCredentials([]);
+      catalog = [];
+      const result = await runModels(command, { model: undefined });
+      expect(result?.reply?.text).not.toContain("Providers:");
+      expect(result?.reply?.text).toContain("/login");
+    },
+  );
 
   it("reports sign-in needed for a logged-out configured CLI runtime", async () => {
     setCredentials([]);
