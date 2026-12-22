@@ -4,6 +4,7 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../state/openclaw-schema-versions.js";
+import { gitCommandArgv } from "./git-exec.js";
 import type { CommandRunner } from "./update-runner-types.js";
 
 type GitTargetSchemaMetadata =
@@ -26,7 +27,11 @@ export async function readGitTargetSchemaVersions(params: {
   let result: Awaited<ReturnType<CommandRunner>>;
   try {
     result = await params.runCommand(
-      ["git", "-C", params.root, "show", `${params.revision}:package.json`],
+      gitCommandArgv(
+        params.root,
+        ["show", `${params.revision}:package.json`],
+        ["maintenance.auto=false"],
+      ),
       { cwd: params.root, timeoutMs: params.timeoutMs },
     );
   } catch (error) {
