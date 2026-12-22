@@ -195,16 +195,17 @@ console.log(JSON.stringify({ hiddenRequested: requested.includes("hidden-tool"),
       ...fixtureRoot,
       sourceEntries: {
         ...sourceEntries,
-        resolveModuleUrl: (source: string, config: object) => {
-          expect([source, config]).toEqual([relaySource, relay]);
-          return "dist/native-hook-relay/entry.js";
-        },
+        moduleUrlTargets: (source: string) =>
+          source === relaySource ? ["dist/native-hook-relay/entry.js"] : [],
       },
       embeddedPaths: {},
     });
     const call = requireFilename(graph.resolveExternal("../gateway/call.js", relaySource, relay));
     expect(graph.files.get(call)?.context.config).toBe(unified);
     expect(graph.files.get(call)?.runtimePath).toBe("dist/gateway/call.js");
+    const unrendered = write(sourceRoot, "src/cli/unrendered.ts", "export {};\n");
+    const local = requireFilename(graph.resolveExternal("../gateway/call.js", unrendered, relay));
+    expect(graph.files.get(local)?.context.config).toBe(relay);
   });
 
   it("shares the application package across synthetic contexts and preserves real child packages", () => {

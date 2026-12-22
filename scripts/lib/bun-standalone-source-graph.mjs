@@ -654,8 +654,11 @@ export function createStandaloneSourceGraph({
         return addEntry(exported.output);
       }
       if (specifier.startsWith(".")) {
-        const emitted = sourceEntries.resolveModuleUrl(importer, config);
-        const entry = addEntry(path.posix.join(path.posix.dirname(emitted), specifier));
+        const [emitted, ...others] = sourceEntries.moduleUrlTargets(importer, config) ?? [];
+        const entry =
+          emitted &&
+          !others.length &&
+          addEntry(path.posix.join(path.posix.dirname(emitted), specifier));
         if (entry) {
           return entry;
         }
