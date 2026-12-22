@@ -15,6 +15,7 @@ import {
   hasRunContinuationEvidence,
   resolveRunLivenessState,
 } from "./incomplete-turn-resolution.js";
+import { SILENT_MODEL_TEXT } from "./retry-limit.js";
 import {
   isEmbeddedRunTerminalTimeout,
   isEmbeddedRunTimeoutFinal,
@@ -71,7 +72,7 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         ? "This request timed out. Check what already happened before trying again."
         : "Context compaction timed out before a response was generated. Please try again."
       : idleTimedOut
-        ? "The AI model stopped responding, so check any completed work before asking it to continue."
+        ? SILENT_MODEL_TEXT
         : "Request timed out before a response was generated, so check any completed work before trying again.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
   if (
