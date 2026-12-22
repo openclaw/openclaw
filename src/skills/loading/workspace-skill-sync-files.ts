@@ -8,9 +8,10 @@ import {
 import { sha256File } from "@openclaw/fs-safe/durability";
 import { root, type Root } from "@openclaw/fs-safe/root";
 import type { SkillLibraryFile } from "../../../packages/gateway-protocol/src/schema/skill-library.js";
-import { hasErrnoCode } from "../../infra/errno.js";
-import { removePathWithinRoot } from "../../infra/fs-safe-remove.js";
+import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import { removalErrnoCode, removePathWithinRoot } from "../../infra/fs-safe-remove.js";
 import { tryReadJson } from "../../infra/json-files.js";
+import { retryAsync } from "../../infra/retry.js";
 import { runTasksWithConcurrency } from "../../utils/run-with-concurrency.js";
 import { ensureWritableSkillDirectories } from "./skill-directory-modes.js";
 import { shouldSyncSkillPath } from "./skill-paths.js";
@@ -18,6 +19,8 @@ import { shouldSyncSkillPath } from "./skill-paths.js";
 const fsp = fs.promises;
 const MANIFEST = ".openclaw-sync.json";
 const GENERATED_IGNORE_MODE_MASK = process.platform === "win32" ? 0o200 : 0o7777;
+// NFS renames a deleted file that is still open to this name and removes it on last close.
+const NFS_PLACEHOLDER = /^\.nfs[\da-f]{16,}$/u;
 export const SKILLS_SYNC_BATCH_CONCURRENCY = 8;
 
 type SkillsSyncTarget = { directory: string; identity: DirectoryIdentity };
@@ -193,23 +196,48 @@ async function ensureSyncedSkillsDirectory(
   await fsp.mkdir(targetSkillsDir, { recursive: true });
 }
 
+function isBusyRemovalError(error: unknown): boolean {
+  const code = removalErrnoCode(error);
+  return code === "EBUSY" || code === "ENOTEMPTY";
+}
+
 async function removeSyncedSkillPath(
   target: Root,
   relativePath: string,
   assertCurrent?: () => void,
 ) {
-  const stat = await fsp.lstat(path.join(target.rootDir, relativePath));
+  const stat = await fsp.lstat(path.join(target.rootDir, relativePath)).catch(ignoreMissingPath);
   assertCurrent?.();
+  if (!stat) {
+    return;
+  }
   if (stat.isDirectory()) {
     await ensureWritableSkillDirectories(target, relativePath, assertCurrent);
   }
-  await removePathWithinRoot({
-    rootDir: target.rootDir,
-    relativePath,
-    recursive: true,
-    symlinks: "unlink",
-    assertBeforeMutation: assertCurrent,
-  });
+  const isPlaceholder = stat.isFile() && NFS_PLACEHOLDER.test(path.basename(relativePath));
+  try {
+    await retryAsync(
+      () =>
+        removePathWithinRoot({
+          rootDir: target.rootDir,
+          relativePath,
+          recursive: true,
+          symlinks: "unlink",
+          assertBeforeMutation: assertCurrent,
+        }),
+      {
+        attempts: isPlaceholder ? 1 : 5,
+        minDelayMs: 50,
+        maxDelayMs: 200,
+        shouldRetry: isBusyRemovalError,
+      },
+    );
+  } catch (error) {
+    // Its content is already deleted, and the NFS client removes the name itself.
+    if (!isPlaceholder || !isBusyRemovalError(error)) {
+      throw error;
+    }
+  }
   assertCurrent?.();
 }
 

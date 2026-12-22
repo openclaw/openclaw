@@ -135,7 +135,7 @@ function resolveBedrockClaudeCachePolicy(
   }
   if (
     candidates.some((candidate) =>
-      /^claude-(?:haiku-(?:4-5|5-5)|sonnet-(?:4-[56]|5(?:-5)?)|opus-(?:4-[5-8]|5(?:-5)?)|(?:fable|mythos)-5(?:-1)?)(?:$|-v\d|-\d{8}(?:-|$))/.test(
+      /^claude-(?:haiku-(?:4-5|5-5)|sonnet-(?:4-[56]|5(?:-[56])?)|opus-(?:4-[5-8]|5(?:-[56])?)|(?:fable|mythos)-5(?:-1)?)(?:$|-v\d|-\d{8}(?:-|$))/.test(
         candidate,
       ),
     )

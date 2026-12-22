@@ -18,23 +18,51 @@ describe("Gateway core reload policy", () => {
   beforeEach(() => setActivePluginRegistry(createEmptyPluginRegistry()));
   afterEach(() => resetPluginRuntimeStateForTest());
 
-  it("restarts for v2 authority changes but keeps existing v1 settings hot", () => {
+  it("restarts enabled OpenClaw ID services even when configured to offer v1", () => {
     const v2 = { gateway: { openclawId: { protocol: "v2" as const, enabled: true } } };
     const v1 = { gateway: { openclawId: { enabled: true } } };
     for (const [previousConfig, candidateConfig] of [
+      [v1, v1],
       [v1, v2],
       [v2, v1],
       [v2, v2],
-    ]) {
+    ] as const) {
       expect(
-        buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"], {
-          previousConfig,
-          candidateConfig,
-        }).restartGateway,
-      ).toBe(true);
+        buildGatewayReloadPlan(
+          ["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"],
+          {
+            previousConfig,
+            candidateConfig: {
+              gateway: {
+                openclawId: {
+                  ...candidateConfig.gateway.openclawId,
+                  discoveryUrl: "https://discovery.example",
+                  loaderDomain: "claws.example",
+                },
+              },
+            },
+          },
+        ).restartReasons,
+      ).toEqual(["gateway.openclawId.discoveryUrl", "gateway.openclawId.loaderDomain"]);
     }
     expect(buildGatewayReloadPlan(["gateway.openclawId.protocol"]).restartGateway).toBe(true);
     expect(buildGatewayReloadPlan(["gateway.openclawId.discoveryUrl"]).restartGateway).toBe(false);
+    const off = { gateway: { openclawId: { enabled: false } } };
+    for (const [previousConfig, candidateConfig] of [
+      [off, v1],
+      [v1, off],
+    ]) {
+      expect(
+        buildGatewayReloadPlan(["gateway.openclawId.enabled"], { previousConfig, candidateConfig })
+          .restartGateway,
+      ).toBe(false);
+    }
+    expect(
+      buildGatewayReloadPlan(["gateway.openclawId.enabled", "gateway.openclawId.discoveryUrl"], {
+        previousConfig: v1,
+        candidateConfig: off,
+      }).restartGateway,
+    ).toBe(false);
   });
 
   it("hot-applies DeepSeek search credentials without replacing plugin resources", async () => {

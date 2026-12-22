@@ -73,6 +73,34 @@ describe("cloud attachment transfer confinement", () => {
     expect(runWorkspaceCommand).not.toHaveBeenCalled();
   });
 
+  it("stages a recovered WAV upload that was originally queued as native audio", async () => {
+    const wav = Buffer.from(
+      "UklGRigAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQQAAAABAAIA",
+      "base64",
+    );
+    const { id } = await saveMediaBuffer(wav, "audio/wav", "inbound");
+    const file = { url: `media://inbound/${id}`, contentType: "audio/wav", fileName: "clip.wav" };
+    const message = buildPersistedUserTurnMessage({
+      text: "Listen",
+      media: [{ ...file, nativeAudio: true, audioUpload: true }],
+    });
+    await prepareWorkerTurnAttachments({
+      turn: {
+        timeoutMs: 5_000,
+        media: [file],
+        userTurnTranscriptRecorder: createUserTurnTranscriptRecorder({
+          message,
+          target: () => undefined,
+        }),
+      },
+      remoteWorkspaceDir: remote,
+      tunnel: { runWorkspaceCommand: execute },
+      assertCurrent: () => {},
+    });
+    const [directory] = await fs.readdir(remote);
+    expect(await fs.readFile(path.join(remote, directory!, "1-clip.wav"))).toEqual(wav);
+  });
+
   it("removes incomplete files after a checksum failure without changing other workspace files", async () => {
     await fs.writeFile(path.join(remote, "keep.txt"), "remote edits");
     const runWorkspaceCommand = vi.fn(async (command: WorkerWorkspaceCommand) =>

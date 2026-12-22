@@ -42,15 +42,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
   const gradientId = `chat-effort-gradient-${createUniqueId()}`;
   const view = createMemo(() => {
     const sliderStops = props.thinking.options;
-    const showReasoning =
-      sliderStops.length > 0 || props.thinking.modes.length > 0 || props.thinking.defaultOnly;
+    const showReasoning = sliderStops.length > 0;
     const selection = props.thinking.selection;
     const effortIsOff = selection.value === "off";
-    const effortIsUltra =
-      selection.value === "ultra" && props.thinking.modes.some((mode) => mode.value === "ultra");
-    const effortFraction = effortIsUltra
-      ? 1
-      : effortIsOff || selection.kind === "unanchored"
+    const effortFraction =
+      effortIsOff || selection.kind === "unanchored"
         ? 0
         : sliderStops.length > 1
           ? selection.index / (sliderStops.length - 1)
@@ -92,12 +88,11 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       sliderStops,
       showReasoning,
       effortIsOff,
-      effortIsUltra,
+      effortIsUltra: selection.kind === "anchored" && selection.value === "ultra",
       effortFraction,
       effortAngle: -120 + effortFraction * 240,
       hasThinkingOverride,
       selectedThinkingValue: hasThinkingOverride ? selection.value : "",
-      effectiveThinkingValue: selection.value,
       sliderIndex,
       sliderUnanchored,
       reasoningValueText,
@@ -108,8 +103,6 @@ export function ChatEffortPicker(props: ChatEffortPickerParams) {
       triggerAriaLabel,
       onlyStop: sliderStops.length === 1 ? sliderStops[0] : undefined,
       onlyStopSelected: selection.kind === "anchored" && selection.index === 0,
-      modes: props.thinking.modes,
-      defaultOnly: props.thinking.defaultOnly,
     };
   });
   const visible = () =>
