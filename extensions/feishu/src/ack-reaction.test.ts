@@ -23,7 +23,6 @@ function ack(cfg: ClawdbotConfig, overrides: Overrides = {}) {
   const account = resolveFeishuAccount({ cfg, accountId: overrides.accountId ?? "default" });
   sendFeishuAckReaction({
     cfg,
-    agentId: "main",
     accountId: account.accountId,
     accountAckReaction: account.config.ackReaction,
     messageId: "om_trigger",
@@ -44,31 +43,40 @@ describe("sendFeishuAckReaction", () => {
     addReactionMock.mockReset().mockResolvedValue({ reactionId: "r-ack" });
   });
 
-  it("reacts to the triggering message with the account, channel, then global value", () => {
+  it("reacts to the triggering message with the account value before the channel value", () => {
     ack(config({ ackReaction: "OK", accounts: { work: { ackReaction: "THUMBSUP" } } }), {
       accountId: "work",
     });
     ack(config({ accounts: { "Sales.EU": { ackReaction: "DONE" } } }), { accountId: "sales-eu" });
     ack(config({ ackReaction: "OK" }, { messages: { ackReaction: "DONE" } }));
-    ack(config({}, { messages: { ackReaction: "DONE" } }));
 
     expect(addReactionMock.mock.calls[0]![0]).toMatchObject({
       messageId: "om_trigger",
       emojiType: "THUMBSUP",
       accountId: "work",
     });
-    expect(sentEmojiTypes()).toEqual(["THUMBSUP", "DONE", "OK", "DONE"]);
+    expect(sentEmojiTypes()).toEqual(["THUMBSUP", "DONE", "OK"]);
+  });
+
+  it.each(["eyes", "OK"])("does not inherit global reaction %s on upgrade", (ackReaction) => {
+    const trackTask = vi.fn();
+    const cfg = config({}, { messages: { ackReaction, ackReactionScope: "all" } });
+    ack(cfg, { trackTask });
+    ack(cfg, { trackTask, isGroup: false, wasMentioned: false });
+
+    expect(addReactionMock).not.toHaveBeenCalled();
+    expect(trackTask).not.toHaveBeenCalled();
   });
 
   it("keeps unconfigured accounts and Unicode values silent", () => {
     ack(config({}));
-    ack(config({}, { agents: { entries: { main: { identity: { emoji: "🦞" } } } } }));
-    ack(config({}, { messages: { ackReaction: "👍" } }));
+    ack(config({}, { agents: { entries: { main: { identity: { emoji: "OK" } } } } }));
+    ack(config({ ackReaction: "👍" }));
 
     expect(addReactionMock).not.toHaveBeenCalled();
   });
 
-  it("lets an empty Feishu value disable a global acknowledgment", () => {
+  it("honors empty channel and account values", () => {
     ack(config({ ackReaction: "" }, { messages: { ackReaction: "OK" } }));
     ack(config({ ackReaction: "OK", accounts: { quiet: { ackReaction: "" } } }), {
       accountId: "quiet",

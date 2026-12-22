@@ -1217,7 +1217,6 @@ export async function handleFeishuMessage(params: {
     const acknowledgeInboundMessage = () =>
       sendFeishuAckReaction({
         cfg: effectiveCfg,
-        agentId: route.agentId,
         accountId: account.accountId,
         accountAckReaction: account.config.ackReaction,
         messageId: ctx.typingTargetMessageId || ctx.suppressReplyTarget ? undefined : ctx.messageId,

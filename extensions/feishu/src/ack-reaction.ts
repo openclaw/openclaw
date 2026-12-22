@@ -1,4 +1,4 @@
-import { resolveAckReaction, shouldAckReaction } from "openclaw/plugin-sdk/channel-feedback";
+import { shouldAckReaction } from "openclaw/plugin-sdk/channel-feedback";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { addReactionFeishu } from "./reactions.js";
 
@@ -6,7 +6,6 @@ const FEISHU_EMOJI_TYPE_PATTERN = /^[A-Za-z0-9_]+$/;
 
 export function sendFeishuAckReaction(params: {
   cfg: ClawdbotConfig;
-  agentId: string;
   accountId: string;
   accountAckReaction: string | undefined;
   messageId: string | undefined;
@@ -19,11 +18,8 @@ export function sendFeishuAckReaction(params: {
   if (!messageId) {
     return;
   }
-  const emojiType =
-    params.accountAckReaction !== undefined
-      ? params.accountAckReaction.trim()
-      : resolveAckReaction(cfg, params.agentId);
-  if (!FEISHU_EMOJI_TYPE_PATTERN.test(emojiType)) {
+  const emojiType = params.accountAckReaction?.trim();
+  if (!emojiType || !FEISHU_EMOJI_TYPE_PATTERN.test(emojiType)) {
     return;
   }
   const shouldAck = shouldAckReaction({

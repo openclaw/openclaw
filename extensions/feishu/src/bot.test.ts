@@ -1867,6 +1867,26 @@ describe("handleFeishuMessage command authorization", () => {
     });
   });
 
+  it("still replies without reacting when only a global Slack reaction is configured", async () => {
+    await receiveGroup(
+      {
+        messageId: "om_global_ack",
+        senderOpenId: "ou-group-user",
+        text: "@_openclaw summarize",
+        message: {
+          mentions: [{ key: "@_openclaw", id: { open_id: "ou-openclaw" }, name: "OpenClaw" }],
+        },
+      },
+      {},
+      {},
+      { messages: { ackReaction: "eyes" }, channels: { slack: { enabled: true } } },
+      { botOpenId: "ou-openclaw" },
+    );
+
+    expect(dispatchReply).toHaveBeenCalledTimes(1);
+    expect(addReaction).not.toHaveBeenCalled();
+  });
+
   it("acknowledges the triggering topic message without waiting for the reaction", async () => {
     addReaction.mockRejectedValueOnce(new Error("reaction failed"));
     await receiveGroup(
