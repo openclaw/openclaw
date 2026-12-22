@@ -58,14 +58,16 @@ type SessionsDescribeResult = {
 
 type SessionsLifecycleRpcOptions = Parameters<typeof callGatewayFromCliWithTransport>[1];
 
-async function resolveLifecycleAgentId(rawAgent: string | undefined): Promise<string | undefined> {
+async function resolveTarget(rawAgent: string | undefined, rpcOptions: { url?: string }) {
   const requested = rawAgent?.trim();
   if (rawAgent !== undefined && !requested) {
     throw new Error("--agent must not be blank");
   }
-  return requested
-    ? resolveConfiguredAgentId(await captureRuntimeConfigAsyncReader()(), requested)
-    : undefined;
+  const { isImplicitLocalGatewayTargetFromCli } = await import("../cli/gateway-rpc.js");
+  const local = await isImplicitLocalGatewayTargetFromCli(rpcOptions);
+  return local && requested
+    ? { id: resolveConfiguredAgentId(await captureRuntimeConfigAsyncReader()(), requested), local }
+    : { id: requested, local };
 }
 
 function listHint(agent?: string): string {
@@ -73,12 +75,14 @@ function listHint(agent?: string): string {
   return formatCliCommand(`openclaw sessions list${agentFlag} --json`);
 }
 
-function notFoundResult(key: string, agent?: string): SessionsLifecycleResult {
+function notFoundResult(key: string, local: boolean, agent?: string): SessionsLifecycleResult {
   return {
     key,
     ok: false,
     status: "not_found",
-    error: `Session not found. Run ${listHint(agent)} to choose a valid key.`,
+    error: local
+      ? `Session not found. Run ${listHint(agent)} to choose a valid key.`
+      : "Session not found on the target Gateway.",
   };
 }
 
@@ -94,10 +98,11 @@ async function listRequestedSessions(
   keys: readonly string[],
   agent: string | undefined,
   rpcOptions: SessionsLifecycleRpcOptions,
+  local: boolean,
 ) {
   const targets: Array<{ index: number; session: SessionsListRow }> = [];
   const results = keys.map((key): SessionsLifecycleResult | undefined =>
-    notFoundResult(key, agent),
+    notFoundResult(key, local, agent),
   );
   for (const [index, key] of keys.entries()) {
     if (!key) {
@@ -217,11 +222,10 @@ export async function sessionsLifecycleCommand(
   };
   let requested: Awaited<ReturnType<typeof listRequestedSessions>>;
   let agent: string | undefined;
+  let local: boolean;
   try {
-    // The not-found hint points at `sessions list --agent <id>`, which rejects an unconfigured id
-    // locally. Validating here keeps that suggestion runnable instead of handing back a dead end.
-    agent = await resolveLifecycleAgentId(opts.agent);
-    requested = await listRequestedSessions(keys, agent, rpcOptions);
+    ({ id: agent, local } = await resolveTarget(opts.agent, rpcOptions));
+    requested = await listRequestedSessions(keys, agent, rpcOptions, local);
   } catch (error) {
     rethrowExpectedCliError(error);
     const message = formatErrorMessage(error);
@@ -323,7 +327,7 @@ export async function sessionsLifecycleCommand(
       } else {
         const response = rawResponse as SessionsDeleteResult;
         if (!response.deleted) {
-          results[index] = notFoundResult(session.key, agent);
+          results[index] = notFoundResult(session.key, local, agent);
           continue;
         }
         const result: SessionsLifecycleResult = {
