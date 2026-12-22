@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { formatErrorMessage, toStringifiedError } from "openclaw/plugin-sdk/error-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type {
@@ -239,6 +240,7 @@ export type QaTransportAdapter = Omit<
   "assertTransportHealthy" | "resetTransport"
 > &
   ReturnType<typeof createQaTransportStateMethods> & {
+    configureScenarioGateway?: (cfg: OpenClawConfig, primaryModel: string) => OpenClawConfig;
     waitForCompletedReply?: (input: {
       inbound: QaBusMessage;
       gateway: Parameters<QaTransportAdapterDefinition["waitReady"]>[0]["gateway"];
