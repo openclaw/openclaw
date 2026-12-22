@@ -1289,4 +1289,103 @@ describe("tui command handlers", () => {
     expect(harness.sendChat.mock.calls[3]?.[0]?.message).toBe("user draft with image");
     expect(harness.sendChat.mock.calls[3]?.[0]?.attachments).toHaveLength(1);
   });
+
+  it.each(["rejected", "terminal failure"])(
+    "returns a queued message to its paused queue after a %s send",
+    async (failure) => {
+      const pauseMessageQueue = vi.fn();
+      const restorePendingAttachments = vi.fn();
+      const restoreFailedSend = vi.fn();
+      const h = createHarness({
+        pauseMessageQueue,
+        restorePendingAttachments,
+        sendChat: vi.fn(async ({ runId }: { runId: string }) => {
+          if (failure === "rejected") {
+            throw new Error("gateway down");
+          }
+          return { runId, status: "timeout" };
+        }),
+      });
+      await h.sendMessage("queued", undefined, {
+        queueMode: "followup",
+        attachments: [{ fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never],
+        restoreFailedSend,
+      });
+
+      expect(h.sendChat).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "queued", queueMode: "followup" }),
+      );
+      expect(restoreFailedSend).toHaveBeenCalledOnce();
+      expect(pauseMessageQueue).toHaveBeenCalledOnce();
+      expect(restorePendingAttachments).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not return an accepted message to the queue when a later history load fails", async () => {
+    const restoreFailedSend = vi.fn();
+    const h = createHarness({
+      sendChat: vi.fn(async ({ runId }: { runId: string }) => ({ runId, status: "ok" })),
+      loadHistory: vi.fn().mockRejectedValue(new Error("history down")) as LoadHistoryMock,
+    });
+    await h.sendMessage("queued", undefined, { restoreFailedSend });
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+  });
+
+  it("clears the queue on /stop and pauses it on /reset", async () => {
+    const clearMessageQueue = vi.fn();
+    const pauseMessageQueue = vi.fn();
+    const h = createHarness({ clearMessageQueue, pauseMessageQueue });
+    await h.handleCommand("/reset");
+    expect(clearMessageQueue).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).toHaveBeenCalledOnce();
+    await h.handleCommand("/stop");
+    expect(clearMessageQueue).toHaveBeenCalledOnce();
+  });
+
+  it("does not bring back an unconfirmed message after /stop", async () => {
+    const pauseMessageQueue = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({
+      pauseMessageQueue,
+      clearMessageQueue: vi.fn(),
+      sendChat: vi.fn(() => ack.promise),
+    });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(pauseMessageQueue).not.toHaveBeenCalled();
+  });
+
+  it("keeps the images of a queued message stopped by /stop as a draft", async () => {
+    const restorePendingAttachments = vi.fn();
+    const restoreFailedSend = vi.fn();
+    const image = { fileName: "shot.png", mimeType: "image/png", content: "AA==" } as never;
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ restorePendingAttachments, sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("look", undefined, { attachments: [image], restoreFailedSend });
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).not.toHaveBeenCalled();
+    expect(restorePendingAttachments).toHaveBeenCalledExactlyOnceWith(
+      [image],
+      "look",
+      expect.objectContaining({ sessionKey: h.state.currentSessionKey }),
+    );
+  });
+
+  it("keeps an unconfirmed message when another session is stopped", async () => {
+    const restoreFailedSend = vi.fn();
+    const ack = createDeferred<{ runId: string; status: string }>();
+    const h = createHarness({ sendChat: vi.fn(() => ack.promise) });
+    const sending = h.sendMessage("queued", undefined, { restoreFailedSend });
+    h.state.currentSessionKey = "agent:main:elsewhere";
+    await h.handleCommand("/stop");
+    ack.resolve({ runId: "run", status: "timeout" });
+    await sending;
+    expect(restoreFailedSend).toHaveBeenCalledOnce();
+  });
 });
