@@ -1,7 +1,8 @@
 ---
-summary: "Talk controls and behavior in the macOS, Apple Watch, and Android clients"
+summary: "Talk controls and behavior in the macOS, iOS, Apple Watch, and Android clients"
 read_when:
   - Using Talk from the macOS menu bar or overlay
+  - Sharing live camera video from iOS
   - Setting up standalone voice on Apple Watch
   - Using dictation, voice notes, or Talk on Android
 title: "Talk client UI"
@@ -20,7 +21,9 @@ sidebarTitle: "Client UI"
 ## iOS UI
 
 - An empty, idle Chat composer shows **Start voice conversation** in the same slot as **Send** and **Stop response**. While Talk is live, **End voice conversation** sits with the call controls and stops listening and playback without canceling accepted agent work. **Stop response** stays reachable during and after the call while there is a reply to stop; if a sendable follow-up takes its place, clear the draft to show Stop again.
-- On iPhone, Talk has no camera controls. To attach a photo, end Talk and tap **+** → **Camera** in Chat.
+- Configure `talk.realtime.mode: "realtime"`, `talk.realtime.provider: "openai"`, `talk.realtime.transport: "webrtc"`, and `talk.realtime.model: "gpt-live-1.2"` on the Gateway for camera sharing. Use an OpenAI Platform API key with GPT-Live-1.2 access. The camera control appears only on that model and leaves other voice routes unchanged.
+- Tap **Start voice conversation** in Chat. The call opens with the camera off. To share video, tap **Share camera** in the call controls and allow camera access. The bottom-right preview shows what you are sharing. Tap **Switch camera** on the preview to change lenses.
+- **Show chat** keeps the call and any active camera sharing running. Tap the voice status in Chat to return to the call. **Stop sharing camera** keeps voice connected. Camera sharing stops when the app leaves the foreground or the call ends.
 
 ## Apple status chimes
 
@@ -48,6 +51,19 @@ Keep the app in the foreground until connected. Established calls use
 background audio; an unfinished startup stops if backgrounded. See [Watch setup and limits](/platforms/ios#standalone-voice).
 
 ## Android UI
+
+For camera sharing, configure OpenAI WebRTC Talk with `gpt-live-1.2` and a
+Platform API key with model access. Tap the Talk waveform in Chat and allow
+microphone access. The call opens with the camera off. Tap **Share camera**
+in the call controls and allow camera access to start video. The bottom-right
+preview shows what you are sharing. Use **Switch camera** to change lenses
+or **Stop sharing** to continue with voice alone.
+
+Camera and microphone capture stop when you end the call, change conversations,
+disconnect, or leave the app. Other Talk routes keep their existing voice controls.
+Camera sharing requires Android System WebView with H.264 WebRTC support.
+A reverse proxy that requires Basic authentication cannot share the offer
+request’s authorization header with the session token.
 
 - Android's main navigation is **Home**, **Chat**, and **Settings**. Voice input
   lives in the Chat composer rather than a separate Voice tab.

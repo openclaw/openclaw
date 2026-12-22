@@ -89,6 +89,16 @@ const profileSources = /** @type {const} */ ([
     { provider: "google", canonicalModelId: "gemini-4-argon", defaultThinkingLevels: ["medium"] },
   ],
   [
+    "GOOGLE_GEMINI_4_HIGH",
+    "extensions/google/model-profiles/gemini-4-high.yml",
+    {
+      provider: ["google", "google-vertex", "google-gemini-cli"],
+      canonicalModelId: ["gemini-4-hydrogen", "gemini-helium"],
+      defaultThinkingLevels: ["high"],
+      fallback: "defaultThinkingLevel",
+    },
+  ],
+  [
     "GOOGLE_BATCH_TRANSCRIPTION",
     "extensions/google/model-profiles/batch-transcription.yml",
     {
@@ -305,6 +315,11 @@ const profileSources = /** @type {const} */ ([
     "ANTHROPIC_HAIKU_55",
     "extensions/anthropic/model-profiles/haiku-5-5.yml",
     { selector: { classId: "openclaw:anthropic-haiku-5-5" } },
+  ],
+  [
+    "ANTHROPIC_OPUS_SONNET_56",
+    "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
   ],
   [
     "ANTHROPIC_OPUS_SONNET_5",
@@ -1067,6 +1082,7 @@ function projectAudioDefaults(association, behavior) {
  */
 function resolvePluginLeaf(profile, prepared, association) {
   const { provider, classId } = association;
+  const associationProviders = Array.isArray(provider) ? provider : [provider];
   const task = "task" in association ? association.task : "chat";
   const runtime = ("runtime" in association && association.runtime) || "embedded";
   const kind = task === "chat" ? "profile fallback" : "audio profile";
@@ -1075,34 +1091,41 @@ function resolvePluginLeaf(profile, prepared, association) {
     classId === undefined
       ? task === "speech-synthesis" || "defaultThinkingLevels" in association
       : classId.length > 0 && classId === classId.trim();
+  const validProviders =
+    associationProviders.length > 0 &&
+    new Set(associationProviders).size === associationProviders.length;
   const classScope = classId === undefined ? {} : { classes: [classId] };
   const wireModelId = "wireModelId" in association ? association.wireModelId : undefined;
   const applicability = {
-    providers: [provider],
+    providers: associationProviders,
     runtimes: [runtime],
     tasks: [task],
     ...classScope,
     ...(wireModelId !== undefined ? { modelIds: [{ exact: wireModelId }] } : {}),
   };
-  if (!validClass || !isDeepStrictEqual(profile.appliesTo, applicability)) {
+  if (!validClass || !validProviders || !isDeepStrictEqual(profile.appliesTo, applicability)) {
     throw new Error(`Invalid ${kind} applicability: ${profileId}`);
   }
-  const resolved = resolveAgentProfileV2(
-    prepared,
-    { providerId: provider, runtime, task, wireModelId, ...classScope },
-    { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
-  );
-  if (
-    !isDeepStrictEqual(
-      resolved.ancestry.map((entry) => entry.profileId),
-      ["openclaw/base", profileId],
-    ) ||
-    resolved.requiredOwners.length ||
-    resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
-  ) {
-    throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+  let firstResolved;
+  for (const providerId of associationProviders) {
+    const resolved = resolveAgentProfileV2(
+      prepared,
+      { providerId, runtime, task, wireModelId, ...classScope },
+      { fallbackProfileId: "openclaw/base", explicit: { profileId, source: "defaults-explicit" } },
+    );
+    if (
+      !isDeepStrictEqual(
+        resolved.ancestry.map((entry) => entry.profileId),
+        ["openclaw/base", profileId],
+      ) ||
+      resolved.requiredOwners.length ||
+      resolved.ownerSections.some((section) => section.profileId !== "openclaw/base")
+    ) {
+      throw new Error(`Unsupported ${kind} ancestry or owner: ${profileId}`);
+    }
+    firstResolved ??= resolved;
   }
-  return resolved;
+  return firstResolved;
 }
 
 /**
@@ -1367,10 +1390,14 @@ export async function generateModelProfileModules(sources = profileSources) {
       const providers = audio
         ? manifest.contracts?.[audioContract(manifestDefault)]
         : manifest.providers;
+      const associationProviders = Array.isArray(manifestDefault.provider)
+        ? manifestDefault.provider
+        : [manifestDefault.provider];
       if (
         manifest.id !== match[1] ||
         !Array.isArray(providers) ||
-        !providers.includes(manifestDefault.provider)
+        associationProviders.length === 0 ||
+        associationProviders.some((providerId) => !providers.includes(providerId))
       ) {
         throw new Error(`Invalid plugin ${kind} owner: ${source}`);
       }

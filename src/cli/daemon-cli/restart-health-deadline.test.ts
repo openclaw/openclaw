@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { gatewayHealthResponse } from "../../gateway/health-response.test-support.js";
 import { withCommandProcessScope } from "../../process/exec-spawn.js";
 import { restoreTimersAndMocks } from "../../test-utils/mock-cleanup.js";
@@ -63,12 +64,8 @@ describe("shared restart observation deadline", () => {
     "gateway-health",
     "state-owner",
   ])("bounds a stalled %s read and stops its late continuation", async (phase) => {
-    const entered = createDeferred();
-    const released = createDeferred();
-    const stall = async () => {
-      entered.resolve();
-      await released.promise;
-    };
+    const enteredGate = createEnteredGate();
+    const stall = enteredGate.wait;
     const stalled =
       <T>(value: T) =>
       () =>
@@ -116,7 +113,7 @@ describe("shared restart observation deadline", () => {
         requireOwnedListener: true,
         waitForMissingService: phase === "state-owner" ? false : undefined,
       }).catch((error: unknown) => error);
-      await entered.promise;
+      await enteredGate.entered;
       monotonicClock.nowMs = 1_000;
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await observed).toBeInstanceOf(GatewayRestartDeadlineError);
@@ -133,11 +130,11 @@ describe("shared restart observation deadline", () => {
         readGatewayOwnerLease.mock.calls.length,
       ];
       const atExpiry = readCounts();
-      released.resolve();
+      enteredGate.release();
       await vi.advanceTimersByTimeAsync(0);
       expect(readCounts()).toEqual(atExpiry);
     } finally {
-      released.resolve();
+      enteredGate.release();
       deadline.dispose();
     }
   });

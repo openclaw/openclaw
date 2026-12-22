@@ -128,6 +128,7 @@ from the plugin source.
 | `openclaw_session_stuck_total`                  | counter   | `reason`, `state`                                                                        | Stale session bookkeeping with no active work.                          |
 | `openclaw_prometheus_series_dropped_total`      | counter   | none                                                                                     | New series refused because a series budget is full.                     |
 | `openclaw_diagnostic_async_queue_dropped_total` | counter   | `drop_class`                                                                             | Diagnostic observations dropped because the async queue was full.       |
+| `openclaw_control_ui_interaction_seconds`       | histogram | `interaction`, `outcome`                                                                 | Control UI click-to-visible-paint latency from real browsers.           |
 
 ### Sessions and active work
 
@@ -209,6 +210,14 @@ The four RPC timing histograms use these finite upper bounds, in seconds:
 10, 12.5, 15, 20, 25, 30, 60, 120, 300, 600
 ```
 
+### Control UI interaction timing
+
+When `diagnostics-prometheus` is enabled with `diagnostics.enabled: true`, the Control UI automatically records click-to-visible-paint latency (from the user input event to the `requestAnimationFrame` after the visible state/DOM update) and sends batches every ~10 seconds over the authenticated Gateway WebSocket via `diagnostics.prometheus.controlUi.interactions`.
+
+- **Metric:** `openclaw_control_ui_interaction_seconds{interaction,outcome}` with buckets `0.025, 0.05, 0.1, 0.2, 0.5, 1, 2, 5` seconds.
+- **Labels:** fixed low-cardinality enums only — `interaction` (currently recorded by Control UI: `app_open`, `reconnect`, `switch_session`, `send`, `stop`, `search_palette`, `search_session`, `session_edit`, `settings_open`, `approval_resolve`; the exporter allowlist also reserves `create_session`, `sidebar_update`, and `other`) and `outcome` (`ok`, `error`, `timeout`, `abandoned`). In-flight interactions interrupted when the tab hides or detaches are recorded as `abandoned` with their elapsed time so slow tails are never silently dropped.
+- **Privacy:** batches contain only `{ interaction, outcome, durationMs }`. No message content, session keys, titles, URLs, or user text are sent or retained.
+
 Run, harness-run, model-call, and message-dispatch duration histograms use the
 standard bounds through 600 seconds plus 900, 1800, and 3600 seconds. The
 exporter uses classic Prometheus text histograms, not native histograms. During
@@ -232,6 +241,7 @@ connection's initial model snapshot.
 | `openclaw_sessions_list_requests_total`       | `client_kind`, `source`; `caller_source` (UI caller tag or `unspecified`); `row_mode` (`full`, `compact`, `dashboard`, `sidebar`, `other`); `filter` (`search`, `children`, `owner`, `involving`, `active`, `general`) |
 | `openclaw_sessions_list_response_bytes_total` | Same labels plus `rows_outcome` (`unchanged`, `delta`, `full-no-base`, `full-with-base`, `not-sidebar`)                                                                                                                |
 | `openclaw_chat_history_requests_total`        | `client_kind`, `source`; `shape` (`receipt`, `pending`, `older`, `cursor`, `anchor`, `tail`); `limit_bucket` (`<=20`, `<=80`, `<=200`, `>200`; default 200); `outcome` (`delta`, `reset`, `page`)                      |
+| `openclaw_chat_history_resets_total`          | `shape`; `reason` (`transcript-edit`, `invalid-cursor`, `missing-transcript`, `unsupported`, `too-large`, `history-marker`, `display-refresh`, `pending-error`, `unknown`)                                             |
 | `openclaw_cron_list_requests_total`           | `source`; `scope` (`session`, `agent`, `global`); `compact` (`true`, `false`); `page` (`first`, `append`)                                                                                                              |
 
 `scope` records which parameter is present, not the authorized result. When

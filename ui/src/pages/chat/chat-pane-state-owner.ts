@@ -11,6 +11,7 @@ import type {
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import { chatInputOwnerForContext, type ChatInputRegion } from "../../app/chat-input-owner.ts";
+import { pendingReconnectReplyScope } from "../../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { createQuestionPromptState } from "../../app/question-prompt.ts";
 import type { GatewayStatusProps } from "../../components/gateway-status.ts";
@@ -21,13 +22,14 @@ import type {
   BoardProviderLease,
 } from "../../lib/board/provider.ts";
 import type { BoardFace } from "../../lib/board/settings.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import { PRESENTATION_CHANGED_EVENT } from "../../lib/presentation.ts";
+import * as githubPublication from "../../lib/reactive/github-publication.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import {
   readSessionProgressCard,
   sessionProgressCardsForGateway,
 } from "../../lib/session-progress-cards.ts";
-import type { GitHubPublicationBinding } from "../../lib/sessions/session-capability.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -56,6 +58,8 @@ import type { PendingSessionPanelToggle } from "./chat-pane-session-panel-toggle
 import type { PaneSessionChangeOptions } from "./chat-pane-shared.ts";
 import { SessionParticipationTracker } from "./chat-pane-state.ts";
 import { reconnectChatRunId } from "./chat-queue-reconnect.ts";
+import { reconcileRetainedReconnectReply } from "./chat-reconnect-reply-render.ts";
+import { clearRetainedReconnectReply } from "./chat-reconnect-reply.ts";
 import { chatRunPresentation } from "./chat-run-presentation.ts";
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -95,6 +99,35 @@ export abstract class ChatPaneStateOwner {
     presented: true,
     visuallyPresented: true,
     documentVisible: document.visibilityState !== "hidden",
+    details: null as {
+      scope: NonNullable<ReturnType<typeof pendingReconnectReplyScope>>;
+      sessionKey: string;
+    } | null,
+  };
+
+  protected get sessionDetailsDeferred(): boolean {
+    const client = this.context.gateway.snapshot.client;
+    const scope = client && pendingReconnectReplyScope(client);
+    const details = this.presentation.details;
+    return Boolean(
+      scope && (details?.scope !== scope || details.sessionKey !== this.state?.sessionKey),
+    );
+  }
+
+  protected readonly requestSessionDetails = () => {
+    const state = this.state;
+    const client = state?.client;
+    const scope = client && pendingReconnectReplyScope(client);
+    if (
+      state?.connected &&
+      scope &&
+      this.presented &&
+      this.isConnected &&
+      this.sessionDetailsDeferred
+    ) {
+      this.presentation.details = { scope, sessionKey: state.sessionKey };
+      this.refreshSessionPullRequests({ refresh: true });
+    }
   };
   updateComplete: Promise<boolean> = Promise.resolve(true);
   awaitDomCommit = (): Promise<boolean> => this.updateComplete;
@@ -188,9 +221,15 @@ export abstract class ChatPaneStateOwner {
   }
 
   dispose() {
+    if (this.state) {
+      clearRetainedReconnectReply(this.state, undefined, false);
+    }
     this.context?.connectionBootstrap.cancelQueued(this);
     this.context?.connectionBootstrap.setForegroundPane(this, null);
     this.chatState.dispose();
+    this.publication.binding?.detach();
+    this.publication.dispose();
+    this.publicationTasks.dispose();
     this.isConnected = false;
     this.transcript.dispose();
     this.stopBoardSubscriptions?.();
@@ -285,18 +324,47 @@ export abstract class ChatPaneStateOwner {
   private readonly reconnectRun = () =>
     this.state ? reconnectChatRunId(this.state, selectedChatSessionRow(this.state)) : undefined;
   protected readonly synchronizeForegroundTranscript = () => {
+    const state = this.state;
+    if (state) {
+      if (!this.isConnected || !this.selected || !this.presented || this.inputRegion !== "page") {
+        clearRetainedReconnectReply(state, undefined, false);
+      } else {
+        this.reconnectRun();
+        reconcileRetainedReconnectReply(state);
+      }
+    }
     this.context?.connectionBootstrap.setForegroundPane(
       this,
-      this.state &&
-        this.isConnected &&
-        this.selected &&
-        this.presented &&
-        this.inputRegion === "page"
+      state && this.isConnected && this.selected && this.presented && this.inputRegion === "page"
         ? {
-            sessionKey: resolveChatSnapshotKey(this.state, { sessionKey: this.state.sessionKey }),
-            client: this.state.client,
-            ready: this.transcriptReady || getAcceptedChatHistorySession(this.state) !== undefined,
+            sessionKey: resolveChatSnapshotKey(state, { sessionKey: state.sessionKey }),
+            client: state.client,
+            ready: this.transcriptReady || getAcceptedChatHistorySession(state) !== undefined,
+            replyHost: state,
             replyRunId: this.reconnectRun,
+            replyScope: () => {
+              if (
+                this.state !== state ||
+                (state.connected && state.client?.recoveryScopeReady === false)
+              ) {
+                return undefined;
+              }
+              const rosterSessionId = selectedChatSessionRow(state)?.sessionId ?? null;
+              return {
+                ownerKey: outboxOwnerKey(state),
+                sessionId: state.currentSessionId ?? rosterSessionId,
+                rosterSessionId,
+              };
+            },
+            unattemptedSend: (runId) =>
+              !this.state?.chatRunId &&
+              this.state?.chatQueue.some(
+                (item) =>
+                  item.sendRunId === runId &&
+                  item.sendAttempts === 0 &&
+                  item.sendState === "waiting-reconnect" &&
+                  !item.retryAbortedAttempt,
+              ) === true,
           }
         : null,
     );
@@ -376,6 +444,9 @@ export abstract class ChatPaneStateOwner {
       this,
       () => {
         this.syncQueuedEditRetention();
+        if (this.state) {
+          reconcileRetainedReconnectReply(this.state);
+        }
         this.context?.connectionBootstrap.reconcileReply(this);
         const activity = this.runActivity;
         if (
@@ -629,7 +700,8 @@ export abstract class ChatPaneStateOwner {
   protected sessionSuggestionTargetSignature = "";
   protected readonly typingActors = new Map<string, ChatTypingActorState>();
   protected readonly typingTimers = new Map<string, number>();
-  readonly publication: { binding: GitHubPublicationBinding | null } = { binding: null };
+  readonly publication = githubPublication.projectGitHubPublication();
+  readonly publicationTasks = githubPublication.projectGitHubPublicationTasks();
   readonly workspaceConflicts = { dismissedRefs: new Map<string, string>() };
   readonly history = projectChatFields<{
     catalogPreviewImage: SessionsCatalogReadResult["previewImage"];

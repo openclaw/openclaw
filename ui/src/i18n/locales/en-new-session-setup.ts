@@ -241,7 +241,6 @@ const enNewSessionSetup = {
       "No devices have session hosting enabled. Connect a device with session hosting enabled, or enable it on a paired device.",
     deviceUnavailable: "This device isn’t connected. Reconnect it and try again.",
     environmentUnavailable: "Unavailable",
-    sshCommands: "SSH · Commands only",
     sessionHostingDisabled:
       "Session hosting is disabled. On the paired device, run openclaw config set nodeHost.workerRuns.enabled true, then openclaw node install --force.",
     deviceCapacityUnavailable: "Session capacity unknown. Pick another device.",
