@@ -193,6 +193,25 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     },
   );
 
+  it(
+    "finishes an exec-only quiet check without requesting outcome recording",
+    options,
+    async () => {
+      runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        meta: { terminalReply: { disposition: "silent" } },
+      });
+      const result = await runTurn(["exec"], { message: command });
+      expect(result.status).toBe("ok");
+      expect(result.delivered).not.toBe(true);
+      expect(runEmbeddedAgentMock).toHaveBeenCalledTimes(1);
+      const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+      expect(call.toolsAllow).toEqual(["exec"]);
+      expect(call.prompt).toContain("NO_REPLY");
+      expect(call.prompt).not.toContain("record_result");
+    },
+  );
+
   it("joins diagnostic reads before disposing a failed delivery preparation", options, async () => {
     const diagnostics = Promise.withResolvers<boolean>();
     const delivery = Promise.withResolvers<never>();

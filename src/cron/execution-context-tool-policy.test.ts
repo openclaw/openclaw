@@ -340,15 +340,18 @@ describe("scheduled automations scope", () => {
 
   const checkTools = ["web_search", "web_fetch", "read", "exec"];
 
-  it("omits automations from both isolated catalogs when the tool cap excludes it", async () => {
-    const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, checkTools);
+  it.each([
+    { cap: checkTools, expected: "read" },
+    { cap: ["exec"], expected: "exec" },
+  ])("omits automations from both isolated catalogs for $cap", async ({ cap, expected }) => {
+    const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, cap);
     claimAutomationRun(run);
     expect((await embeddedTools(run)).map((tool) => tool.name)).not.toContain(
       AUTOMATIONS_TOOL_NAME,
     );
     const { toolSchema } = await cliCatalog(run);
     const names = toolSchema.map((tool) => tool.name);
-    expect(names).toContain("read");
+    expect(names).toContain(expected);
     expect(names).not.toContain(AUTOMATIONS_TOOL_NAME);
     expect(dispatched()).toEqual([]);
   });
