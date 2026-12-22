@@ -303,6 +303,7 @@ function fixture({
     ["src/infra/openclaw-root.ts", "candidateDirsFromArgv1"],
     ["src/infra/openclaw-root.ts", "dedupeCandidates"],
     ["extensions/acpx/src/config.ts", undefined],
+    ["src/hooks/policy.ts", "shouldRejectHardlinkedHookFiles"],
     ["src/hooks/discovery.ts", "loadHookFromDir"],
     ["src/hooks/discovery.ts", "readRootFileUtf8"],
     ["src/hooks/discovery.ts", "withOpenedRootFileSync"],
