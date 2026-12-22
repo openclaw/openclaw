@@ -655,6 +655,24 @@ importers:
         specifier: 5.0.5
         version: 5.0.5(patch_hash=1aca6d2c713739c6cbd32d4af2aed8655bb01cd558d5a1cc86cf8187eaa59609)(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/browser-playwright@5.0.5)(@vitest/coverage-v8@5.0.5)(@vitest/ui@5.0.5)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
+      '@openclaw/beam-clean-darwin-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-darwin-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-x64':
+        specifier: 0.3.2
+        version: 0.3.2
       sqlite-vec:
         specifier: 0.1.9
         version: 0.1.9
@@ -855,6 +873,25 @@ importers:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+    optionalDependencies:
+      '@openclaw/beam-clean-darwin-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-darwin-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-x64':
+        specifier: 0.3.2
+        version: 0.3.2
 
   extensions/bifrost:
     devDependencies:
@@ -5169,6 +5206,42 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@openclaw/beam-clean-darwin-arm64@0.3.2':
+    resolution: {integrity: sha512-oCG1ER6ONrIiqhfVBcG9cPB2INzJemhJCZnlkLUMWTVnmKPQoFWW2jsQ6191Rz3BrQ2tkxmsc0eO7OFdo0EMuA==}
+    cpu: [arm64]
+    os: [darwin]
+    hasBin: true
+
+  '@openclaw/beam-clean-darwin-x64@0.3.2':
+    resolution: {integrity: sha512-0u/srmOoGA47YTF9dwVJdxTED2iyUiuPwCdUSj9TjNpXA8GQkUtSWkdT2GOfWiqTnClpajR9WNPJCuv8sxZbLw==}
+    cpu: [x64]
+    os: [darwin]
+    hasBin: true
+
+  '@openclaw/beam-clean-linux-arm64@0.3.2':
+    resolution: {integrity: sha512-V1twBgMCsAj18/aK1ZXDiR4rgCyFF8bwD+psMC065CUlB5qoVbu31O8L4VYn1Y9k+SyRg7V0s2iDD7wuQLTxYA==}
+    cpu: [arm64]
+    os: [linux]
+    hasBin: true
+
+  '@openclaw/beam-clean-linux-x64@0.3.2':
+    resolution: {integrity: sha512-lMhVVjD5QzmUorSl9QEKCw2AVaS+b4jhBqrIuNxG4jNkNA2U4HI3X+n9Js0HH2LOaPKvi4us+qDVW8TwY+tfQw==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
+
+  '@openclaw/beam-clean-win32-arm64@0.3.2':
+    resolution: {integrity: sha512-vHvYrQuf003Oxycbue9iPQV3YABSix7l7F1WqtOTQRA5h8pfdf/NUUswc+eFygPooYwjRTLDR4jzTtO6D+agoQ==}
+    cpu: [arm64]
+    os: [win32]
+    hasBin: true
+
+  '@openclaw/beam-clean-win32-x64@0.3.2':
+    resolution: {integrity: sha512-WsfeFMdpoMPNRHEV7QP7GBiXa+4aDm/lKqPywzTKzOU/DugaYfgGwT3+fLDSOSSiNf6YswVdMe5iTdQrjoHv+w==}
+    cpu: [x64]
+    os: [win32]
+    hasBin: true
 
   '@openclaw/crabline@0.2.4':
     resolution: {integrity: sha512-R1bRSoAJA2MD+rtSMbF7ecRPhbjRa+HVB20APqgRjeR/+EPpX64d2jsiH/78PDdOWeQyth4LuCkpO53/e9LcHg==}
@@ -13286,6 +13359,24 @@ snapshots:
     optional: true
 
   '@openai/codex@0.179.0-win32-x64':
+    optional: true
+
+  '@openclaw/beam-clean-darwin-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-darwin-x64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-linux-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-linux-x64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-win32-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-win32-x64@0.3.2':
     optional: true
 
   '@openclaw/crabline@0.2.4':
