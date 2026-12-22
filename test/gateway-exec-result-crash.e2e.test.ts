@@ -37,14 +37,15 @@ const systemctl = (...args: string[]) =>
     env: { ...process.env, ...managerEnv },
     timeout: 15_000,
   });
-const hasUserManager =
-  process.platform === "linux" &&
-  Number(/^Version=(\d+)/m.exec(systemctl("show", "--property=Version").stdout)?.[1]) >= 250;
-
-it.skipIf(!hasUserManager)(
+it(
   "delivers a service result once when the Gateway is killed between saving and settling it",
   { timeout: 180_000 },
-  async ({ signal, onTestFailed }) => {
+  async ({ signal, onTestFailed, skip }) => {
+    const found = systemctl("show", "--property=Version");
+    skip(
+      process.platform !== "linux" || !(Number(/^Version=(\d+)/m.exec(found.stdout)?.[1]) >= 250),
+      `needs a systemd 250 user manager in ${managerEnv.XDG_RUNTIME_DIR}: ${found.error?.message ?? (found.stderr.trim() || found.stdout.trim())}`,
+    );
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     const launched = createDeferred();
