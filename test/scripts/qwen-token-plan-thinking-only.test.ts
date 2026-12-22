@@ -15,6 +15,7 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const provider = "qwen-token-plan";
@@ -233,11 +234,9 @@ it.each(hooks.flatMap((hook) => routes.map((route) => ({ hook, route }))))(
       packIdentity: "openclaw/built-in",
       inherited: false,
     });
-    expect(select(candidate, modelId, undefined, requested)).toEqual({
-      requestedLevel: requested ?? "low",
-      level: "low",
-      supported: requested !== "off",
-    });
+    expect(select(candidate, modelId, undefined, requested)).toEqual(
+      expectedThinking(requested ?? "low", "low", requested !== "off"),
+    );
     expect(select(candidate, modelId, prepared, requested)).toEqual({
       requestedLevel: requested ?? "low",
       level: "low",
@@ -267,11 +266,7 @@ it.each(["off", "high"] as const)("ignores an incompatible %s profile default", 
     wireModelId: candidate.id,
     level,
   });
-  expect(select(candidate, candidate.id, prepared)).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select(candidate, candidate.id, prepared)).toEqual(expectedThinking("low", "low", true));
   expect(initial(candidate, candidate.id, prepared)).toBe("low");
 });
 
@@ -303,11 +298,9 @@ it("keeps native and incompatible API routes on their existing policy", () => {
     "requestedProfileDefault",
   );
   const incompatible = { ...candidate, api: "anthropic-messages" as const };
-  expect(select(incompatible, candidate.id, prepare(incompatible))).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select(incompatible, candidate.id, prepare(incompatible))).toEqual(
+    expectedThinking("low", "low", true),
+  );
   for (const hook of hooks) {
     expect(
       policy[hook]?.({
@@ -324,9 +317,7 @@ it("rejects stale wire facts before consuming the prepared intent", () => {
   const candidate = model("proxy/selected-model");
   const modelId = "MiniMax-M2.5";
   const prepared = prepare(candidate, modelId);
-  expect(select({ ...candidate, id: "proxy/changed-model" }, modelId, prepared)).toEqual({
-    requestedLevel: "low",
-    level: "low",
-    supported: true,
-  });
+  expect(select({ ...candidate, id: "proxy/changed-model" }, modelId, prepared)).toEqual(
+    expectedThinking("low", "low", true),
+  );
 });

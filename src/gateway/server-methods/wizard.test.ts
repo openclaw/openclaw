@@ -63,6 +63,7 @@ vi.mock("../../infra/file-lock.js", async () => {
   };
 });
 
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { expectRpcError } from "./rpc-response.test-support.js";
 import {
   runExclusiveSystemAgentSetupActivation,
@@ -294,13 +295,9 @@ describe("hosted wizard runtime isolation", () => {
 
 describe("wizard setup ownership", () => {
   it("rejects classic setup while structured setup owns admission, then permits it", async () => {
-    const structuredStarted = createDeferred();
-    const releaseStructured = createDeferred();
-    const structured = runExclusiveSystemAgentSetupActivation(async () => {
-      structuredStarted.resolve();
-      await releaseStructured.promise;
-    });
-    await structuredStarted.promise;
+    const structuredStartedGate = createEnteredGate();
+    const structured = runExclusiveSystemAgentSetupActivation(structuredStartedGate.wait);
+    await structuredStartedGate.entered;
     const wizardRunner = vi.fn(async (_opts, _runtime, prompter: WizardPrompter) => {
       await prompter.note("ready");
     });
@@ -311,7 +308,7 @@ describe("wizard setup ownership", () => {
       expectBusy(blockedRespond);
       expect(wizardRunner).not.toHaveBeenCalled();
     } finally {
-      releaseStructured.resolve();
+      structuredStartedGate.release();
       await structured;
     }
 

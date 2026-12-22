@@ -1,7 +1,7 @@
 import "./system-agent-transcript.mocks.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { gatewayRequest } from "../request-frame.test-support.js";
 import { systemAgentHandlers, type SystemAgentChatSession } from "./system-agent.js";
@@ -166,21 +166,17 @@ describe("openclaw.chat session lifecycle", () => {
   );
 
   it("keeps the session map bounded during concurrent unique initialization", async () => {
-    const evictionStarted = createDeferred();
-    const releaseEviction = createDeferred();
+    const evictionStartedGate = createEnteredGate();
     const oldest = seededSession({ lastUsedAt: 0 });
-    oldest.engine.dispose = vi.fn(async () => {
-      evictionStarted.resolve();
-      await releaseEviction.promise;
-    });
+    oldest.engine.dispose = vi.fn(evictionStartedGate.wait);
     const sessions = fullSessions(oldest);
 
     const context = makeContext(sessions);
     const first = callChat(context, { sessionId: "new-1" });
     const second = callChat(context, { sessionId: "new-2" });
-    await evictionStarted.promise;
+    await evictionStartedGate.entered;
     await waitOneTask();
-    releaseEviction.resolve();
+    evictionStartedGate.release();
     await Promise.all([first, second]);
 
     expect(oldest.engine.dispose).toHaveBeenCalledOnce();

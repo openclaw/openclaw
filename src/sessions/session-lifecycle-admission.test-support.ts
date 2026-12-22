@@ -55,6 +55,7 @@ export function setRpcSourceIdentityForTest(
 
 export function resetSessionControllerStateForTest(): void {
   storage.rpcSourcesByRunId.clear();
+  storage.rpcSourcesByOwner.clear();
   storage.sessionControllers.clear();
   storage.sessionControllerEntriesByAlias.clear();
   storage.sessionControllerEntriesByStore.clear();
@@ -86,7 +87,10 @@ export const rpcSourceTesting = {
   get size() {
     return storage.rpcSourcesByRunId.size;
   },
-  clear: () => storage.rpcSourcesByRunId.clear(),
+  clear: () => {
+    storage.rpcSourcesByRunId.clear();
+    storage.rpcSourcesByOwner.clear();
+  },
   delete: (runId: string) => storage.rpcSourcesByRunId.delete(runId),
   get: uniqueRpcSource,
   has: (runId: string) => (storage.rpcSourcesByRunId.get(runId)?.size ?? 0) > 0,
@@ -117,6 +121,7 @@ export const rpcSourceTesting = {
   },
   reset(entries: Iterable<readonly [string, rpc.RpcSourceRef]> = []): void {
     storage.rpcSourcesByRunId.clear();
+    storage.rpcSourcesByOwner.clear();
     for (const [runId, ref] of entries) {
       registerFixtureRpcSource(runId, ref);
     }

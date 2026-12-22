@@ -40,9 +40,9 @@ import {
   finishUpdateRunAsync,
   recordUpdateRunPhaseAsync,
   recordUpdateRunStepAsync,
+  reportReleaseCleanup,
 } from "../infra/update-run-write.async.js";
 import { describeUnsupportedGit } from "../infra/update-runner-git-commands.js";
-import { createSubsystemLogger } from "../logging/subsystem.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { scheduleAbsoluteDeadline } from "../utils/absolute-deadline.js";
 import { attachLauncher, markForwarding } from "./attach-launcher.js";
@@ -359,9 +359,7 @@ export async function prepareUpdate(params: {
       const collected = await collectReleases(prefix, { env, keep, reclaimSurplus: true }).catch(
         (e: unknown) => ({ warnings: [`Release collection failed: ${formatErrorMessage(e)}`] }),
       );
-      for (const warning of collected.warnings) {
-        createSubsystemLogger("update").warn(warning);
-      }
+      await reportReleaseCleanup(collected.warnings, params.runId, env);
       staging = await allocateStaging({}, prefix);
       if (firstSwitch) {
         const unsupported = await describeUnsupportedGit(runCommandWithTimeout, probeOptions());
@@ -425,12 +423,18 @@ export async function prepareUpdate(params: {
           `The global package at ${runningRoot} is not writable. Run the update as the user that owns it${process.platform !== "win32" ? ", or, if OpenClaw runs as a system service, run: sudo openclaw update" : "."}`,
         );
       }
+      const onStep = (name: string, status: UpdateRunStep["status"], detail?: string) => {
+        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
+        const stamp = detail && status === "in_progress" ? {} : { [at]: Date.now() };
+        return recordStep({ step: `prepare:${name}`, status, detail, ...stamp });
+      };
       const checked = await preflight({
         target,
         runningRoot,
         prefix,
         node,
         env,
+        onStep: onStep.bind(null, "databases"),
         checkoutToCheck: firstSwitch && target.kind === "git" ? target.checkout : undefined,
       });
       if (!checked.ok) {
@@ -456,10 +460,6 @@ export async function prepareUpdate(params: {
           );
         }
       }
-      const onStep = async (name: string, status: "in_progress" | "completed") => {
-        const at = status === "in_progress" ? "startedAtMs" : "endedAtMs";
-        await recordStep({ step: `prepare:${name}`, status, [at]: Date.now() });
-      };
       const build = { staging: staging.path, node, env, timeoutMs: remainingMs(), onStep };
       const prepared: PrepareResult =
         target.kind === "git"
@@ -478,6 +478,7 @@ export async function prepareUpdate(params: {
               npm: nodeNpm ? [nodeNpm] : resolveNpmCommand([]),
             });
       if (!prepared.ok) {
+        params.signal?.throwIfAborted();
         return await fail(
           prepared.reason,
           firstSwitch

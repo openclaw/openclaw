@@ -115,7 +115,16 @@ export function startWorktreeMaintenance(params: {
   let pressureBackoffUntil = 0;
   const scratchCursor: ScratchCleanupCursor = {};
   const scratchDeferred = new ScratchCleanupPressureError("host IO pressure");
-  const hasIoPressure = createHostIoPressureProbe();
+  const probeHostPressure = createHostIoPressureProbe();
+  const hasIoPressure = async () => {
+    const pressured = await probeHostPressure();
+    // A slow commit is reported once, to whichever cleanup checks first.
+    if (pressured) {
+      pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
+      nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
+    }
+    return pressured;
+  };
   const hasStatePressure = createBtrfsReservationProbe({ reservationRoot: resolveStateDir });
   const isActive = () =>
     !scheduler.signal.aborted &&
@@ -351,19 +360,19 @@ export function startWorktreeMaintenance(params: {
                 });
                 await previousDrain;
                 assertCurrent();
-                let hostPressure = false;
-                let scratchPressure = false;
-                const updateScratchPressure = async () => {
-                  hostPressure = await hasIoPressure();
+                let storagePressure = false;
+                const updateStoragePressure = async () => {
+                  const hostPressure =
+                    (await hasIoPressure()) || scheduler.now() < pressureBackoffUntil;
                   // Remember a high watermark even if the host is already under pressure.
                   const statePressure = await hasStatePressure(!hostPressure);
-                  scratchPressure = hostPressure || statePressure;
+                  storagePressure = hostPressure || statePressure;
                 };
                 try {
-                  await updateScratchPressure();
+                  await updateStoragePressure();
                   const assertScratchCurrent = () => {
                     assertBetweenRemovals();
-                    if (scratchPressure) {
+                    if (storagePressure) {
                       throw scratchDeferred;
                     }
                   };
@@ -378,7 +387,7 @@ export function startWorktreeMaintenance(params: {
                         assertBetweenRemovals();
                         await pause(milliseconds, suspension.signal);
                         assertBetweenRemovals();
-                        await updateScratchPressure();
+                        await updateStoragePressure();
                       },
                       cursor: scratchCursor,
                       signal: scheduler.signal,
@@ -396,11 +405,6 @@ export function startWorktreeMaintenance(params: {
                   } else {
                     params.onError(`Scratch cleanup failed: ${String(error)}`);
                   }
-                }
-                // A local reservation spike can skip scratch without delaying every removal.
-                if (hostPressure) {
-                  pressureBackoffUntil = scheduler.now() + PRESSURE_BACKOFF_MS;
-                  nextRemovalAt = Math.max(nextRemovalAt, pressureBackoffUntil);
                 }
                 sweepPending = false;
                 const result = await managedWorktrees.gc({
@@ -450,7 +454,13 @@ export function startWorktreeMaintenance(params: {
                   },
                 });
                 assertCurrent();
-                if (manifestSweepPending) {
+                if (manifestSweepPending && automatic) {
+                  await updateStoragePressure();
+                  assertBetweenRemovals();
+                }
+                const canSweep =
+                  !automatic || (!storagePressure && scheduler.now() >= pressureBackoffUntil);
+                if (manifestSweepPending && canSweep) {
                   manifestSweepPending = false;
                   try {
                     await sweepLocalWorkspaceManifests({ signal: scheduler.signal, assertCurrent });

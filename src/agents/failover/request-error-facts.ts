@@ -4,6 +4,7 @@ import { classifyGatewayStorageFailure } from "../../infra/sqlite-error-diagnost
 import {
   extractErrorHttpStatus,
   formatTransportErrorCopy,
+  isPublicProviderFailureCode,
 } from "../../shared/assistant-error-format.js";
 import { classifyProviderRuntimeFailureKind } from "../embedded-agent-helpers/provider-runtime-failure.js";
 import { describeFailoverError, isFailoverError } from "../failover-error.js";
@@ -95,10 +96,9 @@ export function resolveReplyFailoverFacts(
       }),
       httpStatus: providerStatus,
       rateLimitResetAt,
-      providerErrorCode:
-        route.code === "item_conflict" || route.code === "cyber_policy"
-          ? route.code
-          : specificProviderAccessFailure,
+      providerErrorCode: isPublicProviderFailureCode(route.code)
+        ? route.code
+        : specificProviderAccessFailure,
     },
     reason: reason || undefined,
     code: described.code,

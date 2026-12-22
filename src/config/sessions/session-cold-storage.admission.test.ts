@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { afterEach, expect, it, vi } from "vitest";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { withOpenClawAgentDatabaseWrite } from "../../state/openclaw-agent-db-write.js";
@@ -61,13 +62,9 @@ it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
           if (diagnostics?.kind !== kind || order.length > 0) {
             return write(scope, run, operation, diagnostics, ...rest);
           }
-          const entered = createDeferredCore();
-          const release = createDeferredCore();
-          const held = runOpenClawAgentWorkerWrite(fixture.options, async () => {
-            entered.resolve();
-            await release.promise;
-          });
-          await entered.promise;
+          const enteredGate = createEnteredGate();
+          const held = runOpenClawAgentWorkerWrite(fixture.options, enteredGate.wait);
+          await enteredGate.entered;
           const cleanup = write(
             scope,
             async () => {
@@ -86,7 +83,7 @@ it.each(["cold-batch", "cold-sweep", "cold-maintain"])(
             },
             fixture.database(),
           );
-          release.resolve();
+          enteredGate.release();
           const [, result] = await Promise.all([held, cleanup, foreground]);
           return result;
         },

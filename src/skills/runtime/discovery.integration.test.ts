@@ -300,6 +300,8 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   vi.stubEnv("OPENCLAW_BUNDLED_SKILLS_DIR", temporary.make("skills-batch-bundled-"));
   const config = agentConfig({ main: { workspace }, second: { workspace: other } });
   await Promise.all([write("Original"), write("Other", other)]);
+  // oxlint-disable-next-line typescript/unbound-method
+  const original = WorkerTaskPool.prototype.run;
   const tasks = vi.spyOn(WorkerTaskPool.prototype, "run");
   const instructions = async (workspaceDir: string, agentId: string) => {
     const prepared = await plannedSource(workspaceDir, { config, agentId });
@@ -309,9 +311,19 @@ it("batches fresh agent discovery without separate root-planning passes", async 
   for (const description of ["Original", "Edited"]) {
     await write(description);
     tasks.mockClear();
-    await refreshSkillsDiscovery({ config, reason: "config-change" });
-    expect(tasks).toHaveBeenCalledTimes(1);
-    expect(await instructions(workspace, "main")).toBe(description);
+    const scanning = createDeferred();
+    tasks.mockImplementationOnce(function (
+      this: WorkerTaskPool<unknown, unknown>,
+      ...args: Parameters<WorkerTaskPool<unknown, unknown>["run"]>
+    ) {
+      scanning.resolve();
+      return original.apply(this, args);
+    });
+    const refresh = refreshSkillsDiscovery({ config, reason: "config-change" });
+    await scanning.promise;
+    const first = instructions(workspace, "main");
+    await refresh;
+    expect(await first).toBe(description);
     expect(await instructions(other, "second")).toBe("Other");
     expect(tasks).toHaveBeenCalledTimes(1);
   }

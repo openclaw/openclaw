@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { harnessRegistry } from "../agents/model-catalog-fixtures.test-support.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
@@ -334,7 +335,7 @@ describe("trusted plugin selected session facts", () => {
   it("retires a transient run first observed after facts preparation yields", ({ signal }) =>
     withFixture(async (fixture, { selected, getProjection }) => {
       using _ = holdForeground();
-      const entered = createDeferredCore();
+      const entered = createTestCheckpoint();
       const release = createDeferredCore();
 
       let registration: ReturnType<typeof registerRpcSourceForTest> | undefined;
@@ -354,12 +355,9 @@ describe("trusted plugin selected session facts", () => {
         });
         sessionChanges.emit({ agentId: "main", sessionKey, scope: "runtime" });
         reading = selected();
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            reading,
-            "Selection completed before facts preparation yielded",
-          ),
+        await entered.waitBefore(
+          reading,
+          "Selection completed before facts preparation yielded",
           signal,
         );
         const publications = vi.fn();
