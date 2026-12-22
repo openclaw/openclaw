@@ -10,8 +10,10 @@ import {
   type PreparedModelThinkingCapability,
 } from "../../agents/model-catalog-lookup.js";
 import type { ModelFallbackProbeOptions } from "../../agents/model-fallback-attempt.js";
+import { resolveConfiguredThinkingDefault } from "../../agents/model-thinking-default.js";
 import {
   normalizeThinkingCatalogProviders,
+  resolveCandidateAgentRuntime,
   resolveCandidateThinkingLevel,
 } from "../../agents/thinking-runtime.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
@@ -43,6 +45,7 @@ import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-trans
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import type { TemplateContext } from "../templating.js";
+import { resolveThinkingSelectionForModel } from "../thinking.js";
 import { resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
@@ -194,6 +197,24 @@ export function resolveRunThinkingLevelForFallbackCandidate(
   },
 ) {
   const { run, ...candidate } = params;
+  // A live switch can change the candidate without rewriting the admitted run.
+  if (
+    run.thinkingExplicit === false &&
+    (run.thinkLevelOverride === undefined || run.thinkLevelOverride === "default") &&
+    (candidate.provider !== run.provider || candidate.modelId !== run.model)
+  ) {
+    const target = { provider: candidate.provider, model: candidate.modelId };
+    return resolveThinkingSelectionForModel({
+      ...target,
+      catalog: candidate.catalog,
+      agentRuntime: resolveCandidateAgentRuntime(candidate),
+      level: resolveConfiguredThinkingDefault({
+        ...target,
+        cfg: candidate.cfg ?? run.config,
+        agentId: candidate.agentId ?? run.agentId,
+      }),
+    }).level;
+  }
   return resolveCandidateThinkingLevel({
     ...candidate,
     // Reset and inherited choices already resolved defaults when this turn was admitted.

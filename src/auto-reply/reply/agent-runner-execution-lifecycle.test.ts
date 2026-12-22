@@ -299,13 +299,16 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
   it.each([
     { override: "default", requested: "ultra", expected: ["ultra", "ultra"] },
     { override: undefined, requested: "high", expected: ["high", "off"] },
+    { override: undefined, requested: "ultra", expected: ["ultra", "off"], implicit: true },
   ] as const)(
     "revalidates original thinking for main-chat fallback with turn request=$requested",
-    async ({ override, requested, expected }) => {
+    async (testCase) => {
+      const { override, requested, expected } = testCase;
       const followupRun = createFollowupRun({
         provider: "openai",
         model: "gpt-5.6-sol",
         thinkLevel: requested,
+        thinkingExplicit: "implicit" in testCase ? false : undefined,
         thinkLevelOverride: override,
         thinkingCatalog: [
           { provider: "openai", id: "gpt-5.6-sol", reasoning: true },
@@ -345,8 +348,8 @@ describe("executeAgentTurn: run lifecycle and ownership", () => {
         throw new Error("Expected a successful fallback");
       }
       expect(result.runResult.meta.requestShaping?.thinkingClamp).toBe(
-        requested === "high"
-          ? "Thinking level clamped to off for demo/basic (requested high; preference retained)."
+        expected[1] === "off"
+          ? `Thinking level clamped to off for demo/basic (requested ${requested}; preference retained).`
           : undefined,
       );
     },
