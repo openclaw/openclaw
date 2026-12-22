@@ -64,6 +64,18 @@ it("reports success once the node reconnects on the requested version", async ()
   expect(status(h)).toBeUndefined();
 });
 
+it("keeps an unsaved-update warning until the node runs another version", async () => {
+  const h = new NodeEventHarness();
+  const update = await startUpdate(h);
+  const client = connect(h, "new", update.targetVersion);
+  const unsaved = { ...update, phase: "done", reason: "It could not be saved for the next start." };
+  await h.send(client, unsaved, "node.update.status");
+  connect(h, "same", update.targetVersion);
+  expect(status(h)).toEqual(unsaved);
+  connect(h, "previous", "2026.1.1");
+  expect(status(h)).toBeUndefined();
+});
+
 it("replaces the version mismatch with the node's rollback reason after reconnect", async () => {
   const h = new NodeEventHarness();
   const update = await startUpdate(h);

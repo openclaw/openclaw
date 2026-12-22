@@ -708,7 +708,8 @@ export async function runNodeHost(opts: NodeHostRunOptions): Promise<{ connected
           () =>
             autoUpdater?.report({
               requestId,
-              phase: error ? "failed" : "done",
+              // This process running the requested version means only saving it can have failed.
+              phase: error && version !== VERSION ? "failed" : "done",
               targetVersion: version,
               ...(error ? { reason: error } : {}),
             }),

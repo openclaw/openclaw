@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { createComponent } from "solid-js";
+import { createComponent, createSignal, merge } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -90,17 +90,19 @@ describe("cloud target menu", () => {
   function updateCard(options: Partial<SessionItem>) {
     const { container } = mountSolid(() =>
       createComponent(SessionMenuItem, {
-        item: {
-          value: "device:old",
-          label: "Device",
-          compact: true,
-          disabled: true,
-          checked: false,
-          onSelect: vi.fn(),
-          title: "Update required",
-          remediation: "update-device",
-          ...options,
-        },
+        item: merge(
+          {
+            value: "device:old",
+            label: "Device",
+            compact: true,
+            disabled: true,
+            checked: false,
+            onSelect: vi.fn(),
+            title: "Update required",
+            remediation: "update-device" as const,
+          },
+          options,
+        ),
         submitting: false,
       }),
     );
@@ -121,6 +123,21 @@ describe("cloud target menu", () => {
     await waitForSolid(() => expect(card.textContent).toContain("Update failed"));
     expect(card.textContent).toContain("This device is offline.");
     expect(button()?.textContent).toBe("Update");
+  });
+
+  it("drops a request error once a newer update reports its result", async () => {
+    const [updateStatus, setUpdateStatus] = createSignal<SessionItem["updateStatus"]>();
+    const { card, button } = updateCard({
+      onUpdate: () => Promise.reject(new Error("The request timed out.")),
+      get updateStatus() {
+        return updateStatus();
+      },
+    });
+    button()?.click();
+    await waitForSolid(() => expect(card.textContent).toContain("The request timed out."));
+    setUpdateStatus({ requestId: "request-1", phase: "done", targetVersion: "2026.12.17" });
+    await waitForSolid(() => expect(card.textContent).toContain("Updated to 2026.12.17"));
+    expect(card.textContent).not.toContain("The request timed out.");
   });
 
   it.each([

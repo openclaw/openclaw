@@ -360,6 +360,21 @@ describe("node runner auto-update handoff", () => {
           reason: "OpenClaw 9999.1.0 exited with code 42",
         }),
       );
+
+      process.emit("message", {
+        type: "openclaw.node.update-outcome",
+        requestId: "request-2",
+        version: VERSION,
+        error: "It could not be saved for the next start",
+      });
+      await vi.waitFor(() =>
+        expect(sentStatuses()).toContainEqual({
+          requestId: "request-2",
+          phase: "done",
+          targetVersion: VERSION,
+          reason: "It could not be saved for the next start",
+        }),
+      );
     });
     updateMocks.discover.mockReset().mockResolvedValue({ version: "9999.1.0" });
   });

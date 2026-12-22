@@ -723,9 +723,9 @@ export function settleNodeUpdateOnConnect(
     return;
   }
   if (status.phase === "done" || status.phase === "failed") {
-    // A later automatic update moved on, so the old result no longer describes this node.
+    // The node moved to another version, so the old result no longer describes it.
     const order = compareOpenClawVersions(version, status.targetVersion) ?? -1;
-    if (order > 0 || (order === 0 && status.phase === "failed")) {
+    if (status.phase === "done" ? order !== 0 : order >= 0) {
       setNodeUpdateStatus(nodeRegistry, nodeId, undefined);
     }
     return;
