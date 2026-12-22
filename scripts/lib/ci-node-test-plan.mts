@@ -2940,23 +2940,24 @@ function createStripedBatches<T>(
     entries: typeof entries;
   }> = Array.from({ length: batchCount }, () => ({ totalWeight: 0, entries: [] }));
   for (const entry of entries) {
-    const nextWeight = (batch: (typeof batches)[number]) =>
-      weightForBatch
-        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
-        : batch.totalWeight + entry.weight;
     let target: (typeof batches)[number] | undefined;
+    let targetWeight = 0;
     for (const batch of batches) {
       if (batch.entries.length >= maxBatchEntries) {
         continue;
       }
-      if (!target || nextWeight(batch) < nextWeight(target)) {
+      const weight = weightForBatch
+        ? weightForBatch([...batch.entries.map(({ value }) => value), entry.value])
+        : batch.totalWeight + entry.weight;
+      if (!target || weight < targetWeight) {
         target = batch;
+        targetWeight = weight;
       }
     }
     if (!target) {
       throw new Error("striped batch capacity exhausted");
     }
-    target.totalWeight = nextWeight(target);
+    target.totalWeight = targetWeight;
     target.entries.push(entry);
   }
   return batches.map((batch) =>

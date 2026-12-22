@@ -1,5 +1,5 @@
 import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
-import { captureQueuedOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "../../../gateway/operator-run-recovery-source.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
 import { captureOperatorToolGatewayContinuationContext } from "../../../gateway/server-plugin-in-process-dispatch.js";
 import {
@@ -262,7 +262,7 @@ export class SubagentLaunchManager extends SubagentRecoveryManager {
         }
       };
       assertCurrent();
-      const requesterOperatorSource = captureQueuedOperatorRecoverySource(
+      const requesterOperatorSource = captureOrdinaryOperatorRecoverySource(
         authority?.operatorAuthority,
       );
       preparedRows = await prepareSubagentRegistrationRows(

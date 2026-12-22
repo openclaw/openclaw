@@ -21,10 +21,7 @@ import {
 } from "../../tools/sessions-helpers.js";
 import { resolveStoredSubagentCapabilities } from "../spawn/subagent-capabilities.js";
 import type { SessionCapabilityLookup } from "../spawn/subagent-session-store.js";
-import {
-  matchesSubagentChildSessionOwner,
-  resolveSubagentChildAgentId,
-} from "./subagent-child-owner-match.js";
+import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
 import { isContinuationRunRetainedByActiveReset } from "./subagent-continuation-reset-active.js";
 import type { ResolvedSubagentController } from "./subagent-control.types.js";
 import {
@@ -37,6 +34,7 @@ import { captureSubagentListReadContext, type SubagentListReadContext } from "./
 import { captureSubagentRetainedWork } from "./subagent-registry-execution-cleanup.js";
 import {
   getCurrentSubagentRunOwner,
+  getRecordedSubagentReadChildAgentId,
   getSubagentRunsForRequesterSession,
   subagentRuns,
 } from "./subagent-registry-memory.js";
@@ -60,7 +58,7 @@ import {
   isSameSubagentRun,
   isSameSubagentRunOwner,
   getSubagentRunRuntimeKey,
-  latestSubagentRun,
+  recordLatestSubagentRun,
 } from "./subagent-run-generation.js";
 
 export const DEFAULT_RECENT_MINUTES = 30;
@@ -392,17 +390,36 @@ function selectControlledSubagentRunFacts(
   cfg?: OpenClawConfig,
   selectedRunId?: string,
 ): SubagentRunReadRecord[] {
-  return [...latest.runsByChildSessionKey.values()].flatMap((runs) =>
-    runs.filter(
-      (entry) =>
-        isSubagentRunVisibleToSession(entry, sessionKey, agentId, cfg) &&
-        (entry.runId === selectedRunId ||
-          resolveSubagentChildAgentId(entry) === undefined ||
-          latestSubagentRun(runs, (candidate) =>
-            matchesSubagentChildSessionOwner(candidate, entry.childSessionKey, entry.childAgentId),
-          ) === entry),
-    ),
-  );
+  const selected: SubagentRunReadRecord[] = [];
+  for (const runs of latest.runsByChildSessionKey.values()) {
+    const visible = runs.filter((entry) =>
+      isSubagentRunVisibleToSession(entry, sessionKey, agentId, cfg),
+    );
+    if (!visible.length) {
+      continue;
+    }
+    const latestByOwner = new Map<string, SubagentRunReadRecord>();
+    const owners = new Map<SubagentRunReadRecord, string>();
+    for (const entry of runs) {
+      const agent = getRecordedSubagentReadChildAgentId(entry);
+      if (agent !== undefined) {
+        const owner = `${agent}:${entry.childSessionKey}`;
+        owners.set(entry, owner);
+        recordLatestSubagentRun(latestByOwner, owner, entry);
+      }
+    }
+    for (const entry of visible) {
+      const owner = owners.get(entry);
+      if (
+        entry.runId === selectedRunId ||
+        owner === undefined ||
+        latestByOwner.get(owner) === entry
+      ) {
+        selected.push(entry);
+      }
+    }
+  }
+  return selected;
 }
 
 export async function buildControlledSubagentRunsReadContext(

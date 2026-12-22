@@ -123,10 +123,7 @@ describe("gateway agent handler", () => {
       { reqId: "continuation-trigger-1", client: backendGatewayClient() },
     );
 
-    const call = await waitForAgentCommandCall<{
-      continuationTrigger?: string;
-      drainsContinuationDelegateQueue?: boolean;
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.continuationTrigger).toBe("delegate-return");
     expect(call.drainsContinuationDelegateQueue).toBe(true);
   });
@@ -147,11 +144,7 @@ describe("gateway agent handler", () => {
       { reqId: "continuation-trigger-non-backend", client: operatorWriteGatewayClient() },
     );
 
-    const call = await waitForAgentCommandCall<{
-      continuationTrigger?: string;
-      drainsContinuationDelegateQueue?: boolean;
-      traceparent?: string;
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.continuationTrigger).toBeUndefined();
     expect(call.drainsContinuationDelegateQueue).toBeUndefined();
     expect(call.traceparent).toBeUndefined();
@@ -191,11 +184,7 @@ describe("gateway agent handler", () => {
       { reqId: "trusted-continuation-handoff", client: operatorWriteGatewayClient() },
     );
 
-    const call = await waitForAgentCommandCall<{
-      continuationTrigger?: string;
-      drainsContinuationDelegateQueue?: boolean;
-      traceparent?: string;
-    }>();
+    const call = await waitForAgentCommandCall();
     expect(call.continuationTrigger).toBe("delegate-return");
     expect(call.drainsContinuationDelegateQueue).toBe(true);
     expect(call.traceparent).toBe(traceparent);
@@ -216,8 +205,6 @@ describe("gateway agent handler", () => {
       { reqId: "continuation-traceparent-backend", client: backendGatewayClient() },
     );
 
-    expect((await waitForAgentCommandCall<{ traceparent?: string }>()).traceparent).toBe(
-      traceparent,
-    );
+    expect((await waitForAgentCommandCall()).traceparent).toBe(traceparent);
   });
 });

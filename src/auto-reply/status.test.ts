@@ -17,7 +17,6 @@ import {
 import { SESSION_TOTAL_TOKENS_VERSION } from "../config/sessions/types.js";
 import { readRecentSessionUsageFromTranscriptAsync } from "../gateway/session-transcript-usage.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
-import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
 import { createSuccessfulImageMediaDecision } from "./media-understanding.test-fixtures.js";
 import {
   buildCommandsMessage,
@@ -167,22 +166,12 @@ it.each([undefined, "MiniMax-M2.7"])(
   (modelOverride) => {
     const normalized = normalizedStatus({
       ...modelArgs("minimax-portal", "MiniMax-M2.7"),
-      config: {
-        ...providerModels(
-          ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
-          ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
-        ),
-        channels: {
-          modelByChannel: {
-            discord: {
-              "123": "minimax-portal/MiniMax-M2.7",
-            },
-          },
-        },
-      } as unknown as OpenClawConfig,
+      config: providerModels(
+        ["minimax-portal", "MiniMax-M2.7", { contextWindow: 200_000 }],
+        ["anthropic", "claude-opus-4-6", { contextWindow: 1_048_576 }],
+      ),
+      channelModelSelected: modelOverride === undefined,
       sessionEntry: {
-        delivery: normalizeSessionDeliveryState({ context: { channel: "discord" } }),
-        groupId: "123",
         ...freshUsage(49_000),
         contextTokens: 1_048_576,
         modelOverride,

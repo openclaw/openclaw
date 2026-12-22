@@ -82,7 +82,6 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
     dispatcher,
     getPreDispatchAbortSignal,
     hookRunner,
-    isRoutedReplyDelivered,
     markIdle,
     markInboundDedupeReplayUnsafe,
     params,
@@ -510,7 +509,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
           )) ?? result;
         routedOutcome = resolveRoutedReplyDeliveryOutcome(result);
       }
-      if (isRoutedReplyDelivered(result)) {
+      if (routedOutcome === "delivered") {
         await mirrorDeliveredReplyToTranscript({
           metadata: isCommandReply ? transcriptMirror : sourceReplyTranscriptMirror,
           cfg,
@@ -520,7 +519,7 @@ export async function chooseDispatchRoute(state: PrepareDispatchOperationReadySt
         blockDeliveryOutcome: sourceRecovery ? blockDeliveryOutcome : undefined,
         pendingBlock,
         queuedFinal: result.ok,
-        routedFinalCount: isRoutedReplyDelivered(result) ? 1 : 0,
+        routedFinalCount: routedOutcome === "delivered" ? 1 : 0,
         routedOutcome,
         ...(result.reason === "channel_transform"
           ? { suppressionReason: "channel_transform" as const }

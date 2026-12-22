@@ -21,6 +21,7 @@ import type { InstalledSkill } from "./installed-skill-catalog.js";
 import type { ContinuationRunToolOptions } from "./openclaw-tools.continuation.types.js";
 import type { ModelAwareToolContext } from "./openclaw-tools.model-context.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
+import type { SandboxContext } from "./sandbox/types.js";
 import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 import type { SpawnedToolContext } from "./spawned-context.js";
 import type { ToolFsPolicy } from "./tool-fs-policy.js";
@@ -62,6 +63,15 @@ export type OpenClawSharedToolsOptions = {
   skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
   webFetchHostnameAllowlistRef?: { value?: string[] };
   webSearchEnabled?: boolean;
+  nativeWebSearch?: () => Pick<
+    import("./isolated-completion-types.js").RunIsolatedCompletionParams,
+    | "provider"
+    | "model"
+    | "agentId"
+    | "authProfileId"
+    | "agentHarnessRuntimeOverride"
+    | "operatorAuthority"
+  >;
   onWebSearchConfiguration?: (configured: boolean) => void;
   retainUnavailableMessageTool?: boolean;
   onMessageToolAvailability?: (available: boolean) => void;
@@ -82,6 +92,7 @@ export type OpenClawSharedToolsOptions = {
   disableMessageTool?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
+  progressCardVisibleInChat?: boolean;
   onProgressCardPlanSaved?: (unfinished: boolean) => void;
   onYield?: SessionsYieldCallback;
   claimYieldCompletion?: () => SessionsYieldRuntimeClaim | Promise<SessionsYieldRuntimeClaim>;
@@ -96,8 +107,9 @@ export type OpenClawToolsOptions = {
   readDelegationConfig?: () => OpenClawConfig;
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
-  sandbox?: import("./sandbox/types.js").SandboxContext | null;
+  sandbox?: SandboxContext | null;
   abortSignal?: AbortSignal;
+  resolveSessionExec?: () => import("./agent-tools.types.js").AnyAgentTool | undefined;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;
   sandboxSessionRenameOnly?: boolean;
@@ -135,6 +147,7 @@ export type OpenClawToolsOptions = {
   mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
+  sandboxWorkspace?: "session" | Pick<SandboxContext, "enabled" | "required" | "workspaceAccess">;
   cronSandboxContext?: CronToolOptions["sandboxContext"];
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];

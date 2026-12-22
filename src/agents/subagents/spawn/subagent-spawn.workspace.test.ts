@@ -281,12 +281,8 @@ it.each(["user", "auto"] as const)("separates %s model from auth profile", async
   expect(entry).toMatchObject({
     authProfileOverride: "openai:test-profile",
     authProfileOverrideSource: "user",
-    ...(source === "auto"
-      ? {
-          modelOverrideFallbackOriginProvider: "openai",
-          modelOverrideFallbackOriginModel: "gpt-5.6-luna",
-        }
-      : {}),
+    modelOverrideFallbackOriginProvider: "openai",
+    modelOverrideFallbackOriginModel: "gpt-5.6-luna",
   });
 });
 

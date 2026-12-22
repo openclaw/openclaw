@@ -120,9 +120,15 @@ export function withLegacyContinuationFoldCohorts(schema: string): string {
   return `${withoutTargets.slice(0, start)}${withoutTargets.slice(end + endMarker.length)}`;
 }
 
+export function withLegacyWebPushOpenClawIdGrants(schema: string): string {
+  const grants = extractSqliteTableSchema(schema, "web_push_subscription_openclaw_id_grants");
+  return schema.replace(`\n${grants}\n`, "");
+}
+
 export function getOpenClawStatePredecessorSchema(version: number): string {
   let schema = OPENCLAW_STATE_SCHEMA_SQL;
   for (const [introduced, transform] of [
+    [43, withLegacyWebPushOpenClawIdGrants],
     [43, withLegacyContinuationLineage],
     [43, withLegacySubagentMaintenanceProtected],
     [42, withLegacyContinuationFoldCohorts],

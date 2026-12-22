@@ -384,6 +384,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     : ["## Workspace", `Working directory: ${displayWorkspaceDir}`];
   const careSection = buildCareSection({
     controlToolsAvailable: availableTools.has("openclaw") || availableTools.has("gateway"),
+    messagingAvailable:
+      Boolean(runtimeChannel) || messageToolAvailable || availableTools.has("sessions_send"),
   });
   const { section: skillsSection, skillsPrompt: renderedSkillsPrompt } = buildSkillsSection({
     skillsPrompt,
@@ -526,6 +528,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         hasOpenClaw,
         hasGateway,
         hasExec,
+        hasInteractiveChannel: Boolean(runtimeChannel),
         restartCommandsEnabled,
         setupIssue: params.openClawSetupIssue,
       }),
@@ -597,7 +600,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         : "",
     output_directives: () =>
       !isMinimal &&
-      (!sourceMessageToolOnly || messageToolAvailable) &&
+      (sourceMessageToolOnly ? messageToolAvailable : Boolean(runtimeChannel)) &&
       buildAssistantOutputDirectivesSection({
         sourceMessageToolOnly,
         messageToolAvailable,
@@ -641,7 +644,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
           '- YouTube: `[embed url="https://www.youtube.com/watch?v=VIDEO_ID" title="Video" /]` (no widget needed).',
         ],
         "## Control UI Side Chat",
-        `The operator has a read-only Side chat for status and explanations, so do not spend main-thread turns${hasSessionsSpawn ? " or subagents (`sessions_spawn` is for delegated deliverables)" : ""} on status summaries or re-explaining recent work.`,
+        "Side chat opens a separate fork with normal session permissions. It does not interrupt the original conversation or automatically send replies back.",
       ],
     messaging: () =>
       buildMessagingSection({

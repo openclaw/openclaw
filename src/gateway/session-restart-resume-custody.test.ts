@@ -14,6 +14,7 @@ import { settleRestartInterruptedSubagentRun } from "../agents/subagents/registr
 import { observeRootWork } from "../agents/subagents/registry/subagent-registry.browser-cleanup.test-support.js";
 import { retireSubagentObligations } from "../agents/subagents/registry/subagent-registry.js";
 import { writeSubagentRunValuesInDatabase } from "../agents/subagents/registry/subagent-registry.store.kernel.js";
+import * as runGeneration from "../agents/subagents/registry/subagent-run-generation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.js";
@@ -36,6 +37,7 @@ import {
 } from "../state/openclaw-state-db.js";
 import { ensureGatewayOwnerProfile, ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
 import {
@@ -161,6 +163,7 @@ it.each([
           completionRequesterSessionId: entry.sessionId,
           completionRequesterLifecycleRevision: entry.lifecycleRevision,
           completionTarget: "parent",
+          ...(!correction && current && !ended ? { collect: true } : {}),
           ...(requesterOperatorSource ? { requesterOperatorSource } : {}),
           task: "Preserve the private completion",
           cleanup: "keep",
@@ -290,6 +293,11 @@ it.each([
               ),
             ).toBe(false);
             expect(custody.ownsInput(row, "other-agent")).toBe(false);
+            if (correction) {
+              expect(
+                custody.ownsInput({ ...row, session_id: "other-transcript" }, target.agentId),
+              ).toBe(false);
+            }
             const foreignSource = JSON.parse(row.message_json);
             foreignSource.provenance.sourceSessionKey = "agent:main:subagent:unrelated";
             expect(
@@ -367,18 +375,11 @@ it.each([
               await expect(current.restore()).rejects.toMatchObject({ refusal: "sign-in-ended" });
             } else {
               current.setConfig({
-                gateway: {
-                  roles: {
-                    default: "reader",
-                    definitions: {
-                      reader: {
-                        scopes: ["operator.read"],
-                        agents: "*",
-                        sessions: { others: "none" },
-                      },
-                    },
-                  },
-                },
+                gateway: gatewayWithRole("reader", {
+                  scopes: ["operator.read"],
+                  agents: "*",
+                  sessions: { others: "none" },
+                }),
               });
               await expect(current.restore()).rejects.toMatchObject({ refusal: "role-denies" });
             }
@@ -399,6 +400,64 @@ it.each([
             expect(custody.ownsInput(row, target.agentId)).toBe(false);
           } else if (current) {
             expect(context.logGateway.warn).not.toHaveBeenCalled();
+            if (!ended && child.requesterSettleWake) {
+              const acceptedRunId = "accepted-child";
+              const inputRunId = runId.replace(child.runId, acceptedRunId);
+              const rekeyedInput = {
+                ...row,
+                run_id: inputRunId,
+                idempotency_key: `${inputRunId}:user`,
+              };
+              const rekeyed = runGeneration.copySubagentRunRuntimeOwner(child, {
+                ...child,
+                runId: acceptedRunId,
+                swarmRunId: child.runId,
+                requesterSettleWake: { ...child.requesterSettleWake, batchRunIds: [acceptedRunId] },
+              });
+              const retained = Array.from({ length: 8 }, (_, index) => ({
+                ...child,
+                runId: `history-${index}`,
+                childSessionKey: `agent:main:subagent:history-${index}`,
+                requesterSettleWake: undefined,
+              }));
+              for (const retainedRun of retained) {
+                subagentRuns.set(retainedRun.runId, retainedRun);
+              }
+              const otherWake = {
+                ...child,
+                runId: "unowned-child",
+                swarmRunId: child.runId,
+                childSessionKey: "agent:main:subagent:unowned-child",
+                requesterSettleWake: {
+                  ...child.requesterSettleWake,
+                  batchRunIds: ["unowned-child"],
+                },
+              };
+              subagentRuns.set(otherWake.runId, otherWake);
+              subagentRuns.set(acceptedRunId, rekeyed);
+              subagentRuns.publishQueuedSubagentRunRekey(child, rekeyed);
+              subagentRuns.delete(child.runId);
+              try {
+                using compareOwner = vi.spyOn(runGeneration, "isSameSubagentRunOwner");
+                expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(true);
+                expect(compareOwner).toHaveBeenCalledTimes(1);
+                const nextGeneration = runGeneration.copySubagentRunRuntimeOwner(rekeyed, {
+                  ...rekeyed,
+                  generation: (rekeyed.generation ?? 0) + 1,
+                });
+                subagentRuns.set(acceptedRunId, nextGeneration);
+                expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(false);
+                subagentRuns.set(acceptedRunId, rekeyed);
+                subagentRuns.retireCompletionAuthority(rekeyed);
+                expect(custody.ownsInput(rekeyedInput, target.agentId)).toBe(false);
+              } finally {
+                subagentRuns.delete(acceptedRunId);
+                subagentRuns.delete(otherWake.runId);
+                for (const retainedRun of retained) {
+                  subagentRuns.delete(retainedRun.runId);
+                }
+              }
+            }
             subagentRuns.retireCompletionAuthority(child);
             expect(custody.ownsInput(row, target.agentId)).toBe(false);
             const replacement = { ...child, generation: (child.generation ?? 0) + 1 };
@@ -581,6 +640,9 @@ it.each(["profile", "unattributed"] as const)(
         endedAt: Date.now(),
         completion: { required: true, resultText: saved },
         delivery: { status: "pending" },
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
       });
       subagentRuns.set(child.runId, child);
       subagentRuns.retireCompletionAuthority(child);
@@ -596,6 +658,9 @@ it.each(["profile", "unattributed"] as const)(
         const settled = subagentRuns.get(child.runId);
         expect(subagentRuns.isCompletionAuthorityRetired(settled!)).toBe(true);
         expect(settled?.delivery?.status).toBe("discarded");
+        expect(settled?.pauseReason).toBeUndefined();
+        expect(settled?.waitForMessage).toBeUndefined();
+        expect(settled?.requesterSettleWake).toBeUndefined();
         expect(settled?.suppressCompletionDelivery).toBe(true);
         expect(settled?.completion).toEqual(child.completion);
         const transcriptAfter = await loadSessionTranscriptEvents(target);

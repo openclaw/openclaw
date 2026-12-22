@@ -33,6 +33,7 @@ export type SessionsSpawnToolOptions = {
   requesterAgentIdOverride?: string;
   requesterRunId?: string;
   swarmCollector?: boolean;
+  oneShotCliRun?: boolean;
   expectedParentSessionId?: string;
   independent?: boolean;
   signal?: AbortSignal;

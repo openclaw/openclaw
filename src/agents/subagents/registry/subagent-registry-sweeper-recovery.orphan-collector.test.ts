@@ -9,7 +9,7 @@ import {
   stagedPostCompactionDelegateCount,
 } from "../../../auto-reply/continuation/delegate-store-post-compaction.js";
 import { cancelPendingDelegates } from "../../../auto-reply/continuation/delegate-store.js";
-import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions.js";
 import {
@@ -20,6 +20,7 @@ import {
 } from "../../../config/sessions/session-accessor.js";
 import { resetGatewayWorkAdmission } from "../../../process/gateway-work-admission.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
+import { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import { prepareSubagentKillSession } from "./subagent-control-session.js";
 import {
   createArchivedSubagentSweeperRun as archivedRun,
@@ -52,6 +53,8 @@ vi.mock("./subagent-control.runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./subagent-control.runtime.js")>()),
   ...killRuntime,
 }));
+// mock-isolation: spies call through; one case scopes the child-session read below.
+vi.mock("../announce/subagent-announce-delivery.runtime.js", { spy: true });
 vi.mock("./subagent-control-session.js", { spy: true });
 vi.mock("./subagent-session-reconciliation.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./subagent-session-reconciliation.js")>();
@@ -125,7 +128,22 @@ describe("subagent registry sweeper: collector groups and reset siblings", () =>
       return {};
     });
 
-    await sweeper.sweepOnce();
+    // Upstream's archive cleanup reads the child session through the requester-session
+    // reader; serve it the same scripted entry this suite gives the reconciliation read.
+    await vi.mocked(loadRequesterSessionEntry).withImplementation(
+      async (sessionKey, requestedAgentId) => {
+        const cfg = getRuntimeConfig();
+        const agentId = requestedAgentId ?? "main";
+        return {
+          cfg,
+          agentId,
+          canonicalKey: sessionKey,
+          storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId }),
+          entry: killSessionEntry.current,
+        };
+      },
+      () => sweeper.sweepOnce(),
+    );
 
     expect(callGateway).toHaveBeenCalledTimes(2);
     expect(runs.has(entry.runId)).toBe(false);

@@ -1,6 +1,6 @@
 import { markAutoFallbackPrimaryProbe } from "../../agents/agent-scope.js";
 import { resolveBootstrapWarningSignaturesSeen } from "../../agents/bootstrap-budget.js";
-import { resolveRunEntryCliRuntime } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
+import { isExplicitCliSelection } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-entry.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
@@ -12,13 +12,22 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { scheduledNoticeStarts, withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
 import { resolveSessionPinnedHarnessId } from "../../sessions/agent-harness-session-key.js";
+import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { markReplyRunStep } from "../../sessions/session-controller.watchdog-step.js";
 import { readUserTurnPromptReactionSource } from "../../sessions/user-turn-transcript-admission.js";
 import { sameModelRoute } from "../../shared/model-key.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
+import {
+  buildFallbackNotice,
+  resolveFallbackNoticeAudience,
+  resolveFallbackTransition,
+} from "../fallback-state.js";
+import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { AgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { resolveFallbackCandidateRun, resolveRunAuthProfile } from "./agent-runner-auth-profile.js";
 import { runCliFallbackCandidate } from "./agent-runner-cli-candidate.js";
@@ -46,7 +55,7 @@ import {
   resolveModelFallbackOptions,
   resolveRunFastModeForFallbackCandidate,
 } from "./agent-runner-utils.js";
-import { hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
+import { deliverBlockReply, hasBlockReplyDeliveryCustody } from "./block-reply-delivery.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
 import { resolveReplyRunTrigger } from "./reply-turn-kind.js";
 import {
@@ -106,13 +115,17 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
-  const runLane = turn.followupRun.run.scheduledAutomation
+  const queuedRun = turn.followupRun.run;
+  const eventExecution = queuedRun.internalEventExecution;
+  const runLane = queuedRun.scheduledAutomation
     ? CommandLane.CronNested
-    : turn.followupRun.run.internalEventExecution
-      ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
-        ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
-      : CommandLane.Main;
+    : eventExecution && queuedRun.inputProvenance?.sourceTool === "restart"
+      ? CommandLane.RestartRecovery
+      : (eventExecution?.handoffLane ?? CommandLane.Main);
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const continuationRecords: FallbackContinuationRecord[] = [];
   const messageToolDeliveryState: MessageToolDeliveryState = {
@@ -146,8 +159,6 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
   const fallbackOrigin = params.effectiveRun.hasAutoFallbackProvenance
     ? resolveFallbackOriginModel({ run: params.effectiveRun, fallbackStateEntry: speedEntry })
     : undefined;
-  const queuedRun = turn.followupRun.run;
-  const eventExecution = queuedRun.internalEventExecution;
   const beforePrompt =
     eventExecution &&
     scheduledNoticeStarts.get(eventExecution.onStarted)?.bind(undefined, params.runId);
@@ -163,10 +174,11 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     });
   const explicitCli =
     trigger === "user" &&
-    (effectiveRun.modelOverrideSource === "user" ||
-      speedEntry?.agentRuntimeOverrideSource === "user" ||
-      params.liveModelSwitchRuntimeEntry !== undefined) &&
-    resolveRunEntryCliRuntime({
+    isExplicitCliSelection({
+      modelOverrideSource: effectiveRun.modelOverrideSource,
+      runtimeOverrideSource: params.liveModelSwitchRuntimeEntry
+        ? "user"
+        : speedEntry?.agentRuntimeOverrideSource,
       config: runtimeConfig,
       provider: effectiveRun.provider,
       model: effectiveRun.model,
@@ -174,7 +186,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       authProfileId: effectiveRun.authProfileId,
       sessionRuntimeOverride: resolveRuntimeOverride(effectiveRun.provider),
       pinnedHarnessId,
-    }).useCliExecution;
+    });
   const runCandidates = () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       goalUsage: params.state.goalUsage,
@@ -325,12 +337,59 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           agentRuntime: candidateAgentRuntime,
           cliExecution: useCliExecution,
         });
+        const route = runOptions.modelRoutingProvenance;
+        const onBlockReply = turn.opts?.onBlockReply;
+        if (
+          onBlockReply &&
+          !isInternalMessageChannel(turn.opts?.providerNoticeDeliveryChannel) &&
+          route.stage === "fallback" &&
+          !route.selectionChanged &&
+          runOptions.previousAttempts?.length &&
+          ((!useCliExecution && candidateAgentRuntime === "openclaw") ||
+            !getAgentRunContext(params.runId)?.transcriptContinuation) &&
+          !shouldPreserveUserFacingSessionStateForInputProvenance(queuedRun.inputProvenance)
+        ) {
+          const audience = resolveFallbackNoticeAudience(runtimeConfig, turn);
+          if (audience.visible) {
+            const notice = {
+              selectedProvider: fallbackOrigin?.provider ?? route.requestedProvider,
+              selectedModel: fallbackOrigin?.model ?? route.requestedModel,
+              activeProvider: provider,
+              activeModel: model,
+              attempts: runOptions.previousAttempts.map((attempt) => ({
+                ...attempt,
+                reason: attempt.reason ?? ("unknown" as const),
+              })),
+              cfg: runtimeConfig,
+              includeErrorDetails: audience.includeErrorDetails,
+            };
+            const transition = resolveFallbackTransition({
+              ...notice,
+              state: turn.getActiveSessionEntry(),
+            });
+            const text =
+              transition.fallbackActive && transition.stateChanged && buildFallbackNotice(notice);
+            if (text && text !== params.state.liveFallbackNotice) {
+              try {
+                const payload = markReplyPayloadForSourceSuppressionDelivery({
+                  text,
+                  isFallbackNotice: true,
+                });
+                const delivery = await deliverBlockReply(() => onBlockReply(payload));
+                if (delivery.outcome === "delivered" || hasBlockReplyDeliveryCustody(delivery)) {
+                  params.state.liveFallbackNotice = text;
+                }
+              } catch {
+                params.runAbortSignal?.throwIfAborted();
+              }
+            }
+          }
+        }
         const runStart = params.createAgentRunStartCallbacks();
         let announcedFallback = false;
         const signalExecutionPhaseForCandidate: AgentFallbackCandidateCommonParams["signalExecutionPhaseForTyping"] =
           (info) => {
             runOptions.observeMeteredPhase?.(info.phase);
-            const route = runOptions.modelRoutingProvenance;
             const origin = fallbackOrigin ?? {
               provider: route.requestedProvider,
               model: route.requestedModel,

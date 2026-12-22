@@ -141,8 +141,8 @@ describe.skipIf(!connection)("shared-state database port", () => {
       { sequence: "9007199254740993" },
     ]);
     // Continuation (karmaterminal): the first-use continuation_records custody table ports too,
-    // alongside upstream's session_inbox (139 -> 140).
-    expect(Object.keys(staged.tables)).toHaveLength(140);
+    // alongside upstream's session_inbox and web_push_subscription_openclaw_id_grants (139 -> 141).
+    expect(Object.keys(staged.tables)).toHaveLength(141);
     expect(Object.keys(staged.tables)).toContain("continuation_records");
     expect(
       decodeWork(

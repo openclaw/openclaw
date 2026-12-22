@@ -187,7 +187,10 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   const requireActiveAssertion = (signal?: AbortSignal) => {
     const assertion = runAdmission.resolveAdmittedRunActiveAssertion(admittedRunContext, signal);
     if (!assertion) {
-      throw new Error("embedded attempt reached dispatch without an active admitted run");
+      throw runAdmission.createInactiveAdmittedRunError(
+        admittedRunContext,
+        "embedded attempt reached dispatch without an active admitted run",
+      );
     }
     return assertion;
   };
@@ -441,7 +444,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
           assertCurrent: preparedSessionTargetScope.assertCurrent,
         }
       : undefined;
-  const memoryScribe = terminalRetryState.completionCheck?.memoryScribe;
   const attemptBase = {
     ...(resumeAfterEngineCompaction && { resumeAfterEngineCompaction }),
     modelCallSequence: (runInput.modelCallSequence ??= { value: 0 }),
@@ -489,13 +491,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     gatewayUiCommandTarget: params.gatewayUiCommandTarget,
     mcpRequesterProfileId: params.mcpRequesterProfileId,
     pinnedWidgetAuthoring: params.pinnedWidgetAuthoring,
-    toolBindings: memoryScribe
-      ? {
-          ...params.toolBindings,
-          knowledge_memory_import_progress: memoryScribe.observe,
-          knowledge_memory_import_report: memoryScribe.formatReport,
-        }
-      : params.toolBindings,
+    toolBindings: params.toolBindings,
     chatType: params.chatType,
     agentAccountId: params.agentAccountId,
     conversationRoutePeerId: params.conversationRoutePeerId,
@@ -582,6 +578,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     agentHarnessId: runtime.agentHarness.id,
     agentHarnessRuntimeOverride: runtime.agentHarness.id,
     modelSelectionLocked: params.modelSelectionLocked,
+    modelFallbacksOverride: params.modelFallbacksOverride,
     ...(captureRuntimeArtifact ? { captureRuntimeArtifact: true } : {}),
     ...(expectedArtifact?.artifact && { expectedRuntimeArtifact: expectedArtifact.artifact }),
     ...(params.sessionKey
@@ -711,6 +708,7 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
     cleanupBundleMcpOnRunEnd: params.cleanupBundleMcpOnRunEnd,
     oneShotCliRun: params.oneShotCliRun,
     disableMessageTool: params.disableMessageTool,
+    progressCardVisibleInChat: params.progressCardVisibleInChat,
     swarmCollector: params.swarmCollector,
     swarmOutputSchema: params.swarmOutputSchema,
     codeModeOverride: params.codeModeOverride,

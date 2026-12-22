@@ -612,6 +612,14 @@ export const statePostgresRuntime = {
         sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "web_push_approval_deliveries" (\n  "approval_id" text COLLATE "C" NOT NULL,\n  "subscription_id" text COLLATE "C" NOT NULL,\n  "device_id" text COLLATE "C" NOT NULL,\n  "user_profile_id" text COLLATE "C",\n  "prepared_at_ms" bigint NOT NULL,\n  PRIMARY KEY ("approval_id", "subscription_id")\n);\n\nCREATE INDEX "idx_web_push_approval_deliveries_subscription" ON "web_push_approval_deliveries" (("subscription_id") ASC, ("approval_id") ASC);\n\nALTER TABLE "web_push_approval_deliveries" ADD FOREIGN KEY ("subscription_id") REFERENCES "web_push_subscriptions" ("subscription_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n\nALTER TABLE "web_push_approval_deliveries" ADD FOREIGN KEY ("approval_id") REFERENCES "operator_approvals" ("approval_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n',
       },
       {
+        id: "web_push_subscription_openclaw_id_grants",
+        tables: ["web_push_subscription_openclaw_id_grants"],
+        indexes: [],
+        dependencies: [],
+        activation: "first-use",
+        sql: '-- Generated runtime DDL; the owner supplies search_path and the transaction.\n\nCREATE TABLE "web_push_subscription_openclaw_id_grants" (\n  "subscription_id" text COLLATE "C" NOT NULL,\n  "principal_json" text COLLATE "C" NOT NULL,\n  PRIMARY KEY ("subscription_id")\n);\n\nALTER TABLE "web_push_subscription_openclaw_id_grants" ADD FOREIGN KEY ("subscription_id") REFERENCES "web_push_subscriptions" ("subscription_id") ON UPDATE NO ACTION ON DELETE CASCADE NOT DEFERRABLE;\n',
+      },
+      {
         id: "execution_decision_facts",
         tables: ["execution_decision_facts"],
         indexes: [
@@ -3952,6 +3960,28 @@ export const statePostgresRuntime = {
           },
         ],
         indexes: 2,
+        checks: 0,
+      },
+      {
+        name: "web_push_subscription_openclaw_id_grants",
+        columns: [
+          requiredColumn("subscription_id", "text"),
+          requiredColumn("principal_json", "text"),
+        ],
+        pk: ["subscription_id"],
+        unique: [],
+        foreignKeys: [
+          {
+            columns: ["subscription_id"],
+            target: "web_push_subscriptions",
+            targetColumns: ["subscription_id"],
+            onUpdate: "NO ACTION",
+            onDelete: "CASCADE",
+            deferrable: false,
+            deferred: false,
+          },
+        ],
+        indexes: 1,
         checks: 0,
       },
       {

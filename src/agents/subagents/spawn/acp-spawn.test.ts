@@ -42,7 +42,10 @@ import {
   createTestRegistry,
 } from "../../../test-utils/channel-plugins.js";
 import { normalizeSessionDeliveryState } from "../../../utils/delivery-context.shared.js";
-import { createOperationalRunInstanceRef } from "../../admitted-run-context.js";
+import {
+  createOperationalRunInstanceRef,
+  type AdmittedRunOperatorAuthority,
+} from "../../admitted-run-context.js";
 import { reserveChildAdmissionSlot } from "../../child-admission.js";
 import { expectRecordFields } from "../../subagent-test-fixtures.test-helpers.js";
 import { withGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -416,6 +419,49 @@ function trackActiveAcpTurn(sessionKey: string, ownerSessionKey: string) {
 }
 
 describe("spawnAcpDirect", () => {
+  it.each([
+    { requested: "reviewer", allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: undefined, allowed: ["main"], owner: "reviewer", denied: true },
+    { requested: "reviewer", allowed: ["main", "reviewer"], owner: "reviewer", denied: false },
+    { requested: "codex", allowed: ["main"], owner: "main", denied: false },
+  ])(
+    "admits the configured ACP owner before effects ($requested, denied=$denied)",
+    async ({ requested, allowed, owner, denied }) => {
+      configureAgents({ main: {}, reviewer: acpAgent() });
+      hoisted.state.cfg.acp = { ...hoisted.state.cfg.acp, defaultAgent: "reviewer" };
+      const operatorAuthority: AdmittedRunOperatorAuthority = {
+        profileId: "operator",
+        canonicalIdentity: { profileId: "operator" },
+        scopes: ["operator.admin"],
+        grant: {
+          owner: true,
+          automations: "manage",
+          skillAuthoring: true,
+          questionReplace: true,
+          commands: "all",
+        },
+        rolePolicy: { sessionAccessCap: "write", sandboxRequired: false, agents: allowed },
+      };
+      const result = await withGatewayToolCallerIdentity(
+        { agentId: "main", sessionKey: "agent:main:main", operatorAuthority },
+        () => spawn({ agentId: requested, mode: "run" }),
+      );
+      if (denied) {
+        expect(result).toMatchObject({
+          status: "forbidden",
+          errorCode: "agent_forbidden",
+          error: expect.stringContaining("does not include this agent"),
+        });
+        expect(hoisted.upsertSessionEntryMock).not.toHaveBeenCalled();
+        expect(hoisted.initializeSessionMock).not.toHaveBeenCalled();
+        expectGatewayMethodNotCalled("agent");
+      } else {
+        expectAcceptedSpawn(result);
+        expectInitializeSessionFields({ agentId: owner, agent: "codex" });
+      }
+    },
+  );
+
   it.each([
     { agent: "codex", exists: true, denied: false },
     { agent: "claude-code", exists: true, denied: false },

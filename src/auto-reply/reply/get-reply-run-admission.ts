@@ -58,6 +58,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { formatThreadHistoryNote, formatThreadStarterNote } from "./inbound-meta.js";
 import { prepareManagedDeliveryTurn } from "./managed-delivery-turn-lifecycle.js";
 import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
@@ -207,9 +208,9 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
     useTranscriptFilteredHistory ? reusedThreadHistory.body : ctx.ThreadHistoryBody,
   );
   const threadContextNote = threadHistoryBody
-    ? `[Thread history - for context]\n${threadHistoryBody}`
+    ? formatThreadHistoryNote(threadHistoryBody)
     : !useTranscriptFilteredHistory && !isNewSession && threadStarterBody
-      ? `[Thread starter - for context]\n${threadStarterBody}`
+      ? formatThreadStarterNote(threadStarterBody)
       : undefined;
   const producerOwnedSelection =
     opts?.internalEventExecution !== undefined &&

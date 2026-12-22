@@ -1,5 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { formatMediaUnderstandingBody } from "../../../packages/media-understanding-common/src/format.js";
+import {
+  formatAudioTranscriptForDisplay,
+  formatAudioTranscripts,
+  formatMediaUnderstandingBody,
+} from "../../../packages/media-understanding-common/src/format.js";
 import { resolveAgentConfig } from "../../agents/agent-scope.js";
 import type { CurrentInboundPromptContext } from "../../agents/embedded-agent-runner/run/params.js";
 import { appendCurrentInboundContext } from "../../agents/embedded-agent-runner/run/runtime-context-prompt.js";
@@ -19,7 +23,12 @@ import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
 import { isFastTestRuntimeEnv } from "../../infra/env.js";
-import { normalizeMediaFacts, type MediaFact } from "../../media/media-facts.js";
+import { matchesExecRequestTurn } from "../../infra/exec-request-context.js";
+import {
+  normalizeMediaFacts,
+  resolveMediaFactKind,
+  type MediaFact,
+} from "../../media/media-facts.js";
 import { MESSAGE_TOOL_ONLY_DELIVERY_HINT } from "../../plugin-sdk/message-tool-delivery-hints.js";
 import {
   isAcpSessionKey,
@@ -255,13 +264,22 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const shouldInjectGroupIntro = Boolean(
     isGroupChat && (isFirstTurnInSession || sessionEntry?.groupActivationNeedsSystemIntro),
   );
+  const event = opts?.internalEventExecution;
+  const recoveredUnansweredExec =
+    event?.execSourceRunId &&
+    !event.execRequestOwners?.length &&
+    sessionEntry?.suppressErrorNotice &&
+    (sessionEntry.status === "failed" || sessionEntry.status === "timeout") &&
+    matchesExecRequestTurn({ runId: sessionEntry.lastRunId }, { runId: event.execSourceRunId });
   const terminalReplyExpectation =
     opts?.replyExpectation ??
-    resolveSourceReplyExpectation({
-      ctx: promptSessionCtx,
-      cfg,
-      scheduledAutomation: opts?.scheduledAutomation !== undefined,
-    });
+    (recoveredUnansweredExec
+      ? "result-required"
+      : resolveSourceReplyExpectation({
+          ctx: promptSessionCtx,
+          cfg,
+          scheduledAutomation: opts?.scheduledAutomation !== undefined,
+        }));
   const isStableGroupChat =
     stableConversationCtx.ChatType === "group" || stableConversationCtx.ChatType === "channel";
   const stableGroup = !isStableGroupChat
@@ -313,6 +331,14 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
     inboundMetaPrompt,
     sessionStableConversationContext,
     execOverridePromptHint,
+    sessionEntry?.createdSurface === "side-chat" && sessionEntry.forkSource
+      ? [
+          "## Side chat",
+          `This conversation started as a side chat. Parent session key: ${JSON.stringify(sessionEntry.forkSource.sessionKey)}.`,
+          "Treat inherited history as background, not an assignment. Answer the user here. The parent may still be working independently; check its current history when needed and permitted.",
+          "Do not continue the parent's work or send conclusions back unless the user asks. Handle new requests under this session's normal permissions.",
+        ].join("\n")
+      : undefined,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -725,11 +751,8 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
             if (latest === undefined) {
               return undefined;
             }
-            const raw = (
-              readChannelCommandSource(sessionCtx)?.text ??
-              sessionCtx.RawBody ??
-              ""
-            ).trim();
+            const caption = readChannelCommandSource(sessionCtx)?.text ?? sessionCtx.RawBody ?? "";
+            const raw = caption.trim();
             const outputs = sessionCtx.MediaUnderstanding ?? [];
             const render = (body: string) =>
               normalizeInboundTextNewlines(formatMediaUnderstandingBody({ body, outputs }));
@@ -754,10 +777,50 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
               return [body, retained.trim(), retainedPages].filter(Boolean).join("\n\n");
             };
             const agentText = replace(baseBodyFinal);
-            const transcriptText =
-              ctx.MediaUnderstandingTranscriptText === undefined
-                ? agentText
-                : replace(ctx.MediaUnderstandingTranscriptText);
+            const rebuildTranscript = () => {
+              if (ctx.MediaUnderstandingTranscriptText === undefined) {
+                return agentText;
+              }
+              const text = normalizeInboundTextNewlines(ctx.MediaUnderstandingTranscriptText);
+              if (latest === raw) {
+                return text;
+              }
+              const transcriptMedia = normalizeMediaFacts(sessionCtx.media);
+              const audio = outputs.filter((output) => output.kind === "audio.transcription");
+              if (audio.length > 0 || sessionCtx.Transcript?.trim()) {
+                const transcript =
+                  audio.length > 0
+                    ? formatAudioTranscripts(
+                        audio.filter(
+                          (output) =>
+                            transcriptMedia[output.attachmentIndex]?.transcribed === true &&
+                            transcriptMedia[output.attachmentIndex]?.source !== "quote",
+                        ),
+                      )
+                    : transcriptMedia.some(
+                          (fact) =>
+                            fact.transcribed &&
+                            fact.source === "quote" &&
+                            resolveMediaFactKind(fact) === "audio",
+                        )
+                      ? ""
+                      : (sessionCtx.Transcript ?? "");
+                const display = normalizeInboundTextNewlines(
+                  formatAudioTranscriptForDisplay({ caption, transcript }),
+                );
+                const prior = pages && text.endsWith(pages) ? text.slice(0, -pages.length) : text;
+                if (prior === display || (pages && prior === display.trim())) {
+                  return [
+                    formatAudioTranscriptForDisplay({ caption: latest, transcript }),
+                    retainedPages,
+                  ]
+                    .filter(Boolean)
+                    .join("\n\n");
+                }
+              }
+              return replace(ctx.MediaUnderstandingTranscriptText);
+            };
+            const transcriptText = rebuildTranscript();
             if (agentText === undefined || transcriptText === undefined) {
               return undefined;
             }

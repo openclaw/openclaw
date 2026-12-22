@@ -3,17 +3,20 @@ import type { SessionCatalogPullRequestSummary } from "../../../../packages/gate
 import { CONTROL_UI_SESSION_PULL_REQUESTS_CHANGED_EVENT } from "../../../../src/gateway/control-ui-contract.js";
 import { registerListener } from "../../../../src/shared/listeners.js";
 import type { SessionsListResult } from "../../api/types.ts";
+import { pendingReconnectReply } from "../../app/connection-bootstrap.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-selected-agent.ts";
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
 import { createSessionBootSnapshot } from "./session-boot-snapshot.ts";
 import {
   createSessionState,
   type SessionCacheOptions,
   type SessionCapability,
+  type SessionConnectionScope,
   type SessionGateway,
   type SessionState,
 } from "./session-capability.ts";
@@ -28,7 +31,6 @@ import {
   isSessionListInvalidation,
 } from "./session-list-query.ts";
 import { createSessionMutations } from "./session-mutations.ts";
-import { optimisticSessionRowFields } from "./session-pending-rows.ts";
 import { createSessionPermissionProjection } from "./session-permission-projection.ts";
 import { createSessionReconciliation } from "./session-reconciliation.ts";
 import { sessionRetryDelayMs } from "./session-retry.ts";
@@ -114,7 +116,23 @@ export function createSessionCapability(
         await task();
       }
     };
-    await (cacheOptions.connectionBootstrap?.run(key, run, { background: true }) ?? run());
+    if (cacheOptions.connectionBootstrap) {
+      await cacheOptions.connectionBootstrap.run(key, run, { background: "startup" });
+      return;
+    }
+    if (!scope) {
+      return;
+    }
+    while (connection.isCurrent(scope)) {
+      const reply = pendingReconnectReply(scope.client);
+      if (!reply) {
+        break;
+      }
+      if (!(await reply)) {
+        return;
+      }
+    }
+    await run();
   };
   const githubPublication = createSessionGitHubPublication({
     connection,
@@ -138,7 +156,7 @@ export function createSessionCapability(
   const notifySubscribers = () => {
     publicationRevision += 1;
     for (const listener of listeners) {
-      listener(state);
+      deliverToSessionListener(() => listener(state));
     }
   };
 
@@ -209,8 +227,20 @@ export function createSessionCapability(
     return decorated;
   };
 
+  const scheduleSessionEventSubscription = (
+    scope: SessionConnectionScope,
+    task: () => Promise<void>,
+  ) =>
+    pendingReconnectReply(scope.client)
+      ? background(scope, async () => {
+          if (connection.isCurrent(scope)) {
+            await task();
+          }
+        })
+      : task();
   const sessionEventSubscription = createSessionEventSubscriptionOwner({
     isCurrent: connection.isCurrent,
+    schedule: scheduleSessionEventSubscription,
     retryDelayMs: sessionRetryDelayMs,
     onError: (scope, error) => {
       if (!connection.isCurrent(scope)) {
@@ -245,6 +275,7 @@ export function createSessionCapability(
   const permissions = createSessionPermissionProjection(gateway, () => roster);
 
   const roster = createSessionRosterRefresh({
+    initialRosterVisible: cacheOptions.initialRosterVisible,
     background,
     connection,
     snapshot: () => gateway.snapshot,
@@ -271,13 +302,7 @@ export function createSessionCapability(
       const projected = permissions.reconcileList(admitted, revision, agentId);
       roster.observations.inherit(projected, admitted);
       for (const row of admitted?.sessions ?? []) {
-        mutations.observePendingFields(
-          row,
-          row.rowMode
-            ? optimisticSessionRowFields.filter((field) => Object.hasOwn(row, field))
-            : optimisticSessionRowFields,
-          agentId,
-        );
+        mutations.observePendingFields(row, agentId);
       }
       return projected;
     },
@@ -423,6 +448,9 @@ export function createSessionCapability(
       publishReconciledState({ ...state, result });
     }
     notify();
+    if (terminal.runId && !isSessionRunStateActive(terminal)) {
+      cacheOptions.connectionBootstrap?.completeReply(terminal.sessionKeys, terminal.runId);
+    }
     return changed;
   };
 
@@ -514,7 +542,7 @@ export function createSessionCapability(
         roster.scheduleEvent();
         return;
       }
-      void sessionEventSubscription.ensure(scope);
+      void scheduleSessionEventSubscription(scope, () => sessionEventSubscription.ensure(scope));
       void roster
         .bootstrap(
           {
@@ -662,10 +690,19 @@ export function createSessionCapability(
     list: roster.list,
     observeList: roster.observeList,
     listSnapshot: roster.listSnapshot,
-    subscribeList: (scope, listener) =>
-      roster.isPrimaryList(scope)
-        ? registerListener(listeners, () => listener(roster.listSnapshot(scope)))
-        : roster.subscribeList(scope, listener),
+    setNavigationRosterVisible: roster.setNavigationRosterVisible,
+    subscribeList: (scope, listener) => {
+      if (!roster.isPrimaryList(scope)) {
+        return roster.subscribeList(scope, listener);
+      }
+      const notify = () => listener(roster.listSnapshot(scope));
+      const stop = registerListener(listeners, notify);
+      roster.setPrimaryDemand(notify, true);
+      return () => {
+        stop();
+        roster.setPrimaryDemand(notify, false);
+      };
+    },
     refreshList: roster.refreshList,
     wakeList: roster.wakeList,
     reconcile,

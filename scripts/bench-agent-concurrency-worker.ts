@@ -500,9 +500,16 @@ async function runSweepSample(childCount: number): Promise<Sample> {
   let sessionEffects = 0;
   let lostContextCompletions = 0;
   let retiredObligations = 0;
+  const unexpectedSessionEffect = () => {
+    sessionEffects += 1;
+    throw new Error("Registry-sweep benchmark attempted session effects");
+  };
   const sweeper = createSubagentRegistrySweeper({
     runs,
     isContinuationCustodyReady: () => true,
+    isTerminalTailActive: () => false,
+    captureChildCleanupSource: unexpectedSessionEffect,
+    countPendingDescendantRuns: unexpectedSessionEffect,
     clearPendingLifecycleError: () => {},
     sweepPendingLifecycle: () => {},
     recordAcceptedSubagentSpawnRollback: async () => ({ status: "persisted" }),
@@ -515,10 +522,7 @@ async function runSweepSample(childCount: number): Promise<Sample> {
     resumeRequesterSettleWake: () => {},
     resumePendingRequesterSettlements: () => false,
     startSubagentAnnounceCleanupFlow: () => true,
-    callGateway: async () => {
-      sessionEffects += 1;
-      throw new Error("Registry-sweep benchmark attempted Gateway session effects");
-    },
+    callGateway: async () => unexpectedSessionEffect(),
     cleanupCollectorLaunchResources: async () => true,
     runContextEngineSubagentEnded: async () => {
       sessionEffects += 1;

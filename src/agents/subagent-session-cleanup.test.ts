@@ -93,7 +93,7 @@ describe("deleteSubagentSessionForCleanup", () => {
     });
     expect(callGateway).not.toHaveBeenCalled();
     expect(failStagedPostCompactionDelegatesForCleanupMock).not.toHaveBeenCalled();
-    expect(countActiveDescendantRunsMock).toHaveBeenCalledWith("agent:main:subagent:child");
+    expect(countActiveDescendantRunsMock).toHaveBeenCalledWith("agent:main:subagent:child", "main");
 
     await vi.advanceTimersByTimeAsync(5_000);
     expect(callGateway).toHaveBeenCalledWith({
@@ -107,6 +107,7 @@ describe("deleteSubagentSessionForCleanup", () => {
         expectedLifecycleRevision: cleanupSessionIdentity.expectedLifecycleRevision,
       },
       timeoutMs: 10_000,
+      onDispatch: expect.any(Function),
     });
   });
 
@@ -138,6 +139,7 @@ describe("deleteSubagentSessionForCleanup", () => {
         expectedLifecycleRevision: cleanupSessionIdentity.expectedLifecycleRevision,
       },
       timeoutMs: 10_000,
+      onDispatch: expect.any(Function),
     });
   });
 
@@ -179,6 +181,7 @@ describe("deleteSubagentSessionForCleanup", () => {
         expectedLifecycleRevision: cleanupSessionIdentity.expectedLifecycleRevision,
       },
       timeoutMs: 10_000,
+      onDispatch: expect.any(Function),
     });
   });
 

@@ -5,6 +5,7 @@ import {
 } from "../../agents/agent-runtime-id.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import type { AgentHarnessImplementation } from "../../agents/harness/types.js";
+import { findSelectedCatalogEntry } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import {
   prepareProvisionalModelProfile,
@@ -77,20 +78,7 @@ export async function resolveFallbackThinkingPolicy(
   return { ...fallback, catalog, agentRuntime, row };
 }
 
-export function findSelectedCatalogEntry(params: {
-  catalog?: readonly ModelCatalogEntry[];
-  provider: string;
-  model: string;
-}): ModelCatalogEntry | undefined {
-  const normalizedProvider = normalizeProviderId(params.provider);
-  // Selection already resolved the provider. A repeated prefix can be
-  // literal, so a partial refresh must not substitute a different model.
-  const modelId = params.model.trim();
-  return params.catalog?.find(
-    (entry) =>
-      normalizeProviderId(entry.provider) === normalizedProvider && entry.id.trim() === modelId,
-  );
-}
+export { findSelectedCatalogEntry };
 
 // Directive queries can run before turn preparation. Project a named default
 // against the selected row without choosing a profile for a pinned harness.

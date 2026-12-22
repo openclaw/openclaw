@@ -298,10 +298,7 @@ export function registerPluginSubagentToolForwardingTests() {
             childSessionKey,
           );
           await invoke("Complete the plugin task");
-          const call = await waitForAgentCommandCall<{
-            runtimePluginToolGrant?: { pluginId: string; toolNames: readonly string[] };
-            toolsAllow?: string[];
-          }>();
+          const call = await waitForAgentCommandCall();
           if (runtimePluginToolGrant) {
             expect(call.runtimePluginToolGrant).toEqual({
               pluginId: "workboard",

@@ -215,6 +215,59 @@ it("retries config repair after trial rollback and records trial convergence at 
   );
 });
 
+function saveSweepAndAuthoredJob(store: string) {
+  return saveCronJobsStore(store, {
+    version: 1,
+    jobs: [
+      makeCronJob({
+        id: "owned",
+        name: "Memory Dreaming Promotion",
+        declarationKey: "memory-core:memory-dreaming-promotion",
+        payload: {
+          kind: "agentTurn",
+          message: "__openclaw_memory_core_short_term_promotion_dream__",
+        },
+      }),
+      makeCronJob({ id: "authored", enabled: false }),
+    ],
+  });
+}
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["locked", "symlinked"])(
+  "retires managed sweeps while a valid config is %s and retries the config later",
+  async (mode) => {
+    await withOpenClawTestState({ label: "locked-config", layout: "split" }, async (state) => {
+      await state.writeConfig({
+        plugins: { entries: { "memory-core": { config: { dreaming: { enabled: true } } } } },
+      });
+      const original = fs.readFileSync(state.configPath, "utf8");
+      const store = state.statePath("cron", "jobs.json");
+      await saveSweepAndAuthoredJob(store);
+      const directory = path.dirname(state.configPath);
+      const originalPath = path.join(directory, "source.json");
+      if (mode === "symlinked") {
+        fs.renameSync(state.configPath, originalPath);
+        fs.symlinkSync(originalPath, state.configPath);
+      } else {
+        fs.chmodSync(directory, 0o500);
+      }
+      try {
+        await upgradeStateOnGatewayStart(state.env, () => true);
+        expect((await loadCronJobsStore(store)).jobs.map((job) => job.id)).toEqual(["authored"]);
+        expect(fs.readFileSync(state.configPath, "utf8")).toBe(original);
+      } finally {
+        if (mode === "symlinked") {
+          fs.renameSync(originalPath, state.configPath);
+        } else {
+          fs.chmodSync(directory, 0o700);
+        }
+      }
+      await upgradeStateOnGatewayStart(state.env, () => true);
+      expect(fs.readFileSync(state.configPath, "utf8")).not.toContain('"dreaming"');
+    });
+  },
+);
+
 it("keeps cron and legacy migration independent of a failed retirement backup", async () => {
   await withOpenClawTestState({ label: "legacy-retirement-backup" }, async (state) => {
     const cfg = {
@@ -231,21 +284,7 @@ it("keeps cron and legacy migration independent of a failed retirement backup", 
     const raw = "[main/sessions/main/old#L1] User: an old quoted message.\n";
     fs.writeFileSync(corpus, raw);
     const store = state.statePath("cron", "jobs.json");
-    await saveCronJobsStore(store, {
-      version: 1,
-      jobs: [
-        makeCronJob({
-          id: "owned",
-          name: "Memory Dreaming Promotion",
-          declarationKey: "memory-core:memory-dreaming-promotion",
-          payload: {
-            kind: "agentTurn",
-            message: "__openclaw_memory_core_short_term_promotion_dream__",
-          },
-        }),
-        makeCronJob({ id: "authored", enabled: false }),
-      ],
-    });
+    await saveSweepAndAuthoredJob(store);
     const plan = retiredMemory.planRetiredMemoryStartup;
     const fail = vi
       .spyOn(retiredMemory, "planRetiredMemoryStartup")
@@ -366,7 +405,7 @@ it("reports a config warning once and retries only recovery cleanup on the next 
       return { ...result, warnings: [...(result.warnings ?? []), "Fixture migration advisory."] };
     });
     const warn = vi.fn();
-    const obsolete = state.statePath("state", "openclaw.sqlite.pre-obsolete");
+    const obsolete = state.statePath("state", "openclaw.sqlite.pre-2026.12.10");
     fs.writeFileSync(obsolete, "obsolete recovery image");
     const deferRecoveryCleanup = vi.fn((_cleanup: StateUpgradeRecoveryCleanup) => true);
     for (let boot = 0; boot < 2; boot++) {
@@ -958,7 +997,7 @@ describe("canonical in-place migration", () => {
         const imageIdentity = fs.statSync(preimage);
         const configImageIdentity = fs.statSync(configPreimage);
         const settledAgent = fs.statSync(agentPath, { bigint: true });
-        const obsolete = `${agentPath}.pre-obsolete`;
+        const obsolete = `${agentPath}.pre-2026.12.10`;
         fs.writeFileSync(obsolete, "obsolete recovery image");
         const cleanup: Array<(signal: AbortSignal) => Promise<void>> = [];
         info.mockClear();

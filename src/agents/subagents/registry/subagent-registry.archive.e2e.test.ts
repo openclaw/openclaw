@@ -5,11 +5,14 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../config/io.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { ensureContextEnginesInitialized } from "../../../context-engine/init.js";
 import { resolveContextEngine } from "../../../context-engine/registry.js";
 import { callGateway } from "../../../gateway/call.js";
 import { onAgentEvent } from "../../../infra/agent-events.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../../runtime-plugins.js";
 import {
   captureSubagentCompletionReply,
@@ -20,6 +23,7 @@ import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
 import { registerArchiveCancellationTests } from "./subagent-registry.archive-cancellation.test-support.js";
 import { observeRootWork } from "./subagent-registry.browser-cleanup.test-support.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
 
 // Archive deferral reads the custody projection; the sweep's session delete
 // asks authoritative custody (RFC §5.4.6).
@@ -39,11 +43,14 @@ const loadConfigMock = vi.mocked(getRuntimeConfig);
 
 // mock-isolation: Archive sweeps must not wait on or delete sessions through a live gateway.
 vi.mock("../../../gateway/call.js", () => ({
-  callGateway: vi.fn(async ({ method }: Parameters<typeof callGateway>[0]) => {
-    if (method === "sessions.delete") {
+  callGateway: vi.fn(async (params: Parameters<typeof callGateway>[0]) => {
+    if (params.method === "sessions.delete") {
+      await params.prepareDispatchCurrent?.();
+      params.assertDispatchCurrent?.();
+      params.onDispatch?.();
       return deleteSession();
     }
-    return method === "agent.wait" ? { status: "pending" } : {};
+    return params.method === "agent.wait" ? { status: "pending" } : {};
   }),
 }));
 
@@ -204,11 +211,15 @@ describe("subagent registry archive behavior", () => {
     const endedAt = Date.now();
     const lifecycleHandler = vi.mocked(onAgentEvent).mock.calls.at(-1)?.[0];
     expect(lifecycleHandler).toBeTypeOf("function");
-    const terminalPublished = createDeferred();
+    const terminalPublished =
+      createDeferred<Pick<SubagentRunRecord, "execution" | "archiveAtMs">>();
     const stop = subscribeSubagentRunChanges("projection", () => {
       const run = subagentRuns.get("run-delete-completed");
       if (run?.execution.status === "terminal" && run.execution.endedAt === endedAt) {
-        terminalPublished.resolve();
+        terminalPublished.resolve({
+          execution: { ...run.execution },
+          archiveAtMs: run.archiveAtMs,
+        });
       }
     });
     try {
@@ -219,16 +230,15 @@ describe("subagent registry archive behavior", () => {
         ts: endedAt,
         data: { phase: "end", endedAt, terminalReply: { disposition: "visible", text: "done" } },
       });
-      await terminalPublished.promise;
+      expect(await terminalPublished.promise).toMatchObject({
+        execution: { status: "terminal", endedAt },
+        archiveAtMs: endedAt + 60_000,
+      });
     } finally {
       stop();
     }
 
     await settleRootWork(true);
-    expect(mod.listSubagentRunsForRequester("agent:main:main")[0]).toMatchObject({
-      execution: { status: "terminal", endedAt },
-      archiveAtMs: endedAt + 60_000,
-    });
   });
 
   it("does not archive an active run carrying an obsolete persisted deadline", async () => {
@@ -313,6 +323,14 @@ describe("subagent registry archive behavior", () => {
     attachmentsDir: string;
     attachmentsRootDir: string;
   }) {
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: "agent:main:subagent:expired" },
+      {
+        sessionId: "session-expired",
+        lifecycleRevision: "lifecycle-expired",
+        updatedAt: Date.now(),
+      },
+    );
     await addCanonicalSubagentRunForTests({
       runId: "run-expired",
       childSessionKey: "agent:main:subagent:expired",
@@ -335,6 +353,17 @@ describe("subagent registry archive behavior", () => {
     expect(deleteSession).toHaveBeenCalledOnce();
     expect(vi.mocked(callGateway)).toHaveBeenCalledWith({
       assertDispatchCurrent: expect.any(Function),
+      prepareDispatchCurrent: expect.any(Function),
+      onDispatch: expect.any(Function),
+      expectedSessionMutationTarget: {
+        agentId: "main",
+        sessionKey: "agent:main:subagent:expired",
+        storePath: resolvePhysicalSessionStorePath({
+          agentId: "main",
+          sessionKey: "agent:main:subagent:expired",
+        }),
+        sessionId: "session-expired",
+      },
       method: "sessions.delete",
       params: {
         key: "agent:main:subagent:expired",
@@ -389,25 +418,23 @@ describe("subagent registry archive behavior", () => {
   });
 
   it("does not overlap archive sweep retries while sessions.delete is still in flight", async () => {
-    const deleteGate = createDeferred();
-    const deleteEntered = createDeferred();
+    const deleteGate = createEnteredGate();
     deleteSession.mockImplementationOnce(async () => {
-      deleteEntered.resolve();
-      await deleteGate.promise;
+      await deleteGate.wait();
       return {};
     });
     await addExpiredRun();
 
     const firstSweep = mod.testing.sweepOnceForTests();
     try {
-      await deleteEntered.promise;
+      await deleteGate.waitForEntry(firstSweep, "archive sweep finished before delete dispatch");
       expectSingleDelete();
 
       await mod.testing.sweepOnceForTests();
       expect(deleteSession).toHaveBeenCalledOnce();
       expect(mod.listSubagentRunsForRequester("agent:main:main")).toHaveLength(1);
     } finally {
-      deleteGate.resolve();
+      deleteGate.release();
       await firstSweep;
     }
     await vi.dynamicImportSettled();

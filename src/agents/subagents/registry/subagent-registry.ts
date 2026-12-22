@@ -36,7 +36,11 @@ import {
 } from "./subagent-registry-memory.js";
 import { mutateSubagentRuns } from "./subagent-registry-persistence.js";
 import { createSubagentRegistryPublicApi } from "./subagent-registry-public-api.js";
-import { subscribeSubagentRunChanges } from "./subagent-registry-publication.js";
+import {
+  subscribeSubagentRegistryReadbackNeeded,
+  subscribeSubagentRegistryReadbackPreparation,
+  subscribeSubagentRunChanges,
+} from "./subagent-registry-publication.js";
 import {
   countPendingDescendantRuns,
   getLatestLiveSubagentRunByChildSessionKey,
@@ -229,8 +233,8 @@ export function resumeSubagentRun(runId: string) {
   resumeFinalizedSubagentRun(runId, entry);
 }
 
-function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
-  return subagentLifecycleController.retireSubagentObligations(entry, () => {
+async function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(entry, () => {
     if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
       throw new Error("Killed subagent row changed before obligation retirement.");
     }
@@ -252,8 +256,8 @@ const killConfirmation = createSubagentKillConfirmation((current) =>
   }),
 );
 
-function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
-  return subagentLifecycleController.retireSubagentObligations(
+async function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
+  await subagentLifecycleController.retireSubagentObligations(
     entry,
     () => {
       if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
@@ -396,6 +400,9 @@ function retireSupersededSubagentRun(
 
 let continuationCustodyReady = false;
 const subagentSweeper = createSubagentRegistrySweeper({
+  isTerminalTailActive: subagentLifecycleController.isTerminalTailActive,
+  captureChildCleanupSource: subagentLifecycleController.captureChildCleanupSource,
+  countPendingDescendantRuns,
   cleanupCollectorLaunchResources: contextCleanup.cleanupCollectorLaunchResources,
   runContextEngineSubagentEnded: contextCleanup.runContextEngineSubagentEnded,
   notifyContextEngineSubagentEnded: contextCleanup.notifyContextEngineSubagentEnded,
@@ -691,3 +698,10 @@ if (process.env.VITEST || process.env.NODE_ENV === "test") {
 import "./subagent-registry-maintenance.js";
 
 subscribeSubagentRunChanges("persistence", stopEndedSubagentProcesses);
+subscribeSubagentRegistryReadbackNeeded(() => scheduleSubagentRegistrySweep({ delayMs: 0 }));
+subscribeSubagentRegistryReadbackPreparation((runIds) =>
+  runIds.flatMap((runId) => {
+    const entry = subagentRuns.get(runId);
+    return entry ? [subagentLifecycleController.captureActiveCleanupForReadback(entry)] : [];
+  }),
+);

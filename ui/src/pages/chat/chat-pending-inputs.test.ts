@@ -34,6 +34,7 @@ import { readChatQueueForScope } from "./chat-queue.ts";
 import { retireDeliveredQueuedUserTurn } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { resetChatThreadState } from "./chat-thread.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { admitChatSubmission, reduceChatSessionProjection } from "./history-merge.ts";
@@ -397,16 +398,14 @@ describe("server-owned pending input display", () => {
       const acceptedPage =
         custody === "consumed"
           ? emptyPage
-          : pendingPage(custody, {
-              role: "user",
-              content: "Keep my accepted input",
-              timestamp: 90,
-              __openclaw: {
+          : pendingPage(
+              custody,
+              nativeMessage("user", "Keep my accepted input", 90, {
                 id: `pending:${input.id}`,
                 senderName: "Authoritative Author",
                 media: [{ url: "media://inbound/initial.png", contentType: "image/png" }],
-              },
-            });
+              }),
+            );
       const receipts =
         custody === "consumed"
           ? [
@@ -514,11 +513,9 @@ describe("server-owned pending input display", () => {
         acceptedAt: input.acceptedAt,
         state: input.state,
         runId,
-        message: {
-          role: "user",
-          content: "Keep my accepted input",
-          __openclaw: { media: [{ url: "media://inbound/another.png" }] },
-        },
+        message: untimedMessage("user", "Keep my accepted input", {
+          media: [{ url: "media://inbound/another.png" }],
+        }),
       }));
       applyChatPendingInputs(host, {
         ...acceptedPage,

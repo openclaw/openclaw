@@ -51,11 +51,19 @@ import type {
   LocalWorkspaceMutation,
   LocalWorkspacePreparedEntry,
 } from "./local-workspace-store.types.js";
-import { scanActualWorkspaceManifest } from "./workspace-actual-manifest.js";
+import {
+  scanActualWorkspaceManifest,
+  WorkspaceInventoryByteLimitError,
+} from "./workspace-actual-manifest.js";
 import { workspaceCtimeIsReusable, workspaceStatIdentity } from "./workspace-hash-memo.js";
-import { MAX_WORKSPACE_RESULT_CHANGED_PATHS } from "./workspace-inventory-limits.js";
+import {
+  MAX_WORKSPACE_RESULT_CHANGED_PATHS,
+  OVERSIZED_WORKSPACE_FILE_ERROR_CODE,
+  WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
+} from "./workspace-inventory-limits.js";
 import { hasPathAncestor, sameEntry } from "./workspace-manifest-comparison.js";
 import {
+  gitFileMode,
   manifestPath,
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
@@ -64,6 +72,7 @@ import {
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
   buildCacheInputPaths,
+  IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS,
   isIgnoredWorkspaceBuildOutput,
   LEGACY_DERIVED_ELIGIBILITY_SUBSETS,
 } from "./workspace-path-exclusions.js";
@@ -539,12 +548,14 @@ export async function executeLocalWorkspaceManifestRead(
   const capture = action.kind === "scan" ? action.capture : undefined;
   const root =
     capture?.root ?? (target === "canonical" ? row.projection_path : action.canonicalRoot);
-  const gitIgnore = await readLocalWorkspaceGitExclusions(
-    action.canonicalRoot,
-    root,
-    canonicalPaths,
-  );
   const includePaths = target === "projection" ? new Set(canonicalPaths) : undefined;
+  const loadGitIgnore = () =>
+    readLocalWorkspaceGitExclusions(action.canonicalRoot, root, canonicalPaths);
+  const needsGitIgnore = IGNORED_WORKSPACE_BUILD_OUTPUT_ROOTS.some((output) => {
+    const topLevel = output.split("/", 1)[0]!;
+    return includePaths ? includePaths.has(topLevel) || records.has(topLevel) : records.has(output);
+  });
+  const gitIgnore = needsGitIgnore ? await loadGitIgnore() : undefined;
   const excluded = new Set<string>();
   const preserveDirectories = new Set<string>();
   for (const [entryPath, { node }] of records) {
@@ -552,6 +563,7 @@ export async function executeLocalWorkspaceManifestRead(
       continue;
     }
     if (
+      gitIgnore &&
       !canonicalPaths.has(entryPath) &&
       isIgnoredWorkspaceBuildOutput(entryPath, gitIgnore.paths)
     ) {
@@ -570,6 +582,8 @@ export async function executeLocalWorkspaceManifestRead(
   let changes: LocalWorkspaceManifestChange[] = [];
   const omitOversizedFiles = action.kind !== "archive" && action.omitOversizedFiles;
   let omittedBySize = 0;
+  const trackOversizedChanges = action.kind === "scan" && !omitOversizedFiles;
+  let changedOversizedFile = false;
   const oversizedFiles: NonNullable<LocalWorkspaceManifestScan["oversizedFiles"]> = [];
   const previousTreeRoot = row.tree_root_digest
     ? localWorkspaceDigestReference(row.tree_root_digest)
@@ -594,10 +608,14 @@ export async function executeLocalWorkspaceManifestRead(
       baseCommit: row.base_commit,
       includePaths,
       gitIgnore,
+      loadGitIgnore: !includePaths && !gitIgnore ? loadGitIgnore : undefined,
       preserveDirectories,
       buildCacheInputs: new Set(retained),
       reuseFile: (entryPath, stats) => {
-        if (stats.size > MAX_RECONCILIATION_FILE_BYTES && target === "canonical") {
+        if (
+          stats.size > MAX_RECONCILIATION_FILE_BYTES &&
+          (target === "canonical" || trackOversizedChanges)
+        ) {
           const previous = records.get(entryPath)?.node;
           if (previous?.type !== "file" || previous.size !== Number(stats.size)) {
             if (omitOversizedFiles) {
@@ -614,6 +632,12 @@ export async function executeLocalWorkspaceManifestRead(
             if (action.kind === "probe") {
               throw changedDuringProbe;
             }
+            changedOversizedFile = trackOversizedChanges;
+          } else if (
+            trackOversizedChanges &&
+            previous.mode !== gitFileMode(Number(stats.mode & 0o777n))
+          ) {
+            changedOversizedFile = true;
           }
         }
         const file = prepared.get(entryPath);
@@ -632,17 +656,17 @@ export async function executeLocalWorkspaceManifestRead(
       onEntry(node, identity, reusable) {
         seen.add(node.path);
         const previous = records.get(node.path);
+        const oversized = node.type === "file" && node.size > MAX_RECONCILIATION_FILE_BYTES;
         if (!sameEntry(previous?.node, node)) {
-          const oversized =
-            target === "canonical" &&
-            node.type === "file" &&
-            node.size > MAX_RECONCILIATION_FILE_BYTES;
           const parentOfOmission = node.type === "directory" && oversizedFiles.length > 0;
           if (action.kind === "probe" && !parentOfOmission && !(omitOversizedFiles && oversized)) {
             throw changedDuringProbe;
           }
           changes.push({ path: node.path, node });
-          if (oversized) {
+          if (oversized && trackOversizedChanges) {
+            changedOversizedFile = true;
+          }
+          if (oversized && target === "canonical") {
             oversizedFiles.push([
               node.path,
               canonicalPaths.has(node.path) || records.has(node.path),
@@ -668,6 +692,15 @@ export async function executeLocalWorkspaceManifestRead(
   } catch (error) {
     if (error === changedDuringProbe) {
       return { kind: "rescan", entryCount: records.size };
+    }
+    // Keep staging's path validation and changed-path limit ahead of the file limit.
+    if (error instanceof WorkspaceInventoryByteLimitError) {
+      // The inventory can fill before the walker reaches the changed file.
+      throw Object.assign(error, {
+        code: changedOversizedFile
+          ? OVERSIZED_WORKSPACE_FILE_ERROR_CODE
+          : WORKSPACE_INVENTORY_BYTE_LIMIT_CODE,
+      });
     }
     throw error;
   }

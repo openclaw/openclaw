@@ -9,11 +9,13 @@ const state = vi.hoisted(() => ({
   token: "write",
   prefix: { generation: "next", rawSeq: 2 },
 }));
+// mock-isolation: Use synthetic database write tokens in place of process-wide admission state.
 vi.mock("../../infra/sqlite-database-admission.js", () => ({
   readSqliteDatabaseWriteTokenForPath: () => state.token,
   readSqliteDatabaseScopedWriteTokenForPath: () => "scope",
   sqliteSessionIdWriteScope: (id: string) => id,
 }));
+// mock-isolation: Keep cache subscriptions on the fixture's event bus to verify disposal.
 vi.mock("../../sessions/session-row-changes.js", () => ({
   sessionChanges: {
     subscribeFacts: (listener: (change: object) => void) => {
@@ -25,10 +27,10 @@ vi.mock("../../sessions/session-row-changes.js", () => ({
     },
   },
 }));
+// mock-isolation: Supply committed prefix revisions without using the process transcript authority.
 vi.mock("./session-transcript-authority.js", () => ({
   readCommittedTranscriptPrefix: () => state.prefix,
 }));
-vi.mock("./store-entry.js", () => ({ collectSessionEntryLookupKeys: (key: string) => [key] }));
 
 beforeEach(() => {
   vi.resetModules();

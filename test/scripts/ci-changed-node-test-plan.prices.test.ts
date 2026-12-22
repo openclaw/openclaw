@@ -56,3 +56,35 @@ describe.each([
     }
   });
 });
+
+it("bounds tooling price lookups and keeps the first batch on a tie", async () => {
+  vi.resetModules();
+  const files = ["a", "b", "c", "d"].map((id) => `test/scripts/price-${id}.test.ts`);
+  const inventory = vi
+    .spyOn(await import("../../scripts/lib/list-test-files.mts"), "listTrackedTestFiles")
+    .mockImplementation((root) => (root === "test" ? files : []));
+  const fast = vi
+    .spyOn(
+      await import("../vitest/vitest.unit-fast-paths.mjs"),
+      "getUnitFastTestFilesForIncludePatterns",
+    )
+    .mockReturnValue([]);
+  const timings = vi
+    .spyOn(await import("../../scripts/lib/ci-test-timings.mts"), "readToolingFileTimings")
+    .mockReturnValue(Object.fromEntries(files.map((file, i) => [file, i === 1 ? 3 : 1])));
+  try {
+    const { createNodeTestShards } = await import("../../scripts/lib/ci-node-test-plan.mts");
+    const shards = createNodeTestShards({
+      requestedConfig: "test/vitest/vitest.tooling.config.ts",
+    });
+    const batches = shards.map((shard) => shard.includePatterns).filter((batch) => batch?.length);
+    const [a, b, c, d] = files;
+    expect(batches).toEqual([[b], [a, c], [d]]);
+    expect(timings.mock.calls.length).toBeLessThanOrEqual(files.length * (shards.length + 1));
+  } finally {
+    inventory.mockRestore();
+    fast.mockRestore();
+    timings.mockRestore();
+    vi.resetModules();
+  }
+});

@@ -2,7 +2,10 @@ import type { Model, ToolCall } from "@openclaw/llm-core";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
 import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
 import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
-import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
+import {
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import {
   GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP,
   type OpenAIModeModel,
@@ -122,7 +125,7 @@ export function applyCompletionsReplay(
     compat.requiresReasoningContentOnAssistantMessages ||
     compat.thinkingFormat === "deepseek" ||
     compat.thinkingFormat === "zai" ||
-    (model.reasoning &&
+    ((model.reasoning || observesStreamedReasoning(model)) &&
       !isNativeOpenAIEndpoint(model) &&
       shouldPreserveOpenRouterReasoningReplay(model)) ||
     requiresReasoningContentReplay(model.id);

@@ -34,8 +34,11 @@ function unexpected(): never {
 
 function sweeperFixture() {
   const sweeper = createSubagentRegistrySweeper({
+    captureChildCleanupSource: unexpected,
     runs: new Map(),
     isContinuationCustodyReady: () => true,
+    isTerminalTailActive: unexpected,
+    countPendingDescendantRuns: unexpected,
     clearPendingLifecycleError: unexpected,
     sweepPendingLifecycle: unexpected,
     completeSubagentRunWithRecovery: unexpected,

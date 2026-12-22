@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { mainSessionTarget } from "../../../../test/helpers/main-session-target.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { applyAssistantDeliveryDirectives } from "../../../config/sessions/transcript-assistant-delivery.js";
 import {
@@ -38,12 +39,7 @@ describe("exact-run announcement results", () => {
       execution: {
         status: "terminal",
         outcome: { status: "ok" },
-        transcriptTarget: {
-          agentId: "main",
-          sessionId: `${id}-session`,
-          sessionKey,
-          storePath,
-        },
+        transcriptTarget: mainSessionTarget(`${id}-session`, sessionKey, storePath),
       },
       completion: {
         required: true,

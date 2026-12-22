@@ -10,7 +10,7 @@ import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../../../c
 // oxfmt-ignore
 import { sharedRegistryMocks } from "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
-import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { createCollectorLaunchCallbacks } from "../spawn/subagent-spawn-collector.js";
 import { closeSwarmScheduler } from "../swarm/swarm-scheduler.js";
@@ -85,7 +85,8 @@ afterEach(async () => {
   await restoreSubagentRunsFromDisk({ runs: new Map() }).catch(() => undefined);
   // A relaunched collector from a restart keeps scheduler work; settle it per test.
   await closeSwarmScheduler();
-  closeOpenClawStateDatabaseForTest();
+  // Upstream's registry readback runs detached from the sweep; let it release its read.
+  await closeOpenClawStateDatabaseAsync();
   await resetSubagentRegistryForTests({ persist: false });
   vi.restoreAllMocks();
   if (stateDir) {
@@ -166,7 +167,8 @@ const custodyWrite: WriteRule["match"] = (rows) =>
 const durable = () => loadSubagentRegistryFromSqlite();
 
 async function restartFrom(image: Map<string, SubagentRunRecord>) {
-  closeOpenClawStateDatabaseForTest();
+  // Upstream's registry readback runs detached from the sweep; let it release its read.
+  await closeOpenClawStateDatabaseAsync();
   await resetSubagentRegistryForTests({ persist: false });
   // Every row in the image ran under the crashed process's agent-event lifecycle. Upstream
   // #206437 never settles a child of the current lifecycle as a crash orphan, and the shared

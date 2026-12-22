@@ -1,3 +1,4 @@
+import { CronDeclarativeAddResultSchema } from "../packages/gateway-protocol/src/schema/cron.js";
 import { ErrorCodes } from "../packages/gateway-protocol/src/schema/error-codes.js";
 import { stripInternalProtocolFields } from "../packages/gateway-protocol/src/schema/internal-fields.js";
 import { ProtocolSchemas } from "../packages/gateway-protocol/src/schema/protocol-schemas.js";
@@ -845,6 +846,18 @@ export function generateSwiftProtocol(): string {
 
   for (const [name, schema] of definitions) {
     registerNamedSchema(name, schema, objectAliases.get(schema) ?? name);
+  }
+  schemaNameByObject.set(CronDeclarativeAddResultSchema.properties.job, "CronJob");
+  const presence = ProtocolSchemas.PresenceEntry.properties;
+  for (const field of [
+    presence.ts,
+    presence.onlineSince,
+    presence.lastActivityAt,
+    presence.connectionLastActivityAt,
+    ProtocolSchemas.Snapshot.properties.uptimeMs,
+    ProtocolSchemas.AgentSummary.properties.createdAt,
+  ]) {
+    schemaNameByObject.set(field, "Int64");
   }
 
   const parts: string[] = [];

@@ -9,14 +9,9 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   iterateSqliteQuerySync,
-  prepareSqliteQuerySync,
 } from "../../infra/kysely-sync.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
-import { runSqliteReadOperationSync } from "../../infra/sqlite-schema-facts.js";
-import {
-  assertTransactionUsable,
-  runSqliteReadSnapshotSync,
-} from "../../infra/sqlite-transaction.js";
+import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import {
   openOpenClawAgentDatabase,
@@ -51,14 +46,12 @@ import {
   readTranscriptMutationStateInTransaction,
 } from "./session-accessor.sqlite-transcript-state.js";
 import { readTranscriptStatsFromDatabase } from "./session-accessor.sqlite-transcript-stats.js";
-import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { readHotSessionTranscriptSnapshot } from "./session-cold-storage-state.js";
 import type {
   SessionTranscriptMatchDiagnostics,
   SessionTranscriptReadSnapshot,
 } from "./session-history-read.types.js";
 import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
-import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { SessionTranscriptStorageUnavailableError } from "./session-transcript-projection-error.js";
 import { assertTranscriptEventReadBudget } from "./session-transcript-read-bytes.js";
 import {
@@ -72,6 +65,10 @@ import {
   transcriptEventResetNavigationSql,
 } from "./transcript-payload.js";
 
+export {
+  createTranscriptIdentityReader,
+  readTranscriptIdentityByEventId,
+} from "./session-accessor.sqlite-projection-read.js";
 export { readTranscriptEventAtSeqInTransaction };
 
 export type SqliteTranscriptSnapshotRow = {
@@ -86,76 +83,6 @@ export type SqliteTranscriptSnapshotState =
 export type SqliteTranscriptStorageRow = SqliteTranscriptSnapshotRow & {
   createdAt: number;
 };
-
-export function createTranscriptIdentityReader(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-) {
-  const actor = readSessionActorTransactionState(database, { sessionId });
-  const db = getSessionKysely(database.db);
-  let read: ReturnType<typeof prepareRead> | undefined;
-  const prepareRead = () =>
-    prepareSqliteQuerySync<
-      string,
-      {
-        event_id: string | null;
-        parent_id: string | null;
-        seq: number | null;
-        cold: boolean | number;
-      }
-    >(database.db, (parameter) =>
-      db
-        .selectFrom(db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target"))
-        .leftJoin("transcript_event_identities as identity", (join) =>
-          join.onRef("identity.session_id", "=", "target.session_id").on(
-            "identity.event_id",
-            "=",
-            parameter((eventId) => eventId),
-          ),
-        )
-        .select(["identity.event_id", "identity.parent_id", "identity.seq"])
-        .select((eb) =>
-          eb
-            .exists(
-              eb
-                .selectFrom("session_transcript_cold_archives")
-                .select("session_id")
-                .where("session_id", "=", sessionId),
-            )
-            .as("cold"),
-        ),
-    );
-  return (eventId: string) => {
-    if (actor) {
-      if (actor.transcript.coldArchive) {
-        throw new SessionTranscriptColdError(sessionId);
-      }
-      const row = actor.transcript.identities.get(eventId);
-      if (row || actor.transcript.complete) {
-        return row ? { eventId: row.event_id, parentId: row.parent_id, seq: row.seq } : undefined;
-      }
-    }
-    return runSqliteReadOperationSync(database.db, () => {
-      assertTransactionUsable(database.db);
-      const row = (read ??= prepareRead())(eventId).rows[0]!;
-      assertTransactionUsable(database.db);
-      if (row.cold) {
-        throw new SessionTranscriptColdError(sessionId);
-      }
-      return row.event_id !== null && row.seq !== null
-        ? { eventId: row.event_id, parentId: row.parent_id, seq: row.seq }
-        : undefined;
-    });
-  };
-}
-
-export function readTranscriptIdentityByEventId(
-  database: Pick<OpenClawAgentDatabase, "db">,
-  sessionId: string,
-  eventId: string,
-): { eventId: string; parentId: string | null; seq: number } | undefined {
-  return createTranscriptIdentityReader(database, sessionId)(eventId);
-}
 
 export function loadTranscriptEventsSync(scope: SessionTranscriptReadScope): TranscriptEvent[] {
   return loadTranscriptReadSnapshotSync(scope).events;

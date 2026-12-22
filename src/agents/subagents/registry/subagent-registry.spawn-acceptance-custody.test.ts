@@ -15,7 +15,7 @@ import { sharedRegistryMocks } from "./subagent-registry.mocks.shared.js";
 import "./subagent-registry.persistence.mocks.test-support.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { replaceSessionEntrySync } from "../../../config/sessions/session-accessor.js";
-import { closeOpenClawStateDatabaseForTest } from "../../../state/openclaw-state-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { captureEnv, setTestEnvValue } from "../../../test-utils/env.js";
 import { runSpawnPipeline } from "../../spawn-pipeline.js";
 import { subagentRegistryLog } from "./subagent-registry-lifecycle-log.js";
@@ -126,7 +126,8 @@ afterEach(async () => {
   // new process would (one canonical restore) so no fence leaks into the next test.
   await restoreSubagentRunsFromDisk({ runs: new Map() }).catch(() => undefined);
   childWait.resolve({ status: "timeout" });
-  closeOpenClawStateDatabaseForTest();
+  // Upstream's registry readback runs detached from the sweep; let it release its read.
+  await closeOpenClawStateDatabaseAsync();
   await resetSubagentRegistryForTests({ persist: false });
   vi.restoreAllMocks();
   if (stateDir) {
@@ -248,7 +249,8 @@ function endChild(endedAt = Date.now()): void {
 
 /** Restarts from a durable image; returns the restored Gateway's agent dispatch. */
 async function restartFrom(image: Map<string, SubagentRunRecord>, afterActivation?: () => void) {
-  closeOpenClawStateDatabaseForTest();
+  // Upstream's registry readback runs detached from the sweep; let it release its read.
+  await closeOpenClawStateDatabaseAsync();
   await resetSubagentRegistryForTests({ persist: false });
   saveSubagentRegistryToSqlite(image);
   // A new process holds no in-memory write fences: resolve them the way upstream
@@ -804,8 +806,12 @@ describe("armed registration: accepted-spawn custody (H1)", () => {
       expectNoDelivery();
 
       abortSucceeds = true;
-      await expect(testing.sweepOnceForTests()).resolves.toBeUndefined();
-      expect(successfulAborts.length).toBeGreaterThanOrEqual(1);
+      // Upstream's registry readback of the lost receipt runs detached from the sweep; the
+      // row stays fenced until it lands, so convergence is a later sweep, never a throw.
+      await vi.waitFor(async () => {
+        await expect(testing.sweepOnceForTests()).resolves.toBeUndefined();
+        expect(successfulAborts.length).toBeGreaterThanOrEqual(1);
+      });
       expect(new Set(successfulAborts)).toEqual(new Set([gatewayRunId]));
       expectNoDelivery();
 
@@ -815,7 +821,9 @@ describe("armed registration: accepted-spawn custody (H1)", () => {
       await restartFrom(crash);
       await testing.sweepOnceForTests();
       await testing.sweepOnceForTests();
-      expect(successfulAborts).toEqual([gatewayRunId]);
+      // Restart aborts exactly when the image still holds the armed row. A landed image
+      // taken after upstream's detached readback let the sweep retire the row holds none.
+      expect(successfulAborts).toEqual(crash.has(runId) ? [gatewayRunId] : []);
       expect(liveRow()).toBeUndefined();
       expect(durableRow()).toBeUndefined();
     },

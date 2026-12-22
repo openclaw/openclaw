@@ -64,7 +64,7 @@ export type SubagentAnnounceFlowParams = Omit<
   /** Suppress requester delivery after coordination (e.g. already-delivered run verifying bracket custody). */
   suppressRequesterPost?: boolean;
   traceparent?: string;
-  onBeforeDeleteChildSession?: () => boolean | Promise<boolean>;
+  deleteChildSession?: () => Promise<void>;
   resolveGatewayContext?: GatewayContextResolver;
   /** A killed child produces no further output, so its notice never waits for one. */
   endedReason?: SubagentRunRecord["endedReason"];

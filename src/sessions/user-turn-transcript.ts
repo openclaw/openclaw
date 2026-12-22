@@ -36,6 +36,7 @@ import { createUserTurnProcessingCompletion } from "./user-turn-transcript-proce
 import {
   capturePersistedModelPromptProjection,
   createAudioApiKeyFailureCapture,
+  confirmPersistedRecording,
   confirmPersistedSteerTargetRunId,
   preparePersistedModelPromptProjection,
 } from "./user-turn-transcript-updates.js";
@@ -654,19 +655,32 @@ export function createUserTurnTranscriptRecorder(
     setAdmissionHandler: (handler) => {
       admissionHandler = handler;
     },
-    markSentToProvider: () => {
+    markSentToProvider: (assertCurrent) => {
       if (sentToProvider) {
         return;
       }
+      assertCurrent?.();
       sentToProvider = true;
-      if (!params.onInputSubmitted) {
+      if (params.onInputSubmitted) {
+        try {
+          void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
+        } catch (error) {
+          handlePersistenceError(error);
+        }
+      }
+      const revision = admittedMessage?.["__openclaw"]?.chatSendRuntime?.recordingRevision;
+      if (blocked || !revision || !admissionReceipt || !admittedMessage?.excludeFromContext) {
         return;
       }
-      try {
-        void Promise.resolve(params.onInputSubmitted()).catch(handlePersistenceError);
-      } catch (error) {
-        handlePersistenceError(error);
-      }
+      admissionWrite = confirmPersistedRecording(admissionReceipt, revision, assertCurrent).then(
+        (result) => {
+          if (result) {
+            refreshAdmission(result.admission, result.message);
+            notifyOriginalInputCommitted({ anchor: result.admission, message: result.message });
+          }
+        },
+        handlePersistenceError,
+      );
     },
     markRuntimePersistencePending: (pending) => {
       runtimePersistencePromise = pending;

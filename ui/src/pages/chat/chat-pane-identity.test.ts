@@ -663,7 +663,10 @@ describe("chat pane message cuts", () => {
       vi.fn().mockResolvedValue({
         sessionKey: "agent:main:forked",
         editorText: "edit me",
-        editorAttachments: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
+        editorAttachments: [
+          { mimeType: "image/png", data: "aW1hZ2U=" },
+          { type: "native-audio", mimeType: "audio/wav", data: "UklGRg==" },
+        ],
       }),
     );
     state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
@@ -680,6 +683,12 @@ describe("chat pane message cuts", () => {
           id: expect.stringMatching(/^att-/),
           mimeType: "image/png",
           dataUrl: "data:image/png;base64,aW1hZ2U=",
+        },
+        {
+          id: expect.stringMatching(/^att-/),
+          mimeType: "audio/wav",
+          dataUrl: "data:audio/wav;base64,UklGRg==",
+          recordedAudio: true,
         },
       ],
       draft: "edit me",

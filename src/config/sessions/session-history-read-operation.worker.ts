@@ -383,7 +383,11 @@ async function prepareHistoryRead(
         );
         if (prepare && forkRead) {
           context.forkFacts = prepare(context.events, forkRead);
-          if (forkRead !== "token-pressure") {
+          if (
+            forkRead === "turn" ||
+            forkRead === "latest-message" ||
+            context.forkFacts.historyFits === false
+          ) {
             context.events = [];
           }
         }

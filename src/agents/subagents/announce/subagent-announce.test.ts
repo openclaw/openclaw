@@ -132,6 +132,7 @@ function expectChildDeleted(
     },
     timeoutMs: 10_000,
     prepareDispatchCurrent: expect.any(Function),
+    onDispatch: expect.any(Function),
     assertDispatchCurrent: expect.any(Function),
   });
 }
@@ -260,15 +261,17 @@ describe("subagent announce seam flow", () => {
     },
   );
 
-  it("skips delete cleanup when the lifecycle owner invalidates the attempt", async () => {
+  it("delegates delete cleanup to its lifecycle owner", async () => {
+    const deleteChildSession = vi.fn(async () => {});
     const didAnnounce = await runAnnounceFlow({
       childSessionIdentity: childIdentity,
       cleanup: "delete",
       roundOneReply: "child result",
-      onBeforeDeleteChildSession: () => false,
+      deleteChildSession,
     });
 
     expect(didAnnounce).toBe("delivered");
+    expect(deleteChildSession).toHaveBeenCalledOnce();
     expect(sessionsDeleteSpy).not.toHaveBeenCalled();
   });
 

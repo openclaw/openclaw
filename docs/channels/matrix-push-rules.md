@@ -6,9 +6,7 @@ read_when:
 title: "Matrix push rules for quiet previews"
 ---
 
-When `channels.matrix.streaming.mode` is `"quiet"`, OpenClaw streams the reply by editing a single preview event in place. Previews are sent as non-notifying `m.notice` events, and the finalized edit is marked with `content["com.openclaw.finalized_preview"] = true`. Matrix clients notify on that final edit only if a per-user push rule matches the marker. This page is for operators who self-host Matrix and want to install that rule for each recipient account.
-
-`streaming.mode: "progress"` finalizes its drafts through the same path, so the same rule also fires for progress-mode finalized edits.
+With `channels.matrix.streaming.mode: "quiet"`, OpenClaw edits one preview message without notifying anyone. It marks the finished message with `content["com.openclaw.finalized_preview"] = true`. To get a notification for finished messages, each recipient needs a push rule that matches this marker. This page shows how to install it on a self-hosted homeserver. The rule also works with `streaming.mode: "progress"`.
 
 If you only want stock Matrix notification behavior, use `streaming.mode: "partial"` or leave streaming off. See [Matrix message behavior](/channels/matrix/messaging#streaming-previews).
 
@@ -18,7 +16,7 @@ If you only want stock Matrix notification behavior, use `streaming.mode: "parti
 - bot user = the OpenClaw Matrix account that sends the reply
 - use the recipient user's access token for the API calls below
 - match `sender` in the push rule against the bot user's full MXID
-- the recipient account must already have working pushers. Quiet preview rules only work when normal Matrix push delivery is healthy
+- the recipient must already receive normal Matrix push notifications
 
 ## Steps
 
@@ -130,26 +128,22 @@ To remove the rule later, `DELETE` the same rule URL with the recipient's token.
 
 ## Multi-bot notes
 
-Push rules are keyed by `ruleId`: re-running `PUT` against the same ID updates a single rule. For multiple OpenClaw bots notifying the same recipient, create one rule per bot with a distinct sender match.
+Create one rule per bot, each with its own rule ID and `sender`. Running `PUT` again with the same ID updates that rule.
 
-New user-defined `override` rules are inserted ahead of server-default suppress rules, so no extra ordering parameter is needed. The rule only affects text-only preview edits that can be finalized in place. Media replies, stale-preview fallbacks, and final texts that would activate Matrix mentions are delivered as normal notifying messages instead.
+Media replies and final texts that mention someone are sent as normal notifying messages and do not need the rule.
 
 ## Homeserver notes
 
 <AccordionGroup>
   <Accordion title="Synapse">
-    No special `homeserver.yaml` change is required. If normal Matrix notifications already reach this user, the recipient token + `pushrules` call above is the main setup step.
+    No `homeserver.yaml` change is needed. Behind a reverse proxy or workers, make sure `/_matrix/client/.../pushrules/` reaches Synapse and that the pusher workers are healthy.
 
-    If you run Synapse behind a reverse proxy or workers, make sure `/_matrix/client/.../pushrules/` reaches Synapse correctly. Push delivery is handled by the main process or `synapse.app.pusher` / configured pusher workers — check that those are healthy.
-
-    The rule uses the `event_property_is` push-rule condition (MSC3758, push rule v1.10), which was added to Synapse in 2023. Older Synapse releases accept the `PUT pushrules/...` call but silently never match the condition — upgrade Synapse if no notification arrives on a finalized preview edit.
+    The rule needs the `event_property_is` condition, added to Synapse in 2023. Older releases accept the rule but never match it. Upgrade Synapse if no notification arrives.
 
   </Accordion>
 
   <Accordion title="Tuwunel">
-    Same flow as Synapse. No Tuwunel-specific config is needed for the finalized preview marker.
-
-    If notifications disappear while the user is active on another device, check whether `suppress_push_when_active` is enabled. Tuwunel added this option in 1.4.2 (September 2025) and it can intentionally suppress pushes to other devices while one device is active.
+    No Tuwunel config is needed. If notifications disappear while the user is active on another device, check whether `suppress_push_when_active` is enabled.
 
   </Accordion>
 </AccordionGroup>

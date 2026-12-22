@@ -364,7 +364,10 @@ export async function buildStatusCommandReportLines(
             normalized.startsWith("ok") ||
             normalized.startsWith("configured")
           ? theme.success("OK")
-          : normalized.startsWith("not configured") || normalized.startsWith("disabled")
+          : normalized.startsWith("not configured") ||
+              normalized === "unconfigured" ||
+              normalized.startsWith("unconfigured (") ||
+              normalized.startsWith("disabled")
             ? theme.muted("OFF")
             : normalized.startsWith("linked")
               ? theme.success("LINKED")

@@ -184,12 +184,13 @@ describe("subagent registry seam flow", () => {
     dispatchSessionMethod: async <T>(
       method: string,
       params: unknown,
-      options?: { timeoutMs?: number },
+      options?: Parameters<GatewayLifecycleRuntime["dispatchSessionMethod"]>[2],
     ) =>
       (await mocks.callGateway({
         method,
         params: params as Record<string, unknown>,
         timeoutMs: options?.timeoutMs,
+        onDispatch: options?.onDispatch,
       })) as T,
     dispatchAgent: mocks.dispatchRecoveryAgent as GatewayLifecycleRuntime["dispatchAgent"],
     waitForAgent: (params, timeoutMs) =>
@@ -1344,7 +1345,7 @@ describe("subagent registry seam flow", () => {
         cleanupHandled: true,
         ...(kind === "session"
           ? { cleanupCompletedAt: now - 6 * 60_000 }
-          : { cleanup: "delete", archiveAtMs: now - 1 }),
+          : { cleanup: "delete", cleanupCompletedAt: now - 7_000, archiveAtMs: now - 1 }),
       });
     }
 

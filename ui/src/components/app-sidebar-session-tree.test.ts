@@ -7,6 +7,7 @@ import {
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
 } from "./app-sidebar-session-types.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
 
 const homeKey = "agent:main:main";
@@ -20,8 +21,8 @@ function present(row: GatewaySessionRow, isChild = false): SidebarRecentSession 
     isChild,
     hasActiveRun: row.hasActiveRun === true,
     backgroundProcessCount: row.backgroundProcessCount,
+    yieldWaitReasons: row.yieldWaitReasons,
     subagentRunState: row.subagentRunState,
-    active: row.key === conversationKey,
     unread: row.unread === true,
     status: row.status,
   };
@@ -66,7 +67,6 @@ it("reattaches a persistent session through hidden runs and reveals its visible 
   expect(tree[0]?.children.map((row) => row.key)).toEqual([conversationKey]);
   expect(tree[0]).toMatchObject({
     childSessionKeys: [conversationKey],
-    containsActiveDescendant: true,
     runningChildCount: 2,
     unreadChildCount: 1,
     subagentSummary: { runningChildCount: 1, unreadChildCount: 0 },
@@ -127,6 +127,31 @@ it.each([
     expect(summarizeTeamSessionSlots([present(rows[1]!)], true).active).toBe(folds);
   },
 );
+
+it.each(["background-command", "children"] as const)(
+  "signals a nested chat waiting for %s without counting another active run",
+  (reason) => {
+    const rows = [
+      makeRow(homeKey),
+      makeRow(conversationKey, {
+        spawnedBy: homeKey,
+        hasActiveRun: false,
+        yieldWaitReasons: [reason],
+      }),
+    ];
+    const root = project(rows)[0]!;
+    expect(showsSessionActivity(root)).toBe(true);
+    expect(root.runningChildCount).toBe(0);
+  },
+);
+
+it("keeps the unloaded subagent cue when an ordinary child is waiting", () => {
+  const rows = [
+    makeRow(homeKey, { hasActiveSubagentRun: true }),
+    makeRow(conversationKey, { spawnedBy: homeKey, yieldWaitReasons: ["background-command"] }),
+  ];
+  expect(project(rows)[0]?.subagentSummary?.runningChildCount).toBe(1);
+});
 
 it("counts background work once per descendant without marking its parent active", () => {
   const rows = [

@@ -1,8 +1,15 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../../../packages/gateway-client/src/request-error.js";
 import type { SessionsDeleteParams } from "../../../../packages/gateway-protocol/src/index.js";
 import { runOutsideAdmittedTurnScopes } from "../../../auto-reply/reply/queue/drain-admission-scope.js";
 import { isSessionLifecycleChangedGatewayError } from "../../../config/sessions/lifecycle.js";
+import { isSameSessionOccurrence } from "../../../config/sessions/session-archive-undo.js";
+import { assertCapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.js";
+import type { CapturedSessionEntryReadSource } from "../../../config/sessions/session-entry-read-source.types.js";
+import { prepareGatewayLifecycleDispatch } from "../../../gateway/server-lifecycle-runtime-context.js";
 import type { GatewayContextResolver } from "../../../gateway/server-methods/types.js";
+import type { ExpectedSessionMutationTarget } from "../../../gateway/session-sharing-authorization.js";
+import { resolveSessionStoreKey } from "../../../gateway/session-store-key.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
 import {
   getCanonicalGatewayContextResolver,
@@ -14,10 +21,165 @@ import {
   runWithGatewayDetachedWorkAdmission,
 } from "../../../process/gateway-work-admission.js";
 import { runWithSessionControllerCleanup } from "../../../sessions/session-controller.owner-context.js";
+import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
 import { runOutsideAsyncWorkScope } from "../../../shared/async-work-scope.js";
 import { createLazyRuntimeModule } from "../../../shared/lazy-runtime.js";
+import type { loadRequesterSessionEntry } from "../announce/subagent-announce-delivery.runtime.js";
 import type { SpawnSubagentMode } from "../spawn/subagent-spawn.types.js";
-import { resolveSubagentChildAgentId } from "./subagent-child-owner-match.js";
+import {
+  resolveSubagentChildAgentId,
+  resolveSubagentChildAuthority,
+} from "./subagent-child-owner-match.js";
+import { buildSubagentSessionListReadIndex } from "./subagent-registry-read.js";
+import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
+
+export type SubagentChildSessionCleanupSource = {
+  source?: CapturedSessionEntryReadSource;
+  agentId: string;
+  sessionKey: string;
+  sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+  deleted?: true;
+  undispatchedMarker?: number;
+};
+
+type ChildCleanupSelection =
+  | { status: "changed" }
+  | { status: "deleted" }
+  | {
+      status: "ready";
+      childAgentId: string;
+      childSessionKey: string;
+      sessionIdentity: NonNullable<SubagentRunRecord["childSessionIdentity"]>;
+      expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
+      assertSourceCurrent(): void;
+      recordDeleted(): void;
+      readonly undispatchedMarker: number | undefined;
+      recordUndispatchedMarker(marker: number): void;
+      clearUndispatchedMarker(marker?: number): void;
+    };
+
+export function captureSubagentChildCleanupSource(
+  sources: Map<object, SubagentChildSessionCleanupSource>,
+  entry: SubagentRunRecord,
+  currentSession: Awaited<ReturnType<typeof loadRequesterSessionEntry>>,
+): ChildCleanupSelection {
+  const childAgentId = resolveSubagentChildAgentId(entry);
+  if (currentSession.agentId !== childAgentId) {
+    return { status: "changed" };
+  }
+  // The requester spelling can differ from the Gateway's canonical deletion target.
+  const canonicalKey = resolveSessionStoreKey({
+    cfg: currentSession.cfg,
+    sessionKey: entry.childSessionKey,
+    storeAgentId: childAgentId,
+  });
+  const key = getSubagentRunRuntimeKey(entry);
+  let captured = sources.get(key);
+  if (captured) {
+    if (captured.source && !currentSession.source) {
+      throw new Error("Cannot verify the captured child cleanup database.");
+    }
+    if (
+      captured.agentId !== childAgentId ||
+      captured.sessionKey !== canonicalKey ||
+      captured.source?.agentId !== currentSession.source?.agentId ||
+      captured.source?.databaseIdentity !== currentSession.source?.databaseIdentity ||
+      captured.source?.databaseBirthtime !== currentSession.source?.databaseBirthtime
+    ) {
+      return { status: "changed" };
+    }
+    if (
+      captured.deleted === true &&
+      !currentSession.entry &&
+      entry.childSessionIdentity &&
+      isSameSessionOccurrence(captured.sessionIdentity, entry.childSessionIdentity)
+    ) {
+      // Absence only settles a retry after this process deleted the same child incarnation.
+      if (captured.source) {
+        assertCapturedSessionEntryReadSource(captured.source);
+      }
+      return { status: "deleted" };
+    }
+  }
+  const authority = resolveSubagentChildAuthority(entry, currentSession.entry ?? null);
+  if (authority.status !== "verified") {
+    return { status: "changed" };
+  }
+  if (captured && !isSameSessionOccurrence(captured.sessionIdentity, authority.sessionIdentity)) {
+    return { status: "changed" };
+  }
+  if (!captured) {
+    captured = {
+      source: currentSession.source,
+      agentId: authority.childAgentId,
+      sessionKey: canonicalKey,
+      sessionIdentity: authority.sessionIdentity,
+    };
+    sources.set(key, captured);
+  }
+  const selected = captured;
+  return {
+    status: "ready",
+    childAgentId: authority.childAgentId,
+    childSessionKey: selected.sessionKey,
+    sessionIdentity: authority.sessionIdentity,
+    ...(selected.source
+      ? {
+          expectedSessionMutationTarget: {
+            agentId: authority.childAgentId,
+            sessionKey: selected.sessionKey,
+            storePath: selected.source.path,
+            sessionId: authority.sessionIdentity.sessionId,
+          },
+        }
+      : {}),
+    assertSourceCurrent() {
+      if (selected.source) {
+        assertCapturedSessionEntryReadSource(selected.source);
+      }
+    },
+    recordDeleted() {
+      if (sources.get(key) === selected) {
+        sources.set(key, { ...selected, deleted: true, undispatchedMarker: undefined });
+      }
+    },
+    get undispatchedMarker() {
+      return sources.get(key) === selected ? selected.undispatchedMarker : undefined;
+    },
+    recordUndispatchedMarker(marker) {
+      if (sources.get(key) === selected) {
+        selected.undispatchedMarker = marker;
+      }
+    },
+    clearUndispatchedMarker(marker) {
+      if (
+        sources.get(key) === selected &&
+        (marker === undefined || selected.undispatchedMarker === marker)
+      ) {
+        selected.undispatchedMarker = undefined;
+      }
+    },
+  };
+}
+
+export function isSubagentSessionIdleForCleanup(params: {
+  sessionId: string;
+  childSessionKey: string;
+  childAgentId: string;
+}): boolean {
+  return (
+    !isSessionRunActive(params.sessionId) &&
+    buildSubagentSessionListReadIndex(
+      Date.now(),
+      [params.childSessionKey],
+      undefined,
+      params.childAgentId,
+    ).countPendingDescendantRuns(params.childSessionKey, {
+      requesterAgentId: params.childAgentId,
+    }) === 0
+  );
+}
 
 export const loadSubagentSessionCleanupRuntime = createLazyRuntimeModule(
   () => import("../../../gateway/server-methods/sessions-delete.js"),
@@ -29,30 +191,43 @@ type CallGateway = (options: {
   timeoutMs: number;
   prepareDispatchCurrent?: () => Promise<void>;
   assertDispatchCurrent?: () => void;
+  expectedSessionMutationTarget?: ExpectedSessionMutationTarget;
+  onDispatch?: () => void;
 }) => Promise<unknown>;
-type SubagentSessionCleanupOutcome = "deleted" | "changed" | "failed";
+type SubagentSessionCleanupOutcome = "deleted" | "changed" | "deferred" | "failed";
+class SubagentSessionCleanupDeferredError extends Error {}
 
 const DEFERRED_SESSION_CLEANUP_RETRY_MS = 5_000;
 const DEFAULT_SESSION_CLEANUP_DELETE_FAILURE_RETRIES = 3;
 const cleanupRetryTimers = new Map<string, NodeJS.Timeout>();
 const log = createSubsystemLogger("agents/subagent-session-cleanup");
 
-type DeleteSubagentSessionForCleanupParams = {
+export function subagentSessionDeleteTarget(
+  selected: Extract<ChildCleanupSelection, { status: "ready" }>,
+) {
+  const { childAgentId, sessionIdentity, expectedSessionMutationTarget } = selected;
+  return {
+    childAgentId,
+    expectedSessionId: sessionIdentity.sessionId,
+    expectedLifecycleRevision: sessionIdentity.lifecycleRevision,
+    ...(expectedSessionMutationTarget ? { expectedSessionMutationTarget } : {}),
+  };
+}
+
+type DeleteSubagentSessionForCleanupParams = Partial<
+  ReturnType<typeof subagentSessionDeleteTarget>
+> & {
   callGateway: CallGateway;
   gatewayBinding?: { resolveGatewayContext: GatewayContextResolver | undefined };
   prepareCurrent?: () => Promise<boolean>;
   isCurrent?: () => boolean;
   childSessionKey: string;
-  childAgentId?: string;
   spawnMode?: SpawnSubagentMode;
   emitLifecycleHooks?: boolean;
   deleteTranscript?: boolean;
-  expectedSessionId?: string;
-  expectedLifecycleRevision?: string;
   timeoutMs?: number;
-  /** Runs after continuation guards settle, immediately before gateway dispatch. */
-  onBeforeDispatch?: () => void | Promise<void>;
-  onError?: (error: unknown) => void;
+  onError?: (error: unknown, requestDispatched: boolean) => void;
+  onDispatch?: () => void;
   deleteFailureRetries?: number;
 };
 
@@ -129,9 +304,11 @@ async function runCleanupContinuationGuards(
 
   if (
     (await hasLiveContinuationCustody(params.childSessionKey)) ||
-    (await countActiveDescendantRuns(params.childSessionKey)) > 0
+    // Scoped to the child's agent: a raw session key such as `global` names a different
+    // session under every agent, and only this child's own descendants depend on it.
+    (await countActiveDescendantRuns(params.childSessionKey, resolveSubagentChildAgentId(params))) >
+      0
   ) {
-    scheduleDeferredCleanupRetry(params);
     return "deferred";
   }
   const failedPostCompactionDelegates = await failStagedPostCompactionDelegatesForCleanup(
@@ -171,6 +348,9 @@ export async function deleteSubagentSessionForCleanup(
   // Gateway closes, and upstream requires that cleanup to settle before the Gateway
   // retires, so the reads must not inherit the closing request's work scope. A guard that
   // still fails is reported like a failed delete: onError, deferred retry, "failed".
+  // A caller that prepares its own dispatch owns the retry and the dispatch marker, so the
+  // retry timer here serves only callers without one.
+  const retriesHere = params.prepareCurrent === undefined;
   let guard: "stale" | "deferred" | "clear";
   try {
     guard = await runOutsideAsyncWorkScope(() => runCleanupContinuationGuards(params));
@@ -178,22 +358,28 @@ export async function deleteSubagentSessionForCleanup(
     log.warn(
       `[subagent-session-cleanup-guard-failed] child=${params.childSessionKey} error=${error instanceof Error ? error.message : String(error)}`,
     );
-    params.onError?.(error);
-    scheduleDeferredCleanupRetry(params);
+    params.onError?.(error, false);
+    if (retriesHere) {
+      scheduleDeferredCleanupRetry(params);
+    }
     return "failed";
   }
   if (guard === "stale") {
     // Reported as the dispatch's own owner check would, without a retry for an owner
     // that cannot become current again.
-    params.onError?.(new Error("subagent cleanup owner is no longer current"));
+    params.onError?.(new Error("subagent cleanup owner is no longer current"), false);
     return "failed";
   }
   if (guard === "deferred") {
-    return "failed";
+    if (retriesHere) {
+      scheduleDeferredCleanupRetry(params);
+    }
+    return "deferred";
   }
 
   clearDeferredCleanupRetry(params.childSessionKey);
   const { prepareCurrent, isCurrent } = params;
+  let dispatchStarted = false;
   const cleanupParams: SessionsDeleteParams = {
     key: params.childSessionKey,
     agentId: childAgentId,
@@ -204,19 +390,25 @@ export async function deleteSubagentSessionForCleanup(
   };
   const assertCurrent = () => {
     if (isCurrent?.() === false) {
+      if (prepareCurrent && !dispatchStarted) {
+        throw new SubagentSessionCleanupDeferredError("subagent cleanup dispatch declined");
+      }
       throw new Error("subagent cleanup owner is no longer current");
     }
   };
   const prepareDispatchCurrent = prepareCurrent
     ? async () => {
         if (!(await prepareCurrent())) {
+          if (!dispatchStarted) {
+            throw new SubagentSessionCleanupDeferredError("subagent cleanup preparation declined");
+          }
           throw new Error("subagent cleanup owner is no longer current");
         }
       }
     : undefined;
   try {
-    await params.onBeforeDispatch?.();
     const run = async () => {
+      assertCurrent();
       const resolver = params.gatewayBinding?.resolveGatewayContext;
       if (resolver && isCurrent) {
         const owner = getCanonicalGatewayContextResolver(resolver);
@@ -235,14 +427,28 @@ export async function deleteSubagentSessionForCleanup(
           };
           return context.trackExecution(async () => {
             assertOwner();
-            await prepareDispatchCurrent?.();
-            const { deleteGatewaySession } = await loadSubagentSessionCleanupRuntime();
+            const {
+              value: { deleteGatewaySession },
+            } = await prepareGatewayLifecycleDispatch({
+              method: "sessions.delete",
+              timeoutMs: params.timeoutMs ?? 10_000,
+              signal: lifetime,
+              prepare: async () => {
+                await prepareDispatchCurrent?.();
+                return await loadSubagentSessionCleanupRuntime();
+              },
+            });
             assertOwner();
+            dispatchStarted = true;
+            params.onDispatch?.();
             const result = await deleteGatewaySession({
               params: cleanupParams,
               client: null,
               context,
               assertCurrent: assertOwner,
+              ...(params.expectedSessionMutationTarget
+                ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+                : {}),
             });
             if (!result.ok) {
               throw new GatewayClientRequestError(result.error);
@@ -255,7 +461,14 @@ export async function deleteSubagentSessionForCleanup(
         params: cleanupParams,
         timeoutMs: params.timeoutMs ?? 10_000,
         ...(prepareDispatchCurrent ? { prepareDispatchCurrent } : {}),
+        onDispatch: () => {
+          dispatchStarted = true;
+          params.onDispatch?.();
+        },
         ...(isCurrent ? { assertDispatchCurrent: assertCurrent } : {}),
+        ...(params.expectedSessionMutationTarget
+          ? { expectedSessionMutationTarget: params.expectedSessionMutationTarget }
+          : {}),
       });
     };
     await runOutsideAdmittedTurnScopes(() =>
@@ -270,7 +483,17 @@ export async function deleteSubagentSessionForCleanup(
     );
     return "deleted";
   } catch (error) {
-    if (isSessionLifecycleChangedGatewayError(error)) {
+    if (error instanceof SubagentSessionCleanupDeferredError) {
+      return "deferred";
+    }
+    if (
+      isSessionLifecycleChangedGatewayError(error) ||
+      (params.expectedSessionMutationTarget &&
+        error instanceof GatewayClientRequestError &&
+        error.gatewayCode === "INVALID_REQUEST" &&
+        isRecord(error.details) &&
+        error.details.code === "SESSION_MUTATION_AUTHORIZATION_CHANGED")
+    ) {
       return "changed";
     }
     const deleteFailureRetries =
@@ -278,8 +501,8 @@ export async function deleteSubagentSessionForCleanup(
     log.warn(
       `[subagent-session-cleanup-delete-failed] child=${params.childSessionKey} retriesRemaining=${deleteFailureRetries} error=${error instanceof Error ? error.message : String(error)}`,
     );
-    params.onError?.(error);
-    if (deleteFailureRetries > 0) {
+    params.onError?.(error, dispatchStarted);
+    if (retriesHere && deleteFailureRetries > 0) {
       scheduleDeferredCleanupRetry({
         ...params,
         deleteFailureRetries: deleteFailureRetries - 1,

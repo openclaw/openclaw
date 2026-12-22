@@ -550,7 +550,7 @@ export async function directSessionReq<TPayload = unknown>(
   const options: SessionsHandlerOptions = {
     req: (opts?.inProcessRequestAuthority
       ? { type: "req", id: method, method, params }
-      : {}) as SessionsHandlerOptions["req"],
+      : { type: "req", id: "direct", method }) as SessionsHandlerOptions["req"],
     params,
     respond: (ok, payload, error) => {
       result = {

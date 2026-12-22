@@ -6,6 +6,7 @@ import {
   prepareSessionMaintenanceRequest,
   scheduleSessionMaintenance,
 } from "../../agents/session-maintenance/run.js";
+import { hasPendingAutomationContinuation } from "../../cron/automation-result.js";
 import { emitContinuationCompactionReleasedSpan } from "../../infra/continuation-tracer.js";
 import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
@@ -133,7 +134,12 @@ export async function finalizeReplyAgentRun(
       const prefixNotices: ReplyPayload[] = [];
 
       if (verboseEnabled && activeIsNewSession) {
-        prefixNotices.push({ text: `🧭 New session: ${followupRun.run.sessionId}` });
+        prefixNotices.push(
+          setReplyPayloadMetadata(
+            { text: `🧭 New session: ${followupRun.run.sessionId}` },
+            { hostNotice: true },
+          ),
+        );
       }
 
       if (autoCompactionCount > 0) {
@@ -256,7 +262,8 @@ export async function finalizeReplyAgentRun(
           runResult.meta?.finalAssistantVisibleText ?? rawAssistantText ?? "",
         );
         const recovery =
-          prepared.replyCompletion.outcome === "pending"
+          prepared.replyCompletion.outcome === "pending" ||
+          hasPendingAutomationContinuation(runResult.meta)
             ? { kind: "none" as const }
             : resolveStrandedReplyRecovery({
                 base: followupRun,

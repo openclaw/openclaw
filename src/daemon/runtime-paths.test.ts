@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isNodeCompilerArg } from "../../node-runtime-env.mjs";
+import { restoreAndResetMocks } from "../test-utils/mock-cleanup.js";
 
 vi.mock("../../runtime-process-scripts.generated.mjs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../runtime-process-scripts.generated.mjs")>()),
@@ -32,10 +33,7 @@ import {
 
 const compilerArgs = process.execArgv.filter(isNodeCompilerArg);
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.resetAllMocks();
-});
+afterEach(restoreAndResetMocks);
 
 function mockNodeRealpath(realpaths: Record<string, string> = {}) {
   fsMocks.realpath.mockImplementation(async (target: string) => realpaths[target] ?? target);

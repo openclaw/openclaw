@@ -62,6 +62,7 @@ import {
   SessionMutationPreemptTimeoutError,
 } from "../sessions/session-controller.lifecycle.js";
 import { recordSessionCreated } from "../sessions/session-created.js";
+import { supportsLocalSessionDiffBaseline } from "../sessions/session-diff-baseline.js";
 import {
   handleSessionStateSessionDeleted,
   handleSessionStateSessionReset,
@@ -778,13 +779,6 @@ async function performPreparedGatewaySessionReset({
                 : params.clearExecBinding
                   ? undefined
                   : currentEntry?.execCwd,
-              ...(params.armSessionDiffBaselineCapture &&
-              !nextExecNode &&
-              !currentEntry?.deviceFolder
-                ? {
-                    sessionDiffBaselineCapture: createSessionDiffBaselineCaptureClaim(),
-                  }
-                : {}),
               responseUsage: currentEntry?.responseUsage,
               ...preserveResetSessionPresentation(currentEntry),
               ...resetPreservedSelection,
@@ -818,6 +812,13 @@ async function performPreparedGatewaySessionReset({
               totalTokensFresh: true,
               totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
             };
+            if (
+              params.armSessionDiffBaselineCapture &&
+              !nextEntry.deviceFolder &&
+              supportsLocalSessionDiffBaseline(nextEntry)
+            ) {
+              nextEntry.sessionDiffBaselineCapture = createSessionDiffBaselineCaptureClaim();
+            }
             applySessionPermissionSelection(
               nextEntry,
               nextEntry.permissionMode,

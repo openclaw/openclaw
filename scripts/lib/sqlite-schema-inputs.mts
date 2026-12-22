@@ -56,6 +56,7 @@ import {
   withLegacyContinuationFoldCohorts,
   withLegacySessionInbox,
   withLegacySubagentMaintenanceProtected,
+  withLegacyWebPushOpenClawIdGrants,
   withLegacyWorkshopActivity,
 } from "../../src/state/openclaw-state-schema-runtime.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "../../src/state/openclaw-state-schema.js";
@@ -76,10 +77,22 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
   for (const version of [43, 42, 41, 40, 39, 38, 37, 36, 35, 31, 27, 26]) {
     add(`state-before-v${version}`, "state", getOpenClawStatePredecessorSchema(version - 1));
   }
-  // Continuation (karmaterminal): upstream's in-place v42 maintenance_protected column lands in
-  // the fork's current v43, so the fork's earlier v43 builds hash the current layout without it.
-  const beforeSubagentMaintenanceProtected =
+  // Continuation (karmaterminal): upstream's in-place v42 Web Push grant table and maintenance_protected
+  // column land in the fork's current v43, so the fork's earlier v43 builds hash the current layout
+  // without one or both of them.
+  const beforeWebPushOpenClawIdGrants =
+    withLegacyWebPushOpenClawIdGrants(OPENCLAW_STATE_SCHEMA_SQL);
+  add("state-before-web-push-openclaw-id-grants", "state", beforeWebPushOpenClawIdGrants);
+  const beforeSubagentMaintenanceProtectedWithWebPushGrants =
     withLegacySubagentMaintenanceProtected(OPENCLAW_STATE_SCHEMA_SQL);
+  add(
+    "state-before-subagent-maintenance-protected-with-web-push-grants",
+    "state",
+    beforeSubagentMaintenanceProtectedWithWebPushGrants,
+  );
+  const beforeSubagentMaintenanceProtected = withLegacySubagentMaintenanceProtected(
+    beforeWebPushOpenClawIdGrants,
+  );
   add("state-before-subagent-maintenance-protected", "state", beforeSubagentMaintenanceProtected);
   // Continuation (karmaterminal): earlier fork v42 builds shipped without fold-cohort targets or fold-cohort tables.
   const beforeFoldCohortTargets = withLegacyContinuationFoldCohortTargets(
@@ -201,6 +214,11 @@ export function listSqliteSchemaInputs(): SqliteSchemaInput[] {
         }),
       );
       for (const [era, schema] of [
+        ["before-web-push-openclaw-id-grants", beforeWebPushOpenClawIdGrants],
+        [
+          "before-subagent-maintenance-protected-with-web-push-grants",
+          beforeSubagentMaintenanceProtectedWithWebPushGrants,
+        ],
         ["before-subagent-maintenance-protected", beforeSubagentMaintenanceProtected],
         ["before-continuation-fold-cohort-targets", beforeFoldCohortTargets],
         ["before-continuation-fold-cohorts", beforeFoldCohorts],

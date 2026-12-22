@@ -6,10 +6,11 @@ import "./subagent-registry.persistence.mocks.test-support.js";
 // oxfmt-ignore
 import { announceSpy, createSubagentPersistenceRuntime, useSubagentPersistenceFixture } from "./subagent-registry.persistence-fixture.test-support.js";
 import { hydrateContinuationCustody } from "../../../auto-reply/continuation/custody/custody-store.js";
-import { setRuntimeConfigSnapshot } from "../../../config/config.js";
+import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../../config/config.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "../../../config/sessions/session-entry-current-check.js";
 import { callGateway } from "../../../gateway/call.js";
+import { createContext as createGatewayContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { runSessionMutation } from "../../../sessions/session-controller.lifecycle.js";
 import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -335,21 +336,102 @@ describe("subagent registry persistence", () => {
     } finally {
       clock.mockRestore();
     }
-    expect(callGateway).toHaveBeenCalledExactlyOnceWith({
-      method: "sessions.delete",
-      params: {
-        key: run.childSessionKey,
-        agentId: "worker",
-        deleteTranscript: true,
-        emitLifecycleHooks: false,
-        expectedSessionId: "session-swarm-restart",
-        expectedLifecycleRevision: "revision-swarm-restart",
-      },
-      timeoutMs: 10_000,
-      assertDispatchCurrent: expect.any(Function),
-    });
+    expect(callGateway).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        method: "sessions.delete",
+        params: {
+          key: run.childSessionKey,
+          agentId: "worker",
+          deleteTranscript: true,
+          emitLifecycleHooks: false,
+          expectedSessionId: "session-swarm-restart",
+          expectedLifecycleRevision: "revision-swarm-restart",
+        },
+        timeoutMs: expect.any(Number),
+        assertDispatchCurrent: expect.any(Function),
+      }),
+    );
+    const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
+    expect(budget).toBeGreaterThan(0);
+    expect(budget).toBeLessThanOrEqual(10_000);
     expect(readPersistedRun(run.runId)).toBeUndefined();
   });
+
+  it.each([
+    { deliveryStatus: "delivered" as const, archiveAfterMinutes: 1, archiveDelayMs: -1 },
+    { deliveryStatus: "not_required" as const, archiveAfterMinutes: 0, archiveDelayMs: undefined },
+    { deliveryStatus: "not_required" as const, archiveAfterMinutes: 1, archiveDelayMs: 60_000 },
+  ])(
+    "recovers interrupted $deliveryStatus delete cleanup with archiveAfterMinutes=$archiveAfterMinutes",
+    async ({ deliveryStatus, archiveAfterMinutes, archiveDelayMs }) => {
+      setRuntimeConfigSnapshot({
+        agents: { defaults: { subagents: { archiveAfterMinutes } } },
+      });
+      const endedAt = Date.now() - 60_001;
+      const run = makeRun("interrupted-archive", {
+        childSessionKey: "agent:main:subagent:interrupted-archive",
+        childAgentId: "main",
+        childSessionIdentity: {
+          sessionId: "interrupted-archive-session",
+          lifecycleRevision: "interrupted-archive-revision",
+        },
+        cleanup: "delete",
+        expectsCompletionMessage: true,
+        execution: { status: "terminal", endedAt, outcome: { status: "ok" } },
+        completion: { required: true, resultText: "already delivered", capturedAt: endedAt },
+        delivery:
+          deliveryStatus === "delivered"
+            ? { status: "delivered", deliveredAt: endedAt }
+            : { status: "not_required" },
+        suppressCompletionDelivery: deliveryStatus === "not_required",
+        cleanupHandled: true,
+        archiveAtMs: archiveDelayMs === undefined ? undefined : Date.now() + archiveDelayMs,
+      });
+      saveSubagentRegistryToSqlite(new Map([[run.runId, run]]));
+      await writeSubagentSessionEntry({
+        stateDir: fixture.stateDir,
+        agentId: "main",
+        sessionKey: run.childSessionKey,
+        sessionId: "interrupted-archive-session",
+        lifecycleRevision: "interrupted-archive-revision",
+        defaultSessionId: "interrupted-archive-session",
+        updatedAt: endedAt,
+      });
+      await closeOpenClawStateDatabaseAsync();
+      expect(readPersistedRun(run.runId)?.cleanupCompletedAt).toBeUndefined();
+      await resetSubagentRegistryForTests({ persist: false });
+      await initSubagentRegistry();
+      // Gateway boot hydrates continuation custody before the registry activates.
+      await hydrateContinuationCustody();
+      const gateway = createGatewayContext([], getRuntimeConfig);
+      gateway.localEmbedded = true;
+      gateway.lifecycleRuntime = createSubagentPersistenceRuntime(callGateway);
+      gateway.resolveGatewayContext = () => gateway;
+      await activateSubagentRegistry(gateway.resolveGatewayContext);
+      await vi.waitFor(() => expect(readPersistedRun(run.runId)).toBeUndefined(), {
+        timeout: 5_000,
+      });
+      expect(callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: {
+            key: run.childSessionKey,
+            agentId: "main",
+            deleteTranscript: true,
+            emitLifecycleHooks: false,
+            expectedSessionId: "interrupted-archive-session",
+            expectedLifecycleRevision: "interrupted-archive-revision",
+          },
+          timeoutMs: expect.any(Number),
+          assertDispatchCurrent: expect.any(Function),
+        }),
+      );
+      const budget = vi.mocked(callGateway).mock.calls[0]?.[0].timeoutMs;
+      expect(budget).toBeGreaterThan(0);
+      expect(budget).toBeLessThanOrEqual(10_000);
+      expect(announceSpy).not.toHaveBeenCalled();
+    },
+  );
 
   it("resume preserves steer-restart ownership when the child session is missing", async () => {
     const runId = "run-orphan-resume-guard";

@@ -10,6 +10,7 @@ import {
 import * as subagentMemory from "./subagent-registry-memory.js";
 import { createSubagentRegistrySweeper } from "./subagent-registry-sweeper.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
+import { captureSubagentChildCleanupSource } from "./subagent-session-cleanup.js";
 
 type SweeperOptions = Parameters<typeof createSubagentRegistrySweeper>[0];
 
@@ -38,6 +39,7 @@ export function createArchivedSubagentSweeperRun(
   return {
     ...createSubagentSweeperRun(),
     cleanup: "delete",
+    cleanupCompletedAt: Date.now() - 9_000,
     archiveAtMs: Date.now() - 1,
     execution: { status: "terminal", endedAt: Date.now() - 10_000, outcome: { status: "ok" } },
     ...overrides,
@@ -47,7 +49,12 @@ export function createArchivedSubagentSweeperRun(
 export function createSubagentSweeperHarness(
   entry = createSubagentSweeperRun(),
   runs = new Map<string, SubagentRunRecord>(),
-  isContinuationCustodyReady: () => boolean = () => true,
+  {
+    isContinuationCustodyReady = () => true,
+    ...sweeperOptions
+  }: Partial<
+    Pick<SweeperOptions, "countPendingDescendantRuns" | "isContinuationCustodyReady">
+  > = {},
 ) {
   runs.set(entry.runId, entry);
   const execute = stateWorker.runOpenClawStateWorkerOperation;
@@ -96,7 +103,13 @@ export function createSubagentSweeperHarness(
         (candidate.swarmRequesterSessionKey ?? candidate.requesterSessionKey) ===
           requesterSessionKey,
     );
+  const cleanupSources: Parameters<typeof captureSubagentChildCleanupSource>[0] = new Map();
   const sweeper = createSubagentRegistrySweeper({
+    captureChildCleanupSource: (candidate, currentSession) =>
+      captureSubagentChildCleanupSource(cleanupSources, candidate, currentSession),
+    isTerminalTailActive: () => false,
+    countPendingDescendantRuns: async () => 0,
+    ...sweeperOptions,
     ...callbacks,
     runs,
     isContinuationCustodyReady,

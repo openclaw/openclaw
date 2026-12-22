@@ -313,6 +313,16 @@
       "file": "fragment-web_push_approval_deliveries.postgres.sql"
     },
     {
+      "id": "web_push_subscription_openclaw_id_grants",
+      "tables": [
+        "web_push_subscription_openclaw_id_grants"
+      ],
+      "indexes": [],
+      "dependencies": [],
+      "activation": "first-use",
+      "file": "fragment-web_push_subscription_openclaw_id_grants.postgres.sql"
+    },
+    {
       "id": "execution_decision_facts",
       "tables": [
         "execution_decision_facts"

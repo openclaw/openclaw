@@ -3,7 +3,10 @@ import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { dropParkedGoal } from "../../../auto-reply/reply/goal-continuation.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { isOperatorAuthorityUnavailable } from "../../../infra/operator-authority-error.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
+import {
+  hasSqliteWorkerOutcomeUnknown,
+  isSqliteWorkerError,
+} from "../../../infra/sqlite-worker-contract.js";
 import { isGatewayRestartDrainError } from "../../../process/gateway-work-admission.js";
 import { getCurrentSessionControllerOwner } from "../../../sessions/session-controller.context.js";
 import {
@@ -21,12 +24,18 @@ import { SubagentAnnouncePreparationConflictError } from "../announce/subagent-a
 import { SubagentCompletionSourceChangedError } from "../completion/subagent-completion-admission.store.js";
 import { settleRequesterBatchMemberDelivery } from "../completion/subagent-completion-mutation.kernel.js";
 import { revokeRequesterCronAuthorityBatch } from "../requester-cron-authority.js";
-import { revokeRequesterFinalAttachment } from "../requester-final-attachment.js";
+import { finalizeRequesterFinalAttachment } from "../requester-final-attachment.js";
 import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
-import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js";
+import {
+  captureSubagentControllerInputWithdrawal,
+  retireSubagentControllerInputs,
+} from "./subagent-controller-inputs.js";
 import {
   cancelLateExecCompletion,
   hasConsumedRequesterInput,
+  hasPendingRequesterDelivery,
+  isSubagentDeliveryClosed,
+  isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
@@ -36,11 +45,12 @@ import type {
   SubagentLifecycleWakeContext,
 } from "./subagent-registry-lifecycle-context.js";
 import { buildSafeLifecycleErrorMeta } from "./subagent-registry-lifecycle-log.js";
-import { subagentRuns } from "./subagent-registry-memory.js";
+import { getCurrentSubagentRunOwner, subagentRuns } from "./subagent-registry-memory.js";
 import {
   assertSubagentRegistryWriteSourceCurrent,
   assertSubagentRegistryWriteOutcomeKnown,
   mutateSubagentRuns,
+  SubagentRegistryWriteError,
 } from "./subagent-registry-persistence.js";
 import {
   assertRequesterSettleWakeBatchCurrent,
@@ -107,17 +117,49 @@ export async function retireSubagentObligationsInContext(
   context: SubagentLifecycleWakeContext,
   entry: SubagentRunRecord,
   assertCurrent: () => void,
-  options: { requesterNotified?: boolean; detachRequester?: boolean } = {},
-): Promise<void> {
+  options: {
+    requesterNotified?: boolean;
+    detachRequester?: boolean;
+    retirePendingDelivery?: boolean;
+  } = {},
+): Promise<boolean> {
   assertCurrent();
-  retireSubagentControllerInputs(entry);
-  const detach = options.detachRequester === true;
-  if (!detach && !entry.requesterSettleWake && !pendingLateExecRunId(entry)) {
-    return;
+  const ordinaryPending =
+    options.retirePendingDelivery === true &&
+    !entry.requesterSettleWake &&
+    !pendingLateExecRunId(entry) &&
+    hasPendingRequesterDelivery(entry);
+  if (!ordinaryPending) {
+    retireSubagentControllerInputs(entry);
   }
+  const detach = options.detachRequester === true;
   const requesterNotified =
     detach || options.requesterNotified === true || isRetiredByLiveRequesterTurn(entry);
+  // A completion may still be reading its requester before it reserves an input.
+  if (
+    !detach &&
+    !entry.requesterSettleWake &&
+    !pendingLateExecRunId(entry) &&
+    !(options.retirePendingDelivery && requesterNotified && hasPendingRequesterDelivery(entry))
+  ) {
+    return false;
+  }
   const workerContext = captureOpenClawStateWorkerContext();
+  const resumeRetiredDeliveryCleanup = (stateContext = workerContext) => {
+    const current = getCurrentSubagentRunOwner(context.options.runs, entry);
+    if (
+      current &&
+      current.execution.status === "terminal" &&
+      isSubagentDeliveryClosed(current) &&
+      !current.cleanupCompletedAt &&
+      !current.cleanupHandled
+    ) {
+      context.scheduleResume(current, 0, stateContext, { waitForRegistryOutcome: true });
+    }
+  };
+  let withdrawal: ReturnType<typeof captureSubagentControllerInputWithdrawal>;
+  let uncertain = false;
+  let retiredPendingDelivery = false;
   const retirement = await mutateSubagentRuns(
     [entry.runId],
     (rows) => {
@@ -132,9 +174,27 @@ export async function retireSubagentObligationsInContext(
       }
       const next = { ...current };
       const cancelled = cancelLateExecCompletion(next, current);
-      if (!wake && !detach) {
+      const newlyCancelled = cancelled && !isSubagentDeliveryClosed(current);
+      let pendingDelivery =
+        options.retirePendingDelivery === true &&
+        requesterNotified &&
+        !wake &&
+        hasPendingRequesterDelivery(current);
+      if (pendingDelivery) {
+        withdrawal = captureSubagentControllerInputWithdrawal(current);
+        pendingDelivery = withdrawal !== undefined;
+      }
+      if (!wake && !detach && !pendingDelivery) {
         return {
-          value: undefined,
+          value: cancelled
+            ? {
+                wake,
+                keepsCohort: false,
+                scope: requesterSettleWakeScope(current),
+                continuationRetired: newlyCancelled,
+                pendingDelivery: false,
+              }
+            : undefined,
           ...(cancelled ? { postimages: new Map([[next.runId, next]]) } : {}),
         };
       }
@@ -146,6 +206,24 @@ export async function retireSubagentObligationsInContext(
         !requesterNotified &&
         wake?.requesterYieldBatch === true &&
         Boolean(wake.batchRunIds?.length);
+      const continuationRetired =
+        newlyCancelled ||
+        (requesterNotified && wake?.requesterYieldBatch === true) ||
+        (requesterNotified &&
+          !isSubagentDeliveryClosed(current) &&
+          !hasConsumedRequesterInput(next) &&
+          next.delivery?.status !== "delivered" &&
+          next.delivery?.disposition !== "delivered" &&
+          Boolean(wake || pendingDelivery));
+      if (pendingDelivery) {
+        // Stop cancels remaining delivery; history already appended stays recorded.
+        retiredPendingDelivery = true;
+        next.delivery = { ...next.delivery, status: "not_required", disposition: undefined };
+      }
+      if (options.retirePendingDelivery && continuationRetired && current.killReconciliation) {
+        // A later completion must retain this decision when it replaces a provisional kill.
+        next.killReconciliation = { ...current.killReconciliation, suppressTaskDelivery: true };
+      }
       if (detach) {
         next.expectsCompletionMessage = false;
         next.requesterTurnYielded = undefined;
@@ -168,7 +246,13 @@ export async function retireSubagentObligationsInContext(
         next.requesterSettleWake = undefined;
       }
       return {
-        value: { wake, keepsCohort, scope: requesterSettleWakeScope(current) },
+        value: {
+          wake,
+          keepsCohort,
+          scope: requesterSettleWakeScope(current),
+          continuationRetired,
+          pendingDelivery,
+        },
         postimages: new Map([[next.runId, next]]),
       };
     },
@@ -176,8 +260,43 @@ export async function retireSubagentObligationsInContext(
       runs: context.options.runs,
       context: workerContext,
       assertCurrent,
+      onCommitted: (retired) => {
+        if (retired?.pendingDelivery) {
+          withdrawal?.commit(new Error("Subagent obligation retired"));
+        }
+      },
+      onUncertain: () => {
+        uncertain = true;
+      },
+      onReconciled: (rows, stateContext) => {
+        const current = rows.get(entry.runId);
+        try {
+          if (
+            current &&
+            isSameSubagentRunOwner(current, entry) &&
+            isSubagentDeliveryClosed(current)
+          ) {
+            withdrawal?.commit(new Error("Subagent obligation retired"));
+          } else {
+            withdrawal?.release();
+          }
+        } catch (error) {
+          context.options.warn("failed to settle reconciled completion withdrawal", {
+            runId: entry.runId,
+            error,
+          });
+        } finally {
+          withdrawal = undefined;
+        }
+        if (retiredPendingDelivery) {
+          resumeRetiredDeliveryCleanup(stateContext);
+        }
+      },
       onPublished: (postimages, retired) => {
         const published = postimages.get(entry.runId);
+        if (retired?.pendingDelivery) {
+          resumeRetiredDeliveryCleanup();
+        }
         if (!retired?.wake || !published) {
           return;
         }
@@ -188,18 +307,18 @@ export async function retireSubagentObligationsInContext(
         }
         clearRequesterSettleWait(context, scope);
         dropParkedGoal(published.requesterSessionKey);
-        const requesterAgentId = resolveSubagentRequesterAgentId(
-          context.options.getRuntimeConfig(),
-          published,
-        );
-        if (requesterAgentId && wake.requesterYieldBatch && wake.rearmGeneration !== undefined) {
-          revokeRequesterFinalAttachment({
-            requesterAgentId,
-            requesterSessionKey: published.requesterSessionKey,
-            batchRunIds: wake.batchRunIds ?? [published.runId],
-            rearmGeneration: wake.rearmGeneration,
-          });
-        }
+        finalizeRequesterFinalAttachment({
+          requesterAgentId: resolveSubagentRequesterAgentId(
+            context.options.getRuntimeConfig(),
+            published,
+          ),
+          requesterSessionKey: published.requesterSessionKey,
+          batchRunIds: [published.runId],
+          rearmGeneration: wake.rearmGeneration,
+          requesterYieldBatch: wake.requesterYieldBatch,
+          pause: false,
+          delivered: false,
+        });
         if (
           detach &&
           (published.execution.status !== "terminal" || isSubagentPausedByYield(published))
@@ -210,10 +329,15 @@ export async function retireSubagentObligationsInContext(
         }
       },
     },
-  );
+  ).finally(() => {
+    if (!uncertain) {
+      withdrawal?.release();
+    }
+  });
   if (retirement && !retirement.keepsCohort) {
     await settleLastRequesterWake([entry], retirement.wake, "aborted");
   }
+  return retirement?.continuationRetired === true;
 }
 
 function isRetiredByLiveRequesterTurn(entry: SubagentRunRecord): boolean {
@@ -244,13 +368,35 @@ function awaitsStoppedPauseRetirement(entry: SubagentRunRecord): boolean {
   );
 }
 
-function requesterSettleWakeScope(entry: SubagentRunRecord): string {
+type RequesterSettleBatchScopes = Map<string, Array<{ batch: readonly string[]; scope: string }>>;
+
+function requesterSettleWakeScope(
+  entry: SubagentRunRecord,
+  batchScopes?: RequesterSettleBatchScopes,
+): string {
   const wake = entry.requesterSettleWake;
   const owner = `${entry.requesterStorePath ?? ""}\0${entry.requesterAgentId ?? ""}\0${entry.requesterSessionKey}`;
+  const generation = String(wake?.rearmGeneration ?? "");
   if (isSubagentPausedByYield(entry) && wake?.pauseNotice) {
-    return `${owner}\0pause\0${entry.runId}\0${wake.rearmGeneration ?? ""}`;
+    return `${owner}\0pause\0${entry.runId}\0${generation}`;
   }
-  return `${owner}\0${wake?.batchRunIds?.toSorted().join(",") ?? ""}\0${wake?.rearmGeneration ?? ""}`;
+  const batch = wake?.batchRunIds;
+  if (!batchScopes || !batch?.length) {
+    return `${owner}\0${batch?.toSorted().join(",") ?? ""}\0${generation}`;
+  }
+  const signature = JSON.stringify([owner, generation, batch.length, batch[0]]);
+  const candidates = batchScopes.get(signature) ?? [];
+  const existing = candidates.find(
+    (candidate) =>
+      candidate.batch === batch || candidate.batch.every((id, index) => id === batch[index]),
+  );
+  if (existing) {
+    return existing.scope;
+  }
+  const scope = `${owner}\0${batch.toSorted().join(",")}\0${generation}`;
+  candidates.push({ batch, scope });
+  batchScopes.set(signature, candidates);
+  return scope;
 }
 
 function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: string): void {
@@ -261,12 +407,23 @@ function clearRequesterSettleWait(context: SubagentLifecycleWakeContext, scope: 
   context.waitingRequesterSettleWakes.delete(scope);
 }
 
+export function scheduleRequesterSettleWakes(
+  context: SubagentLifecycleWakeContext,
+  candidates: Iterable<SubagentRunRecord>,
+): void {
+  const batchScopes: RequesterSettleBatchScopes = new Map();
+  for (const entry of candidates) {
+    scheduleRequesterSettleWake(context, entry.runId, entry, undefined, false, batchScopes);
+  }
+}
+
 export function scheduleRequesterSettleWake(
   context: SubagentLifecycleWakeContext,
   runId: string,
   observedEntry: SubagentRunRecord,
   originalContext?: OpenClawStateWorkerContext,
   resume = false,
+  batchScopes?: RequesterSettleBatchScopes,
 ): void {
   const params = context.options;
   const published = params.runs.get(runId);
@@ -276,8 +433,11 @@ export function scheduleRequesterSettleWake(
   if ((published && !isSameSubagentRunOwner(published, observedEntry)) || entry.spawnAcceptance) {
     return;
   }
-  const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
-  const admittedWake = entry.requesterSettleWake;
+  const runtimeKey = getSubagentRunRuntimeKey(entry);
+  const pendingSettlement = pendingRequesterSettlements.get(runtimeKey);
+  const admittedWake = isTerminalDiscardedSubagentRun(entry)
+    ? undefined
+    : entry.requesterSettleWake;
   const resetRetentionPending = () =>
     (admittedWake?.batchRunIds ?? [entry.runId]).some(
       (id) => params.runs.get(id)?.continuationResetRetention?.state === "pending",
@@ -287,7 +447,9 @@ export function scheduleRequesterSettleWake(
   if (resetRetentionPending()) {
     return;
   }
-  const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
+  const scope = admittedWake
+    ? requesterSettleWakeScope(entry, batchScopes)
+    : pendingSettlement?.scope;
   if (scope === undefined) {
     return;
   }
@@ -296,7 +458,7 @@ export function scheduleRequesterSettleWake(
       clearRequesterSettleWait(context, waitingScope);
     }
   }
-  const pendingTransition = pendingRequesterTransitions.get(getSubagentRunRuntimeKey(entry));
+  const pendingTransition = pendingRequesterTransitions.get(runtimeKey);
   const pendingWait = context.waitingRequesterSettleWakes.get(scope);
   if (pendingWait) {
     if (
@@ -371,6 +533,7 @@ export function scheduleRequesterSettleWake(
     (id) => {
       const member = params.runs.get(id);
       return member?.requesterSettleWake &&
+        !isTerminalDiscardedSubagentRun(member) &&
         member.requesterSettleWake.rearmGeneration === admittedWake?.rearmGeneration &&
         (pauseNotice || isRequesterSettleMemberReady(member))
         ? [member]
@@ -568,6 +731,9 @@ export function scheduleRequesterSettleWake(
                 error.refusal.code === "agent-database-inspection-pending") ||
                 error instanceof SubagentAnnouncePreparationConflictError ||
                 (error instanceof WorkerTaskError && error.code === "overloaded") ||
+                (error instanceof SubagentRegistryWriteError &&
+                  error.outcome === "not-committed" &&
+                  isSqliteWorkerError(error.cause, "overloaded")) ||
                 isOperatorAuthorityUnavailable(error));
             const safeError = buildSafeLifecycleErrorMeta(error);
             if (retryPreparation) {

@@ -25,6 +25,7 @@ import {
 } from "../../announce-idempotency.js";
 import { wrapPromptDataBlock } from "../../sanitize-for-prompt.js";
 import { buildSubagentAnnounceMessages } from "../../subagent-announce-message.js";
+import { settleRetiredSubagentControllerInput } from "../registry/subagent-controller-inputs.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
 import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -868,25 +869,28 @@ async function runSubagentAnnounceFlowBound(
   } finally {
     if (params.controllerInput && !params.controllerInput.custody.rpcAdopted) {
       retireSessionControllerInput(params.controllerInput);
+      settleRetiredSubagentControllerInput(params.controllerInput);
     }
     if (
       shouldDeleteChildSession &&
       (await prepareChildSessionEffects()) &&
-      childSessionEffectsAllowed() &&
-      ((await params.onBeforeDeleteChildSession?.()) ?? true) &&
       childSessionEffectsAllowed()
     ) {
-      await deleteSubagentSessionForCleanup({
-        callGateway: callSubagentLifecycleGateway,
-        gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
-        prepareCurrent: prepareChildSessionEffects,
-        isCurrent: childSessionEffectsAllowed,
-        childSessionKey: params.childSessionKey,
-        childAgentId: params.childAgentId,
-        spawnMode: params.spawnMode,
-        expectedSessionId: params.childSessionIdentity?.sessionId,
-        expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
-      });
+      if (params.deleteChildSession) {
+        await params.deleteChildSession();
+      } else {
+        await deleteSubagentSessionForCleanup({
+          callGateway: callSubagentLifecycleGateway,
+          gatewayBinding: { resolveGatewayContext: params.resolveGatewayContext },
+          prepareCurrent: prepareChildSessionEffects,
+          isCurrent: childSessionEffectsAllowed,
+          childSessionKey: params.childSessionKey,
+          childAgentId: params.childAgentId,
+          spawnMode: params.spawnMode,
+          expectedSessionId: params.childSessionIdentity?.sessionId,
+          expectedLifecycleRevision: params.childSessionIdentity?.lifecycleRevision,
+        });
+      }
     }
   }
   if (

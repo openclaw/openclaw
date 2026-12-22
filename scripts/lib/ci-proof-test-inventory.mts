@@ -312,7 +312,7 @@ const prProtectedRuntimeTestFiles: readonly string[] = [
   "extensions/memory-core/doctor-contract-api.qmd.test.ts",
   "extensions/memory-core/doctor-contract-api.test.ts",
   "extensions/memory-core/src/cli.test.ts",
-  "extensions/memory-core/src/dreaming-state.test.ts",
+  "extensions/memory-core/src/memory-core-state.test.ts",
   "extensions/memory-core/src/memory-entry-origins.test.ts",
   "extensions/memory-core/src/memory-forget-consolidation.test.ts",
   "extensions/memory-core/src/memory-forget-recovery.test.ts",

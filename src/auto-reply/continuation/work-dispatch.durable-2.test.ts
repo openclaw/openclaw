@@ -866,6 +866,7 @@ describe("durable continuation_work dispatch", () => {
         expectedLifecycleRevision: "continuation-child-revision",
       },
       timeoutMs: 10_000,
+      onDispatch: expect.any(Function),
     });
   });
 

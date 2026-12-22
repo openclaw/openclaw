@@ -104,7 +104,7 @@ export type SettledAgentTurn = RunEntryGoalUsage & {
   compactionTraceparent?: string;
   rawContinuationText?: string;
   resolved: { provider: string; model: string };
-  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[] };
+  fallback: { exhausted: boolean; attempts: RuntimeFallbackAttempt[]; liveNotice?: string };
   autoCompactionCount: number;
   compaction?: AgentTurnCompaction;
   hasDirectlySentBlockReply?: true;

@@ -73,6 +73,18 @@ it("omits an empty disabled thinking config for Gemini 2.5 Pro without an output
   ).toBeUndefined();
 });
 
+it.each([{ enabled: false }, { enabled: true, budgetTokens: 0 }])(
+  "keeps the capped Gemini 2.5 Pro minimum budget for %j",
+  (thinking) => {
+    const params = buildParams(
+      { ...model, id: "google/Gemini-2.5-Pro-preview", maxTokens: 8192 },
+      { messages: [] },
+      { maxTokens: 2048, thinking },
+    );
+    expect(params.config?.thinkingConfig?.thinkingBudget).toBe(128);
+  },
+);
+
 it("serializes XHIGH only for Gemini rows that map xhigh to xhigh", () => {
   const thinkingFor = (
     fixture: ReturnType<typeof makeModel>,
@@ -392,6 +404,19 @@ it("closes partial text before reporting a failed candidate", async () => {
   });
 });
 
+it("reports a malformed Google response as a typed generation failure", async () => {
+  const { result } = await runFixture([
+    partialFinish(FinishReason.MALFORMED_RESPONSE, "Model output could not be parsed"),
+  ]);
+  expect(result).toMatchObject({
+    stopReason: "error",
+    errorCode: "MALFORMED_RESPONSE",
+    errorType: "google_generation_failed",
+    errorMessage:
+      "Google generation stopped (MALFORMED_RESPONSE): Model output could not be parsed",
+  });
+});
+
 it("preserves cancellation precedence over an observed candidate failure", async () => {
   const controller = new AbortController();
   const abortReason = Object.assign(new Error("Google run restarted"), { code: "GATEWAY_RESTART" });
@@ -593,6 +618,23 @@ it("restores keyword arguments for execution and encodes them again for signed h
     ],
   );
 });
+
+it.each(["claude-test", "gpt-oss-test", "gemini-test"])(
+  "uses the same cross-model ID rule for calls and results on %s",
+  (id) => {
+    const contents = projectGoogleMessages({
+      model: makeModel(id),
+      replay: "managed",
+      requiresToolCallSignature: false,
+      messages: [assistant([call]), result],
+    });
+    expect(contents[0]?.parts?.[0]?.functionCall?.name).toBe(call.name);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.name).toBe(call.name);
+    const expected = id === "gemini-test" ? undefined : call.id;
+    expect(contents[0]?.parts?.[0]?.functionCall?.id).toBe(expected);
+    expect(contents[1]?.parts?.[0]?.functionResponse?.id).toBe(expected);
+  },
+);
 
 it("preserves managed signature ownership with required signatures", () => {
   const args = { first: 1, nested: { alpha: 2, beta: 3 } };
