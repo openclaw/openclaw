@@ -321,6 +321,39 @@ it("keeps automatic manifest cleanup on hold after a single slow commit", async 
   expect(fixture.onError).not.toHaveBeenCalled();
 });
 
+it("defers scratch cleanup when artifact cleanup starts a backoff during the reservation probe", async () => {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const probe = vi.fn().mockResolvedValue(false);
+  vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);
+  vi.mocked(hostIoPressure.createBtrfsReservationProbe).mockReturnValue(async () => {
+    entered.resolve();
+    await release.promise;
+    return false;
+  });
+  await using fixture = maintenanceFixture();
+  let admitted: boolean | undefined;
+  vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementationOnce(async (params) => {
+    await entered.promise;
+    probe.mockResolvedValueOnce(true);
+    try {
+      admitted = await params.admitOrphanRemoval!(false);
+    } finally {
+      release.resolve();
+    }
+    return completedResult();
+  });
+  fixture.start();
+  void fixture.run();
+  void fixture.run();
+  await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
+  expect(admitted).toBe(false);
+  expect(prepareScratchMaintenanceTargets).not.toHaveBeenCalled();
+  expect(fixture.onComplete).toHaveBeenCalledWith(
+    expect.objectContaining({ scratchDeferred: "io-pressure" }),
+  );
+});
+
 it("carries a slow commit observed by artifact cleanup into the pending sweep", async () => {
   const probe = vi.fn().mockResolvedValue(false);
   vi.mocked(hostIoPressure.createHostIoPressureProbe).mockReturnValue(probe);

@@ -372,7 +372,7 @@ export function startWorktreeMaintenance(params: {
                   await updateStoragePressure();
                   const assertScratchCurrent = () => {
                     assertBetweenRemovals();
-                    if (storagePressure) {
+                    if (storagePressure || scheduler.now() < pressureBackoffUntil) {
                       throw scratchDeferred;
                     }
                   };
