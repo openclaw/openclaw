@@ -51,13 +51,6 @@ Workboard has no plugin-specific config:
 
 To turn it off, run `openclaw plugins disable workboard`.
 
-## Storage recovery
-
-If a storage worker fails, Workboard reopens its store on the next call. An operation
-already in flight can report a failure or an unknown outcome and is not replayed, so
-check the board before you retry. No Gateway restart is needed once the underlying
-storage problem is fixed.
-
 ## Board appearance
 
 - **Create:** choose **New board**, then **Cards** (the default) or **Sessions**. A board's kind is permanent.
@@ -111,9 +104,8 @@ New Sessions boards use these columns, in this order:
 Placement uses an operator pin, then the first matching column, then the fallback column. Drag a
 session to another column to pin it there. If a pinned column is removed, the rules apply again.
 
-Run state comes from live runs. Health exists only for sessions someone watched in the Control UI.
-Failed pull-request reads keep the last known state and retry after one minute, backing off to
-15 minutes. Sessions with no known facts use the fallback column with reason `facts-unavailable`.
+Health exists only for sessions someone watched in the Control UI. Sessions with no known facts use
+the fallback column.
 
 ### Board agent
 
@@ -194,9 +186,8 @@ loaded cards, so use **Load more cards** until all are loaded before you reorder
 - **Run Claude** / **Run OpenAI** starts a task-tracked agent run, sends the card prompt, and marks the card `running`. Claude runs use `anthropic/claude-sonnet-4-6`. OpenAI runs use `openai/gpt-6-astra`.
 - **Open Claude** / **Open OpenAI** creates a linked session without sending the prompt, for manual work. It clears any schedule and moves a `scheduled` card to `todo`.
 
-These actions need an unlinked card without an active or unresolved task. Workboard links the run and session to the card
-and records each attempt. If the link cannot be saved at once, the action still opens the session; do not start another
-worker.
+These actions need an unlinked card without an active or unresolved task. If the card does not show the link at once, do not
+start another worker.
 
 ## Agent tools
 
@@ -265,9 +256,9 @@ One dispatch pass:
 1. Promotes dependency-ready cards.
 2. Blocks expired claims or timed-out runs.
 3. Marks board-configured triage cards as orchestration candidates.
-4. Claims a small batch of ready cards and starts worker runs through the Gateway subagent runtime.
+4. Claims a small batch of ready cards and starts workers for them.
 
-The result shows the counts and the first start failure. A card marked for planning is not yet specified or decomposed.
+A card marked for planning is not yet specified or decomposed.
 
 ### Dependency promotion
 
@@ -297,10 +288,7 @@ card at a time across all boards. Raise this per board with `maxActivePerOwner` 
 `workboard-dispatcher`. A card is active while it is `running`, its run is running, or its claim has not expired. Archived, claimed, and
 non-`ready` cards are never selected.
 
-Repeated dispatches of a card reuse the same session:
-
-- Assigned cards: `agent:<agentId>:subagent:workboard-<boardId>-<cardId>`
-- Unassigned cards: `subagent:workboard-<boardId>-<cardId>`, on the configured default agent
+Repeated dispatches of a card reuse the same session. Unassigned cards run on the configured default agent.
 
 If a worker does not start, read `startFailures` in `openclaw workboard dispatch --json`:
 
@@ -338,8 +326,8 @@ id prefix.
 
 <Warning>
 `list`, `create`, `show`, and `move` access local plugin state directly. Stop the Gateway before `create`, `move`, or data-only dispatch; while it
-runs, use the Control UI or Gateway RPC for changes. Loading the plugin can also upgrade the local database, even for `list` and `show`, so run
-the first command after an update with the Gateway stopped. A connection error does not prove that the Gateway stopped.
+runs, use the Control UI or Gateway RPC for changes. Any of these commands can upgrade the local database, so run
+the first one after an update with the Gateway stopped. A connection error does not prove that the Gateway stopped.
 </Warning>
 
 See [Workboard CLI](/cli/workboard) for full flags and JSON output.
@@ -365,8 +353,8 @@ While a card is active, its status follows the linked session, even with no brow
 `running`.
 
 - A session that stops reporting activity marks the card `stale`.
-- A failed run releases the worker's claim, so the card can be dispatched again.
 - Archived sessions still update their cards.
+- A failed run releases the worker's claim, so the card can be dispatched again.
 - **Stop** on a live linked card aborts the run and marks the card `blocked`.
 
 If a card shows **Session state unknown** or **Session unavailable**, use **Refresh**. For **Session link ambiguous**, choose an exact session in
@@ -433,8 +421,7 @@ No method requires `operator.admin`; an admin scope only widens accepted host pa
 
 ## Storage
 
-Workboard stores boards, cards, attachments, run attempts, and notifications in its own SQLite database under the OpenClaw state
-directory. A card export omits attachment contents. Session transcripts stay in the normal session store.
+Workboard keeps its data in its own SQLite database under the OpenClaw state directory. A card export omits attachment contents.
 
 If you roll back to a release without Sessions boards, each one shows as an empty Cards board. Do not add cards to it: they are rejected once
 the newer release runs again.
@@ -456,6 +443,11 @@ If `plugins.allow` is configured, add `workboard` to it. If `plugins.deny` conta
 
 Confirm the browser connection has `operator.write` access.
 
+<a id="storage-recovery" />
+
+After a storage error, a save can fail or have an unknown outcome. Workboard does not repeat it. Check the board before you
+retry. You do not need to restart the Gateway once the storage problem is fixed.
+
 **Starting a card does not open the expected session**
 
 Check the card's agent id and linked session, then open Sessions or Chat to inspect the run state.
@@ -468,8 +460,8 @@ Confirm there is at least one `ready` card without an active claim:
 openclaw workboard list --status ready
 ```
 
-If the CLI reports data-only dispatch, start the Gateway and retry. If the same agent already holds as many active cards as `maxActivePerOwner`
-allows, finish, block, or release that work, or raise the limit. For other failures, see [Worker selection](#worker-selection).
+If the CLI reports data-only dispatch, start the Gateway and retry. If the agent already holds its limit of active cards, finish, block, or
+release that work, or raise `maxActivePerOwner`. For other failures, see [Worker selection](#worker-selection).
 
 ## Related
 
