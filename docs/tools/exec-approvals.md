@@ -42,11 +42,9 @@ headless node).
 - Authenticated Gateway callers are trusted operators. Paired nodes extend that trust to the node host.
 - Approvals reduce accidental damage. They are **not** a per-user security boundary, and an approved command can
   still change files.
-- Approval covers the exact command, working directory, and environment. OpenClaw rechecks each wrapper and
-  executable before launch. A changed path, including an earlier match on `PATH`, blocks execution.
-  OpenClaw also checks writable executables for content changes.
-- Changing the selected script blocks execution. See
-  [Interpreter and runtime commands](/tools/exec-approvals#interpreter%2Fruntime-commands).
+- Approval covers the command, working directory and environment. OpenClaw blocks changes to
+  the [selected script](/tools/exec-approvals#interpreter%2Fruntime-commands), writable executables
+  and launcher paths (including earlier `PATH` matches) before launch.
 
 ### macOS split
 
@@ -300,8 +298,8 @@ Commands that OpenClaw cannot analyze never match automatically. Some are reject
 
 ### Restricting arguments with argPattern
 
-`argPattern` limits an entry to certain arguments. It is a JavaScript regular expression, tested against the arguments
-joined with single spaces. Use `^` and `$` for an exact match:
+`argPattern` tests a JavaScript regular expression against arguments joined with single spaces.
+Use `^` and `$` for an exact match.
 
 ```json
 {
@@ -314,12 +312,11 @@ joined with single spaces. Use `^` and `$` for an exact match:
 }
 ```
 
-This allows `python3 safe.py` but not `python3 other.py`. If a path-only entry for the same program exists, that entry still
-allows everything, so replace it.
+This allows only `python3 safe.py`. Replace any path-only entry for `python3`, which still allows all arguments.
 
-**Always allow here** saves the exact arguments and the working directory. The command is then allowed only in that
-directory. Change these entries through the UI. Entries saved by versions before 2026.8.1 are inactive, and
-`openclaw update` or `openclaw doctor --fix` removes them; approve the command again.
+**Always allow here** requires the same arguments and working directory. Edit entries in the UI.
+Reapprove entries saved before 2026.8.1. They are inactive and `openclaw update` or
+`openclaw doctor --fix` removes them.
 
 | Field              | Meaning                                                              |
 | ------------------ | -------------------------------------------------------------------- |
@@ -343,14 +340,17 @@ In allowlist mode:
 - Shell wrappers such as `bash -c` keep only these environment overrides: `TERM`, `LANG`, `LC_*`, `COLORTERM`,
   `NO_COLOR`, and `FORCE_COLOR`.
 
-`allow-always` saves the inner executable only after safely unwrapping
-`env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` or BusyBox/Toybox shell
-applets. Approve each non-system wrapper by exact path if it runs. A script
-rule still works when execution drops the wrapper. POSIX script prompts offer
-only **Allow once** and **Deny**
-for special terminators like `-` in `sh - -x report`, blank arguments or
-earlier words resolving to the script. A `PATH` substitute cannot inherit
-a missing script's rule.
+`allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
+BusyBox/Toybox shell applets. Approve each non-system wrapper that runs by exact path.
+Only trusted system shells can use POSIX script rules. Approve other interpreters separately
+for the exact invocation. A `PATH` substitute cannot inherit a missing script's rule.
+Only **Allow once** and **Deny** apply to `sh - -x report`, blank arguments or earlier words resolving to the script.
+
+After an upgrade, unattended Linux node jobs can stop even with unchanged rules.
+Login startup can change directories, so relative launchers, scripts after `-` or `--`
+and names like `./-x` can lose automatic approval. Rules stay saved. Use verified absolute
+launcher and script paths (which can change `$0`) or run directly with an explicit working
+directory if you don't need login startup.
 
 For `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx`, the entry is for the package manager itself.
 **Always allow here** saves the full arguments. A manual path-only entry for `npx` gives broad access: it can run any

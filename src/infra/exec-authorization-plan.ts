@@ -301,7 +301,7 @@ function createCandidate(params: {
   return {
     sourceSegment:
       params.transport.kind === "shell-wrapper"
-        ? { ...params.segment, wrapperArgv: params.transport.wrapperArgv }
+        ? { ...params.segment, shellWrapper: params.transport.wrapperSegment }
         : params.segment,
     sourceStep: params.step,
     transport: params.transport,

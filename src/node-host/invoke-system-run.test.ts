@@ -1296,7 +1296,15 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       const launcher = executable(cwd, "nice");
       const allowlist = [{ pattern, argPattern }, { pattern: launcher }];
       approvalsStore.saveExecApprovals(policy("allowlist", "off", "deny", { main: { allowlist } }));
-      const rawCommand = `./nice ${text}`;
+      const relative = `./nice /bin/sh '${pattern}' report`;
+      const denied = await runLocal({
+        ...request,
+        rawCommand: relative,
+        command: buildNodeShellCommand(relative, "linux"),
+      });
+      expect(denied.runCommand).not.toHaveBeenCalled();
+      expectError(denied.sendInvokeResult, "allowlist miss. Login startup can change directories.");
+      const rawCommand = `'${launcher}' /bin/sh '${pattern}' report`;
       const wrapped = {
         ...request,
         rawCommand,
@@ -1337,13 +1345,16 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
           command: buildNodeShellCommand(rawCommand, platform),
           rawCommand,
         });
-      for (const end of ["-", "--"]) {
-        const relative = `/bin/sh ${end} -x report`;
+      for (const prefix of ["/bin/sh -", "/bin/sh --", "/bin/sh"]) {
+        const relative = `${prefix} ${prefix === "/bin/sh" ? "./-x" : "-x"} report`;
         const denied = await invoke(relative);
         expect(denied.runCommand).not.toHaveBeenCalled();
-        expectError(denied.sendInvokeResult, "allowlist miss");
+        expectError(
+          denied.sendInvokeResult,
+          "Verify absolute paths for the launcher and script or run directly with an explicit working directory.",
+        );
         expectOk((await invoke(relative, "darwin")).sendInvokeResult);
-        expectOk((await invoke(`/bin/sh ${end} '${pattern}' report`)).sendInvokeResult);
+        expectOk((await invoke(`${prefix} '${pattern}' report`)).sendInvokeResult);
       }
     },
   );

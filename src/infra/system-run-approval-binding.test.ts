@@ -692,6 +692,7 @@ describe("mutable file operand binding", () => {
           "bash -o pipefail* - -x report",
           "command bash -o pipefail* - -x report",
           "command bash -o pipefail* -c 'echo okay'",
+          "bash -o pipefail* -c 'sh - -x report'",
           "/bin/bash -o pipefail* -c 'echo okay'",
           "bash -o pipefail*",
           "sh - -x'[1]' report",
@@ -701,7 +702,11 @@ describe("mutable file operand binding", () => {
             text,
           ).toMatchObject({ ok: false });
         }
-        for (const text of ["bash -o 'pipefail' - -x report", "sh - -x pipefail*"]) {
+        for (const text of [
+          "bash -o 'pipefail' - -x report",
+          "bash -o 'pipefail' -c 'sh - -x report'",
+          "sh - -x pipefail*",
+        ]) {
           expect(scriptPaths(await bind({ kind: "shell", text }, cwd))).toEqual([
             path.join(cwd, "-x"),
           ]);

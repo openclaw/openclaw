@@ -120,7 +120,10 @@ function fixture(inheritPath = false) {
 }
 
 function scriptFixture() {
-  const f = fixture(true);
+  const f = fixture();
+  if (process.platform !== "win32") {
+    f.env.PATH = `${f.dir}:/bin:/usr/bin`;
+  }
   fs.mkdirSync(path.join(f.dir, "scripts"), { recursive: true });
   return { ...f, script: f.write("scripts/save_crystal.sh", "echo ok\n") };
 }
@@ -485,9 +488,10 @@ it.skipIf(process.platform === "win32")(
     const rule = [{ pattern: f.write("-x") }];
     await f.reject("bash - -x", rule);
     expect((await f.persist("bash - -x")).entries).toEqual([]);
-    await f.expectAllowed("bash ./-x", rule, true);
-    await f.expectAllowed("bash -e ./-x", rule, true);
-    await f.expectAllowed("bash -- ./-x", rule, true);
+    for (const args of ["./-x", "-e ./-x", "-- ./-x"]) {
+      await f.reject(`bash ${args}`, rule);
+      await f.expectAllowed(`/bin/bash ${args}`, rule, true);
+    }
     await f.expectAllowed("bash - -x", [{ pattern: shell, argPattern: "^- -x$" }], true);
   },
 );
@@ -515,7 +519,70 @@ it.skipIf(process.platform === "win32")(
       true,
     );
     await f.expectAllowed("/bin/bash -- -x report", grants, true);
-    await f.expectAllowed("bash ./-x report", [{ pattern }], true);
+    await f.reject("bash ./-x report", [{ pattern }]);
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "checks the pinned system shell behind a local link without trusting the link",
+  async () => {
+    const f = fixture();
+    const pattern = f.write("job.sh");
+    const link = path.join(f.dir, "sh");
+    const command = "./sh ./job.sh report";
+    const allowlist = [{ pattern, argPattern: "^report$" }];
+    for (const target of ["/bin/sh", f.exe("local"), "/bin/echo", "/bin/sh"]) {
+      fs.symlinkSync(target, link);
+      const result = await evaluateExecAllowlist({
+        analysis: await f.analyze(command.split(" ")),
+        cwd: f.dir,
+        allowlist,
+        safeBins: new Set(),
+        enforcePlannedArgv: true,
+      });
+      expect(result.allowlistSatisfied, target).toBe(target === "/bin/sh");
+      await f.reject(command, allowlist);
+      expect((await f.persist(command)).entries).toEqual([]);
+      fs.unlinkSync(link);
+    }
+  },
+);
+
+it.skipIf(process.platform === "win32")(
+  "requires an authorized interpreter even for a saved ordinary script",
+  async () => {
+    const f = fixture(true);
+    const script = f.write("job.sh");
+    const workspace = f.exe("bash");
+    fs.mkdirSync(path.join(f.dir, "~", "bin"), { recursive: true });
+    const literal = f.write("~/bin/bash", "", true);
+    const { entries } = await f.persist("/bin/sh ./job.sh report");
+    expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script, "report"]) }]);
+    const saved = {
+      pattern: script,
+      argPattern: f.hash([script, "report"]),
+      source: "allow-always" as const,
+    };
+    for (const [name, pattern] of [
+      ["bash", workspace],
+      ["./bash", workspace],
+      ["~/bin/bash", literal],
+    ] as const) {
+      const tail = ["./job.sh", "report"];
+      const analysis = await f.analyze([name, ...tail]);
+      expect(await f.allowed(analysis, [saved]), name).toBe(false);
+      expect(await f.allowed(analysis, [{ pattern: script }]), name).toBe(false);
+      expect(await f.patterns(analysis), name).toEqual([]);
+      const exact = { pattern, argPattern: f.hash([pattern, ...tail]) };
+      expect(await f.allowed(analysis, [exact]), name).toBe(true);
+      expect(await f.allowed(analysis, [{ ...exact, argPattern: "^other$" }, saved]), name).toBe(
+        false,
+      );
+    }
+    await f.expectAllowed("/bin/sh ./job.sh report", [saved], true);
+    const analysis = await f.analyze(["/bin/sh", "./job.sh", "report"]);
+    expect(await f.allowed(analysis, [{ pattern: script }], "win32")).toBe(false);
+    expect(await f.patterns(analysis, "win32")).toEqual([]);
   },
 );
 
@@ -665,6 +732,17 @@ it.skipIf(process.platform === "win32")(
     await f.reject(command, [launcher]);
     await f.reject(command, [saved(wrapper, "/bin/sh", "./job.sh", "other"), file]);
     expect((await f.persist(command)).entries).toEqual([]);
+    const inner = saved(fs.realpathSync("/bin/sh"), "-", "-x", "report");
+    const outer = saved(wrapper, "/bin/sh", "-", "-x", "report");
+    f.write("-x");
+    const terminated = "./nice /bin/sh - -x report";
+    await f.reject(terminated, [inner]);
+    await f.reject(terminated, [inner, launcher]);
+    const paired = await f.evaluate(terminated, [inner, outer]);
+    expect(paired.allowlistSatisfied).toBe(true);
+    expect(paired.allowlistMatches.map((match) => match.pattern).toSorted()).toEqual(
+      [inner.pattern, outer.pattern].toSorted(),
+    );
   },
 );
 
@@ -918,19 +996,36 @@ it("prevents Windows fallback from allowlisting opaque shell inline payloads", a
   expectApprovalRequired({ analysisOk: analysis.ok, allowlistSatisfied });
 });
 
+function mockSystemShell(argv: string[]): Analysis {
+  const shell = argv[0] ?? "";
+  const executable = `/bin/${shell}`;
+  const execution = makeMockExecutableResolution({
+    rawExecutable: shell,
+    executableName: shell,
+    resolvedPath: executable,
+    resolvedRealPath: executable,
+  });
+  return {
+    ok: true,
+    segments: [{ raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) }],
+  };
+}
+
 it("does not bind mksh option values as shell script allowlist targets", async () => {
   const f = fixture();
-  f.exe("mksh");
   const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
   const decoy = f.write("errexit", "decoy\n");
-  const analysis = await f.analyze(["mksh", "+o", "errexit", "./run.sh"]);
-  const entries = await f.patterns(analysis);
-  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script]) }]);
-  expect(await f.allowed(analysis, [{ pattern: decoy, source: "allow-always" }])).toBe(false);
+  const analysis = mockSystemShell(["mksh", "+o", "errexit", "./run.sh"]);
+  const entries = await f.patterns(analysis, "linux");
+  expect(entries).toEqual([{ pattern: script, argPattern: f.hash([script], "linux") }]);
+  expect(await f.allowed(analysis, [{ pattern: decoy, source: "allow-always" }], "linux")).toBe(
+    false,
+  );
   expect(
     await f.allowed(
       analysis,
       entries.map((entry) => Object.assign({}, entry, { source: "allow-always" as const })),
+      "linux",
     ),
   ).toBe(true);
 });
@@ -949,8 +1044,7 @@ it.each([
   const argv = command
     .split(" ")
     .map((token) => token.replace("{payload}", payload).replace("{script}", script));
-  f.exe(argv[0] ?? "");
-  expect(await f.allowed(await f.analyze(argv), [{ pattern: script }])).toBe(allowed);
+  expect(await f.allowed(mockSystemShell(argv), [{ pattern: script }], "linux")).toBe(allowed);
 });
 
 it.each([
@@ -979,8 +1073,7 @@ it.each([
     const argv = command
       .split(" ")
       .map((token) => token.replace("{payload}", payload).replace("{script}", script));
-    f.exe(argv[0] ?? "");
-    expect(await f.allowed(await f.analyze(argv), [{ pattern: script }])).toBe(allowed);
+    expect(await f.allowed(mockSystemShell(argv), [{ pattern: script }], "linux")).toBe(allowed);
   },
 );
 
@@ -999,23 +1092,21 @@ it.each(["zsh -oxtrace true", "zsh +oxtrace true", "mksh +oxtrace true", "ksh -o
 
 it("persists the script zsh runs after an attached -o option value", async () => {
   const f = fixture();
-  f.exe("zsh");
   const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
   const payload = f.write("payload.sh", "#!/bin/sh\necho payload\n", true);
-  const analysis = await f.analyze(["zsh", "-obadpattern", payload, script]);
-  expect(await f.patterns(analysis)).toEqual([
-    { pattern: payload, argPattern: f.hash([payload, script]) },
+  const analysis = mockSystemShell(["zsh", "-obadpattern", payload, script]);
+  expect(await f.patterns(analysis, "linux")).toEqual([
+    { pattern: payload, argPattern: f.hash([payload, script], "linux") },
   ]);
 });
 
 it("persists the zsh script that runs after a value-free -O option", async () => {
   const f = fixture();
-  f.exe("zsh");
   const script = f.write("run.sh", "#!/bin/sh\necho ok\n", true);
   const payload = f.write("payload.txt", "id\n");
-  const analysis = await f.analyze(["zsh", "-O", payload, script]);
-  expect(await f.patterns(analysis)).toEqual([
-    { pattern: payload, argPattern: f.hash([payload, script]) },
+  const analysis = mockSystemShell(["zsh", "-O", payload, script]);
+  expect(await f.patterns(analysis, "linux")).toEqual([
+    { pattern: payload, argPattern: f.hash([payload, script], "linux") },
   ]);
 });
 
@@ -1187,7 +1278,7 @@ it.runIf(process.platform !== "win32")(
     const dirNoSpace = path.join(base, "data");
     fs.mkdirSync(dirWithSpace, { recursive: true });
     fs.mkdirSync(dirNoSpace, { recursive: true });
-    const shell = makeExecutable(base, "bash");
+    const shell = "/bin/sh";
     const script = path.join(dirWithSpace, "bash");
     fs.writeFileSync(script, "echo ok\n");
     const context = { cwd: dirWithSpace, env: makePathEnv(base), platform: process.platform };

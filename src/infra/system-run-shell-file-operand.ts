@@ -3,6 +3,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { extractEnvAssignmentKeysFromDispatchWrappers } from "./dispatch-wrapper-resolution.js";
+import type { ExecCommandSegment } from "./exec-command-analysis-types.js";
 import { resolveExecutableRealPath } from "./exec-command-resolution.js";
 import { parseInlineOptionToken } from "./inline-option-token.js";
 import {
@@ -41,9 +42,12 @@ export function isLookupPreservingAssignment(word: string): boolean {
 }
 
 export function hasLiteralShellWords(
-  segment: { raw: string; argv: string[] },
+  segment: Pick<ExecCommandSegment, "raw" | "argv" | "shellWrapper">,
   shell?: { argv: string[]; executable: string },
 ): boolean {
+  if (segment.shellWrapper && !hasLiteralShellWords(segment.shellWrapper)) {
+    return false;
+  }
   let firstGlob = Number.POSITIVE_INFINITY;
   const words = splitShellArgs(segment.raw, {
     rejectShellSyntax: true,

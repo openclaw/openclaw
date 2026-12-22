@@ -447,7 +447,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       (await resolveExternalLaunchers({
         ...params,
         argv: segment.sourceArgv ?? segment.argv,
-        wrapperArgv: segment.wrapperArgv,
+        wrapperArgv: segment.shellWrapper?.argv,
       }));
     const external = [...launchers];
     const effective = segment.resolution?.blockedWrapper && segment.resolution.effectiveArgv;
