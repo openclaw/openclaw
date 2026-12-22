@@ -362,9 +362,10 @@ it("clears the provisional label after a remembered lookup error and retries on 
     await sendTo(fixture, signal, marker, "main");
     expect(markerSends(await readFixtureLog(fixture.logPath), marker)).toHaveLength(1);
     await fixture.output(`PTY_RESPONSE: ${marker}`);
-    // Another TUI can replace the scoped pointer after fallback. A transient
-    // validation error must leave the next connection eligible to restore it.
-    await seedRememberedSession(stateDir);
+    const otherTerminal = await sessionFixture(stateDir, { OPENCLAW_TUI_PTY_SESSION: "main" });
+    await withFixture(otherTerminal, async () => {
+      await otherTerminal.containing("local ready", "session main");
+    });
     await fixture.write("/gateway-status\r");
     await fixture.call("disconnect", signal);
     await fixture.write(mainDraft);

@@ -15,13 +15,17 @@ export function createTuiLastSessionRestore(params: {
   const { state } = params;
   let applied = params.explicitSession;
   let provisionalSessionKey: string | null = null;
+  let remembered: { scopeKey: string; key: string | null } | undefined;
   const resolveCandidate = async () => {
     const agentId = state.currentAgentId;
-    const remembered = await readTuiLastSessionKey({ scopeKey: params.buildScopeKey() });
-    if (!remembered) {
+    const scopeKey = params.buildScopeKey();
+    if (remembered?.scopeKey !== scopeKey) {
+      remembered = { scopeKey, key: await readTuiLastSessionKey({ scopeKey }) };
+    }
+    if (!remembered.key) {
       return null;
     }
-    const selection = params.resolveSelection(remembered, agentId);
+    const selection = params.resolveSelection(remembered.key, agentId);
     return selection.key !== state.currentSessionKey &&
       normalizeAgentId(selection.agentId) === agentId
       ? selection.key
