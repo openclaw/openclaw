@@ -26,6 +26,7 @@ import {
   isHostGeneratedInputProvenance,
   isProgressCardRefreshInputProvenance,
   normalizeInputProvenance,
+  SESSION_CREATE_SOURCE_TOOL,
   shouldPreserveUserFacingSessionStateForInputProvenance,
 } from "../../sessions/input-provenance.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
@@ -248,7 +249,9 @@ export async function prepareAgentRequestPreflight(params: {
   }
   if (
     inputProvenance?.kind === "inter_session" &&
-    (inputProvenance.sourceTool === "sessions_send" || inputProvenance.sourceRelation === "parent")
+    (inputProvenance.sourceTool === "sessions_send" ||
+      inputProvenance.sourceTool === SESSION_CREATE_SOURCE_TOOL ||
+      inputProvenance.sourceRelation === "parent")
   ) {
     const sourceSessionKey = inputProvenance.sourceSessionKey;
     const sourceAgentId = parseAgentSessionKey(sourceSessionKey)?.agentId;
@@ -260,7 +263,8 @@ export async function prepareAgentRequestPreflight(params: {
           )
         : undefined;
     const sourceEntry = sourceTarget ? sourceTarget.store[sourceTarget.canonicalKey] : undefined;
-    if (inputProvenance.sourceRelation === "parent") {
+    const claimsCreator = inputProvenance.sourceTool === SESSION_CREATE_SOURCE_TOOL;
+    if (inputProvenance.sourceRelation === "parent" || claimsCreator) {
       const target =
         canUseInternalRuntimeHandoff && requestSessionKey && selectedAgentId
           ? await withGatewaySessionStoreTarget(
@@ -268,15 +272,19 @@ export async function prepareAgentRequestPreflight(params: {
               (value) => value,
             )
           : undefined;
+      const targetEntry = target?.store[target.canonicalKey];
       if (
         !target ||
-        !visibleParentInputProvenance(
-          sourceTarget?.canonicalKey,
-          target.canonicalKey,
-          target.store[target.canonicalKey],
-        ).sourceRelation
+        !visibleParentInputProvenance(sourceTarget?.canonicalKey, target.canonicalKey, targetEntry)
+          .sourceRelation
       ) {
         delete inputProvenance.sourceRelation;
+      }
+      if (
+        claimsCreator &&
+        (!sourceTarget || targetEntry?.creatorSession?.sessionKey !== sourceTarget.canonicalKey)
+      ) {
+        delete inputProvenance.sourceTool;
       }
     }
     if (inputProvenance.sourceTool === "sessions_send") {

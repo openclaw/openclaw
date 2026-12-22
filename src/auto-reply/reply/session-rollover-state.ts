@@ -17,7 +17,7 @@ export function resolveReplySessionRolloverState(
 ): Partial<InternalSessionEntry> {
   const preservedSelection = resolveResetPreservedSelection({ entry });
   const preserveSpawnLineage =
-    (entry.createdVia === "spawn" && Boolean(entry.spawnedBy)) ||
+    (entry.createdVia === "spawn" && Boolean(entry.spawnedBy || entry.creatorSession)) ||
     isSubagentSessionKey(sessionKey) ||
     isAcpSessionKey(sessionKey);
   return {

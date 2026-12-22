@@ -15,6 +15,30 @@ const lineage: SessionEntry = {
   createdVia: "spawn",
 };
 
+it("counts spawn limits from an independent root's creation depth", () => {
+  const root: SessionEntry = {
+    sessionId: "root-id",
+    updatedAt: 1,
+    createdVia: "spawn",
+    createdIndependently: true,
+    creatorSession: {
+      sessionKey: parent,
+      sessionId: "parent-id",
+      senderIsOwner: true,
+      spawnDepth: 3,
+    },
+    spawnDepth: 0,
+  };
+  const nested: SessionEntry = { sessionId: "nested-id", updatedAt: 1, spawnedBy: child };
+  const read = (key: string) => (key === child ? root : nested);
+  expect(isSubagentSessionFromEntry(child, root)).toBe(false);
+  expect(getSubagentDepthFromEntryLookup(child, read)).toBe(3);
+  expect(getSubagentDepthFromEntryLookup("agent:main:dashboard:nested", read)).toBe(4);
+  expect(getSubagentDepthFromEntryLookup(child, read, { lineageOnly: true })).toBe(0);
+  const merged = mergeSessionEntry(root, { creatorSession: undefined, updatedAt: 2 });
+  expect(merged.creatorSession).toEqual(root.creatorSession);
+});
+
 it("separates independent conversation identity from admission depth", () => {
   const independent = { ...lineage, createdIndependently: true as const };
   expect(isSubagentSessionFromEntry(child, independent)).toBe(false);

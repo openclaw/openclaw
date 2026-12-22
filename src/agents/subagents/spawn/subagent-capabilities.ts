@@ -11,6 +11,7 @@ import {
   isSubagentSpawnDepthAllowed,
 } from "../../../config/agent-limits.js";
 import { resolveSessionStorePathCore } from "../../../config/sessions/paths.js";
+import { readSessionCreatorSource } from "../../../config/sessions/session-entry-provenance.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import {
   isAcpSessionKey,
@@ -76,6 +77,23 @@ function isSameAgentSessionStore(leftSessionKey: string, rightSessionKey: string
   const leftAgentId = parseAgentSessionKey(leftSessionKey)?.agentId;
   const rightAgentId = parseAgentSessionKey(rightSessionKey)?.agentId;
   return Boolean(leftAgentId) && leftAgentId === rightAgentId;
+}
+
+function readToolLimitSource(entry: SessionCapabilityEntry | undefined): {
+  sessionKey?: string;
+  spawnDepth?: unknown;
+} {
+  const creator = readSessionCreatorSource(entry?.creatorSession);
+  return (
+    creator ?? {
+      sessionKey: normalizeOptionalString(entry?.spawnedBy),
+      spawnDepth: entry?.spawnDepth,
+    }
+  );
+}
+
+function isSpawnedDepth(spawnDepth: unknown): boolean {
+  return typeof spawnDepth === "number" && Number.isInteger(spawnDepth) && spawnDepth >= 1;
 }
 
 export function resolveSessionCapabilityEntry(params: {
@@ -189,12 +207,8 @@ function isStoredSubagentEnvelopeSession(
       store: params.store,
     });
   if (dashboardSession) {
-    return (
-      typeof entry?.spawnDepth === "number" &&
-      Number.isInteger(entry.spawnDepth) &&
-      entry.spawnDepth >= 1 &&
-      Boolean(normalizeOptionalString(entry.spawnedBy))
-    );
+    const source = readToolLimitSource(entry);
+    return isSpawnedDepth(source.spawnDepth) && Boolean(source.sessionKey);
   }
   if (
     normalizeSubagentRole(entry?.subagentRole) ||
@@ -308,11 +322,9 @@ export function resolvePersistedSubagentToolPolicyEnvelope(
     return undefined;
   }
   visited.add(normalizedSessionKey);
-  const spawnedBy = normalizeOptionalString(entry?.spawnedBy);
-  const hasSpawnDepth =
-    typeof entry?.spawnDepth === "number" &&
-    Number.isInteger(entry.spawnDepth) &&
-    entry.spawnDepth >= 1;
+  const source = readToolLimitSource(entry);
+  const spawnedBy = source.sessionKey;
+  const hasSpawnDepth = isSpawnedDepth(source.spawnDepth);
   const role = normalizeSubagentRole(entry?.subagentRole);
   const controlScope = normalizeSubagentControlScope(entry?.subagentControlScope);
   if (!entry || !spawnedBy || entry.inheritedToolPolicyVersion !== 1) {

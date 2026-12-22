@@ -322,6 +322,7 @@ export function resolveSessionCreateLifecycleIntentError(
 export function resolveSessionCreateChildIntentError(
   params: Pick<CreateGatewaySessionParams, "fork" | "forkFrom" | "spawnDepth" | "spawnToolPolicy">,
   parentSessionKey: string | undefined,
+  creatorSessionKey: string | undefined,
 ): ErrorShape | undefined {
   if (params.fork === true && !parentSessionKey) {
     return errorShape(ErrorCodes.INVALID_REQUEST, "fork requires parentSessionKey");
@@ -337,7 +338,7 @@ export function resolveSessionCreateChildIntentError(
       return errorShape(ErrorCodes.INVALID_REQUEST, "spawnDepth requires parentSessionKey");
     }
   }
-  if (params.spawnToolPolicy && params.spawnDepth === undefined) {
+  if (params.spawnToolPolicy && params.spawnDepth === undefined && !creatorSessionKey) {
     return errorShape(ErrorCodes.INVALID_REQUEST, "spawn tool policy requires spawnDepth");
   }
   return undefined;

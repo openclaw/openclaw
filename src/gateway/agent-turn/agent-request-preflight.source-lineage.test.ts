@@ -217,3 +217,72 @@ it("keeps parent assignment context only for an attested visible child's own spa
     }
   });
 });
+
+it("keeps an opening assignment only from an independent session's own creator", async () => {
+  const { annotateInterSessionPromptText } = await import("../../sessions/input-provenance.js");
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const cfg: OpenClawConfig = { agents: { ownership: "explicit", entries: { main: {} } } };
+    await state.writeConfig(cfg);
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main", env: state.env });
+    const creator = "agent:main:dashboard:creator";
+    const peer = "agent:main:dashboard:peer";
+    const target = "agent:main:dashboard:independent";
+    const root = { updatedAt: 1, spawnDepth: 0 };
+    for (const [sessionKey, entry] of [
+      [creator, { ...root, sessionId: "creator-id" }],
+      [peer, { ...root, sessionId: "peer-id" }],
+      [
+        target,
+        {
+          ...root,
+          sessionId: "independent-id",
+          createdVia: "spawn" as const,
+          createdIndependently: true as const,
+          creatorSession: {
+            sessionKey: creator,
+            sessionId: "creator-id",
+            senderIsOwner: true,
+            spawnDepth: 1,
+          },
+        },
+      ],
+    ] as const) {
+      await replaceSessionEntry({ agentId: "main", storePath, sessionKey }, entry);
+    }
+    for (const [source, trusted, opening] of [
+      [creator, true, true],
+      [peer, true, false],
+      [creator, false, false],
+    ] as const) {
+      const context = createAgentTurnTestContext();
+      context.getRuntimeConfig = () => cfg;
+      const result = await prepareAgentRequestPreflight({
+        request: {
+          message: "Draft the notes.",
+          sessionKey: target,
+          idempotencyKey: `opening-${source}-${trusted}`,
+          inputProvenance: {
+            kind: "inter_session",
+            sourceTool: "sessions_create",
+            sourceSessionKey: source,
+            sourceRelation: "parent",
+          },
+        },
+        context,
+        client: {
+          connect: {
+            client: { mode: "backend" },
+            scopes: [trusted ? "operator.write" : "operator.admin"],
+          },
+          internal: { localBackendClient: trusted },
+        } as never,
+        io: createAgentTurnIo(vi.fn()),
+      });
+      const prompt = annotateInterSessionPromptText("Draft the notes.", result?.inputProvenance);
+      expect(result?.inputProvenance?.sourceRelation).toBeUndefined();
+      expect(prompt).toMatch(/^\[Inter-session message\]/);
+      expect(prompt.includes("opening assignment")).toBe(opening);
+      expect(prompt.includes("not a direct end-user instruction")).toBe(!opening);
+    }
+  });
+});

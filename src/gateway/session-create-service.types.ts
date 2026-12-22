@@ -178,6 +178,7 @@ export type CreateGatewaySessionParams = {
   emitCommandHooks?: boolean;
   resetMainWhenUnspecified?: boolean;
   commandSource: string;
+  cron?: Pick<import("../cron/service-contract.js").CronServiceContract, "readJob">;
   loadGatewayModelCatalogSnapshot?: () => Promise<ModelCatalogSnapshot>;
   waitForModelCatalog?: <T>(operation: () => Promise<T>) => Promise<T>;
   initialEntry?: TrustedInitialSessionEntry;
@@ -196,6 +197,7 @@ export type CreateGatewaySessionParams = {
     surface?: SessionEntry["createdSurface"];
     createdIndependently?: true;
     actor?: SessionCreatedActor;
+    requesterSessionKey?: string;
     requesterProfileId?: string;
     gitContributorProfileId?: string;
     requesterSenderIsOwner?: boolean;

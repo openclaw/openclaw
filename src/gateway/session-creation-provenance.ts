@@ -1,3 +1,4 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import type { SessionRow } from "../../packages/gateway-protocol/src/schema/sessions-row.js";
 import { requesterCreatorProfileId, type RequesterOrigin } from "../agents/requester-origin.js";
@@ -92,6 +93,14 @@ export function resolveOperatorSessionCreation(
       ? { actor: { type: "human" as const, source: "profile" as const, id: profileId } }
       : {}),
   };
+}
+
+export function independentCreatorSessionKey(
+  creation: TrustedSessionCreation | undefined,
+): string | undefined {
+  return creation?.via === "spawn" && creation.createdIndependently
+    ? normalizeOptionalString(creation.requesterSessionKey)
+    : undefined;
 }
 
 export function resolveAgentRunSessionCreation(

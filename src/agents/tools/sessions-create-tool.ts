@@ -44,7 +44,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     label: "New session",
     name: "sessions_create",
     description: orchestrator
-      ? `${spawn.description} When the owner asks directly from a top-level chat they created themselves and you omit user, the worker starts at the top level with its own permissions instead of inheriting yours. Set asUser to false for a child.`
+      ? `${spawn.description} When the owner asks directly from a top-level chat they created themselves and you omit user, the worker starts at the top level with its own permissions instead of inheriting yours. Set asUser to false to give it your own limits instead.`
       : spawn.description,
     parameters: orchestrator ? OrchestratorSessionsCreateToolSchema : SessionsCreateToolSchema,
     prepareArguments(args) {

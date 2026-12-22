@@ -184,6 +184,34 @@ it.each([
 });
 
 it.each([
+  ["direct", true, "owner-private"],
+  ["direct", false, "conversation"],
+  ["group", true, "conversation"],
+] as const)(
+  "limits an independent session to its %s creator's audience (owner=%s)",
+  async (chatType, senderIsOwner, expectedKind) => {
+    const creator = rootEntry(chatType);
+    fakeSessionOwner.rows.set(ROOT_KEY, creator);
+    const independent: FakeSessionRow = {
+      ...rootEntry("direct"),
+      createdAt: 2,
+      creatorSession: {
+        sessionKey: ROOT_KEY,
+        sessionId: creator.sessionId,
+        senderIsOwner,
+        spawnDepth: 1,
+      },
+    };
+    const { audience } = await grantAt("agent:main:dashboard:independent", independent, true);
+    expect(audience).toEqual(
+      expectedKind === "owner-private"
+        ? { kind: "owner-private", agentId: AGENT_ID }
+        : conversation(creator),
+    );
+  },
+);
+
+it.each([
   ["missing parent", "stale-lineage"],
   ["missing chat type", "ineligible"],
   ["missing session id", "ineligible"],

@@ -148,7 +148,13 @@ it.each(["default off", "independent profile", "named", "ordinary", "helper comp
               agentId: "worker",
               sessionKey: String(receipt?.sessionKey),
             });
-            expect(entry).toMatchObject({ spawnedBy: parent, createdIndependently: true });
+            expect(entry).toMatchObject({
+              creatorSession: { sessionKey: parent, spawnDepth: 1 },
+              createdIndependently: true,
+              spawnDepth: 0,
+            });
+            expect(entry?.spawnedBy).toBeUndefined();
+            expect(entry?.parentSessionKey).toBeUndefined();
             expect(Boolean(entry?.delegatedToolPolicy)).toBe(mode !== "ordinary");
             if (mode === "helper completion") {
               await vi.waitFor(() => expect(workerResults).toHaveLength(3), { timeout: 30_000 });

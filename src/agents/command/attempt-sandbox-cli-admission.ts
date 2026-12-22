@@ -18,7 +18,10 @@ export function assertSandboxedDelegatedChildNotCli(params: {
 }): void {
   if (
     !params.useCliExecution ||
-    !isDelegatedCliSession(params.sessionKey, params.sessionEntry?.spawnedBy)
+    !isDelegatedCliSession(
+      params.sessionKey,
+      params.sessionEntry?.spawnedBy ?? params.sessionEntry?.creatorSession?.sessionKey,
+    )
   ) {
     return;
   }

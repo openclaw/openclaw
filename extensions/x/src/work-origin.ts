@@ -87,7 +87,7 @@ export async function buildXWorkSessionContext(params: {
       entry.visibility === "draft" ||
       entry.initializationPending ||
       entry.createdVia !== "spawn" ||
-      entry.spawnedBy !== requesterSessionKey ||
+      (entry.spawnedBy ?? entry.creatorSession?.sessionKey) !== requesterSessionKey ||
       !checker.check({ key, spawnedBy: entry.spawnedBy }).allowed
     ) {
       continue;
@@ -130,10 +130,11 @@ export async function resolveXWorkOrigin(
       }),
     });
     assertPromptActive?.();
-    if (entry?.createdVia !== "spawn" || !entry.spawnedBy) {
+    const source = entry?.spawnedBy ?? entry?.creatorSession?.sessionKey;
+    if (entry?.createdVia !== "spawn" || !source) {
       return undefined;
     }
-    currentKey = entry.spawnedBy;
+    currentKey = source;
     const origin = await store.lookup(currentKey);
     assertPromptActive?.();
     if (origin) {

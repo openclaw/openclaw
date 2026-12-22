@@ -293,7 +293,7 @@ export async function prepareGitHubPublicationTaskWorkspace(params: {
       },
       requesterProfileId: actor.kind === "operator" ? actor.profileId : undefined,
     },
-    spawnDepth: (parent.entry.spawnDepth ?? 0) + 1,
+    spawnDepth: (parent.entry.creatorSession?.spawnDepth ?? parent.entry.spawnDepth ?? 0) + 1,
     spawnToolPolicy: {
       version: 1,
       allow: params.policy?.allow ?? parent.entry.inheritedToolAllow ?? [],

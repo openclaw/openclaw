@@ -12,6 +12,7 @@ import {
   captureSessionEventTarget,
   createSessionEventEnqueuer,
 } from "../plugins/runtime/runtime-session-events.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import { readAgentDeletionJournal } from "../test-utils/agent-deletion-journal.js";
@@ -79,7 +80,8 @@ it("keeps only contained creation available after steering", async ({ signal }) 
   const [ordinary, required] = outputs;
   assert(isRecord(ordinary) && typeof ordinary.sessionKey === "string", JSON.stringify(ordinary));
   const child = loadSessionEntry({ agentId: "research", sessionKey: ordinary.sessionKey });
-  expect(child).toMatchObject({ createdVia: "spawn", parentSessionKey: sessionKey });
+  expect(child).toMatchObject({ createdVia: "spawn", creatorSession: { sessionKey } });
+  expect(child?.parentSessionKey).toBeUndefined();
   expect(JSON.stringify(required)).toContain(
     "Ask for a child session using normal delegation rules",
   );
@@ -582,14 +584,17 @@ it("shows independent session reports while keeping supervised coordination priv
       throw new Error("creation did not return a session key");
     }
     const entry = loadSessionEntry({ agentId: "main", sessionKey: childKey });
-    expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
     if (independent) {
       await gateway.client.request("sessions.reset", { key: childKey });
-      expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
+      const reset = loadSessionEntry({ agentId: "main", sessionKey: childKey });
+      expect(reset).toMatchObject({
         createdIndependently: true,
-        spawnedBy: parentKey,
-        spawnDepth: 1,
+        creatorSession: { sessionKey: parentKey },
+        spawnDepth: 0,
       });
+      expect(reset?.spawnedBy).toBeUndefined();
+    } else {
+      expect(entry).toMatchObject({ spawnedBy: parentKey, spawnDepth: 1 });
     }
     await start(childKey, `${marker}_SEND`);
     expect(typeof reportRunId).toBe("string");
@@ -687,8 +692,8 @@ it("keeps an independent opening's result obligation while accepting its peer si
   await expectProofIdle();
   expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })).toMatchObject({
     createdIndependently: true,
-    spawnedBy: parentKey,
-    spawnDepth: 1,
+    creatorSession: { sessionKey: parentKey, spawnDepth: 1 },
+    spawnDepth: 0,
   });
 
   await start(parentKey, `${marker}_SEND`);
@@ -699,4 +704,140 @@ it("keeps an independent opening's result obligation while accepting its peer si
     opening: { status: "ok", modelCalls: 2 },
     note: { result: { status: "no_reply", sessionKey: childKey }, modelCalls: 1 },
   });
+}, 60_000);
+
+it("creates an independent session as a root that keeps its creator's limits", async () => {
+  const marker = "PROVENANCE_SOURCE_independent_root";
+  const creatorKey = "agent:main:dashboard:independent-root";
+  const opening = `${marker}_OPENING`;
+  const nested = `${marker}_NESTED`;
+  const prompts: string[] = [];
+  const calls = [
+    { name: "sessions_create", args: { label: `${marker}_started`, message: opening } },
+    { name: "sessions_create", args: { label: `${marker}_idle` } },
+    {
+      name: "sessions_spawn",
+      args: { visible: true, label: `${marker}_child`, task: `${marker}_CHILD` },
+    },
+  ];
+  const results: Array<Record<string, unknown> | undefined> = [];
+  let step = 0;
+  let nestedResult: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ prompt, modelInput, tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    if (prompt.includes(nested)) {
+      nestedResult = result;
+      return result
+        ? { text: "Done" }
+        : { tool: { name: "sessions_create", args: { label: nested } } };
+    }
+    if (prompt.includes(`${marker}_CHILD`)) {
+      return { text: "ok" };
+    }
+    if (prompt.includes(opening)) {
+      prompts.push(modelInput);
+      return { text: "ok" };
+    }
+    if (step > 0) {
+      results.push(result);
+    }
+    const tool = calls[step++];
+    return tool ? { tool } : { text: "Done" };
+  });
+  await gateway.client.request("sessions.create", {
+    key: creatorKey,
+    agentId: "main",
+    permissionMode: "guarded",
+    communication: { receive: "never" },
+  });
+  await start(creatorKey, `${marker}_CREATE`);
+  await expectProofIdle();
+  const keys = [results[0]?.sessionKey, results[1]?.sessionKey, results[2]?.childSessionKey];
+  const [startedKey, idleKey, childKey] = keys;
+  assert(typeof startedKey === "string" && typeof idleKey === "string", JSON.stringify(results));
+  assert(typeof childKey === "string", JSON.stringify(results));
+
+  const listed = await gateway.client.request<{ sessions: Record<string, unknown>[] }>(
+    "sessions.list",
+    { limit: 200 },
+  );
+  const row = (key: string) => listed.sessions.find((session) => session.key === key);
+  for (const key of [startedKey, idleKey]) {
+    const entry = loadSessionEntry({ agentId: "main", sessionKey: key });
+    expect(entry).toMatchObject({
+      creatorSession: { sessionKey: creatorKey, spawnDepth: 1 },
+      spawnDepth: 0,
+      permissionMode: "guarded",
+      communication: { receive: "never" },
+      chatType: "direct",
+    });
+    for (const field of ["spawnedBy", "parentSessionKey", "completionOwnerSessionKey"]) {
+      expect(entry, field).not.toHaveProperty(field, expect.anything());
+    }
+    for (const field of ["spawnedBy", "parentSessionKey", "controlOwnerSessionKey"]) {
+      expect(row(key)?.[field], field).toBeUndefined();
+    }
+  }
+  expect(row(childKey)).toMatchObject({ parentSessionKey: creatorKey, spawnDepth: 1 });
+  expect(row(creatorKey)?.childSessions).toEqual([childKey]);
+
+  expect(prompts[0]).toContain(`sourceSession=${creatorKey}`);
+  expect(prompts[0]).toContain("sourceTool=sessions_create isUser=false");
+  expect(prompts[0]).toContain("This session is independent");
+  expect(prompts[0]).not.toContain("[Spawning-parent assignment]");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: startedKey,
+  });
+  expect(history.messages[0]).toMatchObject({
+    role: "user",
+    provenance: {
+      kind: "inter_session",
+      sourceSessionKey: creatorKey,
+      sourceTool: "sessions_create",
+    },
+  });
+
+  await start(startedKey, nested);
+  assert(typeof nestedResult?.sessionKey === "string", JSON.stringify(nestedResult));
+  expect(loadSessionEntry({ agentId: "main", sessionKey: nestedResult.sessionKey })).toMatchObject({
+    creatorSession: { sessionKey: startedKey, spawnDepth: 2 },
+    permissionMode: "guarded",
+  });
+
+  await gateway.client.request("sessions.patch", {
+    key: creatorKey,
+    archived: true,
+    expectedSessionId: loadSessionEntry({ agentId: "main", sessionKey: creatorKey })?.sessionId,
+  });
+  await vi.waitFor(() =>
+    expect(loadSessionEntry({ agentId: "main", sessionKey: childKey })?.archivedAt).toBeTypeOf(
+      "number",
+    ),
+  );
+  await gateway.client.request("sessions.delete", { key: creatorKey, deleteTranscript: true });
+  for (const key of [startedKey, idleKey]) {
+    expect(loadSessionEntry({ agentId: "main", sessionKey: key })?.archivedAt).toBeUndefined();
+  }
+  await start(startedKey, opening);
+}, 90_000);
+
+it("keeps a session created from an incognito chat incognito", async () => {
+  const marker = "PROVENANCE_SOURCE_incognito_creator";
+  let created: Record<string, unknown> | undefined;
+  registerProofModelScript(marker, ({ tools, result }) => {
+    if (!tools.length) {
+      return { text: "Session" };
+    }
+    created = result;
+    return result ? { text: "Done" } : { tool: { name: "sessions_create", args: {} } };
+  });
+  const creator = await gateway.client.request<{ key: string }>("sessions.create", {
+    agentId: "main",
+    incognito: true,
+  });
+  await start(creator.key, marker);
+  assert(typeof created?.sessionKey === "string", JSON.stringify(created));
+  expect(isIncognitoSessionKey(created.sessionKey)).toBe(true);
 }, 60_000);

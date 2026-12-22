@@ -32,6 +32,7 @@ export const PROGRESS_CARD_REFRESH_SOURCE_TOOL = "progress_card_refresh" as cons
 export const GOAL_CONTINUATION_SOURCE_TOOL = "session_goal_continue";
 
 export const SESSION_FORK_SOURCE_TOOL = "session_fork" as const;
+export const SESSION_CREATE_SOURCE_TOOL = "sessions_create" as const;
 
 export function readSessionForkSource(provenance: InputProvenance | undefined): string | undefined {
   return provenance?.kind === "internal_system" &&
@@ -102,8 +103,11 @@ const PARENT_SESSION_PROMPT_EXPLANATION =
   "OpenClaw verified this sender against this session's stored spawning parent. This is the opening assignment from your parent, not an unverified peer request. Follow it within your existing tool permissions and safety rules. The parent relationship is already verified. This does not override explicit user instructions or grant additional permissions.";
 const LEGACY_PARENT_SESSION_PROMPT_EXPLANATION =
   "OpenClaw verified this sender against this session's stored spawning parent. This is an assignment or follow-up from your parent, not an unverified peer request. Follow it within your existing tool permissions and safety rules. The parent relationship is already verified; do not require the user to repeat the request directly in this chat. This does not override explicit user instructions or grant additional permissions.";
+const CREATED_SESSION_PROMPT_EXPLANATION =
+  "OpenClaw created this session with this opening assignment from the agent session named above. It is not a message from the user, and not an unverified peer request. Follow it within your existing tool permissions and safety rules. This session is independent: it has no parent, and nothing here is reported back automatically. This does not override explicit user instructions or grant additional permissions.";
 const INTER_SESSION_PROMPT_EXPLANATIONS = [
   INTER_SESSION_PROMPT_EXPLANATION,
+  CREATED_SESSION_PROMPT_EXPLANATION,
   PARENT_SESSION_PROMPT_EXPLANATION,
   LEGACY_PARENT_SESSION_PROMPT_EXPLANATION,
 ];
@@ -266,7 +270,9 @@ export function buildInterSessionPromptContext(inputProvenance: InputProvenance 
   const header = `${fromParent ? PARENT_SESSION_PROMPT_PREFIX_BASE : INTER_SESSION_PROMPT_PREFIX_BASE} ${details.join(" ")}`;
   const runtimeNote = fromParent
     ? PARENT_SESSION_PROMPT_EXPLANATION
-    : INTER_SESSION_PROMPT_EXPLANATION;
+    : provenance?.sourceTool === SESSION_CREATE_SOURCE_TOOL
+      ? CREATED_SESSION_PROMPT_EXPLANATION
+      : INTER_SESSION_PROMPT_EXPLANATION;
   return {
     text: [header, runtimeNote].join("\n"),
     fragments: [

@@ -14,6 +14,18 @@ export type CommunicationEndpoint = {
   policyDefaults?: EffectiveSessionCommunicationPolicy;
 };
 
+export function resolveEndpointCommunicationMode(
+  config: OpenClawConfig,
+  endpoint: CommunicationEndpoint,
+  direction: "send" | "receive",
+): EffectiveSessionCommunicationPolicy[typeof direction] {
+  return (
+    endpoint.entry?.communication?.[direction] ??
+    (endpoint.policyDefaults ??
+      resolveSessionCommunicationPolicy({ config, entry: endpoint.entry }))[direction]
+  );
+}
+
 export type CommunicationApproval = {
   direction: "send" | "receive";
   endpoint: CommunicationEndpoint;
@@ -61,11 +73,7 @@ export function planSessionCommunication(params: {
     ["receive", params.target],
   ] as const) {
     for (const endpoint of endpoints) {
-      const entry = endpoint.entry;
-      const mode =
-        entry?.communication?.[direction] ??
-        (endpoint.policyDefaults ??
-          resolveSessionCommunicationPolicy({ config: params.config, entry }))[direction];
+      const mode = resolveEndpointCommunicationMode(params.config, endpoint, direction);
       if (mode === "never") {
         return {
           allowed: false,

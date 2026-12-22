@@ -233,6 +233,7 @@ async function runSubagentAnnounceFlowBound(
     let requesterDepth = await getSubagentDepthFromSessionStoreInWorker(targetRequesterSessionKey, {
       cfg: getRuntimeConfig(),
       agentId: targetRequesterAgentId,
+      lineageOnly: true,
     });
     const requesterIsInternalSession = () =>
       requesterDepth >= 1 || isCronSessionKey(targetRequesterSessionKey);
@@ -418,6 +419,7 @@ async function runSubagentAnnounceFlowBound(
             {
               cfg: getRuntimeConfig(),
               agentId: targetRequesterAgentId,
+              lineageOnly: true,
             },
           );
           requesterIsSubagent = requesterIsInternalSession();
@@ -625,6 +627,7 @@ export async function deliverSubagentStallNotice(params: {
       (await getSubagentDepthFromSessionStoreInWorker(requesterSessionKey, {
         cfg: getRuntimeConfig(),
         agentId: requesterAgentId,
+        lineageOnly: true,
       })) >= 1 || isCronSessionKey(requesterSessionKey);
     const requesterSessionOrigin = normalizeDeliveryContext(params.requesterOrigin);
     return await deliverSubagentAnnouncement({

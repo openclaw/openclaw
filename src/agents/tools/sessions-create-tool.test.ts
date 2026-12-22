@@ -68,7 +68,9 @@ describe("sessions_create", () => {
     });
     const [method, params, creation] = hoisted.inProcessCreationMock.mock.calls[0] ?? [];
     expect(method).toBe("sessions.create");
-    expect(params).toMatchObject({ task: "draft the notes", parentSessionKey: channelKey });
+    expect(params).toMatchObject({ task: "draft the notes" });
+    expect(params).not.toHaveProperty("parentSessionKey");
+    expect(params).not.toHaveProperty("spawnDepth");
     expect(creation).toMatchObject({
       via: "spawn",
       createdIndependently: true,

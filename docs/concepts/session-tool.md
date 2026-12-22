@@ -46,8 +46,11 @@ Selecting a person does not mean that they asked for or approved the action.
 ## Creating an independent session
 
 `sessions_create` starts a normal, visible session that you can return to. Use it when
-someone asks for a new session or task. It does not report back to the session that
-created it.
+someone asks for a new session or task.
+
+The session has no parent, like one that you start with **New session**. It does not
+report back, and archiving or deleting its creator leaves it in place. Its first message
+shows the agent as the author.
 
 | Parameter | Meaning                                                                   |
 | --------- | ------------------------------------------------------------------------- |
@@ -64,9 +67,12 @@ started. If the session was created but the turn failed to start, `runError` exp
 why and the session remains. Check it before you retry.
 
 The new session inherits the requester's sandbox requirement, permission mode, and tool
-limits. The `subagents` limits on agents, depth, and children apply. To give a different
-agent its own tools, use a
+limits. The `subagents` limits on agents, depth, and children apply, counted from the
+requester. To give a different agent its own tools, use a
 [native target grant](/tools/subagents/tool-policy#delegate-tools-to-a-coding-agent).
+
+With `tree` [visibility](#visibility) or a sandbox, the requester cannot reach the new
+session later. Put the whole brief in `message`, or use `sessions_spawn`.
 
 Related tools:
 
@@ -103,7 +109,7 @@ openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' 
 - A worker's answer stays in its own chat, unless the coordinator waits with a positive timeout.
 - If a restart happens before the opening message runs, send it again.
 - Stopping the coordinator cancels an opening message that the worker has not accepted. After that, stop the worker in its own chat.
-- Sandboxed, steered, and relayed requests create a child instead. Pass `asUser: true` to require a top-level chat, or `asUser: false` for a child.
+- Sandboxed, steered, and relayed requests create an independent session with the coordinator's limits instead. Pass `asUser: true` to require a worker that starts as you, or `asUser: false` for the coordinator's limits.
 
 To turn this off, restart without the option.
 

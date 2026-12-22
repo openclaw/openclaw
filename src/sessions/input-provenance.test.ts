@@ -157,3 +157,16 @@ it("preserves genuine spawning-parent assignments without letting quoted parent 
   expect(peer).toContain("not a direct end-user instruction");
   expect(stripInterSessionPromptPrefixForDisplay(peer)).toBe(body);
 });
+
+it("round-trips an independent session's opening assignment without naming a parent", () => {
+  const creator = { ...interSession, sourceTool: "sessions_create" };
+  const body = "\n    Save the demo profile.\n";
+  const prompt = annotateInterSessionPromptText(body, normalizeInputProvenance(creator));
+  expect(prompt).toMatch(/^\[Inter-session message\]/);
+  expect(prompt).toContain("It is not a message from the user");
+  expect(prompt).toContain("it has no parent");
+  expect(prompt).not.toContain("not a direct end-user instruction");
+  expect(annotateInterSessionPromptText(prompt, creator)).toBe(prompt);
+  expect(readInterSessionPromptEnvelope(prompt)?.provenance).toEqual(creator);
+  expect(stripInterSessionPromptPrefixForDisplay(prompt)).toBe(body);
+});

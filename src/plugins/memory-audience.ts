@@ -244,7 +244,7 @@ export async function resolveMemoryAudienceFromEntry(
       const parent = depth === 0 ? params.scheduledParent : undefined;
       if (parent?.sessionKey === sessionKey) {
         senderIsOwner = parent.senderIsOwner;
-      } else if (parent && entry.spawnedBy === undefined) {
+      } else if (parent && entry.spawnedBy === undefined && !entry.creatorSession) {
         sessionKey = parent.sessionKey;
         senderIsOwner = parent.senderIsOwner;
         continue;
@@ -255,23 +255,31 @@ export async function resolveMemoryAudienceFromEntry(
         sessionKey = receipt.sessionKey;
         continue;
       }
-      if (entry.spawnedBy !== undefined) {
-        if (typeof entry.spawnedBySenderIsOwner !== "boolean") {
+      const source =
+        entry.spawnedBy === undefined
+          ? entry.creatorSession
+          : {
+              sessionKey: entry.spawnedBy,
+              sessionId: entry.spawnedBySessionId,
+              senderIsOwner: entry.spawnedBySenderIsOwner,
+            };
+      if (source) {
+        if (typeof source.senderIsOwner !== "boolean") {
           return deny(
             "stale-lineage",
             `spawned session ${sessionKey} predates memory lineage receipts (spawnedBySenderIsOwner), so it has no inherited memory audience. Respawn it from its parent session to restore memory access.`,
           );
         }
         if (
-          !entry.spawnedBy ||
-          (entry.parentSessionKey !== undefined && entry.parentSessionKey !== entry.spawnedBy) ||
-          !isSessionId(entry.spawnedBySessionId)
+          !source.sessionKey ||
+          (entry.parentSessionKey !== undefined && entry.parentSessionKey !== source.sessionKey) ||
+          !isSessionId(source.sessionId)
         ) {
           return deny("ineligible", `spawned session ${sessionKey} has malformed lineage receipts`);
         }
-        const parentAgentId = parseAgentSessionKey(entry.spawnedBy)?.agentId;
+        const parentAgentId = parseAgentSessionKey(source.sessionKey)?.agentId;
         if (parentAgentId && parentAgentId !== hopAgentId) {
-          if (!params.resolveAgentStorePath || !entry.spawnedBySenderIsOwner) {
+          if (!params.resolveAgentStorePath || !source.senderIsOwner) {
             return deny(
               "ineligible",
               `session lineage at ${sessionKey} crosses agents without an owner spawn`,
@@ -280,8 +288,8 @@ export async function resolveMemoryAudienceFromEntry(
           crossedAgents = true;
           hopAgentId = parentAgentId;
         }
-        sessionKey = entry.spawnedBy;
-        senderIsOwner = entry.spawnedBySenderIsOwner;
+        sessionKey = source.sessionKey;
+        senderIsOwner = source.senderIsOwner;
         continue;
       }
 

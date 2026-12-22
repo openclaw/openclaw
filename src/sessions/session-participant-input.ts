@@ -43,13 +43,19 @@ export function isSessionPersonalBootstrapTurn(ctx: SessionParticipantInputConte
 
 export function resolveTurnPersonalProfiles(
   sessionKey: string | undefined,
-  entry: (Parameters<typeof sessionPersonalProfileId>[0] & { spawnedBy?: string }) | undefined,
+  entry:
+    | (Parameters<typeof sessionPersonalProfileId>[0] & {
+        spawnedBy?: string;
+        createdIndependently?: true;
+      })
+    | undefined,
   senderQualifies: boolean,
 ): { bootstrapUserProfileId?: string; sessionUserProfileId?: string } {
   const selected = isCronSessionKey(sessionKey) ? undefined : sessionPersonalProfileId(entry);
   return {
     bootstrapUserProfileId: senderQualifies ? sessionPersonalProfileId(entry) : undefined,
-    sessionUserProfileId: senderQualifies || entry?.spawnedBy ? selected : undefined,
+    sessionUserProfileId:
+      senderQualifies || entry?.spawnedBy || entry?.createdIndependently ? selected : undefined,
   };
 }
 

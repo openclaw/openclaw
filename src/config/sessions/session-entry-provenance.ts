@@ -211,10 +211,39 @@ export function inheritSpawnSessionOwner(
 
 export type SessionCreatedVia = NonNullable<SessionRow["createdVia"]>;
 
+export type SessionCreatorSource = {
+  sessionKey: string;
+  sessionId: string;
+  senderIsOwner: boolean;
+  spawnDepth: number;
+};
+
+export function readSessionCreatorSource(value: unknown): SessionCreatorSource | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value.sessionKey !== "string" ||
+    !value.sessionKey.trim() ||
+    typeof value.sessionId !== "string" ||
+    typeof value.senderIsOwner !== "boolean" ||
+    typeof value.spawnDepth !== "number" ||
+    !Number.isInteger(value.spawnDepth) ||
+    value.spawnDepth < 1
+  ) {
+    return undefined;
+  }
+  return {
+    sessionKey: value.sessionKey,
+    sessionId: value.sessionId,
+    senderIsOwner: value.senderIsOwner,
+    spawnDepth: value.spawnDepth,
+  };
+}
+
 export function buildSessionCreationStamp(params: {
   via: SessionCreatedVia;
   surface?: SessionRow["createdSurface"];
   createdIndependently?: true;
+  creatorSession?: SessionCreatorSource;
   actor?: SessionCreatedActor;
   now?: number;
   sandbox?: "required";
@@ -225,6 +254,7 @@ export function buildSessionCreationStamp(params: {
   createdVia: SessionCreatedVia;
   createdSurface?: SessionRow["createdSurface"];
   createdIndependently?: true;
+  creatorSession?: SessionCreatorSource;
   createdActor?: SessionCreatedActor;
   createdAt: number;
   sandbox?: "required";
@@ -234,6 +264,7 @@ export function buildSessionCreationStamp(params: {
   return {
     createdVia: params.via,
     ...(params.createdIndependently ? { createdIndependently: true as const } : {}),
+    ...(params.creatorSession ? { creatorSession: { ...params.creatorSession } } : {}),
     ...(params.surface ? { createdSurface: params.surface } : {}),
     ...(params.actor ? { createdActor: params.actor } : {}),
     createdAt: params.now ?? Date.now(),
@@ -286,6 +317,7 @@ export function preserveCreationStamp<
         ...entry,
         createdVia: authoritative.createdVia,
         createdIndependently: authoritative.createdIndependently,
+        creatorSession: authoritative.creatorSession,
         createdSurface: authoritative.createdSurface,
         createdActor: authoritative.createdActor,
         createdAt: authoritative.createdAt,

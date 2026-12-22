@@ -28,6 +28,7 @@ import {
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
 import * as registryRead from "../subagents/registry/subagent-registry-read.js";
 import { callAgentToolGatewayRequest } from "./in-process-gateway.js";
+import { readInheritedCommunicationPolicy } from "./sessions-send-communication-endpoint.js";
 import { prepareSessionsSendCommunication } from "./sessions-send-communication.js";
 const tempDirs = useSessionStoreTempDirs(afterAll, "sessions-send-lineage-");
 const state = vi.hoisted(() => ({
@@ -542,6 +543,33 @@ describe("sessions_send communication boundary", () => {
     );
     await denied(input, "disabled");
   });
+  it.each([
+    ["an ancestor's restriction", neverSend, { communication: { send: "always" } }, {}, neverSend],
+    ["the strictest mode", askSend, neverSend, {}, neverSend],
+    ["nothing beyond the defaults", {}, {}, { send: "ask" }, {}],
+    ["an unrestricted choice", {}, { communication: { send: "always" } }, {}, undefined],
+  ] as const)(
+    "records %s for an independent session",
+    async (_name, ancestor, creator, defaults, expected) => {
+      state.config = { session: { communication: defaults } };
+      const parent = endpoint("parent", ancestor);
+      const source = endpoint("creator", {
+        spawnedBy: parent.sessionKey,
+        parentSessionId: "parent",
+        ...creator,
+      });
+      const policy = await readInheritedCommunicationPolicy({
+        config: state.config,
+        creator: source,
+        assertCurrent() {},
+      });
+      expect(policy).toEqual(expected?.communication);
+      state.rows.delete(parent.sessionKey);
+      state.rows.delete(source.sessionKey);
+      const input = operation(endpoint("source", { ...(policy ? { communication: policy } : {}) }));
+      await (policy?.send === "never" ? denied(input, "disabled") : delivered(input));
+    },
+  );
   it("delivers parent and peer sends through recorded same-key rollover/recovery lineage", async () => {
     const { parent, entry: parentEntry } = await rotatedParent();
     const target = endpoint("child", {

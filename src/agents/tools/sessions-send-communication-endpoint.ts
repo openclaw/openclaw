@@ -13,8 +13,14 @@ import {
   isIncognitoSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
-import type { CommunicationEndpoint } from "../../sessions/communication-admission.js";
-import { resolveSessionCommunicationPolicy } from "../../sessions/communication-policy.js";
+import {
+  resolveEndpointCommunicationMode,
+  type CommunicationEndpoint,
+} from "../../sessions/communication-admission.js";
+import {
+  resolveSessionCommunicationPolicy,
+  type SessionCommunicationPolicy,
+} from "../../sessions/communication-policy.js";
 import { parseCronRunScopeSuffix } from "../../sessions/session-key-utils.js";
 
 export async function readSessionCommunicationLineage(
@@ -139,6 +145,38 @@ export async function readSessionCommunicationLineage(
     policyChild = parent;
   }
   return chain;
+}
+
+export async function readInheritedCommunicationPolicy(params: {
+  config: OpenClawConfig;
+  creator: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">;
+  assertCurrent: () => void;
+  cron?: Pick<CronServiceContract, "readJob">;
+}): Promise<SessionCommunicationPolicy | undefined> {
+  const { config, assertCurrent } = params;
+  const read = (endpoint: Pick<CommunicationEndpoint, "agentId" | "sessionKey" | "storePath">) =>
+    readSessionCommunicationEndpoint({ config, endpoint, assertCurrent });
+  const chain = await readSessionCommunicationLineage(
+    await read(params.creator),
+    read,
+    assertCurrent,
+    { config, includeScheduled: true, cron: params.cron },
+  );
+  const defaults = resolveSessionCommunicationPolicy({ config });
+  const inherited: SessionCommunicationPolicy = {};
+  for (const direction of ["send", "receive"] as const) {
+    const modes = chain.map((endpoint) =>
+      resolveEndpointCommunicationMode(config, endpoint, direction),
+    );
+    const mode = (["never", "ask"] as const).find((value) => modes.includes(value)) ?? "always";
+    if (
+      mode !== defaults[direction] ||
+      (mode !== "always" && chain.some(({ entry }) => entry?.communication?.[direction] === mode))
+    ) {
+      inherited[direction] = mode;
+    }
+  }
+  return Object.keys(inherited).length ? inherited : undefined;
 }
 
 async function matchesSessionCommunicationParent(

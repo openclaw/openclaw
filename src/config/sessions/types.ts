@@ -39,6 +39,7 @@ import type {
 } from "./pending-final-delivery-types.js";
 import type {
   SessionCreatedActor,
+  SessionCreatorSource,
   SessionActor,
   SessionCreatedVia,
   SessionEntryProvenance,
@@ -299,6 +300,7 @@ type SessionEntryCore = SessionEntryProvenance &
     parentSessionLifecycleRevision?: string;
     createdVia?: SessionCreatedVia;
     createdIndependently?: true;
+    creatorSession?: SessionCreatorSource;
     createdSurface?: SessionRow["createdSurface"];
     createdActor?: SessionCreatedActor;
     sandbox?: "required";
@@ -704,6 +706,7 @@ function mergeSessionEntryWithPolicy(
   }
   next.createdSurface = existing.createdSurface;
   next.createdIndependently = existing.createdIndependently;
+  next.creatorSession = existing.creatorSession;
   if (existing.createdActor !== undefined) {
     next.createdActor = existing.createdActor;
   }

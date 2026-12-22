@@ -519,7 +519,9 @@ async function invokeGatewayToolWithSignal(
         modelId: sessionModel?.model,
         webSearchModelSelection: sessionModel && { ...sessionModel, authProfileId },
         webSearchDisabled: sessionEntry?.toolOverrides?.webSearch === false ? true : undefined,
-        spawnedBy: nativeSearch ? sessionEntry?.spawnedBy : undefined,
+        spawnedBy: nativeSearch
+          ? (sessionEntry?.spawnedBy ?? sessionEntry?.creatorSession?.sessionKey)
+          : undefined,
         nativeWebSearch: nativeSearch
           ? () => ({ ...nativeSearch, operatorAuthority: readOperatorToolRunAuthority() })
           : undefined,

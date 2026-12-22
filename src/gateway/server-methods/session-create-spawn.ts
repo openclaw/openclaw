@@ -17,6 +17,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
+import { SESSION_CREATE_SOURCE_TOOL } from "../../sessions/input-provenance.js";
 import { captureAgentTurnPrincipal } from "../agent-turn/principal.js";
 import {
   attachGatewayLocalUserIngress,
@@ -24,7 +25,10 @@ import {
 } from "../local-user-ingress.js";
 import type { createGatewaySession } from "../session-create-service.js";
 import type { CreatedGatewaySession } from "../session-create-service.types.js";
-import type { TrustedSessionCreation } from "../session-creation-provenance.js";
+import {
+  independentCreatorSessionKey,
+  type TrustedSessionCreation,
+} from "../session-creation-provenance.js";
 import { sessionLog } from "./sessions-shared.js";
 import type { GatewayClient, GatewayRequestContext } from "./types.js";
 
@@ -107,9 +111,13 @@ export function prepareSessionCreateOpening(params: {
   params.assertCurrent();
   caller.assertCurrent?.();
   const parent = caller.executionIdentityToken;
-  const depth = session.entry.spawnDepth;
+  const creator = session.entry.creatorSession;
+  const depth = creator?.spawnDepth ?? session.entry.spawnDepth;
   const spawnAdmission =
-    spawn && session.entry.parentSessionKey === caller.sessionKey && depth && depth > 0
+    spawn &&
+    (creator?.sessionKey ?? session.entry.parentSessionKey) === caller.sessionKey &&
+    depth &&
+    depth > 0
       ? executionIdentitySpawnAdmission({
           operation: "serialize",
           value: {
@@ -164,7 +172,7 @@ export function prepareSessionCreateOpening(params: {
       systemInputProvenance: {
         kind: "inter_session" as const,
         sourceSessionKey: creation.requesterSessionKey,
-        sourceTool: spawn ? "sessions_spawn" : "sessions_create",
+        sourceTool: spawn && !creator ? "sessions_spawn" : SESSION_CREATE_SOURCE_TOOL,
         ...(spawn
           ? visibleParentInputProvenance(caller.sessionKey, session.key, session.entry)
           : {}),
@@ -180,11 +188,12 @@ export async function reportCreatedVisibleSpawn(
   session: CreatedGatewaySession,
   publicRead: boolean,
 ): Promise<void> {
-  const parentSessionKey = session.entry.parentSessionKey;
+  const requesterSessionKey =
+    session.entry.creatorSession?.sessionKey ?? session.entry.parentSessionKey;
   if (
     creation.via !== "spawn" ||
-    creation.requesterSessionKey !== parentSessionKey ||
-    !parentSessionKey ||
+    creation.requesterSessionKey !== requesterSessionKey ||
+    !requesterSessionKey ||
     session.entry.visibility === "draft" ||
     session.entry.incognito
   ) {
@@ -195,7 +204,7 @@ export async function reportCreatedVisibleSpawn(
     fallbackAgentId: session.agentId,
   });
   await reportCreatedVisibleWorkSession({
-    requesterSessionKey: parentSessionKey,
+    requesterSessionKey,
     sessionKey: session.key,
     ...(url
       ? {
@@ -219,7 +228,12 @@ export function validateSessionCreateSpawnRequest(
   const parent = normalizeOptionalString(params.parentSessionKey);
   const requester =
     creation.via === "spawn" ? normalizeOptionalString(creation.requesterSessionKey) : undefined;
-  if (creation.inheritedToolPolicy && parent !== requester) {
+  const creator = independentCreatorSessionKey(creation);
+  if (creator && parent) {
+    return errorShape(ErrorCodes.INVALID_REQUEST, "an independent session cannot name a parent");
+  }
+  const source = parent ?? creator;
+  if (creation.inheritedToolPolicy && source !== requester) {
     return errorShape(
       ErrorCodes.INVALID_REQUEST,
       "spawn parent must match the trusted agent caller",
@@ -228,8 +242,8 @@ export function validateSessionCreateSpawnRequest(
   if (
     creation.childSessionPublication &&
     (creation.via !== "spawn" ||
-      requester !== parent ||
-      creation.childSessionPublication.requesterSessionKey !== parent ||
+      requester !== source ||
+      creation.childSessionPublication.requesterSessionKey !== source ||
       params.fork === true ||
       params.forkFrom !== undefined ||
       params.incognito === true ||
@@ -297,7 +311,8 @@ export function resolveSessionCreateSpawnContext(params: {
   if (
     !requester ||
     requester.sessionKey !== requesterSessionKey ||
-    requesterSessionKey !== params.parentSessionKey ||
+    requesterSessionKey !==
+      (params.parentSessionKey ?? independentCreatorSessionKey(params.creation)) ||
     normalizeAgentId(params.creation.actor.id) !== requester.agentId
   ) {
     if (params.creation.inheritedPermissionMode) {

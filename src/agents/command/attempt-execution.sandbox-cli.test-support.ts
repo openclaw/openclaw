@@ -66,6 +66,19 @@ export function registerSandboxedDelegatedCliTests(harness: SandboxedCliHarness)
       entry: { parentSessionKey: parent, spawnedBy: parent },
     },
     {
+      name: "independent session",
+      sessionKey: "agent:main:dashboard:independent",
+      entry: {
+        createdIndependently: true as const,
+        creatorSession: {
+          sessionKey: parent,
+          sessionId: "creator",
+          senderIsOwner: true,
+          spawnDepth: 1,
+        },
+      },
+    },
+    {
       name: "fallback candidate after an API primary",
       entry: { spawnedBy: parent },
       overrides: { isFallbackRetry: true, originalProvider: "openai" },

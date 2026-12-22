@@ -385,7 +385,10 @@ export function createWorkerSessionToolExecutor(
                   parentAgentId: operation.source.agentId,
                   requesterRef: operation.source.sessionKey,
                   controllerRef: operation.source.sessionKey,
-                  depth: (operation.source.entry.spawnDepth ?? 0) + 1,
+                  depth:
+                    (operation.source.entry.creatorSession?.spawnDepth ??
+                      operation.source.entry.spawnDepth ??
+                      0) + 1,
                   maxDepth:
                     config.agents?.defaults?.subagents?.maxSpawnDepth ??
                     DEFAULT_SUBAGENT_MAX_SPAWN_DEPTH,

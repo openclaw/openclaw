@@ -36,6 +36,7 @@ type PersistedSessionCapabilityEntry = Pick<
   | "subagentRole"
   | "subagentControlScope"
   | "spawnedBy"
+  | "creatorSession"
   | "forkSource"
   | "completionOwnerSessionKey"
   | "inheritedToolPolicyVersion"
@@ -177,6 +178,7 @@ const capabilityFields = [
   "subagentRole",
   "subagentControlScope",
   "spawnedBy",
+  "creatorSession",
   "forkSource",
   "completionOwnerSessionKey",
   "inheritedToolPolicyVersion",
