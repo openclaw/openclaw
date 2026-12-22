@@ -232,11 +232,18 @@ queue. Codex's own autonomous Goal engine stays disabled; `get_goal`,
 enabled, under normal tool policy.
 
 The Control UI shows the goal as a pill above the composer: a status icon,
-status label (for example `Pursuing goal`), truncated objective, and elapsed
+status label, truncated objective, and elapsed
 timer (`45s`, `4m`, `2h 5m`, `1d 0h 0m`, `1wk 5d 17h 15m`). Active goals show a
 green target, paused goals a neutral pause icon with a frozen timer, blocked or
 limited goals an amber warning, and completed goals a green check. Hover a
 paused or blocked status label to read its note.
+
+For an active goal, **Continuing** means a turn is queued or running.
+**Waiting** means the session is waiting for a child result, background command,
+or message.
+**Paused until next reply** means there’s no automatic turn scheduled. Send a
+message or select **Resume** to continue. Unlike **Goal paused**, the goal is
+still active.
 
 The pill carries inline controls:
 
