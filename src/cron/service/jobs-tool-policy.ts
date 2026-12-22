@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
-import { operatorRefusalText } from "../../gateway/operator-refusal.js";
+import { AutomationEditError, operatorRefusalText } from "../../gateway/operator-refusal.js";
 import { parseUserModelAuthProfileId } from "../../state/user-model-account-id.js";
 import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
@@ -181,12 +181,24 @@ export function resolveCronScriptCopyEditRevision(
   });
 }
 
+export function resolveCronExecutionChanges(previous: CronStoredJob, next: CronStoredJob) {
+  const scriptExecutionChanged =
+    resolveCronScriptCopyEditRevision(previous, next) !==
+    resolveCronOperatorExecutionRevision(previous);
+  return {
+    scriptExecutionChanged,
+    executionChanged:
+      (next.payload.kind === "agentTurn" && next.name !== previous.name) || scriptExecutionChanged,
+  };
+}
+
 export function reconcileCronOperatorSource(params: {
   job: CronStoredJob;
   previousJob?: CronStoredJob;
   captured?: NonNullable<CronStoredJob["operatorSource"]>["source"];
   capturedExecutionRevision?: string;
   requestedExecutionRevision?: string;
+  replacingDeclaration?: boolean;
   defaultAgentId?: string;
 }): void {
   const { job, previousJob } = params;
@@ -195,7 +207,7 @@ export function reconcileCronOperatorSource(params: {
     return;
   }
   const executionRevision = resolveCronOperatorExecutionRevision(job);
-  const captured =
+  let captured =
     params.capturedExecutionRevision === (params.requestedExecutionRevision ?? executionRevision)
       ? params.captured
       : undefined;
@@ -209,7 +221,7 @@ export function reconcileCronOperatorSource(params: {
       "Choose a time-based schedule before enabling this script copy. Its process watcher needs separate execution authority.",
     );
   }
-  const source = captured ?? previous?.source;
+  let source = captured ?? previous?.source;
   if (
     previousJob &&
     previous &&
@@ -220,6 +232,27 @@ export function reconcileCronOperatorSource(params: {
   ) {
     job.operatorSource = previous;
     return;
+  }
+  if (params.replacingDeclaration && previousJob && previous) {
+    const { executionChanged } = resolveCronExecutionChanges(previousJob, job);
+    const sameRequester = captured?.snapshot.profileId === previous.source.snapshot.profileId;
+    if (
+      !executionChanged &&
+      !previousJob.requiresOperatorSource &&
+      !previousJob.openClawIdSuspension
+    ) {
+      if (previous.executionRevision !== resolveCronOperatorExecutionRevision(previousJob)) {
+        throw new AutomationEditError("changed");
+      }
+      if (!sameRequester || previous.source.kind !== "gateway") {
+        captured = previous.source;
+        source = captured;
+      }
+    } else if (captured && !sameRequester) {
+      throw new TypeError(
+        operatorRefusalText("automation-execution-source-required", "save this automation edit"),
+      );
+    }
   }
   if (job.requiresOperatorSource && !isCronScriptClonerSource(job, source)) {
     if (

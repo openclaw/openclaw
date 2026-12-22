@@ -537,6 +537,7 @@ export function planCronJobMutation(
         previousJob,
         captured: options.operatorSource,
         requestedExecutionRevision,
+        replacingDeclaration: mutation.kind === "add",
         capturedExecutionRevision:
           mutation.kind === "add"
             ? resolveCronOperatorExecutionRevision(nextJob)

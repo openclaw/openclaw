@@ -24,9 +24,9 @@ import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
   canRetainCronRecipientSource,
+  resolveCronExecutionChanges,
   cronOwnerDeviceSource,
   resolveCronOperatorExecutionRevision,
-  resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
 import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
@@ -495,12 +495,10 @@ export const cronHandlers: GatewayRequestHandlers = {
         };
       }
       const nextJob = await validateUpdate(currentJob);
-      const agentTurnRenamed =
-        nextJob.payload.kind === "agentTurn" && nextJob.name !== currentJob.name;
-      const scriptExecutionChanged =
-        resolveCronScriptCopyEditRevision(currentJob, nextJob) !==
-        resolveCronOperatorExecutionRevision(currentJob);
-      const executionChanged = agentTurnRenamed || scriptExecutionChanged;
+      const { scriptExecutionChanged, executionChanged } = resolveCronExecutionChanges(
+        currentJob,
+        nextJob,
+      );
       if (transferredCreator || callerScope?.personalEditsOnly) {
         const changesExecution =
           accountOnly ||

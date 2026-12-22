@@ -3,6 +3,7 @@ import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtur
 import { resolveCronJobConfigRevision } from "./config-revision.js";
 import { resolveCronSession } from "./isolated-agent/session.js";
 import { toPublicCronJob } from "./public-job.js";
+import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
 import { cronTestDeps, cronTestInput } from "./service.fixture-builders.test-support.js";
 import { CronService } from "./service.js";
 import { setupCronServiceSuite, writeCronStoreSnapshot } from "./service.test-harness.js";
@@ -274,6 +275,63 @@ it("ignores a new Gateway request ID but persists a changed grant on redeclarati
   const renewed = await storedJob(storePath, id);
   expect(renewed.operatorSource?.source.snapshot.authPolicy?.grantGeneration).toBe("renewed");
 });
+
+it.each(["gateway", "session"] as const)(
+  "keeps the %s requester through declaration convergence",
+  async (kind) => {
+    const { cron, storePath } = await setup();
+    const sessionKey = "agent:ops:main";
+    const input = declaration({
+      agentId: "ops",
+      sessionTarget: `session:${sessionKey}`,
+      owner: { agentId: "ops", sessionKey, accountId: "default" },
+    });
+    const scheduledToolPolicy = createAccountCronScheduledToolPolicy({
+      ownerSessionKey: sessionKey,
+      ownerAccountId: "default",
+    });
+    const capture = (profileId: string): NonNullable<CronAddOptions["operatorSource"]> => ({
+      version: 1,
+      kind: "gateway",
+      agentId: "ops",
+      sourceRunId: `request-${profileId}`,
+      snapshot: operatorRecoverySnapshotFixture(profileId, "original"),
+    });
+    const initial = capture("owner");
+    const operatorSource: NonNullable<CronAddOptions["operatorSource"]> =
+      kind === "gateway"
+        ? initial
+        : {
+            version: 1,
+            agentId: "ops",
+            sessionKey,
+            sessionId: "parent-session",
+            lifecycleRevision: "parent-revision",
+            sourceRunId: initial.sourceRunId,
+            snapshot: initial.snapshot,
+          };
+    const { id } = await add(cron, input, { operatorSource, scheduledToolPolicy });
+    const original = (await storedJob(storePath, id)).operatorSource;
+    expect(original?.source).toEqual(operatorSource);
+    const rescheduled = { ...input, schedule: { kind: "every" as const, everyMs: 7_200_000 } };
+    await add(cron, rescheduled, { operatorSource: capture("other-admin"), scheduledToolPolicy });
+    expect((await storedJob(storePath, id)).operatorSource?.source).toEqual(original?.source);
+    const before = await storedJob(storePath, id);
+    const executable = {
+      ...rescheduled,
+      payload: { kind: "agentTurn" as const, message: "changed instructions" },
+    };
+    await expect(
+      add(cron, executable, { operatorSource: capture("other-admin"), scheduledToolPolicy }),
+    ).rejects.toThrow("original requester");
+    expect(await storedJob(storePath, id)).toEqual(before);
+    await add(cron, executable, { operatorSource: capture("owner"), scheduledToolPolicy });
+    expect(await storedJob(storePath, id)).toMatchObject({
+      payload: executable.payload,
+      operatorSource: { source: { kind: "gateway", snapshot: { profileId: "owner" } } },
+    });
+  },
+);
 
 it("keeps the first creator across declaration convergence and restart", async () => {
   const { cron: writer, storePath } = await setup();
