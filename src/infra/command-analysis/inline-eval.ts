@@ -472,6 +472,14 @@ export function resolveProgramFile(
         }
       }
     }
+    if (
+      flag.startsWith("--") &&
+      (awk ? ["--file", "--exec", "--include", "--load"] : ["--file"]).some(
+        (name) => name !== flag && name.startsWith(flag),
+      )
+    ) {
+      return "ambiguous";
+    }
     if (awk && (flag === "-i" || flag === "--include" || flag === "-l" || flag === "--load")) {
       return "ambiguous";
     }
@@ -484,6 +492,9 @@ export function resolveProgramFile(
           spec.exactValueFlags?.has(flag))
       ) {
         index++;
+        if (context.expands?.(index)) {
+          return "ambiguous";
+        }
       }
       continue;
     }

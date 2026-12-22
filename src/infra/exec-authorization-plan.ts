@@ -179,7 +179,8 @@ export async function commandSegmentFromStep(
   const offset = step.argv.length - argv.length;
   const selection = resolveProgramFile(argv, shell, {
     changedAwkPath: step.changedAwkPath,
-    expands: (index) => hasUnquotedShellExpansionSource(sourceAt(offset + index) ?? "", zshEquals),
+    expands: (index) =>
+      hasUnquotedShellExpansionSource(sourceAt(offset + index) ?? "", step.zshEquals),
     sourceArgv: step.argv,
     prelude: wrapperPrefixForStep(step),
     env: context.env,
@@ -228,7 +229,7 @@ export async function commandSegmentFromStep(
   let blocked =
     (programIndex !== null &&
       !homeScript &&
-      (!source || hasUnquotedShellExpansionSource(source, zshEquals))) ||
+      (!source || hasUnquotedShellExpansionSource(source, step.zshEquals))) ||
     (zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true));
   for (const [token] of chain ?? [step.argv, argv]) {
     if (

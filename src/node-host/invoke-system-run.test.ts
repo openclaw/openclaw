@@ -1667,6 +1667,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "PATH=bin\nHOME=profile\nsh task.sh",
       "bash -c 'PATH=bin\nsh task.sh'",
       "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
+      "bash -c 'BASH_CMDS=(report ./bin/report); report'",
+      "bash -c 'for PATH in ./bin; do report; done'",
     ])("refuses uncertain executable lookup on the node for %j", async (command) => {
     approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
@@ -1702,6 +1704,12 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "f() { export HOME=./profile; }; f",
       "export BASH_ENV+=./startup; /bin/bash -c true",
       "for i in 1 2; do BASH_ENV=./startup; /bin/bash -c true; set -a; done",
+      "s=$SECONDS; SECONDS=5+4",
+      "declare -i n; n=5+4",
+      "f() { local -i n; n=5+4; }; f",
+      "f() { local -n ref=PATH; ref=./bin; }; f; report",
+      "f() { readonly PATH=./bin; }; f; report",
+      "export BASH_ENV; if false; then export -n BASH_ENV=unused; fi; BASH_ENV=./startup",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1721,6 +1729,10 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["a function-local declaration", "f() { declare -x BASH_ENV; }; f; BASH_ENV=./startup"],
     ["a restored local export", "f() { local -x BASH_ENV; }; f; BASH_ENV=./startup"],
     ["a plain local", "f() { local BASH_ENV=./startup; }; f"],
+    ["a local integer seed", "f() { local -i n; n=9; }; f; n=5+4"],
+    ["an ordinary array", "items=(report ./bin/report)"],
+    ["a plain loop", "for label in ready; do echo ok; done"],
+    ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],
   ])("keeps %s eligible for a shell skill", async (_label, payload) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");

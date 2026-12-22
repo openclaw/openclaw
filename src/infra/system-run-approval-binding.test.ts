@@ -460,6 +460,10 @@ describe("mutable file operand binding", () => {
           "gawk --include=./lib -f ./rules",
           "gawk -f ./rules --load ./lib",
           "gawk -llib -f ./rules",
+          "gawk --exe=./lib -f ./rules",
+          "gawk --inc=./lib -f ./rules",
+          "sed --fil=./rules input",
+          "bash -lc 'sed -f ./rules -e *.opt input'",
           "bash -lc 'sed -f ./rules *.opt input'",
         ]) {
           const command = { kind: "shell" as const, text };

@@ -381,6 +381,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     "x=local; f() { node -e 0; }; f",
     "x=local; f() { node -e 0; }; trap f EXIT",
     "x=local; f() { node -e 0; }; trap f ERR; false; trap - ERR",
+    "x=local; trap f ERR; f() { node -e 0; }; false; trap - ERR",
+    "x=local; f() { node -e 0; }; trap f EXIT; exit 0; trap - EXIT",
     "x=local; trap f EXIT; f() { node -e 0; }",
     'x=f; f() { node -e 0; }; trap "$x" EXIT',
     "RANDOM=2; f() { node -e 0; }; g() { f; }; g",

@@ -53,6 +53,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "OPTIND+=6+1; true",
     "HISTCMD=6+1; true",
     "BASHPID=6+1; true",
+    "bash -c 's=$SECONDS; SECONDS=6+1; true'",
+    "BASH_CMDS=(report ./bin/report); true",
     "LINENO=6+1; true",
     String.raw`bash -xc 'PS4="trace-\$? "; true'`,
     String.raw`dash -xc 'PS4="trace-\$? "; true'`,
@@ -189,6 +191,26 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect(result.allowlistSatisfied, nested).toBe(literal);
       const saved = await resolveAllowAlwaysPatternEntries({ segments: result.segments, cwd, env });
       expect(saved.map((entry) => entry.pattern)).toEqual(literal ? [script] : []);
+    }
+  });
+
+  it("resolves equals program options using the owning shell even without a local", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const sed = makeExecutable(cwd, "sed");
+    for (const [owner, operand, allowed] of [
+      ["zsh", "=rules", false],
+      ["zsh", "'=rules'", true],
+      ["bash", "=rules", true],
+    ] as const) {
+      const command = "sed -f " + operand + " input";
+      const result = await evaluate(command, {
+        cwd,
+        env,
+        allowlist: [{ pattern: sed }],
+        shellArgv: [owner, "-c", command],
+      });
+      expect(result.allowlistSatisfied, owner + operand).toBe(allowed);
     }
   });
 
