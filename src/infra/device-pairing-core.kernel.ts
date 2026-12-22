@@ -235,16 +235,26 @@ export function removePairedDeviceInWorker(
   if (!normalized || !paired) {
     return null;
   }
-  removePairedDeviceRecord(state, normalized);
-  persistState(state, undefined, "both", { clearApnsNodeIds: [normalized] });
-  if (paired.publicKey) {
+  removeDeviceAndRevokeBootstrap(database, state, normalized, paired.publicKey, nowMs);
+  return { deviceId: normalized };
+}
+
+function removeDeviceAndRevokeBootstrap(
+  database: OpenClawStateDatabase,
+  state: DevicePairingStoreState,
+  deviceId: string,
+  publicKey: string,
+  nowMs: number,
+): void {
+  removePairedDeviceRecord(state, deviceId);
+  persistState(state, undefined, "both", { clearApnsNodeIds: [deviceId] });
+  if (publicKey) {
     revokeDeviceBootstrapTokensForDeviceInDatabase(database, {
-      deviceId: normalized,
-      publicKey: paired.publicKey,
+      deviceId,
+      publicKey,
       nowMs,
     });
   }
-  return { deviceId: normalized };
 }
 
 // Browser UI clients persist their device keypair per browser profile
@@ -350,11 +360,14 @@ export function pruneSupersededSilentPairedDevicesInWorker(params: {
 }
 
 /** Remove one approved paired-device role while preserving unrelated role tokens. */
-export function removePairedDeviceRoleInWorker(params: {
-  deviceId: string;
-  role: string;
-  nowMs: number;
-}): { deviceId: string; role: string; removedDevice: boolean } | null {
+export function removePairedDeviceRoleInWorker(
+  params: {
+    deviceId: string;
+    role: string;
+    nowMs: number;
+  },
+  { database }: { database: OpenClawStateDatabase },
+): { deviceId: string; role: string; removedDevice: boolean } | null {
   const state = loadDevicePairingStateForMutation(params.nowMs);
   const normalizedDeviceId = params.deviceId.trim();
   const role = normalizeDevicePairingRole(params.role);
@@ -367,10 +380,13 @@ export function removePairedDeviceRoleInWorker(params: {
   delete tokens[role];
   const remainingRoles = listApprovedPairedDeviceRoles(device).filter((entry) => entry !== role);
   if (remainingRoles.length === 0) {
-    removePairedDeviceRecord(state, normalizedDeviceId);
-    persistState(state, undefined, "both", {
-      clearApnsNodeIds: [normalizedDeviceId],
-    });
+    removeDeviceAndRevokeBootstrap(
+      database,
+      state,
+      normalizedDeviceId,
+      device.publicKey,
+      params.nowMs,
+    );
     return { deviceId: normalizedDeviceId, role, removedDevice: true };
   }
 

@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state-row.js";
 import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
+import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { approveDevicePairingInWorker } from "./device-pairing-approval.kernel.js";
 import { removePairedDeviceRoleInWorker } from "./device-pairing-core.kernel.js";
 import type {
@@ -109,11 +110,14 @@ export function approveOpenClawIdNodeInWorker(
 }
 
 /** Remove every peer-bound node role, including manual re-pairings; suppression receipts stay. */
-export function removeOpenClawIdNodePairingsInWorker(input: {
-  peerKeys: readonly string[];
-  sources?: readonly OpenClawIdNodePairingProvenance[];
-  nowMs: number;
-}): string[] {
+export function removeOpenClawIdNodePairingsInWorker(
+  input: {
+    peerKeys: readonly string[];
+    sources?: readonly OpenClawIdNodePairingProvenance[];
+    nowMs: number;
+  },
+  context: { database: OpenClawStateDatabase },
+): string[] {
   const peers = new Set(input.peerKeys);
   const removed: string[] = [];
   const state = loadDevicePairingStateForMutation(input.nowMs);
@@ -134,11 +138,14 @@ export function removeOpenClawIdNodePairingsInWorker(input: {
       continue;
     }
     if (
-      removePairedDeviceRoleInWorker({
-        deviceId: device.deviceId,
-        role: "node",
-        nowMs: input.nowMs,
-      })
+      removePairedDeviceRoleInWorker(
+        {
+          deviceId: device.deviceId,
+          role: "node",
+          nowMs: input.nowMs,
+        },
+        context,
+      )
     ) {
       removed.push(device.deviceId);
     }
