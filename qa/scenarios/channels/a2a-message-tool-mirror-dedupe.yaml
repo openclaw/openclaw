@@ -16,6 +16,7 @@ scenario:
       groupChat:
         visibleReplies: message_tool
     tools:
+      toolSearch: false
       sessions:
         visibility: all
       agentToAgent:
