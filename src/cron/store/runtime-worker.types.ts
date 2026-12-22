@@ -262,6 +262,7 @@ export type CronRuntimeMutationContracts = {
     input: CronRuntimeMutationInputs["cron.finalizeRuns"];
     snapshot: {
       receiptOnly?: boolean;
+      lateEffectForRevision?: string;
       userTimezone?: string;
       nowMs: number;
       defaultAgentId?: string;

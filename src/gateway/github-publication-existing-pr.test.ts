@@ -13,6 +13,7 @@ import {
   createPublicationRepositories,
   createRequesterPublicationFixture,
   holdWorkerTurn,
+  publicationContributors,
   readPublicationWorktreeState,
   useRealSessionReads,
 } from "./github-publication-requester.test-support.js";
@@ -90,6 +91,7 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   const transport = mocks.runCommand.getMockImplementation()!;
   const pushes: string[][] = [];
   const mutations: string[][] = [];
+  const contributors = [42, 101];
   const remoteCommits = new Set([originalHead]);
   let branchHead = originalHead;
   let afterPush: (() => Promise<void>) | undefined;
@@ -114,32 +116,7 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     }
     if (argv[0] === "gh") {
       if (argv.includes("graphql")) {
-        return commandResult(
-          JSON.stringify({
-            data: {
-              repository: {
-                pullRequest: {
-                  headRefOid: pr.head.sha,
-                  commits: {
-                    nodes: [
-                      {
-                        commit: {
-                          id: "commit-node",
-                          authors: {
-                            nodes: [{ user: { databaseId: 42 } }, { user: { databaseId: 101 } }],
-                            pageInfo: { hasNextPage: false, endCursor: null },
-                          },
-                          committer: { user: { databaseId: 42 } },
-                        },
-                      },
-                    ],
-                    pageInfo: { hasNextPage: false, endCursor: null },
-                  },
-                },
-              },
-            },
-          }),
-        );
+        return publicationContributors(pr.head.sha, contributors);
       }
       if (argv.includes("POST") || argv.includes("PATCH") || argv.includes("DELETE")) {
         mutations.push(argv);
@@ -208,6 +185,7 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     local,
     pr,
     originalHead,
+    contributors,
     pushes,
     mutations,
     entry,
@@ -285,10 +263,13 @@ describe("shared publication to a prepared original PR", () => {
     realWorktree: true,
   });
 
-  it.each(["session", "claim"] as const)(
-    "binds a named fork PR before $0 acceptance and preserves the checkout",
+  it.each(["session", "claim", "CLI-created"] as const)(
+    "updates a named fork PR and preserves the checkout: %s",
     async (route) => {
       const f = await fixture(true, true, false, true);
+      if (route === "CLI-created") {
+        f.pr.user = { id: 42, login: "roboclaw-bot" };
+      }
       await f.unbind();
       await useRealSessionReads();
       await f.local.git("remote", "add", "origin", "https://github.com/openclaw/openclaw.git");
@@ -336,7 +317,7 @@ describe("shared publication to a prepared original PR", () => {
           isWebchatConnect: () => false,
           respond,
         });
-        expect(respond.mock.calls).toEqual([
+        expect(respond.mock.calls, JSON.stringify(respond.mock.calls)).toEqual([
           [
             true,
             expect.objectContaining({
@@ -360,8 +341,10 @@ describe("shared publication to a prepared original PR", () => {
       expect(await f.local.git("show", f.pr.head.sha + ":original.txt")).toBe(
         "Original contribution",
       );
-      expect(f.pushes).not.toEqual([]);
-      expect(f.mutations).toEqual([]);
+      expect(await f.local.git("show", f.pr.head.sha + ":continued.txt")).toBe(
+        "Guest continuation",
+      );
+      f.expectWrites(1);
     },
   );
 
@@ -430,6 +413,8 @@ describe("shared publication to a prepared original PR", () => {
       if (scenario === "missing requester") {
         f.removeRequesterSnapshot(published.requestId);
       }
+      f.contributors.length = 0;
+      Object.assign(f.pr.head.repo.owner, { id: 101 });
       const pushes = [...f.pushes];
       f.pr.body =
         scenario === "missing"
@@ -458,6 +443,31 @@ describe("shared publication to a prepared original PR", () => {
       expect(f.mutations).toEqual([]);
     },
   );
+
+  it("requires a linked contribution even with full write access to a CLI-created PR", async () => {
+    const f = await fixture();
+    f.pr.user = { id: 42, login: "roboclaw-bot" };
+    await f.unbind();
+    await useRealSessionReads();
+    await syncCanonicalGitHubIdentity({
+      identity: { accountId: 202, login: "maintainer" },
+      authenticationAlias: { kind: "email", email: "publication-maintainer@example.test" },
+    });
+    const input = { ...f.request("named-cli", f.maintainer), pullRequestUrl: f.pr.html_url };
+    const before = await readPublicationWorktreeState(f.local);
+    await expect(f.coordinator.requestForSessionV2(input)).rejects.toThrow(
+      "no verified publication by your profile",
+    );
+    expect(f.binding()).toBeUndefined();
+    expect(await readPublicationWorktreeState(f.local)).toEqual(before);
+    f.expectWrites(0);
+
+    f.contributors.push(202);
+    const result = await f.coordinator.requestForSessionV2(input);
+    f.expectPublished(result, f.pr.head.sha);
+    expect(await f.restart().requestForSessionV2(input)).toEqual(result);
+    f.expectWrites(1);
+  });
 
   it("lets a linked coauthor continue a publisher-authored PR from another session", async () => {
     const f = await fixture();

@@ -45,7 +45,10 @@ import {
   readOperatorApprovalRequestSource,
 } from "./approval-record-lookup.js";
 import { approvalReviewer, createApprovalRequestAuthority } from "./approval-request-authority.js";
-import { respondApprovalStorageUnavailable } from "./approval-shared.js";
+import {
+  respondApprovalStorageUnavailable,
+  unavailablePluginApprovalDecision,
+} from "./approval-shared.js";
 import { loadVisibleApproval } from "./approval-visible-record.js";
 import { respondError } from "./response.js";
 import type { GatewayClient, GatewayRequestHandlers, RespondFn } from "./types.js";
@@ -424,6 +427,19 @@ export function createApprovalHandlers(
             requestedDecision,
           ));
       const kindMatches = resolveParams?.kind === record.presentation.kind;
+      if (
+        kindMatches &&
+        record.presentation.kind === "plugin" &&
+        requestedDecision === "allow-always" &&
+        !decisionAllowed
+      ) {
+        const error = unavailablePluginApprovalDecision(
+          requestedDecision,
+          record.presentation.allowedDecisions,
+        );
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, { details: error.details });
+        return;
+      }
       const forceMalformedDeny = !validParams || !kindMatches || !decisionAllowed;
       const assertCurrent = () => {
         approvalGuard.assertCurrent();

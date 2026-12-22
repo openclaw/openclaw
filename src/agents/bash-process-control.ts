@@ -268,7 +268,11 @@ export function captureExecRequestCancellation(
       if (session.adopted && !session.requestCancelled && !options?.includeIndependentServices) {
         return [];
       }
-      return !session.exited || session.finalizing ? sessionOwners(session) : [];
+      // An exit parked behind a full wake queue has no queued event, so its removal keeps the
+      // request that started it stoppable after that turn ends.
+      return !session.exited || session.finalizing || session.notifyOnExitRemoval
+        ? sessionOwners(session)
+        : [];
     }),
     ...serviceWakes.flatMap((session) => session.wakeOwners ?? []),
     ...queued.flatMap(({ events }) =>

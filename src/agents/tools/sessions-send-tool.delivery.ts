@@ -477,7 +477,7 @@ export async function startSessionsSendAgentRun(
       admissionPending?: boolean;
     }>({
       method: "agent",
-      ...(caller && selection.requesterOrigin
+      ...(caller && (selection.requesterOrigin || params.workerMessageOwner)
         ? {
             agentToolCaller: {
               agentId: caller.agentId,

@@ -154,6 +154,7 @@ describe("buildQaGatewayConfig", () => {
       primary: "openai/gpt-5.6-sol",
       fallbacks: ["openai/gpt-5.6-luna"],
     });
+    expect(cfg.agents?.defaults?.mediaModels?.image).toEqual({ primary: "openai/gpt-image-2" });
     expect(cfg.plugins?.allow).toContain("openai");
     expect(cfg.plugins?.allow).not.toContain("anthropic");
   });

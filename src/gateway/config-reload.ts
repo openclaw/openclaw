@@ -726,6 +726,7 @@ export function startGatewayConfigReloader(
     const pendingWrite = pendingInProcessConfig;
     const savedCandidate = pendingWrite ?? retryCandidate;
     let attemptedCandidate = savedCandidate;
+    let attemptedHash = savedCandidate?.persistedHash;
     const applyReload = (
       snapshot: ConfigFileSnapshot,
       epoch: number,
@@ -767,6 +768,7 @@ export function startGatewayConfigReloader(
       }
       const transactionEpoch = source.observation.revision;
       const snapshot = await source.readSnapshot();
+      attemptedHash = snapshot.hash;
       if (source.observation.revision !== transactionEpoch) {
         throw new GatewayConfigReloadSupersededError();
       }
@@ -896,6 +898,9 @@ export function startGatewayConfigReloader(
         }
         opts.log.info(`config reload superseded: ${String(err)}`);
       } else {
+        if (attemptedHash && !isDeferredPluginApplication(err)) {
+          opts.onConfigCandidateFailed?.(attemptedHash);
+        }
         pluginDrainRetry = reportConfigReloadFailure({
           error: err,
           candidate: attemptedCandidate,
@@ -957,6 +962,10 @@ export function startGatewayConfigReloader(
         opts.log.warn(`config reload retry in ${leaseRetryDelayMs}ms: ${String(error)}`);
       } else {
         if (!enteredReload) {
+          const hash = (pendingInProcessConfig ?? retryCandidate)?.persistedHash;
+          if (hash) {
+            opts.onConfigCandidateFailed?.(hash);
+          }
           settleCandidateApplications(pendingInProcessConfig, "failed");
           settleCandidateApplications(retryCandidate, "failed");
           pending = false;

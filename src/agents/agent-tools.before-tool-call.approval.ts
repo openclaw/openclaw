@@ -122,8 +122,6 @@ function notifyPluginApprovalResolution(
   }
 }
 
-const ONE_CALL_PLUGIN_APPROVAL_DECISIONS = ["allow-once", "deny"] as const;
-
 function resolveRequestedPluginApprovalDecisions(
   approval: PluginApprovalRequest,
 ): PluginApprovalRequest["allowedDecisions"] {
@@ -138,7 +136,7 @@ function resolveRequestedPluginApprovalDecisions(
   if (namesDecision || typeof approval.onResolution === "function") {
     return approval.allowedDecisions;
   }
-  return [...ONE_CALL_PLUGIN_APPROVAL_DECISIONS];
+  return ["allow-once", "deny"];
 }
 
 function resolvePermittedPluginApprovalResolution(

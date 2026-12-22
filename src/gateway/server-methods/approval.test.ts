@@ -949,6 +949,32 @@ describe("unified approval handlers", () => {
     },
   );
 
+  it("keeps a plugin approval pending after an unavailable allow-always verdict", async () => {
+    const { managers, request } = createFixture();
+    const pending = await registerPlugin(managers.plugin, {
+      id: "plugin:one-call",
+      request: { allowedDecisions: ["allow-once", "deny"] },
+    });
+    const { id } = pending.record;
+
+    const rejected = await request.resolve(id, { kind: "plugin", decision: "allow-always" });
+    expect(rejected).toMatchObject({
+      ok: false,
+      error: {
+        code: "INVALID_REQUEST",
+        message: "allow-always is unavailable for this plugin approval. Choose: allow-once, deny.",
+        details: { allowedDecisions: ["allow-once", "deny"] },
+      },
+    });
+    expect((await request("approval.get", { id })).result).toMatchObject({
+      approval: { id, status: "pending" },
+    });
+
+    const retry = await request.resolve(id, { kind: "plugin", decision: "allow-once" });
+    expectResolved(retry.result, { status: "allowed", decision: "allow-once" });
+    await expect(pending.decision).resolves.toBe("allow-once");
+  });
+
   it("atomically denies malformed, mismatched-kind, and disallowed approving verdicts", async () => {
     const { managers, request } = createFixture();
     const disallowed = await registerExec(managers.exec, {
