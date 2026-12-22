@@ -328,7 +328,7 @@ export async function ensureConfigReady(params: {
         ? (await import("../../config/config-write-guard.js")).createConfigMutationError({
             configPath: snapshot.path,
           }).message
-        : lastGoodCopyHint ?? commandText(formatCliCommand("openclaw doctor --fix"));
+        : (lastGoodCopyHint ?? commandText(formatCliCommand("openclaw doctor --fix")));
     report(`${muted("Fix:")} ${fixHint}`);
   }
   if (!isReadOnlyConfig) {

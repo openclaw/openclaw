@@ -23,7 +23,9 @@ export function formatConfigSourceRepairHint(
 }
 
 export function formatLastGoodCopyHint({ path, raw, issues }: ConfigFileSnapshot) {
-  return issues.some((issue) => issue.errorCode === "CONFIG_SOURCE_INVALID" && issue.source === path) &&
+  return issues.some(
+    (issue) => issue.errorCode === "CONFIG_SOURCE_INVALID" && issue.source === path,
+  ) &&
     !(raw && findJsonRootSuffix(raw)) &&
     fs.existsSync(`${path}.last-good`)
     ? `Save a copy of the broken file, then fix it or copy ${path}.last-good over it.`
