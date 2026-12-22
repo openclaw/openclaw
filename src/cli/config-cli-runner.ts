@@ -531,7 +531,9 @@ export async function runConfigOperations(params: {
       env: resolutionEnv,
     });
     const replaceObjectPaths = appliedOperations
-      .filter(({ mutation, value }) => mutation === "replace" && isRecord(value))
+      .filter(
+        ({ mutation, value }) => (options.replace || mutation === "replace") && isRecord(value),
+      )
       .map(({ setPath }) => setPath);
     const committed = await params.commit(change, replaceObjectPaths);
     committedHint = committed.hint;
