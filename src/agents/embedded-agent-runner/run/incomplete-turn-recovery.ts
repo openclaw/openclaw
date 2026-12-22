@@ -5,7 +5,7 @@ import {
 } from "@openclaw/ai/internal/shared";
 import { MALFORMED_TOOL_CALL_ARGUMENTS_ERROR_CODE } from "../../../llm/types.js";
 import { isTerminalAssistantError } from "../../../llm/utils/retry.js";
-import { hasAcceptedSessionSpawn } from "../../accepted-session-spawn.js";
+import { hasAcceptedSessionSpawn, hasOwedSessionSpawn } from "../../accepted-session-spawn.js";
 import { isPreDispatchToolCallRejectionMessage } from "../../failover/message-patterns.js";
 import {
   resolveReplyCompletion,
@@ -409,7 +409,7 @@ export function resolveSettledToolTerminalContinuation(
     (attempt.lastToolError?.executionStarted === false &&
       assistantState.assistant?.stopReason !== "toolUse") ||
     hasAsyncActivity(attempt.toolMetas) ||
-    hasAcceptedSessionSpawn(attempt.acceptedSessionSpawns) ||
+    hasOwedSessionSpawn(attempt.acceptedSessionSpawns) ||
     attempt.clientToolCalls ||
     attempt.yieldDetected ||
     attempt.didSendDeterministicApprovalPrompt ||

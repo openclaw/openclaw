@@ -81,8 +81,16 @@ it.each<[string, Partial<EmbeddedRunAttemptResult>]>([
   ],
   ["yield", { yieldDetected: true }],
   [
-    "accepted child",
-    { acceptedSessionSpawns: [{ runId: "child", childSessionKey: "agent:main:subagent:child" }] },
+    "announcing child",
+    {
+      acceptedSessionSpawns: [
+        {
+          runId: "child",
+          childSessionKey: "agent:main:subagent:child",
+          expectsCompletionMessage: true,
+        },
+      ],
+    },
   ],
   [
     "provider failure",
