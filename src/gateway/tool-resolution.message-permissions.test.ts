@@ -74,6 +74,8 @@ it.each(["http", "loopback", "skill"] as const)(
 );
 
 it.each([
+  ["http", "rw", true],
+  ["http", undefined, false],
   ["loopback", "rw", true],
   ["loopback", "ro", false],
   ["loopback", undefined, false],
@@ -92,7 +94,14 @@ it.each([
     const spy = vi.spyOn(factories, "createOpenClawToolsAsync").mockResolvedValue([]);
     const sessionKey = "agent:main:workspace-permission";
     const workspaceDir = dirs.make();
-    if (surface === "skill") {
+    if (surface === "http") {
+      await resolveGatewayScopedTools({
+        cfg,
+        sessionKey,
+        surface,
+        sessionId: access ? "existing" : undefined,
+      });
+    } else if (surface === "skill") {
       await resolveSkillDispatchTools({
         message: {},
         cfg,

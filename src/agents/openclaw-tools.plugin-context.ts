@@ -60,10 +60,10 @@ export type OpenClawPluginToolOptions = Pick<
   | "allowLocalBrowserLoopback"
   | "assertLocalBrowserLoopbackCurrent"
   | "sandboxed"
+  | "sandboxWorkspaceWriteAllowed"
   | "allowGatewaySubagentBinding"
   | "toolBindings"
   | "sandbox"
-  | "skillSessionAllowsWorkspaceWrite"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
   | "resolveSessionExec"
@@ -129,12 +129,14 @@ export function resolveOpenClawPluginToolInputs(params: {
     agentId: options?.requesterAgentIdOverride,
   });
   const sandbox = options?.sandbox;
+  const sandboxAllowsWrites = sandbox?.enabled
+    ? !sandbox.required && sandbox.workspaceAccess === "rw"
+    : options?.sandboxWorkspaceWriteAllowed;
   const sandboxConfig = runtimeConfig ?? config;
   const sandboxWorkspaceWritable = Boolean(
     sessionKey &&
-    (sandbox
-      ? sandbox.enabled && !sandbox.required && sandbox.workspaceAccess === "rw"
-      : options?.skillSessionAllowsWorkspaceWrite === true) &&
+    options?.sandboxed &&
+    sandboxAllowsWrites &&
     resolveSandboxRuntimeSettings(
       sandboxConfig.agents?.defaults?.sandbox,
       readAgentConfigEntry(sandboxConfig, sessionAgentId)?.sandbox,

@@ -106,8 +106,6 @@ export type OpenClawToolsOptions = {
   githubPublicationConfigurationAware?: true;
   githubPublicationPreview?: true;
   sandbox?: import("./sandbox/types.js").SandboxContext | null;
-  /** Session decision for skill dispatch, which does not provision a sandbox container. */
-  skillSessionAllowsWorkspaceWrite?: boolean;
   abortSignal?: AbortSignal;
   resolveSessionExec?: () => import("./agent-tools.types.js").AnyAgentTool | undefined;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
@@ -147,6 +145,7 @@ export type OpenClawToolsOptions = {
   mediaHostReadAllowed?: boolean;
   fsPolicy?: ToolFsPolicy;
   sandboxed?: boolean;
+  sandboxWorkspaceWriteAllowed?: boolean;
   cronSandboxContext?: CronToolOptions["sandboxContext"];
   pluginToolAllowlist?: string[];
   pluginToolDenylist?: string[];
