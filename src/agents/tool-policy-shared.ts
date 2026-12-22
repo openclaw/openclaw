@@ -98,6 +98,13 @@ export function canReadInstalledSkills(allowNames: readonly string[] | undefined
   );
 }
 
+export function explicitlyGrantsSkillRead(grant: {
+  toolExecutionAllow?: readonly string[];
+  toolsAllow?: readonly string[];
+}): boolean {
+  return isToolExecutionAllowed(grant.toolExecutionAllow ?? grant.toolsAllow ?? [], "skills_read");
+}
+
 export function createToolExecutionMatcher(allowNames: readonly string[]) {
   const allowed = new Set(allowNames.map(normalizeToolPolicyName));
   return (toolName: string) => allowed.has(normalizeToolPolicyName(toolName));

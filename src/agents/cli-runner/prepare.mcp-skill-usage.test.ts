@@ -32,7 +32,10 @@ it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecu
     const { dir, sessionTarget } = fixture.session;
     const workspaceDir = join(dir, "workspace");
     mkdirSync(workspaceDir);
-    const { skillFilePath, snapshot } = createWeatherSkillFixture(dir, true);
+    const { skillFilePath, snapshot } = createWeatherSkillFixture(
+      file === "toolExecutionAllow" ? workspaceDir : dir,
+      true,
+    );
     const config = {
       agents: { defaults: { workspace: workspaceDir, skipBootstrap: true } },
       tools: { fs: { workspaceOnly: true } },
@@ -48,26 +51,27 @@ it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecu
     onTestFinished(closeMcpLoopbackServer);
     const stop = registerSkillUsageTracking();
     onTestFinished(stop);
-    const skillOnly = file === "toolsAllow" || file === "toolExecutionAllow";
     const context = await fixture.prepare({
       config,
       agentId: "main",
       provider: "claude-cli",
       workspaceDir,
-      ...(skillOnly
-        ? {
-            [file]: ["skills_read"],
-            skillsSnapshot: {
-              ...snapshot,
-              prompt: "",
-              discoverySkills: snapshot.resolvedSkills,
-              resolvedSkills: [],
-            },
-          }
-        : {
-            cliToolAvailability: { native: [], openClaw: ["read", "write"] },
-            skillsSnapshot: snapshot,
-          }),
+      ...(file === "toolExecutionAllow"
+        ? { toolExecutionAllow: ["skills_read"] }
+        : file === "toolsAllow"
+          ? {
+              toolsAllow: ["skills_read"],
+              skillsSnapshot: {
+                ...snapshot,
+                prompt: "",
+                discoverySkills: snapshot.resolvedSkills,
+                resolvedSkills: [],
+              },
+            }
+          : {
+              cliToolAvailability: { native: [], openClaw: ["read", "write"] },
+              skillsSnapshot: snapshot,
+            }),
       sessionKey: sessionTarget.sessionKey,
     });
     onTestFinished(async () => {
@@ -94,7 +98,7 @@ it.each(["plain", "missing", "file URL", "@ reference", "toolsAllow", "toolExecu
           captureKey,
         }),
       );
-    if (skillOnly) {
+    if (file === "toolsAllow" || file === "toolExecutionAllow") {
       expect(await call("skills_read", { name: "weather" })).toMatchObject({
         result: {
           isError: false,

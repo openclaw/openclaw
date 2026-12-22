@@ -31,14 +31,14 @@ export function recordCliMcpSkillRead(
   }
 }
 
-export async function resolveCliSkillsPrompt(params: {
+type CliSkillSource = {
   agentId: string;
   config: RunCliAgentParams["config"];
-  sessionKey: string;
   run: Pick<RunCliAgentParams, "skillsSnapshot" | "sessionEntry">;
-  workspaceDir: string;
   executionWorkspaceDir: string;
-}): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+};
+
+export async function resolveCliSkillInputs(params: CliSkillSource) {
   const agentWorkspaceDir = resolveAgentWorkspaceDir(params.config ?? {}, params.agentId);
   const executionWorkspace = resolveSessionSkillExecutionWorkspace(
     params.run.sessionEntry,
@@ -55,6 +55,14 @@ export async function resolveCliSkillsPrompt(params: {
         watch: false,
       })
     ).snapshot;
+  return { agentWorkspaceDir, executionWorkspace, skillsSnapshot };
+}
+
+export async function resolveCliSkillsPrompt(
+  params: CliSkillSource & { sessionKey: string; workspaceDir: string },
+): Promise<{ prompt: string; usagePaths?: SkillUsagePath[]; skillsSnapshot?: SkillSnapshot }> {
+  const { agentWorkspaceDir, executionWorkspace, skillsSnapshot } =
+    await resolveCliSkillInputs(params);
   const sandboxWorkspace = await ensureSandboxWorkspaceForSession({
     skillsSnapshot,
     config: params.config,

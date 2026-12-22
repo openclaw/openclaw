@@ -49,7 +49,7 @@ import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
 } from "../agents/tool-policy-pipeline.js";
-import { isToolExecutionAllowed } from "../agents/tool-policy-shared.js";
+import { explicitlyGrantsSkillRead } from "../agents/tool-policy-shared.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
@@ -390,8 +390,7 @@ export async function resolveGatewayScopedTools(
       sessionAgentId,
     ),
     installedSkills:
-      (!sandboxed || sandbox) &&
-      isToolExecutionAllowed(params.toolExecutionAllow ?? params.toolsAllow ?? [], "skills_read")
+      (!sandboxed || sandbox) && explicitlyGrantsSkillRead(params)
         ? bindHostSkillCatalog({
             snapshot: params.skillsSnapshot,
             workspaceDir,
