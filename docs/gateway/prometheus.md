@@ -241,6 +241,7 @@ connection's initial model snapshot.
 | `openclaw_sessions_list_requests_total`       | `client_kind`, `source`; `caller_source` (UI caller tag or `unspecified`); `row_mode` (`full`, `compact`, `dashboard`, `sidebar`, `other`); `filter` (`search`, `children`, `owner`, `involving`, `active`, `general`) |
 | `openclaw_sessions_list_response_bytes_total` | Same labels plus `rows_outcome` (`unchanged`, `delta`, `full-no-base`, `full-with-base`, `not-sidebar`)                                                                                                                |
 | `openclaw_chat_history_requests_total`        | `client_kind`, `source`; `shape` (`receipt`, `pending`, `older`, `cursor`, `anchor`, `tail`); `limit_bucket` (`<=20`, `<=80`, `<=200`, `>200`; default 200); `outcome` (`delta`, `reset`, `page`)                      |
+| `openclaw_chat_history_resets_total`          | `shape`; `reason` (`transcript-edit`, `invalid-cursor`, `missing-transcript`, `unsupported`, `too-large`, `history-marker`, `display-refresh`, `pending-error`, `unknown`)                                             |
 | `openclaw_cron_list_requests_total`           | `source`; `scope` (`session`, `agent`, `global`); `compact` (`true`, `false`); `page` (`first`, `append`)                                                                                                              |
 
 `scope` records which parameter is present, not the authorized result. When

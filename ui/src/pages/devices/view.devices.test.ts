@@ -563,9 +563,9 @@ describe("devices inventory rendering", () => {
     expect(missing?.querySelector(".device-entry__facts")?.textContent).toContain(missingDetail);
   });
 
-  it("shows device and Gateway version drift", () => {
+  it("shows version differences without promising a matching release", () => {
     const container = renderDevicesContainer({
-      gatewayVersion: "2026.7.2",
+      gatewayVersion: "2026.12.16",
       basePath: "",
       nodes: [
         {
@@ -581,7 +581,7 @@ describe("devices inventory rendering", () => {
           nodeId: "node-current",
           displayName: "Current Mac",
           version: "19.5",
-          coreVersion: "2026.7.2",
+          coreVersion: "2026.12.16",
           uiVersion: "19.5",
           connected: true,
           paired: true,
@@ -590,8 +590,16 @@ describe("devices inventory rendering", () => {
           nodeId: "node-newer",
           displayName: "Newer Mac",
           version: "19.6",
-          coreVersion: "2026.8.1",
+          coreVersion: "2027.1.1",
           uiVersion: "19.6",
+          connected: true,
+          paired: true,
+        },
+        {
+          nodeId: "windows-hub",
+          displayName: "Windows Hub",
+          platform: "windows",
+          version: "2026.12.8",
           connected: true,
           paired: true,
         },
@@ -609,15 +617,16 @@ describe("devices inventory rendering", () => {
       getInventorySection(container).querySelectorAll<HTMLElement>("[title]"),
     ).filter((element) => element.textContent?.trim() === "Version drift");
 
-    expect(driftStatuses).toHaveLength(3);
+    expect(driftStatuses).toHaveLength(4);
     expect(
       driftStatuses
         .map((status) => status.getAttribute("title"))
         .toSorted((left, right) => (left ?? "").localeCompare(right ?? "")),
     ).toEqual([
-      "Device 2026.6.10; Gateway 2026.7.2. Update the older version to match.",
-      "Device 2026.6.11; Gateway 2026.7.2. Update the older version to match.",
-      "Device 2026.8.1; Gateway 2026.7.2. Update the older version to match.",
+      "Device 2026.12.8; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.10; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2026.6.11; Gateway 2026.12.16. A matching release may not be available.",
+      "Device 2027.1.1; Gateway 2026.12.16. A matching release may not be available.",
     ]);
   });
 

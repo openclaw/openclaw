@@ -4,6 +4,7 @@ import type { AgentActivityItem } from "../../../../packages/gateway-protocol/sr
 import { t } from "../../i18n/index.ts";
 import { registerChatNoticeContentEnglish } from "../../i18n/locales/en-chat-notice-content.ts";
 import type { ChatItem } from "../../lib/chat/chat-types.ts";
+import { isSubagentSessionKey, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 
 registerChatNoticeContentEnglish();
 
@@ -133,15 +134,17 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
       }
       break;
     case "subagent-completion-notice": {
-      const title = text.split(/\. (?:Its |Their |Send a message)/u)[0] ?? text;
-      return failure(
-        title,
-        t(
-          text.includes("your input.")
-            ? "chat.systemNotice.continueTask"
-            : "chat.systemNotice.askHelper",
-        ),
-      );
+      // Older notices embedded the task prompt and a guessed cause. Neither is a heading.
+      const waiting = details?.waiting ?? / needs? your input\. (?:Its|Their) /u.test(text);
+      const helperSessionKey = details?.childSessionKey;
+      return {
+        text: waiting ? t("chat.systemNotice.taskWaiting") : t("chat.systemNotice.taskSaved"),
+        ...(typeof helperSessionKey === "string" &&
+        parseAgentSessionKey(helperSessionKey) &&
+        isSubagentSessionKey(helperSessionKey)
+          ? { helperSessionKey }
+          : {}),
+      };
     }
     case "openclaw.access-program-fallback": {
       const level =

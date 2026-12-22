@@ -144,7 +144,6 @@ src/agents/live-model-switch.ts	2
 src/agents/live-test-provider-drift.ts	2
 src/agents/live-test-reasoning.ts	4
 src/agents/local-model-lean.ts	1
-src/agents/mcp-oauth-provider.ts	1
 src/agents/model-compat-catalog.ts	2
 src/agents/model-fallback-attempt.ts	2
 src/agents/model-fallback-rate-limit.ts	1
