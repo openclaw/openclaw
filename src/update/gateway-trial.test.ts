@@ -756,12 +756,14 @@ it("includes old Gateway shutdown in a locally prepared update's downtime", asyn
   await writeTrial(trial);
   const fence = Date.now();
   await recordUpdateRestartFence(undefined, fence);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(fence));
   const settled = await settleTrialHistory({
     ...trial,
     phase: "committed",
     outcome: { status: "succeeded", at: fence + 675_970, downtimeMs: 346_577 },
   });
   expect(settled?.downtimeMs).toBe(675_970);
+  expect(settled?.steps.find((step) => step.step === "activating")?.endedAtMs).toBe(fence);
   expect(settled?.steps.find((step) => step.step === "restarting")?.startedAtMs).toBe(fence);
 });
 

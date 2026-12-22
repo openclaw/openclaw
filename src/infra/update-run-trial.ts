@@ -72,7 +72,7 @@ export async function settleTrialHistory(
     },
     { env },
   );
-  if (restartedAtMs !== undefined && fenceAtMs === undefined) {
+  if (restartedAtMs !== undefined && (fenceAtMs === undefined || record.phase === "activating")) {
     await recordUpdateRunStepAsync(
       trial.runId,
       { step: "activating", status: "completed", endedAtMs: restartedAtMs },
