@@ -20,7 +20,6 @@ function config(
 
 function ack(cfg: ClawdbotConfig, overrides: Overrides = {}) {
   const log = vi.fn();
-  // Production passes the account Feishu resolved, including its authored config key.
   const account = resolveFeishuAccount({ cfg, accountId: overrides.accountId ?? "default" });
   sendFeishuAckReaction({
     cfg,
