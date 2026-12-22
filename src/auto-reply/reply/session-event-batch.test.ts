@@ -91,6 +91,12 @@ const item: owedStore.Owed = {
 };
 const target = { agentId: "main", sessionKey, sessionId: "long-task", generation: "g", storePath };
 
+// A saved row stays pending until a started turn adopts a wake carrying its text.
+async function pendingUntilWoken(entry: owedStore.Owed) {
+  const woken = mocks.enqueue.mock.calls.some(([text]) => String(text).includes(entry.text));
+  return woken ? undefined : entry;
+}
+
 test.each([false, true])(
   "holds one stored retry through batch admission, stopped=%s",
   async (stop) => {
@@ -128,22 +134,25 @@ test.each([false, true])(
   },
 );
 
-test("bounds the wait when the handoff cannot start", async () => {
+test("keeps a saved result waiting while the handoff cannot start", async () => {
   prepareBatch(10_000);
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(item);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   const burst = Array.from({ length: 20 }, (_, index) => completion(`exit ${index}`));
   const wake = wakeOwedExec(item, { expectedTarget: target }, undefined, 1);
-  await vi.advanceTimersByTimeAsync(10_000);
-  const refusal = withheld.mock.calls.slice();
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(10_500);
+  const waiting = read.mock.calls.length;
+  await vi.advanceTimersByTimeAsync(21_000);
   await Promise.all([...burst.map((receipt) => receipt.settled), wake]);
-  expect(refusal).toEqual([[item, "failed"]]);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(mocks.enqueue).toHaveBeenCalledTimes(1);
+  expect(waiting).toBe(0);
+  expect(withheld).not.toHaveBeenCalled();
+  // One read to retry, one to confirm the started turn consumed the row.
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+  expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(item.text);
 });
 
-test("shares one wait without letting a stop or a missing row cancel another exit", async () => {
+test("shares one capacity wait without letting a stop or a missing row cancel another exit", async () => {
   prepareBatch();
   const stopped = { ...item, id: "exec:stopped", text: "stopped" };
   const missing = { ...item, id: "exec:missing", text: "missing" };
@@ -173,7 +182,7 @@ test("shares one wait without letting a stop or a missing row cancel another exi
   const removed = cancel?.();
   await vi.advanceTimersByTimeAsync(2_000);
   await Promise.all([...burst.map((receipt) => receipt.settled), ...wakes]);
-  expect(timers).toBe(1);
+  expect(timers).toBe(0);
   expect(removed).toBe(true);
   expect(read).toHaveBeenCalledWith(missing);
   expect(withheld).toHaveBeenCalledExactlyOnceWith(stopped, "user-stop");
@@ -185,10 +194,7 @@ test("shares one wait without letting a stop or a missing row cancel another exi
 test("keeps later retries waiting when the first batch releases one slot", async () => {
   prepareBatch();
   const later = { ...item, id: "exec:later", text: "later result" };
-  const pending = new Set([item.id, later.id]);
-  using read = vi
-    .spyOn(owedStore, "readPendingOwed")
-    .mockImplementation(async (entry) => (pending.delete(entry.id) ? entry : undefined));
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
   using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
   const first = enqueueBatchedSessionEventForHost("first", {
@@ -213,28 +219,28 @@ test("keeps later retries waiting when the first batch releases one slot", async
   expect(mocks.enqueue.mock.calls[2]?.[0]).toBe(`${item.text}\n${later.text}`);
 });
 
-test("lets a later arrival wait for its slot without extending the first deadline", async () => {
+test("delivers an early and a late arrival together once the queue frees", async () => {
   prepareBatch(9_200);
   const later = { ...item, id: "exec:later", text: "later result" };
-  const pending = new Set([item.id, later.id]);
-  using read = vi
-    .spyOn(owedStore, "readPendingOwed")
-    .mockImplementation(async (entry) => (pending.delete(entry.id) ? entry : undefined));
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
+  using fold = vi.spyOn(owedStore, "fold").mockResolvedValue(undefined);
   const burst = Array.from({ length: 20 }, (_, index) => completion(`exit ${index}`));
   const first = wakeOwedExec(item, { expectedTarget: target }, undefined, 1);
   await vi.advanceTimersByTimeAsync(9_900);
   const second = wakeOwedExec(later, { expectedTarget: target }, undefined, 1);
   await vi.advanceTimersByTimeAsync(100);
   const reads = read.mock.calls.slice();
-  await vi.advanceTimersByTimeAsync(11_000);
+  await vi.advanceTimersByTimeAsync(21_000);
   await Promise.all([...burst.map((receipt) => receipt.settled), first, second]);
-  expect(reads).toEqual([[item]]);
-  expect(withheld).toHaveBeenCalledExactlyOnceWith(item, "failed");
-  expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(later.text);
+  expect(reads).toEqual([]);
+  expect(withheld).not.toHaveBeenCalled();
+  expect(fold).toHaveBeenCalledTimes(1);
+  expect(mocks.enqueue).toHaveBeenCalledTimes(2);
+  expect(mocks.enqueue.mock.calls[1]?.[0]).toBe(`${item.text}\n${later.text}`);
 });
 
-test("limits pending retries to the number of wake slots", async () => {
+test("parks every saved result behind one capacity wait, however many there are", async () => {
   prepareBatch();
   using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(undefined);
   const burst = Array.from({ length: 20 }, (_, index) => completion(`exit ${index}`));
@@ -249,32 +255,40 @@ test("limits pending retries to the number of wake slots", async () => {
   await vi.advanceTimersByTimeAsync(500);
   const before = read.mock.calls.map(([entry]) => entry.id);
   await vi.advanceTimersByTimeAsync(500);
+  // Twenty free slots resume the twenty oldest; the last waits for the next opening.
+  const resumed = read.mock.calls.map(([entry]) => entry.id);
+  await vi.advanceTimersByTimeAsync(1_500);
   await Promise.all([...burst.map((receipt) => receipt.settled), ...exits]);
-  expect(before).toEqual(["exec:overflow-20"]);
+  expect(before).toEqual([]);
+  expect(resumed).toEqual(Array.from({ length: 20 }, (_, index) => `exec:overflow-${index}`));
   expect(read).toHaveBeenCalledTimes(21);
   expect(mocks.enqueue).toHaveBeenCalledTimes(1);
 });
 
-test("does not repeat a refused admission while all wake slots are still occupied", async () => {
+test("waits for a freed slot without repeating a refused admission", async () => {
   prepareBatch();
-  using read = vi.spyOn(owedStore, "readPendingOwed").mockResolvedValue(item);
+  using read = vi.spyOn(owedStore, "readPendingOwed").mockImplementation(pendingUntilWoken);
   using withheld = vi.spyOn(owedStore, "withhold").mockResolvedValue(undefined);
-  for (let index = 0; index < 20; index++) {
+  const waiting = Array.from({ length: 20 }, (_, index) =>
     enqueueRequiredSystemEventEntry(`waiting ${index}`, {
       sessionKey,
       contextKey: `exec:${index}`,
-    });
-  }
+    }),
+  );
   const assertCurrent = vi.fn();
   const timers = vi.getTimerCount();
-  await wakeOwedExec(item, { expectedTarget: { ...target, assertCurrent } }, undefined, 1);
+  const wake = wakeOwedExec(item, { expectedTarget: { ...target, assertCurrent } }, undefined, 1);
   const scheduled = vi.getTimerCount() - timers;
-  await vi.advanceTimersByTimeAsync(1_000);
+  await vi.advanceTimersByTimeAsync(5_000);
   expect(scheduled).toBe(0);
   expect(assertCurrent).toHaveBeenCalledTimes(1);
-  expect(read).toHaveBeenCalledTimes(1);
-  expect(withheld).toHaveBeenCalledWith(item, "failed");
-  expect(mocks.enqueue).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  consumeSelectedSystemEventEntries(sessionKey, [waiting[0]!]);
+  await vi.advanceTimersByTimeAsync(1_000);
+  await wake;
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(withheld).not.toHaveBeenCalled();
+  expect(mocks.enqueue).toHaveBeenCalledExactlyOnceWith(item.text, expect.anything());
 });
 
 test.each([true, false])(

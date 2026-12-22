@@ -1502,6 +1502,7 @@ src/infra/state-legacy-cron-presence.ts
 src/infra/state-migrations.cron-run-logs.ts
 src/infra/state-migrations.media-persistence-targets.ts
 src/infra/state-migrations.receipts.ts
+src/infra/state-migrations.step-layout.ts
 src/infra/tcp-port.ts
 src/infra/temp-artifact-cleanup.ts
 src/infra/thread-disk-io.ts
@@ -2654,6 +2655,10 @@ src/config/sessions/session-accessor.sqlite-read-scope.ts
 src/config/sessions/session-accessor.sqlite-scope.ts
 src/config/sessions/session-write-caller.ts
 src/config/sessions/session-accessor.sqlite-transcript-anchor.ts
+src/config/sessions/session-accessor.sqlite-history-projection.ts
+src/config/sessions/session-accessor.sqlite-history-interval.ts
+src/config/sessions/session-accessor.sqlite-closed-reset-interval.ts
+src/config/sessions/session-accessor.sqlite-display-position.ts
 src/config/sessions/session-accessor.sqlite-transcript-metadata-read.ts
 src/config/sessions/session-cold-storage-chunks.ts
 src/config/sessions/session-cold-storage-codec.ts
@@ -3220,6 +3225,7 @@ src/commands/doctor-update-rehearsal-paths.ts
 src/commands/doctor/shared/update-phase.ts
 src/infra/session-sqlite-migration-artifact.ts
 src/infra/session-sqlite-migration-issues.ts
+src/infra/session-sqlite-migration-json.ts
 src/infra/session-sqlite-migration-manifest.ts
 src/infra/update-displaced-database-receipt.ts
 src/infra/update-run-reader.ts

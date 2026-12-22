@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as cliInvocation from "../../cli-invocation.mjs";
 import type { PluginCandidate } from "../plugins/discovery.js";
 import {
   loadPluginManifestRegistryCore,
@@ -310,6 +312,47 @@ describe("secret provider integration presets", () => {
           },
         ),
       ).resolves.toBe("value:providers/openrouter/apiKey");
+    });
+  });
+
+  it("loads the packaged Windows native redirect in a bundled resolver", async () => {
+    const root = fs.realpathSync(makeTempDir());
+    const appRoot = path.join(root, "app");
+    const stagedRoot = path.join(root, "staged");
+    const plugin = path.join(appRoot, "dist", "extensions", "vault");
+    const preload = path.join(root, "node", "native-redirect.mjs");
+    fs.mkdirSync(plugin, { recursive: true, mode: 0o700 });
+    makeSecureDir(path.dirname(preload));
+    writeSecureFile(
+      preload,
+      'globalThis.redirect = [process.env.OPENCLAW_NATIVE_APP_ROOT, process.env.OPENCLAW_NATIVE_STAGED_ROOT].join("|");',
+    );
+    writeSecureFile(
+      path.join(plugin, "resolve.mjs"),
+      'process.stdin.resume(); console.log(JSON.stringify({ protocolVersion: 1, values: { key: globalThis.redirect ?? "missing" } }));',
+    );
+    writePluginManifest(plugin, {
+      id: "vault",
+      enabledByDefault: true,
+      secretProviderIntegrations: vaultSecretProviderIntegrations("./resolve.mjs", "vault"),
+    });
+    using startup = vi.spyOn(cliInvocation, "getWindowsNativeRedirectStartup");
+    startup.mockReturnValue({
+      appRoot,
+      stagedRoot,
+      execArgv: ["--import", pathToFileURL(preload).href],
+    });
+    const vault = pluginIntegrationProviderConfig("vault", "vault");
+    await withSecureTestNodeExecPath(async () => {
+      await expect(
+        resolveSecretRefString(
+          { source: "exec", provider: "vault", id: "key" },
+          {
+            config: { secrets: { providers: { vault } } },
+            manifestRegistry: loadTestRegistry(plugin, "vault", "bundled"),
+          },
+        ),
+      ).resolves.toBe(`${appRoot}|${stagedRoot}`);
     });
   });
 

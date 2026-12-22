@@ -15,7 +15,10 @@ import {
   CLI_LIVE_SESSION_HOST_MEMORY_ERROR_CODE,
   FailoverError,
 } from "../../agents/failover/error.js";
-import { GENERIC_EXTERNAL_RUN_FAILURE_TEXT } from "../../agents/failover/user-copy.js";
+import {
+  GENERIC_EXTERNAL_RUN_FAILURE_TEXT,
+  LEGACY_EXTERNAL_RUN_FAILURE_TEXT,
+} from "../../agents/failover/user-copy.js";
 import type { FallbackAttempt } from "../../agents/model-fallback.types.js";
 import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import {
@@ -3590,7 +3593,7 @@ describe("runReplyAgent typing", () => {
         case "genericExternal": {
           const classification = classifyEmbeddedAgentRunResultForModelFallback({
             ...candidate,
-            result: { payloads: [{ text: GENERIC_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
+            result: { payloads: [{ text: LEGACY_EXTERNAL_RUN_FAILURE_TEXT }], meta: {} },
           });
           if (!classification || "error" in classification || !classification.reason) {
             throw new Error("Expected the external failure payload to produce fallback facts");

@@ -118,6 +118,25 @@ export function renderChatComposerView(
     },
   );
 
+  const recording = () => {
+    const model = props.composerControls?.model;
+    const catalogState = model?.modelCatalogState;
+    const session = model?.selectedSession;
+    if (
+      !model ||
+      model.snapshot ||
+      model.sessionRowCurrent === false ||
+      model.modelSwitching ||
+      model.modelSettingsPending ||
+      !catalogState?.hasSnapshot ||
+      catalogState.status !== "ready" ||
+      session?.deviceFolder ||
+      (session?.placement && session.placement.state !== "local")
+    ) {
+      return undefined;
+    }
+    return catalogState.recording;
+  };
   const mobileMicrophoneOptions = createMemo(() =>
     props.mobileComposer && context().canCompose && !props.suggestionComposer
       ? microphonePickerWithTalk(context().runControlsProps)
@@ -748,7 +767,11 @@ export function renderChatComposerView(
                 </Show>
                 <ComposerDictationStatus readDictation={() => context().dictation} />
                 <div class="agent-chat__composer-actions">
-                  <ChatPrimaryActions {...context().runControlsProps} recordingControls={props} />
+                  <ChatPrimaryActions
+                    {...context().runControlsProps}
+                    recordingControls={props}
+                    recording={recording()}
+                  />
                 </div>
               </div>
             </div>

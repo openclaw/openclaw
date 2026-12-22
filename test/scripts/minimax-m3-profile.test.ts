@@ -26,6 +26,7 @@ import {
   registerProviderPlugin,
   requireRegisteredProvider,
 } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 
 const provider = "minimax";
 const id = "MiniMax-M3";
@@ -289,10 +290,8 @@ it.each(["api.minimax.io", "api.minimaxi.com"])(
       wireModelId: "MiniMax-M3.1-Flash",
       level: "off",
     });
-    expect(resolveThinkingSelectionCore({ ...input, preparedModelProfile: stale })).toStrictEqual({
-      requestedLevel: "adaptive",
-      level: "adaptive",
-      supported: true,
-    });
+    expect(resolveThinkingSelectionCore({ ...input, preparedModelProfile: stale })).toStrictEqual(
+      expectedThinking("adaptive", "adaptive", true),
+    );
   },
 );

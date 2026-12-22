@@ -22,7 +22,7 @@ Start a message with `/t <level>`, `/think:<level>`, or `/thinking <level>`. You
 | `ultra`      | OpenClaw planning, execution, verification, and sub-agent orchestration at the highest supported effort. All models on the OpenClaw and Claude Code runtimes; supported native reasoning models on Codex |
 | `persistent` | Extended reasoning on GPT-6.3 Astra. Alias: `persist`                                                                                                                                                    |
 
-Menus and pickers show only the levels the selected model, route, and runtime support. The Control UI Effort picker shows **Default** only when none are confirmed; typed `/think` levels still work. Ultra is a separate toggle. A typed directive for an unsupported native level is rejected with that model's valid options.
+Menus and pickers show only the levels the selected model, route, and runtime support. When no native levels are confirmed, the Control UI Effort picker shows **Default**. If available, **Ultra** is the last stop on the slider. Typed `/think` levels still work. A typed directive for an unsupported native level is rejected with that model's valid options.
 
 Switching models keeps your saved preference. Each run uses a supported level in place of an unsupported inherited one, and switching back restores your choice. `/status` shows both levels when they differ. Clamp notices appear in channel replies only with verbose mode or authorized tracing.
 

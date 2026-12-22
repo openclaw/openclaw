@@ -19,7 +19,7 @@ import type { PluginManifestRegistry } from "./manifest-registry.js";
 import { clearPluginMetadataLifecycleCaches } from "./plugin-metadata-lifecycle.js";
 import { writeBundledRuntimeSidecarPathBaseline } from "./runtime-sidecar-paths-baseline.js";
 
-const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["llama-cpp", "memory-core", "xai"] as const;
+const EXPECTED_EMPTY_CONFIG_GATEWAY_STARTUP_EXTRAS = ["memory-core"] as const;
 
 installGeneratedPluginTempRootCleanup();
 
@@ -152,9 +152,55 @@ describe("bundled plugin metadata", () => {
         env: {},
         index,
         manifestRegistry,
+        preparedAuthProviderIds: new Set(),
         platform: "linux",
       }).pluginIds,
     ).toEqual(expectedPluginIds);
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        preparedAuthProviderIds: new Set(["xai"]),
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config: {},
+        env: {},
+        index,
+        manifestRegistry,
+        platform: "linux",
+      }).pluginIds,
+    ).toEqual([...expectedPluginIds, "xai"].toSorted((left, right) => left.localeCompare(right)));
+  });
+
+  it("keeps llama-cpp in Gateway startup for chat-only localService installs without mediaModels", () => {
+    const manifestRegistry = createRepoBundledManifestRegistry();
+    const index = createInstalledPluginIndexForManifests(manifestRegistry);
+    const config: OpenClawConfig = {
+      models: {
+        providers: {
+          "llama-cpp": {
+            baseUrl: "http://127.0.0.1:8080/v1",
+            api: "openai-completions",
+            localService: { command: "llama-server" },
+            models: [],
+          },
+        },
+      },
+    };
+    expect(
+      resolveGatewayStartupPluginPlanFromRegistry({
+        config,
+        env: {},
+        index,
+        manifestRegistry,
+        platform: "linux",
+      }).pluginIds,
+    ).toContain("llama-cpp");
   });
 
   it.each([

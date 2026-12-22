@@ -196,9 +196,12 @@ export function createSessionActions(context: SessionActionContext) {
     updateFooter();
   };
 
-  const refreshAgents = async (ownsRefresh: () => boolean = () => true): Promise<boolean> => {
+  const refreshAgents = async (
+    ownsRefresh: () => boolean = () => true,
+    prefetched?: Promise<TuiAgentsList>,
+  ): Promise<boolean> => {
     try {
-      const result = await client.listAgents();
+      const result = await (prefetched ?? client.listAgents());
       if (ownsRefresh()) {
         applyAgentsResult(result);
       }
