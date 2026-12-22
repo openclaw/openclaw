@@ -20,7 +20,7 @@ const ASSISTANT_OVERFLOW_PATTERNS = [
   /maximum context length is \d+ tokens/i, // OpenRouter (all backends)
   /exceeds (?:the )?maximum allowed input length of [\d,]+ tokens?/i, // OpenRouter/Poolside
   /input \(\d+ tokens\) is longer than the model'?s context length \(\d+ tokens\)/i, // Together AI
-  /exceeds the limit of \d+/i, // GitHub Copilot
+  /exceeds the limit of (?![\d,]+\s*bytes?\b)\d+/i, // GitHub Copilot
   /(?:exceeds the available context size|context size has been exceeded)/i, // llama.cpp server
   /decoder prompt \(length [\d,]+\)(?: plus the number of requested output tokens \(at least 1\))? is longer than the maximum model length of [\d,]+/i, // vLLM input processor
   /engine prompt length [\d,]+ exceeds the max_model_len [\d,]+/i, // vLLM Responses API
@@ -51,7 +51,7 @@ const FAILOVER_EXPLICIT_OVERFLOW_PATTERNS = [
   /context_overflow/i,
   CONFIGURED_CONTEXT_SIZE_OVERFLOW_RE, // DS4 server
   /invalid_argument[\s\S]*maximum number of tokens/i, // Google/Vertex
-  /request exceeds the maximum size/i, // Anthropic
+  /request exceeds the maximum size(?!\s*(?:of\s+|:\s*)?[\d,]+\s*bytes?\b)/i, // Anthropic
   /context length exceeded/i,
   /maximum context length/i,
   /prompt is too long/i,
@@ -93,7 +93,10 @@ const CONTEXT_OVERFLOW_PATTERN_SCOPES = {
   ],
   "context-window-too-small": [/context window.*(too small|minimum is)/i],
   "request-body-too-large": [
-    new RegExp(String.raw`^(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})\s*413\b[\s\S]*too large`, "i"),
+    new RegExp(
+      String.raw`^\s*(?:http\s*)?413\b(?![\s\S]*${CONTEXT_LIMIT_413_EVIDENCE})[\s\S]*(?:too large|(?:request(?: body)?|content-length) exceeds the (?:limit of|maximum size(?: of)?):?\s*[\d,]+\s*bytes?\b)`,
+      "i",
+    ),
   ],
   "tpm-rate-limit-hint": [/\btpm\b|tokens per minute/i],
   "rate-limit-hint": [

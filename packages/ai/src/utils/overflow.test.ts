@@ -38,6 +38,15 @@ function successfulMessage(contextUsage?: ContextUsage): AssistantMessage {
 
 describe("provider overflow messages", () => {
   it.each([
+    ["1048576 bytes", false],
+    ["1,048,576 bytes", false],
+    ["8192 tokens", true],
+    ["8192", true],
+  ] as const)("distinguishes a request limit of %s from a byte cap", (limit, overflow) => {
+    expect(isContextOverflow(errorMessage(`Request exceeds the limit of ${limit}`))).toBe(overflow);
+  });
+
+  it.each([
     { type: "provider_refusal", overflow: false },
     { type: "provider_fallback", overflow: true },
   ])("preserves $type when the error text mentions overflow", ({ type, overflow }) => {

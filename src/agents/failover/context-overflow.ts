@@ -4,6 +4,7 @@ import {
   hasRateLimitTpmHint,
   isContextOverflowErrorFromTables,
   isReasoningConstraintErrorMessage,
+  isRequestBodyTooLarge,
   looksLikeProviderContextOverflowCandidate,
 } from "./context-overflow-tables.js";
 import {
@@ -24,7 +25,7 @@ export function isContextOverflowError(errorMessage?: string): boolean {
   );
 }
 
-export function isLikelyContextOverflowError(errorMessage?: string): boolean {
+export function isLikelyContextOverflowError(errorMessage?: string, status?: number): boolean {
   if (!errorMessage) {
     return false;
   }
@@ -50,6 +51,7 @@ export function isLikelyContextOverflowError(errorMessage?: string): boolean {
     isContextOverflowError(errorMessage) ||
     (!normalizeLowercaseStringOrEmpty(errorMessage).includes("prompt template") &&
       !matchesContextOverflowMessage(errorMessage, "rate-limit-hint") &&
-      matchesContextOverflowMessage(errorMessage, "failover-hint"))
+      matchesContextOverflowMessage(errorMessage, "failover-hint") &&
+      !(isRequestBodyTooLarge(errorMessage, status) && /[0-9]\s*bytes?\b/i.test(errorMessage)))
   );
 }

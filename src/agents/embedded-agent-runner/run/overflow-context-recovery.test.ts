@@ -317,6 +317,11 @@ describe("request body too large (#194854)", () => {
   it.each([
     ["plain text", "413 request entity too large"],
     ["nginx HTML", NGINX_413],
+    ["byte limit", "413 Request too large: request body exceeds the limit of 1048576 bytes"],
+    ["standalone byte limit", "413 Request body exceeds the limit of 1048576 bytes"],
+    ["standalone maximum size", "413 Request exceeds the maximum size of 1048576 bytes"],
+    ["HTTP status", "HTTP 413 Request exceeds the maximum size of 1048576 bytes"],
+    ["HTTP status with colon", "HTTP 413: Request body exceeds the limit of 1048576 bytes"],
   ])(
     "drops the images for a %s 413 and continues once without flushing or compacting",
     async (_label, errorMessage) => {
@@ -479,6 +484,59 @@ describe("request body too large (#194854)", () => {
       });
     },
   );
+
+  it.each([413, 400])("checks a structured %i before omitting tool images", async (status) => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-structured-size", async (input) => {
+      const promptError = Object.assign(
+        new Error("Request exceeds the maximum size of 1048576 bytes"),
+        { status, type: "invalid_request_error" },
+      );
+      const result = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError,
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(result.action).toBe(status === 413 ? "retry" : "none");
+      expect(JSON.stringify(sentToolResults(manager)).includes("HTTP 413")).toBe(status === 413);
+    });
+  });
+
+  it("uses image recovery for a thrown 413 with a Content-Length byte limit", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-bytes", async (input) => {
+      const compact = vi.spyOn(input.contextEngine, "compact");
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error(
+          "413 Request too large: Content-Length exceeds the limit of 1048576 bytes",
+        ),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(compact).not.toHaveBeenCalled();
+      expect(outcome).toEqual({ action: "retry" });
+      expect(JSON.stringify(sentToolResults(manager))).toContain("HTTP 413");
+    });
+  });
+
+  it("keeps the tool images when a 413 explicitly rejects image input", async () => {
+    const manager = SessionManager.inMemory("/work/fixture");
+    await seedViewImage(manager, 2);
+    await withRecovery(manager, "run-413-format", async (input) => {
+      const outcome = await recoverEmbeddedRunOverflow({
+        ...input,
+        promptError: new Error("413 Unsupported image input: image too large"),
+        attempt: makeAttemptResult({ replayMetadata: replaySafe }),
+        requestModel: visionModel,
+      });
+      expect(outcome).toEqual({ action: "none" });
+      expect(sentToolResults(manager)).toEqual(savedToolResults(manager));
+    });
+  });
 
   it.each([
     ["prompt error", new Error("413 Request too large: daily rate limit reached"), null],

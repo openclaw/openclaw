@@ -73,6 +73,10 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ["nginx HTML", NGINX_413],
     ["serverless gateway", "413 Request Entity Too Large: FUNCTION_PAYLOAD_TOO_LARGE"],
     ["structured JSON", STRUCTURED_413],
+    [
+      "maximum size in bytes",
+      "413 Request too large: request exceeds the maximum size of 1048576 bytes",
+    ],
   ])("does not treat a %s body-size rejection as context overflow", (_label, message) => {
     expect(isContextOverflowError(message)).toBe(false);
     expect(isLikelyContextOverflowError(message)).toBe(false);
@@ -99,6 +103,69 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     expect(
       classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
     ).toBeNull();
+  });
+
+  it.each([
+    { message: "413 Unsupported image input: image too large" },
+    { message: "413 Request entity too large", code: "unknown_parameter" },
+    { message: "413 Request entity too large", details: ["Unsupported image input"] },
+    {
+      message: "HTTP 413 Request entity too large",
+      details: ["Unsupported parameter 'input[0].content[0].image_url'"],
+    },
+    {
+      message: "413 Request entity too large",
+      details: ["Unknown parameter: 'input[0].content[0].image_url'"],
+    },
+  ])("preserves a specific format rejection on a size-related 413: %o", (signal) => {
+    expect(
+      classifyFailoverSignal(
+        { ...signal, status: 413, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
+    ).toMatchObject({ kind: "reason", reason: "format" });
+  });
+
+  it("ignores a generic invalid request type found only in the body of a size-related 413", () => {
+    expect(
+      classifyFailoverSignal(
+        {
+          status: 413,
+          message: "413 Request entity too large",
+          details: [STRUCTURED_413.slice(4)],
+        },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
+  });
+
+  it("keeps a format code carried only by the assistant error body", () => {
+    const assistant = buildEmbeddedRunnerAssistant({
+      stopReason: "error",
+      errorMessage: "413 Request entity too large",
+      errorBody: JSON.stringify({
+        error: { type: "invalid_request_error", code: "unknown_parameter" },
+      }),
+    });
+    expect(
+      classifyFailoverSignal(buildAssistantFailoverSignal(assistant), { providerPlugin: null }),
+    ).toMatchObject({ kind: "reason", reason: "format" });
+  });
+
+  it("uses a structured 413 status when the message only names the byte limit", () => {
+    const message = "Request exceeds the maximum size of 1048576 bytes";
+    expect(
+      classifyFailoverSignal(
+        { status: 413, message, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
+    ).toBeNull();
+    expect(
+      classifyFailoverSignal(
+        { status: 400, message, errorType: "invalid_request_error" },
+        { providerPlugin: null },
+      ),
+    ).toMatchObject({ kind: "reason", reason: "format" });
   });
 
   it("does not read a 413 out of an unrelated number", () => {

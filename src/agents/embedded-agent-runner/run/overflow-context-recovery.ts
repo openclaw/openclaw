@@ -1,5 +1,4 @@
 import { isContextOverflow } from "@openclaw/ai/internal/runtime";
-import { matchesContextOverflowMessage } from "@openclaw/ai/internal/shared";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -13,7 +12,11 @@ import {
   extractObservedOverflowTokenCount,
   isCompactionFailureError,
 } from "../../embedded-agent-helpers/context-overflow-observation.js";
-import { resolveFailoverClassificationFromError } from "../../failover-error.js";
+import {
+  getFailoverHttpStatus,
+  resolveFailoverClassificationFromError,
+} from "../../failover-error.js";
+import { isRequestBodyTooLarge } from "../../failover/context-overflow-tables.js";
 import { isLikelyContextOverflowError } from "../../failover/context-overflow.js";
 import { isProviderRequestSizeCeilingError } from "../../failover/message-patterns.js";
 import { resolveRetryAfterMs } from "../../failover/retry-evidence.js";
@@ -139,13 +142,14 @@ async function recoverContextPressure(
   const bodyError = input.promptError
     ? formatErrorMessage(input.promptError)
     : (assistant?.errorMessage ?? input.assistantErrorText);
+  const bodyStatus = input.promptError ? getFailoverHttpStatus(input.promptError) : undefined;
   const bodyTooLarge =
     !maintenance &&
     !input.aborted &&
     !input.signalOwnedInterruption &&
     bodyError &&
-    matchesContextOverflowMessage(bodyError, "request-body-too-large") &&
-    !isLikelyContextOverflowError(bodyError) &&
+    isRequestBodyTooLarge(bodyError, bodyStatus) &&
+    !isLikelyContextOverflowError(bodyError, bodyStatus) &&
     !(
       assistant &&
       !input.promptError &&
@@ -163,7 +167,11 @@ async function recoverContextPressure(
       ? (() => {
           if (input.promptError) {
             const errorText = formatErrorMessage(input.promptError);
-            if (maintenance || bodyTooLarge || isLikelyContextOverflowError(errorText)) {
+            if (
+              maintenance ||
+              bodyTooLarge ||
+              isLikelyContextOverflowError(errorText, bodyStatus)
+            ) {
               return { text: errorText, source: "promptError" as const };
             }
             // A non-overflow prompt failure must not inherit a stale assistant

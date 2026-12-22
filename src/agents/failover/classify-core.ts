@@ -35,6 +35,7 @@ import {
 } from "./classification-rules.js";
 import {
   isContextOverflowErrorFromTables,
+  isRequestBodyTooLarge,
   looksLikeProviderContextOverflowCandidate,
 } from "./context-overflow-tables.js";
 import {
@@ -124,9 +125,13 @@ function classifyFailoverClassificationFromMessage(
   raw: string,
   provider?: string,
   errorType?: string,
+  requestBodyTooLarge = false,
 ): FailoverClassification | null {
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
+  }
+  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
+    return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
     matches(raw, provider),
@@ -159,6 +164,7 @@ function classifyFailoverClassificationFromMessage(
   // after more-specific text so invalid-request wrappers cannot hide an outage.
   const apiErrorReason = classifyCoreFailoverReasonFromErrorType(
     parseApiErrorInfo(raw)?.type ?? errorType,
+    requestBodyTooLarge,
   );
   if (apiErrorReason) {
     return toReasonClassification(apiErrorReason);
@@ -174,9 +180,21 @@ function classifyFailoverClassificationFromMessage(
 function classifyFailoverDetailCandidates(
   details: readonly string[] | undefined,
   provider: string | undefined,
+  requestBodyTooLarge: boolean,
 ): FailoverClassification | null {
   for (const detail of details ?? []) {
-    const classification = classifyFailoverClassificationFromMessage(detail, provider);
+    if (
+      requestBodyTooLarge &&
+      classifyFailoverReasonFromCode(parseApiErrorInfo(detail)?.code ?? detail) === "format"
+    ) {
+      return toReasonClassification("format");
+    }
+    const classification = classifyFailoverClassificationFromMessage(
+      detail,
+      provider,
+      undefined,
+      requestBodyTooLarge,
+    );
     if (classification) {
       return classification;
     }
@@ -235,15 +253,29 @@ export function classifyFailoverSignalCore(
   }
   const inferredStatus = inferSignalStatus(signal);
   const explicitStatus = Number.isFinite(signal.status) ? signal.status : undefined;
+  const requestBodyTooLarge =
+    signal.message !== undefined && isRequestBodyTooLarge(signal.message, inferredStatus);
   const messageClassification = signal.message
-    ? classifyFailoverClassificationFromMessage(signal.message, signal.provider, signal.errorType)
+    ? classifyFailoverClassificationFromMessage(
+        signal.message,
+        signal.provider,
+        signal.errorType,
+        requestBodyTooLarge,
+      )
     : null;
-  const detailClassification = classifyFailoverDetailCandidates(signal.details, signal.provider);
+  const detailClassification = classifyFailoverDetailCandidates(
+    signal.details,
+    signal.provider,
+    requestBodyTooLarge,
+  );
   const messageOrDetailClassification = mergeMessageAndDetailClassification(
     messageClassification,
     detailClassification,
   );
-  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(signal.errorType);
+  const errorTypeReason = classifyCoreFailoverReasonFromErrorType(
+    signal.errorType,
+    requestBodyTooLarge,
+  );
   const errorTypeClassification = errorTypeReason ? toReasonClassification(errorTypeReason) : null;
   // A scoped owner may inspect the primary envelope when its transport has
   // no vendor code. Keep this distinct from code and untrusted body details.
@@ -350,14 +382,6 @@ export function classifyFailoverSignalCore(
   const classification =
     statusClassification ??
     (codeReason ? toReasonClassification(codeReason) : effectiveMessageClassification);
-  if (
-    classification?.kind === "reason" &&
-    classification.reason === "format" &&
-    signal.message !== undefined &&
-    matchesContextOverflowMessage(signal.message, "request-body-too-large")
-  ) {
-    return null;
-  }
   if (
     !providerPluginReason &&
     inferredStatus !== undefined &&
