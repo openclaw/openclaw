@@ -386,7 +386,11 @@ export function stripMentions(
       warnRejected: false,
     });
   for (const re of [...configRegexes, ...providerRegexes]) {
-    result = result.replace(re, " ");
+    result = result.replace(new RegExp(`(?:${re.source})(?:!(?=\\s|$))?`, re.flags), (match) =>
+      // A bang separated from the mention by whitespace the pattern itself
+      // consumed is a separately written command, not mention punctuation.
+      match.endsWith("!") && /\s!$/.test(match) ? " !" : " ",
+    );
   }
   if (providerMentions?.stripMentions) {
     result = providerMentions.stripMentions({
@@ -396,7 +400,7 @@ export function stripMentions(
       agentId,
     });
   }
-  result = result.replace(/@[0-9+]{5,}/g, " ");
+  result = result.replace(/@[0-9+]{5,}(?:!(?=\s|$))?/g, " ");
   // A slash command keeps its text as in a direct message: /btw, /loop and other commands take
   // multiline arguments, and collapsing whitespace would join their lines and drop indentation.
   const stripped = result.trim();
