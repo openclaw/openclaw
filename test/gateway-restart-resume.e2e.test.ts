@@ -1,13 +1,14 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import type { ServerResponse } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { asRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
+import { resolveAgentWorkspaceDir } from "../src/agents/agent-scope-config.js";
 import { TRANSCRIPT_CONTINUATION_PROMPT } from "../src/agents/embedded-agent-runner/run/transcript-continuation-prompt.js";
 import { CHECKPOINT_INSTRUCTION_MARKER } from "../src/agents/sessions/compaction/checkpoint.js";
 import { checkpointText } from "../src/agents/sessions/compaction/checkpoint.test-support.js";
@@ -74,6 +75,7 @@ const agent = (name: Case) => (name === "stream" || name === "tool" ? "other" : 
 const key = (cycle: number, name: Case) =>
   `agent:${agent(name)}:main:thread:restart-resume-${cycle}-${name}`;
 const marker = (cycle: number, name: Case) => `RESTART_CASE_${cycle}_${name}`;
+const memoryNote = "RESTART_DAILY_NOTE";
 const childMarker = (cycle: number) => `RESTART_CHILD_${cycle}`;
 const queued = (cycle: number, ordinal: number) => `QUEUED_BEFORE_RESTART_${cycle}_${ordinal}`;
 const LITERAL_QUEUED_COMMAND = "/stop";
@@ -139,6 +141,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
   let finalizer: ServerResponse | undefined;
   let finalizerAdmission: unknown;
   let ordinal = 0;
+  let memoryExtractions = 0;
   let restarting = false;
   let origin = "";
   let shellWorkspace: string | undefined;
@@ -201,6 +204,11 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
                 Next: "- Read the current session inventory and finish.",
               }),
             );
+            return;
+          }
+          if (!tools.length && current.includes(memoryNote)) {
+            memoryExtractions++;
+            gate(restarting ? "memory:resumed" : "memory:started").resolve();
             return;
           }
           if (!tools.length) {
@@ -450,6 +458,7 @@ async function providerFixture(signal: AbortSignal, childTimer = false) {
       finalizer = undefined;
     },
     calls,
+    memoryExtractions: () => memoryExtractions,
     summaries,
     callbacks: (url: string) => callbacks.get(url) ?? 0,
     failed: failed.promise,
@@ -1193,11 +1202,24 @@ it
     const healthyUser = "healthy@restart.example.test";
     const admin = "admin@restart.example.test";
     const scopes = ["operator.read", "operator.write"];
+    const config = restartResumeConfig(model);
+    if (scenario === "Memory import interrupted twice") {
+      config.plugins = {
+        enabled: true,
+        allow: ["knowledge", "openai"],
+        slots: { memory: "knowledge" },
+        entries: { knowledge: { enabled: true } },
+      };
+      config.tools = {
+        allow: ["read", "knowledge_memory_import_progress"],
+        codeMode: { enabled: false },
+      };
+    }
     const instance = await createOpenClawTestInstance({
       name: "restart-admission-failure",
       signal,
       config: {
-        ...restartResumeConfig(model),
+        ...config,
         gateway: {
           roles: {
             default: "operator",
@@ -1248,10 +1270,35 @@ it
     });
     await runQaGatewayFixture(
       async () => {
+        if (scenario === "Memory import interrupted twice") {
+          const directory = path.join(
+            resolveAgentWorkspaceDir(config, "other", instance.env),
+            "memory",
+          );
+          await mkdir(directory, { recursive: true });
+          await writeFile(path.join(directory, "2026-01-02.md"), memoryNote);
+        }
         await instance.startGateway();
         if (scenario === "Memory import interrupted twice") {
           const sessionKey = key(0, "stream");
           const memoryImport = { kind: "memory", sources: ["daily-notes"] };
+          client = await connectAs(admin, ["operator.admin"]);
+          const { result } = await client.call<{ result: { grants: { revision: string } } }>(
+            "plugins.sessionAction",
+            { pluginId: "knowledge", actionId: "stores_snapshot", payload: {} },
+          );
+          expect(
+            await client.call("plugins.sessionAction", {
+              pluginId: "knowledge",
+              actionId: "stores_grant",
+              payload: {
+                expectedRevision: result.grants.revision,
+                sessionKey,
+                access: "read-write",
+              },
+            }),
+          ).toMatchObject({ ok: true, result: { outcome: "applied" } });
+          await client.close();
           client = await connectAs(deniedUser);
           const { profile } = await client.call<{ profile: { id: string } }>("users.self", {});
           const { runId } = await client.call<{ runId: string }>("chat.send", {
@@ -1260,7 +1307,7 @@ it
             idempotencyKey: randomUUID(),
             toolBindings: { knowledge_scribe: memoryImport },
           });
-          await provider.wait("ready:0:stream");
+          await provider.wait("memory:started");
           await instance.crashGateway();
           await client.close();
           client = undefined;
@@ -1273,7 +1320,7 @@ it
           });
           provider.restart();
           await instance.startGateway();
-          await provider.wait("resume:0:stream");
+          await provider.wait("memory:resumed");
           await instance.crashGateway();
           const successor = saved();
           expect(successor?.lifecycleRunId).toEqual(expect.any(String));
@@ -1298,7 +1345,8 @@ it
             },
             { timeout: 15_000 },
           );
-          expect(provider.calls.filter((call) => call.resumeInput)).toHaveLength(1);
+          expect(provider.memoryExtractions()).toBe(2);
+          expect(provider.calls).toHaveLength(0);
           return;
         }
         const crash = scenario === "crashed task and dashboard runs";
