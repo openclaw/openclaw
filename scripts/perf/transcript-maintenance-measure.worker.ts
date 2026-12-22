@@ -28,7 +28,7 @@ import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sam
 
 type Options = {
   variant: "baseline" | "candidate";
-  history: "all-matching" | "mixed" | "mixed-pairs";
+  history: "all-matching" | "mixed" | "mixed-pairs" | "messages";
   payload: "random" | "compressed";
   iterations: number;
   sessions: number;
@@ -449,32 +449,40 @@ async function runWorker() {
       );
     const matchesPerPeriod = options.history === "mixed-pairs" ? 2 : 1;
     const period = matchesPerPeriod * 7;
-    const customEntries = Array.from({ length: options.events - 1 }, (_, i) =>
-      storeEvent(
-        i,
-        `event-${i}`,
-        i ? `event-${i - 1}` : null,
-        options.history === "all-matching" || i % period >= period - matchesPerPeriod
-          ? storeType
-          : "synthetic.replay-fixture",
-      ),
-    );
-    const matchingEntries = customEntries.filter((event) => event.customType === storeType);
-    assert.equal(
-      matchingEntries.length,
-      options.history === "all-matching" ? customEntries.length : 720,
-    );
-    const matchingRuns = customEntries.reduce(
+    const history = Array.from({ length: options.events - 1 }, (_, i) => {
+      const id = `event-${i}`;
+      const parentId = i ? `event-${i - 1}` : null;
+      const matches = options.history === "all-matching" || i % period >= period - matchesPerPeriod;
+      if (!matches && options.history === "messages") {
+        const event = {
+          type: "message",
+          id,
+          parentId,
+          timestamp,
+          message: { role: "user", content: "", timestamp: i },
+        };
+        event.message.content = storeBody(
+          Math.max(0, options.eventBytes - Buffer.byteLength(JSON.stringify(event))),
+        );
+        return event;
+      }
+      return storeEvent(i, id, parentId, matches ? storeType : "synthetic.replay-fixture");
+    });
+    const isStoreEntry = (
+      event: (typeof history)[number] | undefined,
+    ): event is ReturnType<typeof storeEvent> =>
+      event !== undefined && "customType" in event && event.customType === storeType;
+    const matchingEntries = history.filter(isStoreEntry);
+    assert.equal(matchingEntries.length, options.history === "all-matching" ? history.length : 720);
+    const matchingRuns = history.reduce(
       (runs, event, index) =>
-        event.customType === storeType && customEntries[index - 1]?.customType !== storeType
-          ? runs + 1
-          : runs,
+        isStoreEntry(event) && !isStoreEntry(history[index - 1]) ? runs + 1 : runs,
       0,
     );
     assert.equal(matchingRuns, options.history === "all-matching" ? 1 : 720 / matchesPerPeriod);
     const expectedStore = matchingEntries.at(-1);
     assert(expectedStore);
-    const entries = [header(target.sessionId), ...customEntries];
+    const entries = [header(target.sessionId), ...history];
     agent.runOpenClawAgentWriteTransaction(() => {
       replaceSessionEntryInDatabase(database, target.sessionKey, {
         sessionId: target.sessionId,
@@ -498,8 +506,8 @@ async function runWorker() {
     if (options.payload === "compressed") {
       assert.equal(
         compressedEntries,
-        customEntries.length,
-        "Compressed fixture must store every custom entry as Zstd with navigation metadata",
+        history.length,
+        "Compressed fixture must store every entry as Zstd with navigation metadata",
       );
     }
     const eventJsonBytes = entries.reduce(
@@ -544,7 +552,7 @@ async function runWorker() {
       {
         fixture: {
           events: options.events,
-          customEntries: customEntries.length,
+          customEntries: options.history === "messages" ? matchingEntries.length : history.length,
           matchingEntries: matchingEntries.length,
           matchingRuns,
           compressedEntries,

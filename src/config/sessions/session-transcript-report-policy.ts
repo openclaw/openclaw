@@ -53,11 +53,15 @@ type ReportNavigationEntry = SessionNavigationEntry & {
 };
 
 export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNavigationEntry> {
+  private readonly linearCustomBranch: boolean;
+
   constructor(
     rows: Iterable<{ seq: number; facts: SessionTranscriptReportFacts; event?: unknown }>,
     purpose: "report" | "custom-branch" = "report",
   ) {
     super();
+    let linear = purpose === "custom-branch";
+    let entries = 0;
     for (const { seq, facts, event } of rows) {
       switch (facts.kind) {
         case "canonical": {
@@ -65,12 +69,21 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
           // Labels still need their target to resolve orphaned entries.
           if (purpose === "custom-branch" && facts.entry.type !== "label") {
             const { id, parentId, type, appendMode } = facts.entry;
+            if (linear) {
+              linear =
+                facts.hasParentId &&
+                parentId === this.leafId &&
+                appendMode !== "side" &&
+                type !== "reset";
+              entries++;
+            }
             this.appendCanonicalNavigationEntry(
               { id, parentId: parentId ?? null, type, appendMode, seq },
               facts.hasParentId,
             );
             break;
           }
+          linear = false;
           const customRunId =
             facts.entry.type === "custom_message"
               ? asOptionalRecord(asOptionalRecord(event)?.details)?.runId
@@ -87,9 +100,11 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
           break;
         }
         case "leaf":
+          linear = false;
           this.appendOpaqueNavigationRecord({ ...facts.entry, type: "leaf" });
           break;
         case "link":
+          linear = false;
           this.appendOpaqueNavigationRecord(facts);
           break;
         case "ignored":
@@ -97,6 +112,12 @@ export class TranscriptReportNavigation extends SessionEntryNavigation<ReportNav
       }
     }
     this.finishNavigation();
+    // A later entry with the same ID replaces its predecessor, even on a linked path.
+    this.linearCustomBranch = linear && entries === this.byId.size;
+  }
+
+  isLinearCustomBranchTip(leafEntryId: string | null): boolean {
+    return this.linearCustomBranch && leafEntryId !== null && leafEntryId === this.leafId;
   }
 
   facts() {

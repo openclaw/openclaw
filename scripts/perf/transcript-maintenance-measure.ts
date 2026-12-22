@@ -45,7 +45,10 @@ if (values.workload === "code-mode-store") {
   assert(["all", "cold-replay", "unchanged", "append"].includes(values.phase));
   const history = values.history ?? "all-matching";
   assert(
-    history === "all-matching" || history === "mixed" || history === "mixed-pairs",
+    history === "all-matching" ||
+      history === "mixed" ||
+      history === "mixed-pairs" ||
+      history === "messages",
     "Invalid --history",
   );
   const payload = values.payload ?? "random";

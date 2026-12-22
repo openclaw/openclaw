@@ -99,10 +99,12 @@ export function readSessionTranscriptMaintenance(
               candidates,
             });
           if (request.operation === "code-mode-store" && !isPostgresSqlConnection(database.db)) {
-            const sequences = readNavigation().customBranchSequences(
-              request.leafEntryId,
-              candidates,
-            );
+            const navigation = readNavigation();
+            // The report scan added matching candidates in sequence order.
+            const sequences =
+              !fence && !checkpoint && navigation.isLinearCustomBranchTip(request.leafEntryId)
+                ? candidates
+                : navigation.customBranchSequences(request.leafEntryId, candidates);
             if (sequences) {
               events = readTranscriptReportEvents(database, target.sessionId, sequences);
             }
