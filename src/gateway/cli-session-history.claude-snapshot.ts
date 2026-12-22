@@ -170,12 +170,13 @@ export async function resolveClaudeCliHistorySource(
 export async function visitClaudeCliSessionMessages(
   filePath: string,
   params: ClaudeCliHistoryParams,
-  visit: (message: Message) => void,
+  visit: (message: Message, responseId?: string) => void,
   byteLength?: number,
 ): Promise<boolean> {
   const messages: Message[] = [];
   const toolNames = new Map<string, string>();
   const reseedState = createClaudeReseedImportState(params);
+  let previousResponseId: string | undefined;
   let lastMessageUuid: unknown;
   let turnExternalId: unknown;
   const complete = await visitClaudeCliProjectEntries(
@@ -227,15 +228,19 @@ export async function visitClaudeCliSessionMessages(
       if (parsedMessage) {
         appendCoalescedClaudeCliToolMessage(messages, parsedMessage);
         if (messages.length > 1) {
-          visit(redactClaudeCliHistoryMessage(messages.shift()!));
+          visit(redactClaudeCliHistoryMessage(messages.shift()!), previousResponseId);
         }
+        previousResponseId =
+          decoded.type === "assistant" && typeof decoded.message?.id === "string"
+            ? decoded.message.id
+            : undefined;
       }
     },
     byteLength,
   );
   if (complete) {
     for (const message of messages) {
-      visit(redactClaudeCliHistoryMessage(message));
+      visit(redactClaudeCliHistoryMessage(message), previousResponseId);
     }
   }
   return complete;

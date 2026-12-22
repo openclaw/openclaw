@@ -324,6 +324,7 @@ function projectImportedTurnRun(
 export function mergeCliHistoryRow(
   imported: Omit<HistoryRow, "payload">,
   store: CliHistoryMergeStore,
+  coveredBy?: number,
 ): boolean {
   const { matchExternal, matchMedia, matchers, minimumOrder, consume } = store;
   const advance = (matched: Pick<HistoryRow, "id" | "text">) => {
@@ -340,6 +341,10 @@ export function mergeCliHistoryRow(
   if (duplicate) {
     store.onMatch?.(imported, duplicate, true);
     advance(duplicate);
+    return true;
+  }
+  if (coveredBy !== undefined) {
+    advance({ id: coveredBy, text: imported.text });
     return true;
   }
   if (imported.media_key) {
