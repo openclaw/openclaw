@@ -24,6 +24,16 @@ xAI Responses.
 
 ## Quick start
 
+When you install a plugin from a chat card, OpenClaw selects its only ready
+search provider if the plugin loads, web search is enabled, and the current
+model has no search route. OpenClaw keeps existing provider choices, native
+search, and disabled settings. Check **Settings → Search** to see what changed.
+
+For example, ask your agent to **install TinyFish** and click **Install** on
+the official `@tiny-fish` card. If its free provider is the only ready choice
+and search is unavailable, OpenClaw can select it. If you already use a search
+provider, the agent offers to switch instead.
+
 <Steps>
   <Step title="Choose a provider">
     Pick a provider and complete any required setup. Some providers are
