@@ -129,11 +129,9 @@ function withControlWaiters(metadata: Record<string, unknown>, fields: Diagnosti
   if (!("origin" in fields) || !fields.controlWaitersV1) {
     return metadata;
   }
-  // The logger owns the published snapshot; trimming never mutates the page's buffer.
   const kept = fields.controlWaitersV1.slice();
   let count = fields.controlWaitersOmitted ?? 0;
   while (true) {
-    // Diagnostic log attributes are scalar; JSON preserves the bounded tuple schema.
     const complete = {
       ...metadata,
       controlWaitersV1: JSON.stringify(kept),
@@ -230,9 +228,7 @@ function start<T extends DiagnosticFields>(
         emitted++;
         log.warn(`slow Codex catalog ${kind}`, withControlWaiters(metadata, fields));
         omitted = 0;
-      } catch {
-        // A diagnostic sink must not replace the catalog result or error.
-      }
+      } catch {}
     },
   };
   return observation;
@@ -259,7 +255,6 @@ export function startCodexCatalogListTiming(
   };
 }
 
-/** One logical list scope survives admission pauses; finishing drops its captured context. */
 export function createCodexCatalogListScope() {
   const observation = start<ListFields>("list phases", {
     controlPageCalls: 0,

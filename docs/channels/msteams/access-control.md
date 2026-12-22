@@ -31,18 +31,18 @@ not change a sibling account.
 
 **DM access**
 
-- Default: `channels.msteams.dmPolicy = "pairing"`. Unknown senders are ignored until approved. Set it at the root to apply to all accounts, or override it at `channels.msteams.accounts.<id>.dmPolicy`.
-- `channels.msteams.allowFrom` should use stable AAD object IDs or static sender access groups such as `accessGroup:core-team`. Set it at the root to share the allowlist, or override it at `channels.msteams.accounts.<id>.allowFrom`.
-- `dmPolicy: "open"` requires the effective account allowlist to contain `"*"`; setup preserves that wildcard while adding or removing account-specific entries.
-- Do not rely on UPN/display-name matching for allowlists; they can change. OpenClaw disables direct name matching by default; opt in with `channels.msteams.dangerouslyAllowNameMatching: true`.
+`channels.msteams.dmPolicy` (default `pairing`) and `channels.msteams.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). Teams specifics:
+
+- Override either key for one bot at `channels.msteams.accounts.<id>.dmPolicy` or `.allowFrom`.
+- `allowFrom` should use stable AAD object IDs or static sender access groups such as `accessGroup:core-team`.
+- For `dmPolicy: "open"`, setup preserves the `"*"` wildcard while adding or removing account-specific entries.
+- UPN and display-name matching is off by default because they can change; opt in with `channels.msteams.dangerouslyAllowNameMatching: true`.
 - The wizard can resolve names to IDs via Microsoft Graph when credentials allow.
 
 **Group access**
 
-- Default: `channels.msteams.groupPolicy = "allowlist"` (blocked unless you add `groupAllowFrom`). Set it at the root to apply to all accounts, or override it at `channels.msteams.accounts.<id>.groupPolicy`; the root schema default takes precedence over `channels.defaults.groupPolicy`.
+- `channels.msteams.groupPolicy` follows the shared [group policy](/channels/groups#group-policy). Default `allowlist` (blocked unless you add `groupAllowFrom`). Override it at `channels.msteams.accounts.<id>.groupPolicy`; the root schema default takes precedence over `channels.defaults.groupPolicy`.
 - `channels.msteams.groupAllowFrom` controls which senders, static sender access groups, or group/channel conversation IDs can trigger in group chats/channels (falls back to `channels.msteams.allowFrom`). Set it at the root to share it, or override it at `channels.msteams.accounts.<id>.groupAllowFrom`. Conversation IDs can use `19:...@thread.tacv2`, `19:...@thread.v2`, or `19:...@thread.skype`; preserve the exact ID casing. OpenClaw ignores `;messageid=...` suffixes. Conversation IDs never grant personal-DM access.
-- Set `groupPolicy: "open"` to allow any member (still mention-gated by default).
-- To block **all** channels, set `channels.msteams.groupPolicy: "disabled"`.
 
 Example:
 
@@ -66,16 +66,15 @@ Example:
 - Alternatively, deliberately set `groupPolicy: "open"` for broader delegated reads. This also admits **any group sender** (still mention-gated by default), so it is less restrictive than a scoped team/channel route.
 - Direct-operator reads and reads in the current conversation do not require an additional team/channel route.
 - The configure wizard accepts `Team/Channel` entries and stores them for you.
-- On startup, when Graph permissions allow, OpenClaw resolves team/channel allowlist names to IDs, and user allowlist names too when `channels.msteams.dangerouslyAllowNameMatching: true` is set, and logs the mapping. Names that do not resolve stay in your config but are not used for routing. The resolved IDs survive config reloads that leave these allowlists and `dangerouslyAllowNameMatching` unchanged. With [config hot reload](/gateway/configuration/hot-reload#reload-modes) in its default `hybrid` mode, an edit to them applies as written right away and restarts the Teams channel, which resolves the names again; with `gateway.reload.mode: "off"`, edits wait for a manual restart.
+- On startup, when Graph permissions allow, OpenClaw resolves team/channel allowlist names to IDs (and user allowlist names when `channels.msteams.dangerouslyAllowNameMatching: true` is set) and logs the mapping. Names that do not resolve stay in your config but are not used for routing. Editing these allowlists restarts the Teams channel under the default [hot reload](/gateway/configuration/hot-reload#reload-modes) mode; with `gateway.reload.mode: "off"`, edits wait for a manual restart.
 
-With compatible core and Teams versions, verified official npm and ClawHub installations
-can use the existing `read`, `search`, `reactions`, `list-pins`, `member-info`,
-`channel-info`, and `channel-list` actions under these access rules. Agent reads from
-an installed plugin require trusted current Teams conversation and account context.
-Listing a team's channels requires access to the whole team; access to one channel
-does not grant that permission. [Member lookups](/channels/msteams/cards-and-actions#member-info-action)
-retain their standard-channel and current-requester restrictions. Subsequent Graph
-requests and results are rejected when the originating call or plugin loses authority.
+The `read`, `search`, `reactions`, `list-pins`, `member-info`, `channel-info`, and
+`channel-list` actions follow these access rules. With compatible core and Teams
+versions, reads from an installed plugin work for verified official npm and ClawHub
+installations. Listing a team's channels requires
+access to the whole team; access to one channel does not grant that permission.
+[Member lookups](/channels/msteams/cards-and-actions#member-info-action) are limited
+to standard channels and the current requester.
 
 Example:
 
@@ -120,11 +119,9 @@ team/channel allowlists still apply.
 }
 ```
 
-Ownership uses accepted top-level channel posts recorded by the current bot,
-including proactive messages. Replies inside existing threads do not establish
-ownership. Tracking lasts up to 24 hours and is bounded; the newest 1,000 send
-markers survive restarts. Older or untracked roots retain the ordinary mention
-rules. Teams must grant `ChannelMessage.Read.Group` in the app manifest to deliver
+A thread counts as bot-created when its top-level post came from the current bot,
+including proactive messages, within the last 24 hours (the newest 1,000 posts,
+kept across restarts). Older threads retain the ordinary mention rules. Teams must grant `ChannelMessage.Read.Group` in the app manifest to deliver
 messages without an @mention; see [RSC permissions](/channels/msteams/manifest-and-permissions#current-teams-rsc-permissions-manifest).
 
 ## Team and Channel IDs (Common Gotcha)

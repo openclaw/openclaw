@@ -8,11 +8,13 @@ export function createRetryController({
   runParams = {},
   runtime = {},
   fallbackConfigured = false,
+  retryState,
 }: {
   agentDir?: string;
   runParams?: Partial<RetryRunParams>;
   runtime?: Partial<Input["preparedRuntime"]>;
   fallbackConfigured?: boolean;
+  retryState?: Input["retryState"];
 } = {}) {
   const params: RetryRunParams = {
     runId: "run:retry-test",
@@ -24,6 +26,7 @@ export function createRetryController({
     ...runParams,
   };
   return createEmbeddedRunFailoverRetryController({
+    retryState,
     runInput: {
       runParams: params,
       globalLane: "test",

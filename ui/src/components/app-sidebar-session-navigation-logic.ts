@@ -46,6 +46,7 @@ import {
 } from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
+import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
@@ -74,8 +75,6 @@ export function createSidebarSessionRowsComparator(
   let options: SidebarSessionSortOptions | undefined;
   let ownerLabels: Map<string, string | undefined> | undefined;
   return (a, b) => {
-    // An unset agent selection can resolve through navigation itself. Empty
-    // and single-row projections must not ask for sort facts before sorting.
     const input = (options ??= readOptions());
     if (input.sortMode !== "people") {
       return input.sortMode === "updated"
@@ -198,6 +197,7 @@ export function buildSidebarSessionNavigationState(input: {
   });
   const toSidebarSession = (row: SessionRow, isChild = false): SidebarRecentSession => {
     const { active, visuallyActive, hasComposerDraft } = selectionForSession(row);
+    const hasSidebarParent = context && isSidebarSessionChild(row, context);
     const selfUserId = context?.gateway.snapshot.selfUser?.id;
     const isRunVisuallyActive =
       row.archived !== true &&
@@ -215,6 +215,7 @@ export function buildSidebarSessionNavigationState(input: {
       [
         context,
         defaultAgentId,
+        hasSidebarParent,
         selfUserId,
         i18n.getLocale(),
         active,
@@ -262,7 +263,11 @@ export function buildSidebarSessionNavigationState(input: {
           kind: row.kind,
           pinned: row.pinned === true,
           pinnable: isPinnableUiSessionRow(row),
+          hasSidebarParent,
           sidebarRoot: row.sidebarRoot,
+          hasSidebarMoves: Boolean(row.sidebarMoves),
+          sidebarParentKey: row.sidebarParentKey,
+          sidebarParentHidden: row.sidebarParentHidden,
           snoozedUntil: row.snoozedUntil,
           archived: row.archived === true,
           visibility: row.visibility,
@@ -284,7 +289,6 @@ export function buildSidebarSessionNavigationState(input: {
           workSession,
           acpSession: isAcpSessionKey(row.key),
           worktreeId: row.worktree?.id,
-          // A cwd or a prepared session does not prove repository identity.
           workspaceKind: row.worktree ? "worktree" : row.repository ? "checkout" : undefined,
           execNode: row.execNode,
           placementState: row.placement?.state,
@@ -316,6 +320,7 @@ export function buildSidebarSessionNavigationState(input: {
             row.archived === true ? SIDEBAR_SESSION_NO_ATTENTION : input.resolveAttention(row),
           agentStatusNote,
           observerDigest: row.observerDigest,
+          parentSessionKey: row.parentSessionKey,
           spawnedBy: row.spawnedBy,
           forkSource: row.forkSource,
           status: row.status,
@@ -378,12 +383,12 @@ export function restoreSnapshotNavigation(model: SidebarSnapshotModel, selectedK
 
 export function buildReconciledSidebarZone(input: {
   sidebarEntries: readonly string[];
-  rows: SidebarRecentSession[];
+  sessionRows: ReadonlyMap<string, SidebarRecentSession>;
   pluginNavigation: readonly ControlUiRegistration<ControlUiNavigationItem>[];
   pluginTabs: readonly GatewayControlUiPluginTab[] | undefined;
   pendingPlugins?: Pick<SidebarSnapshotModel, "entries" | "plugins"> | null;
 }) {
-  const navigation = input.pluginNavigation;
+  const { pluginNavigation: navigation, sessionRows } = input;
   const occupiedPlacements = new Set(SIDEBAR_NAV_ROUTES.map((route) => `route:${route}`));
   const pluginTabs = new Map<string, SidebarPluginTab>(
     sidebarPluginTabs(input.pluginTabs)
@@ -396,10 +401,8 @@ export function buildReconciledSidebarZone(input: {
       )
       .map((tab) => [pluginTabKey(tab), tab]),
   );
-  const sessionRows = new Map(input.rows.map((row) => [row.key, row]));
   const canonical = sidebarEntriesByKey(input.sidebarEntries);
   const navigationKeys = new Set([...pluginTabs.keys(), ...navigation.map((item) => item.key)]);
-  // Unknown pins stay in preferences. Only resolved destinations render in the live zone.
   const entries = [...canonical.values()].filter((entry) =>
     entry.type === "session"
       ? sessionRows.has(entry.key)
@@ -434,7 +437,6 @@ export function buildReconciledSidebarZone(input: {
   return live;
 }
 
-/** Multiple visible placements share one batch target and live-data owner. */
 export function distinctSidebarSessionRows(
   rows: readonly SidebarRecentSession[],
 ): SidebarRecentSession[] {
@@ -476,7 +478,6 @@ export function handleSidebarSessionRowClick(
   selectSession(session.key);
 }
 
-/** Menus read selection synchronously; the sidebar projection owns publication and parking. */
 export function createSidebarSessionSelection(
   readRows: () => readonly SidebarRecentSession[],
   publish: () => void,
@@ -557,8 +558,6 @@ export function collectKnownSidebarSessionCatalogIds(input: {
   if (input.hasLoaded) {
     return [...input.loadedCatalogIds];
   }
-  // Until the first authoritative list completes, progressive rows are only
-  // a partial view. Preserve stored slots so an unrelated drag cannot erase them.
   const storedCatalogIds = input.sectionOrder.flatMap((sectionId) =>
     sectionId.startsWith("catalog:") ? [sectionId.slice("catalog:".length)] : [],
   );
@@ -571,8 +570,6 @@ export function resolveSidebarMainSessionKey(input: {
   hello: ApplicationContext["gateway"]["snapshot"]["hello"] | undefined;
 }): string {
   const host = { agentsList: input.agentsList, hello: input.hello };
-  // Global-scope gateways advertise the canonical main session as the
-  // literal "global" key; a synthesized agent key would never match it.
   if (isUiGlobalScopeConfigured(host)) {
     return normalizeOptionalString(readSessionDefaults(host)?.mainSessionKey) ?? "global";
   }
@@ -582,7 +579,6 @@ export function resolveSidebarMainSessionKey(input: {
   });
 }
 
-/** Search the projected tree without flattening folded descendant state. */
 export function findSidebarSessionInTree(
   roots: readonly SidebarRecentSession[],
   predicate: (row: SidebarRecentSession) => boolean,
@@ -597,7 +593,6 @@ export function findSidebarSessionInTree(
   return undefined;
 }
 
-/** Selection changes the visible forest, not its membership or folded child activity. */
 export function selectSidebarSessionRows(
   rows: SidebarRecentSession[],
   navigation: SidebarSessionNavigationState,
@@ -684,7 +679,6 @@ export function findProjectedSidebarSession(
   return row ? input.navigationState.toSidebarSession(row) : undefined;
 }
 
-/** Live canonical requests outlive a paginated row, but never supply its old private metadata. */
 export function projectSidebarVisibleMainSession(
   host: {
     mainSessionRow(agentId: string): GatewaySessionRow | null;

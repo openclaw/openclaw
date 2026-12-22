@@ -83,7 +83,6 @@ function scenarioData(scenario: Scenario, now: number) {
       expiresAt: now + 1_800_000,
     },
   };
-  // Yielded on sessions_yield while its own background exec keeps running.
   const backgroundJob: ChildFacts = {
     ...done,
     endedAt: yieldedAt + 10_000,
@@ -200,12 +199,10 @@ async function openScenario(page: Page, scenario: Scenario) {
   const thread = pane.locator(".chat-thread");
   const prompt = thread.getByText(REQUEST, { exact: true });
   await prompt.waitFor();
-  // The pane's own child query answers before the wait can name its sessions.
   await gateway.waitForRequest("sessions.list", { match: { spawnedBy: parent.key } });
   return { pane, thread, prompt };
 }
 
-/** Before/after proof only: set OPENCLAW_UI_E2E_ARTIFACT_DIR to keep the frames. */
 async function capture(page: Page, scope: string, pane: Locator, targets: Locator[]) {
   const parent = process.env.OPENCLAW_UI_E2E_ARTIFACT_DIR?.trim();
   if (!parent) {
@@ -298,12 +295,38 @@ suite.define(() => {
       expect(await thread.getByText("Interrupted", { exact: true }).count()).toBe(0);
       const rule = thread.locator(".chat-handoff-resume");
       const toggle = rule.locator("button[aria-expanded]");
-      // Closed after resume; it opens to the sessions the handoff waited on.
       await toggle.waitFor();
       expect(await toggle.getAttribute("aria-expanded")).toBe("false");
       await toggle.click();
       await rule.locator("li").first().waitFor();
       await capture(page, "resumed", pane, [prompt, toggle, answer]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect
+        .poll(() =>
+          rule.evaluate((node) => {
+            const list = node.querySelector("ul");
+            if (!list) {
+              return false;
+            }
+            const items = [list, ...list.querySelectorAll(".chat-handoff-sessions__status")];
+            return (
+              window.innerWidth === 390 &&
+              items.length === 4 &&
+              items.every((item) => {
+                const { left, right, width, height } = item.getBoundingClientRect();
+                return (
+                  item.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+                  width > 0 &&
+                  height > 0 &&
+                  left >= 0 &&
+                  right <= window.innerWidth
+                );
+              })
+            );
+          }),
+        )
+        .toBe(true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await thread
         .locator(".chat-group.assistant .chat-text p")
         .filter({ hasText: "Something to know before landing" })
@@ -316,11 +339,9 @@ suite.define(() => {
         `${FIRST} Done`,
         `${SECOND} Done`,
       ]);
-      // A remaining paused child does not keep an already resumed parent waiting.
       expect(await thread.getByText("Waiting for subagents", { exact: true }).count()).toBe(0);
       expect(await thread.locator(".chat-notice").count()).toBe(0);
       expect(await thread.textContent()).not.toContain(PRIVATE);
-      // A listed child opens its own session in place.
       await rule.locator("li a", { hasText: SECOND }).click();
       await expect
         .poll(() => new URL(page.url()).pathname)

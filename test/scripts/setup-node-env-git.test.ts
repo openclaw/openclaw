@@ -43,7 +43,6 @@ describe.skipIf(process.platform === "win32")("CI Git capability setup", () => {
 [[ "$*" == --version ]] || exit 129
 echo git version 2.43.0`,
     );
-    shell("apt-get", `echo "Simulated Git PPA index outage: HTTP 503" >&2; exit 100`);
     if (!options.root) {
       shell("sudo", `exec "$@"`);
     }
@@ -77,10 +76,11 @@ printf 'git version 2.47.3\\n' > "$3/usr/lib/git-core/version"`,
       "replacement-git",
       `
 [[ "$*" == "--no-lazy-fetch --version" ]] || exit 129
-cat "$GIT_EXEC_PATH/version"`,
+IFS= read -r version < "$GIT_EXEC_PATH/version"
+printf '%s\\n' "$version"`,
     );
     shell("sha256sum", `exec /usr/bin/shasum -a 256 "$@"`);
-    for (const command of ["env", "bash", "mktemp", "mkdir", "cp", "cat", "rm", "chmod"]) {
+    for (const command of ["bash", "mktemp", "mkdir", "cp", "cat", "rm", "chmod"]) {
       const executable =
         command === "bash"
           ? "/bin/bash"
@@ -90,7 +90,6 @@ cat "$GIT_EXEC_PATH/version"`,
       expect(executable, `fixture command ${command}`).not.toBe("");
       symlinkSync(executable, path.join(bin, command));
     }
-    // Use real checksum validation with synthetic bytes, and never touch the runner /etc.
     writeFileSync(
       path.join(root, helper),
       readFileSync(helper, "utf8")
@@ -121,11 +120,11 @@ cat "$GIT_EXEC_PATH/version"`,
         },
       });
     const nextPath = () => readFileSync(githubPath, "utf8").trim();
-    const runNextStep = () =>
+    const runNextStep = (searchPath = [nextPath(), bin].join(path.delimiter)) =>
       spawnSync("/bin/bash", ["-c", "git --no-lazy-fetch --version"], {
         encoding: "utf8",
         timeout: 5_000,
-        env: { PATH: [nextPath(), bin].join(path.delimiter) },
+        env: { PATH: searchPath },
       });
     return { run, runNextStep, nextPath, runtimeRoot, commands: () => readFileSync(log, "utf8") };
   }
@@ -156,6 +155,17 @@ cat "$GIT_EXEC_PATH/version"`,
     expect(result.status, result.stderr).toBe(0);
     expect(path.dirname(path.dirname(setup.nextPath()))).toBe(setup.runtimeRoot);
     expect(setup.runNextStep().status).toBe(0);
+  });
+
+  it("runs provisioned Git through a symlink on a Git-only PATH", () => {
+    const setup = fixture();
+    const result = setup.run();
+    expect(result.status, result.stderr).toBe(0);
+    const gitOnly = tempDirs.make("openclaw-git-only-");
+    symlinkSync(path.join(setup.nextPath(), "git"), path.join(gitOnly, "git"));
+    const next = setup.runNextStep(gitOnly);
+    expect(next.status, next.stderr).toBe(0);
+    expect(next.stdout).toBe("git version 2.47.3\n");
   });
 
   it("provides capable Git to subsequent Crabbox hydration steps", () => {

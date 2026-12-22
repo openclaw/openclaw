@@ -3,7 +3,7 @@ import { createSessionsHistoryTool } from "./tools/sessions-history-tool.js";
 import { createSessionsListTool } from "./tools/sessions-list-tool.js";
 
 const callGatewayMock = vi.fn();
-let mockConfig: Record<string, unknown> = {};
+let mockConfig: Record<string, unknown>;
 function history(sandboxed?: boolean) {
   return createSessionsHistoryTool({
     agentSessionKey: "main",

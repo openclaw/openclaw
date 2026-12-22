@@ -85,6 +85,17 @@ of assuming the hello roster is a recorded delivery baseline. Reconnects start
 the same way. A reset is also sent when there is no baseline, after a recovery
 RPC, or when encoding a delta would not save bytes.
 
+For Control UI operators with `hello-presence-self` and `presence-deltas`,
+`hello-ok.features.capabilities` advertises `presence-on-demand` independently of
+whether this connection requested it. This keeps the feature revision stable.
+Only a client that also requested `presence-on-demand` for this connection
+starts with a self-only hello and no roster events. If either side did not opt in,
+process the usual stream, including on older Gateways.
+To start events, request `system-presence` with `{ "snapshot": true }` on that socket.
+The first successful reset supplies the current visible roster and becomes the
+delta baseline. Missed events are not replayed. A failed request can be retried;
+an ordinary array read does not start events. Negotiate again on reconnect.
+
 Presence remains best effort with `dropIfSlow`. Each connection retains only
 references to its last sent projected rows and their version. A dropped frame
 invalidates that baseline, so the next presence event is a reset. The baseline
@@ -234,6 +245,21 @@ sessions do not passively receive session content
 Each client connection keeps its own per-client sequence number, so broadcasts
 stay monotonically ordered on that socket even when different clients see
 different scope-filtered subsets of the event stream.
+
+### Legacy node chat streams
+
+New chat clients should use the operator connection and
+`sessions.messages.subscribe`. A legacy node can send `chat.subscribe` through
+`node.event` only while an operator connection on the same device can read the
+requested session. The Gateway checks that reader again before sending queued
+content. A stored operator credential alone does not authorize the stream.
+
+After the operator reconnects, legacy clients should repeat `chat.subscribe`
+automatically and refresh history through an authorized operator request. A
+retryable `UNAVAILABLE` response means the node connection or pairing could not
+be verified; retry after reconnecting. `FORBIDDEN` means the companion needs
+session read access. Repeating an authorized subscription preserves pending
+deliveries for its original reader.
 
 ### Optional live tool output
 

@@ -24,6 +24,7 @@ import {
   type ToolTurnHandoffRow,
 } from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import { CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME } from "./code-mode-control-tools.js";
 import type {
   CodeModeExecutorContinuation,
@@ -34,7 +35,6 @@ import type { CodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import { CodeModeProgramDataInbox, type CodeModeReplyLease } from "./code-mode-program-data.js";
 import { createCodeModeResultsAccess } from "./code-mode-results.js";
 import type {
-  CodeModeConfig,
   CodeModeSettlementMode,
   PendingBridgeRequest,
   SettledBridgeRequest,
@@ -42,6 +42,7 @@ import type {
 import { createCodeModeSessionStoreAccess } from "./code-mode-session-store.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
 import type { ToolSearchRuntime } from "./tool-search-runtime.js";
+import { trackInFlightExecWork } from "./tool-search-scheduling.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
@@ -99,7 +100,6 @@ let activeRunReservations = 0;
 let nextPendingBridgeSettlementSequence = 0;
 let activeRunExpiryTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Catalog ownership spans worker legs and continuations; parking never closes the cell. */
 export function createCodeModeRunOwner(
   ctx: ToolSearchToolContext,
   config: CodeModeConfig,
@@ -108,13 +108,10 @@ export function createCodeModeRunOwner(
 ) {
   let required = initialRequired;
   const inbox = new CodeModeProgramDataInbox(config);
-  // A parked cell still owns pending calls and their output. Re-admission waits
-  // for its final exec/wait result rather than stranding or replaying that work.
   const releaseRuntimeRefresh = captureAgentPluginRuntimeRefresh().hold();
   const runId = `cm_${randomUUID()}`;
   const handoffRow: ToolTurnHandoffRow = {};
   const closed = new AbortController();
-  // Observe approvals for the entire cell, including parked gaps.
   const approvalWait = observeAgentRunApprovalWait(ctx);
   const signal = ctx.abortSignal
     ? AbortSignal.any([closed.signal, ctx.abortSignal])
@@ -171,7 +168,6 @@ export function createCodeModeRunOwner(
     }
     const completion = createDeferredCore();
     closing = completion.promise;
-    // Event callbacks cannot await close; keep failures visible and owned for shutdown.
     void closing.catch((error: unknown) => {
       log.error("Code Mode cleanup failed", {
         runId,
@@ -189,8 +185,6 @@ export function createCodeModeRunOwner(
       sessionStore?.close();
       const parked = activeRuns.get(runId);
       if (parked?.owner === owner) {
-        // A handoff accepted between observers closes its worker and tools now,
-        // but its authenticated receipt still belongs to the next wait.
         if (readToolTurnHandoff(reason)?.row !== handoffRow || resumingRunIds.has(runId)) {
           activeRuns.delete(runId);
         }
@@ -198,7 +192,6 @@ export function createCodeModeRunOwner(
       }
       scheduleActiveRunExpiry();
     }
-    // Retry only already failed resources; a failure in this attempt stays owned for the next close.
     for (const failed of cleanupFailures.keys()) {
       void disposeContinuation(failed);
     }
@@ -209,7 +202,6 @@ export function createCodeModeRunOwner(
     }
     void Promise.resolve()
       .then(async () => {
-        // Abort revokes dispatch immediately, but a worker can return its parked handle later.
         await Promise.allSettled(executions);
         while (disposals.size) {
           await Promise.allSettled(disposals.values());
@@ -288,7 +280,6 @@ export function createCodeModeRunOwner(
       const combined = callSignal ? AbortSignal.any([signal, callSignal]) : signal;
       const release = () => combined.removeEventListener("abort", onAbort);
       const onAbort = () => {
-        // A completed observer cannot cancel a later wait on this same cell.
         if (releaseCall === release) {
           void close(combined.reason);
         }
@@ -298,7 +289,6 @@ export function createCodeModeRunOwner(
       if (combined.aborted) {
         onAbort();
       }
-      // Pending work follows the cell, not an observer replaced by a later wait.
       return signal;
     },
   };
@@ -311,8 +301,6 @@ export function createCodeModeRunOwner(
   return owner;
 }
 
-// One unreferenced timer owns parked continuations even when no later exec or wait
-// arrives; otherwise expired runs keep their VM bytes and live tool calls.
 function scheduleActiveRunExpiry(): void {
   if (activeRunExpiryTimer) {
     clearTimeout(activeRunExpiryTimer);
@@ -341,7 +329,6 @@ function scheduleActiveRunExpiry(): void {
 export function removeExpiredRuns(now = Math.floor(performance.now())): void {
   for (const [runId, state] of activeRuns) {
     if (!isFutureDateTimestampMs(state.expiresAt, { nowMs: now })) {
-      // Parked collectors extend idle TTL, bounded so a lost terminal event cannot pin all slots.
       if (
         state.pending?.some((entry) => entry.method === "agentWait" && !entry.settled) &&
         state.agentWaitRetainUntil !== undefined &&
@@ -369,7 +356,6 @@ function disposeCodeModeRun(runId: string): void {
   scheduleActiveRunExpiry();
 }
 
-/** Cancel every cell before its Gateway-owned runtimes disappear. */
 export async function disposeAllCodeModeRuns(): Promise<void> {
   const closing = [...liveRunOwners].map((owner) => owner.close());
   activeRuns.clear();
@@ -379,7 +365,6 @@ export async function disposeAllCodeModeRuns(): Promise<void> {
   throwSettledAggregate(results, "Code Mode runs failed to close");
 }
 
-/** Abort each bridge call whose result has not already reached its guest. */
 export function cancelPendingBridgeStates(pending: readonly PendingBridgeState[]): void {
   for (const entry of pending) {
     if (entry.settled) {
@@ -390,7 +375,6 @@ export function cancelPendingBridgeStates(pending: readonly PendingBridgeState[]
   }
 }
 
-/** Apply restored-guest cancellation to the parent-owned host operations. */
 export function cancelPendingBridgeStatesById(
   pending: PendingBridgeState[],
   canceledRequestIds: readonly string[],
@@ -401,15 +385,12 @@ export function cancelPendingBridgeStatesById(
   const canceled = new Set(canceledRequestIds);
   const discarded = pending.filter((entry) => canceled.has(entry.id));
   cancelPendingBridgeStates(discarded);
-  // The guest removed these requests; no cancellation reply will be delivered.
-  // Keep ordinary cancellation catchable, but release guest-discarded leases now.
   for (const entry of discarded) {
     entry.reply.release();
   }
   pending.splice(0, pending.length, ...pending.filter((entry) => !canceled.has(entry.id)));
 }
 
-/** Deliver bridge responses in actual settlement order, not request order. */
 export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]) {
   const settled = pending
     .filter((entry) => entry.settled)
@@ -437,7 +418,6 @@ export function takeSettledBridgeRequests(pending: readonly PendingBridgeState[]
   }
 }
 
-/** Keep every dispatched bridge call required until its guest has received the result. */
 export function pendingBridgeStatesForSettlement(
   pending: readonly PendingBridgeState[],
   settlementMode: CodeModeSettlementMode,
@@ -449,7 +429,6 @@ export function pendingBridgeStatesForSettlement(
   return pending.filter((entry) => requiredRequestIds.has(entry.id));
 }
 
-/** Await the shared guest frontier without guessing native Promise ownership. */
 export function waitForPendingBridgeSettlement(
   pending: readonly PendingBridgeState[],
   settlementMode: CodeModeSettlementMode,
@@ -458,8 +437,6 @@ export function waitForPendingBridgeSettlement(
 ): Promise<void> {
   const required = pendingBridgeStatesForSettlement(pending, settlementMode);
   const outstanding = required.filter((entry) => !entry.settled);
-  // Workers reject hostless pending guests; headless execution also validates
-  // the frontier before reaching this shared settlement helper.
   if (
     signal?.aborted ||
     outstanding.length === 0 ||
@@ -467,8 +444,6 @@ export function waitForPendingBridgeSettlement(
   ) {
     return Promise.resolve();
   }
-  // A cell serializes guest frontiers and rejects concurrent waits. Retain only
-  // its current observer: Promise.race retains a reaction per losing frontier.
   return new Promise<void>((resolve) => {
     const releaseAwaiting = registerAwaiting?.(() => {
       const now = Date.now();
@@ -522,8 +497,6 @@ export function reserveActiveRunSlot(ownedRunId?: string): () => void {
     activeRuns.delete(ownedRunId);
     scheduleActiveRunExpiry();
   }
-  // Resume transfers an existing slot without exposing a free capacity window
-  // to concurrent exec calls or rejecting its own run at the global limit.
   activeRunReservations += 1;
   let released = false;
   return () => {
@@ -546,15 +519,10 @@ export function createPendingBridgeStates(
 ): PendingBridgeState[] {
   const deadline = performance.now() + params.remainingMs;
   const recordSearchDiscovery = params.ctx.catalogRef?.recordSearchDiscovery;
-  // Pending siblings retain dispatch context, never the original request batch.
   return pendingRequests.map((request) => {
-    // Bridge calls start while the guest is parked. The wait tool delivers
-    // settled values to the same continuation without replaying host actions.
     const reply = params.inbox.createReply(request.id);
     const abortController = new AbortController();
     const signal = abortController.signal;
-    // Relay only while pending: closing a finished cell must not cancel an
-    // external operation whose result was already delivered to its guest.
     const onAbort = () => {
       reply.cancel();
       abortController.abort(params.signal.reason);
@@ -564,7 +532,6 @@ export function createPendingBridgeStates(
       onAbort();
     }
     if (params.bridgeDispatch.catalogCalls !== undefined) {
-      // Each of these dispatches is owned by exactly one nested tool lifecycle.
       if (["callValue", "skillsRead", "skillsSearch"].includes(request.method)) {
         params.bridgeDispatch.catalogCalls++;
       } else {
@@ -593,22 +560,25 @@ export function createPendingBridgeStates(
       onDeadline: (deadlineAtMs: number) =>
         liveness.run(() => recordDiagnosticToolExecutionDeadline(deadlineAtMs)),
     };
-    // Observe nested execution deadlines without publishing a new watchdog allowance.
     const liveness = createDiagnosticToolExecutionLiveness(signal, undefined, (view) => {
       state.liveness = view;
     });
-    const bridgeCall = liveness.run(() =>
-      loadCodeModeBridge().then(({ runBridgeRequest }) => {
-        // Cold loading consumes the existing call budget rather than extending it.
-        const remainingMs = deadline - performance.now();
-        if (remainingMs <= 0) {
-          throw new Error("interrupted");
-        }
-        return runBridgeRequest({ ...bridgeParams, remainingMs });
-      }),
-    );
+    const invokeBridge = () =>
+      liveness.run(() =>
+        loadCodeModeBridge().then(({ runBridgeRequest }) => {
+          const remainingMs = deadline - performance.now();
+          if (remainingMs <= 0) {
+            throw new Error("interrupted");
+          }
+          return runBridgeRequest({ ...bridgeParams, remainingMs });
+        }),
+      );
+    const isExec =
+      request.method === "callValue" &&
+      typeof request.args[0] === "string" &&
+      params.catalogProjection.byCallableName.get(request.args[0])?.id === "openclaw:core:exec";
+    const bridgeCall = isExec ? trackInFlightExecWork(invokeBridge) : invokeBridge();
     const completion = raceWithAbortSignal(bridgeCall, signal).catch(() => {
-      // Canceled leases are fenced; this cannot retain an arbitrary abort reason.
       reply.settle(false, BRIDGE_CLOSED_MESSAGE);
     });
     const state: PendingBridgeState = {
@@ -653,7 +623,6 @@ export function createPendingBridgeStates(
       state.settledSequence = ++nextPendingBridgeSettlementSequence;
       state.settled = true;
       state.cancel = undefined;
-      // Only the response is needed until guest replay; live calls keep their own request.
       state.args = [];
       if (state.method === "agentWait" && params.activeRunId) {
         const active = activeRuns.get(params.activeRunId);
@@ -722,11 +691,8 @@ export function storeSuspendedRun(
     {},
     params.runtime.hasNetworkContent(),
   );
-  // A result that cannot expose its continuation must not leave an unreachable parked cell.
   activeRuns.set(runId, state);
   scheduleActiveRunExpiry();
-  // Successful observers can close before the next wait. Parked work remains
-  // owned by the parent run, catalog and expiry, not that completed call.
   params.owner.releaseCall();
   return result;
 }
@@ -755,8 +721,6 @@ function codeModeWaitingReason(pending: readonly PendingBridgeState[]): "pending
 }
 
 function pendingToolCalls(pending: readonly PendingBridgeState[]) {
-  // Settled calls remain in continuations until the guest consumes their response,
-  // but they must not be advertised as outstanding work to exec or wait.
   return pending
     .filter((entry) => !entry.settled)
     .map((entry) => ({ id: entry.id, method: entry.method }));

@@ -65,6 +65,37 @@ struct ChatReadingPositionTests {
         }
     }
 
+    @Test func `a second answer does not take the reader away from the first`() {
+        var policy = ChatReadingPolicy()
+        let id = UUID()
+        var paragraph = Self.row(.answerBlock(run: "run", block: "opening"), y: 1100)
+        paragraph.answerMessageID = id
+        paragraph.answerTop = 900
+        let geometry = Self.geometry(offset: 1000, content: 3000)
+        policy.readerSettled(geometry, topRow: paragraph)
+        let original = Self.row(.cell(.row(id)), y: 920)
+        let next = Self.row(.answer("run"), y: 1300)
+        #expect(Self.layout(&policy, geometry, rows: [original, next]) == ChatReadingWrite(y: 1020, reason: .anchor))
+        #expect(policy.anchor?.key == original.key)
+
+        let unrelated = policy.resumeAnswer("run", id: UUID())
+        #expect(!unrelated)
+        let resumed = policy.resumeAnswer("run", id: id)
+        #expect(resumed)
+        #expect(policy.anchor?.answerMessageID == id)
+        let repeated = policy.resumeAnswer("run", id: id)
+        #expect(!repeated)
+        let corrected = Self.geometry(offset: 1020, content: 3000)
+        var again = Self.row(.answer("run"), y: 940)
+        again.answerMessageID = id
+        #expect(Self.layout(&policy, corrected, rows: [again]) == ChatReadingWrite(y: 1040, reason: .anchor))
+
+        policy.readerSettled(corrected, topRow: original)
+        policy.olderPageWillPrepend(corrected, rows: [original])
+        let prepending = policy.resumeAnswer("run", id: id)
+        #expect(!prepending)
+    }
+
     @Test func `following never fights the reader's finger or fling`() {
         var policy = ChatReadingPolicy()
         #expect(Self.layout(&policy, Self.geometry(offset: 100, content: 1100), interacting: true) == nil)
@@ -162,6 +193,31 @@ struct ChatReadingPositionTests {
         let after = Self.row(key, y: 3016)
         let landed = Self.layout(&policy, Self.geometry(offset: 427, content: 6766), rows: [after])
         #expect(landed.map { after.frame.minY - $0.y } == before.frame.minY - 1173)
+    }
+
+    @Test(arguments: [44.0, 105.333])
+    func cachedLastPageHoldsReadingPositionAtTop(removed: CGFloat) {
+        var policy = ChatReadingPolicy()
+        policy.setMode(nil)
+        let key = Self.key()
+        let before = Self.row(key, y: 300)
+        policy.olderPageWillPrepend(Self.geometry(offset: 0, content: 6000), rows: [before], finishesCachedPage: true)
+        let after = Self.row(key, y: before.frame.minY - removed)
+        let write = Self.layout(&policy, Self.geometry(offset: 0, content: 6000 - removed), rows: [after])
+        #expect(abs((write?.y ?? 0) + removed) < 0.001)
+        #expect(abs(policy.cachedPageTopRoom - removed) < 0.001)
+        var duringDrag = ChatReadingGeometry(offsetY: -removed - 100, contentHeight: 6000 - removed,
+                                             viewportHeight: 600, insetTop: 100 + removed, insetBottom: 0,
+                                             roomTop: removed)
+        let releasedAtRest = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(!releasedAtRest)
+        duringDrag.offsetY = -101
+        let releasedInsideRoom = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(!releasedInsideRoom)
+        duringDrag.offsetY = -100
+        let releasedAtBoundary = policy.releaseCachedPageRoomIfPastTop(duringDrag)
+        #expect(releasedAtBoundary)
+        #expect(policy.cachedPageTopRoom == 0)
     }
 
     @Test func `a rested prepend follows 438 points of late growth above the keyed row`() {
@@ -723,6 +779,27 @@ struct ChatReadingPositionTests {
             Self.geometry(offset: 1100, content: 2620),
             interacting: true,
             rows: [final]) == nil)
+    }
+
+    @Test func `the same saved message becomes the answer without moving the reader`() {
+        let id = UUID()
+        let geometry = Self.geometry(offset: 400, content: 2000)
+        let original = Self.row(.cell(.row(id)), y: 510)
+        var policy = ChatReadingPolicy()
+        policy.readerSettled(geometry, topRow: original)
+        let unrelated = policy.resumeAnswer("run", id: UUID())
+        #expect(!unrelated)
+        let resumed = policy.resumeAnswer("run", id: id)
+        #expect(resumed)
+        let repeated = policy.resumeAnswer("run", id: id)
+        #expect(!repeated)
+        let moved = Self.row(.answer("run"), y: 635)
+        #expect(Self.layout(&policy, geometry, rows: [moved]) == ChatReadingWrite(y: 525, reason: .anchor))
+
+        policy.readerSettled(geometry, topRow: original)
+        policy.olderPageWillPrepend(geometry, rows: [original])
+        let prepending = policy.resumeAnswer("run", id: id)
+        #expect(!prepending)
     }
 
     @Test func `a held row that leaves the List re-anchors without moving`() {

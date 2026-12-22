@@ -175,7 +175,6 @@ it("rejects oversized value and exec replies without returning partial secrets",
     for (let index = 0; index < 512; index++) {
       insert.run(`BUDGET_${index}`, value);
     }
-    // An older/corrupt writer can leave a value above the current write limit.
     insert.run("OVERSIZED_VALUE", `${value}x`);
     db.exec("COMMIT");
   } catch (error) {

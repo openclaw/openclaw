@@ -33,6 +33,7 @@ type CodexBootstrapFile = Awaited<
 export type CodexWorkspaceBootstrapContext = {
   bootstrapFiles: CodexBootstrapFile[];
   contextFiles: EmbeddedContextFile[];
+  projectPath?: (filePath: string) => string;
   promptContextFiles?: EmbeddedContextFile[];
   threadDeveloperInstructionFiles?: EmbeddedContextFile[];
   personaFiles?: EmbeddedContextFile[];
@@ -48,7 +49,6 @@ export type CodexWorkspaceBootstrapContext = {
   sessionProjectGuidance?: string;
 };
 
-/** A child baseline reads the bounded workspace snapshot without invoking admission hooks. */
 export async function prepareCodexWorkspaceDeveloperInstructions(params: {
   config: CodexRunAttemptParams["config"];
   agentId: string;
@@ -77,6 +77,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
   sessionKey: string;
   sessionAgentId: string;
   tools: readonly CodexDynamicToolSpec[];
+  nativeFileTools: readonly string[];
   ringZeroActive: boolean;
   sandboxed?: boolean;
 }): Promise<CodexWorkspaceBootstrapContext> {
@@ -107,6 +108,12 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       workspaceDir: promptWorkspace,
       toolNames: availableToolNames,
     });
+    const projectPath = (filePath: string) =>
+      remapCodexContextFilePath({
+        filePath,
+        sourceWorkspaceDir: params.resolvedWorkspace,
+        targetWorkspaceDir: promptWorkspace,
+      });
     const prepared = await prepareAgentWorkspaceContext({
       scope: "full",
       workspaceDir: params.resolvedWorkspace,
@@ -124,18 +131,12 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
         embeddedAgentLog.warn("failed to prepare codex memory recall instructions", { error }),
       memoryTools: injectOpenClawContext
         ? {
-            toolNames: [...availableToolNames],
+            toolNames: [...availableToolNames, ...params.nativeFileTools],
             citationsMode: params.params.config?.memory?.citations,
             sandboxed: params.sandboxed,
           }
         : undefined,
-      projectPath: (filePath) =>
-        remapCodexContextFilePath({
-          filePath,
-          sourceWorkspaceDir: params.resolvedWorkspace,
-          targetWorkspaceDir: promptWorkspace,
-        }),
-      nativeProjectDocBasenames: CODEX_NATIVE_PROJECT_DOC_BASENAMES,
+      projectPath,
       contextFileOrder: CODEX_BOOTSTRAP_CONTEXT_ORDER,
       promptMemoryWorkspaceDir: params.effectiveWorkspace,
     });
@@ -155,6 +156,7 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       bootstrapFiles,
       contextFiles,
       promptContextFiles,
+      projectPath,
       threadDeveloperInstructionFiles,
       personaFiles,
       memoryReferenceFiles,
@@ -162,7 +164,6 @@ export async function buildCodexWorkspaceBootstrapContext(params: {
       memoryToolNames,
       memoryToolRouted,
       promptContext: renderCodexWorkspaceBootstrapPromptContext(promptContextFiles),
-      // Keep the last delivered instructions only when the current file is empty or missing.
       threadDeveloperInstructions: includeAgentWorkspaceInstructions
         ? instructionSnapshot.instructions || params.agentWorkspaceDeveloperInstructions || ""
         : undefined,
@@ -257,10 +258,6 @@ function renderCodexMemoryToolSearchBridge(toolNames: readonly string[]): string
   return `Codex may expose ${memoryToolNames.join(" and ")} as deferred tools. When the memory guidance above calls for memory recall, use an already-loaded memory tool directly. If the needed memory tool is deferred and not currently callable, use \`tool_search\` to load it, then call that memory tool.`;
 }
 
-/**
- * Remaps bootstrap file paths from the resolved workspace to the effective Codex
- * workspace while preserving platform path separators.
- */
 function remapCodexContextFilePath(params: {
   filePath: string;
   sourceWorkspaceDir: string;

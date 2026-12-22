@@ -38,7 +38,6 @@ function rawRequest(url: string, options: RequestOptions) {
     upload.once("close", resolve);
   });
   upload.on("error", reply.reject);
-  // Truncated uploads deliberately abort without consuming a response.
   void reply.promise.catch(() => undefined);
   servers.push({
     close: async () => {

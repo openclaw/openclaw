@@ -118,6 +118,22 @@ describe("Code Mode nodes", () => {
 
   afterEach(() => support.resetCodeModeTestState());
 
+  it("warns for discarded node invocations but not lookups", async () => {
+    const lookup = await runUntilCompleted(`await nodes.list(); await nodes.get("Desk");`);
+    expect(lookup.status).toBe("completed");
+    expect(lookup.warnings).toBeUndefined();
+    const result = await runUntilCompleted(
+      `const node = await nodes.get("Desk"); await node.invoke("device.status");`,
+    );
+    expect(
+      gatewayMocks.callGatewayTool.mock.calls.filter(([method]) => method === "node.invoke"),
+    ).toHaveLength(1);
+    expect(result).toMatchObject({
+      status: "completed",
+      warnings: [expect.stringContaining("Check for effects before retrying")],
+    });
+  });
+
   it("lists nodes and invokes typed handles", async () => {
     const harness = createHarness();
     const details = await runUntilCompleted(

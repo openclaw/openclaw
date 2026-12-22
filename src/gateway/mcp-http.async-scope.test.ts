@@ -9,6 +9,7 @@ import {
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
 } from "../agents/cron-creator-authority-context.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import {
   getGatewayToolCallerIdentity as getToolCaller,
   withGatewayToolCallerIdentity as withToolCaller,
@@ -154,9 +155,10 @@ it("serves fresh request scopes after its replacement creator closes", async () 
   await creator.drain();
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
   expect(await callTool()).toMatchObject({ result: { ...completed, isError: false } });
-  expect(resolveTools).toHaveBeenCalledTimes(1);
-  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false]);
+  expect(resolveTools).toHaveBeenCalledTimes(2);
+  expect(constructionScopes.map((signal) => signal?.aborted)).toEqual([false, false]);
   expect(executionScopes.map((signal) => signal?.aborted)).toEqual([true, true]);
+  expect(constructionScopes[1]).toBe(constructionScopes[0]);
   expect(new Set([creator.signal, ...constructionScopes, ...executionScopes]).size).toBe(4);
   await closeMcpLoopbackServer();
   expect(constructionScopes[0]?.aborted).toBe(true);
@@ -164,7 +166,6 @@ it("serves fresh request scopes after its replacement creator closes", async () 
 
 it("keeps Gateway readers while shedding the starting turn's async stores", async () => {
   const { session, receipt } = createFirstTurnContextFixture();
-  // Stands in for turn-local stores this listener does not name explicitly.
   const turnLocal = new AsyncLocalStorage<string>();
   const readers = createSqliteReadOnlyWorkerScope();
   const readerContext = readers.run(() => readOnlyWorkerScope.getStore());
@@ -227,7 +228,6 @@ it("keeps each CLI grant's own ceiling for an admin dispatch after a write-only 
       content: [{ type: "text", text: result.ok ? "admin-dispatched" : result.error?.message }],
     };
   });
-  // A write-only restart-recovery run starts the listener with its operator authority.
   await withGatewayScope(scopeFor(writeOnly), () =>
     withOperatorAuthority({ scopes: ["operator.write"] }, ensureMcpLoopbackServer),
   );
@@ -266,13 +266,11 @@ it("keeps each CLI grant's own ceiling for an admin dispatch after a write-only 
 });
 
 it("joins accepted tool cleanup without closing a replacement listener", async () => {
-  const releaseCleanup = createDeferred();
-  const cleanupStarted = createDeferred();
+  const cleanupGate = createEnteredGate();
   let cleanup: Promise<unknown> | undefined;
   execute.mockImplementationOnce(() => {
     cleanup = trackAsyncWork(async () => {
-      cleanupStarted.resolve();
-      await releaseCleanup.promise;
+      await cleanupGate.hold();
       return trackAsyncWork(() => completed);
     });
     return completed;
@@ -282,19 +280,19 @@ it("joins accepted tool cleanup without closing a replacement listener", async (
   let closing: Promise<void> | undefined;
   try {
     expect(await callTool()).toMatchObject({ result: { isError: false } });
-    await cleanupStarted.promise;
+    await cleanupGate.entered;
     closing = closeMcpLoopbackServer().then(() => {
       closed = true;
     });
     await ensureMcpLoopbackServer();
     expect(await callTool()).toMatchObject({ result: { isError: false } });
     expect(closed).toBe(false);
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await closing;
     await expect(cleanup).resolves.toEqual(completed);
     expect(await callTool()).toMatchObject({ result: { isError: false } });
   } finally {
-    releaseCleanup.resolve();
+    cleanupGate.release();
     await cleanup;
     await closing;
   }
@@ -305,7 +303,6 @@ describe("MCP HTTP keepalive", () => {
   beforeEach(async () => {
     execute.mockReset();
     resolveTools.mockImplementation(() => mcp.probeTools("wait_probe", execute));
-    // Keep real network I/O and deadlines; only advance the heartbeat intervals.
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     await ensureMcpLoopbackServer();
     const runtime = mcp.runtime();
@@ -363,15 +360,13 @@ describe("MCP HTTP keepalive", () => {
   it.each(["success", "serialization-error", "notification"])(
     "keeps pending calls alive without writing notification bodies: %s",
     async (outcome) => {
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const block = {
         ...heartbeatResult.content[0],
         ...(outcome === "serialization-error" ? { _meta: { invalid: 1n } } : {}),
       };
       execute.mockImplementation(async () => {
-        entered.resolve();
-        await release.promise;
+        await enteredGate.hold();
         return { content: [block] };
       });
       const serverTimers = vi.getTimerCount();
@@ -379,11 +374,11 @@ describe("MCP HTTP keepalive", () => {
       const responsePromise = send("POST", outcome === "notification" ? notification : toolCall);
       let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        await within(entered.promise);
+        await within(enteredGate.entered);
         if (outcome === "notification") {
           expect(vi.getTimerCount()).toBe(serverTimers);
           await vi.advanceTimersByTimeAsync(60_000);
-          release.resolve();
+          enteredGate.release();
           const response = await within(responsePromise);
           expect(response.status).toBe(202);
           expect(response.headers.get("connection")).toBe("close");
@@ -402,7 +397,7 @@ describe("MCP HTTP keepalive", () => {
         await vi.advanceTimersByTimeAsync(30_000);
         body += await readText(reader);
         expect(body.trim()).toBe("");
-        release.resolve();
+        enteredGate.release();
         const activeReader = reader;
         body += await drain(() => within(activeReader.read()));
         expect(JSON.parse(body)).toEqual({
@@ -415,7 +410,7 @@ describe("MCP HTTP keepalive", () => {
         expect(execute).toHaveBeenCalledOnce();
         expect(vi.getTimerCount()).toBe(serverTimers);
       } finally {
-        release.resolve();
+        enteredGate.release();
         if (reader) {
           await reader.cancel();
         } else if (outcome !== "notification") {
@@ -500,7 +495,6 @@ it("carries the CLI run's selected model to its tools, so a spawn's completion w
   admissions.push(admission);
   const admittedRunContext = await admission.admit("gateway", runId);
   const requesterModel = { provider: "test-cli", model: "model-b" };
-  // subagent-registry-run-launch records exactly this value as the child's producing run model.
   const seen: unknown[] = [];
   execute.mockImplementation(() => {
     seen.push(getToolCaller()?.sessionEventModel);

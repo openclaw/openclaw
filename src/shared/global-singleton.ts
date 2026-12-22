@@ -1,7 +1,3 @@
-/**
- * Process-local singleton helpers for registries, caches, and SDK-visible shared state.
- * Keys must be symbols so unrelated modules cannot collide on `globalThis` property names.
- */
 const GLOBAL_SINGLETON_RESETS_KEY = Symbol.for("openclaw.globalSingletonLifecycleResets");
 
 type GlobalSingletonLifecycle =
@@ -27,19 +23,16 @@ function resolveGlobalSingletonResetRegistry(): Map<symbol, RegisteredGlobalSing
   return created;
 }
 
-/** Observe an existing owner's state without initializing it or registering cleanup. */
 export function readGlobalSingleton(key: symbol): unknown {
   // SAFETY: Singleton slots are symbol-keyed properties owned by this registry.
   const globalStore = globalThis as Record<PropertyKey, unknown>;
   return Object.hasOwn(globalStore, key) ? globalStore[key] : undefined;
 }
 
-/** Run an existing owner's cleanup without importing or initializing that owner. */
 export async function resetGlobalSingletonLifecycleState(key: symbol): Promise<void> {
   await resolveGlobalSingletonResetRegistry().get(key)?.reset();
 }
 
-/** Resolves a process-local singleton for caches and registries that tolerate helper lookup. */
 export function resolveGlobalSingleton<T>(
   key: symbol,
   create: () => T,
@@ -55,8 +48,6 @@ export function resolveGlobalSingleton<T>(
     globalStore[key] = value;
   }
   if (reset) {
-    // Rent: duplicated runtime chunks share both the slot and its lifecycle owner.
-    // Keep the callback registered across restarts and reset the shared value in place.
     resolveGlobalSingletonResetRegistry().set(key, {
       lifecycle,
       reset: () => reset(value),
@@ -65,7 +56,6 @@ export function resolveGlobalSingleton<T>(
   return value;
 }
 
-/** Resolves a process-local Map singleton for keyed caches backed by globalThis. */
 export function resolveGlobalMap<TKey, TValue>(
   key: symbol,
   reset?: GlobalSingletonLifecycle | GlobalSingletonReset<Map<TKey, TValue>>,
@@ -79,7 +69,6 @@ export function resolveGlobalMap<TKey, TValue>(
   );
 }
 
-/** Resolves a lifecycle-owned process-local Set singleton. */
 export function resolveGlobalSet<T>(key: symbol, lifecycle: GlobalSingletonLifecycle): Set<T> {
   return resolveGlobalSingleton(
     key,
@@ -89,7 +78,6 @@ export function resolveGlobalSet<T>(key: symbol, lifecycle: GlobalSingletonLifec
   );
 }
 
-/** Resets every opt-in singleton while preserving shared object identity for the next lifecycle. */
 export async function drainGlobalSingletonLifecycleState(
   event: "close" | "plugin-registry" | "restart" | "shared-state" = "close",
   options: {
@@ -116,7 +104,6 @@ export async function drainGlobalSingletonLifecycleState(
       );
     },
   );
-  // Execution owners join their workers before the shared native supervisor checks custody.
   const phases = [
     resets.filter(([, { lifecycle }]) => lifecycle !== "native-workers"),
     resets.filter(([, { lifecycle }]) => lifecycle === "native-workers"),

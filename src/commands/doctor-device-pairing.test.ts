@@ -28,6 +28,7 @@ import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-d
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { withTempDir } from "../test-utils/temp-dir.js";
+import { expectText } from "../test-utils/text-assertions.js";
 
 const callGatewayMock = vi.hoisted(() => vi.fn());
 
@@ -258,8 +259,7 @@ describe("collectDevicePairingHealthFindings", () => {
 
       expect(findings).toHaveLength(1);
       const message = findings.map((finding) => finding.message).join("\n");
-      expect(message).toContain("stale device-token pattern");
-      expect(message).toContain("openclaw devices rotate");
+      expectText(message, ["stale device-token pattern", "openclaw devices rotate"]);
     });
   });
 
@@ -370,10 +370,7 @@ describe("collectDevicePairingHealthFindings", () => {
       expect.objectContaining({ method: "device.pair.list", sharedStateMode: "read-only" }),
     );
     expect(findings).toHaveLength(1);
-    expect(message).toContain("req-gateway-1");
-    expect(message).toContain("bad\\nname");
-    expect(message).not.toContain("\u001b");
-    expect(message).not.toContain("control-ui\tclient");
+    expectText(message, ["req-gateway-1", "bad\\nname"], ["\u001b", "control-ui\tclient"]);
   });
 
   it("quotes untrusted device pairing fields in suggested commands", async () => {

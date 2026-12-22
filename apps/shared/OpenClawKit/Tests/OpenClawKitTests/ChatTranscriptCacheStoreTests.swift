@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import OpenClawKit
+import os
 import SQLite3
 import Testing
 @testable import OpenClawChatUI
@@ -82,6 +83,18 @@ private struct CacheMessageRowProbe: Sendable {
     let position: Int
     let idempotencyKey: String?
     let payloadJSON: String
+}
+
+private final class TranscriptDecodeWork: NSObject, NSCacheDelegate, Sendable {
+    let counts = OSAllocatedUnfairLock(initialState: (decoded: 0, evicted: 0))
+
+    var requiredDecodes: ClosedRange<Int> {
+        self.counts.withLock { ($0.decoded - $0.evicted)...$0.decoded }
+    }
+
+    func cache(_: NSCache<AnyObject, AnyObject>, willEvictObject _: Any) {
+        self.counts.withLock { $0.evicted += 1 }
+    }
 }
 
 private final class OutboxReadCounter: @unchecked Sendable {
@@ -241,14 +254,14 @@ extension OpenClawChatSQLiteTranscriptCache {
 }
 
 final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked Sendable {
-    @Test func `one installation owns exactly the two named databases`() throws {
+    @Test func `one installation owns exactly the named databases`() throws {
         let sqliteFiles = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             .filter { $0.hasSuffix(".sqlite") }
             .sorted()
-        #expect(sqliteFiles == ["client-state.sqlite", "gateway-cache.sqlite"])
+        #expect(sqliteFiles == ["client-state.sqlite", "gateway-cache.sqlite", "gateway-history-pages.sqlite"])
     }
 
-    @Test func `full removal deletes both databases legacy files and sidecars`() async throws {
+    @Test func `full removal deletes all databases legacy files and sidecars`() async throws {
         await databases.store(gatewayID: "gw-a").storeSessions([
             cacheSessionEntry(key: "main", updatedAt: 1),
         ])
@@ -263,6 +276,7 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
 
         for filename in [
             OpenClawClientDatabases.gatewayCacheFilename,
+            OpenClawClientDatabases.historyPageCacheFilename,
             OpenClawClientDatabases.clientStateFilename,
             legacyURL.lastPathComponent,
         ] {
@@ -271,6 +285,53 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
                     atPath: directory.appendingPathComponent(filename).path + suffix))
             }
         }
+    }
+
+    @Test func `workspace conflict cache bounds`() {
+        func cached(
+            _ paths: [String],
+            ref: String = "refs/openclaw/worker-results/calendar") -> ChatWorkspaceConflict?
+        {
+            let message = OpenClawChatMessage(
+                role: "custom",
+                content: [],
+                timestamp: nil,
+                details: AnyCodable([
+                    "paths": AnyCodable(paths.map(AnyCodable.init)),
+                    "stagedResultRef": AnyCodable(ref),
+                ]),
+                customType: ChatWorkspaceConflict.customType)
+            return ChatWorkspaceConflict(OpenClawChatSQLiteTranscriptCache.cacheableMessage(message))
+        }
+
+        let paths = (0..<256).map { "src/\($0)" }
+        #expect(cached(paths)?.paths == paths)
+        #expect(cached(paths + ["extra"]) == nil)
+        let limit = String(repeating: "é", count: 16384)
+        #expect(cached([limit])?.paths == [limit])
+        #expect(cached([limit + "x"]) == nil)
+        #expect(cached(["file"], ref: String(repeating: "x", count: 1025)) == nil)
+    }
+
+    @Test func `workspace conflict survives reopening SQLite`() async throws {
+        let json = """
+        {"role":"custom","customType":"cloud-workspace-conflict","content":"Cloud result applied.",
+         "details":{"paths":["a/index.ts","b/index.ts","c","d","e"],"totalCount":8,
+                    "stagedResultRef":"refs/openclaw/worker-results/calendar","extra":"not cached"}}
+        """
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        await store.storeTestTranscript(sessionKey: "main", messages: [message])
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let messages = await reopened.store(gatewayID: "gw-a").loadTranscript(sessionKey: "main")
+        let cached = try #require(messages.first)
+        let conflict = try #require(ChatWorkspaceConflict(cached))
+        #expect(conflict.paths == ["a/index.ts", "b/index.ts", "c", "d", "e"])
+        #expect(conflict.totalCount == 8)
+        #expect(conflict.stagedResultRef == "refs/openclaw/worker-results/calendar")
+        #expect(cached.details?.dictionaryValue?["extra"] == nil)
     }
 
     @Test func `transcript and sessions round trip as row JSON`() async throws {
@@ -396,6 +457,26 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
 
         _ = try await reopened.clearGatewayCache()
         #expect(reopened.store(gatewayID: "gw-b").loadAgentIdentities().isEmpty)
+    }
+
+    @Test func `agent refresh writes only changed identities and rejects duplicates atomically`() async throws {
+        func agent(_ id: String, avatar: UInt8) -> OpenClawChatCachedAgentIdentity {
+            OpenClawChatCachedAgentIdentity(
+                agentID: id, rosterName: id, identityName: nil, emoji: nil, isDefault: false, avatar: Data([avatar]))
+        }
+        let first = agent("a", avatar: 1)
+        let old = agent("b", avatar: 2)
+        let updated = agent("b", avatar: 3)
+        await store.storeAgentIdentities([first, old])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        await store.storeAgentIdentities([first, old])
+        await store.storeAgentIdentities([first, updated])
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        await store.storeAgentIdentities([old, old])
+        #expect(store.loadAgentIdentities() == [first, updated])
+        await store.storeAgentIdentities([updated])
+        #expect(store.loadAgentIdentities() == [updated])
     }
 
     @Test func `agent identity written by a newer build loads and ignores keys it does not know`() async throws {
@@ -542,6 +623,47 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try Data(contentsOf: stateURL) == bytes)
     }
 
+    @Test func `returning to a chat decodes only changed or evicted messages`() async throws {
+        let writer = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? writer.close() }
+        let other = writer.store(gatewayID: "gw-a")
+        let work = TranscriptDecodeWork()
+        databases.decodedTranscriptMessages.entries.delegate = work
+        databases.cacheDecoder.keyDecodingStrategy = .custom { path in
+            let key = path[path.count - 1]
+            if path.count == 1, key.stringValue == "role" {
+                work.counts.withLock { $0.decoded += 1 }
+            }
+            return key
+        }
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let edit = cacheMessage(role: "assistant", text: "other", timestamp: 1)
+        let last = cacheMessage(role: "user", text: "last", timestamp: 2, idempotencyKey: "turn:user")
+        await store.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.storeTestTranscript(sessionKey: "b", messages: [last])
+        let initial = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(initial) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(2))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "b")) == ["last"])
+        #expect(work.requiredDecodes.contains(3))
+        let repeated = await store.loadTranscript(sessionKey: "a")
+        #expect(messageTexts(repeated) == ["first", "last"])
+        #expect(Set(initial.map(\.id)).isDisjoint(with: repeated.map(\.id)))
+        #expect(work.requiredDecodes.contains(3))
+
+        await other.storeTestTranscript(sessionKey: "a", messages: [edit, last])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["other", "last"])
+        #expect(work.requiredDecodes.contains(4))
+        await other.storeTestTranscript(sessionKey: "a", messages: [first, last])
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "a", agentID: nil, message: last, canonicalMessageIdempotencyKey: "turn:user")
+        #expect(work.requiredDecodes.contains(5))
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "a")) == ["first", "last"])
+        #expect(work.requiredDecodes.contains(5))
+        await other.storeTestTranscript(sessionKey: "a", messages: [])
+        #expect(await store.loadTranscript(sessionKey: "a").isEmpty)
+    }
+
     @Test func `transcripts are scoped by gateway and agent in one cache`() async {
         let storeA = databases.store(gatewayID: "gw-a")
         let storeB = databases.store(gatewayID: "gw-b")
@@ -653,6 +775,21 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(stored.filter { $0.idempotencyKey == key }.count == 1)
     }
 
+    @Test(arguments: [true, false])
+    func `rolling transcript only writes the correction and the new tail`(atStart: Bool) async throws {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let rows = (0...limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        await store.storeTestTranscript(sessionKey: "main", messages: Array(rows.dropLast()))
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        var next = Array(rows.dropFirst())
+        next[atStart ? 0 : limit - 2].content = [.init(type: "text", text: "corrected")]
+
+        await store.storeTestTranscript(sessionKey: "main", messages: next)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 2)
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(next))
+    }
+
     @Test func `empty transcript deletes its partition`() async throws {
         await store.storeTestTranscript(
             sessionKey: "main",
@@ -663,6 +800,20 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_transcripts")
         } == 0)
+    }
+
+    @Test func `unconfirmed rows never displace the last full canonical window`() async {
+        let limit = OpenClawChatSQLiteTranscriptCache.maxCachedMessagesPerSession
+        let accepted = (0..<limit).map { cacheMessage(role: "assistant", text: "m\($0)", timestamp: Double($0)) }
+        let local = (0..<limit).map {
+            cacheMessage(role: "user", text: "local", timestamp: Double(limit + $0), idempotencyKey: "\($0):user")
+        }
+        await store.storeCanonicalTranscript(
+            sessionKey: "main",
+            agentID: nil,
+            messages: accepted + local,
+            canonicalMessageIdempotencyKeys: [])
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == messageTexts(accepted))
     }
 
     @Test func `canonical cache excludes optimistic outbox rows`() async {
@@ -702,6 +853,29 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             canonicalMessageIdempotencyKeys: [])
 
         #expect(await store.loadTranscript(sessionKey: "main").isEmpty)
+    }
+
+    @Test func `obsolete cache reads stop decoding after a canceled row`() async throws {
+        struct CancelOnFirstRow: Decodable {
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer().decode(Int.self)
+                #expect(value == 1)
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        }
+
+        let read = Task {
+            try await self.databases.cacheQueue.write { db in
+                try OpenClawChatSQLiteTranscriptCache.readCachedRows(
+                    CancelOnFirstRow.self,
+                    in: db,
+                    select: "SELECT 1 AS rowid, X'31' AS payload_json UNION ALL SELECT 2, X'32'",
+                    discard: "SELECT ?",
+                    arguments: [],
+                    context: "canceled cache read")
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await read.value }
     }
 
     @Test func `malformed transcript row preserves neighboring messages`() async throws {
@@ -758,6 +932,22 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await databases.cacheQueue.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cached_agent_sessions WHERE payload_json = 'not-json'")
         } == 0)
+    }
+
+    @Test(arguments: [0.0, 2.0])
+    func `a late confirmation leaves existing positions intact in a partial window`(timestamp: Double) async throws {
+        let first = cacheMessage(role: "assistant", text: "first", timestamp: 1)
+        let last = cacheMessage(role: "assistant", text: "last", timestamp: 3)
+        await store.storeTestTranscript(sessionKey: "main", messages: [first, last])
+        let before = try await databases.cacheQueue.read { $0.totalChangesCount }
+        let key = "ack:user"
+        let ack = cacheMessage(role: "user", text: "late", timestamp: timestamp, idempotencyKey: key)
+        await store.mergeCanonicalTranscriptMessage(
+            sessionKey: "main", agentID: nil, message: ack, canonicalMessageIdempotencyKey: key)
+        let after = try await databases.cacheQueue.read { $0.totalChangesCount }
+        #expect(after - before == 1)
+        let expected = timestamp == 0 ? ["late", "first", "last"] : ["first", "late", "last"]
+        #expect(await messageTexts(store.loadTranscript(sessionKey: "main")) == expected)
     }
 
     @Test func `canonical merge preserves newer cache rows`() async {
@@ -2653,36 +2843,64 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         #expect(try await reopened.watchMessages.entries() == [recovered])
     }
 
-    @Test(arguments: ["text", "gateway", "timestamp", "unicode"])
-    func `legacy recent metadata cannot erase an imported content fingerprint`(changedField: String) async throws {
+    @Test(arguments: [false, true])
+    func `discarding or forgetting the original leaves its disputed copy recoverable after reopen`(
+        forget: Bool) async throws
+    {
         let original = OpenClawWatchMessageLegacyImport.Message(
-            id: "fingerprinted", gatewayStableID: "gw-a", text: "\u{E9}", submittedAtMs: nil)
-        try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
-        let imported = try #require(try await self.journal.entries().first)
-        #expect(try await self.journal.discard(id: imported.commandId, exactOwner: imported.owner) == .applied)
-        try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [original.id]), nowMs: self.now)
-
+            id: "shared-id", gatewayStableID: "gw-a", text: "Original A", submittedAtMs: 1)
         let changed = OpenClawWatchMessageLegacyImport.Message(
-            id: original.id,
-            gatewayStableID: changedField == "gateway" ? "gw-b" : original.gatewayStableID,
-            text: changedField == "text" ? "different" : changedField == "unicode" ? "e\u{301}" : original.text,
-            submittedAtMs: changedField == "timestamp" ? 0 : original.submittedAtMs)
-        let fresh = OpenClawWatchMessageLegacyImport.Message(
-            id: "batch-new", gatewayStableID: "gw-a", text: "keep after retry", submittedAtMs: nil)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, changed], recentMessageIDs: []), nowMs: self.now)
+            id: original.id, gatewayStableID: "gw-b", text: "Changed B", submittedAtMs: 2)
+        try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
+        if forget {
+            try await self.databases.stateQueue.write { db in
+                try db.execute(sql: "DELETE FROM watch_message_legacy_imports")
+            }
         }
-        #expect(try await self.journal.entries().allSatisfy { $0.displayText == nil })
-        try await self.journal.importLegacy(
-            .init(messages: [fresh, original], recentMessageIDs: []), nowMs: self.now)
-        let recovered = try await self.journal.entries().filter { $0.displayText != nil }
-        #expect(recovered.map(\.commandId) == [fresh.id])
-        #expect(recovered.first?.displayText == fresh.text)
+        let snapshot = OpenClawWatchMessageLegacyImport(messages: [changed], recentMessageIDs: [])
+        try await self.journal.importLegacy(snapshot, nowMs: self.now)
+        let saved = try #require(try await self.journal.entries().first { $0.displayText == original.text })
+        if forget {
+            try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM watch_message_journal WHERE command_id = ? AND phase = 'needsReview'",
+                    arguments: [original.id])
+                try db.execute(
+                    sql: """
+                    INSERT OR IGNORE INTO watch_message_journal(
+                        command_id, admitted_at_ms, expires_at_ms, phase, receipt_destination)
+                    VALUES (?, ?, ?, 'tombstone', 'phone')
+                    """,
+                    arguments: [original.id, self.now, self.now + OpenClawWatchChatDeliveryCodec.lifetimeMs])
+            }
+            _ = try await self.journal.pruneExpired(nowMs: self.now + OpenClawWatchChatDeliveryCodec.lifetimeMs)
+            #expect(try await self.databases.stateQueue.read { db in
+                try Table("watch_message_journal").exists(db, key: original.id)
+            })
+            #expect(try await self.journal.entries().contains { $0.commandId == saved.commandId })
+            try self.databases.removeGatewayData(gatewayID: "gw-a")
+            try self.databases.stageGatewayRemoval(gatewayID: "gw-b")
+        } else {
+            try await self.databases.stateQueue.write { db in
+                try db.execute(
+                    sql: "DELETE FROM watch_message_journal WHERE command_id = ?",
+                    arguments: [saved.commandId])
+            }
+        }
+        let reopened = try OpenClawClientDatabases(directoryURL: self.directory, registeredGatewayIDs: [])
+        defer { try? reopened.close() }
+        try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
+        let remaining = try await reopened.watchMessages.entries()
+        #expect(remaining.compactMap(\.displayText) == [changed.text])
+        #expect(!remaining.contains { $0.commandId == original.id })
+        let held = try #require(remaining.first { $0.displayText == changed.text })
+        #expect(try await reopened.watchMessages.discard(id: held.commandId, exactOwner: held.owner) == .applied)
+        try await reopened.watchMessages.importLegacy(snapshot, nowMs: self.now)
+        #expect(try await reopened.watchMessages.entries().compactMap(\.displayText).isEmpty)
     }
 
     @Test(arguments: [false, true])
-    func `conflicting legacy batches preserve owned rows and roll back new receipts`(
+    func `a conflicting legacy copy leaves the saved message alone and allows the next send`(
         hasModernCommand: Bool) async throws
     {
         let original = OpenClawWatchMessageLegacyImport.Message(
@@ -2690,32 +2908,92 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
         if hasModernCommand {
             let command = try await self.command(id: original.id, text: "modern command")
             _ = try await self.journal.admit(command, nowMs: self.now)
+        } else {
+            try await self.journal.importLegacy(.init(messages: [original], recentMessageIDs: []), nowMs: self.now)
         }
-        let before = try await self.journal.entries()
+        let changed = OpenClawWatchMessageLegacyImport.Message(
+            id: original.id, gatewayStableID: "gw-b", text: "changed", submittedAtMs: 1)
         let fresh = OpenClawWatchMessageLegacyImport.Message(
             id: "batch-new", gatewayStableID: "gw-a", text: "new text", submittedAtMs: nil)
-        let changed = OpenClawWatchMessageLegacyImport.Message(
-            id: original.id, gatewayStableID: original.gatewayStableID, text: "changed", submittedAtMs: 1)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, original, changed], recentMessageIDs: []), nowMs: self.now)
-        }
-        #expect(try await self.journal.entries() == before)
-        if hasModernCommand {
-            #expect(try await self.journal.route(gatewayStableID: "gw-a") != nil)
-        } else {
+        let source = OpenClawWatchMessageLegacyImport(
+            messages: hasModernCommand ? [original, changed, fresh] : [changed, fresh], recentMessageIDs: [original.id])
+        let held = try await self.journal.importLegacy(source, nowMs: self.now)
+        #expect(held.compactMap(\.displayText) == (hasModernCommand ? [original.text, changed.text] : [changed.text]))
+        let after = try await self.journal.entries()
+        #expect(after.contains { $0.displayText == (hasModernCommand ? "modern command" : original.text) })
+        if !hasModernCommand {
+            #expect(try await self.databases.stateQueue.read { db in
+                try Table("watch_message_journal").exists(db, key: original.id)
+            })
+            let staleOwner = OpenClawWatchMessageOwner(gatewayStableID: "gw-a", routeGeneration: nil)
+            #expect(try await self.journal.discard(id: original.id, exactOwner: staleOwner) == .superseded)
+            let collision = try await self.command(id: original.id)
             await #expect(throws: OpenClawWatchChatDeliveryError.self) {
-                _ = try await self.journal.route(gatewayStableID: "gw-a")
+                _ = try await self.journal.admit(collision, nowMs: self.now)
             }
         }
-        try await self.journal.importLegacy(.init(messages: [fresh], recentMessageIDs: []), nowMs: self.now)
-        let after = try await self.journal.entries()
         #expect(after.first { $0.commandId == fresh.id }?.displayText == fresh.text)
-        #expect(after.filter { $0.commandId != fresh.id } == before)
+        let next = try await self.command(id: "next-watch-send")
+        #expect(try await self.journal.admit(next, nowMs: self.now).phase == .queued)
+        let bareID = OpenClawWatchMessageLegacyImport(messages: [], recentMessageIDs: [original.id])
+        try await self.journal.importLegacy(bareID, nowMs: self.now)
+        #expect(try await self.journal.entries().contains {
+            $0.displayText == (hasModernCommand ? "modern command" : original.text) &&
+                $0.phase == (hasModernCommand ? .queued : .needsReview)
+        })
+        let retirement = OpenClawWatchMessageLegacyImport(messages: [original], recentMessageIDs: [original.id])
+        #expect(try await self.journal.importLegacy(retirement, nowMs: self.now) == held)
+        let remaining = try await self.journal.entries()
+        #expect(remaining.contains { $0.displayText == original.text })
+        let saved = try #require(remaining.first { $0.commandId == original.id })
+        #expect(saved.phase == (hasModernCommand ? .queued : .tombstone))
+    }
+
+    @Test(arguments: ["modern", "same batch", "ID-only receipt", "reused after expiry"])
+    func `an ambiguous retirement preserves every disputed legacy body`(history: String) async throws {
+        let first = OpenClawWatchMessageLegacyImport.Message(
+            id: "shared", gatewayStableID: "gw-a", text: "First", submittedAtMs: 1)
+        let second = OpenClawWatchMessageLegacyImport.Message(
+            id: first.id, gatewayStableID: "gw-b", text: "Second", submittedAtMs: 2)
+        if history == "ID-only receipt" || history == "reused after expiry" {
+            try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: [first.id]), nowMs: 0)
+        }
+        let hasModernCommand = history == "modern" || history == "reused after expiry"
+        if hasModernCommand {
+            _ = try await self.journal.pruneExpired(nowMs: self.now)
+            _ = try await self.journal.admit(self.command(id: first.id), nowMs: self.now)
+        }
+        let messages = hasModernCommand ? [first] : [first, second]
+        let held = try await self.journal.importLegacy(
+            .init(messages: messages, recentMessageIDs: [first.id]), nowMs: self.now)
+        #expect(held.compactMap(\.displayText) == messages.map(\.text))
+        if history == "ID-only receipt" {
+            let later = OpenClawWatchMessageLegacyImport.Message(
+                id: first.id, gatewayStableID: "gw-a", text: "Third", submittedAtMs: 3)
+            let recovered = try await self.journal.importLegacy(
+                .init(messages: [later], recentMessageIDs: []), nowMs: self.now)
+            #expect(recovered.compactMap(\.displayText) == [first.text, second.text, later.text])
+        }
+    }
+
+    @Test func `an expired modern row cannot consume the only legacy body`() async throws {
+        let command = try await self.command()
+        _ = try await self.journal.admit(command, nowMs: self.now)
+        let note = OpenClawWatchMessageLegacyImport.Message(
+            id: command.commandId, gatewayStableID: "gw-a", text: "Only old text", submittedAtMs: nil)
+        let source = OpenClawWatchMessageLegacyImport(messages: [note], recentMessageIDs: [])
+        let held = try await self.journal.importLegacy(source, nowMs: command.expiresAtMs)
+        #expect(try await self.journal.pruneExpired(nowMs: command.expiresAtMs) == 1)
+        #expect(try await self.journal.importLegacy(source, nowMs: command.expiresAtMs) == held)
+        let recovered = try #require(try await self.journal.entries().first)
+        #expect(recovered.displayText == note.text)
+        #expect(recovered.phase == .needsReview)
     }
 
     @Test(arguments: [false, true])
-    func `unseen legacy IDs from a forgotten Gateway remain unimported after re-pair`(repaired: Bool) async throws {
+    func `unseen legacy messages from a forgotten Gateway remain recoverable across re-pair`(
+        repaired: Bool) async throws
+    {
         try await self.journal.importLegacy(.init(messages: [], recentMessageIDs: []), nowMs: self.now)
         try self.databases.removeGatewayData(gatewayID: "gw-forgotten")
         if repaired {
@@ -2725,16 +3003,11 @@ final class WatchMessageJournalStoreTests: ClientDatabaseTestSuite, @unchecked S
             id: "other-gateway", gatewayStableID: "gw-a", text: "independent text", submittedAtMs: nil)
         let ambiguous = OpenClawWatchMessageLegacyImport.Message(
             id: "unseen-before-forget", gatewayStableID: "gw-forgotten", text: "preserve source", submittedAtMs: nil)
-        await #expect(throws: (any Error).self) {
-            try await self.journal.importLegacy(
-                .init(messages: [fresh, ambiguous], recentMessageIDs: []), nowMs: self.now)
-        }
-        #expect(try await self.journal.entries().isEmpty)
-        try await self.journal.importLegacy(.init(messages: [fresh], recentMessageIDs: []), nowMs: self.now)
-        let recovered = try #require(try await self.journal.entries().first)
-        #expect(recovered.commandId == fresh.id)
-        #expect(recovered.displayText == fresh.text)
-        #expect(recovered.phase == .needsReview)
+        let source = OpenClawWatchMessageLegacyImport(messages: [fresh, ambiguous], recentMessageIDs: [])
+        let held = try await self.journal.importLegacy(source, nowMs: self.now)
+        #expect(held.compactMap(\.displayText) == [ambiguous.text])
+        #expect(try await self.journal.importLegacy(source, nowMs: self.now) == held)
+        #expect(try await self.journal.entries().contains { $0.commandId == fresh.id && $0.phase == .needsReview })
     }
 
     @Test func `legacy import identities preserve exact UTF8 bytes`() async throws {

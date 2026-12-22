@@ -21,17 +21,11 @@ export type OpenClawAgentDatabaseValidation = {
   agentId: string;
   identity: string;
   birthtime: string;
-  /** Shared-buffer wrappers change across worker transfers; this identifies the proof instance. */
   receiptId: string;
-  /** Preserve the full-check age when a worker borrows proof after host eviction. */
   integrityVerifiedAt?: number;
-  /** Shared with admitted workers so owner invalidation revokes borrowed proof. */
   valid: SharedArrayBuffer;
-  /** Index into AGENT_VALIDATION_REVOKERS, written before `valid` clears, so a borrower names it. */
   revokedBy: SharedArrayBuffer;
-  /** First full canonical proof; subsequent changes remain visible through the pending table. */
   canonicalReady: SharedArrayBuffer;
-  /** Canonical admission, separately revoked by local DDL without discarding integrity proof. */
   schema?: AgentValidationSchemaFacts & { valid: SharedArrayBuffer };
 };
 
@@ -45,8 +39,6 @@ export const agentDatabaseValidationKey: SqliteDatabaseAdmissionKey<OpenClawAgen
       }
       // SAFETY: Only the admitted agent schema owner publishes this private fact key.
       const validation = value as OpenClawAgentDatabaseValidation;
-      // A receipt sealed by an older release at clean close has no revoker cell; give the
-      // restored record one so revocation and refusal reports work after upgrade.
       validation.revokedBy ??= new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
       return validation;
     },
@@ -65,7 +57,6 @@ export function matchesAgentDatabaseValidation(
   );
 }
 
-/** Every owner that can revoke a receipt; a refused borrower reports which one did. */
 const AGENT_VALIDATION_REVOKERS = [
   "not revoked",
   "a lease release without a confirmed close",
@@ -99,7 +90,6 @@ export function revokeAgentDatabaseValidation(
   validation: Pick<OpenClawAgentDatabaseValidation, "valid" | "revokedBy">,
   revoker: AgentValidationRevoker,
 ): void {
-  // The first revoker owns the report; later revocations of a dead receipt change nothing.
   if (Atomics.load(new Int32Array(validation.valid), 0) === 1) {
     Atomics.store(
       new Int32Array(validation.revokedBy),
@@ -110,7 +100,6 @@ export function revokeAgentDatabaseValidation(
   Atomics.store(new Int32Array(validation.valid), 0, 0);
 }
 
-/** Why a borrowed receipt no longer matches the connection a reader opened. */
 export function describeAgentDatabaseValidationMismatch(
   database: { db: EngineConnection; agentId: string },
   validation: Pick<

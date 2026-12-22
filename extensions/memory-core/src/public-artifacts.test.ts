@@ -14,7 +14,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 const registerMemoryCapability = vi.fn<OpenClawPluginApi["registerMemoryCapability"]>();
-plugin.register(createTestPluginApi({ registerMemoryCapability }));
+plugin.register(createTestPluginApi({ id: "memory-core", registerMemoryCapability }));
 const publicArtifacts = registerMemoryCapability.mock.calls[0]?.[0].publicArtifacts;
 assert(publicArtifacts, "expected memory-core to register public artifacts");
 

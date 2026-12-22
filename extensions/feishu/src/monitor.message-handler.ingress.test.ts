@@ -1,4 +1,3 @@
-// Feishu ingress tests cover debounce ownership and constituent claim settlement.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";

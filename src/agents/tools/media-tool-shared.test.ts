@@ -18,6 +18,10 @@ import type {
   VideoGenerationMode,
   VideoGenerationProviderCapabilities,
 } from "../../video-generation/types.js";
+import {
+  createAuthProfileStoreFixture,
+  createOAuthRefreshCredential,
+} from "../auth-profiles/credential-fixtures.test-support.js";
 import { createSandboxFsBridge } from "../sandbox/fs-bridge.js";
 import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createHostSandboxFsBridge } from "../test-helpers/host-sandbox-fs-bridge.js";
@@ -42,7 +46,7 @@ function normalizeHostPath(value: string): string {
 const workspaceDir = path.join("/tmp", "openclaw-media-workspace");
 function resolveReference(
   input: string,
-  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]> = {},
+  options: Partial<Parameters<typeof resolveMediaToolReferenceAccess>[0]>,
 ) {
   return resolveMediaToolReferenceAccess({ input, isDataUrl: false, workspaceDir, ...options });
 }
@@ -253,7 +257,6 @@ it("orders async provider defaults by canonical aliases without synchronous cred
 });
 
 it("gives the tool preflight and the generation runtime the same first provider", async () => {
-  // The chat model is a configured alias, so its provider is only known after alias resolution.
   const cfg: OpenClawConfig = {
     agents: {
       defaults: {
@@ -344,13 +347,37 @@ it("awaits provider readiness and reports an unavailable async provider accurate
   expect(isConfigured).not.toHaveBeenCalled();
 });
 
+it.each(["image_generation", "music_generation", "video_generation"] as const)(
+  "explains a plan-only sign-in for %s until a compatible credential is available",
+  async (kind) => {
+    const list = (configured: boolean, provider = "google") =>
+      createMediaGenerateProviderListActionResult({
+        kind,
+        emptyText: "none",
+        providers: [{ id: "google", capabilities: {}, isConfiguredAsync: async () => configured }],
+        authStore: createAuthProfileStoreFixture({
+          "private:plan": createOAuthRefreshCredential({ provider }),
+        }),
+        listModes: () => ["generate"],
+        summarizeCapabilities: () => "",
+      });
+    const unavailable = await list(false);
+    expect(unavailable.content[0]?.text).toMatch(/Google AI Ultra.*Gemini API key/);
+    expect(unavailable.content[0]?.text).not.toContain("private:plan");
+    const unrelated = await list(false, "other");
+    expect(unrelated.content[0]?.text).not.toContain("Google AI Ultra");
+    const ready = await list(true);
+    expect(ready.content[0]?.text).not.toContain("Google AI Ultra");
+  },
+);
+
 describe("action=list with a provider live catalog", () => {
   const liveCatalog = vi.fn();
   const registry = {
     modelCatalogProviders: [
       { provider: { provider: "openrouter", kinds: ["image_generation"], liveCatalog } },
     ],
-  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  } as unknown as PluginRegistry;
   const list = () =>
     createMediaGenerateProviderListActionResult({
       kind: "image_generation",
@@ -409,7 +436,6 @@ describe("action=list with a provider live catalog", () => {
 
 it("lists live image modes as declared, even when capabilities imply generation", async () => {
   const row = { kind: "image_generation", provider: "clawrouter", source: "live" } as const;
-  // ClawRouter's edit-only offer still publishes a generate limit.
   const capabilities: ImageGenerationProviderCapabilities = {
     generate: { maxCount: 2 },
     edit: { enabled: true, maxCount: 2 },
@@ -489,7 +515,7 @@ describe("action=list with a live video catalog that declares per-model capabili
     modelCatalogProviders: [
       { provider: { provider: "openrouter", kinds: ["video_generation"], liveCatalog } },
     ],
-  } as unknown as PluginRegistry; // Only the catalog hooks are read.
+  } as unknown as PluginRegistry;
 
   const list = (
     models: Array<{ model: string; capabilities: VideoGenerationProviderCapabilities }>,
@@ -533,13 +559,9 @@ describe("action=list with a live video catalog that declares per-model capabili
       { model: "vid/no-reference", capabilities: referenceless },
     ]);
     const text = result.content[0]?.text ?? "";
-    // The provider line stays the union; a live model that repeats its mode set adds
-    // nothing, and the per-model numbers would crowd the later providers out of the cap.
     expect(text).toContain("  capabilities: modes=generate/imageToVideo, maxInputImages=4");
     expect(text).not.toContain("  model vid/same-as-provider:");
     expect(text).not.toContain("  model vid/fewer-images:");
-    // A live model that drops the mode itself must be visible to the model, because the
-    // runtime refuses the reference for it instead of silently dropping it.
     expect(text).toContain("  model vid/no-reference: modes=generate");
   });
 });

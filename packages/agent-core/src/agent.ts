@@ -74,65 +74,38 @@ type MutableAgentState = Omit<
   errorMessage?: string;
 };
 
-/** Options for constructing an {@link Agent}. */
 export interface AgentOptions {
-  /** Initial transcript, tools, model, and prompt state. */
+  repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   initialState?: Partial<
     Omit<AgentState, "pendingToolCalls" | "isStreaming" | "streamingMessage" | "errorMessage">
   >;
-  /** Convert agent-owned transcript messages into provider-facing messages. */
   convertToLlm?: AgentLoopConfig["convertToLlm"];
-  /** Optionally rewrite context before each provider request. */
   transformContext?: NonNullable<AgentLoopConfig["transformContext"]>;
-  /** Injected stream runtime used when streamFn is not supplied. */
   runtime?: AgentCoreStreamRuntimeDeps;
-  /** Explicit stream implementation, preferred over runtime.streamSimple. */
   streamFn?: StreamFn;
-  /** Resolve provider API keys at request time. */
   getApiKey?: NonNullable<AgentLoopConfig["getApiKey"]>;
-  /** Inspect the provider payload before it is sent. */
   onPayload?: SimpleStreamOptions["onPayload"];
-  /** Inspect the provider response after it returns. */
   onResponse?: SimpleStreamOptions["onResponse"];
-  /** Hook that may short-circuit or alter a tool call before execution. */
   beforeToolCall?: NonNullable<AgentLoopConfig["beforeToolCall"]>;
-  /** Hook that may hydrate a deferred authorized tool call into an executable tool. */
   resolveDeferredTool?: AgentLoopConfig["resolveDeferredTool"];
-  /** Hook that may alter a tool result after execution. */
   afterToolCall?: NonNullable<AgentLoopConfig["afterToolCall"]>;
-  /** Hook that may alter any finalized tool outcome, including pre-execution failures. */
   afterToolOutcome?: NonNullable<AgentLoopConfig["afterToolOutcome"]>;
-  /** Hook that may update model, reasoning, or context after a turn. */
   prepareNextTurn?: (
     signal?: AbortSignal,
   ) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
-  /** Context-aware turn hook. Takes precedence over `prepareNextTurn` when both are provided. */
   prepareNextTurnWithContext?: (
     context: PrepareNextTurnContext,
     signal?: AbortSignal,
   ) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
-  /** Queue drain mode for steering messages applied at tool or model checkpoints. */
   steeringMode?: QueueMode;
-  /** Queue drain mode for follow-up messages injected after the agent would otherwise stop. */
   followUpMode?: QueueMode;
-  /** Session identifier forwarded to cache-aware providers. */
   sessionId?: string;
-  /** Optional per-thinking-level token budgets forwarded to providers. */
   thinkingBudgets?: ThinkingBudgets;
-  /** Preferred provider transport. */
   transport?: Transport;
-  /** Optional cap for provider-requested retry delays. */
   maxRetryDelayMs?: number;
-  /** Default strategy for executing multiple tool calls in one assistant message. */
   toolExecution?: ToolExecutionMode;
 }
 
-/**
- * Stateful wrapper around the low-level agent loop.
- *
- * `Agent` owns the current transcript, emits lifecycle events, executes tools,
- * and exposes queueing APIs for steering and follow-up messages.
- */
 export class Agent {
   private mutableState: MutableAgentState;
   private preparedSystemPrompt?: PreparedSystemPrompt;
@@ -148,6 +121,7 @@ export class Agent {
   public transformContext?: NonNullable<AgentOptions["transformContext"]>;
   public runtime?: AgentCoreStreamRuntimeDeps;
   public streamFn: StreamFn;
+  public repetitionGuard?: AgentLoopConfig["repetitionGuard"];
   public getApiKey?: NonNullable<AgentOptions["getApiKey"]>;
   public onPayload?: AgentOptions["onPayload"];
   public onResponse?: AgentOptions["onResponse"];
@@ -162,15 +136,10 @@ export class Agent {
     resolve: () => void;
     abortController: AbortController;
   };
-  /** Session identifier forwarded to providers for cache-aware backends. */
   public sessionId?: string;
-  /** Optional per-level thinking token budgets forwarded to the stream function. */
   public thinkingBudgets?: ThinkingBudgets;
-  /** Preferred transport forwarded to the stream function. */
   public transport: Transport;
-  /** Optional cap for provider-requested retry delays. */
   public maxRetryDelayMs?: number;
-  /** Tool execution strategy for assistant messages that contain multiple tool calls. */
   public toolExecution: ToolExecutionMode;
 
   constructor(options: AgentOptions = {}) {
@@ -203,6 +172,7 @@ export class Agent {
     this.transformContext = options.transformContext;
     this.runtime = options.runtime;
     this.streamFn = resolveAgentCoreStreamFn(options.runtime, options.streamFn);
+    this.repetitionGuard = options.repetitionGuard;
     this.getApiKey = options.getApiKey;
     this.onPayload = options.onPayload;
     this.onResponse = options.onResponse;
@@ -215,10 +185,12 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
-    // New input ends running waits now instead of after them; the work they wait on keeps running.
-    this.steeringQueue.subscribe(() => {
-      if (this.steeringQueue.hasPending((message) => !isOpenClawSystemUpdateMessage(message))) {
-        this.toolInterruptions.interrupt();
+    this.steeringQueue.subscribe((message, timing) => {
+      if (
+        !isOpenClawSystemUpdateMessage(message) &&
+        this.steeringQueue.hasPending((pending) => pending === message)
+      ) {
+        this.toolInterruptions.interrupt(timing);
       }
     });
     this.sessionId = options.sessionId;
@@ -228,16 +200,6 @@ export class Agent {
     this.toolExecution = options.toolExecution ?? "parallel";
   }
 
-  /**
-   * Subscribe to agent lifecycle events.
-   *
-   * Listener promises are awaited in subscription order and are included in
-   * the current run's settlement. Listeners also receive the active abort
-   * signal for the current run.
-   *
-   * `agent_end` is the final emitted event for a run, but the agent does not
-   * become idle until all awaited listeners for that event have settled.
-   */
   subscribe(
     listener: (event: AgentEvent, signal: AbortSignal) => Promise<void> | void,
   ): () => void {
@@ -245,16 +207,10 @@ export class Agent {
     return () => this.listeners.delete(listener);
   }
 
-  /**
-   * Current agent state.
-   *
-   * Assigning `state.tools` or `state.messages` copies the provided top-level array.
-   */
   get state(): AgentState {
     return this.mutableState;
   }
 
-  /** Controls how queued steering messages are drained. */
   set steeringMode(mode: QueueMode) {
     this.steeringQueue.mode = mode;
   }
@@ -263,7 +219,6 @@ export class Agent {
     return this.steeringQueue.mode;
   }
 
-  /** Controls how queued follow-up messages are drained. */
   set followUpMode(mode: QueueMode) {
     this.followUpQueue.mode = mode;
   }
@@ -272,46 +227,35 @@ export class Agent {
     return this.followUpQueue.mode;
   }
 
-  /**
-   * Queue a message for the active run. After its first tool starts, an assistant
-   * message's unstarted sequential tail can be skipped. Parallel batches always run.
-   */
   steer(message: AgentMessage): void {
     this.admitSteeringMessage(message)();
   }
 
-  /** Install admitted input synchronously; notify listeners after admission custody ends. */
-  admitSteeringMessage(message: AgentMessage): () => void {
-    return this.steeringQueue.admit(message);
+  admitSteeringMessage(message: AgentMessage, timing?: "after-tool"): () => void {
+    return this.steeringQueue.admit(message, timing);
   }
 
-  /** Cancel queued input unless a live provider response may already have admitted it. */
   cancelSteeringMessage(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
     return this.steeringQueue.cancelFirst(predicate);
   }
 
-  /** Queue a message to run only after the agent would otherwise stop. */
   followUp(message: AgentMessage): void {
     this.followUpQueue.enqueue(message);
   }
 
-  /** Remove queued steering messages that have not been submitted to a live response. */
   clearSteeringQueue(): void {
     this.steeringQueue.clear();
   }
 
-  /** Remove all queued follow-up messages. */
   clearFollowUpQueue(): void {
     this.followUpQueue.clear();
   }
 
-  /** Remove all queued steering and follow-up messages. */
   clearAllQueues(): void {
     this.clearSteeringQueue();
     this.clearFollowUpQueue();
   }
 
-  /** Returns true when either queue contains pending input that can start a turn. */
   hasQueuedMessages(): boolean {
     return this.steeringQueue.hasItems() || this.followUpQueue.hasItems();
   }
@@ -320,12 +264,10 @@ export class Agent {
     return this.steeringQueue.hasPending(predicate);
   }
 
-  /** Active abort signal for the current run, if any. */
   get signal(): AbortSignal | undefined {
     return this.activeRun?.abortController.signal;
   }
 
-  /** Abort the current run, if one is active. */
   abort(reason?: unknown): void {
     this.activeRun?.abortController.abort(reason);
   }
@@ -338,7 +280,6 @@ export class Agent {
     return this.toolInterruptions.subscribe(listener);
   }
 
-  /** Request safe call cancellation without ending the active run. */
   interruptTools(): ToolInterruptionResult {
     const { blocked } = this.toolInterruptions.status();
     return blocked.length > 0
@@ -346,16 +287,10 @@ export class Agent {
       : this.toolInterruptions.interrupt();
   }
 
-  /**
-   * Resolve when the current run and all awaited event listeners have finished.
-   *
-   * This resolves after `agent_end` listeners settle.
-   */
   waitForIdle(): Promise<void> {
     return this.activeRun?.promise ?? Promise.resolve();
   }
 
-  /** Clear transcript state, runtime state, and queued messages. */
   reset(): void {
     this.mutableState.messages = [];
     this.mutableState.isStreaming = false;
@@ -366,7 +301,6 @@ export class Agent {
     this.clearAllQueues();
   }
 
-  /** Start a new prompt from text, a single message, or a batch of messages. */
   async prompt(message: AgentMessage | AgentMessage[]): Promise<void>;
   async prompt(input: string, images?: ImageContent[]): Promise<void>;
   async prompt(
@@ -393,7 +327,6 @@ export class Agent {
     await this.runPromptMessages(messages);
   }
 
-  /** Continue from a user, tool result, or failed assistant without rewriting its history. */
   async continue(): Promise<void> {
     if (this.activeRun) {
       throw new Error("Agent is already processing. Wait for completion before continuing.");
@@ -459,7 +392,6 @@ export class Agent {
         {
           systemPrompt: this.mutableState.systemPrompt,
           preparedSystemPrompt: this.preparedSystemPrompt,
-          // The loop copies messages synchronously before emitting its first event.
           messages: this.mutableState.messages,
           tools: this.mutableState.tools.slice(),
         },
@@ -496,19 +428,20 @@ export class Agent {
 
   private createLoopConfig(options: { skipInitialSteeringPoll?: boolean } = {}): AgentLoopConfig {
     const steeringQueue = this.steeringQueue;
-    let skipInitialSteeringPoll = options.skipInitialSteeringPoll === true;
+    let firstPoll = true;
     const drainSteeringMessages = () => {
-      if (skipInitialSteeringPoll) {
-        skipInitialSteeringPoll = false;
-        return [];
-      }
-      return this.steeringQueue.drain();
+      const joiningPrompt = firstPoll;
+      firstPoll = false;
+      return joiningPrompt && options.skipInitialSteeringPoll
+        ? []
+        : steeringQueue.drain({ joiningPrompt });
     };
     const getSteeringMessages = attachInternalSyncSteeringGetter(
       async () => drainSteeringMessages(),
       drainSteeringMessages,
       {
         peek: () => this.steeringQueue.peek(),
+        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
         subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
@@ -523,6 +456,7 @@ export class Agent {
     const config: AgentLoopConfig = {
       toolInterruptions: this.toolInterruptions,
       model: this.mutableState.model,
+      repetitionGuard: this.repetitionGuard,
       thinkingLevel: this.mutableState.thinkingLevel,
       reasoning: resolveAgentReasoningOption(
         this.mutableState.model,
@@ -575,13 +509,6 @@ export class Agent {
     return config;
   }
 
-  /**
-   * Reduce internal state for a loop event, then await listeners.
-   *
-   * `agent_end` only means no further loop events will be emitted. The run is
-   * considered idle later, after all awaited listeners for `agent_end` finish
-   * and run cleanup clears runtime-owned state.
-   */
   private async processEvents(event: AgentEvent): Promise<void> {
     let publishedToolResult =
       event.type === "message_end" && event.message.role === "toolResult"
@@ -595,8 +522,6 @@ export class Agent {
         break;
 
       case "message_start":
-        // Async results can settle between assistant deltas. Their transcript
-        // lifecycle must leave the still-streaming assistant visible.
         if (
           event.message.role !== "toolResult" ||
           this.mutableState.streamingMessage?.role !== "assistant"
@@ -652,7 +577,6 @@ export class Agent {
       try {
         await listener(event, signal);
       } finally {
-        // Result preparation can replace a frozen, already committed tool result.
         if (
           publishedToolResult &&
           event.type === "message_end" &&

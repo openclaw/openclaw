@@ -8,7 +8,6 @@ import type {
   NativeDeviceSettingsSnapshot,
 } from "../../app/native-device-settings.ts";
 import { i18n } from "../../i18n/index.ts";
-import { createChromeExtensionSetupResult } from "../../test-helpers/chrome-extension-setup.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import {
   createIosNativeDeviceSettingsSnapshot,
@@ -45,7 +44,7 @@ function createCapability(snapshot: Snapshot | null = createNativeDeviceSettings
     openSystemSettings: vi.fn(),
     openPanel: vi.fn(),
     checkForUpdates: vi.fn(),
-    setupChromeExtension: vi.fn().mockResolvedValue(createChromeExtensionSetupResult()),
+    setupChromeExtension: vi.fn<Capability["setupChromeExtension"]>(),
     installChromeExtension: vi.fn(),
     refresh: vi.fn(),
     dispose: vi.fn(),
@@ -267,7 +266,6 @@ it("switches Gateway hosting only when available and follows the native owner's 
   expect(hosting.querySelector('[role="alert"]')).toBeNull();
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(true));
   expect(row(page, title)).toBe(hosting);
-  // Native Cancel returns the accepted snapshot unchanged.
   settle(2, saved);
   await waitForSolid(() => expect(toggleInput(hosting).hasAttribute("aria-disabled")).toBe(false));
   expect(toggleInput(hosting).checked).toBe(true);

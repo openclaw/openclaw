@@ -1,4 +1,3 @@
-// Preserve lifecycle mocks before loading the real monitor and bot.
 // oxfmt-ignore
 import { getFeishuLifecycleTestMocks, resetFeishuLifecycleTestMocks } from "./lifecycle.test-support.js";
 import { once } from "node:events";
@@ -70,7 +69,6 @@ it("suppresses rich-post transport twins and retained legacy records without blo
       ready.resolve(transport.eventDispatcher);
       await once(controller.signal, "abort");
     });
-    // A shipped attachment-free post record survives process-memory reset.
     const legacy = { messageId: "om-legacy", namespace: "test" };
     expect(await finalizeFeishuMessageProcessing(legacy)).toBe(true);
     await closeOpenClawStateDatabaseAsync();
@@ -124,7 +122,6 @@ it("suppresses rich-post transport twins and retained legacy records without blo
         await expect(completed).resolves.toBe(true);
         expect(await queue.listPending()).toEqual([]);
         expect(await queue.listClaims()).toEqual([]);
-        // Ingress adoption clears the queue before reply delivery settles.
         await Promise.all(mocks.withReplyDispatcherMock.mock.results.map((result) => result.value));
         expect(mocks.dispatchReplyFromConfigMock).toHaveBeenCalledTimes(expectedReplies);
       };
@@ -138,7 +135,6 @@ it("suppresses rich-post transport twins and retained legacy records without blo
           (result) => result.value.delivery.deliver.mock.calls.length,
         ),
       ).toEqual([1, 1]);
-      // A legacy raw-ID hit must not suppress an attachment-bearing revision.
       await send("om-legacy", 3, "1758000000001", { imageKey: "img_fixture" });
       await send("om-legacy", 3, "1758000000001", { imageKey: "img_fixture" });
       await send("om-media-fresh-id", 4, "1758000000001", { imageKey: "img_fixture" });

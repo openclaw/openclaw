@@ -69,7 +69,6 @@ def main():
     rig = ["docker", "exec", args.rig]
     workspace = pathlib.PurePosixPath(args.workspace)
     rig_workspace = pathlib.PurePosixPath(args.rig_workspace)
-    # mkdir without -p refuses to adopt any prior campaign directory.
     campaign_name = "pnpm-home-" + output.name
     assert campaign_name.replace("-", "").replace("_", "").isalnum()
     relative = pathlib.PurePosixPath(".openclaw/tmp") / campaign_name

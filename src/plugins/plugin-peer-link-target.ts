@@ -1,8 +1,8 @@
-// Owns peer file inspection and mutation after the install ledger admits a package.
 import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
+import { resolveAppRuntimeGitReleasePrefix } from "../infra/git-release-paths.js";
 import { readRootJsonObjectSync } from "../infra/json-files.js";
 import { sameFsObject } from "../infra/path-case.js";
 
@@ -82,7 +82,6 @@ export async function linkOpenClawPeerDependency(params: {
   logger: PluginPeerLinkLogger;
   beforePersistentApply?: () => void;
   beforePersistentEffect?: () => void | Promise<void>;
-  /** Git registry repair may only replace an existing link to a release of this installation. */
   gitReleasePrefix?: string;
 }): Promise<OpenClawPeerLinkResult> {
   const modulesPath = path.join(params.installedDir, "node_modules");
@@ -99,7 +98,6 @@ export async function linkOpenClawPeerDependency(params: {
   const linkPath = path.join(nodeModulesDir, "openclaw");
   const expectedTarget = (await safeRealpath(params.hostRoot)) ?? params.hostRoot;
   const currentTarget = await safeRealpath(linkPath);
-  // Explicit install/repair always rebinds a relocated copy to this runtime, even for the same build.
   if (currentTarget === expectedTarget) {
     return "unchanged";
   }
@@ -119,7 +117,6 @@ export async function linkOpenClawPeerDependency(params: {
     if (existing?.isSymbolicLink()) {
       previousTarget = path.resolve(nodeModulesDir, await fs.readlink(linkPath));
     }
-    // A repair interrupted after unlink can retry the exclusive symlink creation.
     if (
       params.gitReleasePrefix &&
       existing &&
@@ -145,7 +142,6 @@ export async function linkOpenClawPeerDependency(params: {
   } catch (error) {
     return warn(error);
   }
-  // Admit each effect through its initiating owner before submitting filesystem work.
   if (existing) {
     await params.beforePersistentEffect?.();
     if (params.gitReleasePrefix) {
@@ -204,9 +200,10 @@ function isReleaseHostPath(root: string, releasePrefix: string): boolean {
     .split(path.sep);
   const relativePackage = packagePath.join(path.sep);
   return (
-    releasesDir === "releases" &&
-    Boolean(generation && !generation.startsWith(".")) &&
-    (relativePackage === "openclaw" ||
-      relativePackage === path.join("lib", "node_modules", "openclaw"))
+    (releasesDir === "releases" &&
+      Boolean(generation && !generation.startsWith(".")) &&
+      (relativePackage === "openclaw" ||
+        relativePackage === path.join("lib", "node_modules", "openclaw"))) ||
+    resolveAppRuntimeGitReleasePrefix(root) === releasePrefix
   );
 }

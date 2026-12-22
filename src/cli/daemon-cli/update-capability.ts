@@ -10,14 +10,13 @@ export async function writeGatewayServiceUpdateCapability(): Promise<void> {
       retainedOwnerBinding: true,
       originalDefinitionBinding: true,
       originalRuntimePinBinding: true,
+      ...(process.platform === "linux" ? { residentPackageStaging: true } : {}),
       ...(process.platform === "darwin" ? { launchAgentBunRuntimeRefresh: true } : {}),
     }),
   );
-  // The parent closes stdin only after binding this child's PID and start identity.
   await finished(process.stdin.resume(), { cleanup: true });
 }
 
-/** The updater's machine probe must return before capture or config can open live state. */
 export async function tryRunGatewayServiceUpdateCapabilityProbe(argv: string[]): Promise<boolean> {
   const [primary, action, ...options] = argv.slice(2);
   if (
@@ -26,7 +25,6 @@ export async function tryRunGatewayServiceUpdateCapabilityProbe(argv: string[]):
   ) {
     return false;
   }
-  // A JSON flag between the executor option and its mode is an invalid value.
   const probe = options.slice(
     options[0] === "--json" ? 1 : 0,
     options.at(-1) === "--json" ? -1 : undefined,

@@ -1,34 +1,23 @@
-// Host-owned projection identity for scheduled shell aliases. A harness (for
-// example Codex) presents core `exec`/`process` under runtime-specific alias
-// names; this module lets the exact host capability that constructed the
-// concrete core tool mint an alias projection and lets cron creator capture
-// translate that alias back to its canonical tool name. The registry is
-// in-memory object identity only — nothing here is persisted.
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { requireValidExecTarget } from "../infra/exec-approvals-core.js";
 import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Canonical identity of a host-created scheduled tool alias. */
 export type CronScheduledToolProjectionInfo = Readonly<{
-  /** Canonical core tool the alias projects. */
   targetTool: "exec" | "process";
-  /** Restrict-only execution policy the alias enforces. */
   execTarget?: Readonly<{ host: "gateway"; ask?: "always" }>;
 }>;
 
 type CronScheduledToolProjection = Readonly<{
   assertActive: () => void;
-  /** Alias name the projection was sealed under; identity checks reject renames. */
   sourceToolName: string;
   info: CronScheduledToolProjectionInfo;
   execute: AnyAgentTool["execute"];
 }>;
 
-// Keyed by tool object identity; readers may hold a narrower structural view
-// of the tool than the registering host, so the key type is plain `object`.
 const scheduledToolProjections = new WeakMap<object, CronScheduledToolProjection>();
+const pinnedTargetArguments = Symbol("openclaw.pinnedExecTargetArguments");
 
 const EXEC_POLICY_PARAMETER_NAMES = new Set(["host", "security", "ask"]);
 const NODE_EXEC_PARAMETER_NAMES = new Set(["command", "workdir", "env", "timeoutSeconds", "node"]);
@@ -47,7 +36,6 @@ export type CronScheduledToolProjectionRequest =
     }>
   | Readonly<{ kind: "process"; name: string; description: string }>;
 
-/** Constructs and registers an alias from an exact host-owned shell source. */
 export function createCronScheduledToolProjection(
   sourceTool: AnyAgentTool,
   assertActive: () => void,
@@ -94,9 +82,6 @@ function createScheduledExecProjection(
     host: "gateway",
     ...(projection.ask ? { ask: projection.ask } : {}),
   });
-  // The spread below carries the source's symbol-keyed markers (including the
-  // before-tool-call wrap marker), so downstream trusted bridges recognize the
-  // alias as already wrapped and never replace its registered executable.
   return {
     ...pinnedTool,
     name: projection.name,
@@ -117,12 +102,6 @@ function createScheduledExecProjection(
   };
 }
 
-/**
- * Resolves the canonical identity of a host-created alias on the final
- * executable surface. Returns undefined for tools without a registered
- * projection; throws when a registered projection's executable or name was
- * changed after host creation, so tampered aliases never canonicalize.
- */
 export function readCronScheduledToolProjection(tool: {
   name: string;
   execute?: unknown;
@@ -138,7 +117,6 @@ export function readCronScheduledToolProjection(tool: {
   return projection.info;
 }
 
-/** Preserves projection identity across shallow tool-object copies made by tool plumbing. */
 export function copyCronScheduledToolProjection(source: AnyAgentTool, target: AnyAgentTool): void {
   const projection = scheduledToolProjections.get(source);
   if (
@@ -152,25 +130,19 @@ export function copyCronScheduledToolProjection(source: AnyAgentTool, target: An
   }
 }
 
-/** Restricts an exec tool to one host target even when callers submit broader arguments. */
 export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarget): AnyAgentTool {
   const pinnedNode = target.host === "node" ? target.node?.trim() : undefined;
   const pinArgs = (args: unknown) => pinExecToolArgs(args, target, pinnedNode);
   const prepare = tool.prepareBeforeToolCallParams;
   const finalize = tool.finalizeBeforeToolCallParams;
   const getExecutionTimeoutMs = tool.getExecutionTimeoutMs;
-  return {
+  const pinned: AnyAgentTool = {
     ...tool,
-    // Remote system.run does not expose an owned process cancellation handle.
     interruptible: target.host === "node" ? undefined : tool.interruptible,
     parameters: restrictExecToolParameters(tool.parameters, target.host, Boolean(pinnedNode)),
     ...(getExecutionTimeoutMs
       ? { getExecutionTimeoutMs: (args: unknown) => getExecutionTimeoutMs(pinArgs(args)) }
       : {}),
-    // The whole tool lifecycle sees only pinned arguments: preparation resolves
-    // workdir/env against the pinned host, finalize's host-consistency checks
-    // compare against the pinned host, and execution runs the pinned host —
-    // caller-supplied host/node can never leak target-specific prepared state.
     ...(prepare
       ? {
           prepareBeforeToolCallParams: (args, context) => prepare(pinArgs(args), context),
@@ -185,6 +157,19 @@ export function pinExecToolTarget(tool: AnyAgentTool, target: PinnedExecToolTarg
     execute: (toolCallId, args, signal, onUpdate) =>
       tool.execute(toolCallId, pinArgs(args), signal, onUpdate),
   };
+  Object.defineProperty(pinned, pinnedTargetArguments, {
+    value: pinArgs,
+    enumerable: true,
+    configurable: true,
+  });
+  return pinned;
+}
+
+export function readPinnedExecTargetArguments(tool: {
+  name: string;
+  [pinnedTargetArguments]?: (args: unknown) => Record<string, unknown>;
+}): ((args: unknown) => Record<string, unknown>) | undefined {
+  return tool[pinnedTargetArguments];
 }
 
 function pinExecToolArgs(

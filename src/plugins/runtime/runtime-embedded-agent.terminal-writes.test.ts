@@ -40,7 +40,6 @@ it.each([false, true])("drains terminal writes (abort=%s)", async (abort) => {
         ...params,
         runtimeKind: "embedded",
       });
-      // Model the Gateway's terminal-session write during the runner's lifecycle event.
       const writeContext = captureAgentRunTerminalPersistence(params.runId).writeContext;
       assert(writeContext);
       const persistence = commit.promise.then(() =>
@@ -81,7 +80,6 @@ it.each([false, true])("drains terminal writes (abort=%s)", async (abort) => {
         run,
         "Plugin run must reach embedded execution",
       );
-      // The wrapper registered its core continuation before this observer.
       await core.mock.results[0]?.value;
       if (abort) {
         controller.abort();

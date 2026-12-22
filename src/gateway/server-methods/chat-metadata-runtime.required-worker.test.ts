@@ -158,8 +158,6 @@ test.each([
       sessionKey: "agent:main:saved",
       sessionEntry,
     });
-    // Required placement is intent, not a grant for explicit runtime/account choices.
-    // Preserve the clients-stack overlay's explicit-selection checks.
     expect(result.models).toEqual(models);
   } finally {
     await harness.runtime.stop();

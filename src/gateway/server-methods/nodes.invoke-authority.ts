@@ -9,7 +9,6 @@ import { captureGatewayOperatorContinuation } from "../operator-run-recovery.js"
 import { resolveSessionStoreIdentity } from "../session-store-key.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Capture the original caller before the node connection becomes the event producer. */
 export async function captureNodeSystemRunEventSource(
   input: Pick<GatewayRequestHandlerOptions, "client" | "context" | "hasCurrentClientAuthority">,
   sessionKey: string,

@@ -45,7 +45,6 @@ function validAt(validity: CertificateValidity, now: number): boolean {
   return validity.notBefore <= now && now < validity.notAfter;
 }
 
-/** Owns one process trust chain and the certificate work using its private key. */
 export async function createSecretEgressCertificates(certDir: string) {
   const ca = await ensureSecretEgressProxyCa(certDir);
   const caPem = fs.readFileSync(ca.certPath, "utf8");
@@ -128,8 +127,6 @@ export async function createSecretEgressCertificates(certDir: string) {
           }
           try {
             const leaf = await getLeaf(params.hostname);
-            // Certificate material belongs to the CA; endpoints and authority
-            // still belong to this registration, including after shared issuance.
             if (!params.isActive()) {
               return undefined;
             }
@@ -139,8 +136,6 @@ export async function createSecretEgressCertificates(certDir: string) {
             }
             if (ready) {
               if (ready.leaf !== leaf) {
-                // Only new handshakes use the replacement; active TLS streams
-                // and the registration-bound HTTP listener retain their owner.
                 ready.server.setSecureContext(leaf);
                 ready.leaf = leaf;
               }
@@ -154,7 +149,6 @@ export async function createSecretEgressCertificates(certDir: string) {
               return undefined;
             }
             setFailed(true);
-            // Never expose OpenSSL output, paths, or key material to clients.
             assertCaValid();
             throw new SecretEgressCertificateError(CERTIFICATE_RETRY_MESSAGE);
           }

@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import { isActiveTurnTainted } from "../../../packages/agent-core/src/turn-taint.js";
+import type { AgentMessage } from "../runtime/index.js";
 import { createCliDispatchTranscriptRecorder } from "./cli-backend-dispatch-transcript.js";
 
 const appendTranscriptMessage = vi.hoisted(() => vi.fn());
@@ -106,12 +108,32 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     .map((message) => message["__openclaw"]);
   expect(metadata).toEqual([
     undefined,
-    shape === "wrapped" ? { resultContentSource: "network" } : undefined,
+    shape === "wrapped"
+      ? { resultContentSource: "network" }
+      : shape === "quarantined" || shape === "ambiguous"
+        ? { turnTainted: true }
+        : { turnTainted: false },
     shape === "bare-array" ? undefined : { turnTainted: true },
   ]);
 });
 
-// Later turns replay the mirrored row, so it is bounded like a live result.
+it("retains host-observed recall when interrupted before assistant output", async () => {
+  const saved: AgentMessage[] = [];
+  appendTranscriptMessage.mockImplementation(
+    async (_scope: unknown, { message }: { message: AgentMessage }) => {
+      saved.push(structuredClone(message));
+      return { appended: true, message, messageId: "m" };
+    },
+  );
+  const recorder = createRecorder();
+  recorder.noteToolEvent({ phase: "start", ...recallCall });
+  recorder.noteToolResultTaint();
+  recorder.noteToolEvent({ phase: "result", ...recallCall, result: recallContent });
+  await recorder.finalize();
+  expect(saved.at(-1)?.role).toBe("toolResult");
+  expect(isActiveTurnTainted(saved)).toBe(true);
+});
+
 it("bounds a long CLI tool result and saves its full text", async () => {
   const huge = `${"cli row\n".repeat(20_000)}CLI-END`;
   const recorder = createRecorder();
