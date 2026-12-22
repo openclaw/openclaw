@@ -467,12 +467,13 @@ suite.define(() => {
     },
   );
 
-  it.each(["source", "session"] as const)(
+  it.each(["source", "session", "native"] as const)(
     "recovers Host Desktop setup in a focused %s document",
     async (selector) => {
       await suite.withPage(desktopContextOptions, async ({ page }) => {
         const sessionKey = "agent:main:host-setup";
         const host = { ...gatewayEnvironment, desktop: false, platform: "darwin" };
+        const native = selector === "native";
         const needsServer = selector === "session";
         const config = { desktop: { host: { enabled: false } } };
         const gateway = await installMockGateway(page, {
@@ -485,7 +486,12 @@ suite.define(() => {
             "environments.status": host,
             "environments.list": {
               environments: [
-                { ...host, desktopSetup: { state: needsServer ? "needs-server" : "ready" } },
+                {
+                  ...host,
+                  desktopSetup: native
+                    ? { state: "ready", transport: "native" }
+                    : { state: needsServer ? "needs-server" : "ready" },
+                },
               ],
             },
             "config.get": { config, raw: JSON.stringify(config), hash: "host-off", valid: true },
@@ -500,10 +506,9 @@ suite.define(() => {
         });
         await page.goto(suite.server.baseUrl + "dashboards");
         await page.locator("openclaw-app-shell").waitFor();
-        const route =
-          selector === "source"
-            ? "focus/desktop/source/gateway"
-            : "focus/desktop/session/" + encodeURIComponent(sessionKey);
+        const route = !needsServer
+          ? "focus/desktop/source/gateway"
+          : "focus/desktop/session/" + encodeURIComponent(sessionKey);
         await page.goto(suite.server.baseUrl + route);
         const panel = page.locator("openclaw-desktop-panel");
         await panel.locator(".desktop-status").waitFor();
@@ -526,8 +531,24 @@ suite.define(() => {
         }
         await exactText(
           panel,
-          needsServer ? "Turn on Screen Sharing" : "Screen Sharing is available",
+          native
+            ? "Native desktop sharing"
+            : needsServer
+              ? "Turn on Screen Sharing"
+              : "Screen Sharing is available",
         ).waitFor();
+        if (native) {
+          expect(await panel.textContent()).toContain("Screen Recording and Accessibility");
+          expect(await panel.textContent()).not.toMatch(
+            /macOS account|other devices on your network/,
+          );
+          await installDesktopClientFake(panel);
+          await gateway.setMethodResponse("desktop.observe", {
+            ...observe("native"),
+            auth: "none",
+            preauthenticated: true,
+          });
+        }
         expect(await panel.textContent()).not.toContain(unavailable);
         expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
         expect(await gateway.getRequests("config.patch")).toHaveLength(0);
@@ -558,7 +579,9 @@ suite.define(() => {
             hash: "host-on",
           });
         }
-        await panel.getByLabel("macOS username", { exact: true }).waitFor();
+        await (
+          native ? remoteView(panel) : panel.getByLabel("macOS username", { exact: true })
+        ).waitFor();
         await expectObserve(gateway, "gateway");
         expect(await gateway.getRequests("config.patch")).toHaveLength(needsServer ? 0 : 1);
         expect(await page.locator("openclaw-app-shell").count()).toBe(0);

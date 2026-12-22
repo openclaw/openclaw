@@ -60,6 +60,7 @@ struct MacNodeDesktopParent: Sendable {
     let id: String
     let processGeneration: UUID
     let gatewayGeneration: UInt64
+    var admissionSettled = false
 }
 
 protocol MacNodeHostWorking: Sendable {
@@ -764,11 +765,13 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
               let handler = self.nativeDesktopHandler,
               var params = message["params"] as? [String: Any]
         else { return }
-        if let current = self.nativeDesktopExecutions[parentID], current.id != executionID { return }
+        let current = self.nativeDesktopExecutions[parentID]
+        if let current, current.id != executionID { return }
         let desktopParent = MacNodeDesktopParent(
             id: parentID,
             processGeneration: parent.processGeneration,
-            gatewayGeneration: parent.gatewayGeneration)
+            gatewayGeneration: parent.gatewayGeneration,
+            admissionSettled: command == "close" && current?.parent.admissionSettled == true)
         self.nativeDesktopExecutions[parentID] = (executionID, desktopParent)
         params["executionId"] = executionID
         if command == "close" { params["action"] = "__close_execution" }
@@ -797,8 +800,13 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                 guard self.pendingInvokes[parentID]?.cancellationState === parent.cancellationState,
                       self.processGeneration == parent.processGeneration,
                       self.gatewayGeneration == parent.gatewayGeneration else { return }
-                if closesExecution, result.ok, self.nativeDesktopExecutions[parentID]?.id == executionID {
-                    self.nativeDesktopExecutions.removeValue(forKey: parentID)
+                if self.nativeDesktopExecutions[parentID]?.id == executionID {
+                    if closesExecution, result.ok {
+                        self.nativeDesktopExecutions.removeValue(forKey: parentID)
+                    } else if !closesExecution, self.nativeDesktopTasks[parentID]?.isEmpty == true {
+                        // Neither an explicit close nor parent cleanup can now overtake admission.
+                        self.nativeDesktopExecutions[parentID]?.parent.admissionSettled = true
+                    }
                 }
                 let payload = result.payloadJSON.flatMap { text in
                     text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }

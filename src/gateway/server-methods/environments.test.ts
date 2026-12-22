@@ -647,17 +647,15 @@ it.each([
 
 it("uses the host source owner's native setup projection without a VNC probe", async () => {
   const probe = vi.spyOn(rfbProbe, "probeRfbServer");
-  const inspectSetup = vi.fn(async () => ({ state: "ready" as const }));
-  const result = await invoke(
-    "environments.list",
-    { includeDesktopSetup: true },
-    {
-      ...mockContext(),
-      hostDesktopService: { inspectSetup },
-    },
-  );
+  const native = { state: "ready", transport: "native" } as const;
+  const inspectSetup = vi.fn(async () => native);
+  const context = { ...mockContext(), hostDesktopService: { inspectSetup } };
+  const [, listed] = await invoke("environments.list", {}, context);
+  expect(listed).not.toHaveProperty("environments.0.desktopSetup");
+  expect(inspectSetup).not.toHaveBeenCalled();
+  const result = await invoke("environments.list", { includeDesktopSetup: true }, context);
   expect(result[0]).toBe(true);
-  expect(result[1]).toHaveProperty("environments.0.desktopSetup", { state: "ready" });
+  expect(result[1]).toHaveProperty("environments.0.desktopSetup", native);
   expect(result[1]).not.toHaveProperty("environments.0.desktop");
   expect(inspectSetup).toHaveBeenCalledOnce();
   expect(probe).not.toHaveBeenCalled();

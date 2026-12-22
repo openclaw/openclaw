@@ -204,9 +204,9 @@ final class MacDesktopAvailabilityCoordinator {
         }
     }
 
-    func beginClose(executionId: String) -> Permit? {
+    func beginClose(executionId: String, reserveIfUnknown: Bool = true) -> Permit? {
         guard let execution = self.executions.values.first(where: { $0.permit.executionId == executionId }) else {
-            guard self.connected, let generation = self.generation else { return nil }
+            guard reserveIfUnknown, self.connected, let generation = self.generation else { return nil }
             // A close can overtake the first admission while its service initialization awaits.
             guard self.executions.count < Self.maximumExecutions else {
                 self.admissionOverflowed = true

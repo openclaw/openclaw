@@ -47,7 +47,7 @@ private actor StubMacNodeHostWorker: MacNodeHostWorking {
 
 @Suite(.serialized, .testWaitLimit)
 struct MacNodeHostWorkerTests {
-    @Test(arguments: ["unfinished", "closed", "close-failed"])
+    @Test(arguments: ["unfinished", "closed", "close-failed", "rejected"])
     func `native desktop children require the pending stream and release its execution`(
         disposition: String) async throws
     {
@@ -55,8 +55,17 @@ struct MacNodeHostWorkerTests {
         let socketSession = GatewayTestWebSocketSession()
         let worker = MacNodeHostWorker(session: gateway)
         let (requests, continuation) = AsyncStream<BridgeInvokeRequest>.makeStream()
-        worker.setNativeDesktopHandler { _, request in
+        worker.setNativeDesktopHandler { parent, request in
+            if request.command == "computer.act" {
+                #expect(parent.admissionSettled)
+            }
             continuation.yield(request)
+            if disposition == "rejected", request.id == "capture" {
+                return BridgeInvokeResponse(
+                    id: request.id,
+                    ok: false,
+                    error: OpenClawNodeError(code: .unavailable, message: "Synthetic admission failure"))
+            }
             if request.id == "explicit-close", disposition == "close-failed" {
                 return BridgeInvokeResponse(
                     id: request.id,
@@ -137,7 +146,7 @@ struct MacNodeHostWorkerTests {
                 #expect(explicitClose.id == "explicit-close")
                 #expect(explicitClose.command == "computer.act")
                 #expect(explicitClose.paramsJSON?.contains("__close_execution") == true)
-                if disposition == "closed" {
+                if disposition == "closed" || disposition == "rejected" {
                     let replacement = try #require(await iterator.next())
                     try #require(replacement.command == "screen.snapshot")
                     #expect(replacement.id == "replacement")

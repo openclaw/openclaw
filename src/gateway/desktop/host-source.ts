@@ -631,7 +631,9 @@ export function createHostDesktopService(params: {
       const { native, probe } = await selectComputerSource(config);
       if (native) {
         // Setup eligibility does not start capture or certify a painted frame.
-        return native.error ? { state: "unsupported", detail: native.error } : { state: "ready" };
+        return native.error
+          ? { state: "unsupported", transport: "native", detail: native.error }
+          : { state: "ready", transport: "native" };
       }
       return await inspectHostDesktopSetup({ config }, probe);
     },

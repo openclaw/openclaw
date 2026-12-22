@@ -420,6 +420,57 @@ it("settles a backpressured write on abort without dispatching queued input", as
   expect(computer.act).toHaveBeenCalledTimes(1);
 });
 
+it("translates keypad keys and NumLock-off navigation through the real viewer", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  for (const [value, code] of [
+    ["1", "Numpad1"],
+    ["+", "NumpadAdd"],
+    ["9", "Numpad9"],
+    [".", "NumpadDecimal"],
+    ["Enter", "NumpadEnter"],
+    ["ArrowLeft", "Numpad4"],
+    ["Clear", "Numpad5"],
+    ["Delete", "NumpadDecimal"],
+  ] as const) {
+    client.event("keydown", value, code, { location: 3 });
+    client.event("keyup", value, code, { location: 3 });
+  }
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    ...Array.from("1+9.", (text) => ({ action: "type", text, refWidth: 1600, screenIndex: 0 })),
+    ...["Return", "Left", "Delete"].map((keys) => ({
+      action: "key",
+      keys,
+      refWidth: 1600,
+      screenIndex: 0,
+    })),
+  ]);
+});
+
+it("leaves lock state to the viewer and types its resolved character", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  const client = await viewer(stream);
+  for (const code of ["CapsLock", "NumLock", "ScrollLock"]) {
+    client.event("keydown", code, code);
+    client.event("keyup", code, code);
+  }
+  client.event("keydown", "A", "KeyA");
+  client.event("keyup", "A", "KeyA");
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    { action: "type", text: "A", refWidth: 1600, screenIndex: 0 },
+  ]);
+});
+
 it("decodes the real viewer's legacy Greek, Cyrillic and other Unicode keyboard messages", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);

@@ -754,7 +754,7 @@ suite.define(() => {
     );
   });
 
-  it.each(["needs-server", "unsupported", "managed"] as const)(
+  it.each(["needs-server", "unsupported", "managed", "ready"] as const)(
     "shows the next step for %s without enabling access",
     async (state) => {
       await suite.withPage(
@@ -769,20 +769,27 @@ suite.define(() => {
                   label: "Gateway machine",
                   platform: "linux",
                   status: "available",
-                  desktopSetup: { state },
+                  desktopSetup: state === "ready" ? { state, transport: "native" } : { state },
                 },
               ],
             },
           });
           await page.goto(suite.server.baseUrl + "systems");
           await openMachineCard(page, "Gateway machine");
-          const next = page.locator("openclaw-systems-page .systems-screen").getByRole("button", {
-            name: state === "managed" ? "Enable desktop access in OpenClaw" : "Check again",
+          const screen = page.locator("openclaw-systems-page .systems-screen");
+          const ready = state === "managed" || state === "ready";
+          const next = screen.getByRole("button", {
+            name: ready ? "Enable desktop access in OpenClaw" : "Check again",
           });
           await next.waitFor();
           expect(await gateway.getRequests("config.patch")).toHaveLength(0);
           expect(await gateway.getRequests("desktop.observe")).toHaveLength(0);
-          if (state !== "managed") {
+          if (state === "ready") {
+            expect(await screen.textContent()).toContain("Native desktop sharing");
+            expect(await screen.textContent()).toContain("without a separate sign-in");
+            expect(await screen.textContent()).toContain("capture the screen and send input");
+          }
+          if (!ready) {
             const reads = (await gateway.getRequests("environments.list")).length;
             await next.click();
             await gateway.waitForRequest("environments.list", { after: reads });

@@ -248,6 +248,7 @@ actor MacNodeRuntime {
                         response = try await self.handleScreenSnapshotInvoke(req, services: services) {
                             try desktop.validate(permit)
                             try checkControl()
+                            try Task.checkCancellation()
                         }
                     } else {
                         response = try await self.handleComputerActInvoke(req, desktopPermit: permit)
@@ -284,7 +285,9 @@ actor MacNodeRuntime {
                 code: .invalidRequest,
                 message: "INVALID_REQUEST: executionId required")
         }
-        guard let permit = await desktop.beginClose(executionId: id) else {
+        guard let permit = await desktop.beginClose(
+            executionId: id, reserveIfUnknown: desktopParent?.admissionSettled != true)
+        else {
             return BridgeInvokeResponse(id: req.id, ok: true, payloadJSON: #"{"ok":true}"#)
         }
         await self.cancelDesktopInvokes(permits: [permit])

@@ -772,9 +772,13 @@ it("projects native setup eligibility passively without starting capture or gran
     openComputer,
     computerStatus,
   });
-  expect(await service.inspectSetup()).toEqual({ state: "ready" });
+  expect(await service.inspectSetup()).toEqual({ state: "ready", transport: "native" });
   readiness.error = "Enable the configured computer provider in its interactive desktop session";
-  expect(await service.inspectSetup()).toMatchObject({ state: "unsupported" });
+  expect(await service.inspectSetup()).toEqual({
+    state: "unsupported",
+    transport: "native",
+    detail: readiness.error,
+  });
   expect(probe).toHaveBeenCalledTimes(2);
   expect(openComputer).not.toHaveBeenCalled();
   await expect(service.observe({ control: false })).rejects.toThrow("disabled");

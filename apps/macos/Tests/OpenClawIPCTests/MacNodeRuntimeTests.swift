@@ -192,6 +192,7 @@ struct MacNodeRuntimeTests {
 
         var recordingBytes = 2
         var recordingPaths: [String] = []
+        var discoverDisplay: (() async -> Void)?
         var snapshotCallCount = 0
         var receivedSnapshotParams: MacNodeScreenSnapshotParams?
         var snapshotResult: ScreenSnapshotResult
@@ -244,6 +245,7 @@ struct MacNodeRuntimeTests {
             format: OpenClawScreenSnapshotFormat?,
             checkScopeAllowed: @MainActor @Sendable () throws -> Void) async throws -> ScreenSnapshotResult
         {
+            await self.discoverDisplay?()
             try checkScopeAllowed()
             self.snapshotCallCount += 1
             self.snapshotCalledAtMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -845,6 +847,65 @@ struct MacNodeRuntimeTests {
         #expect(result.ok == true)
         let object = try #require(JSONSerialization.jsonObject(with: Data(payloadJSON.utf8)) as? [String: Any])
         #expect(object.keys.sorted() == ["ok"])
+    }
+
+    @MainActor
+    @Test func `viewer cancellation during display discovery prevents capture`() async {
+        let services = MainActorServicesProbe()
+        let entered = AsyncTestGate()
+        let release = AsyncTestGate()
+        defer { release.open() }
+        services.discoverDisplay = {
+            entered.open()
+            await release.wait()
+        }
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true },
+            computerControlProvider: { .peekaboo })
+        let parent = MacNodeDesktopParent(id: "viewer", processGeneration: UUID(), gatewayGeneration: 1)
+        let capture = Task {
+            await runtime.handleDesktopConsumerInvoke(
+                BridgeInvokeRequest(id: "capture", command: "screen.snapshot"), parent: parent)
+        }
+        await entered.wait()
+        capture.cancel()
+        release.open()
+        #expect(await !capture.value.ok)
+        #expect(services.snapshotCallCount == 0)
+    }
+
+    @MainActor
+    @Test func `rejected viewer captures do not exhaust desktop execution slots after unlock`() async {
+        let services = MainActorServicesProbe()
+        let runtime = MacNodeRuntime(
+            desktopAvailability: services.desktopAvailability,
+            makeMainActorServices: { services },
+            computerControlEnabled: { true },
+            computerControlProvider: { .peekaboo })
+        services.desktopPlatform.state = .locked
+        let generation = UUID()
+        for index in 0..<128 {
+            var parent = MacNodeDesktopParent(
+                id: "viewer-\(index)",
+                processGeneration: generation,
+                gatewayGeneration: 1)
+            let id = UUID().uuidString
+            let capture = BridgeInvokeRequest(
+                id: "capture", command: "screen.snapshot", paramsJSON: "{\"executionId\":\"\(id)\"}")
+            let rejected = await runtime.handleDesktopConsumerInvoke(capture, parent: parent)
+            #expect(rejected.error?.message.contains("COMPUTER_DESKTOP_LOCKED") == true)
+            parent.admissionSettled = true
+            let close = BridgeInvokeRequest(
+                id: "close",
+                command: "computer.act",
+                paramsJSON: "{\"executionId\":\"\(id)\",\"action\":\"__close_execution\"}")
+            #expect(await runtime.handleDesktopConsumerInvoke(close, parent: parent).ok)
+        }
+        services.desktopPlatform.state = .unlocked
+        #expect(await self.invoke(runtime, "after-unlock", "screen.snapshot").ok)
+        #expect(services.snapshotCallCount == 1)
     }
 
     @MainActor

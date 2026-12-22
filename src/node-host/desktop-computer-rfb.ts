@@ -44,6 +44,7 @@ const MODIFIERS = new Map([
   [0xff7e, "alt"],
   [0xfe03, "alt"],
 ]);
+const VIEWER_ONLY_KEYS = new Set([0xff14, 0xff7f, 0xff9d, 0xffe5, 0xffe6]);
 const KEYS = new Map([
   [0xff08, "Backspace"],
   [0xff09, "Tab"],
@@ -58,6 +59,18 @@ const KEYS = new Map([
   [0xff56, "PageDown"],
   [0xff57, "End"],
   [0xff63, "Insert"],
+  [0xff89, "Tab"],
+  [0xff8d, "Return"],
+  [0xff95, "Home"],
+  [0xff96, "Left"],
+  [0xff97, "Up"],
+  [0xff98, "Right"],
+  [0xff99, "Down"],
+  [0xff9a, "PageUp"],
+  [0xff9b, "PageDown"],
+  [0xff9c, "End"],
+  [0xff9e, "Insert"],
+  [0xff9f, "Delete"],
   [0xffff, "Delete"],
 ]);
 for (let index = 0; index < 12; index++) {
@@ -164,6 +177,9 @@ const LEGACY_CHARACTERS: ReadonlyArray<readonly [number, string]> = [
   ],
   [0x13bc, "ŒœŸ"],
   [0x20ac, "€"],
+  [0xff80, " "],
+  [0xffaa, "*+,-./0123456789"],
+  [0xffbd, "="],
 ];
 
 function legacyCharacter(symbol: number): string | undefined {
@@ -472,6 +488,9 @@ class ComputerRfbStream extends Duplex {
   }
 
   private keyEvent(down: boolean, symbol: number): void {
+    if (VIEWER_ONLY_KEYS.has(symbol)) {
+      return;
+    }
     if (MODIFIERS.has(symbol)) {
       if (down) {
         this.keys.add(symbol);

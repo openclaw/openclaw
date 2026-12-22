@@ -284,7 +284,7 @@ function HostDesktopSetup(props: {
   const enabled = () => controller().hostDesktopEnabled();
   const isMac = () => systemPlatform(props.row)?.startsWith("macOS") === true;
   const ready = () => setup()?.state === "ready" || setup()?.state === "managed";
-  const copy = () => hostDesktopSetupCopy(setup()?.state, isMac(), enabled());
+  const copy = () => hostDesktopSetupCopy(setup(), isMac(), enabled());
   const [enabling, setEnabling] = createOptimistic(false);
   const presentEnable = action(function* (
     operation: NonNullable<ReturnType<Systems["enableHostDesktop"]>>,
@@ -307,8 +307,8 @@ function HostDesktopSetup(props: {
           <Icon name="monitor" />
         </span>
         <div>
-          <strong>{t(copy().title)}</strong>
-          <p>{t(copy().hint)}</p>
+          <strong>{t(copy().titleKey)}</strong>
+          <p>{t(copy().hintKey)}</p>
         </div>
       </div>
       {setup()?.state === "unsupported" && setup()!.detail ? <p>{setup()!.detail}</p> : null}
