@@ -37,7 +37,14 @@ const catalog = {
     sessionAutomation: {
       created: "Created",
       pause: "Pause",
+      pauseAll: "Pause all",
+      pauseAllLabel: "Pause all automations in this session",
+      pausing: "Pausing…",
+      pauseFailed: "Couldn’t pause all automations. Check your access and try again.",
       resume: "Resume",
+      resumeLabel: "Resume automations paused together in this session",
+      resuming: "Resuming…",
+      resumeFailed: "Couldn’t resume all automations. Check your access and try again.",
       open: "Open automation",
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
@@ -81,8 +88,6 @@ const catalog = {
       paused: "Paused",
       pending: "Pending",
       goal: {
-        pursuing: "Pursuing goal",
-        active: "Goal active",
         paused: "Goal paused",
         achieved: "Goal achieved",
         blocked: "Goal blocked",

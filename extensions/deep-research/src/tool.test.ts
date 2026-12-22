@@ -8,11 +8,11 @@ import type { ResearchRequest } from "./contract.js";
 import type { ResearchMemo } from "./jobs.js";
 import { executePortableResearch } from "./portable-tool.js";
 
-function fixture(direct = false) {
+function fixture(direct = false, questions = ["river length"]) {
   const runtime = createPluginRuntimeMock();
   const complete = vi.mocked(runtime.llm.complete);
   const responses = [
-    { questions: ["river length"] },
+    { questions },
     {
       findings: [
         {
@@ -168,6 +168,23 @@ describe("deep research tool", () => {
     expect(output.route.runtime).toBe("unobserved");
     expect(complete).toHaveBeenCalledTimes(1);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["forbidden", "Check your search settings"],
+    ["requires_approval", "Web search needs approval"],
+  ])("stops searching without charging refused queries (%s)", async (code, reason) => {
+    const { tool, request } = fixture(false, ["river length", "river basin"]);
+    request.mockReset().mockResolvedValue({ ok: false, error: { code } });
+    const output = await tool.execute("refused", { question: "Describe the river." });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(output.usage).toMatchObject({
+      searches: 0,
+      modelCalls: 1,
+      reportedTokens: 30,
+      tokensComplete: true,
+    });
+    expect(output.gaps).toContainEqual(expect.stringContaining(reason));
   });
 
   it("does not fetch or publish when authority is revoked during search", async () => {

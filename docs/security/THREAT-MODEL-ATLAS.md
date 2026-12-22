@@ -6,11 +6,9 @@ read_when:
   - Working on security features or audit responses
 ---
 
-**Version:** 1.0-draft | **Framework:** [MITRE ATLAS](https://atlas.mitre.org/) (Adversarial Threat Landscape for AI Systems) + data flow diagrams
+This draft (version 1.0) lists threats to OpenClaw and the ClawHub skill marketplace, mapped to [MITRE ATLAS](https://atlas.mitre.org/) (Adversarial Threat Landscape for AI Systems). To add a threat or suggest a mitigation, see [Contributing to the threat model](/security/CONTRIBUTING-THREAT-MODEL).
 
-This threat model documents adversarial threats to the OpenClaw AI agent platform and ClawHub skill marketplace. It is a living document maintained by the OpenClaw community. See [Contributing to the threat model](/security/CONTRIBUTING-THREAT-MODEL) for how to report new threats, propose attack chains, or suggest mitigations.
-
-**Key ATLAS resources:** [ATLAS website](https://atlas.mitre.org/) | [ATLAS data and contribution guide](https://github.com/mitre-atlas/atlas-data)
+Report security issues to `security@openclaw.ai` or through the [Trust page](https://trust.openclaw.ai).
 
 ---
 
@@ -25,7 +23,7 @@ This threat model documents adversarial threats to the OpenClaw AI agent platfor
 | MCP servers            | Yes      | External tool providers                          |
 | User devices           | Partial  | Mobile apps, desktop clients                     |
 
-Out-of-scope reports and false-positive patterns (public internet exposure, prompt-injection-only chains without a boundary bypass, mutually untrusted operators sharing one gateway host, and others) are enumerated in [`SECURITY.md`](https://github.com/openclaw/openclaw/blob/main/SECURITY.md); that file is the current source of truth for vulnerability-report scope, not this page.
+[`SECURITY.md`](https://github.com/openclaw/openclaw/blob/main/SECURITY.md) decides which vulnerability reports are in scope, not this page. For example, prompt injection without a boundary bypass is out of scope.
 
 ## 2. System architecture
 
@@ -67,7 +65,7 @@ Out-of-scope reports and false-positive patterns (public internet exposure, prom
 │                 TRUST BOUNDARY 3: Tool Execution                 │
 │  ┌──────────────────────────────────────────────────────────┐   │
 │  │                  EXECUTION SANDBOX                        │   │
-│  │  • Docker sandbox (default) or host (exec approvals)      │   │
+│  │  • Host (default) or sandbox; optional exec approvals     │   │
 │  │  • Node remote execution                                  │   │
 │  │  • SSRF protection (DNS pinning + IP blocking)            │   │
 │  └──────────────────────────────────────────────────────────┘   │
@@ -111,7 +109,7 @@ Out-of-scope reports and false-positive patterns (public internet exposure, prom
 
 ## 3. Threat analysis by ATLAS tactic
 
-The threat catalog is split by ATLAS tactic. Each page below holds the full attribute table for every threat in that tactic. The risk matrix in section 5 and the recommendations summary in section 6 index across all of them, and the ATLAS technique mapping in section 7.1 lists which threats implement each technique.
+Each page below has the full details for every threat in one tactic.
 
 | ATLAS tactic                                         | Threats                                        | Page                                                                                    |
 | ---------------------------------------------------- | ---------------------------------------------- | --------------------------------------------------------------------------------------- |
@@ -130,29 +128,27 @@ The threat catalog is split by ATLAS tactic. Each page below holds the full attr
 
 ### 4.1 Current security controls
 
-| Control                        | Implementation                                                                        | Effectiveness                                                       |
-| ------------------------------ | ------------------------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| GitHub account age             | `requireGitHubAccountAge()` (14-day minimum)                                          | Medium - raises the bar for new attackers                           |
-| Path sanitization              | `sanitizePath()`                                                                      | High - prevents path traversal                                      |
-| File type validation           | `isTextFile()`                                                                        | Medium - only text files scanned, but still exploitable             |
-| Size limits                    | 50MB total bundle (`MAX_PUBLISH_TOTAL_BYTES`)                                         | High - prevents resource exhaustion                                 |
-| Required SKILL.md              | Mandatory readme on publish                                                           | Low security value - informational only                             |
-| Static + AST-adjacent scanning | Pattern engine covering exec, exfiltration, credential-harvest, obfuscation, and more | Medium-High - covers many known abuse patterns, still pattern-based |
-| LLM-based agentic risk review  | Security-prompt-driven verdict on publish                                             | Medium-High - catches behavior static patterns miss                 |
-| VirusTotal scanning            | Wired to skill and package-release publish/rescan flows, gated on operator API key    | High when enabled - static engine detection                         |
-| Moderation status              | `moderationStatus` field                                                              | Medium - manual review possible                                     |
+| Control                        | Implementation                                            | Effectiveness                                                  |
+| ------------------------------ | --------------------------------------------------------- | -------------------------------------------------------------- |
+| GitHub account age             | 14-day minimum                                            | Medium - raises the bar for new attackers                      |
+| Path sanitization              | Rejects paths outside the bundle                          | High - prevents path traversal                                 |
+| File type validation           | Text files only                                           | Medium - text files can still be malicious                     |
+| Size limits                    | 50 MB per bundle                                          | High - prevents resource exhaustion                            |
+| Required SKILL.md              | Mandatory on publish                                      | Low - informational only                                       |
+| Static + AST-adjacent scanning | Patterns for exec, exfiltration, credentials, obfuscation | Medium-High - covers known abuse patterns, still pattern-based |
+| LLM-based agentic risk review  | Security verdict on publish                               | Medium-High - catches behavior static patterns miss            |
+| VirusTotal scanning            | On publish and rescan, when an operator API key is set    | High when enabled - static engine detection                    |
+| Moderation status              | Manual review                                             | Medium                                                         |
 
 ### 4.2 Moderation limitations
 
-ClawHub's static scanning inspects skill code content directly (not just slug/metadata/frontmatter), covering dangerous exec calls, dynamic code execution, credential harvesting, exfiltration patterns, obfuscated payloads, and more. Known gaps:
-
 - Pattern-based detection can still be bypassed by sufficiently novel obfuscation.
-- LLM-based review and VirusTotal scanning depend on operator-side API keys/config being enabled.
+- LLM-based review and VirusTotal scanning run only when the ClawHub operator enables them.
 - No runtime execution sandbox isolates a skill from the agent's own privileges once installed.
 
 ### 4.3 Badges
 
-Skills and packages carry moderator-assigned badges: `highlighted`, `official`, `deprecated`, `redactionApproved` (skills only). Community reporting (`skillReports`) and audit logging (`auditLogs`) back moderation workflows.
+Moderators assign these badges to skills and packages: `highlighted`, `official`, `deprecated`, and `redactionApproved` (skills only).
 
 ---
 
@@ -221,13 +217,16 @@ T-EXEC-002 → T-EXFIL-001 → External exfiltration
 
 ### 6.3 Medium-term (P2)
 
-| ID    | Recommendation                                                                                                                                                        | Addresses     |
-| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
-| R-008 | Implemented in core: graded identifier-authentication primitive and audit findings; remaining work is per-channel `verified` adoption and downstream strength mappers | T-ACCESS-002  |
-| R-009 | Implement config integrity verification                                                                                                                               | T-PERSIST-003 |
-| R-010 | Add update signing and version pinning                                                                                                                                | T-PERSIST-002 |
+| ID    | Recommendation                                                                                   | Addresses     |
+| ----- | ------------------------------------------------------------------------------------------------ | ------------- |
+| R-008 | Extend `verified` sender identifiers to more channels (grading and audit findings already exist) | T-ACCESS-002  |
+| R-009 | Implement config integrity verification                                                          | T-PERSIST-003 |
+| R-010 | Add update signing and version pinning                                                           | T-PERSIST-002 |
 
 ---
+
+<a id="7-2-key-security-files" />
+<a id="7-3-glossary" />
 
 ## 7. Appendices
 
@@ -245,36 +244,9 @@ T-EXEC-002 → T-EXFIL-001 → External exfiltration
 | AML.T0051.000 | LLM Prompt Injection: Direct   | T-EXEC-001, T-EXEC-003                                           |
 | AML.T0051.001 | LLM Prompt Injection: Indirect | T-EXEC-002                                                       |
 
-### 7.2 Key security files
-
-| Path                                | Purpose                        | Risk level   |
-| ----------------------------------- | ------------------------------ | ------------ |
-| `src/infra/exec-approvals.ts`       | Command approval logic         | **Critical** |
-| `src/gateway/auth.ts`               | Gateway authentication         | **Critical** |
-| `src/infra/net/ssrf.ts`             | SSRF protection                | **Critical** |
-| `src/security/external-content.ts`  | Prompt injection mitigation    | **Critical** |
-| `src/agents/sandbox/tool-policy.ts` | Sandbox tool allow/deny policy | **Critical** |
-| `src/routing/resolve-route.ts`      | Session isolation / routing    | **Medium**   |
-
-### 7.3 Glossary
-
-| Term                 | Definition                                                |
-| -------------------- | --------------------------------------------------------- |
-| **ATLAS**            | MITRE's Adversarial Threat Landscape for AI Systems       |
-| **ClawHub**          | OpenClaw's skill marketplace                              |
-| **Gateway**          | OpenClaw's message routing and authentication layer       |
-| **MCP**              | Model Context Protocol - tool provider interface          |
-| **Prompt injection** | Attack where malicious instructions are embedded in input |
-| **Skill**            | Downloadable extension for OpenClaw agents                |
-| **SSRF**             | Server-Side Request Forgery                               |
-
----
-
-_This threat model is a living document. Report security issues to `security@openclaw.ai` or see the [Trust page](https://trust.openclaw.ai)._
-
 ## Where each section moved
 
-Every heading from the previous single-page version keeps its anchor here, so an existing link such as `/security/THREAT-MODEL-ATLAS#t-exec-002-indirect-prompt-injection` still resolves. Each entry points at the page that now holds the content.
+Older links to a threat on this page land here. Follow the entry to its page.
 
 - <a id="3.1-reconnaissance-(aml.ta0002)" /><a id="3-1-reconnaissance-aml-ta0002" />[3.1 Reconnaissance (AML.TA0002)](/security/THREAT-MODEL-ATLAS/reconnaissance)
 - <a id="t-recon-001%3A-agent-endpoint-discovery" /><a id="t-recon-001-agent-endpoint-discovery" />[T-RECON-001: Agent endpoint discovery](/security/THREAT-MODEL-ATLAS/reconnaissance#t-recon-001-agent-endpoint-discovery)
