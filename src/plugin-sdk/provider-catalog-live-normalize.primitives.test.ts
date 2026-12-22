@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ModelDefinitionConfig } from "../config/types.models.js";
 import {
   buildOpenAICompatibleLiveModels,
   readLiveModelCatalogBooleanField,
@@ -584,5 +585,49 @@ describe("live model catalog primitive fields", () => {
     );
     expect(mixedArrayCapabilities[0]?.input).toEqual(["text", "image"]);
     expect(mixedArrayCapabilities[0]?.inference).toMatchObject({ chat: true, audioInput: false });
+
+    const sparseConfigured = [
+      { id: "sparse-audio", name: "Sparse Audio" },
+      { id: "sparse-denied", name: "Sparse Denied" },
+      { id: "sparse-plain", name: "Sparse Plain" },
+    ] as unknown as ModelDefinitionConfig[];
+    for (const deniedRows of [
+      [
+        { id: "sparse-denied", input_modalities: ["text", "audio"] },
+        { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+      ],
+      [
+        { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+        { id: "sparse-denied", input_modalities: ["text", "audio"] },
+      ],
+      [
+        { id: "sparse-denied" },
+        { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+      ],
+      [
+        { id: "sparse-denied", capabilities: { audio_input: { supported: false } } },
+        { id: "sparse-denied" },
+      ],
+    ]) {
+      const reconciled = buildOpenAICompatibleLiveModels(
+        [
+          { id: "sparse-audio", input_modalities: ["text", "audio"] },
+          ...deniedRows,
+          { id: "sparse-plain" },
+        ],
+        {
+          api: "openai-completions",
+          baseUrl: "https://proxy.example.com/v1",
+          models: sparseConfigured,
+        },
+      );
+      const byId = new Map(reconciled.map((model) => [model.id, model]));
+      expect(byId.get("sparse-audio")?.input).toEqual(["text", "audio"]);
+      expect(byId.get("sparse-audio")?.inference).toBeUndefined();
+      expect(byId.get("sparse-denied")?.input).toBeUndefined();
+      expect(byId.get("sparse-denied")?.inference).toEqual({ chat: true, audioInput: false });
+      expect(byId.get("sparse-plain")?.input).toBeUndefined();
+      expect(byId.get("sparse-plain")?.inference).toBeUndefined();
+    }
   });
 });

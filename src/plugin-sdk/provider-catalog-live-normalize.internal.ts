@@ -894,16 +894,19 @@ export function buildOpenAICompatibleLiveModels(
       continue;
     }
     const routeAllowsAudio = (model.api ?? fallback.api) !== "anthropic-messages";
+    const currentInput = Array.isArray(model.input) ? model.input : undefined;
     if (!decision && model.inference?.audioInput !== false) {
       reconciled.set(id, {
         ...model,
-        input: applyAudioInputModality(model.input, false, true),
+        ...(currentInput !== undefined
+          ? { input: applyAudioInputModality(currentInput, false, true) }
+          : {}),
         inference: { ...model.inference, chat: true, audioInput: false },
       });
     } else if (
       decision &&
       routeAllowsAudio &&
-      (!model.input.includes("audio") || model.inference?.audioInput === false)
+      (!currentInput?.includes("audio") || model.inference?.audioInput === false)
     ) {
       const nextInference = reconcileModelAudioInference(model.inference, true, {
         deny: false,
@@ -912,7 +915,7 @@ export function buildOpenAICompatibleLiveModels(
       const { inference: _existingInference, ...modelWithoutInference } = model;
       reconciled.set(id, {
         ...modelWithoutInference,
-        input: applyAudioInputModality(model.input, true),
+        input: applyAudioInputModality(currentInput ?? ["text"], true),
         ...(nextInference ? { inference: nextInference } : {}),
       });
     } else {
