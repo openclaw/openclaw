@@ -1,6 +1,9 @@
 import { expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn } from "../../test/helpers/promise.js";
-import { prepareChatHistoryRecoveryMessages } from "../gateway/chat-display-projection.core.js";
+import {
+  prepareChatHistoryRecoveryMessages,
+  projectChatDisplayMessages,
+} from "../gateway/chat-display-projection.core.js";
 import { createNestedToolActivity } from "../sessions/nested-tool-activity.js";
 import { createPromptScenario } from "./translator.scenario.test-support.js";
 
@@ -196,6 +199,120 @@ it("waits for the remaining child when a continuation quietly reports already_pe
   await expect(h.result).resolves.toEqual({ stopReason: "end_turn" });
   expect(h.waits).toEqual(["early", "late"]);
   expect(h.chunks()).toEqual(["both done"]);
+});
+
+it("waits through a silent partial wake when the next receipt arrives during agent.wait", async () => {
+  const messages: unknown[] = [];
+  const waits: unknown[] = [];
+  const first = createDeferred<Record<string, unknown>>();
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        waits.push(params?.runId);
+        return params?.runId === "early" ? first.promise : { status: "ok" };
+      }
+      return {};
+    },
+  });
+  const { runId, result, settlement } = await h.active();
+  messages.push(spawn(runId, "a"), spawn(runId, "b"));
+  await h.chat(runId, { yielded: true });
+  const early = completion("early", "a");
+  const projected = projectChatDisplayMessages([
+    { ...early, display: true, phase: "commentary" },
+    { ...answer("early", "NO_REPLY"), stopReason: "stop" },
+  ]);
+  expect(projected).toMatchObject([{ subagentCompletions: early.subagentCompletions }]);
+  messages.push(...projected);
+  await h.event("session.message", { message: early });
+  expect(waits).toEqual(["early"]);
+  const late = completion("late", "b");
+  messages.push(late, answer("late", "both done"));
+  await h.event("session.message", { message: late });
+  expect(settlement).not.toHaveBeenCalled();
+  first.resolve({ status: "ok", terminalReply: { disposition: "silent" } });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(waits).toEqual(["early", "late"]);
+  expect(messageChunks(h.sessionUpdate)).toEqual(["both done"]);
+  expect(settlement).toHaveBeenCalledOnce();
+});
+
+it.each([true, false])(
+  "finishes a non-spawn yield after a lost history read (cached %s)",
+  async (cached) => {
+    const reading = createDeferred();
+    const interrupted = createDeferred<never>();
+    let reads = 0;
+    const h = createPromptScenario({
+      request: (method, params) => {
+        if (method === "chat.history" && params?.limit !== 1) {
+          if (++reads === 1) {
+            reading.resolve();
+            return interrupted.promise;
+          }
+          return { messages: [] };
+        }
+        if (method === "agent.wait") {
+          return cached ? { status: "ok", yielded: true } : { status: "timeout" };
+        }
+        return {};
+      },
+    });
+    const { runId, result, settlement } = await h.active();
+    const event = h.chat(runId, { yielded: true, message: answer(runId, "Waiting") });
+    await reading.promise;
+    h.agent.handleGatewayDisconnect("closed");
+    interrupted.reject(new Error("gateway closed (1006)"));
+    await event;
+    expect(settlement).not.toHaveBeenCalled();
+    h.agent.handleGatewayReconnect();
+    await vi.waitFor(() => expect(settlement).toHaveBeenCalledOnce());
+    await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+    expect(messageChunks(h.sessionUpdate)).toEqual(["Waiting"]);
+    expect(reads).toBe(2);
+  },
+);
+
+it("ignores a rejected predecessor wait after reconnect adopts a successor", async () => {
+  const messages: unknown[] = [];
+  const predecessor = createDeferred<never>();
+  const successor = createDeferred<Record<string, unknown>>();
+  const following = createDeferred();
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "chat.history") {
+        return { messages };
+      }
+      if (method === "agent.wait") {
+        if (params?.runId === "late") {
+          following.resolve();
+          return successor.promise;
+        }
+        return params?.timeoutMs === 0 ? { status: "ok", yielded: true } : predecessor.promise;
+      }
+      return {};
+    },
+  });
+  const { runId, result, settlement } = await h.active();
+  messages.push(spawn(runId, "a"), spawn(runId, "b"));
+  await h.chat(runId, { yielded: true });
+  const early = completion("early", "a");
+  messages.push(early);
+  await h.event("session.message", { message: early });
+  h.agent.handleGatewayDisconnect("closed");
+  messages.push(completion("late", "b"));
+  h.agent.handleGatewayReconnect();
+  await following.promise;
+  predecessor.reject(new Error("old wait failed"));
+  await nextEventLoopTurn();
+  expect(settlement).not.toHaveBeenCalled();
+  messages.push(answer("late", "done"));
+  successor.resolve({ status: "ok" });
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(messageChunks(h.sessionUpdate)).toEqual(["done"]);
 });
 
 it("delivers a finished answer even when another child is still running", async () => {

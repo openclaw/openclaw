@@ -22,7 +22,7 @@ export type AcpPendingPrompt = {
   replyRunId?: string;
   yieldOwnerRunId?: string;
   yieldedChildren?: Map<string, string>;
-  yieldWait?: (message?: unknown) => Promise<boolean>;
+  yieldWait?: (message?: unknown) => Promise<void>;
   sendAccepted?: boolean;
   confirmAcceptance?: () => Promise<void>;
   messageSubscription: AcpSessionMessageSubscription;

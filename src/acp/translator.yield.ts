@@ -29,7 +29,16 @@ function textDetails(result: Record<string, unknown>) {
   return typeof text === "string" ? safeParseJsonRecord(text) : undefined;
 }
 
-export function hasPendingYield(children: YieldedChildren, message: Record<string, unknown>) {
+export function hasPendingYield(
+  children: YieldedChildren,
+  message: Record<string, unknown>,
+  silent: boolean,
+) {
+  // A partial wake can reply with NO_REPLY alone. History hides that text
+  // but retains the completion receipt. A later explicit tool result wins.
+  if (silent && messageSubagentCompletions(message).length > 0) {
+    return true;
+  }
   const result = toolResult(message);
   if (result?.toolName !== "sessions_yield" || result.isError === true) {
     return false;
