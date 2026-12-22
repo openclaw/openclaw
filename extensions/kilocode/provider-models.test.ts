@@ -226,11 +226,28 @@ it("preserves audio input modalities advertised by the gateway catalog and honor
         id: "vendor/dup-ignored",
         capabilities: { completion_chat: false, audio_input: { supported: false } },
       },
+      {
+        ...chatModel,
+        id: "vendor/inactive-first",
+        active: false,
+        capabilities: { audio_input: { supported: false } },
+      },
+      {
+        ...chatModel,
+        id: "vendor/inactive-first",
+        architecture: { input_modalities: ["text", "audio"] },
+      },
     ]);
     expect(modelById(dupModels, "vendor/dup-omni")).toMatchObject({
       input: ["text", "image"],
       inference: { chat: true, audioInput: false },
     });
     expect(modelById(dupModels, "vendor/dup-ignored")?.input).toEqual(["text", "audio"]);
+    expect(modelById(dupModels, "vendor/inactive-first")?.input).toEqual([
+      "text",
+      "image",
+      "audio",
+    ]);
+    expect(modelById(dupModels, "vendor/inactive-first")?.inference).toBeUndefined();
   }
 });

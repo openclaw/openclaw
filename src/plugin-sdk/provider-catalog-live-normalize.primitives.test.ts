@@ -188,6 +188,27 @@ describe("live model catalog primitive fields", () => {
     expect(crossEndpointPreserved?.input).toEqual(["text", "audio"]);
     expect(crossEndpointPreserved?.inference?.audioInput).toBeUndefined();
 
+    const ordinaryDenied = {
+      id: "opencode/unknown-dup",
+      capabilities: { audio_input: { supported: false } },
+    };
+    const ordinaryAudio = {
+      id: "opencode/unknown-dup",
+      input_modalities: ["text", "audio"],
+    };
+    for (const pair of [
+      [ordinaryDenied, ordinaryAudio],
+      [ordinaryAudio, ordinaryDenied],
+    ]) {
+      const [reconciled] = buildOpenAICompatibleLiveModels(pair, {
+        api: "openai-completions",
+        baseUrl: "https://opencode.ai/zen/v1",
+        models: [],
+      });
+      expect(reconciled?.input).toEqual(["text"]);
+      expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
+    }
+
     const peerConflicted = buildOpenAICompatibleLiveModels(
       [
         {

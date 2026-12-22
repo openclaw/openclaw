@@ -740,9 +740,26 @@ export function buildOpenAICompatibleLiveModels(
       ),
     )
     .filter((model): model is ModelDefinitionConfig => Boolean(model));
-  return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) =>
-    a.id.localeCompare(b.id),
-  );
+  const byId = new Map<string, ModelDefinitionConfig>();
+  for (const model of models) {
+    const previous = byId.get(model.id);
+    if (
+      previous &&
+      previous.inference?.chat !== false &&
+      model.inference?.chat !== false &&
+      previous.inference?.audioInput === false &&
+      model.inference?.audioInput !== false
+    ) {
+      byId.set(model.id, {
+        ...model,
+        input: applyAudioInputModality(model.input, false, true),
+        inference: { ...model.inference, chat: true, audioInput: false },
+      });
+    } else {
+      byId.set(model.id, model);
+    }
+  }
+  return [...byId.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
 const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<

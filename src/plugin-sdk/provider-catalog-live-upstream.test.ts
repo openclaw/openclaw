@@ -470,4 +470,18 @@ it("preserves weak chatEvidence when snapshot reconciliation only denies audio",
     expect(projected?.input).toEqual(["text"]);
     expect(projected?.inference).toEqual({ chat: true, audioInput: false });
   }
+
+  const inactiveDenied = {
+    id: "dup-omni",
+    active: false,
+    capabilities: { audio_input: { supported: false } },
+  };
+  for (const pair of [
+    [inactiveDenied, audioRow],
+    [audioRow, inactiveDenied],
+  ]) {
+    const [projected] = projectProviderCatalogSnapshotRows(pair, dupSnapshot);
+    expect(projected?.input).toEqual(["text", "audio"]);
+    expect(projected?.inference?.audioInput).toBeUndefined();
+  }
 });

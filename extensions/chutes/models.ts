@@ -82,23 +82,26 @@ export async function discoverChutesModels(
         if (!id) {
           continue;
         }
+        const eligible = readEligibleOpenAICompatibleLiveModelId(entry) !== undefined;
         const chat = readLiveModelChatCapability(entry);
-        const audioDecision = readLiveModelAudioInputDecision(entry);
+        const audioDecision = eligible ? readLiveModelAudioInputDecision(entry) : undefined;
         const existing = byId.get(id);
         if (existing) {
-          if (
-            existing.inference?.chat !== false &&
-            chat !== false &&
-            audioDecision === false &&
-            existing.inference?.audioInput !== false &&
-            readEligibleOpenAICompatibleLiveModelId(entry) !== undefined
-          ) {
-            const input = existing.input.filter((modality) => modality !== "audio");
-            byId.set(id, {
-              ...existing,
-              input: input.length > 0 ? input : ["text"],
-              inference: { ...existing.inference, chat: true, audioInput: false },
-            });
+          if (existing.inference?.chat !== false && chat !== false && eligible) {
+            if (audioDecision === false && existing.inference?.audioInput !== false) {
+              const input = existing.input.filter((modality) => modality !== "audio");
+              byId.set(id, {
+                ...existing,
+                input: input.length > 0 ? input : ["text"],
+                inference: { ...existing.inference, chat: true, audioInput: false },
+              });
+            } else if (
+              audioDecision === true &&
+              existing.inference?.audioInput !== false &&
+              !existing.input.includes("audio")
+            ) {
+              byId.set(id, { ...existing, input: [...existing.input, "audio"] });
+            }
           }
           continue;
         }

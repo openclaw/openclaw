@@ -94,27 +94,39 @@ export function projectProviderCatalogSnapshotRows(
     if (!id) {
       continue;
     }
+    const record = asOptionalRecord(row);
+    const eligible =
+      record !== undefined && readEligibleOpenAICompatibleLiveModelId(record) !== undefined;
+    const audioDecision = eligible ? readLiveModelAudioInputDecision(record) : undefined;
     const existing = byId.get(id);
     if (existing) {
-      const record = asOptionalRecord(row);
       if (
         record &&
         existing.inference?.chat !== false &&
         readLiveModelChatCapability(record) !== false &&
-        readLiveModelAudioInputDecision(record) === false &&
-        existing.inference?.audioInput !== false &&
-        readEligibleOpenAICompatibleLiveModelId(record) !== undefined
+        eligible
       ) {
-        const nextInput = applyAudioInputModality(existing.input, false, true);
-        byId.set(id, {
-          ...existing,
-          ...(nextInput !== existing.input ? { input: nextInput } : {}),
-          inference: {
-            ...existing.inference,
-            chat: existing.inference?.chat ?? true,
-            audioInput: false,
-          },
-        });
+        if (audioDecision === false && existing.inference?.audioInput !== false) {
+          const nextInput = applyAudioInputModality(existing.input, false, true);
+          byId.set(id, {
+            ...existing,
+            ...(nextInput !== existing.input ? { input: nextInput } : {}),
+            inference: {
+              ...existing.inference,
+              chat: existing.inference?.chat ?? true,
+              audioInput: false,
+            },
+          });
+        } else if (
+          audioDecision === true &&
+          existing.inference?.audioInput !== false &&
+          existing.api !== "anthropic-messages"
+        ) {
+          const nextInput = applyAudioInputModality(existing.input, true);
+          if (nextInput !== existing.input) {
+            byId.set(id, { ...existing, input: nextInput });
+          }
+        }
       }
       continue;
     }
@@ -122,7 +134,6 @@ export function projectProviderCatalogSnapshotRows(
     if (entry && !entry.status) {
       const chat = readLiveModelChatCapability(row);
       const effectiveChat = chat ?? entry.model.inference?.chat ?? true;
-      const audioDecision = readLiveModelAudioInputDecision(row);
       const routeAllowsAudio = entry.model.api !== "anthropic-messages";
       const nextInput =
         !effectiveChat || !routeAllowsAudio
