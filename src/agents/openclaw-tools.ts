@@ -185,7 +185,7 @@ export function createOpenClawTools(options?: OpenClawToolsOptions): AnyAgentToo
 
 function* createOpenClawToolsSteps(
   options: OpenClawToolsOptions | undefined,
-  preparedDelegateTools?: AnyAgentTool[],
+  preparedDelegation?: Parameters<typeof createHostedGatewayTools>[3],
   preparedWebSearchConfigured?: boolean,
   preparedMediaTools?: Readonly<ReturnType<typeof resolveOptionalMediaToolFactoryPlan>>,
   preparedProgressCardAvailable?: boolean,
@@ -600,7 +600,7 @@ function* createOpenClawToolsSteps(
       embedded,
       sessionAgentId,
       options,
-      preparedDelegateTools,
+      preparedDelegation,
       personalInstructionsEnabled,
     ),
     createAgentsListTool({
