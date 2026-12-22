@@ -8,8 +8,6 @@ import {
   mainStoreEntry,
 } from "./sessions-patch.test-support.js";
 
-// The selected runtime route row owns effort support, but the logical row's configured
-// reasoning flag still decides whether the model reasons at all.
 test.each([
   {
     level: "max",

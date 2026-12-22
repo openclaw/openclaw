@@ -61,7 +61,6 @@ export function createLegacyDatabaseFixture(params: {
   path?: string;
   schemaVersion?: number;
 }): string {
-  // Establish known deletion history before writing this active legacy store.
   openOpenClawStateDatabase({ env: params.env });
   const agentId = params.agentId ?? "main";
   const schemaVersion = params.schemaVersion ?? PREVIOUS_VERSION;
@@ -170,7 +169,6 @@ function seedHistoricalTranscriptProjection(
       : tree.hasLeafControl
         ? []
         : events.map((event, index) => ({ index, event }));
-  // Keep fixture writes on the historical schema; current projection readers need newer columns.
   const active = database.prepare(`INSERT INTO session_transcript_active_events
     (session_id,active_position,event_seq,message_position,context_eligible) VALUES(?,?,?,?,?)`);
   const fts = database.prepare(`INSERT INTO session_transcript_fts

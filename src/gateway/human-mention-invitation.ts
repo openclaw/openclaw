@@ -14,7 +14,6 @@ type InvitationTarget = Parameters<MentionInbox["prepareInvitation"]>[1] & {
   entry: NonNullable<Parameters<MentionInbox["prepareInvitation"]>[1]["entry"]>;
 };
 
-/** Prepare the transcript owner's invitation payload and its existing commit guard. */
 export function prepareHumanMentionInvitation(
   context: {
     getRuntimeConfig: () => OpenClawConfig;

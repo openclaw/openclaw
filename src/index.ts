@@ -33,7 +33,6 @@ if (isMain) {
   installDatabaseProcessRole(resolveCliDatabaseProcessRole(normalizeWindowsArgv(process.argv)));
 }
 const packageRootUrl = new URL("../", import.meta.url);
-// A converted install's older entry points run the current release through its launcher.
 const handledAdmission =
   isMain &&
   ((await forwardToReleaseLauncher(packageRootUrl)) ||
@@ -66,8 +65,6 @@ type LegacyCliDeps = {
 
 type LibraryExports = typeof import("./library.js");
 
-// These bindings are populated only for library consumers. The CLI entry stays
-// on the lean path and must not read them while running as main.
 export let applyTemplate: LibraryExports["applyTemplate"];
 export let createDefaultDeps: LibraryExports["createDefaultDeps"];
 export let deriveSessionKey: LibraryExports["deriveSessionKey"];
@@ -97,7 +94,6 @@ async function loadLegacyCliDeps(argv: string[]): Promise<LegacyCliDeps> {
   return { runCli };
 }
 
-// Legacy executable bridge, also exported for callers that retain their own process lifecycle.
 export async function runLegacyCliEntry(
   argv: string[] = process.argv,
   deps?: LegacyCliDeps,
@@ -156,7 +152,6 @@ if (compileCacheRespawnEnv) {
   const { command, args } = resolveOpenClawCliInvocation({
     entryPath: fileURLToPath(import.meta.url),
   });
-  // External supervisors require the serving Gateway to retain its listener PID.
   if (process.platform !== "win32" && process.execve && isForegroundGatewayRunArgv(process.argv)) {
     process.execve(command, [command, ...args], compileCacheRespawnEnv);
   }
@@ -196,7 +191,6 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
 
   const { defaultRuntime, restoreRuntimeTerminalState } = await import("./runtime.js");
 
-  // Global error handlers to prevent silent crashes from unhandled rejections/exceptions.
   installUnhandledRejectionHandler();
 
   installCliUncaughtExceptionHandler();
@@ -205,7 +199,6 @@ if (shouldRunCli && !compileCacheRespawnEnv) {
     run: () =>
       withCliProcessScope(() =>
         runLegacyCliEntry(process.argv, undefined, {
-          // Finalizers and process-exit hooks can still emit diagnostics after runCli settles.
           retainConsoleRoutingUntilProcessExit: true,
         }),
       ),

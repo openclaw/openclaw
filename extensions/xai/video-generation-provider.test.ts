@@ -62,7 +62,7 @@ function generate(overrides: Partial<VideoGenerationRequest> = {}) {
   });
 }
 const model15 = "grok-imagine-video-1.5";
-const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`];
+const models15 = [model15, `${model15}-preview`, `${model15}-2026-05-30`, `${model15}-lite`];
 
 it("releases submission before polling, waits on pending, then downloads", async () => {
   vi.useFakeTimers();
@@ -102,6 +102,12 @@ it("releases submission before polling, waits on pending, then downloads", async
 it("advertises 1.5 capabilities and preserves aliases, resolution and source aspect ratio", async () => {
   const provider = build();
   const capabilities = {
+    generate: {
+      maxDurationSeconds: 15,
+      resolutions: ["480P", "720P", "1080P"],
+      supportsAspectRatio: true,
+      aspectRatios: expect.arrayContaining(["21:9", "5:2"]),
+    },
     imageToVideo: {
       enabled: true,
       maxInputImages: 1,
@@ -121,7 +127,7 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
     },
   });
   expect(provider.catalogByModel?.[model15]).toMatchObject({
-    modes: ["imageToVideo"],
+    modes: ["generate", "imageToVideo"],
     capabilities,
   });
   for (const [index, model] of models15.entries()) {
@@ -140,8 +146,25 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
     expect(body.image).toEqual(asset("first.png"));
     expect(body).toMatchObject({ model, duration: 15, resolution: index ? "1080p" : "480p" });
     expect(body).not.toHaveProperty("aspect_ratio");
+    expect(result.metadata).toMatchObject({
+      requestedDurationSeconds: 20,
+      normalizedDurationSeconds: 15,
+    });
     expect(result.model).toBe(model);
   }
+});
+
+it.each(models15)("generates prompt-only %s at 1080p", async (model) => {
+  complete();
+  const result = await generate({ model, resolution: "1080P", aspectRatio: "21:9" });
+  expect(request().body).toEqual({
+    model,
+    prompt: "a lobster",
+    duration: 8,
+    aspect_ratio: "21:9",
+    resolution: "1080p",
+  });
+  expect(result.videos[0]?.buffer?.toString()).toBe("video-bytes");
 });
 
 const error15 = `xAI ${model15}`;
@@ -151,14 +174,13 @@ it.each<[Partial<VideoGenerationRequest>, string]>([
     { inputImages: [asset("ref.png", "reference_image"), asset("first.png", "first_frame")] },
     "xAI reference-image video generation requires every image role to be reference_image.",
   ],
-  [{ model: model15 }, `${error15} requires exactly one first-frame image.`],
   [
     { model: models15[1], inputImages: [asset("ref.png", "reference_image")] },
     `${error15} supports only an ordinary or first_frame image.`,
   ],
   [
     { model: models15[2], inputImages: [asset("first.png"), asset("second.png", "first_frame")] },
-    `${error15} requires exactly one first-frame image.`,
+    "xAI image-to-video generation supports at most one first-frame image.",
   ],
   [
     { model: model15, inputVideos: [asset("input.mp4")] },
@@ -191,12 +213,12 @@ it("carries configured private-network and dispatcher policy through submit, pol
   );
 });
 
-it("rejects generated video downloads above the configured media cap", async () => {
+it("returns the hosted video above the configured media cap", async () => {
   poll({ status: "done", video });
   fetchMock.mockResolvedValueOnce(new Response("too-large", { headers: videoHeaders }));
   await expect(
     generate({ cfg: { agents: { defaults: { mediaMaxMb: 0.000001 } } } }),
-  ).rejects.toThrow("xAI generated video download exceeds 1 bytes");
+  ).resolves.toMatchObject({ videos: [video] });
 });
 it("bounds an unbounded poll JSON body and cancels the stream", async () => {
   const oversized = oversizedJsonResponse();
@@ -255,7 +277,7 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
     "edit",
     { aspectRatio: "21:9", inputVideos: [asset("input.mp4")] },
     { video: asset("input.mp4") },
-    ["aspect_ratio", "resolution"],
+    ["aspect_ratio", "resolution", "duration"],
     "edits",
   ],
   [
@@ -272,7 +294,17 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
   ],
 ])("sends the %s request", async (mode, input, body, absent, endpoint) => {
   complete();
-  expect((await generate(input)).metadata?.mode).toBe(mode);
+  const { metadata } = await generate(input);
+  expect(metadata?.mode).toBe(mode);
+  if (mode === "extend" || mode === "referenceToVideo") {
+    expect(metadata).toMatchObject({
+      requestedDurationSeconds: input.durationSeconds,
+      normalizedDurationSeconds: 10,
+    });
+  } else {
+    expect(metadata).not.toHaveProperty("requestedDurationSeconds");
+    expect(metadata).not.toHaveProperty("normalizedDurationSeconds");
+  }
   expect(request().url).toBe(`https://api.x.ai/v1/videos/${endpoint}`);
   for (const [key, value] of Object.entries(body)) {
     expect(request().body[key]).toEqual(value);
@@ -281,6 +313,36 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
     expect(request().body).not.toHaveProperty(key);
   }
 });
+
+it.each([10, 12])(
+  "preserves the applied reference-image duration for a %ss request",
+  async (durationSeconds) => {
+    const { generateVideo } = await import("openclaw/plugin-sdk/video-generation-runtime");
+    const provider = build();
+    complete();
+    const result = await generateVideo(
+      {
+        cfg: {},
+        modelOverride: `xai/${classic}`,
+        prompt: "a lobster",
+        inputImages: [asset("ref.png", "reference_image")],
+        durationSeconds,
+      },
+      { getProvider: () => provider, listProviders: () => [provider] },
+    );
+    expect(request().body.duration).toBe(10);
+    expect(result.metadata?.mode).toBe("referenceToVideo");
+    if (durationSeconds === 10) {
+      expect(result.metadata).not.toHaveProperty("normalizedDurationSeconds");
+      expect(result.metadata).not.toHaveProperty("requestedDurationSeconds");
+    } else {
+      expect(result.metadata).toMatchObject({
+        requestedDurationSeconds: 12,
+        normalizedDurationSeconds: 10,
+      });
+    }
+  },
+);
 
 it.each<[string, VideoGenerationSourceAsset[], string, boolean]>([
   [classic, [], "21:9", true],

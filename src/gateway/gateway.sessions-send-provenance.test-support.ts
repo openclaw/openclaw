@@ -1,4 +1,3 @@
-/** Isolated Gateway and scripted provider for requester admission boundary proof. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -16,11 +15,7 @@ import { agentCommandFromIngress } from "../agents/agent-command.js";
 import { dispatchInboundMessageWithBufferedDispatcher } from "../auto-reply/dispatch.js";
 import { dispatchLowLevelChannelReplyFromConfig } from "../auto-reply/reply/dispatch-from-config.js";
 import type { MsgContext } from "../auto-reply/templating.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  getRuntimeConfig,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, getRuntimeConfig } from "../config/config.js";
 import { resetConfigOverrides } from "../config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../config/sessions/store-writer-state.js";
 import type { QueueConfig } from "../config/types.messages.js";
@@ -80,6 +75,8 @@ type Outbound = { to: string; text: string; accountId?: string };
 export type RunResult = { runId?: string; status?: string; error?: unknown };
 type ModelRequest = { tools: string[]; output: unknown };
 export type ProofModelRequest = ModelRequest & {
+  sessionCreateParameters?: unknown;
+  modelInput: string;
   prompt: string;
   result?: Record<string, unknown>;
 };
@@ -105,7 +102,6 @@ export async function observeProofSteeringAdmission(prompt: string) {
     .mockImplementation(async (...args) => {
       const attempt = await begin(...args);
       if (args[1].includes(prompt)) {
-        // Queue acceptance precedes transcript commitment while the incumbent is held.
         void attempt.acceptance.then((accepted) => {
           if (accepted) {
             admitted.resolve();
@@ -201,7 +197,6 @@ export async function expectProofIdle() {
 function resetGatewayState() {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
 }
@@ -259,7 +254,6 @@ async function startProviderAndSink() {
         throw new Error(`Unexpected proof request ${request.method} ${request.url}`);
       }
       const prompt = lastUserText(body);
-      // These detached protocol steps are outside the effect being tested.
       const instructions =
         JSON.stringify(body.instructions ?? "") +
         JSON.stringify(
@@ -278,15 +272,28 @@ async function startProviderAndSink() {
         respond(response, undefined, "REPLY_SKIP");
         return;
       }
+      let sessionCreateParameters: unknown;
       const modelRequest = {
         output: toolOutput(body),
-        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) =>
-          isRecord(tool) && typeof tool.name === "string" ? [tool.name] : [],
-        ),
+        tools: (Array.isArray(body.tools) ? body.tools : []).flatMap((tool) => {
+          if (!isRecord(tool) || typeof tool.name !== "string") {
+            return [];
+          }
+          if (tool.name === "sessions_create") {
+            sessionCreateParameters = tool.parameters;
+          }
+          return [tool.name];
+        }),
       };
       const script = modelScripts.find((candidate) => prompt.includes(candidate.marker));
       if (script) {
-        const reply = await script.respond({ ...modelRequest, prompt, result: toolResult(body) });
+        const reply = await script.respond({
+          ...modelRequest,
+          sessionCreateParameters,
+          modelInput: lastUserText(body, true),
+          prompt,
+          result: toolResult(body),
+        });
         respond(response, reply.tool, reply.text);
         return;
       }
@@ -316,14 +323,10 @@ async function startProviderAndSink() {
         }
       }
       if (phase === "target" && count === (scenario.targetProbe ? 2 : 1)) {
-        // Request even forbidden calls: empty delivery must prove enforcement, not model obedience.
         sendMessage(scenario.recipient, scenario.marker, true);
         return;
       }
-      if (
-        (phase === "target" && scenario.spec.bootstrap && count === 2) ||
-        (phase === "incumbent" && count <= 2)
-      ) {
+      if (phase === "incumbent" && count <= 2) {
         sendMessage(`${scenario.recipient}-incumbent`, `${scenario.marker}_INCUMBENT_${count}`);
         return;
       }
@@ -371,6 +374,34 @@ async function startProviderAndSink() {
     await port.release();
   });
   return `http://127.0.0.1:${port.port}`;
+}
+
+let sessionOrchestrator: string | undefined;
+
+export function enableProofSessionOrchestrator(agentId: string) {
+  sessionOrchestrator = agentId;
+}
+
+export async function startProofTurn(sessionKey: string, message: string) {
+  const run = await gateway.client.request<{ runId: string }>("chat.send", {
+    sessionKey,
+    message,
+    idempotencyKey: randomUUID(),
+  });
+  const outcome = await waitForProofRun(run.runId);
+  expect(outcome, JSON.stringify({ message, outcome })).toMatchObject({ status: "ok" });
+  await expectProofIdle();
+}
+
+export async function visibleAnswers(sessionKey: string) {
+  const { messages } = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey,
+    limit: 80,
+  });
+  return messages
+    .filter(isRecord)
+    .filter((message) => message.role === "assistant" && message.display !== false)
+    .map((message) => JSON.stringify(message.content));
 }
 
 beforeAll(async () => {
@@ -426,7 +457,9 @@ beforeAll(async () => {
         models: { [provider.modelRef]: { params: { transport: "sse", openaiWsWarmup: false } } },
       },
       entries: {
-        main: {},
+        main: sessionOrchestrator
+          ? { newSessionPermissionMode: "read-only", tools: { alsoAllow: ["read", "write"] } }
+          : {},
         research: { tools: { deny: ["message"] } },
         deployment: { tools: { deny: ["sessions_history"] } },
         boundary: { tools: { profile: "full" } },
@@ -481,6 +514,7 @@ beforeAll(async () => {
   try {
     gateway = await startGatewayWithClient({
       cfg,
+      dangerouslyAllowWorkerMessagesAsUser: sessionOrchestrator,
       configPath: path.join(stateDir, "openclaw.json"),
       token,
       portClaim: await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] }),
@@ -496,7 +530,6 @@ beforeAll(async () => {
   }
 }, 90_000);
 
-// Prepare the single test lifetime against this fixture's live Gateway registry.
 beforeEach(async () => {
   const { refreshPreparedModelRuntimeSnapshots } =
     await import("../agents/prepared-model-runtime.js");
@@ -550,7 +583,6 @@ export function runProofIngress(params: {
   to: string;
   groupId?: string;
 }) {
-  // Identity comes from the trusted host/channel boundary, never model text.
   return withProofRequestScope(() =>
     agentCommandFromIngress({
       abortSignal: params.abortSignal,

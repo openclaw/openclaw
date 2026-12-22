@@ -96,7 +96,6 @@ export function storageLocationError(error: unknown): StorageLocationError {
       "Storage directory is unavailable. Reconnect the disk and check the configured path; storage init requires an existing directory.",
     );
   }
-  // Provider errors may contain credentials or signed URLs; do not project them into RPC/CLI output.
   return new StorageLocationError(
     "error",
     "Storage could not be accessed. Check its provider settings, credentials, and connection.",
@@ -132,7 +131,6 @@ async function prepare(params: StorageLocationParams) {
         config: params.config,
         value: location.encryption.passphrase,
         env,
-        // Passphrase bytes, including whitespace, are part of the encryption key.
         normalize: (value) => (typeof value === "string" && value.length > 0 ? value : undefined),
       });
     }
@@ -265,7 +263,6 @@ async function makeLocation(
           if (opts.sizeBytes !== undefined && plaintextBytes !== opts.sizeBytes) {
             throw new Error("Storage object does not match its declared size.");
           }
-          // Recheck identity after consuming a potentially long producer, before publication.
           await check(operation.signal);
           try {
             await opts.precondition?.(operation.signal);
@@ -289,7 +286,6 @@ async function makeLocation(
             if (!preconditionFailure || error === preconditionFailure.error) {
               throw error;
             }
-            // Keep the caller's refusal and provider diagnostics, including failed cleanup.
             throw new Error(
               `${formatErrorMessage(preconditionFailure.error)}\n${formatErrorMessage(error)}`,
               { cause: error },
@@ -330,7 +326,6 @@ async function makeLocation(
             continue;
           }
           const key = object.key.slice(namespace.length);
-          // Consumers can ignore foreign objects before interpreting encrypted sizes.
           if (object.key !== STORAGE_MARKER_KEY && (!opts?.acceptKey || opts.acceptKey(key))) {
             yield {
               ...info(object),
@@ -392,7 +387,6 @@ export async function initStorageLocation(params: StorageLocationParams): Promis
         );
         marker = candidate;
       } catch (error) {
-        // Concurrent init may have won its conditional create; verify that winner.
         marker = await readStorageMarker(prepared.backend, params.signal);
         if (!marker || marker.locationId === candidate.locationId) {
           throw error;
@@ -421,7 +415,6 @@ export async function probeStorageLocation(
   }
 }
 
-/** Configuration projection only; no provider activation or destination I/O. */
 export function listStorageLocations(
   config: OpenClawConfig,
   registry?: StorageRegistry,

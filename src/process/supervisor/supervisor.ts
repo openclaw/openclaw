@@ -47,8 +47,6 @@ import type {
 export function createProcessSupervisor(): ProcessSupervisor & {
   shutdown: () => Promise<void>;
 } {
-  // Retries share a run ID while an older command can still own descendants.
-  // Keep each admission until its own cleanup completes.
   const ownedRuns = new Set<OwnedRun>();
   const scopeCleanupOwners = new Map<string, Set<ScopeCleanupOwner>>();
   const startingScopes = new Map<string, StartingScope>();
@@ -109,8 +107,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         }
         return;
       }
-      // Startup can become active while the snapshot settles; recheck admissions
-      // so shutdown cannot outrun an admitted command or retained descendants.
       const results = await Promise.allSettled([...owned, ...starts]);
       firstFailure ??= results
         .slice(0, ignoreStartupFailures ? owned.length : undefined)
@@ -154,12 +150,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     );
     const requireProcessTree = treeCleanupOwners.length > 0;
     const releaseOnRootExit = releasesOnRootExit(input, owner.cleanupOwners, external);
-    // A queued replacement must still own authority before stopping the surviving run.
     if (!owner.terminationReason) {
       input.assertCurrent?.();
       input.beforeSpawn?.();
-      // Native PTY has no tree-extinction owner. Reject before spawning so exec's
-      // existing PTY-unavailable fallback can run once under the child anchor.
       if (input.mode === "pty" && requireProcessTree) {
         throw new Error("PTY is unavailable when execution requires process-tree cleanup");
       }
@@ -195,18 +188,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       };
     };
     if (owner.terminationReason) {
-      // A replacement can be cancelled behind its scope fence. Never launch
-      // its command or terminate the surviving scope after that cancellation.
       return settleConstructionResult(owner.terminationReason);
     }
 
-    // Finish fallible argument preparation before affecting a surviving scope or arming cancellation.
-    if (input.mode !== "anchored-shell" && input.argv.length === 0) {
+    if ((input.mode === "child" || input.mode === "pty") && input.argv.length === 0) {
       throw new Error("spawn argv cannot be empty");
     }
     const resolvedArgs = input.mode === "child" ? input.resolveArgs?.() : undefined;
     const argv =
-      input.mode === "anchored-shell"
+      input.mode === "anchored-shell" || input.mode === "adapter"
         ? []
         : resolvedArgs
           ? [...input.argv, ...resolvedArgs]
@@ -236,8 +226,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     input.beforeSpawn?.();
 
     if (input.replaceExistingScope && scopeKey) {
-      // Scope admission already waited for predecessor startups. Do not
-      // cancel this replacement or later runs reserved behind its fence.
       cancelActiveScope(scopeKey, "manual-cancel");
     }
 
@@ -248,10 +236,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     const outputCompletion = createDeferredCore();
     let outputError: Error | undefined;
     const captured = { stdout: "", stderr: "" };
-    // Forced settlement (kill-wait fallback, Windows forced close) resolves the
-    // result while inherited pipes stay open, and callers finalize their own
-    // output state from that terminal result. One fence closes every output path
-    // together: a late chunk reaches no listener, capture buffer, or output clock.
     let outputDetached = false;
     const detachOutput = () => {
       outputDetached = true;
@@ -268,11 +252,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
     let cancelAdapter: ((reason: TerminationReason) => void) | null = null;
     const constructionAbort = new AbortController();
-    const constructionAbortError = new Error("adapter construction aborted");
-    const constructionAbortPromise = new Promise<never>((_, reject) => {
-      const rejectConstruction = () => reject(constructionAbortError);
-      constructionAbort.signal.addEventListener("abort", rejectConstruction, { once: true });
-    });
+    const constructionCancelled = createDeferredCore<TerminationReason>();
 
     const requestCancel = (reason: TerminationReason) => {
       if (!forcedReason && !resultSettled) {
@@ -280,9 +260,8 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
       input.onCancel?.(reason);
       cancelAdapter?.(reason);
-      // Any cancel must abort construction: the relay may already be spawned
-      // and waiting for ready, and a later deadline must not replace this reason.
       if (!cancelAdapter) {
+        constructionCancelled.resolve(forcedReason ?? reason);
         constructionAbort.abort();
       }
     };
@@ -292,20 +271,19 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       const durationMs = resolveOptionalIntegerOption(asPositiveFiniteNumber(value), { min: 1 });
       let deadlineMs: number | null = null;
       let timer: ReturnType<typeof setProcessTimeout> | undefined;
-      // Re-arm bounded intervals: a long deadline must not overflow Node's timer cap.
       const schedule = (remainingMs: number, deadline: number) => {
-        const intervalMs = resolveTimerTimeoutMs(remainingMs, 1);
+        const cappedIntervalMs = resolveTimerTimeoutMs(remainingMs, 1);
         timer = setProcessTimeout(() => {
           if (resultSettled) {
             return;
           }
-          const remaining = Math.min(remainingMs - intervalMs, deadline - performance.now());
+          const remaining = Math.min(remainingMs - cappedIntervalMs, deadline - performance.now());
           if (remaining <= 0) {
             requestCancel(reason);
           } else {
             schedule(remaining, deadline);
           }
-        }, intervalMs);
+        }, cappedIntervalMs);
       };
       return {
         get deadlineMs() {
@@ -340,13 +318,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     };
 
     try {
-      // Reserve the join before construction: a timeout result does not release
-      // resources acquired later, or hide cleanup when readiness rejects after spawn.
       const cleanup = createDeferredCore<ProcessExtinctionResult>();
       owner.waitForExtinction = () => cleanup.promise;
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
+      let pendingLaunch: (() => boolean) | undefined;
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
@@ -365,38 +342,53 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         },
       };
       const startupPromise =
-        input.mode === "pty"
-          ? createPtyAdapter({
-              ...construction,
-              shell: expectDefined(argv[0], "spawn executable"),
-              args: argv.slice(1),
-            }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
-          : input.mode === "anchored-shell"
-            ? createChildAdapter({
+        input.mode === "adapter"
+          ? input
+              .start(constructionAbort.signal)
+              .then((adapter) => ({ adapter, ready: Promise.resolve() }))
+          : input.mode === "pty"
+            ? createPtyAdapter({
                 ...construction,
-                anchoredShellCommand: input.command,
-              })
-            : createChildAdapter({
-                ...construction,
-                ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
-                ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
-                retainNativeCustody:
-                  requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
-                argv,
-                argv0: input.argv0,
-                exactEnv: input.exactEnv,
-                windowsVerbatimArguments: input.windowsVerbatimArguments,
-                input: input.input,
-                prepareInput: input.prepareInput,
-                stdinMode: input.stdinMode,
-                secretInput: input.secretInput,
-              });
+                shell: expectDefined(argv[0], "spawn executable"),
+                args: argv.slice(1),
+              }).then((adapter) => ({ adapter, ready: Promise.resolve() }))
+            : input.mode === "anchored-shell"
+              ? createChildAdapter({
+                  ...construction,
+                  anchoredShellCommand: input.command,
+                })
+              : createChildAdapter({
+                  ...construction,
+                  ownProcessTree: (requireProcessTree || hostExec) && !external ? true : undefined,
+                  ...(releaseOnRootExit ? { releaseOnRootExit: true as const } : {}),
+                  retainNativeCustody:
+                    requireProcessTree && !releaseOnRootExit && !external ? true : undefined,
+                  argv,
+                  argv0: input.argv0,
+                  exactEnv: input.exactEnv,
+                  sandboxTransport:
+                    external && input.executionIntent === "agent-tool" ? true : undefined,
+                  windowsVerbatimArguments: input.windowsVerbatimArguments,
+                  input: input.input,
+                  prepareInput: input.prepareInput,
+                  ...(input.onInputSubmitted && {
+                    onPendingLaunch: (mayHaveStarted) => {
+                      pendingLaunch = mayHaveStarted;
+                    },
+                    onInputSubmitted: () => {
+                      pendingLaunch = undefined;
+                      if (!resultSettled) {
+                        input.onInputSubmitted?.();
+                      }
+                    },
+                  }),
+                  stdinMode: input.stdinMode,
+                  secretInput: input.secretInput,
+                });
       const nativeExtinctionPromise = startupPromise
         .then(
           async ({ adapter: started, ready }) => {
             ownedAdapter = started;
-            // The adapter retains errors from construction. Subscribe before readiness
-            // and keep observation until both output and native cleanup settle.
             started.onError?.((error, source) => {
               if (source === "stdout" || source === "stderr") {
                 outputError ??= error;
@@ -405,13 +397,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
             });
             if (constructionAbort.signal.aborted) {
               started.kill("SIGKILL");
-              // Drain a late adapter's output without reopening the terminal result.
               void started.wait().catch(() => undefined);
             }
-            // Child close can precede a descendant's private-input consumption.
-            // Readiness failure is separate from the cleanup owner's outcome.
             await Promise.allSettled([ready]);
-            // The admitted adapter's join also reports hand-off; both observe one cleanup.
             const nativeCleanup = started.waitForExtinction?.() ?? constructionCleanup;
             if (nativeCleanup) {
               return await nativeCleanup;
@@ -437,8 +425,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           }
           return outcome;
         });
-      // Successful cleanup joins every output tail. A known native failure must
-      // remain reportable even if an inherited pipe never produces EOF.
       const extinctionPromise = Promise.all([
         nativeExtinctionPromise,
         outputCompletion.promise,
@@ -484,16 +470,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
+        if (input.mode === "child" && pendingLaunch?.()) {
+          input.onInputSubmitted?.();
+        }
         return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
       };
-      let startup: Awaited<typeof startupPromise>;
-      try {
-        startup = await Promise.race([startupPromise, constructionAbortPromise]);
-      } catch (err) {
-        if (err !== constructionAbortError || !forcedReason) {
-          throw err;
-        }
-        return settleAbortedConstruction(forcedReason);
+      const startup = await Promise.race([startupPromise, constructionCancelled.promise]);
+      if (typeof startup === "string") {
+        return settleAbortedConstruction(startup);
       }
       const adapter = startup.adapter;
 
@@ -509,8 +493,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           deliver?.(chunk);
         };
       const rawInput = input.mode === "child" ? input : undefined;
-      // Byte transports can flush decoded text at EOF without fresh activity.
-      // PTYs and Windows Job transports report only text.
       for (const [stream, subscribe, onText, onRaw] of [
         ["stdout", adapter.onStdout, input.onStdout, rawInput?.onStdoutRaw],
         ["stderr", adapter.onStderr, input.onStderr, rawInput?.onStderrRaw],
@@ -531,14 +513,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         );
       }
 
+      let cancelled: TerminationReason | void;
       try {
-        await Promise.race([startup.ready, constructionAbortPromise]);
+        cancelled = await Promise.race([startup.ready, constructionCancelled.promise]);
       } catch (error) {
-        if (error === constructionAbortError && forcedReason) {
-          return settleAbortedConstruction(forcedReason);
-        }
         settleResult(adapter);
         throw error;
+      }
+      if (cancelled) {
+        return settleAbortedConstruction(cancelled);
       }
 
       cancelAdapter = (reason: TerminationReason) => {
@@ -556,14 +539,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
             clearTimeout(forceKillTimer);
             forceKillTimer = null;
           }
-          // Root completion closes its terminal record, not ownership of
-          // descendants still retained by the authoritative group or Job.
           adapter.kill("SIGKILL");
           return;
         }
-        // Windows has no catchable SIGTERM equivalent: the adapter implements it
-        // with asynchronous taskkill, so waiting the cleanup grace only delays an
-        // already-expired deadline before the same forced tree termination.
         if (
           reason === "memory-limit" ||
           (process.platform === "win32" && isTimeoutReason(reason))
@@ -627,8 +605,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       if (adapterRelease) {
         owner.release = async () => {
           const survivors = cleanupSettled || resultSettled ? undefined : await adapterRelease();
-          // A handed-off root has no result: retire deadlines, memory accounting
-          // and output so this cleanup join can settle.
           if (survivors && !resultSettled) {
             settleResult(adapter);
           }
@@ -671,7 +647,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       settleResult();
       const runtimeWarning = await formatChildRuntimeSpawnWarning(err);
       if (runtimeWarning && err instanceof Error) {
-        // Preserve errno/path for callers while returning the operator's recovery action.
         err.message = runtimeWarning;
       }
       if (!runtimeWarning || !staleRuntimeReported) {
@@ -699,8 +674,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       cleanupOwners: scopeKey ? [...(scopeCleanupOwners.get(scopeKey) ?? [])] : [],
     };
     const finishExecution = beginProcessExecution();
-    // Reserve cancellation before either adapter startup or a replacement
-    // fence, so stopping a run cannot silently leave a late child alive.
     ownedRuns.add(owner);
 
     const starting = scopeKey
@@ -710,8 +683,6 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       startingScopes.set(scopeKey, starting);
     }
 
-    // Ordinary runs start together, but replacements fence later arrivals so
-    // delayed cancellation cannot accidentally terminate a newer scoped run.
     const previous = starting
       ? input.replaceExistingScope
         ? Array.from(starting.runs)
@@ -754,15 +725,12 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     return pending;
   };
 
-  // Publish the admission fence before cancellation can invoke owner callbacks.
   const shutdown = (): Promise<void> =>
     (shutdownPromise ??= Promise.resolve().then(async () => {
       for (const owner of ownedRuns) {
         owner.cancel("manual-cancel");
       }
-      // The admission fence is closed; this join includes pending starts and fails on live cleanup.
       await waitForRuns(null, true);
-      // A long-lived host still owns what its commands left running.
       await stopReleasedProcesses();
       if (cleanupFailure) {
         const { warnProcessSupervisorFailure } = await loadSupervisorLogRuntime();

@@ -12,7 +12,7 @@ describe("LaTeX", () => {
     ["$$\nx^2\n\n+ y^2\n$$", true],
     ["\\[\nx^2\n\n+ y^2\n\\]", true],
   ])("renders delimiter variant %j", (source, display) => {
-    const fragment = mathFragment(toSanitizedMarkdownHtml(source));
+    const fragment = renderMath(source);
     expect(fragment.querySelectorAll(".katex")).toHaveLength(1);
     expect(fragment.querySelector(".katex-display") !== null).toBe(display);
     expect(fragment.querySelector("math")).not.toBeNull();
@@ -21,15 +21,14 @@ describe("LaTeX", () => {
   it.each(["```tex\n\\[y\\]\n```", "    \\(y\\)", String.raw`\\(x^2\\)`])(
     "does not interpret code or escaped delimiters: %j",
     (source) => {
-      expect(mathFragment(toSanitizedMarkdownHtml(source)).querySelector(".katex")).toBeNull();
+      expect(renderMath(source).querySelector(".katex")).toBeNull();
     },
   );
 
   it("keeps math source searchable as visible text", () => {
-    const [text] = markdownVisibleTexts(
-      {},
-      "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.",
-    );
+    const {
+      texts: [text],
+    } = markdownVisibleTexts({}, "Solve \\(x^2\\) today.\n\n$$\n\\frac{1}{2}\n$$\n\nDone.");
 
     expect(text).toContain("Solve x^2 today.");
     expect(text).toMatch(/\\frac\{1\}\{2\}\n+Done\./u);
@@ -46,7 +45,7 @@ describe("LaTeX", () => {
   });
 
   it("keeps math-looking code literal", () => {
-    const fragment = mathFragment(toSanitizedMarkdownHtml("`$x^2$` and `\\(y\\)`"));
+    const fragment = renderMath("`$x^2$` and `\\(y\\)`");
 
     expect(fragment.querySelectorAll(".katex")).toHaveLength(0);
     expect(fragment.textContent?.trim()).toBe("$x^2$ and \\(y\\)");
@@ -62,16 +61,14 @@ describe("LaTeX", () => {
   });
 
   it("keeps explicit display delimiters literal inside bare URLs", () => {
-    const fragment = mathFragment(
-      toSanitizedMarkdownHtml("Docs: https://example.com/$$schema$$/query"),
-    );
+    const fragment = renderMath("Docs: https://example.com/$$schema$$/query");
     expect(fragment.textContent).toContain("https://example.com/$$schema$$/query");
     expect(fragment.querySelector(".katex")).toBeNull();
   });
 
   it("keeps distant multiline display closers literal", () => {
     const source = "\\[\n" + "x\n".repeat(2050) + "\\]";
-    const fragment = mathFragment(toSanitizedMarkdownHtml(source));
+    const fragment = renderMath(source);
     expect(fragment.querySelector(".katex")).toBeNull();
     expect(fragment.textContent).toContain("x");
   });
@@ -90,10 +87,8 @@ describe("LaTeX", () => {
   });
 
   it("keeps single-dollar text and prices literal next to display math", () => {
-    const fragment = mathFragment(
-      toSanitizedMarkdownHtml(
-        "Prices: $5 or $10. Keep $x^2$ as text. Result: $$x^2$$ and explanation.",
-      ),
+    const fragment = renderMath(
+      "Prices: $5 or $10. Keep $x^2$ as text. Result: $$x^2$$ and explanation.",
     );
 
     expect(fragment.textContent).toContain("Prices: $5 or $10. Keep $x^2$ as text.");
@@ -103,7 +98,7 @@ describe("LaTeX", () => {
   });
 
   it("retains accessible MathML and KaTeX geometry", () => {
-    const fragment = mathFragment(toSanitizedMarkdownHtml("\\(\\frac{1}{2}\\)"));
+    const fragment = renderMath("\\(\\frac{1}{2}\\)");
 
     expect(fragment.querySelector("math")).not.toBeNull();
     expect(fragment.querySelector(".katex-html[aria-hidden='true']")).not.toBeNull();
@@ -111,7 +106,7 @@ describe("LaTeX", () => {
   });
 
   it("preserves text conditions in the sanitized accessible MathML", () => {
-    const fragment = mathFragment(toSanitizedMarkdownHtml(String.raw`\(x + \text{otherwise}\)`));
+    const fragment = renderMath(String.raw`\(x + \text{otherwise}\)`);
     expect(fragment.querySelector(".katex-mathml math mtext")?.textContent).toBe("otherwise");
     expect(fragment.querySelector(".katex-html[aria-hidden='true']")).not.toBeNull();
   });
@@ -120,14 +115,12 @@ describe("LaTeX", () => {
     [String.raw`\(\mathbb{R}\)`, "double-struck"],
     [String.raw`\(\mathbf{x}\)`, "bold"],
   ])("preserves the accessible symbol variant for %s", (source, variant) => {
-    const math = mathFragment(toSanitizedMarkdownHtml(source)).querySelector(".katex-mathml math");
+    const math = renderMath(source).querySelector(".katex-mathml math");
     expect(math?.querySelector("mi")?.getAttribute("mathvariant")).toBe(variant);
   });
 
   it("preserves a binomial's barless fraction and delimiter semantics", () => {
-    const math = mathFragment(toSanitizedMarkdownHtml(String.raw`\(\binom{n}{k}\)`)).querySelector(
-      ".katex-mathml math",
-    );
+    const math = renderMath(String.raw`\(\binom{n}{k}\)`).querySelector(".katex-mathml math");
     expect(math?.querySelector("mfrac")?.getAttribute("linethickness")).toBe("0px");
     expect([...math!.querySelectorAll('mo[fence="true"]')].map((node) => node.textContent)).toEqual(
       ["(", ")"],
@@ -168,10 +161,8 @@ describe("LaTeX", () => {
   });
 
   it("keeps math inside its link label and preserves separate dollar-prefixed labels", () => {
-    const fragment = mathFragment(
-      toSanitizedMarkdownHtml(
-        String.raw`[$HOME{](https://example.com/home) and [$PATH](https://example.com/path) and [\((-\infty, 0]\text{step ](done)}\)](https://example.com/math)`,
-      ),
+    const fragment = renderMath(
+      String.raw`[$HOME{](https://example.com/home) and [$PATH](https://example.com/path) and [\((-\infty, 0]\text{step ](done)}\)](https://example.com/math)`,
     );
     const [home, path, math] = fragment.querySelectorAll("a");
     expect([home?.textContent, home?.pathname]).toEqual(["$HOME{", "/home"]);
@@ -181,8 +172,10 @@ describe("LaTeX", () => {
   });
 });
 
-// Exercise the real lazy runtime's sanitizer without connecting DOM or fetching it
-// from the parser. Lifecycle/network admission has separate browser coverage.
+function renderMath(source: string): HTMLElement {
+  return mathFragment(toSanitizedMarkdownHtml(source));
+}
+
 function mathFragment(html: string): HTMLElement {
   const host = htmlFragment(html);
   for (const leaf of host.querySelectorAll<HTMLElement>("openclaw-markdown-math")) {

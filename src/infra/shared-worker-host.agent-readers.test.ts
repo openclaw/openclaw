@@ -33,13 +33,11 @@ it("keeps co-hosted session store readers warm under concurrency without false e
   const sessionKey = "agent:main:shared-host-concurrent";
   const databasePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: state.env });
 
-  // Warm the hosted sqlite-store agent writer in the lean shared worker host.
   await replaceSessionEntry(
     { agentId: "main", sessionKey, storePath: databasePath, env: state.env },
     { sessionId: "seed-1", updatedAt: 100 },
   );
 
-  // Warm sessionStoreLane once before measuring steady-state concurrent reads.
   const warmed = await readSessionEntryReadOnlyInWorker({
     agentId: "main",
     sessionKey,
@@ -48,8 +46,6 @@ it("keeps co-hosted session store readers warm under concurrency without false e
   });
   expect(warmed?.sessionId).toBe("seed-1");
 
-  // Confirm sqlite-store and sessionStoreLane are actually co-hosted in the shared host
-  // (and neither fell back to a dedicated worker isolate).
   const censusBefore = getTrackedWorkerPoolSnapshot().workerCensus;
   const sharedHostBefore = censusBefore.find((row) => row.kind === "shared-worker-host.worker.js");
   const dedicatedTargetWorkers = censusBefore.filter(
@@ -78,7 +74,6 @@ it("keeps co-hosted session store readers warm under concurrency without false e
     return reply;
   });
 
-  // Run overlapping database-addressed reads on sessionStoreLane while sqlite-store holds the writer open.
   const concurrentResults = await Promise.all(
     Array.from({ length: 8 }, (_, index) =>
       withSessionHistoryWorkerDatabase(
@@ -115,7 +110,6 @@ it("keeps co-hosted session store readers warm under concurrency without false e
     workersCreatedBefore + 1,
   );
 
-  // Committed writes through sqlite-store remain visible to the hosted reader after concurrent reads.
   await replaceSessionEntry(
     { agentId: "main", sessionKey, storePath: databasePath, env: state.env },
     { sessionId: "seed-2", updatedAt: 200 },
@@ -138,8 +132,6 @@ it("keeps co-hosted session store readers warm under concurrency without false e
   expect(closedDatabases).toEqual([]);
   expect(rotateSpy).not.toHaveBeenCalled();
 
-  // Graceful logical rotation of sessionStoreLane detaches its hosted endpoint while
-  // keeping a shared host present and leaving subsequent writes and replacement reads operational.
   rotateSpy.mockRestore();
   await sessionStoreLane.pool.rotate();
   const sharedHostAfterRotate = getTrackedWorkerPoolSnapshot().workerCensus.find(

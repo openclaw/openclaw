@@ -11,6 +11,7 @@ import {
 } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
+import { getInProcessGatewayToolContext } from "./in-process-gateway.js";
 import {
   PlacedSessionsSendSchema,
   PLACED_SESSIONS_SEND_DESCRIPTION,
@@ -24,7 +25,11 @@ import {
   readSessionsSendTimeout,
   readSessionsSendTarget,
 } from "./sessions-send-tool.input.js";
-import { SessionsSendToolSchema, SessionsSendOutputSchema } from "./sessions-send-tool.schema.js";
+import {
+  SessionsSendToolSchema,
+  SessionsSendOutputSchema,
+  WorkerReviewSendSchema,
+} from "./sessions-send-tool.schema.js";
 import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
@@ -43,7 +48,11 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
           allowThreadTargets:
             (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
         }),
-    parameters: opts?.workerPlacement ? PlacedSessionsSendSchema : SessionsSendToolSchema,
+    parameters: opts?.workerPlacement
+      ? PlacedSessionsSendSchema
+      : opts?.agentId && getInProcessGatewayToolContext()?.isSessionOrchestrator?.(opts.agentId)
+        ? WorkerReviewSendSchema
+        : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
     execute: wrapGatewayPersonalToolExecution((toolCallId, args) =>
       executeSessionsSendWithDeadline(opts, toolCallId, args, retain),
@@ -51,7 +60,6 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
   };
 }
 
-/** One send implementation, shared by direct execution and the one-shot retained replay. */
 async function executeSessionsSendWithDeadline(
   opts: SessionsSendToolOptions | undefined,
   toolCallId: string,
@@ -82,7 +90,6 @@ async function executeSessionsSendWithDeadline(
   const timeout = () => {
     const error =
       "sessions_send timed out; the message may have been accepted. Inspect the target before retrying.";
-    // Stop new sender effects without cancelling input already owned by the receiver.
     controller.abort(new Error(error));
     const target = readSessionsSendTarget(params);
     return sendFailure("error", error, target.ok ? target.sessionKeyParam : undefined, runId);

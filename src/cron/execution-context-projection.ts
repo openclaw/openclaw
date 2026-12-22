@@ -1,8 +1,3 @@
-/**
- * Projects what the existing scheduled-run code decides for a stored job and
- * labels where the execution context differs. Pure; shared by the development
- * replay script and the fixture tests.
- */
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { AUTOMATIONS_TOOL_NAME } from "../agents/tools/automations-tool-name.js";
 import { isCronSessionKey } from "../sessions/session-key-utils.js";
@@ -37,10 +32,6 @@ type ScheduledDecisionField =
   | "sandbox"
   | "parentState";
 
-/**
- * The owner-only surface a run's tools get: `owner` (no sender bit), `non-owner`
- * (`senderIsOwner: false`), or the in-session turn's own command-owner check.
- */
 type ScheduledOwnerSurface = "owner" | "non-owner" | "session-turn";
 
 type ScheduledDecisionVector = Readonly<{
@@ -48,12 +39,10 @@ type ScheduledDecisionVector = Readonly<{
   ownerEmbedded: ScheduledOwnerSurface;
   ownerCli: ScheduledOwnerSurface;
   automations: "none" | "self" | "self-and-parent-wake";
-  /** The CLI loopback's automations tool; `session-turn` is the turn's owner-only rule. */
   automationsCli: "none" | "self" | "self-and-parent-wake" | "session-turn";
   requesterYield: "offered" | "refused";
   board: string;
   eventTarget: string;
-  /** The parent's memory as the owner's private memory, or only its conversation. */
   memory: "run-session" | "parent-owner" | "parent-conversation";
   workspace: "run-session" | "parent-row";
   sandbox: boolean;
@@ -65,7 +54,6 @@ type ProjectionJob = Pick<
   "sessionTarget" | "owner" | "scheduledToolPolicy" | "payload" | "toolsAllowProvenance"
 >;
 
-/** The decisions the existing code makes for one occurrence. */
 function projectLegacyDecisions(
   job: ProjectionJob,
   facts: ScheduledAdmissionFacts,
@@ -76,14 +64,9 @@ function projectLegacyDecisions(
   const automationsAllowed = isRuntimeToolAllowed(AUTOMATIONS_TOOL_NAME, allow);
   return {
     ...(facts.trigger === "cron" ? { admissionSource: resolveCronRunAdmissionSource(job) } : {}),
-    // Embedded scheduled runs pass no sender bit, which keeps owner-only tools; the
-    // CLI grant coerces that absent bit to `false`. In-session turns run their own check.
     ownerEmbedded: sessionTurn ? "session-turn" : "owner",
     ownerCli: sessionTurn ? "session-turn" : "non-owner",
-    // Scheduled and ingress turns are both limited to their own automation.
     automations: !automationsAllowed ? "none" : "self",
-    // The loopback denied automations to child and detached runs; in-session turns
-    // kept the grant's owner-only rule.
     automationsCli: sessionTurn ? "session-turn" : "none",
     requesterYield: isCronSessionKey(facts.runSessionKey) ? "refused" : "offered",
     board: facts.runSessionKey,
@@ -99,7 +82,6 @@ function projectLegacyDecisions(
   };
 }
 
-/** The same decisions read from a built context. */
 function projectContextDecisions(
   result: ScheduledExecutionContextResult,
   legacy: ScheduledDecisionVector,
@@ -131,7 +113,6 @@ function projectContextDecisions(
   };
 }
 
-// Runs whose context does not decide the sender bit keep the legacy surfaces.
 function projectContextOwner(
   result: ScheduledExecutionContextResult,
   legacy: ScheduledDecisionVector,
@@ -144,9 +125,6 @@ function projectContextOwner(
   return { ownerEmbedded: surface, ownerCli: surface };
 }
 
-// The automations tool and requester yield a run's tools get. The parent wake is
-// not offered yet, so a `self-and-parent-wake` scope offers the self actions.
-// Ingress turns keep their legacy CLI surface and yield.
 function projectContextAutomations(
   result: Extract<ScheduledExecutionContextResult, { status: "ready" }>,
   legacy: ScheduledDecisionVector,
@@ -169,7 +147,6 @@ const AUTOMATIONS_RANK: Record<ScheduledDecisionVector["automations"], number> =
   "self-and-parent-wake": 2,
 };
 
-// Fields whose widening is the intended fix for parent-linked runs.
 const INTENDED_GAINS = new Set<ScheduledDecisionField>(["memory", "workspace", "automations"]);
 const RETARGETS = new Set<ScheduledDecisionField>(["board", "eventTarget"]);
 
@@ -190,13 +167,11 @@ function labelField(
     if (after === "non-owner") {
       return "loss";
     }
-    // A CLI run should use the same owner surface as the embedded run.
     return field === "ownerCli" && legacy.ownerEmbedded === after
       ? "gain-intended"
       : "gain-unexpected";
   }
   if (field === "sandbox") {
-    // A stricter sandbox is less access.
     return after ? "loss" : "gain-unexpected";
   }
   if (field === "automations") {
@@ -205,8 +180,6 @@ function labelField(
       : "loss";
   }
   if (field === "automationsCli") {
-    // The CLI taking the embedded run's scope is the parity fix; an in-session
-    // turn's unscoped owner tool narrowing to its own job is a loss.
     if (before === "session-turn" || after === "none") {
       return "loss";
     }
@@ -224,7 +197,6 @@ function labelField(
 export type ScheduledDivergence = Readonly<{
   status: "ready" | "pause" | "fail";
   labels: Readonly<Partial<Record<ScheduledDecisionField, ScheduledDivergenceLabel>>>;
-  /** Only fields that differ, with both values. */
   changes: ReadonlyArray<
     Readonly<{
       field: ScheduledDecisionField;
@@ -250,7 +222,6 @@ const FIELDS: readonly ScheduledDecisionField[] = [
   "sandbox",
 ];
 
-/** Labels every decision a built context changes relative to the legacy code. */
 export function compareScheduledDecisions(
   job: ProjectionJob,
   facts: ScheduledAdmissionFacts,

@@ -1,8 +1,9 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusResult } from "../../api/types.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   loginHarness,
@@ -16,12 +17,8 @@ import {
   unmountPage,
 } from "./model-providers-page.test-support.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
-// A local model (for example a running llama.cpp) is available, but it is not the agent's choice.
 const localModel = { provider: "llama-cpp", id: "local", name: "Local model", available: true };
 
 it.each([
@@ -33,7 +30,6 @@ it.each([
     vi.spyOn(window, "open").mockReturnValue(null);
     const { context, request, answer } = loginHarness();
     const originalRequest = request.getMockImplementation()!;
-    // Hold every catalog read after sign-in: the dialog must not depend on one.
     const laterCatalog = deferred<unknown>();
     let catalogReads = 0;
     request.mockImplementation(async (method, ...args) => {
@@ -122,8 +118,6 @@ it("names the account a sign-in connected under its heading", async () => {
   }
 });
 
-// The provider's rolled-up status is its worst account, so one expired account must not hide
-// which account this sign-in added or renewed.
 const account = (
   id: string,
   status: "ok" | "expired",

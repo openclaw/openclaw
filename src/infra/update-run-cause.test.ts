@@ -32,6 +32,21 @@ it.each<{
   cause: string;
 }>([
   {
+    label: "unwritable prefix",
+    result: { status: "failed", reason: "prefix-not-writable" },
+    cause: "permission-denied",
+  },
+  {
+    label: "insufficient install space",
+    result: { status: "failed", reason: "insufficient-install-space" },
+    cause: "disk-full",
+  },
+  {
+    label: "Node compatibility check",
+    result: { status: "failed", reason: "node-engine-mismatch" },
+    cause: "node-unsupported",
+  },
+  {
     label: "success",
     result: { status: "succeeded" },
     cause: "none",
@@ -42,7 +57,6 @@ it.each<{
     cause: "node-unsupported",
   },
   {
-    // The field's largest bucket: the site code hid ENOSPC behind global-install-failed.
     label: "npm ENOSPC behind a generic install failure",
     steps: [
       {
@@ -67,7 +81,6 @@ it.each<{
 });
 
 it("names the real cause in the reviewed report even when the step text is redacted", async () => {
-  // 276 field reports read "Reason code: global-install-failed" with the npm detail redacted.
   await preparePublicUpdateFailureIdentifiers();
   const record = running([
     {
@@ -86,4 +99,41 @@ it("names the real cause in the reviewed report even when the step text is redac
   expect(prepared.body).toContain("- Reason code: global-install-failed");
   expect(prepared.body).toContain("- Cause: disk-full");
   expect(prepared.body).not.toContain("/private/customer");
+});
+
+it.each<{
+  label: string;
+  fence: UpdateRunRecord["steps"][number]["status"];
+  result: Parameters<typeof finishUpdateRunRecord>[1];
+  downtimeMs: number | null;
+}>([
+  {
+    label: "recorded fence on success",
+    fence: "completed",
+    result: { status: "succeeded", downtimeMs: 7 },
+    downtimeMs: 3_000,
+  },
+  {
+    label: "unfinished fence",
+    fence: "in_progress",
+    result: { status: "succeeded", downtimeMs: 7 },
+    downtimeMs: 7,
+  },
+  {
+    label: "rolled-back run",
+    fence: "completed",
+    result: { status: "failed", reason: "trial-failed" },
+    downtimeMs: null,
+  },
+])("measures downtime for a $label", ({ fence, result, downtimeMs }) => {
+  const record = running([
+    {
+      step: "waiting-for-active-work",
+      status: fence,
+      ...(fence === "completed" ? { endedAtMs: 1_000 } : {}),
+    },
+    { step: "restarting", status: "completed", endedAtMs: 4_000 },
+  ]);
+  finishUpdateRunRecord(record, result);
+  expect(record.downtimeMs).toBe(downtimeMs);
 });

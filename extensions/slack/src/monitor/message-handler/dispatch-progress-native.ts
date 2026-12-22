@@ -52,7 +52,6 @@ export function createSlackNativeProgressTransport(params: {
     const startPromise = delivery.startStream({
       threadTs: streamThreadTs,
       ...(update.text ? { text: update.text } : {}),
-      // Explicit empty chunks (a text-only continuation) flush the SDK buffer.
       ...(update.chunks ? { chunks: update.chunks } : {}),
       taskDisplayMode: "plan",
     });
@@ -71,14 +70,12 @@ export function createSlackNativeProgressTransport(params: {
     chunks?: AnyChunk[];
   }): Promise<boolean | "rotated"> => {
     if (await delivery.rotateInterruptedStream()) {
-      // The caller must reconcile a full snapshot for the replacement stream.
       return "rotated";
     }
     const session = delivery.streamSession;
     if (!session) {
       return false;
     }
-    // Account before the call: Slack may hold the content even when the response is lost.
     delivery.streamLedger.record(update);
     await appendSlackStream({
       session,

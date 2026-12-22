@@ -1,30 +1,18 @@
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
-import {
-  attachToolAllowlistIntersection,
-  readToolAllowlistIntersection,
-} from "../../agents/tool-policy.js";
+import { copyToolGrant } from "../../agents/tool-policy-shared.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import type { ReplyToolAuthorityInput } from "./reply-tool-authority.types.js";
 
-/** Own the policy snapshot without retaining unrelated attempt payloads or callbacks. */
 export function captureReplyToolAuthorityInput(
   run: ReplyToolAuthorityInput,
 ): ReplyToolAuthorityInput {
   const handoff = run.run.trustedInternalHandoff;
-  const toolsAllow = run.toolsAllow ? [...run.toolsAllow] : undefined;
-  const intersection = run.toolsAllow
-    ? readToolAllowlistIntersection(run.toolsAllow)?.map((restriction) => restriction.slice())
-    : undefined;
-  if (toolsAllow && intersection) {
-    attachToolAllowlistIntersection(toolsAllow, intersection);
-  }
   return {
     originatingChannel: run.originatingChannel,
     operatorAuthority: run.operatorAuthority,
-    toolsAllow,
+    toolsAllow: copyToolGrant(run.toolsAllow),
     disableTools: run.disableTools === true,
     run: {
-      // Attempts also carry prompts, replay state, and callbacks; retain only policy inputs.
       sessionId: run.run.sessionId,
       sessionFile: run.run.sessionFile,
       workspaceDir: run.run.workspaceDir,
@@ -65,7 +53,6 @@ export function captureReplyToolAuthorityInput(
       inputProvenance: structuredClone(run.run.inputProvenance),
       scheduledToolPolicy: structuredClone(run.run.scheduledToolPolicy),
       runtimePluginToolGrant: structuredClone(run.run.runtimePluginToolGrant),
-      // Copy policy facts while retaining the settle owner's live revocation check.
       trustedInternalHandoff: handoff
         ? {
             ...handoff,

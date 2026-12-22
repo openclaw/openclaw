@@ -17,7 +17,6 @@ import {
 } from "./openclaw-state-db-contract.js";
 import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
-// Historical admission facts use the physical names of their predecessor schemas.
 export const STATE_V6_ADDITIVE_TABLES = [
   ...LAZY_ADDITIVE_STATE_TABLES,
   "worker_session_tool_operations",
@@ -42,8 +41,6 @@ export const STATE_V5_ADDITIVE_TABLES = [
   "worker_transcript_commits",
   ...STATE_V6_ADDITIVE_TABLES,
 ] as const;
-// Same-version databases may lack additive columns that only a writable open
-// can ensure, while read-only planning must keep accepting the older shape.
 const CLAW_LAZY_ADDITIVE_STATE_COLUMNS = CLAW_LAZY_ADDITIVE_STATE_COLUMN_DEFINITIONS.map(
   ({ columnName, tableName }) => `${tableName}.${columnName}`,
 );
@@ -71,6 +68,7 @@ const CLAW_READONLY_OPTIONAL_STATE_INDEXES = [
   "idx_meeting_transcript_utterances_id",
   "idx_operator_approvals_source_run_resolved",
   "idx_worker_session_placements_environment",
+  "idx_subagent_runs_maintenance_protected",
 ] as const;
 let openClawStateCanonicalNamedIndexSet: ReadonlySet<string> | undefined;
 
@@ -83,7 +81,6 @@ function getOpenClawStateCanonicalNamedIndexSet(): ReadonlySet<string> {
 
 export { getOpenClawStateRuntimeSchema } from "./openclaw-state-schema-runtime.js";
 
-// Retirement preserves existing tables and rows without creating them on fresh installs.
 export const RETAINED_STATE_TABLES = ["fleet_cells"] as const;
 
 const STATE_PERSISTENT_SCHEMA_COMPATIBILITY: SqliteSchemaCompatibility = {
@@ -91,6 +88,7 @@ const STATE_PERSISTENT_SCHEMA_COMPATIBILITY: SqliteSchemaCompatibility = {
   allowCompatibleAdditiveColumns: true,
   allowedMissingTables: DOCTOR_OWNED_STATE_TABLES,
   allowedMissingColumns: CLAW_FIRST_USE_ADDITIVE_STATE_COLUMNS,
+  allowedMissingIndexes: ["idx_subagent_runs_maintenance_protected"],
   allowedColumnDefinitions: {
     "diagnostic_events.sequence": ["sequence INTEGER NOT NULL DEFAULT 0"],
     "template_package_refs.package_integrity": [
@@ -120,7 +118,6 @@ export const STATE_RUNTIME_SCHEMA_COMPATIBILITY: SqliteSchemaCompatibility = {
   excludedIndexes: LAZY_ADDITIVE_STATE_INDEXES,
 };
 
-/** Both cold admission and bounded upgrade selection require these present-table columns. */
 export function findMissingLazyStateStartupColumn(readTable: SqliteTableContractReader) {
   for (const { tableName, columnName } of CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
     if (!STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedTables?.includes(tableName)) {
@@ -145,7 +142,6 @@ export const OPENCLAW_STATE_MAINTENANCE_SCHEMA_COMPATIBILITY: SqliteSchemaCompat
   allowedMissingColumns: CLAW_LAZY_ADDITIVE_STATE_COLUMNS,
 };
 
-/** Identify schema differences that the writable shared-state cold open repairs. */
 export function isOpenClawStateStartupRepairableSchemaIssue(issue: SqliteSchemaIssue): boolean {
   if (issue.code === "missing-table") {
     return CLAW_STARTUP_ADDITIVE_STATE_TABLE_SET.has(issue.objectName);
@@ -159,7 +155,6 @@ export function isOpenClawStateStartupRepairableSchemaIssue(issue: SqliteSchemaI
   );
 }
 
-/** Identify compatible schema differences repaired only by their feature owner. */
 export function isOpenClawStateFirstUseSchemaIssue(issue: SqliteSchemaIssue): boolean {
   return (
     issue.code === "missing-column" &&

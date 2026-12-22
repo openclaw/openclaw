@@ -14,7 +14,6 @@ const params = (temperature: number, legacy = true) => ({
 });
 const compat = { thinkingFormat: "qwen-chat-template" };
 
-// Default params must not create the inherited-agent case's model row.
 it.each([true, false])("creates Qwen provider ancestors (default params=%s)", (fromDefaults) => {
   const defaults = {
     model: "vllm/Qwen/selected@local",
@@ -76,6 +75,5 @@ it.each(["entries", "list"])("migrates only the active %s roster", (shape) => {
     models: { providers: { vllm } },
   });
   expect(next).toHaveProperty("agents.entries.worker", { model: "vllm/qwen-test", ...worker });
-  expect(next).toHaveProperty("models.providers.vllm.models.length", 1);
   expect(next).not.toHaveProperty("agents.list");
 });

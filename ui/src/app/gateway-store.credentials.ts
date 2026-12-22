@@ -42,7 +42,6 @@ export function readCredentialBootRecord(
     : null;
 }
 
-/** Credential admission owns both the read boot record and its successor hello. */
 export function createGatewayCredentials(ownsWarmBoot: boolean) {
   const canOwnWarmBoot = ownsWarmBoot && !isRemoteControlUiIngress();
   let scope: string | undefined;
@@ -81,9 +80,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         return;
       }
       const credentials = resolveBootRecordAuth(auth, token);
-      // A hello does not mean persistence replaced the captured record yet. Keep
-      // that exact owner through rejection/credential edits, especially v2 records
-      // whose credential fingerprint predates the server recovery scope.
       liveOwner = auth?.recoveryScope
         ? { recoveryScope: auth.recoveryScope }
         : credentials
@@ -91,8 +87,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
           : undefined;
     },
     connectionAfterHello(connection: ApplicationGatewayConnection, controlUiBuildFresh: boolean) {
-      // Preserve pending initial recovery only when hello changes no authority.
-      // Later hellos, stale builds, and retired bootstrap credentials fence it.
       const preserveInitialConnection =
         !hasReceivedHello &&
         controlUiBuildFresh &&
@@ -112,7 +106,6 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
       if (liveOwner && !sameBootRecordOwner(capturedOwner, liveOwner)) {
         owners.push(liveOwner);
       }
-      // Retirement observers may synchronously start a replacement connection.
       capturedOwner = undefined;
       liveOwner = undefined;
       if (!gatewayScope) {

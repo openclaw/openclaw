@@ -10,7 +10,6 @@ const NOT_STARTED_MESSAGES = new Map([
   ["stopped", "cron.runNotStarted.stopped"],
 ]);
 
-// The job is fine and the request was answered; every other reason needs the operator.
 const NOTICE_REASONS = new Set(["already-running"]);
 
 export function isCronRunNotStartedNotice(result: CronRunResult): boolean {

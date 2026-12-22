@@ -16,6 +16,7 @@ import {
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel.js";
+import { projectNativeMcpRunContext } from "./cli-runner/native-mcp-context.js";
 import {
   prepareConversationCapabilityProfile,
   resolveConversationCapabilityProfile as resolveProfile,
@@ -186,14 +187,33 @@ describe("resolveConversationCapabilityProfile", () => {
       sessionKey: "agent:main:whatsapp:group:team",
       agentId: "main",
       messageProvider: "whatsapp",
-      groupId: "team",
       senderId: "alice",
     });
     expectPolicy(profile, {
-      trustedGroup: { groupId: "team", dropped: false },
       groupPolicy: { allow: ["read", "exec"] },
       explicitToolAllowlist: ["read", "exec"],
     });
+  });
+
+  it("keeps the requesting group's limits on a native MCP voice run without its member's grant", () => {
+    const run = {
+      sessionKey: "agent:main:voice:15550001111",
+      messageProvider: "voice",
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:whatsapp:group:team",
+        messageProvider: "whatsapp",
+        chatType: "group",
+        groupId: "team",
+        senderId: "alice",
+      },
+    } as const;
+    const profile = resolveProfile({
+      ...projectNativeMcpRunContext(run),
+      config: groupConfig({ "id:alice": { allow: ["read", "exec"] } }),
+      sessionKey: run.sessionKey,
+      agentId: "main",
+    });
+    expect(project(profile)).toEqual(["read"]);
   });
 
   it("uses a scheduled owner group without reapplying sender wildcard policy", () => {
@@ -297,23 +317,30 @@ describe("resolveConversationCapabilityProfile", () => {
     );
   });
 
-  it("drops caller group facts that the session key cannot vouch for", () => {
-    const profile = resolveProfile({
-      sessionKey: "agent:main:discord:dm:guest",
+  it("takes the group from the requester origin, never from a loose group id", () => {
+    const params = {
+      config: groupConfig({}),
+      sessionKey: "agent:main:main",
       agentId: "main",
-      messageProvider: "discord",
-      groupId: "team",
-      groupChannel: "#general",
-      groupSpace: "guild-1",
+      messageProvider: "whatsapp",
       senderId: "guest",
-    });
+    };
+    const loose = resolveProfile({ ...params, groupId: "team" });
+    expect(loose.policy.groupPolicy).toBeUndefined();
+    expect(loose.conversation.groupId).toBeUndefined();
 
-    expect(profile.policy.trustedGroup).toEqual({ groupId: null, dropped: true });
-    expect(profile.conversation).toMatchObject({
-      groupId: null,
-      groupChannel: null,
-      groupSpace: null,
+    const admitted = resolveProfile({
+      ...params,
+      requesterOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "whatsapp",
+        chatType: "group",
+        groupId: "team",
+        senderId: "guest",
+      },
     });
+    expect(admitted.policy.groupPolicy).toEqual({ allow: ["read"] });
+    expect(admitted.conversation.groupId).toBe("team");
   });
 });
 

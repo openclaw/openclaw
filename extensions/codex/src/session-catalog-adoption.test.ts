@@ -22,6 +22,7 @@ import {
   config,
   compatibilityOwnerConfig,
   idleThread,
+  catalogThreadItem,
   createControl,
   createEligibleControl,
   adoptedEntry,
@@ -339,6 +340,168 @@ it("imports an exact local source when broad native listing times out", async ()
   expect(importHistory).toHaveBeenCalledWith(expect.objectContaining({ thread: sourceThread }));
 });
 
+it("releases a queued Continue after a page deadline without importing partial history", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const listTurnPage = vi.fn(async () => ({ data: [] }));
+  listTurnPage.mockRejectedValueOnce(new Error("thread/turns/list timed out"));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage }));
+  const first = f.continue();
+  const joined = f.continue();
+  await expect(Promise.all([first, joined])).rejects.toThrow("thread/turns/list timed out");
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+  await expect(f.continue()).resolves.toMatchObject({ disposition: "forked" });
+  expect(listTurnPage).toHaveBeenCalledTimes(3);
+});
+
+it("preserves a frozen empty boundary when reopening after the source advances", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  let advanced = false;
+  const listTurnPage = vi.fn(async () => ({
+    data: advanced ? [{ id: "later", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const first = await f.continue();
+  advanced = true;
+  await expect(f.continue()).resolves.toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  const pending = f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch;
+  expect(pending?.sourceThreadId).toBe(THREAD_ID);
+  expect(pending?.lastTurnId).toBeUndefined();
+  expect(f.createSessionEntry).toHaveBeenCalledOnce();
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
+it.each(["legacy", "paginated"] as const)(
+  "refuses a nonempty %s source without a terminal turn",
+  async (historyMode) => {
+    const turn = { id: "running", status: "inProgress", items: [] };
+    const readThread = vi.fn(async (_id: string, includeTurns?: boolean) =>
+      idleThread({
+        historyMode,
+        status: { type: "notLoaded" },
+        turns: includeTurns ? [turn] : [],
+      }),
+    );
+    const listTurnPage = vi.fn(async () => ({ data: [turn] }));
+    const listItemPage = vi.fn(async () => ({ data: [] }));
+    const f = adoptionFixture(
+      {},
+      createEligibleControl({ readThread, listTurnPage, listItemPage }),
+    );
+    await expect(f.continue()).rejects.toThrow("no terminal turn");
+    expect(f.createSessionEntry).not.toHaveBeenCalled();
+    expect(importHistory).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects an empty selection if a turn finished during the status refresh", async () => {
+  let reads = 0;
+  const readThread = vi.fn(async () => {
+    reads++;
+    return idleThread({ historyMode: "paginated" });
+  });
+  const listTurnPage = vi.fn(async () => ({
+    data: reads > 1 ? [{ id: "new", status: "completed", items: [] }] : [],
+  }));
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("source changed");
+  expect(listTurnPage).toHaveBeenCalledTimes(2);
+  expect(listItemPage).not.toHaveBeenCalled();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+});
+
+it("does not import a source that becomes active during pagination", async () => {
+  const header = idleThread({ historyMode: "paginated" });
+  const readThread = vi.fn(async () => header);
+  const listTurnPage = vi.fn(async () => {
+    readThread.mockResolvedValue(
+      idleThread({ historyMode: "paginated", status: { type: "active" } }),
+    );
+    return { data: [{ id: "completed", status: "completed", items: [] }] };
+  });
+  const listItemPage = vi.fn(async () => ({ data: [] }));
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  await expect(f.continue()).rejects.toThrow("Codex session is active");
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(f.createSessionEntry).not.toHaveBeenCalled();
+  expect(importHistory).not.toHaveBeenCalled();
+});
+
+it("keeps the active steer count separate from the frozen paginated import", async () => {
+  const readThread = vi.fn(async () => idleThread({ historyMode: "paginated" }));
+  const active = { id: "running", status: "inProgress", items: [] };
+  const terminal = { id: "completed", status: "completed", items: [] };
+  const listTurnPage = vi.fn(async ({ cursor }: { cursor?: string | null }) =>
+    cursor ? { data: [terminal] } : { data: [active], nextCursor: "terminal" },
+  );
+  const question = catalogThreadItem("q", {
+    type: "userMessage",
+    content: [{ type: "text", text: "question" }],
+  });
+  const answer = catalogThreadItem("a", { text: "answer", phase: "final_answer" });
+  const listItemPage = vi.fn(async ({ turnId, cursor }: { turnId?: string; cursor?: string }) => {
+    if (turnId === "running") {
+      const item = catalogThreadItem(cursor ? "prompt" : "steer", { type: "userMessage" });
+      return { data: [{ turnId, item }], nextCursor: cursor ? null : "prompt" };
+    }
+    if (turnId !== terminal.id) {
+      throw new Error("unexpected turn");
+    }
+    return {
+      data: [{ turnId, item: cursor ? question : answer }],
+      nextCursor: cursor ? null : "first",
+    };
+  });
+  const f = adoptionFixture({}, createEligibleControl({ readThread, listTurnPage, listItemPage }));
+  const onContinued = vi.fn();
+  const first = await f.continue({ onContinued });
+  expect(importHistory).toHaveBeenCalledWith(
+    expect.objectContaining({
+      throughTurnId: terminal.id,
+      thread: expect.objectContaining({
+        turns: expect.arrayContaining([{ ...terminal, items: [question, answer] }]),
+      }),
+    }),
+  );
+  expect(
+    f.bindingStore.read(f.identity(first.sessionKey))?.pendingSupervisionBranch?.lastTurnId,
+  ).toBe(terminal.id);
+  expect(listTurnPage).toHaveBeenCalledWith(
+    expect.objectContaining({ itemsView: "notLoaded", sortDirection: "desc", cursor: "terminal" }),
+  );
+  listItemPage.mockClear();
+  listTurnPage.mockClear();
+  expect(await f.continue({ onContinued })).toEqual({
+    sessionKey: first.sessionKey,
+    disposition: "existing",
+  });
+  expect(onContinued.mock.calls).toEqual(
+    Array.from({ length: 2 }, () => [{ ...baseline(active.id), userMessageCount: 2 }]),
+  );
+  expect(readThread.mock.calls).toEqual([
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+    [THREAD_ID, false],
+  ]);
+  expect(f.control.withPinnedConnection).toHaveBeenCalledWith(expect.any(Function), {
+    shareRequestTimeout: true,
+  });
+  expect(listTurnPage).toHaveBeenCalledOnce();
+  expect(listItemPage.mock.calls.map(([params]) => params.turnId)).toEqual(["running", "running"]);
+  expect(importHistory).toHaveBeenCalledOnce();
+});
+
 it("creates one pending locked branch and reuses its source mapping", async () => {
   const sourceThread = idleThread({
     modelProvider: "openai",
@@ -362,7 +525,6 @@ it("creates one pending locked branch and reuses its source mapping", async () =
     disposition: "forked",
   });
   expect(second).toEqual({ sessionKey: first.sessionKey, disposition: "existing" });
-  // Baselines include the active turn; history import stops at the last terminal turn.
   expect(onContinued.mock.calls).toEqual([[baseline("turn-active")], [baseline("turn-active")]]);
   expect(f.createSessionEntry).toHaveBeenCalledOnce();
   expect(f.entries[0]?.entry).toMatchObject({
@@ -590,7 +752,7 @@ describe("adoption recovery", () => {
       );
       expect(control.readThread).toHaveBeenCalledWith(
         mapped ? "thread-1-branch" : sourceThreadId,
-        true,
+        false,
       );
       expect(f.createSessionEntry).not.toHaveBeenCalled();
       expect(f.patchSessionEntry).not.toHaveBeenCalled();

@@ -9,6 +9,7 @@ import {
 } from "../../agents/failover-error.js";
 import {
   API_KEY_EXPIRED_ERROR_CODE,
+  appendFailoverErrorDetail,
   renderSharedProviderFailureCopy,
 } from "../../agents/failover/assistant-request-failure-copy.js";
 import { CLI_LIVE_SESSION_REFUSAL_TEXT } from "../../agents/failover/error.js";
@@ -18,6 +19,10 @@ import { AgentHarnessModelRequestPolicyError } from "../../agents/harness/errors
 import { isProviderAuthError } from "../../agents/model-auth-runtime-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { collectErrorGraphCandidates, readErrorCauses } from "../../infra/errors.js";
+import {
+  isProviderErrorDetailsEnabled,
+  stripProviderErrorDetails,
+} from "../../shared/provider-run-failure-presentation.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -31,6 +36,19 @@ type ExternalFailureConversationContext = Pick<
 export function isNonDirectConversationContext(ctx: ExternalFailureConversationContext): boolean {
   const chatType = normalizeLowercaseStringOrEmpty(ctx.ChatType);
   return chatType === "group" || chatType === "channel";
+}
+
+export function appendAudienceFailureDetail(
+  text: string,
+  error: unknown,
+  ctx: ExternalFailureConversationContext,
+  config?: OpenClawConfig,
+): string {
+  const shared = isNonDirectConversationContext(ctx);
+  if (!isProviderErrorDetailsEnabled(config, shared ? "group" : "direct")) {
+    return isFailoverError(error) ? stripProviderErrorDetails(text) : text;
+  }
+  return appendFailoverErrorDetail(text, error, shared);
 }
 
 function formatSharedRetryTime(
@@ -83,9 +101,6 @@ export function resolveSharedProviderFailureText(params: {
   ) {
     return undefined;
   }
-  // A fallback's credential cause or reset must not describe a different requested route.
-  // Without a requested route, a blocking credential or billing failure is more useful than
-  // a later transient outage, but must not mask a specific terminal reason.
   const summary = isFailoverError(error) ? error : undefined;
   const requested = summary?.requested;
   const ownCause =
@@ -110,12 +125,8 @@ export function resolveSharedProviderFailureText(params: {
   const selected = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
-  // Attempt records have no observation timestamp. Rendering an earlier relative hint now
-  // would extend the provider’s deadline by the time spent trying fallbacks.
   const resetAt =
     requested && attempts?.length ? selected?.rateLimitResetAt : facts.rateLimitResetAt;
-  // A raw server failure may still carry its HTTP Retry-After. Never borrow a fallback's
-  // header or derive an outage deadline from a rate-limit bucket's ordinary refill time.
   const now = Date.now();
   const explicitSeconds =
     reason === "server_error" && resetAt === undefined && ownCause && !attempts?.length

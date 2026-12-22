@@ -22,14 +22,12 @@ export function chatSessionPresentationTitle(
   const presentation = state?.sessions.presentation.result?.sessions.find((candidate) =>
     areUiSessionKeysEquivalent(candidate.key, key),
   );
-  // The roster owns accepted titles; pane metadata fills absent cross-agent rows.
   const source = presentation ?? row;
   return source
     ? resolveSessionDisplayName(presentation ? key : source.key, source)
     : (createdTitle ?? (pending ? "" : resolveSessionDisplayName(key)));
 }
 
-/** The presentation key changes with the roster and when a held archive starts sending. */
 export function watchPresentation(
   sessions: Pick<ApplicationContext["sessions"], "subscribe">,
   notify: () => void,
@@ -38,7 +36,6 @@ export function watchPresentation(
   return () => stops.forEach((stop) => stop());
 }
 
-/** Capture rendered roster facts without retaining a mutable row as the previous value. */
 export function chatSessionPresentationKey(
   state: ChatPageHost,
   publication: ApplicationContext["sessions"]["state"],
@@ -66,6 +63,7 @@ export function chatSessionPresentationKey(
     result?.owners,
     publication.modelOverrides[state.sessionKey],
     Object.hasOwn(publication.modelOverrides, state.sessionKey),
+    state.sessions.isModelPatchPending(state.sessionKey),
     state.sessions.think(
       state.sessionKey,
       scopedAgentParamsForSession(state, state.sessionKey).agentId,
@@ -75,7 +73,6 @@ export function chatSessionPresentationKey(
     collectKnownSessionGroups(publication.groups, publication.result?.sessions ?? []),
     publication.groupSettings,
     [...approvalSources].map((key) => rows.find((row) => areUiSessionKeysEquivalent(row.key, key))),
-    // Empty chat renders recent sessions from the whole roster.
     state.chatMessages.length === 0 ? rows : undefined,
   ]);
 }

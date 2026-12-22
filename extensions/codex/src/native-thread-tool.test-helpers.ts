@@ -69,7 +69,6 @@ export async function withCodexNativeThreadToolFixture(
     } finally {
       client.close();
       await closeOpenClawAgentDatabasesAsync(root);
-      // Runtime close retains validation; deleted fixtures must also retire its watchers.
       closeOpenClawAgentDatabasesForTest(root);
     }
   });

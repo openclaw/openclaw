@@ -1,12 +1,12 @@
 import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import {
   FAILURE_CAUSES,
+  isProviderFailureReason,
   type ProviderFailureReason,
   type ProviderFailureRecovery,
 } from "./failure-causes.js";
 export type { ProviderFailureRecovery } from "./failure-causes.js";
 
-/** Facts from the failure classifier, not a second classifier of the displayed text. */
 export type ProviderFailure = {
   provider: string;
   model?: string;
@@ -14,28 +14,40 @@ export type ProviderFailure = {
   rateLimitResetAt?: number;
 };
 
-/** Presentation returned by the settings owner, not a second registry of destinations. */
+export function resolveProviderFailure(facts: {
+  provider?: string;
+  model?: string;
+  failoverReason?: string | null;
+  rateLimitResetAt?: number;
+}): ProviderFailure | undefined {
+  const { provider, model, failoverReason, rateLimitResetAt } = facts;
+  return provider && isProviderFailureReason(failoverReason)
+    ? {
+        provider,
+        failoverReason,
+        ...(model && { model }),
+        ...(rateLimitResetAt !== undefined && { rateLimitResetAt }),
+      }
+    : undefined;
+}
+
 export type ProviderFailureSetting = {
-  /** Verb phrase used as the link label, e.g. "set up a fallback model". */
   label: string;
-  /** Human location used when there is no externally reachable Gateway address. */
   place: string;
   url?: string;
 };
 
 export type ProviderFailureNotice = {
   sentence: string;
-  /** An action opens a control or offers a chat command; it never sends the failed message. */
   recovery?: ProviderFailureRecovery;
   setting?: ProviderFailureSetting;
 };
 
-/** Shared by channel notices and the Control UI; clients draw controls, not command prose. */
 export function resolveProviderFailureNotice(
   failure: ProviderFailure,
   options: {
-    /** Authored names from the provider/model owners; never pass raw ids as a fallback. */
     names?: { provider?: string; model?: string };
+    surface?: "control-ui";
     allowedRecovery?: readonly ProviderFailureRecovery[];
     setting?: ProviderFailureSetting;
     nowMs?: number;
@@ -44,14 +56,7 @@ export function resolveProviderFailureNotice(
   } = {},
 ): ProviderFailureNotice {
   const cause = FAILURE_CAUSES[failure.failoverReason];
-  const names = {
-    provider: options.names?.provider || "the model provider",
-    model: options.names?.model || "the selected model",
-  };
-  let sentence = cause.sentence.replace(
-    /\{(provider|model)\}/gu,
-    (_, key: keyof typeof names) => names[key],
-  );
+  let deadline = "";
   const resetAt = asDateTimestampMs(failure.rateLimitResetAt);
   if (
     failure.failoverReason === "rate_limit" &&
@@ -65,11 +70,22 @@ export function resolveProviderFailureNotice(
         timeZoneName: "short",
         timeZone: options.timeZone ?? "UTC",
       }).format(resetAt);
-      sentence = sentence.slice(0, -1) + " until " + reset + ".";
-    } catch {
-      // An invalid display preference must not suppress the cause sentence.
-    }
+      deadline = " until " + reset;
+    } catch {}
   }
+  const values = {
+    provider: options.names?.provider || "the model provider",
+    model: options.names?.model || "the selected model",
+    deadline,
+  };
+  const template =
+    options.surface === "control-ui" && "controlUiSentence" in cause
+      ? cause.controlUiSentence
+      : cause.sentence;
+  const sentence = template.replace(
+    /\{(provider|model|deadline)\}/gu,
+    (_, key: keyof typeof values) => values[key],
+  );
   return {
     sentence: sentence.replace(/^the (model provider|selected model)\b/u, "The $1"),
     ...(options.allowedRecovery?.includes(cause.recovery) ? { recovery: cause.recovery } : {}),
@@ -82,7 +98,6 @@ const CHANNEL_RECOVERY: Record<ProviderFailureRecovery, string> = {
   sign_in: "send /login to sign in again",
 };
 
-/** One grammar for rich links, plain addresses, and words-only notices. */
 export function renderProviderFailureChannelText(
   notice: ProviderFailureNotice,
   linkStyle: "anchor" | "address" = "address",

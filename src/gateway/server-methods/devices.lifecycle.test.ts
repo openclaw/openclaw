@@ -28,7 +28,7 @@ const { pairing, tokens } = mocks;
 
 function nodeRemovalOptions(
   method: string,
-  deviceId = "device-1",
+  deviceId: string,
   client: Parameters<typeof createOptions>[2] = createDeviceClient(
     ["operator.admin"],
     "admin-device",
@@ -261,7 +261,6 @@ it.each(["device.pair.remove", "device.token.revoke"])(
     const mutation = invokeDevice(opts);
     try {
       await entered.promise;
-      // Authority must end while cleanup is still pending on another owner.
       expect(opts.context.invalidateClientsForDevice).toHaveBeenCalledWith("device-1", {
         reason: method === "device.pair.remove" ? "device-pair-removed" : "device-token-revoked",
         ...(method === "device.token.revoke" ? { role: "node" } : {}),

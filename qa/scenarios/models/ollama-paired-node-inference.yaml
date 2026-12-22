@@ -6,6 +6,7 @@ scenario:
   category: agent-runtime.local-and-self-hosted-providers
   coverage:
     primary:
+      - agent-runtime.node-local-inference
       - gateway.remote-host-commands
     secondary:
       - gateway.node-capabilities

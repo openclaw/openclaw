@@ -22,7 +22,10 @@ import {
   revalidateQualificationAdmissionAuthority,
   verifyQualificationAdmission,
 } from "../../scripts/release-qualification-admission.mjs";
-import { fullReleaseCandidateManifestFixture } from "../helpers/full-release-candidate.js";
+import {
+  fullReleaseCandidateManifestFixture,
+  packageOnlyManifestFixture,
+} from "../helpers/full-release-candidate.js";
 import { makeStoredZip } from "./actions-artifact-zip.test-support.js";
 import { trustedMainNpmFixture } from "./release-ci-summary.test-support.js";
 import {
@@ -52,7 +55,7 @@ export function candidatePublicationFixture(
     releaseProfile?: "beta" | "stable" | "full" | "extended-stable";
     transportRef?: string;
     runId?: string;
-    purpose?: "publish" | "main-qualification" | "diagnostic";
+    purpose?: "publish" | "main-qualification";
     protectedTag?: boolean;
     publicationRoute?: PublicationSelection["route"];
   } = {},
@@ -158,8 +161,6 @@ export function candidatePublicationFixture(
         .replaceAll('"main"', JSON.stringify(branch))
         .replaceAll("refs/heads/main", tooling.fullRef),
     );
-  // Match source admission for a regular core release with a matching Android
-  // pin: beta omits the final-only Linux/Android outputs, final includes them.
   const platforms = [
     ...(!beta && !extended
       ? [{ id: "android", source: ".github/workflows/android-release.yml" }]
@@ -263,7 +264,11 @@ export function candidatePublicationFixture(
     trustedWorkflow: tooling,
   };
   const qualificationBaselines = JSON.parse(laneInputs.qualification_baselines_json);
-  const candidate = fullReleaseCandidateManifestFixture({
+  const makeCandidate =
+    options.rerunGroup === "build-only"
+      ? packageOnlyManifestFixture
+      : fullReleaseCandidateManifestFixture;
+  const candidate = makeCandidate({
     targetSha: c,
     toolingSha: q,
     releaseProfile: inputs.release_profile,
@@ -372,7 +377,6 @@ export function candidatePublicationFixture(
   const manifest = Object.assign(mapped(fixture.manifest), {
     releaseProfile: profile,
     rerunGroup: inputs.rerun_group,
-    // Fresh qualification uses its own sealed candidate, not reused evidence.
     candidateBinding,
     evidenceReuse: undefined,
     ...admissionFields,

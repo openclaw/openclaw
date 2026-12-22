@@ -27,7 +27,6 @@ function isOrdinaryFinalPayload(payload: ReplyPayload): boolean {
   );
 }
 
-/** Decorates the selected ordinary final after the terminal owner has resolved retries and errors. */
 export function attachEmbeddedFinalPresentation(
   input: {
     attempt: EmbeddedRunAttemptResult;
@@ -41,7 +40,6 @@ export function attachEmbeddedFinalPresentation(
   result: EmbeddedAgentRunResult,
 ): EmbeddedAgentRunResult {
   const finalPresentation = input.attempt.finalPresentation;
-  // Consume the terminal owner's outcome; presentation is never completion evidence.
   if (
     !finalPresentation ||
     result.meta.error ||
@@ -55,7 +53,6 @@ export function attachEmbeddedFinalPresentation(
     return result;
   }
   const payloads = result.payloads;
-  // Select first, then check eligibility: a structured final must not retarget earlier prose.
   const index = payloads?.findLastIndex(
     (payload) => isOrdinaryFinalPayload(payload) && Boolean(payload.text?.trim()),
   );
@@ -87,7 +84,6 @@ export function attachEmbeddedFinalPresentation(
     !hasCommittedSourceReplyDeliveryEvidence(input.attempt) &&
     !hasMessagingToolDeliveryEvidence(input.attempt)
   ) {
-    // Ordinary prose already streamed. Do not replay it or revive a suppressed tool reply.
     return { ...result, payloads: [...(payloads ?? []), { presentation: finalPresentation }] };
   }
   return result;

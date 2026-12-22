@@ -797,8 +797,9 @@ async function applyChatEvent(payload, confirmedSilent = false) {
     return;
   }
   if (activeReply.terminalState) {
+    const resumesStream = payload.state === "delta" && assembleChatDelta(null, payload) !== null;
     if (activeReply.terminalState !== "disconnected" ||
-        !["final", "aborted", "error"].includes(payload.state)) {
+        (!resumesStream && !["final", "aborted", "error"].includes(payload.state))) {
       return;
     }
     if (!confirmedSilent && payload.state === "final" && assembleChatDelta(null, payload) === null) {
@@ -819,6 +820,12 @@ async function applyChatEvent(payload, confirmedSilent = false) {
     }
     elements.reply.classList.remove("has-error");
     elements.replyError.textContent = "";
+    if (resumesStream) {
+      activeReply.terminalState = null;
+      elements.reply.classList.remove("is-terminal");
+      elements.replyState.textContent = "";
+      updateSendButton();
+    }
   }
 
   activeReply.textIncomplete ||= payload.missingTextBaseline === true;
@@ -1364,7 +1371,7 @@ async function send(openDashboard) {
       for (const payload of pendingChatEvents) {
         applyChatEvent(payload);
       }
-      if (result.status === "ok" && (!activeReply.terminalState || activeReply.textIncomplete)) {
+      if (result.recoveredMessages && (!activeReply.terminalState || activeReply.textIncomplete)) {
         applyRecoveredReply(result, result.recoveredMessages);
       }
       if (gatewayDisconnectSequence !== sendDisconnectSequence || gatewayState !== "up") {
@@ -1375,7 +1382,7 @@ async function send(openDashboard) {
     clearPendingChat();
     updateSendButton();
     if (openDashboard) {
-      void showDashboard();
+      void showDashboard(result.runId);
     }
     acceptedTimer = window.setTimeout(() => {
       accepted = false;
@@ -1399,9 +1406,9 @@ async function send(openDashboard) {
   }
 }
 
-async function showDashboard() {
+async function showDashboard(runId = null) {
   try {
-    await invoke("quickchat_show_dashboard");
+    await invoke("quickchat_show_dashboard", { runId });
   } catch (error) {
     sendError = friendlyError(error, "Could not open OpenClaw.");
     renderStatus();

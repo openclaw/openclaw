@@ -25,7 +25,6 @@ beforeEach(async () => {
       mode: 0o700,
     });
   }
-  // Deliberately different HTML and HTTPS handlers: execute the real query path.
   await fs.writeFile(
     path.join(root, "xdg-mime"),
     '#!/bin/sh\ncase "$3" in\n  text/html) printf "%s\\n" firefox.desktop ;;\n  x-scheme-handler/https) printf "%s\\n" chrome.desktop ;;\n  *) exit 1 ;;\nesac\n',

@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { HelloOk } from "../../packages/gateway-protocol/src/schema/frames.js";
 import { createFixtureLifetime } from "../../test/helpers/fixture-lifetime.js";
 import { waitForGatewayStartup } from "../../test/helpers/gateway-startup.js";
 import { startGatewayServerHarness } from "./server.e2e-ws-harness.js";
@@ -14,17 +15,57 @@ installGatewayTestHooks({ scope: "suite" });
 const fixture = createFixtureLifetime();
 afterEach(() => fixture.cleanup());
 
+test("without worker environments, discovery and dispatch keep local attachment status", () =>
+  fixture.run(async () => {
+    process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "1";
+    const gateway = await createGatewaySuiteHarness();
+    try {
+      await gateway.server.startupSettled;
+      const ws = await gateway.openWs();
+      const hello = (await connectOk(ws)) as HelloOk;
+      expect(hello.features.methods).toContain("environments.session.status");
+      expect(hello.features.methods).not.toContain("environments.prepare");
+      expect(hello.features.methods).not.toContain("sessions.dispatch");
+
+      const created = await rpcReq<{ key: string }>(ws, "sessions.create", {
+        agentId: "main",
+        key: "local-attachment",
+      });
+      expect(created.ok, JSON.stringify(created.error)).toBe(true);
+      const key = created.payload?.key;
+      expect(key).toBeTruthy();
+      const dispatch = await rpcReq(ws, "sessions.dispatch", { key, deviceId: "missing-device" });
+      expect(dispatch).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: "unknown method: sessions.dispatch" },
+      });
+      expect(await rpcReq(ws, "environments.session.status", { sessionKey: key })).toMatchObject({
+        ok: true,
+        payload: { attachment: null },
+      });
+      expect(
+        await rpcReq(ws, "environments.prepare", {
+          profileId: "development",
+          projectPath: "/projects/app",
+        }),
+      ).toMatchObject({
+        ok: false,
+        error: { code: "INVALID_REQUEST", message: "unknown method: environments.prepare" },
+      });
+      ws.close();
+    } finally {
+      await fixture.verifyCleanup(() => gateway.close());
+    }
+  }));
+
 test(
   "profiles-disabled startup exposes core worker placement through real session RPCs",
   { timeout: 30_000 },
   ({ signal }) =>
     fixture.run(async () => {
-      // Minimal Gateway mode intentionally omits worker ownership; this exercises production startup
-      // with no configured cloud profiles, where the core device provider still owns placement.
       process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
       const harness = await startGatewayServerHarness();
       try {
-        // A Vitest timeout leaves acquisition running; teardown must join and close its late result.
         signal.throwIfAborted();
         await waitForGatewayStartup(harness.port);
         const { ws } = await harness.openClient();
@@ -62,7 +103,6 @@ test("an ordinary token client keeps issuing requests across an unrelated config
   signal,
 }) =>
   fixture.run(async () => {
-    // Config writes must reach the managed reloader, which minimal startup omits.
     process.env.OPENCLAW_TEST_MINIMAL_GATEWAY = "0";
     const token = "policy-currency-fixture-token";
     const gateway = await createGatewaySuiteHarness({

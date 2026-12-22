@@ -21,7 +21,7 @@ scenario:
     - Evidence records the package digest and version, bare image ID, manager container IDs, package roots, executable paths, and CLI versions.
   docsRefs:
     - docs/install/updating.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
     - docs/concepts/qa-e2e-automation.md
   codeRefs:
     - scripts/package-openclaw-for-docker.mts

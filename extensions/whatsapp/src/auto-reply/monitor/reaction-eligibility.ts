@@ -1,4 +1,3 @@
-import { resolveAgentIdentity } from "openclaw/plugin-sdk/agent-runtime";
 import { shouldAckReaction } from "openclaw/plugin-sdk/channel-feedback";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { getSenderIdentity } from "../../identity.js";
@@ -23,19 +22,15 @@ export async function resolveWhatsAppReactionEligibility(params: {
 
   const admission = params.msg.admission;
   const accountId = admission.accountId;
-  // ackReaction owns emoji/scope, while reactionLevel can suppress every automatic reaction.
   if (resolveWhatsAppReactionLevel({ cfg: params.cfg, accountId }).level === "off") {
     return DISABLED_REACTION;
   }
 
   const scope = params.cfg.messages?.ackReactionScope ?? "group-mentions";
-  if (scope === "off" || scope === "none") {
+  const emoji = params.cfg.messages?.ackReaction?.trim();
+  if (!emoji || scope === "off" || scope === "none") {
     return DISABLED_REACTION;
   }
-  const ackReaction = params.cfg.messages?.ackReaction;
-  const emoji = ackReaction
-    ? ackReaction.trim() || resolveAgentIdentity(params.cfg, params.agentId)?.emoji?.trim() || "👀"
-    : "";
   const isGroup = admission.conversation.kind === "group";
   const activation = isGroup
     ? await resolveGroupActivationFor({
@@ -47,7 +42,6 @@ export async function resolveWhatsAppReactionEligibility(params: {
       })
     : null;
   if (
-    !emoji ||
     !shouldAckReaction({
       scope,
       isDirect: admission.conversation.kind === "direct",

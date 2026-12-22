@@ -131,7 +131,6 @@ describe("Beam receiver", () => {
       (await keyedStore.entries()).find((entry) => entry.key === beamId);
     let expected: BeamStoredSession | undefined;
     try {
-      // Initial, stale, sub-ms stale, equal live, refreshed terminal, reopened, second, completed.
       for (const [time, revision, completed, accepted, second] of [
         [100, updatedAt, true, true, false],
         [200, "2026-07-20T11:59:59.999Z", false, false, false],

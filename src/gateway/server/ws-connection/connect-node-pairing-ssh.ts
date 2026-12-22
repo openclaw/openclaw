@@ -46,13 +46,6 @@ export function startGatewayNodePairingSshApproval(params: {
   if (!device || pairing.request.silent === true) {
     return false;
   }
-  // Gate on the request actually being approved, not just this
-  // connect's params: requestDevicePairing can refresh an older
-  // pending request in place, so a
-  // device could seed a scoped pending request, then reconnect
-  // scopeless from an SSH-verifiable host. SSH auto-approval must stay
-  // limited to a fresh node request that carries no roles/scopes
-  // beyond node.
   if (!isScopelessNodePairingRequest(pairing.request)) {
     return false;
   }
@@ -78,8 +71,6 @@ export function startGatewayNodePairingSshApproval(params: {
         expectedPublicKey: devicePublicKey,
       })
     : null;
-  // A reconnect during an in-flight probe keeps the retry hint
-  // below but must not attach a second approval tail.
   if (sshVerifyPlan && sshVerify && !sshVerify.alreadyInFlight) {
     const pendingRequestId = pairing.request.requestId;
     runDetachedConnectWork(
@@ -105,8 +96,6 @@ export function startGatewayNodePairingSshApproval(params: {
             ) {
               return false;
             }
-            // SSH proves this exact policy, not a later user/key/scope selection.
-            // The approval owner runs this after lock waits, directly before commit.
             return isDeepStrictEqual(
               sshVerifyPlan,
               planNodePairingSshVerify({

@@ -359,8 +359,21 @@ describe("handleFeishuCommentEvent", () => {
         file_token: "doc_token_1",
         file_type: "docx",
         comment_id: "comment_1",
-        content:
-          "OpenClaw: access not configured.\n\nYour Feishu user id: ou_sender\nPairing code:\n```\nTESTCODE\n```\n\nAsk the bot owner to approve with:\n```\nopenclaw pairing approve feishu TESTCODE\n```",
+        content: [
+          "OpenClaw: You need approval to continue.",
+          "Share this pairing code privately with the bot owner.",
+          "",
+          "Your Feishu user id: ou_sender",
+          "Pairing code:",
+          "```",
+          "TESTCODE",
+          "```",
+          "",
+          "For the bot owner: Review the request in Settings → Channels → DM access requests, or approve DM access with:",
+          "```",
+          "openclaw pairing approve feishu TESTCODE",
+          "```",
+        ].join("\n"),
         is_whole_comment: false,
       },
     );

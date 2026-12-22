@@ -1,6 +1,7 @@
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { captureSessionActorTranscriptRead } from "../../config/sessions/session-actor-transcript-read.js";
 import { omitPendingSessionFailure } from "../../config/sessions/session-entry-view.js";
 import type {
   ChatHistoryPage,
@@ -41,7 +42,6 @@ import {
 } from "./chat-history-recovery.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 
-/** Unsaved sessions bypass the resident presenter but use the same recipient wire contract. */
 export function buildUnsavedHistoryRow({
   client,
   ...params
@@ -56,7 +56,6 @@ export function buildUnsavedHistoryRow({
   return row;
 }
 
-/** Prepare the admitted RPC page, keeping worker-encoded messages opaque for publication. */
 export async function readChatHistoryRequestPage(
   params: ChatHistoryPageParams,
   request: Pick<GatewayRequestHandlerOptions, "respond" | "signal"> & {
@@ -92,7 +91,6 @@ export async function readChatHistoryRequestPage(
   }
   const { encodedResponse, encodedMessagesDeflate, messageModelIndex } = historyPage;
   if (!encodedResponse) {
-    // Held pages use the ordinary unencoded path; remove the receipt before budgeting it.
     if (request.pendingFailure) {
       historyPage.messages = omitPendingSessionFailure(
         historyPage.messages,
@@ -116,7 +114,6 @@ export async function readChatHistoryRequestPage(
   };
 }
 
-/** Select and revalidate history metadata through its prepared row and sharing owners. */
 export async function prepareChatHistorySessionRead({
   context,
   client,
@@ -186,7 +183,6 @@ export async function prepareChatHistorySessionRead({
       record,
       entry: record?.storedEntry ?? record?.entry,
       storePath,
-      // Retained publication compares physical owners; row lookup keeps the configured locator.
       sourcePath:
         retainedSessionId && record && !isIncognitoSessionKey(record.key)
           ? read.readSource(record)?.path
@@ -218,8 +214,6 @@ export async function prepareChatHistorySessionRead({
     }
     return sharing;
   };
-  // Membership is read from committed SQLite at request start, never from the projected roster.
-  // Callers without an operator boundary never consult membership, so they skip the read.
   let access: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const accessCfg = context.getRuntimeConfig();
   const requestedAgent = resolveRequestedSessionAgentId(
@@ -257,7 +251,7 @@ export async function prepareChatHistorySessionRead({
             sessionKey,
             agentId: requestedAgent.agentId,
             allowMissing: true,
-            // Retained reads outlive a successor's rollover; publication rechecks the transcript.
+            sessionAccessOnly: true,
             followTranscript: Boolean(retainedSessionId),
           })
         : undefined;
@@ -293,12 +287,23 @@ export async function prepareChatHistorySessionRead({
     if (!requestedSessionId) {
       return true;
     }
+    const memory = captureSessionActorTranscriptRead(
+      {
+        agentId: sessionAgentId,
+        sessionId: requestedSessionId,
+        sessionKey: canonicalKey,
+        storePath,
+      },
+      signal,
+    );
+    if (memory) {
+      return !memory.missing && memory.target.sessionKey === canonicalKey;
+    }
     const transcript = await readSessionHistoryPageInWorker(
       {
         kind: "transcript-binding",
         params: {
           target: { agentId: sessionAgentId, sessionId: requestedSessionId, storePath },
-          // Search links select an original in this chat's history, even across idle resets.
           ancestorOfSessionId: controlUiMessageAnchor ? entry?.sessionId : undefined,
         },
       },
@@ -308,14 +313,12 @@ export async function prepareChatHistorySessionRead({
       return false;
     }
     const storedKey = transcript.sessionKey;
-    // Literal stored owners must not acquire the scope of a legacy alias.
     const ownerKey =
       storedKey === "global" || storedKey === "unknown"
         ? storedKey
         : scopeLegacySessionKeyToAgent({ sessionKey: storedKey, agentId: sessionAgentId });
     return ownerKey === canonicalKey;
   };
-  // A row the projection omits may still exist in SQLite; its facts can only refuse.
   let excluded: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
   const release = () => {
     access?.release();
@@ -365,10 +368,8 @@ export async function prepareChatHistorySessionRead({
           unavailable(error.message);
           return undefined;
         }
-        // Excluded metadata can refuse a read, never authorize transcript delivery.
         if (excludedEntry) {
           if (authorizeSharing({ ...current, entry: excludedEntry }, read)) {
-            // Only a row the projection now serves changed mid-read; one it still omits stays unserved.
             if (current.entry) {
               unavailable("session changed while reading history; reload the conversation");
             } else {
@@ -379,7 +380,6 @@ export async function prepareChatHistorySessionRead({
         }
       }
       const currentEntry = current.entry;
-      // Cron history separately validates its retained transcript; its live session may advance.
       if (
         entry &&
         (!currentEntry ||
@@ -432,7 +432,6 @@ export async function prepareChatHistorySessionRead({
       },
       entry,
       queries,
-      /** Follow-up row reads authorize through `readCurrentSharing`, never projected membership. */
       readRows: <T>(consume: (read: SessionRowReadView) => T) =>
         withReadySessionRows(rowProjection, queries, consume, { committedAccess: true }),
       readCurrentSharing,
@@ -444,9 +443,8 @@ export async function prepareChatHistorySessionRead({
         sharing: NonNullable<ReturnType<typeof readCurrentSharing>>;
         publish: () => void;
       }) {
-        // A queued successor may rotate the current row while sharing preparation or retained binding checks await.
-        // Reacquire sharing once and repeat every transcript and authority check.
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        // Repeat every transcript and authority check after rollover. A second retry requires a pending write.
+        for (let attempt = 0; attempt < 3; attempt += 1) {
           let facts: SessionFactsRead<PreparedSessionSourceFacts> | undefined;
           try {
             facts = await prepareSessionMutationFacts({
@@ -454,6 +452,9 @@ export async function prepareChatHistorySessionRead({
               sessionKey: canonicalKey,
               agentId: sessionAgentId,
               allowMissing: true,
+              // As at selection, writer admission and initialization do not grant access.
+              // Keep identity, membership and sharing changes as publication barriers.
+              sessionAccessOnly: true,
             });
             if (!(await publication.verify())) {
               unavailable("retained chat history changed while reading");
@@ -501,7 +502,6 @@ export async function prepareChatHistorySessionRead({
               unavailable("session access changed while reading history");
               return;
             }
-            // Retained facts and current caller policy authorize the final synchronous publication.
             const result = publication.publish();
             if (isPromiseLike(result)) {
               void Promise.resolve(result).catch(() => {});
@@ -509,12 +509,14 @@ export async function prepareChatHistorySessionRead({
             }
             return;
           } catch (error) {
-            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 1) {
+            if (!(error instanceof SessionMutationFactsUnavailableError) || attempt === 2) {
               throw error;
             }
-            // A pending replacement can hide the old facts before its commit changes the root identity.
-            // Join that publication before reacquiring, so both sides of one write use only one retry.
-            await facts?.prepareRead();
+            const pending = facts?.prepareRead();
+            if (attempt === 1 && !pending) {
+              throw error;
+            }
+            await pending;
           } finally {
             facts?.release();
           }

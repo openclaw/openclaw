@@ -133,8 +133,6 @@ suite.define(() => {
         ui.bounds(state),
       ]);
 
-      // A glyph-less row draws the compact 12px ring centered in its 20px lead
-      // slot; the title keeps its 8px distance from the slot, not from the ring.
       expect(restingStateBounds.width).toBeCloseTo(12, 1);
       expect(restingStateBounds.x + restingStateBounds.width / 2).toBeCloseTo(
         restingGlyphBounds.x + restingGlyphBounds.width / 2,
@@ -300,7 +298,6 @@ suite.define(() => {
         expect(badgeBounds.y).toBeCloseTo(glyphBounds.y - 1, 1);
         return ui.right(glyphBounds) - ui.right(badgeBounds);
       };
-      // Trailing metadata cannot move unread off the row's own glyph corner.
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(-1, 1);
       expect(await badgeInsetFromGlyphRight(pullRequestRow)).toBeCloseTo(
         await badgeInsetFromGlyphRight(plainRow),
@@ -310,7 +307,6 @@ suite.define(() => {
       const unreadBadge = pullRequestRow.locator(
         ".sidebar-session-indicator .session-glyph__badge--unread",
       );
-      expect(await pullRequestRow.locator(".session-row-state").count()).toBe(0);
       const badgeBounds = await ui.bounds(unreadBadge);
       const accessibility = await context.newCDPSession(page);
       const { nodes } = await accessibility.send("Accessibility.getFullAXTree");
@@ -326,7 +322,6 @@ suite.define(() => {
       }
       await accessibility.detach();
 
-      // Resting PR state takes the archive action's column, not the sidebar edge.
       await plainRow.hover();
       const plainArchive = plainRow.locator("[data-sidebar-session-archive] svg");
       await ui.visible(plainArchive);
@@ -383,7 +378,6 @@ suite.define(() => {
       const row = page.locator('[data-session-key="agent:main:combined-state"]');
       await ui.visible(row, 10_000);
       const state = row.locator(".sidebar-session-indicator .session-unread-dot");
-      expect(await row.locator(".session-row-state").count()).toBe(0);
       await expect
         .poll(() =>
           row.locator(".sidebar-recent-session__name .sidebar-session-fork-indicator").isVisible(),

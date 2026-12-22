@@ -15,10 +15,11 @@ struct ChatActivityDock: View {
     let column: ChatColumnLayout
     /// The chat view's local "Dismiss plan" record, shared with the old card where it still shows.
     @Binding var dismissedProgressCards: Set<String>
+    @Binding var sheet: ChatActivitySheet?
     #if os(iOS)
     @Environment(\.openClawOpenChildChat) private var openChildChat
     @State private var pendingChild: (key: String, name: String)?
-    @State private var sheet: ChatActivitySheet?
+    @State private var failedGoal: ChatGoalPillTarget?
     @AppStorage(OpenClawChatTaskProgress.showKey) private var showsTaskProgress = true
     @AppStorage(OpenClawPullRequestPillFilter.defaultsKey)
     private var pullRequestPills = OpenClawPullRequestPillFilter.all
@@ -32,12 +33,14 @@ struct ChatActivityDock: View {
         _ viewModel: OpenClawChatViewModel,
         _ accessory: AnyView?,
         _ column: ChatColumnLayout,
-        _ dismissedProgressCards: Binding<Set<String>>)
+        _ dismissedProgressCards: Binding<Set<String>>,
+        sheet: Binding<ChatActivitySheet?>)
     {
         self.viewModel = viewModel
         self.accessory = accessory
         self.column = column
         self._dismissedProgressCards = dismissedProgressCards
+        self._sheet = sheet
     }
 
     /// Drops the PRs hidden in this chat and the ones Settings › Coding filters out. A pill without a state uses
@@ -63,6 +66,14 @@ struct ChatActivityDock: View {
         return states
     }
 
+    static var usesSwarmPills: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .phone
+        #else
+        false
+        #endif
+    }
+
     /// The Mac keeps its progress card; the phone shows the pills instead.
     static func replacesProgressCard(showsComposer: Bool) -> Bool {
         #if os(iOS)
@@ -75,13 +86,15 @@ struct ChatActivityDock: View {
     var body: some View {
         #if os(iOS)
         let signature = self.viewModel.progressCard.map { String(describing: $0) }
+        let hideProgress: () -> Void = { if let signature { self.dismissedProgressCards.insert(signature) } }
         let notDismissed = signature.map { !self.dismissedProgressCards.contains($0) } ?? false
         let showsProgress = self.showsTaskProgress && notDismissed
         let childRequest = self.viewModel.healthOK ? self.viewModel.activityChildrenRequest : nil
         let input = self.viewModel.activityInput(approvalPending: self.approvalShown, showsProgress: showsProgress)
         let scope = self.viewModel.prVisibilityScope
         let hidden = ChatPRVisibility.shared.hidden(in: scope)
-        let allPills = ChatActivityRules.pills(input)
+        let swarms = Self.usesSwarmPills ? self.viewModel.activeSwarmGroups : []
+        let allPills = swarms.map(\.pill) + ChatActivityRules.pills(input)
         let pills = Self.visiblePills(
             allPills,
             hidden: hidden,
@@ -91,38 +104,49 @@ struct ChatActivityDock: View {
         // dock upward, so the pills and the card under it never move when it comes or goes. It keeps 8 pt
         // from the pills' faces (whose row starts 6 pt above them), the card, or the composer.
         ChatStatusStripView(
-            strip: self.viewModel.statusStrip,
+            viewModel: self.viewModel,
             spaceBelow: !pills.isEmpty
                 ? ChatStatusStripMetrics.cardGap - ChatActivityPillMetrics.dockTop - ChatActivityPillMetrics.hitOutset
                 : self.approvalShown ? ChatStatusStripMetrics.cardGap : ChatStatusStripMetrics.composerGap)
             .chatColumn(self.column)
+            .modifier(ChatComposerReplacementStrip(viewModel: self.viewModel))
+            .modifier(ChatModelSignInStrip(viewModel: self.viewModel))
+            .modifier(ChatPlacementStrip(viewModel: self.viewModel))
             .onChange(of: self.viewModel.sessionKey) { _, _ in
                 self.viewModel.statusStrip.chatDidChange()
                 self.knownPullRequestStates = [:]
             }
+            // Your turn waiting for the session creator is the chat's state, so it shows in the strip.
+            .onChange(of: self.viewModel.currentParticipantApproval?.approvalId, initial: true) { _, approval in
+                if approval != nil {
+                    self.viewModel.statusStrip.post(OpenClawChatViewModel.participantApprovalStatus())
+                } else {
+                    self.viewModel.statusStrip.clear(OpenClawChatViewModel.participantApprovalStripID)
+                }
+            }
             .onChange(of: Self.pullRequestStates(allPills), initial: true) { _, states in
                 self.knownPullRequestStates.merge(states) { _, new in new }
             }
+            .alert(Text(verbatim: self.viewModel.goalChangeFailure), isPresented: Binding(
+                get: { self.failedGoal?.matchesGoal(in: self.viewModel) == true },
+                set: { if !$0 { self.failedGoal = nil } })) {}
             .task(id: childRequest) {
                 if let childRequest { await self.viewModel.loadActivityChildren(childRequest) }
             }
         if !pills.isEmpty {
             ChatActivityPillRow(
+                viewModel: self.viewModel,
+                failedGoal: self.$failedGoal,
                 pills: pills,
                 sheetIsOpen: self.sheet != nil,
                 pullRequests: self.viewModel.linkedPullRequests,
                 visibilityScope: scope,
+                progressMenu: { self.progressMenu(hide: hideProgress) },
                 onOpen: { kind in
                     switch kind {
-                    case .subagents:
-                        // A child can be pushed from this sheet. Don't restore the parent's keyboard
-                        // over its activity row after the child pops; the draft stays in the composer.
-                        UIApplication.shared.sendAction(
-                            #selector(UIResponder.resignFirstResponder),
-                            to: nil,
-                            from: nil,
-                            for: nil)
-                        self.sheet = .subagents
+                    case .subagents, .swarm:
+                        Self.dismissKeyboardForSubagents()
+                        if case let .swarm(id) = kind { self.sheet = .swarm(id) } else { self.sheet = .subagents }
                     case .goal: self.sheet = .goal
                     case .progress: self.sheet = .progress
                     case let .pullRequest(id):
@@ -132,10 +156,9 @@ struct ChatActivityDock: View {
                         if let url, ChatPullRequestOpener.openOutside(url) { break }
                         self.sheet = .pullRequest(id, showsList: self.viewModel.linkedPullRequests.count > 1)
                     case let .suggestion(id): self.sheet = .suggestion(id)
-                    case .approvalWaiting: break
                     }
                 })
-                .chatColumn(self.column)
+                .chatColumn(margin: self.column.composerMargin)
                 .padding(.top, ChatActivityPillMetrics.dockTop)
                 // The card has no top inset; only the composer supplies its own spacing.
                 .padding(
@@ -155,7 +178,7 @@ struct ChatActivityDock: View {
                         self.pendingChild = (key, name)
                         self.sheet = nil
                     },
-                    onHideProgress: { if let signature { self.dismissedProgressCards.insert(signature) } })
+                    onHideProgress: hideProgress)
                     .openClawSheetHeaderEdge()
                     // The chat can't present a PR sheet over this one, so links in it open outside the app.
                     .environment(\.openClawChatPullRequestLink, nil)
@@ -175,6 +198,27 @@ struct ChatActivityDock: View {
     }
 
     #if os(iOS)
+    @ViewBuilder
+    private func progressMenu(hide: @escaping () -> Void) -> some View {
+        Button(action: hide) { Label("Hide", systemImage: "eye.slash") }
+        if self.viewModel.progressCardRefreshAvailable {
+            let session = self.viewModel.currentSessionSnapshot()
+            Button {
+                guard self.viewModel.isCurrentSession(session),
+                      self.viewModel.progressCardRefreshAvailable else { return }
+                self.viewModel.requestProgressCardRefresh()
+            } label: { Label("Refresh", systemImage: "arrow.clockwise") }
+                .disabled(self.viewModel.progressCardRefreshPending)
+        }
+        Button { self.showsTaskProgress = false } label: {
+            Label("Don’t Show Again", systemImage: "nosign")
+        }
+    }
+
+    static func dismissKeyboardForSubagents() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
     private func openSelectedChild() {
         guard let child = self.pendingChild else { return }
         self.pendingChild = nil
