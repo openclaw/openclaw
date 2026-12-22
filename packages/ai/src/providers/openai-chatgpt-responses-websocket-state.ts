@@ -48,6 +48,7 @@ interface CachedWebSocketContinuationState {
 export interface CachedWebSocketConnection {
   socket: WebSocketLike;
   authority: CodexWebSocketAuthority;
+  onClose: WebSocketListener;
   busy: boolean;
   createdAt: number;
   idleTimer?: ReturnType<typeof setTimeout>;
@@ -94,6 +95,28 @@ export function isWebSocketSessionExpired(entry: CachedWebSocketConnection): boo
   return Date.now() - entry.createdAt >= SESSION_WEBSOCKET_MAX_AGE_MS;
 }
 
+export function cacheWebSocketSession(
+  state: OpenAICodexWebSocketRuntimeState,
+  sessionId: string,
+  authority: CodexWebSocketAuthority,
+  socket: WebSocketLike,
+): CachedWebSocketConnection {
+  const entry: CachedWebSocketConnection = {
+    socket,
+    authority,
+    busy: true,
+    createdAt: Date.now(),
+    onClose: () => {
+      if (!entry.busy) {
+        deleteOwnedWebSocketSession(state, sessionId, entry);
+      }
+    },
+  };
+  socket.addEventListener("close", entry.onClose);
+  state.sessionCache.set(sessionId, entry);
+  return entry;
+}
+
 export function deleteOwnedWebSocketSession(
   state: OpenAICodexWebSocketRuntimeState,
   sessionId: string,
@@ -101,6 +124,10 @@ export function deleteOwnedWebSocketSession(
 ): void {
   if (state.sessionCache.get(sessionId) === entry) {
     state.sessionCache.delete(sessionId);
+    clearTimeout(entry.idleTimer);
+    entry.idleTimer = undefined;
+    entry.continuation = undefined;
+    entry.socket.removeEventListener("close", entry.onClose);
   }
 }
 
@@ -117,32 +144,28 @@ export function scheduleSessionWebSocketExpiry(
       if (entry.busy) {
         return;
       }
-      closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
       deleteOwnedWebSocketSession(state, sessionId, entry);
+      closeWebSocketSilently(entry.socket, 1000, "idle_timeout");
     }, SESSION_WEBSOCKET_CACHE_TTL_MS),
   );
 }
 
 function closeRuntimeState(state: OpenAICodexWebSocketRuntimeState, sessionId?: string): void {
-  const closeEntry = (entry: CachedWebSocketConnection) => {
-    if (entry.idleTimer) {
-      clearTimeout(entry.idleTimer);
-    }
+  const closeEntry = (key: string, entry: CachedWebSocketConnection) => {
+    deleteOwnedWebSocketSession(state, key, entry);
     closeWebSocketSilently(entry.socket, 1000, "debug_close");
   };
   if (sessionId) {
     state.sseFallbacks.delete(sessionId);
     const entry = state.sessionCache.get(sessionId);
     if (entry) {
-      closeEntry(entry);
+      closeEntry(sessionId, entry);
     }
-    state.sessionCache.delete(sessionId);
     return;
   }
-  for (const entry of state.sessionCache.values()) {
-    closeEntry(entry);
+  for (const [key, entry] of state.sessionCache) {
+    closeEntry(key, entry);
   }
-  state.sessionCache.clear();
   state.sseFallbacks.clear();
 }
 

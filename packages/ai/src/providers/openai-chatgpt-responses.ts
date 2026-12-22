@@ -94,6 +94,7 @@ import {
   type CodexWebSocketAuthority,
 } from "./openai-chatgpt-responses-websocket-authority.js";
 import {
+  cacheWebSocketSession,
   closeAllOpenAICodexWebSocketStates,
   closeOpenAICodexWebSocketState,
   closeWebSocketSilently,
@@ -887,9 +888,6 @@ async function acquireWebSocket(
     release: ({ keep }: { keep?: boolean } = {}) => {
       if (!sessionId || !entry || !keep || !isWebSocketReusable(socket)) {
         closeWebSocketSilently(socket);
-        if (entry?.idleTimer) {
-          clearTimeout(entry.idleTimer);
-        }
         if (sessionId && entry) {
           deleteOwnedWebSocketSession(state, sessionId, entry);
         }
@@ -934,13 +932,7 @@ async function acquireWebSocket(
   if (state.sessionCache.has(sessionId)) {
     return lease(socket);
   }
-  const entry: CachedWebSocketConnection = {
-    socket,
-    authority,
-    busy: true,
-    createdAt: Date.now(),
-  };
-  state.sessionCache.set(sessionId, entry);
+  const entry = cacheWebSocketSession(state, sessionId, authority, socket);
   return lease(socket, entry);
 }
 
