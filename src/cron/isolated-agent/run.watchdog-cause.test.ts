@@ -1,4 +1,3 @@
-/** Controller-to-cron regression: watchdog stop facts reach persisted run history. */
 import { describe, expect, it, vi } from "vitest";
 import { CommandLaneTaskTimeoutError } from "../../process/command-queue.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -13,7 +12,6 @@ import * as harness from "./run.test-harness.js";
 
 const runCron = await harness.loadRunCronIsolatedAgentTurn();
 
-/** Fail the mocked model call after recording facts on the live controller operation. */
 function stopOwnOperation(
   record: (operation: ReplyOperation) => void,
   error: Error = new Error("Reply operation stalled"),
@@ -177,7 +175,6 @@ describe("runCronIsolatedAgentTurn watchdog cause", () => {
   it("ignores the classification when the operation recorded a rate-limited stop", async () => {
     stopOwnOperation((operation) => {
       operation.recoveryClassification = "semantic_stall";
-      // abortForStall records the stop fact; mirror it on the live operation.
       Object.defineProperty(operation, "staleExpiryReason", { value: "rate_limited" });
     }, new Error("Rate limited by anthropic; retrying in 30s."));
 

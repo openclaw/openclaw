@@ -8,6 +8,7 @@ import {
 } from "./sql-connection.js";
 import {
   isSqliteDatabaseAdmissionFactCurrent as valid,
+  isSqliteDatabaseAdmissionRetired as isRetired,
   hasSqliteDatabaseSchemaAdmission,
   readSqliteDatabaseFactRevision,
   readSqliteDatabaseGeneration,
@@ -23,11 +24,11 @@ import {
 import { getSqliteNativeAdmissionFacts } from "./sqlite-native-admission.js";
 import type { DatabaseFileIdentity, DatabasePathIdentity } from "./sqlite-worker-identity.js";
 
-/** Admission lookups consume the owning registry and transaction-local state. */
 export function createSqliteDatabaseAdmissionReader(owner: {
   state: {
     registry: SqliteDatabaseAdmissionRegistry;
     suspended: WeakSet<DatabaseSync>;
+    connections: WeakMap<DatabaseSync, Admission>;
     local: WeakMap<DatabaseSync, Map<string, StagedAdmissionFact>>;
     ddlRevisions: WeakMap<DatabaseSync, number>;
     schemaDirty: WeakSet<DatabaseSync>;
@@ -39,7 +40,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   };
   admission: (database: DatabaseSync, create?: boolean) => Admission | undefined;
   pathAdmission: (location: string) => Admission | undefined;
-  prepareFileIdentity: (location: string) => string | undefined;
   integrityVerificationKey: SqliteDatabaseFactKey<number>;
   exchange: (record: Admission) => void;
   retain: (record: Admission) => void;
@@ -53,8 +53,10 @@ export function createSqliteDatabaseAdmissionReader(owner: {
 }) {
   const { state, admission, pathAdmission, exchange, retain, release, publishFact } = owner;
 
-  /** Ordinary reads consume the last committed writer revision without a writer census. */
-  function readSqliteDatabaseWriteRevision(connection: EngineConnection): number | undefined {
+  function readSqliteDatabaseWriteRevision(
+    connection: EngineConnection,
+    options?: { requireSettled?: boolean },
+  ): number | undefined {
     const database = sqlPublicationAnchor(connection);
     if (!database.isOpen || state.suspended.has(database)) {
       return undefined;
@@ -66,10 +68,21 @@ export function createSqliteDatabaseAdmissionReader(owner: {
         ? (state.localWriteRevisions.get(database) ?? 0)
         : undefined;
     }
-    return readSqliteDatabaseGeneration(record, "writeRevision");
+    const revision = readSqliteDatabaseGeneration(record, "writeRevision");
+    if (options?.requireSettled) {
+      // Writers publish scoped receipts before advancing the database revision.
+      for (const references of record.references.values()) {
+        if (Atomics.load(new Int32Array(references), 1) > 0) {
+          return undefined;
+        }
+      }
+      if (revision !== readSqliteDatabaseGeneration(record, "writeRevision")) {
+        return undefined;
+      }
+    }
+    return revision;
   }
 
-  /** TEMP-trigger owners already see their own writes and only need sibling settlement. */
   function readSqliteDatabaseSiblingWriteRevision(
     connection: EngineConnection,
   ): number | undefined {
@@ -78,17 +91,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     return revision === undefined
       ? undefined
       : (revision - (state.localWriteRevisions.get(database) ?? 0)) | 0;
-  }
-
-  function readSqliteDatabaseCleanClose(location: string): boolean {
-    const currentIdentity = owner.prepareFileIdentity(location);
-    const record = pathAdmission(location);
-    return (
-      record !== undefined &&
-      record.identity === currentIdentity &&
-      Atomics.load(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent) ===
-        1
-    );
   }
 
   function readSqliteDatabaseIntegrityVerification(
@@ -105,12 +107,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     return verifiedAt === undefined ? undefined : { verifiedAt };
   }
 
-  /** Consume the admission owner's first-load diagnostic, including in worker isolates. */
-  function readSqliteDatabaseCleanCloseRefusal(database: EngineConnection) {
-    return admission(sqlPublicationAnchor(database))?.cleanCloseRefusal;
-  }
-
-  /** A retained native consumer keeps its dependency's exact admission generation alive. */
   function retainSqliteDatabaseAdmissionForPath(location: string) {
     const record = pathAdmission(location);
     if (!record) {
@@ -155,11 +151,19 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   function getSqliteDatabaseAdmission<T>(
     database: DatabaseSync | PostgresSqlConnection,
     key: SqliteDatabaseFactKey<T>,
-    options: { existingOnly?: boolean; refresh?: boolean } = {},
+    options: { existingOnly?: boolean; refresh?: boolean; retainedOnly?: boolean } = {},
   ): T | undefined {
     const anchor = sqlPublicationAnchor(database);
     if (!anchor.isOpen || state.suspended.has(anchor)) {
       return undefined;
+    }
+    // Write listeners must not acquire a reference or wait on a worker exchange.
+    if (options.retainedOnly) {
+      const retained = state.connections.get(anchor);
+      const fact = retained?.facts.get(key.name);
+      return retained && fact && !isRetired(retained) && valid(retained, fact)
+        ? readSqliteDatabaseAdmissionFact(fact, key)
+        : undefined;
     }
     const record = admission(anchor, options.existingOnly !== true && !database.isTransaction);
     if (!record) {
@@ -187,7 +191,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
       state.rolledBack.delete(anchor);
     }
     let fact = record.facts.get(key.name);
-    // A retry may have physical facts while later schema publications are still in transit.
     if (!fact || !valid(record, fact) || (options.refresh && key.writer !== "host")) {
       if (key.writer === "host") {
         if (
@@ -239,13 +242,11 @@ export function createSqliteDatabaseAdmissionReader(owner: {
       }
       return value;
     };
-    // Physical-fact loaders can close their sole reader; receipt lookups do not end native custody.
     return key.lifetime === "process"
       ? withPathAdmission(location, read)
       : read(pathAdmission(location));
   }
 
-  /** Optional preparation consumes only facts already delivered to this isolate. */
   function peekSqliteDatabaseAdmissionForPath<T>(
     location: string,
     key: SqliteDatabaseFactKey<T>,
@@ -257,7 +258,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
       : undefined;
   }
 
-  /** Retain revision cells while following the owner's current publication. */
   function prepareSqliteDatabaseAdmissionForPath<T>(
     location: string,
     key: SqliteDatabaseFactKey<T>,
@@ -273,7 +273,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     let fact = record.facts.get(key.name);
     let current = fact && new Int32Array(fact.current);
     return () => {
-      if (Atomics.load(generation, SqliteDatabaseGenerationSlot.retired) !== 0) {
+      if (isRetired(record, generation)) {
         return undefined;
       }
       const published = record.facts.get(key.name);
@@ -304,23 +304,20 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   }
 
   function hasSqliteDatabaseSchemaAdmissionForPath(location: string): boolean {
-    return hasSqliteDatabaseSchemaAdmission(pathAdmission(location));
+    return hasSqliteDatabaseSchemaAdmission(state.registry.forLocation(location));
   }
 
-  /** Admission owns the descriptor's immutable identity; callers do not re-stat its pathname. */
   function getSqliteDatabaseAdmissionIdentityForPath(
     location: string,
   ): DatabaseFileIdentity | undefined {
     return state.registry.forLocation(location)?.physicalIdentity;
   }
 
-  /** Transfer this existing admission's location together with its immutable file fact. */
   function getSqliteDatabaseAdmissionSourceForPath(location: string) {
     const record = state.registry.forLocation(location);
     return record && { identity: record.physicalIdentity, canonicalPath: record.location };
   }
 
-  /** Publish an admitted lexical spelling without acquiring or refreshing descriptor custody. */
   function observeSqliteDatabaseAdmissionLocation(
     location: string,
     preparedIdentity: DatabasePathIdentity,
@@ -334,7 +331,6 @@ export function createSqliteDatabaseAdmissionReader(owner: {
     }
   }
 
-  /** Consume the already captured physical identity without another filesystem lookup. */
   function hasSqliteDatabaseSchemaAdmissionForIdentity(
     physicalIdentity: DatabaseFileIdentity,
   ): boolean {
@@ -348,9 +344,7 @@ export function createSqliteDatabaseAdmissionReader(owner: {
   return {
     readSqliteDatabaseWriteRevision,
     readSqliteDatabaseSiblingWriteRevision,
-    readSqliteDatabaseCleanClose,
     readSqliteDatabaseIntegrityVerification,
-    readSqliteDatabaseCleanCloseRefusal,
     getSqliteDatabaseAdmission,
     getSqliteDatabaseSchemaRevision,
     getOrLoadSqliteDatabaseAdmissionForPath,

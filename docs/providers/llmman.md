@@ -8,55 +8,47 @@ title: "llmman"
 ---
 
 [llmman](https://github.com/llmmanorg/llmman) pulls models as OCI artifacts from
-any registry or Hugging Face and serves them through unmodified upstream
-engines: `llama-server` for GGUF, `vllm` or `mlx-lm` for safetensors. One
-daemon exposes Ollama-, OpenAI-, and Anthropic-compatible APIs and can also
-forward requests to hosted providers. OpenClaw talks to it through the generic
-`openai-completions` adapter on `/v1`.
+any registry or Hugging Face and serves them through upstream engines:
+`llama-server` for GGUF, `vllm` or `mlx-lm` for safetensors. One daemon exposes
+Ollama-, OpenAI-, and Anthropic-compatible APIs and can forward requests to
+hosted providers. OpenClaw uses the `openai-completions` adapter on `/v1`.
 
-Three modes are supported:
-
-| Mode              | What it uses                                                                                                     |
-| ----------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Local only        | `llmman serve` on the Gateway host or LAN, serving pulled models such as `qwen3.8`                               |
-| Hybrid            | One `llmman.hybrid/<local>,<provider>/<model>` ref; llmman picks the local or hosted side per request            |
-| Hosted via llmman | `llmman.provider/<provider>/<model>` refs; llmman forwards to a hosted provider while keeping one local endpoint |
+| Mode              | What it uses                                                                                          |
+| ----------------- | ----------------------------------------------------------------------------------------------------- |
+| Local only        | `llmman serve` on the Gateway host or LAN, serving pulled models such as `qwen3.8`                    |
+| Hybrid            | One `llmman.hybrid/<local>,<provider>/<model>` ref; llmman picks the local or hosted side per request |
+| Hosted via llmman | `llmman.provider/<provider>/<model>` refs; llmman forwards to a hosted provider                       |
 
 | Property         | Value                                                                         |
 | ---------------- | ----------------------------------------------------------------------------- |
-| Provider id      | `llmman` (custom; configure under `models.providers.llmman`)                  |
-| Plugin           | none; not a bundled OpenClaw provider plugin, so models are listed explicitly |
+| Provider id      | `llmman` (bundled; manual config: `models.providers.llmman`)                  |
 | API              | OpenAI-compatible (`api: "openai-completions"`)                               |
 | Default base URL | `http://127.0.0.1:17434/v1`                                                   |
 | Auth             | none on loopback; off loopback a key is required, sent as the `apiKey` bearer |
 | Reference model  | `qwen3.8` (Qwen3.8 27B, vision-capable, 262,144-token native context)         |
 
-<Warning>
-On loopback with no keys configured, `llmman serve` needs no key. Bound anywhere else, llmman 0.1.386+ refuses to start without `LLMMAN_API_KEYS`. Never use `LLMMAN_AUTH=off` on a public interface.
-</Warning>
-
-<Info>
-Version scope: this page is verified against [llmman v0.1.334](https://github.com/llmmanorg/llmman/releases/tag/v0.1.334), commit [`22b6d73`](https://github.com/llmmanorg/llmman/commit/22b6d7330e1b0882401e83e35fe592817eb7c816). Model names, hybrid routing, vision, and tool calling on this page were exercised against that build with `qwen3.8`. Authentication behavior (key enforcement off loopback and with configured keys) reflects [llmman v0.1.552](https://github.com/llmmanorg/llmman/releases/tag/v0.1.552).
-</Info>
-
 ## Auth rules
 
-<AccordionGroup>
-  <Accordion title="Local llmman needs no key by default">
-    With no keys configured, a loopback `llmman serve` does not require credentials; once `LLMMAN_API_KEYS` is set, llmman enforces it on every bind, loopback included, so set OpenClaw's `apiKey` to that key. OpenClaw still needs a non-empty `apiKey` on the provider entry so the provider counts as configured. This page uses `LLMMAN_API_KEY=llmman-local` with `apiKey: "${LLMMAN_API_KEY}"`, mirroring the `OLLAMA_API_KEY=ollama-local` convention. A literal `apiKey: "llmman-local"` works too.
-  </Accordion>
-  <Accordion title="The bearer matters for hybrid and hosted refs">
-    For `llmman.hybrid/...` and `llmman.provider/...` refs, llmman forwards the bearer OpenClaw presents to the hosted provider as that provider's API key. The one exception is the literal placeholder `llmman`, which tells the daemon to use its own key. See [Hybrid inference](#hybrid-inference) for both patterns. A marker such as `llmman-local` would be sent to the hosted provider and rejected there.
-  </Accordion>
-  <Accordion title="Remote llmman hosts">
-    A daemon started with `LLMMAN_HOST=0.0.0.0` refuses to start without `LLMMAN_API_KEYS=<key>`. Set OpenClaw's `LLMMAN_API_KEY` to that key; the `llmman-local` marker gets a `401`. A daemon reachable off loopback also refuses to spend its own hosted-provider key for callers that presented none.
-  </Accordion>
-  <Accordion title="Env var substitution">
-    `${LLMMAN_API_KEY}` resolves from the Gateway process environment or `~/.openclaw/.env`. If the variable is missing, OpenClaw logs a config warning and treats the provider as unavailable, so put the export where the Gateway can read it. See [Environment](/help/environment).
-  </Accordion>
-</AccordionGroup>
+- **Loopback, no keys configured:** llmman needs no key. OpenClaw still needs a
+  non-empty `apiKey` on the provider entry. This page uses
+  `LLMMAN_API_KEY=llmman-local` with `apiKey: "${LLMMAN_API_KEY}"`; a literal
+  `apiKey: "llmman-local"` also works.
+- **`LLMMAN_API_KEYS` set:** llmman enforces it on every bind, including
+  loopback. Set OpenClaw's `LLMMAN_API_KEY` to that key; `llmman-local` gets a `401`.
+- **Bound off loopback:** llmman 0.1.386+ refuses to start without
+  `LLMMAN_API_KEYS`. Never use `LLMMAN_AUTH=off` on a public interface.
+- **Hybrid and hosted refs:** llmman forwards OpenClaw's bearer to the hosted
+  provider as its API key, except the literal placeholder `llmman`, which tells
+  the daemon to use its own key. See [Hosted-provider key](#hosted-provider-key).
+- **Env substitution:** `${LLMMAN_API_KEY}` resolves from the Gateway process
+  environment or `~/.openclaw/.env`. If it is missing, OpenClaw logs a config
+  warning and treats the provider as unavailable. See [Environment](/help/environment).
 
 ## Getting started
+
+In the Control UI, you can pick **llmman** under **Models** → **Add provider**
+and enter `llmman-local` (or a key from `LLMMAN_API_KEYS`). For a server on
+another host, use the manual config below.
 
 <Steps>
   <Step title="Install llmman">
@@ -65,7 +57,7 @@ Version scope: this page is verified against [llmman v0.1.334](https://github.co
     brew install llmmanorg/tap/llmman                         # Homebrew
     ```
 
-    Windows: `irm https://llmmanorg.github.io/install.ps1 | iex` or `winget install llmmanorg.llmman`. Other options: `cargo binstall llmman`.
+    Windows: `irm https://llmmanorg.github.io/install.ps1 | iex` or `winget install llmmanorg.llmman`. Also: `cargo binstall llmman`.
 
   </Step>
   <Step title="Pull a model and start the server">
@@ -74,11 +66,11 @@ Version scope: this page is verified against [llmman v0.1.334](https://github.co
     llmman serve
     ```
 
-    Bare names such as `qwen3.8` resolve to Docker Hub's curated `docker.io/ai/<name>:latest`. `owner/repo` names resolve to `hf.co/owner/repo`; a full reference (`ghcr.io/...`, `hf.co/...`) is used as-is.
+    Bare names such as `qwen3.8` resolve to `docker.io/ai/<name>:latest`, `owner/repo` to `hf.co/owner/repo`, and full references (`ghcr.io/...`, `hf.co/...`) are used as-is.
 
-    `llmman serve` requires no arguments (an optional model argument preloads that model): it listens on `127.0.0.1:17434` and loads any pulled model on the first request that names it, then unloads it after five idle minutes. GPU acceleration (CUDA, ROCm, Vulkan, Metal) is auto-detected and the matching `llama-server` is downloaded if none is on `PATH`. Everything else is tuned through the daemon's environment: `LLMMAN_HOST` for the bind address, `LLMMAN_CONTEXT_LENGTH` for the server context, `LLMMAN_KEEP_ALIVE` for the idle unload timer (see [Advanced configuration](#advanced-configuration)).
+    `llmman serve` listens on `127.0.0.1:17434` (an optional model argument preloads it), loads a model on its first request, and unloads it after five idle minutes. GPU acceleration is auto-detected. Tune the daemon with `LLMMAN_HOST`, `LLMMAN_CONTEXT_LENGTH`, and `LLMMAN_KEEP_ALIVE` (see [Advanced configuration](#advanced-configuration)).
 
-    By default llmman uses up to 262,144 tokens, capped to the model's trained context (262,144 for `qwen3.8`) and, on out-of-memory, retries with the context halved down to a 16,384 floor. `llmman ps` shows the context a loaded model actually got; keep the OpenClaw model's `contextWindow` at or below that value.
+    llmman uses up to 262,144 tokens of context, capped to the model's trained context. `llmman ps` shows the context a loaded model got; keep OpenClaw's `contextWindow` at or below it.
 
   </Step>
   <Step title="Verify the server">
@@ -88,7 +80,7 @@ Version scope: this page is verified against [llmman v0.1.334](https://github.co
     llmman ps
     ```
 
-    There is no `/health` route; use `/api/version` or `/v1/models` as the readiness check. `/v1/models` lists fully qualified ids such as `docker.io/ai/qwen3.8:latest`; requests may use either that form or the short name.
+    There is no `/health` route. `/v1/models` lists ids such as `docker.io/ai/qwen3.8:latest`; requests can use that form or the short name.
 
   </Step>
   <Step title="Set the marker credential">
@@ -110,13 +102,9 @@ Version scope: this page is verified against [llmman v0.1.334](https://github.co
   </Step>
 </Steps>
 
-<Note>
-`llmman launch openclaw --model qwen3.8` can bootstrap a first-run OpenClaw install by running non-interactive onboarding against the llmman endpoint. It only applies when no `openclaw.json` exists yet; for an existing install use the explicit config on this page.
-</Note>
+`llmman launch openclaw --model qwen3.8` onboards a new install non-interactively. It works only when no `openclaw.json` exists.
 
 ## Full config example
-
-Qwen3.8 on a local llmman server:
 
 ```json5
 {
@@ -153,36 +141,63 @@ Qwen3.8 on a local llmman server:
 }
 ```
 
-`models.mode: "merge"` keeps hosted providers available as fallbacks. `timeoutSeconds` gives cold model loads and long generations room before the model request timeout fires.
+`models.mode: "merge"` keeps hosted providers available as fallbacks.
+`timeoutSeconds` gives cold model loads room. Prefer it over raising the agent
+runtime timeout.
 
 ## Model discovery
 
-llmman is not a bundled OpenClaw plugin, so there is no implicit discovery. List every model you want under `models.providers.llmman.models` with a provider-local `id` (no `llmman/` prefix).
+With a saved key and no `models.providers.llmman` entry, OpenClaw discovers
+models from `http://127.0.0.1:17434/v1/models`. Display names drop
+`docker.io/ai/` and `:latest`; ids are unchanged. A `models.providers.llmman`
+entry takes precedence: only its declared models are used, unless
+`agents.defaults.models` also has `"llmman/*": {}`. Declare models with a
+provider-local `id` (no `llmman/` prefix).
 
-| Behavior     | Detail                                                                                                                                                                   |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`) all work                                 |
-| Default tag  | `:latest` when omitted                                                                                                                                                   |
-| Capabilities | `llmman show <model>` and `POST /api/show` report `completion` plus `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]` |
-| Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                                                |
-| Context      | `llmman show <model>` prints the trained context length; `llmman ps` prints the context the running server was started with                                              |
-| Costs        | All `0`; the hosted half of a hybrid ref is billed by that provider, not tracked by OpenClaw                                                                             |
+| Behavior     | Detail                                                                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| Model ids    | Short (`qwen3.8`, `qwen3.5:9b`), Hugging Face (`unsloth/Qwen3.5-0.8B-GGUF`), or fully qualified (`docker.io/ai/qwen3.8:latest`)             |
+| Default tag  | `:latest` when omitted                                                                                                                      |
+| Capabilities | `llmman show <model>` reports `vision` when a companion `mmproj` projector is present; mark such models `input: ["text", "image"]`          |
+| Reasoning    | Set `reasoning: true` for thinking models such as Qwen3.8; llmman returns thinking as `reasoning_content`                                   |
+| Context      | `llmman show <model>` prints the trained context; `llmman ps` prints the running context                                                    |
+| Costs        | All `0`; the hosted half of a hybrid or `llmman.provider/...` ref is billed by that provider (`llmman list --provider openai` shows prices) |
 
 ```bash
 llmman list
 llmman show qwen3.8
+llmman pull qwen3.5:9b
 openclaw models list --provider llmman
 ```
 
-To add a model, pull it and add a matching entry:
+### Pull a model from the Control UI
 
-```bash
-llmman pull qwen3.5:9b
-```
+Administrators can pull models from **Settings > Models** → **Pull a model**. The
+Gateway asks its configured llmman or Ollama server to download the model, so
+it lands on that server's storage.
+
+1. Choose the server (llmman is preselected when both or neither are configured).
+2. Type a model ref, such as `qwen3.8`, `gemma4:e4b` or `hf.co/org/model`.
+3. Press **Pull**.
+
+The Gateway uses the server's configured `baseUrl`, or its local default. The pull
+sends no API key; if the server requires one, run `llmman pull` on the host. You
+can leave the Models page during a pull.
+
+- **llmman:** **Stop watching** (or disconnecting) stops progress reporting, but
+  llmman may keep downloading. Check `llmman list` for the result.
+- **Ollama:** **Cancel** (or disconnecting) stops the download.
+
+After a successful pull, the model appears in the pickers.
+
+With llmman selected, **Search llmman models** lists Docker Hub and Hugging Face
+results with their size and share of the server's model memory (green up to 60%,
+amber up to 90%, red above). Choosing a result fills the model field. Search also
+sends no API key; if the server requires one, use `llmman search` in a terminal.
 
 ### Smoke tests
 
-A narrow text check that skips the full agent tool surface:
+These skip tools, memory, and session context:
 
 ```bash
 LLMMAN_API_KEY=llmman-local \
@@ -191,13 +206,7 @@ LLMMAN_API_KEY=llmman-local \
     --model llmman/qwen3.8 \
     --prompt "Reply with exactly: pong" \
     --json
-```
 
-Add `--file` with an image for a lean vision-model check (PNG/JPEG/WebP;
-non-image files are rejected before llmman is called; use
-`openclaw infer audio transcribe` for audio):
-
-```bash
 LLMMAN_API_KEY=llmman-local \
   openclaw infer model run \
     --local \
@@ -207,27 +216,19 @@ LLMMAN_API_KEY=llmman-local \
     --json
 ```
 
-Neither path loads chat tools, memory, or session context. If a check succeeds
-while normal agent replies fail, the issue is usually tool-schema handling or
-context pressure in the backend, not the endpoint; see
-[Troubleshooting](#troubleshooting).
-
-A full agent turn with tool calling is the real test:
+`--file` accepts PNG, JPEG, or WebP. A full agent turn with tools is the real test:
 
 ```bash
 openclaw agent --local --session-id llmman-smoke \
   --message "Read the file ./README.md with a tool and summarize it in one sentence."
 ```
 
+If smoke tests pass but agent turns fail, see [Troubleshooting](#troubleshooting).
+
 ## Hybrid inference
 
-llmman can pair a local model with a hosted one under a single model name and
-choose a side per request. OpenClaw configures the pair once as an ordinary
-model id and gets local-first inference with hosted overflow, without an
-agent-level fallback switch.
-
-The reference is `llmman.hybrid/<local>,<provider>/<model>`. With `qwen3.8`
-as the local half and OpenAI's `gpt-5.6-luna` as the hosted half:
+llmman can pair a local and a hosted model under one name and choose a side per
+request. The ref is `llmman.hybrid/<local>,<provider>/<model>`:
 
 ```text
 llmman.hybrid/qwen3.8,openai/gpt-5.6-luna
@@ -235,49 +236,44 @@ llmman.hybrid/qwen3.8,openai/gpt-5.6-luna
 
 Which side serves a request:
 
-1. **`x-llmman-route: local` or `cloud`** request header wins. Any other value is a `400`.
-2. **Otherwise, size.** A request body larger than the local context can hold goes to the hosted model. The budget is 4 bytes per token of `LLMMAN_CONTEXT_LENGTH`; `LLMMAN_HYBRID_LOCAL_BYTES` sets it directly and `0` disables the size rule.
+1. **`x-llmman-route: local` or `cloud`** header wins. Other values return `400`.
+2. **Size.** A body larger than the local budget goes hosted. The budget is 4
+   bytes per token of `LLMMAN_CONTEXT_LENGTH` (`1048576` bytes when unset);
+   `LLMMAN_HYBRID_LOCAL_BYTES` sets it directly. `LLMMAN_HYBRID_LOCAL_BYTES=0`
+   disables the size rule, as does `LLMMAN_CONTEXT_LENGTH=0` unless a positive
+   `LLMMAN_HYBRID_LOCAL_BYTES` supplies a budget.
 3. **Otherwise, local.**
 
-If a request llmman kept local is then refused by the local backend as larger
-than its context, llmman resends it to the hosted half before anything reaches
-OpenClaw. A `local` pin is never overridden this way. Every routed request is
-logged with the side and the reason. The raw completion response may report
-the backend model or GGUF path; OpenClaw's result envelope retains the
-configured pair ref.
+If the local backend refuses a request as too large, llmman resends it to the
+hosted side (except when pinned `local`). The daemon logs the side and reason for
+every request.
 
 ### Hosted-provider key
 
-The hosted half authenticates like any llmman `--provider` request. Pick one:
-
 <Tabs>
   <Tab title="OpenClaw presents the key (recommended)">
-    Set the llmman provider's `apiKey` to the hosted provider's key. llmman forwards it per request and never persists it. Local-only models on the same provider entry ignore the value.
+    Set the llmman provider's `apiKey` to the hosted provider's key. llmman forwards it per request and does not store it.
 
     ```bash
     # ~/.openclaw/.env
     LLMMAN_API_KEY=sk-...   # your OpenAI API key
     ```
 
-    Keep `apiKey: "${LLMMAN_API_KEY}"` in the config below.
-
   </Tab>
   <Tab title="llmman holds the key">
-    Give the daemon its own key and have OpenClaw send the literal placeholder `llmman`:
+    Give the daemon its own key (`OPENAI_API_KEY` in its environment also works and overrides the config file):
 
     ```bash
     llmman config set providers.openai.api_key sk-...
     llmman serve
     ```
 
-    `OPENAI_API_KEY` in the daemon's environment works too and overrides the config file.
-
     ```bash
     # ~/.openclaw/.env
     LLMMAN_API_KEY=llmman
     ```
 
-    The placeholder must be exactly `llmman`; any other bearer is treated as a real key and forwarded to the hosted provider. llmman only spends its own key for loopback callers, so this pattern requires the daemon and the Gateway on the same host.
+    The placeholder must be exactly `llmman`. llmman spends its own key only for loopback callers, so the daemon and Gateway must share a host.
 
   </Tab>
 </Tabs>
@@ -329,26 +325,16 @@ The hosted half authenticates like any llmman `--provider` request. Pick one:
 }
 ```
 
-The daemon computes one hybrid byte budget at startup: 4 bytes per token of
-`LLMMAN_CONTEXT_LENGTH`, or `262144 × 4 = 1048576` bytes when unset. This budget
-does not follow a model's trained-context cap or a later out-of-memory
-reduction. Set `LLMMAN_CONTEXT_LENGTH=65536` in the daemon's environment to
-match the example, or set `LLMMAN_HYBRID_LOCAL_BYTES` to pick the byte budget
-directly. An explicit `LLMMAN_CONTEXT_LENGTH=0` disables size-based routing
-unless a positive `LLMMAN_HYBRID_LOCAL_BYTES` supplies a budget; setting the
-byte override to `0` also disables that rule. Local context-refusal fallback
-still applies unless the request is pinned local.
-
-Set `contextWindow` on the pair to the local model's usable token context. OpenClaw then compacts
-around the local model's limit, so most turns stay local; llmman still
-overflows to `gpt-5.6-luna` when a request exceeds it. Set it to the hosted
-model's window instead if you prefer fewer compactions and more hosted
+Set `LLMMAN_CONTEXT_LENGTH=65536` in the daemon's environment to match. The
+byte budget is fixed at daemon startup; OpenClaw's `contextWindow` does not
+change it. Set the pair's `contextWindow` to the local model's context so most
+turns stay local, or to the hosted window for fewer compactions and more hosted
 traffic.
 
 ### Pinning a side
 
-OpenClaw sends provider-level `headers` on every request, so a second provider
-entry on the same base URL can force one side of the pair:
+Provider-level `headers` apply to every request, so a second provider on the
+same base URL can force one side:
 
 ```json5
 {
@@ -392,9 +378,8 @@ entry on the same base URL can force one side of the pair:
 }
 ```
 
-Switch with `/model llmman-cloud/...` for a turn that should go hosted, or use
-`headers: { "x-llmman-route": "local" }` for an entry that must never leave
-the machine.
+Use `/model llmman-cloud/...` for a hosted turn, or
+`headers: { "x-llmman-route": "local" }` for an entry that never leaves the machine.
 
 ### Hybrid versus OpenClaw fallbacks
 
@@ -403,8 +388,7 @@ the machine.
 | llmman hybrid pair                | Per request, inside llmman | Request size versus local context, or an explicit route header |
 | `agents.defaults.model.fallbacks` | Per turn, inside OpenClaw  | Provider errors, timeouts, rate limits, auth failures          |
 
-They compose. A common shape is a hybrid pair as `primary` with a direct hosted
-model as a fallback for when llmman itself is down:
+They compose. Add a direct hosted fallback for when llmman is down:
 
 ```json5
 {
@@ -421,9 +405,7 @@ model as a fallback for when llmman itself is down:
 
 ### Hosted models through llmman
 
-`llmman.provider/<provider>/<model>` forwards to a hosted provider with no
-local half. Use it when you want every model, local or hosted, behind one
-endpoint and one key-handling story:
+`llmman.provider/<provider>/<model>` forwards to a hosted provider with no local half:
 
 ```json5
 {
@@ -448,30 +430,24 @@ endpoint and one key-handling story:
 }
 ```
 
-The provider catalog comes from [models.dev](https://models.dev) and is cached
-by the daemon. `llmman providers` shows which providers have a key;
-`llmman list --provider openai` lists that provider's models and prices. For
-direct hosted access without llmman in the path, configure the
-[OpenAI](/providers/openai) provider instead.
+The hosted catalog comes from [models.dev](https://models.dev). `llmman providers`
+shows which providers have a key; `llmman list --provider openai` lists models
+and prices. For direct access, use the [OpenAI](/providers/openai) provider.
 
 ## Vision and image description
 
-Models that ship a companion `mmproj` projector are vision-capable; `qwen3.8`
-and `gemma4:e4b` are. `llmman show <model>` logs `found companion mmproj file`
-and `/api/show` reports a `vision` capability. Mark those models
-`input: ["text", "image"]` so image attachments are injected into agent turns.
+Models with a companion `mmproj` projector, such as `qwen3.8` and `gemma4:e4b`,
+are vision-capable (`llmman show <model>` logs `found companion mmproj file`).
+Mark them `input: ["text", "image"]`; OpenClaw rejects image requests for
+models that are not.
 
 ```bash
 llmman pull gemma4:e4b
 openclaw infer image describe --file ./photo.jpg --model llmman/gemma4:e4b --json
 ```
 
-`--model` must be a full `<provider/model>` ref. Use `infer image describe`
-for OpenClaw's image-understanding flow and configured `imageModel`; use
-`infer model run --file` for a raw multimodal check with a custom prompt.
-
-To make a llmman model the default image-understanding provider for inbound
-media:
+`--model` must be a full `<provider/model>` ref. To make a llmman model the
+default image-understanding model:
 
 ```json5
 {
@@ -502,48 +478,11 @@ media:
 }
 ```
 
-OpenClaw rejects image-description requests for models not marked
-image-capable. Slow local vision models can need a longer image-understanding
-timeout than hosted models; `models.providers.llmman.timeoutSeconds` still
-governs the underlying HTTP request for normal model calls.
-
 ## Configuration
 
 <Tabs>
-  <Tab title="Local only">
-    ```json5
-    {
-      models: {
-        providers: {
-          llmman: {
-            baseUrl: "http://127.0.0.1:17434/v1",
-            apiKey: "${LLMMAN_API_KEY}",
-            api: "openai-completions",
-            timeoutSeconds: 300,
-            models: [
-              {
-                id: "qwen3.8",
-                name: "Qwen3.8 (llmman)",
-                reasoning: true,
-                input: ["text", "image"],
-                contextWindow: 65536,
-                maxTokens: 8192,
-              },
-            ],
-          },
-        },
-      },
-    }
-    ```
-
-  </Tab>
-
   <Tab title="LAN llmman host">
-    Start the server on the GPU box with `LLMMAN_HOST=0.0.0.0` and `LLMMAN_API_KEYS=<key>` (and optionally `LLMMAN_CONTEXT_LENGTH=65536`) in its environment, then point OpenClaw at it with the same key as `LLMMAN_API_KEY`:
-
-    ```bash
-    llmman serve
-    ```
+    Start the server on the GPU box with `LLMMAN_HOST=0.0.0.0` and `LLMMAN_API_KEYS=<key>` (optionally `LLMMAN_CONTEXT_LENGTH=65536`), then set OpenClaw's `LLMMAN_API_KEY` to the same key:
 
     ```json5
     {
@@ -570,16 +509,12 @@ governs the underlying HTTP request for normal model calls.
     }
     ```
 
-    OpenClaw in Docker reaches a daemon on the Docker host at `http://host.docker.internal:17434/v1`; see [Docker networking](/install/docker/networking-and-storage#host-local-providers).
-
-    <Warning>
-    Do not use hybrid refs with "llmman holds the key" against a non-loopback daemon; it refuses to spend its own key for remote callers.
-    </Warning>
+    From Docker, use `http://host.docker.internal:17434/v1`; see [Docker networking](/install/docker/networking-and-storage#host-local-providers). Do not use "llmman holds the key" with a remote daemon.
 
   </Tab>
 
   <Tab title="On-demand startup">
-    OpenClaw starts llmman on demand when a `llmman/...` model is requested. This example keeps the daemon running until OpenClaw exits (`idleStopMs: 0`). Set a positive `idleStopMs` to stop an OpenClaw-started daemon after that many idle milliseconds; this is separate from llmman unloading idle models:
+    OpenClaw starts llmman when a `llmman/...` model is requested. `idleStopMs: 0` keeps it running until OpenClaw exits; a positive value stops it after that many idle milliseconds:
 
     ```json5
     {
@@ -614,35 +549,12 @@ governs the underlying HTTP request for normal model calls.
     }
     ```
 
-    `command` must be an absolute path; use the output of `which llmman` on the Gateway host. `env` is how the daemon's settings such as `LLMMAN_CONTEXT_LENGTH` are supplied here. `healthUrl` must be `/v1/models` or `/api/version`, since llmman has no `/health`. The first request after startup also loads the model, so keep `timeoutSeconds` generous. Full field reference: [Local model services](/gateway/local-model-services).
+    `command` must be absolute (`which llmman`). `healthUrl` must be `/v1/models` or `/api/version`. See [Local model services](/gateway/local-model-services).
 
   </Tab>
-</Tabs>
 
-## Common recipes
-
-Replace model ids with names from `llmman list` or
-`openclaw models list --provider llmman`.
-
-<AccordionGroup>
-  <Accordion title="Local Qwen3.8 as the default agent model">
-    ```bash
-    llmman pull qwen3.8
-    llmman serve
-    echo 'LLMMAN_API_KEY=llmman-local' >> ~/.openclaw/.env
-    openclaw models set llmman/qwen3.8
-    ```
-
-    Use the [Full config example](#full-config-example) for the provider entry, and set `LLMMAN_CONTEXT_LENGTH=65536` in the daemon's environment if you want the server context to match it exactly.
-
-  </Accordion>
-
-  <Accordion title="Local first, hosted overflow">
-    The [Hybrid config](#hybrid-config) above: `llmman.hybrid/qwen3.8,openai/gpt-5.6-luna` as `primary`, `LLMMAN_API_KEY` set to the OpenAI key, `LLMMAN_CONTEXT_LENGTH` matching the pair's `contextWindow`. Add `openai/gpt-5.6-luna` to `fallbacks` so a stopped daemon does not block replies.
-  </Accordion>
-
-  <Accordion title="Small local profile">
-    Local models served through a custom `openai-completions` provider use structured [Tool Search](/tools/tool-search) automatically when unset. The explicit setting below pins that surface, keeping optional capabilities available while loading their schemas only when needed. Cap the context to what the host can run with `LLMMAN_CONTEXT_LENGTH=32768` in the daemon's environment:
+  <Tab title="Small local profile">
+    Custom `openai-completions` providers use [Tool Search](/tools/tool-search) automatically; `tools.toolSearch.mode` pins it. Cap context with `LLMMAN_CONTEXT_LENGTH=32768` on the daemon:
 
     ```json5
     {
@@ -677,15 +589,11 @@ Replace model ids with names from `llmman list` or
     }
     ```
 
-    Use `compat.supportsTools: false` only when the model or server reliably fails on tool schemas; it disables tool use entirely. For a deliberately narrower agent, prefer `tools.profile` or a per-agent tool policy.
+    `compat.supportsTools: false` disables tools entirely; use it only when the model reliably fails on tool schemas. Prefer `tools.profile` or a per-agent tool policy for a narrower agent.
 
-    When you switch an existing session to a no-tools model, OpenClaw replays earlier tool names, arguments, and results as assistant text. Stored session history stays unchanged.
+  </Tab>
 
-  </Accordion>
-
-  <Accordion title="Multiple llmman hosts">
-    Custom provider ids when running more than one daemon; each gets its own host, models, and timeout:
-
+  <Tab title="Multiple hosts">
     ```json5
     {
       models: {
@@ -716,12 +624,12 @@ Replace model ids with names from `llmman list` or
     }
     ```
 
-    llmman can also pool several daemons itself: `llmman config set aggregation.peers <host>,<host>` (or `LLMMAN_PEERS`) makes one daemon forward to peers, so OpenClaw sees a single endpoint whose model list spans the group.
+    Alternatively, `llmman config set aggregation.peers <host>,<host>` (or `LLMMAN_PEERS`) makes one daemon forward to peers behind a single endpoint.
 
-  </Accordion>
+  </Tab>
 
-  <Accordion title="Hugging Face or private-registry models">
-    Model ids are whatever llmman resolves. Pull with the full reference and use the same string as the OpenClaw model id:
+  <Tab title="Hugging Face or private registry">
+    Pull with the full reference and use the same string as the model id:
 
     ```bash
     llmman pull hf.co/unsloth/Qwen3.5-0.8B-GGUF
@@ -748,87 +656,40 @@ Replace model ids with names from `llmman list` or
 
     The agent ref is then `llmman/hf.co/unsloth/Qwen3.5-0.8B-GGUF`. Run `llmman login <registry>` first for private registries.
 
-  </Accordion>
-</AccordionGroup>
-
-### Model selection
-
-```json5
-{
-  agents: {
-    defaults: {
-      model: {
-        primary: "llmman/qwen3.8",
-        fallbacks: ["llmman/qwen3.5:9b", "openai/gpt-5.6-luna"],
-      },
-    },
-  },
-}
-```
-
-For slow local models, prefer provider-scoped tuning before raising the whole
-agent runtime timeout: `models.providers.llmman.timeoutSeconds` covers
-connection setup, headers, body streaming, and the total guarded-fetch abort
-for that provider's model requests only.
-
-### Quick verification
-
-```bash
-# llmman daemon visible to this machine
-curl http://127.0.0.1:17434/api/version
-llmman ps
-
-# OpenClaw catalog and selected model
-openclaw models list --provider llmman
-openclaw models status
-
-# Direct model smoke
-LLMMAN_API_KEY=llmman-local openclaw infer model run \
-  --local --model llmman/qwen3.8 --prompt "Reply with exactly: ok" --json
-```
-
-For remote hosts, replace `127.0.0.1` with the `baseUrl` host. If `curl` works
-but OpenClaw does not, check whether the Gateway runs on a different machine,
-container, or service account.
+  </Tab>
+</Tabs>
 
 ## Advanced configuration
 
 <AccordionGroup>
-  <Accordion title="Context windows">
-    `LLMMAN_CONTEXT_LENGTH` is the server-side context (there is no flag). Semantics by backend:
+  <Accordion title="Daemon environment variables">
+    | Variable                    | Meaning                                                                                              |
+    | --------------------------- | ---------------------------------------------------------------------------------------------------- |
+    | `LLMMAN_HOST`               | Bind address (default `127.0.0.1:17434`)                                                             |
+    | `LLMMAN_API_KEYS`           | Accepted keys; required off loopback                                                                 |
+    | `LLMMAN_CONTEXT_LENGTH`     | Server context. GGUF: `--ctx-size`, `0` = trained context. vLLM: `--max-model-len`. Not used by `mlx_lm.server` |
+    | `LLMMAN_NUM_PARALLEL`       | Parallel slots; multiplies `--ctx-size` so each slot keeps the full context                         |
+    | `LLMMAN_HYBRID_LOCAL_BYTES` | Hybrid size budget in bytes; `0` disables the size rule                                              |
+    | `LLMMAN_KEEP_ALIVE`         | Idle unload timer (default `5m`); `0` unloads after each request                                    |
+    | `LLMMAN_MAX_LOADED_MODELS`  | Cap on loaded models; idle ones are evicted LRU, busy ones return `503`                              |
+    | `LLMMAN_MAX_QUEUE`          | Pending-request cap before `503` (default `512`)                                                     |
+    | `LLMMAN_LOAD_TIMEOUT`       | Load stall timeout (default `10m`)                                                                   |
+    | `LLMMAN_LLM_LIBRARY`        | Backend: `cpu`, `cuda`, `cuda13`, `rocm`, `vulkan`, or `metal`                                       |
+    | `LLMMAN_FLASH_ATTENTION`    | `on`, `off`, or `auto`                                                                               |
+    | `LLMMAN_KV_CACHE_TYPE`      | `f16`, `q8_0`, or `q4_0`                                                                             |
+    | `LLMMAN_SCHED_SPREAD`       | Split layers across GPUs                                                                             |
+    | `LLMMAN_IGPU_ENABLE`        | Count integrated GPUs                                                                                |
+    | `LLMMAN_PEERS`              | Peer daemons for aggregation                                                                         |
+    | `LLMMAN_DEBUG`              | `1` prints the GPU check result                                                                      |
 
-    - **llama-server (GGUF):** set, it is passed as `--ctx-size` for generation models; `0` means the trained context. Unset, llmman uses `262144` or the model's trained context if smaller, and on out-of-memory retries with the context halved down to a 16,384 floor.
-    - **vLLM (safetensors):** a positive value becomes `--max-model-len`; unset uses the vLLM default.
-    - **mlx_lm.server:** not forwarded.
+    When `LLMMAN_CONTEXT_LENGTH` is unset for GGUF, llmman uses `262144` or the trained context if smaller, and on out-of-memory halves it down to 16,384. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from `ghcr.io/ggml-org/llama.cpp` images. `llmman ps` shows loaded models; `llmman stop <model>` unloads one.
 
-    `LLMMAN_NUM_PARALLEL` scales `--ctx-size` up by that factor so each slot keeps the full context.
-
-    On the OpenClaw side, `contextWindow` declares the model's window and `contextTokens` caps active input. Keep `contextWindow` at or below the server value; OpenClaw derives compaction and preflight thresholds from it. OpenClaw's `contextWindow` does not change llmman's hybrid byte budget; configure the daemon separately as described in [Hybrid config](#hybrid-config).
-
-    ```json5
-    {
-      models: {
-        providers: {
-          llmman: {
-            models: [
-              {
-                id: "qwen3.8",
-                name: "qwen3.8",
-                contextWindow: 65536,
-                contextTokens: 49152,
-                maxTokens: 8192,
-              },
-            ],
-          },
-        },
-      },
-    }
-    ```
+    In OpenClaw, `contextWindow` declares the model window and `contextTokens` caps active input; keep both at or below the server context.
 
   </Accordion>
 
   <Accordion title="Thinking control">
-    Qwen3.8 thinks by default; llmman returns the reasoning as `reasoning_content`, which OpenClaw's `openai-completions` adapter separates from the final text. Requests are proxied to `llama-server`, so `chat_template_kwargs` passes through. To turn thinking off for agent turns with a local Qwen model:
+    Qwen3.8 thinks by default. To turn thinking off for agent turns:
 
     ```json5
     {
@@ -846,13 +707,14 @@ container, or service account.
     }
     ```
 
-    For per-run or session control, declare the local Qwen model's thinking format:
+    For per-run or session control, declare the thinking format instead:
 
     ```json5
     {
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -868,32 +730,18 @@ container, or service account.
     }
     ```
 
-    With this declaration, `openclaw agent --model llmman/qwen3.8 --thinking off`, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map the thinking setting to `chat_template_kwargs.enable_thinking`. Without it, the generic proxy defaults do not send this control or `reasoning_effort`.
+    Then `--thinking off`, `/think off`, and `openclaw infer model run --local --model llmman/qwen3.8 --thinking off --prompt "Reply with exactly: pong" --json` map to `chat_template_kwargs.enable_thinking`:
 
-    The lean `infer model run` path does not read the agent-level `params` recipe above; use the compatibility declaration and `--thinking off` for that check. Do not combine a fixed `enable_thinking` agent param with per-run control, since the fixed param overrides the generated value. Apply Qwen-specific controls to a hybrid ref only if both its local and hosted backends accept them.
+    ```bash
+    openclaw agent --agent main --session-key thinking-demo --model llmman/qwen3.8 --thinking off --message "Reply with exactly: pong"
+    ```
 
-  </Accordion>
+    Do not combine a fixed `enable_thinking` param with per-run control; the fixed param wins. Use Qwen controls on a hybrid ref only if both backends accept them.
 
-  <Accordion title="Model lifecycle and keep-alive">
-    Models load on their first request, each in its own backend subprocess, and unload after five idle minutes. Tune with:
-
-    | Variable                   | Meaning                                                                                  |
-    | -------------------------- | ---------------------------------------------------------------------------------------- |
-    | `LLMMAN_KEEP_ALIVE`        | Idle unload timer (default `5m`); `0` unloads right after each request                    |
-    | `LLMMAN_MAX_LOADED_MODELS` | Cap on concurrently loaded models; idle ones are evicted LRU, busy ones return `503`      |
-    | `LLMMAN_MAX_QUEUE`         | Pending-request cap before `503` (default `512`)                                          |
-    | `LLMMAN_LOAD_TIMEOUT`      | Load stall timeout (default `10m`)                                                       |
-
-    `llmman ps` shows loaded models with their context and expiry; `llmman stop <model>` unloads one now. A first request after startup or an idle unload pays the load cost, so set `timeoutSeconds` on the provider and raise `LLMMAN_KEEP_ALIVE` to keep the daemon warm for chat surfaces.
-
-  </Accordion>
-
-  <Accordion title="GPU and backend selection">
-    llmman checks CUDA, ROCm, Vulkan (Linux/Windows) or Metal (macOS) and downloads a matching `llama-server` release if none is on `PATH`. Override with `LLMMAN_LLM_LIBRARY`: `cpu`, `cuda`, `cuda13`, `rocm`, `vulkan`, or `metal`. Other knobs: `LLMMAN_FLASH_ATTENTION` (`on`/`off`/`auto`), `LLMMAN_KV_CACHE_TYPE` (`f16`, `q8_0`, `q4_0`), `LLMMAN_SCHED_SPREAD` for multi-GPU layer splitting, `LLMMAN_IGPU_ENABLE` to count integrated GPUs. On Linux, `llmman serve --ociman docker|podman` runs `llama-server` from the `ghcr.io/ggml-org/llama.cpp` images instead of a local binary. `LLMMAN_DEBUG=1` prints the check result.
   </Accordion>
 
   <Accordion title="Memory embeddings">
-    llmman serves `/v1/embeddings` for GGUF embedding models, so [memory search](/concepts/memory) can use it through the generic `openai-compatible` embedding provider:
+    llmman serves `/v1/embeddings` for GGUF embedding models:
 
     ```bash
     llmman pull embeddinggemma
@@ -914,7 +762,7 @@ container, or service account.
     }
     ```
 
-    Coming from Ollama? llmman also serves `/api/embed`, so the `ollama` provider works with just a new `remote.baseUrl` (no `/v1`). Pull the model, then run `openclaw memory index --force` so every vector comes from one server. Ollama's `nomic-embed-text` and `bge-m3` are not on Docker Hub under those names: pull `nomic-embed-text-v1.5` or `hf.co/ggml-org/bge-m3-Q8_0-GGUF` and use that name as `model`:
+    llmman also serves `/api/embed`, so an existing `ollama` memory provider works with a new `remote.baseUrl` (no `/v1`). Run `openclaw memory index --force` after switching. Ollama's `nomic-embed-text` and `bge-m3` are `nomic-embed-text-v1.5` and `hf.co/ggml-org/bge-m3-Q8_0-GGUF` here:
 
     ```json5
     {
@@ -928,14 +776,12 @@ container, or service account.
     }
     ```
 
-    An embedding model's context is `LLMMAN_CONTEXT_LENGTH` capped to its trained context, and its batch size matches, so memory grows with it. Qwen3-Embedding-0.6B (Q8_0, llmman 0.1.661, CPU) used 3.6 GiB at its 32,768-token trained context, 956 MiB at `LLMMAN_CONTEXT_LENGTH=8192`, and 283 MiB at `2048`. On a small host, run a separate embedding daemon (own `LLMMAN_HOST` port) with a lower value. See [Memory config](/reference/memory-config#remote-endpoint-config) for the remaining fields.
-
-    On a small host, set `LLMMAN_NUM_PARALLEL=1` in the daemon's environment: llmman 0.1.564 starts four slots for an embedding model by default, which took EmbeddingGemma from 501 MiB to 1.77 GiB at the same batch speed.
+    Embedding memory grows with context and parallel slots. On a small host, run a separate embedding daemon with a lower `LLMMAN_CONTEXT_LENGTH` (for example `2048` or `8192`) and `LLMMAN_NUM_PARALLEL=1`. See [Memory config](/reference/memory-config#remote-endpoint-config).
 
   </Accordion>
 
   <Accordion title="Ollama-compatible API">
-    llmman also implements Ollama's native `/api/chat`, `/api/tags`, `/api/show`, and `/api/ps`, and `OLLAMA_HOST=127.0.0.1:17434 ollama run <model>` works against it. The native route also works from OpenClaw. Use a custom provider id such as `llmman`, not `ollama`: discovery on that id reads llmman's `/api/show`, which reports only `completion` and `vision`, and marks every model `compat.supportsTools: false`. Set `api: "ollama"`, omit `/v1`, and list models explicitly:
+    llmman also implements `/api/chat`, `/api/tags`, `/api/show`, and `/api/ps`. To use the native route from OpenClaw, keep a custom provider id (not `ollama`, whose discovery marks every llmman model `compat.supportsTools: false`), set `api: "ollama"`, omit `/v1`, and list models explicitly:
 
     ```json5
     {
@@ -964,16 +810,17 @@ container, or service account.
   </Accordion>
 
   <Accordion title="Compat flags">
-    llmman forwards message content and tool schemas to the backend without normalizing them, so compatibility depends on the selected engine and model. Structured content parts (text + image) and OpenClaw's full tool schema work with `qwen3.8` on `llama-server`. If a different backend or model rejects them:
+    llmman forwards content and tool schemas unchanged, so compatibility depends on the engine and model:
 
-    - `messages[].content: invalid type: sequence, expected a string` → set `compat.requiresStringContent: true` on the model entry. OpenClaw then flattens pure text content parts into plain strings.
-    - `400 JSON schema conversion failed` → `llama-server` could not compile a tool schema into its grammar subset. Update OpenClaw first; if a third-party tool or MCP server contributes the offending schema, disable it for that agent, and use `compat.supportsTools: false` only as a last resort.
+    - `messages[].content: invalid type: sequence, expected a string` → set `compat.requiresStringContent: true` on the model.
+    - `400 JSON schema conversion failed` → `llama-server` could not compile a tool schema. Update OpenClaw, disable the offending third-party tool or MCP server for that agent, and use `compat.supportsTools: false` only as a last resort.
 
     ```json5
     {
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -989,14 +836,8 @@ container, or service account.
     }
     ```
 
-  </Accordion>
+    OpenClaw treats llmman as a proxy route: no `service_tier`, Responses `store`, prompt-cache hints, or attribution headers, and `compat.supportsDeveloperRole` is `false`. Add vendor fields with `agents.defaults.models["llmman/<model>"].params.extra_body`.
 
-  <Accordion title="Proxy-style behavior">
-    Because llmman is a non-native `openai-completions` endpoint, OpenClaw treats it as a proxy route: no `service_tier`, no Responses `store`, no prompt-cache hints, no OpenAI reasoning-compat payload shaping, no hidden OpenClaw attribution headers, and `compat.supportsDeveloperRole` is forced to `false`. Vendor-specific fields can be merged into the request body with `agents.defaults.models["llmman/<model>"].params.extra_body`.
-  </Accordion>
-
-  <Accordion title="Model costs">
-    Local llmman models are free, so set all costs to `0`. The hosted half of a hybrid or `llmman.provider/...` ref is billed by that provider; `llmman list --provider openai` shows its per-million-token prices.
   </Accordion>
 </AccordionGroup>
 
@@ -1004,61 +845,41 @@ container, or service account.
 
 <AccordionGroup>
   <Accordion title="curl /v1/models fails">
-    `llmman serve` is not running or is not reachable at the configured address. The default is `127.0.0.1:17434`; if you set `LLMMAN_HOST`, update the OpenClaw `baseUrl` and `healthUrl` to match.
-
-    ```bash
-    llmman serve
-    curl http://127.0.0.1:17434/api/version
-    ```
-
+    `llmman serve` is not running or not reachable. If you set `LLMMAN_HOST`, update OpenClaw's `baseUrl` and `healthUrl`. If `curl` works but OpenClaw does not, check whether the Gateway runs on another machine, container, or service account.
   </Accordion>
 
   <Accordion title="Provider unavailable or secrets could not be resolved">
-    `models.providers.llmman.apiKey: *** env var "LLMMAN_API_KEY"` in the config warnings means the substitution found no value. Add `LLMMAN_API_KEY=llmman-local` to `~/.openclaw/.env`, or replace `"${LLMMAN_API_KEY}"` with the literal `"llmman-local"`.
+    `models.providers.llmman.apiKey: *** env var "LLMMAN_API_KEY"` means the variable has no value. Add `LLMMAN_API_KEY=llmman-local` to `~/.openclaw/.env`, or use the literal `"llmman-local"`.
   </Accordion>
 
   <Accordion title="Unknown model">
-    The model is not pulled, or the id in config does not match what llmman resolves. Compare against `llmman list`; a short name maps to `docker.io/ai/<name>:latest`, and an `owner/repo` name maps to `hf.co/owner/repo`.
-
-    ```bash
-    llmman pull qwen3.8
-    llmman list
-    ```
-
+    The model is not pulled, or the id does not match. Compare with `llmman list`.
   </Accordion>
 
   <Accordion title="Cold model times out">
-    Large models can take minutes to load, especially on the first request after an idle unload. Raise `models.providers.llmman.timeoutSeconds`, warm the model with a first `openclaw infer model run`, and consider a longer `LLMMAN_KEEP_ALIVE` on the daemon.
+    Raise `models.providers.llmman.timeoutSeconds`, warm the model with `openclaw infer model run`, or raise `LLMMAN_KEEP_ALIVE`.
   </Accordion>
 
   <Accordion title="Hybrid request fails with no API key for provider">
-    llmman routed the request to the hosted half and found no usable key. Either the bearer OpenClaw sent was a marker (`llmman-local`) rather than a real key, or you used the `llmman` placeholder without giving the daemon its own `OPENAI_API_KEY`, or the daemon is bound off loopback and refuses to spend its own key. See [Hosted-provider key](#hosted-provider-key).
+    OpenClaw sent a marker (`llmman-local`) instead of a real key, the daemon has no key for the `llmman` placeholder, or the daemon is off loopback. See [Hosted-provider key](#hosted-provider-key).
   </Accordion>
 
   <Accordion title="Hybrid requests never go hosted (or always do)">
-    Check the daemon log; every routed request records the side and the reason. Routing is by request body size against `LLMMAN_CONTEXT_LENGTH` (4 bytes per token) unless `x-llmman-route` is set. Lower `LLMMAN_HYBRID_LOCAL_BYTES` to overflow sooner, raise it to stay local longer, or pin a side with a provider `headers` entry as in [Pinning a side](#pinning-a-side).
-  </Accordion>
-
-  <Accordion title="Direct /v1/chat/completions calls pass but openclaw infer model run fails">
-    Both checks are tool-free, so `compat.supportsTools` cannot change this failure. Check the configured base URL, model id, and `LLMMAN_API_KEY`, inspect the daemon and backend logs, and compare the two request payloads.
+    Check the daemon log for the side and reason. Lower `LLMMAN_HYBRID_LOCAL_BYTES` to overflow sooner or raise it to stay local, or [pin a side](#pinning-a-side).
   </Accordion>
 
   <Accordion title="Model run passes but a normal agent turn fails">
-    The agent turn adds a larger prompt and tool schemas. A `400 JSON schema conversion failed` is `llama-server` rejecting a tool schema; update OpenClaw and check third-party tools or MCP servers. Otherwise enable [Tool Search](/tools/tool-search) to defer schemas, confirm the server's actual context allocation, and use `compat.supportsTools: false` only as a last resort. See [Smaller or stricter backends](/gateway/local-models#smaller-or-stricter-backends).
+    Agent turns add a larger prompt and tool schemas. For `400 JSON schema conversion failed`, see Compat flags above. Otherwise enable [Tool Search](/tools/tool-search) and check the server's context. See [Smaller or stricter backends](/gateway/local-models#smaller-or-stricter-backends).
   </Accordion>
 
   <Accordion title="llama-server crashes on larger agent turns">
-    If schema errors are gone but the spawned `llama-server` still crashes on larger turns, treat it as an upstream `llama.cpp` or model limitation. Lower `LLMMAN_CONTEXT_LENGTH`, set `LLMMAN_KV_CACHE_TYPE=q8_0` to reduce memory, or switch the backend or model.
+    Lower `LLMMAN_CONTEXT_LENGTH`, set `LLMMAN_KV_CACHE_TYPE=q8_0`, or switch backend or model.
   </Accordion>
 
   <Accordion title="Model outputs tool JSON as text">
-    Confirm the model's chat template supports tool calling and that the request reached `/v1/chat/completions` (not the Ollama or Anthropic surfaces via a proxy). If the model only calls tools when forced, set `params.extra_body.tool_choice: "required"` on that model ref as described in [Local models](/gateway/local-models#other-openai-compatible-local-proxies).
+    Confirm the chat template supports tool calling and requests reach `/v1/chat/completions`. If the model calls tools only when forced, set `params.extra_body.tool_choice: "required"` ([Local models](/gateway/local-models#other-openai-compatible-local-proxies)).
   </Accordion>
 </AccordionGroup>
-
-<Note>
-More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
-</Note>
 
 ## Related
 
@@ -1069,14 +890,8 @@ More help: [Troubleshooting](/help/troubleshooting) and [FAQ](/help/faq).
   <Card title="Local model services" href="/gateway/local-model-services" icon="play">
     Starting local model servers on demand for configured providers.
   </Card>
-  <Card title="OpenAI" href="/providers/openai" icon="cloud">
-    Direct hosted access to the models used as the hybrid overflow half.
-  </Card>
   <Card title="Inference CLI" href="/cli/infer" icon="terminal">
     `openclaw infer model run` and the other one-shot checks used on this page.
-  </Card>
-  <Card title="Model providers" href="/concepts/model-providers" icon="layers">
-    Overview of all providers, model refs, and failover behavior.
   </Card>
   <Card title="Gateway troubleshooting" href="/gateway/troubleshooting#local-openai-compatible-backend-passes-direct-probes-but-agent-runs-fail" icon="wrench">
     Debugging local OpenAI-compatible backends that pass checks but fail agent runs.

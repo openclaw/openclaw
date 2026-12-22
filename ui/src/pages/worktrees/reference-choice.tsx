@@ -2,7 +2,6 @@ import { createMemo, createSignal, onSettled, Show } from "solid-js";
 import type { PickerOption } from "../../components/select-picker-types.ts";
 import { Picker } from "../../components/solid/select-picker.tsx";
 
-/** The creation model owns values; this field owns only custom-entry presentation. */
 export function WorktreeReferenceChoice(props: {
   id: string;
   label: string;

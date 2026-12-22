@@ -31,7 +31,6 @@ import {
 } from "./backup.test-support.js";
 import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
-// The fixture helper imports backup commands; install the tar mock before loading it.
 const { isolatedBackupCase } = await import("../infra/backup-create.test-support.js");
 const { backupCreateCommand } = await import("./backup.js");
 const actualTar = await vi.importActual<typeof import("tar/raw")>("tar/raw");
@@ -181,8 +180,8 @@ describe("backup commands", () => {
       const archivePath = path.join(home, "committed.tar.gz");
       const entered = createDeferred();
       const continueVerification = createDeferred();
-      const verify = backupVerify.verifyBackupArchive;
-      vi.spyOn(backupVerify, "verifyBackupArchive").mockImplementation(async (...args) => {
+      const verify = backupVerify.verifyCreatedBackupArchive;
+      vi.spyOn(backupVerify, "verifyCreatedBackupArchive").mockImplementation(async (...args) => {
         entered.resolve();
         await continueVerification.promise;
         return verify(...args);

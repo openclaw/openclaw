@@ -7,9 +7,6 @@ import type {
 import { SIDEBAR_SESSION_PAGE_SIZE } from "./app-sidebar-session-types.ts";
 import { SidebarScrollContext } from "./sidebar-context-controller.ts";
 
-/** Section paging only reveals rows the roster already holds. Fetching the next
- *  roster page is a list-level action because it feeds every section at once --
- *  bolting it to one section left the others unable to recover missing rows. */
 export default function SessionPagination(params: {
   host: SidebarSessionListHost;
   section: RenderableSessionSection;
@@ -20,8 +17,19 @@ export default function SessionPagination(params: {
   const canShowLess = createMemo(
     () => section().visibleRowCount > section().collapsedVisibleRowCount,
   );
-  const showMore = () =>
-    host().setVisibleSessionLimit(section().id, section().visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+  const running = () => host().connected && section().hiddenRunning;
+  const attention = () => host().connected && section().hiddenAttention;
+  let primaryButton: HTMLButtonElement | undefined;
+  const primaryLabel = () =>
+    t(canShowMore() ? "chat.selectors.loadMoreSessions" : "usage.details.collapse");
+  const showMore = () => {
+    const group = section();
+    host().setVisibleSessionLimit(group.id, group.visibleRowCount + SIDEBAR_SESSION_PAGE_SIZE);
+  };
+  const collapse = () => {
+    host().clearSessionSelection();
+    host().resetVisibleSessionLimit(section().id);
+  };
   const scroll = useContext(SidebarScrollContext);
   let end: HTMLDivElement;
   const onScroll = (delta: number) => {
@@ -32,8 +40,6 @@ export default function SessionPagination(params: {
     if (!scroller) {
       return;
     }
-    // The viewport must scroll down across the list's end. A layout change
-    // (like Collapse) can move the end into view without crossing it by scroll.
     const viewportTop = scroller.getBoundingClientRect().top;
     const viewportBottom = viewportTop + scroller.clientHeight;
     const bounds = end.getBoundingClientRect();
@@ -48,24 +54,52 @@ export default function SessionPagination(params: {
   onSettled(() => scroll?.subscribeScroll(onScroll));
   return (
     <div ref={(element) => (end = element)} class="sidebar-session-pagination">
-      {canShowMore() ? (
+      {canShowMore() || canShowLess() ? (
         <button
+          ref={(element) => (primaryButton = element)}
           type="button"
           class="sidebar-session-pagination__button"
-          aria-label={t("chat.selectors.loadMoreSessions")}
-          onClick={showMore}
+          aria-label={primaryLabel()}
+          aria-description={
+            [
+              running() && t("sessionsView.activeRun"),
+              attention() && t("sessionsView.attentionRequired"),
+            ]
+              .filter(Boolean)
+              .join(", ") || undefined
+          }
+          onClick={() => (canShowMore() ? showMore() : collapse())}
         >
-          {t("chat.selectors.loadMoreSessions")}
+          {primaryLabel()}
+          {canShowMore() && section().id === "ungrouped" ? (
+            <>
+              <span
+                aria-hidden="true"
+                class="session-run-spinner sidebar-session-group-running"
+                style={{
+                  visibility: running() ? "visible" : "hidden",
+                  "animation-play-state": running() ? "running" : "paused",
+                }}
+              />
+              <span
+                aria-hidden="true"
+                class="sidebar-session-group-attention"
+                style={{ visibility: attention() ? "visible" : "hidden" }}
+              />
+            </>
+          ) : undefined}
         </button>
       ) : undefined}
-      {canShowLess() ? (
+      {canShowMore() && canShowLess() ? (
         <button
           type="button"
           class="sidebar-session-pagination__button"
           aria-label={t("usage.details.collapse")}
-          onClick={() => {
-            host().clearSessionSelection();
-            host().resetVisibleSessionLimit(section().id);
+          onClick={(event) => {
+            if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) {
+              primaryButton?.focus({ preventScroll: true });
+            }
+            collapse();
           }}
         >
           {t("usage.details.collapse")}

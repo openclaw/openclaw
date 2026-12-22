@@ -1,7 +1,5 @@
 import Foundation
 
-/// Streaming resource transfer through the same W/connection as the native node socket.
-/// No URLSession fallback and no body collection; callers await each bounded DATA write.
 public actor OpenClawIDNodeHTTPStream {
     private let tunnel: OpenClawIDNodeTunnel
     private let reader: OpenClawIDNodeFrameReader

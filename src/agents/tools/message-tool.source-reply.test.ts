@@ -165,7 +165,6 @@ describe("completion source-reply authority", () => {
         const { tool, sendMedia } = createFixture({
           agentSessionKey: "agent:main:workspace:group:SOURCE",
         });
-        // State files outside managed media/workspace roots must never become attachments.
         const outside = `${stateDir}/private.txt`;
         const directivePath = pathToFileURL(outside).href;
         await fs.writeFile(outside, "private fixture");

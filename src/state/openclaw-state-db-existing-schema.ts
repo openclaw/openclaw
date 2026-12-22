@@ -35,7 +35,6 @@ import {
 } from "./openclaw-state-db-schema-version.js";
 import type { DB } from "./openclaw-state-db.generated.js";
 
-/** Metadata is validated with the physical database's first runtime admission. */
 function assertExistingOpenClawStateRuntimeMetadata(
   database: DatabaseSync,
   pathname: string,
@@ -85,7 +84,6 @@ function assertExistingOpenClawStateRuntimeMetadata(
   return version;
 }
 
-/** Validate an existing runtime schema without applying repairs. */
 export function assertExistingOpenClawStateRuntimeSchema(
   database: DatabaseSync,
   pathname: string,
@@ -97,14 +95,7 @@ export function assertExistingOpenClawStateRuntimeSchema(
     ? getAdmittedSqliteSchemaFacts(database)
     : undefined;
   if (admitted) {
-    // Every warm handle must retain revocation custody for the integrity proof it borrows.
-    assertOpenClawStateRuntimeIntegrity(
-      database,
-      pathname,
-      admitted,
-      integrity,
-      integrityPolicy,
-    )?.();
+    assertOpenClawStateRuntimeIntegrity(database, admitted, integrity, integrityPolicy)?.();
     return;
   }
   let publishIntegrity: (() => void) | undefined;
@@ -120,7 +111,6 @@ export function assertExistingOpenClawStateRuntimeSchema(
       }
       publishIntegrity = assertOpenClawStateRuntimeIntegrity(
         database,
-        pathname,
         { schemaVersion: currentCookie, userVersion },
         integrity,
         integrityPolicy,

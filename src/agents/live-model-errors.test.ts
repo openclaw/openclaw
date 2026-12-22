@@ -23,7 +23,7 @@ it("detects generic model-not-found messages", () => {
     "HTTP 400 not_found_error: model: claude-3-5-haiku-20241022 (request_id: req_123)",
     '{"error":{"code":"400","message":"Param Incorrect","param":"Not supported model some-model-id"}}',
     "Not supported model some-model-id",
-    // #104490: account restrictions, including the raw JSON envelope.
+    "Claude Opus requires usage credits. Switch to another model, or manage usage credits at claude.ai/settings/usage?from=cc_cli_limit_message, to continue.",
     "The 'gpt-5.5-pro' model is not supported when using Codex with a ChatGPT account.",
     '{"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The \'gpt-5.5-pro\' model is not supported when using Codex with a ChatGPT account."}}',
     "404 The free model has been deprecated. Transition to qwen/qwen3.6-plus for continued paid access.",
@@ -38,6 +38,7 @@ it("detects generic model-not-found messages", () => {
     "This model does not support image inputs.",
     "HTTP 404: No endpoints found that support image input",
     "Reasoning effort is not supported for this model.",
+    "Long context requires usage credits.",
     "request ended without sending any chunks",
   ]);
 });
@@ -66,4 +67,12 @@ it("limits listed-model chat rejections to deterministic 400, 403 and 404 respon
     expect(isListedModelChatRejection(status, message), String(status)).toBe(false);
   }
   expect(isListedModelChatRejection(400, "Invalid value for 'temperature'.")).toBe(false);
+});
+
+it("reads a retirement notice behind a long id-like run in linear time", () => {
+  const run = "-a".repeat(32_000);
+  const started = performance.now();
+  expectMessages(false, [run, "a:".repeat(32_000)]);
+  expectMessages(true, [`${run} was retired at 2026-09-25 00:00:00 -0700 PDT (ref: synthetic)`]);
+  expect(performance.now() - started).toBeLessThan(500);
 });

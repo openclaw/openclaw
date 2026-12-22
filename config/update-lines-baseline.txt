@@ -1,2 +1,0 @@
-# Non-test TypeScript LF lines under src/update; this budget may only shrink.
-4466

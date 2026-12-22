@@ -34,16 +34,7 @@ const WORKSPACE_TOOL_NAMES = Object.freeze([
   "pdf",
 ]);
 const workspaceToolNames = new Set(WORKSPACE_TOOL_NAMES);
-const nativeWorkspaceToolNames: Readonly<Record<string, string>> = {
-  exec_command: "exec",
-  write_stdin: "process",
-  read_file: "read",
-  list_dir: "ls",
-  grep_files: "grep",
-  glob: "find",
-};
 
-/** Preserve omission and fence retained local-workspace preparation at both boundaries. */
 export function bindHostContinuationRetryCount(
   prepare: AgentHarnessHostCapabilities["prepareContinuationRetryCount"],
   assertActive: () => void,
@@ -59,11 +50,6 @@ export function bindHostContinuationRetryCount(
     : {};
 }
 
-function isWorkspaceToolName(name: string): boolean {
-  const normalized = normalizeToolPolicyName(name);
-  return workspaceToolNames.has(nativeWorkspaceToolNames[normalized] ?? normalized);
-}
-
 export function isWorkspaceTool(tool: AnyAgentTool): boolean {
   if (isCodeModeControlTool(tool)) {
     return false;
@@ -73,10 +59,13 @@ export function isWorkspaceTool(tool: AnyAgentTool): boolean {
     return plugin.workspaceAccess !== false;
   }
   const operation = getAgentToolActionDescriptor(tool)?.operation;
-  return operation === "filesystem" || operation === "process" || isWorkspaceToolName(tool.name);
+  return (
+    operation === "filesystem" ||
+    operation === "process" ||
+    workspaceToolNames.has(normalizeToolPolicyName(tool.name))
+  );
 }
 
-/** Bind one captured workspace owner to native admission and the host tool surface. */
 export function prepareHostWorkspaceReadiness(
   sessionKey: string | undefined,
   assertActive: () => void,
@@ -106,7 +95,7 @@ export function prepareHostWorkspaceReadiness(
               toolKind: request.toolKind,
               params: request.params,
             }) &&
-            isWorkspaceToolName(request.toolName)
+            workspaceToolNames.has(normalizeToolPolicyName(request.toolName))
           ) {
             await wait(assertCurrent);
           }
@@ -174,7 +163,6 @@ export function captureRequiredWorkspaceToolFloor(
           : undefined,
       ...(pluginId === "codex"
         ? {
-            // A host shell cwd is not a filesystem confinement boundary.
             exec: { ...options?.exec, mode: "deny" as const },
             toolConstructionPlan: {
               ...(options?.toolConstructionPlan ?? {
@@ -192,7 +180,6 @@ export function captureRequiredWorkspaceToolFloor(
   return { root, apply };
 }
 
-/** Capture admission policy before a plugin can replace the tool surface config. */
 export function captureHostToolPolicyConfigReader(attempt: AgentHarnessHostAttempt) {
   const policyConfig = attempt.config;
   const requiredWorkspace = attempt.requireWorkspaceOnly === true;

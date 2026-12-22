@@ -17,6 +17,7 @@ import { createExperienceReviewCandidate } from "../skills/test-support/workshop
 import { listWorkshopChanges } from "../skills/workshop-changes/changes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
+import { TINY_PNG_BASE64 } from "./server-methods/chat-message.test-fixtures.js";
 import { createStartupGate } from "./server-startup-state.test-support.js";
 import { captureGatewayKernel } from "./server.capture-kernel.test-support.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
@@ -53,11 +54,9 @@ const GATEWAY_ENV = {
   OPENCLAW_SKIP_CANVAS_HOST: "1",
   OPENCLAW_SKIP_BROWSER_CONTROL_SERVER: "1",
   OPENCLAW_SKIP_PROVIDERS: "1",
-  // The skill-workshop plugin is bundled; plugins.allow keeps every other one off.
   OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
 };
 
-/** Runs one review through the skill-workshop plugin the Gateway loaded, in its own call scope. */
 async function runLoadedWorkshopReview(
   candidate: Awaited<ReturnType<typeof createExperienceReviewCandidate>>,
 ): Promise<void> {
@@ -67,14 +66,12 @@ async function runLoadedWorkshopReview(
   if (!registry || !instance) {
     throw new Error("The Gateway did not load the skill-workshop plugin.");
   }
-  // The plugin's public `api` artifact, loaded like core loads bundled public surfaces.
   const { runSkillExperienceReview } = loadBundledPluginPublicArtifactModuleSync<{
     runSkillExperienceReview: (params: typeof candidate) => Promise<void>;
   }>({ dirName: "skill-workshop", artifactBasename: "api.js" });
   await instance.runInRegistry(registry, () => runSkillExperienceReview(candidate));
 }
 
-// The Gateway loads the bundled skill-workshop plugin; it must share this test's core.
 beforeAll(shareCoreWithWorkshopPluginForTest);
 
 describe("Gateway automatic Workshop learning", () => {
@@ -151,8 +148,6 @@ describe("Gateway automatic Workshop learning", () => {
             await kernel.startupMethodsReady;
             await expect(runLoadedWorkshopReview(candidate)).rejects.toThrow(/rate limit/i);
 
-            // The review sends the conversation as the session's own request (#200545) and
-            // makes no retry after the provider's rate limit.
             expect(providerErrors).toEqual([]);
             expect(requests).toHaveLength(1);
             expect(requests[0]).toContain(recentEvidence);
@@ -203,6 +198,10 @@ Retain the distinct rollback procedure after verifying the previous public gener
       const originalSupport = `# Activation\n\n${oldRule}\nKeep the activation receipt until verification completes.\n`;
       try {
         await fs.writeFile(outsideFile, outsideContent);
+        await fs.writeFile(
+          path.join(state.workspaceDir, "chart.png"),
+          Buffer.from(TINY_PNG_BASE64, "base64"),
+        );
         await Promise.all(
           Array.from({ length: 9 }, (_, index) =>
             fs.writeFile(
@@ -233,6 +232,14 @@ Retain the distinct rollback procedure after verifying the previous public gener
                   responseId: "foreground_done",
                 });
               }
+              return;
+            }
+            if (body.includes("Show the publication chart.")) {
+              writeOpenAiResponsesText(response, {
+                text: "Here is the chart.\nMEDIA:./chart.png",
+                messageId: "chart",
+                responseId: "chart",
+              });
               return;
             }
             reviewRequests.push(payload);
@@ -288,8 +295,6 @@ Retain the distinct rollback procedure after verifying the previous public gener
             await fs.writeFile(skillFile, originalSkill);
             await fs.writeFile(supportFile, originalSupport);
             const reason = "require the public generation to match the release";
-            // The review sends the session's tool list, where skill_workshop sits behind the
-            // tool catalog.
             const workshopCall = (action: string, args: Record<string, unknown> = {}) => ({
               name: "dispatch_action",
               args: { id: "skill_workshop", args: { action, name: "map-publication", ...args } },
@@ -344,7 +349,28 @@ Retain the distinct rollback procedure after verifying the previous public gener
               45_000,
               "The idle Workshop review did not reach the provider.",
             );
-            releaseReview.resolve();
+            try {
+              await gateway!.client.request("chat.send", {
+                sessionKey,
+                message: "Show the publication chart.",
+                idempotencyKey: randomUUID(),
+              });
+              await expect
+                .poll(() => loadTranscriptEventsSync(source), { timeout: 30_000 })
+                .toEqual(
+                  expect.arrayContaining([
+                    expect.objectContaining({
+                      message: expect.objectContaining({
+                        openclawDisplayContent: expect.arrayContaining([
+                          expect.objectContaining({ type: "image" }),
+                        ]),
+                      }),
+                    }),
+                  ]),
+                );
+            } finally {
+              releaseReview.resolve();
+            }
             await expect
               .poll(() => JSON.stringify(loadTranscriptEventsSync(source)), {
                 timeout: 80_000,

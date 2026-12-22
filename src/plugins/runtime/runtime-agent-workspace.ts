@@ -16,7 +16,6 @@ export function ensurePluginAgentWorkspace(params?: PluginWorkspaceParams) {
   if (!legacy) {
     return ensureAgentWorkspace(params);
   }
-  // Auxiliary attestation may ignore storage errors; a callback refusal stays fatal.
   let refusal: { error: unknown } | undefined;
   const check = (assertAllowed?: () => void) => {
     if (refusal) {

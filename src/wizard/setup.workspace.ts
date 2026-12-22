@@ -12,6 +12,12 @@ import { t } from "./i18n/index.js";
 import type { WizardPrompter } from "./prompts.js";
 
 export function validateSetupWorkspacePath(workspaceDir: string): string | undefined {
+  return inspectSetupWorkspacePath(workspaceDir)?.message;
+}
+
+export function inspectSetupWorkspacePath(
+  workspaceDir: string,
+): { message: string; missingLinkTarget?: boolean } | undefined {
   let candidate = resolveUserPath(workspaceDir);
   while (true) {
     try {
@@ -21,40 +27,43 @@ export function validateSetupWorkspacePath(workspaceDir: string): string | undef
           stats = fs.statSync(candidate);
         } catch (error) {
           if (isMissingPathError(error)) {
-            return t("wizard.setup.workspaceSymlinkNotDirectory", { path: candidate });
+            return {
+              message: t("wizard.setup.workspaceSymlinkNotDirectory", { path: candidate }),
+              missingLinkTarget: extractErrorCode(error) === "ENOENT",
+            };
           }
           throw error;
         }
       }
       return stats.isDirectory()
         ? undefined
-        : t("wizard.setup.workspaceNotDirectory", { path: candidate });
+        : { message: t("wizard.setup.workspaceNotDirectory", { path: candidate }) };
     } catch (error) {
       if (!isMissingPathError(error)) {
-        return extractErrorCode(error) === "ELOOP"
-          ? t("wizard.setup.workspaceSymlinkLoop", { path: candidate })
-          : t("wizard.setup.workspacePathError", {
-              path: candidate,
-              error: formatErrorMessageWithCode(error),
-            });
+        const message =
+          extractErrorCode(error) === "ELOOP"
+            ? t("wizard.setup.workspaceSymlinkLoop", { path: candidate })
+            : t("wizard.setup.workspacePathError", {
+                path: candidate,
+                error: formatErrorMessageWithCode(error),
+              });
+        return { message };
       }
     }
     const parent = path.dirname(candidate);
     if (parent === candidate) {
-      return t("wizard.setup.workspaceNotDirectory", { path: candidate });
+      return { message: t("wizard.setup.workspaceNotDirectory", { path: candidate }) };
     }
     candidate = parent;
   }
 }
 
-/** Resolves a proposed setup workspace without silently remapping an existing fleet. */
 export async function resolveSetupWorkspaceSelection(params: {
   baseConfig: OpenClawConfig;
   requestedWorkspaceDir: string;
   prompter: WizardPrompter;
   canConfirmMove?: boolean;
   hasAuthoredRoster?: boolean;
-  /** Workspace already approved by the current setup receipt. */
   approvedWorkspaceDir?: string;
 }): Promise<{
   workspaceDir: string;

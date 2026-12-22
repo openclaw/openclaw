@@ -1,12 +1,11 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createMattermostIngressMonitor } from "./monitor-ingress.js";
 
 type MattermostIngressQueue = NonNullable<
@@ -24,7 +23,6 @@ function interceptAdmission(
 ) {
   const enqueue = queue.enqueue.bind(queue);
   queue.enqueue = (...args) => intercept(() => enqueue(...args));
-  // Idle ingress can append and claim atomically; storage gates must cover both entry points.
   const enqueueAndClaim = queue.enqueueAndClaim?.bind(queue);
   if (enqueueAndClaim) {
     queue.enqueueAndClaim = (...args) => intercept(() => enqueueAndClaim(...args));
@@ -123,10 +121,26 @@ beforeEach(async () => {
   defaultDispatch = vi.fn<MattermostIngressDispatch>();
 });
 afterEach(async () => {
-  await Promise.all([...monitors].map((monitor) => monitor.stop()));
-  closeOpenClawStateDatabaseForTest();
-  vi.restoreAllMocks();
-  await fs.rm(stateDir, { recursive: true, force: true });
+  const stopped = await Promise.allSettled([...monitors].map((monitor) => monitor.stop()));
+  monitors.clear();
+  const errors = stopped.flatMap((result) => (result.status === "rejected" ? [result.reason] : []));
+  try {
+    // Queue shutdown does not join the database resources that own this directory.
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
+    await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  } finally {
+    vi.restoreAllMocks();
+  }
+  if (errors.length === 1) {
+    throw errors[0];
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "Mattermost ingress fixture cleanup failed.");
+  }
 });
 
 it("visibly rejects an authorless event without disconnecting subsequent ingress", async () => {
@@ -179,7 +193,6 @@ it("dispatches same-channel steering while preserving a deferred follow-up claim
 
     await monitor.receive(postedEvent("03-steer"));
     await monitor.receive(postedEvent("04-other-channel", "posted", "channel-2"));
-    // The later independent lane is a drain barrier even if the deferred lane blocks steering.
     await otherChannel.promise;
     expect(dispatched).toEqual(["01-active", "02-follow-up", "03-steer", "04-other-channel"]);
     expect(await queue.listClaims()).toEqual(claims);
@@ -238,7 +251,6 @@ it("settles only the restarted account and recovers its durable row exactly once
     });
     await Promise.resolve();
 
-    // Stop must wait for B's append without taking A's live claim.
     expect(stopSettled).toBe(false);
     expect(await queueA.listClaims()).toEqual(claimsABefore);
     expect(dispatchA).toHaveBeenCalledTimes(1);
@@ -292,8 +304,6 @@ it("preserves same-channel arrival order across an append retry backoff", async 
     dispatched.push(post.id);
     await lifecycle.onAdopted();
   });
-  // A's first append fails into backoff; B arrives concurrently. The
-  // admission chain must hold B until A commits, or lane order inverts.
   const admitA = ingress.receive(postedEvent("post-A"));
   const admitB = ingress.receive(postedEvent("post-B"));
   await Promise.all([admitA, admitB]);
@@ -386,3 +396,28 @@ it.each([
     expect(defaultDispatch).toHaveBeenCalledTimes(1);
   },
 );
+
+describe("Mattermost ingress fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function receiveBeforeCleanup(fail: boolean) {
+    const observation = observeFixture(stateDir);
+    const ingress = startMonitor(queue, async (_post, _payload, lifecycle) => {
+      await lifecycle.onAdopted();
+    });
+    const stop = ingress.stop;
+    vi.spyOn(ingress, "stop").mockImplementation(async () => {
+      await stop();
+      observation.stopped();
+    });
+    await ingress.receive(postedEvent("owned-cleanup"));
+    await ingress.waitForIdle();
+    await observation.finish(
+      fail ? new Error("deliberate ingress fixture test failure") : undefined,
+    );
+  }
+
+  it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
+  it.fails("closes its database before removing a failed fixture", () =>
+    receiveBeforeCleanup(true));
+});

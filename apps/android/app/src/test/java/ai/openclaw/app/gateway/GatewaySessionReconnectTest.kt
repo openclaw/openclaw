@@ -56,8 +56,10 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.IOException
 import java.lang.management.ManagementFactory
+import java.time.Duration
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -172,10 +174,10 @@ private class ReconnectTestDispatcher :
   private val scheduledTimeouts = Channel<ScheduledTimeout>(Channel.UNLIMITED)
   private val dispatchTimeouts = ThreadLocal<MutableList<ScheduledTimeout>>()
 
-  private class ScheduledTimeout(
+  class ScheduledTimeout(
     val delayMs: Long,
   ) {
-    val disposed = AtomicBoolean()
+    val disposed = CompletableDeferred<Unit>()
   }
 
   val nowMs: Long
@@ -210,21 +212,26 @@ private class ReconnectTestDispatcher :
     val handle = timers.invokeOnTimeout(timeMillis, block, context)
     checkNotNull(dispatchTimeouts.get()).add(timeout)
     return DisposableHandle {
-      timeout.disposed.set(true)
       handle.dispose()
+      timeout.disposed.complete(Unit)
     }
   }
 
-  private suspend fun awaitTimeout(): Long {
+  suspend fun awaitNextTimeoutRegistration(): ScheduledTimeout {
     while (true) {
       val timeout = scheduledTimeouts.receive()
-      if (!timeout.disposed.get()) return timeout.delayMs
+      if (!timeout.disposed.isCompleted) return timeout
     }
+  }
+
+  fun advanceRegisteredTimeBy(timeMillis: Long) {
+    scheduler.advanceTimeBy(timeMillis)
+    scheduler.runCurrent()
   }
 
   suspend fun advanceNextTimeout() {
     // A retry timer is registered only after the real HTTP failure and socket cleanup return.
-    scheduler.advanceTimeBy(awaitTimeout())
+    scheduler.advanceTimeBy(awaitNextTimeoutRegistration().delayMs)
     scheduler.runCurrent()
   }
 }
@@ -254,19 +261,157 @@ private data class ReconnectServer(
 @Config(sdk = [34])
 class GatewaySessionReconnectTest {
   @Test
-  fun networkAttachmentPreservesReadyTransport() =
+  fun networkAttachmentProbesReadyTransportBeforeRetiringIt() =
     runBlocking {
-      val connected = CompletableDeferred<Unit>()
+      val dispatcher = ReconnectTestDispatcher()
+      val connected = Channel<Unit>(Channel.UNLIMITED)
+      val probe = CompletableDeferred<Unit>()
       val server =
         startGatewayServer(json = Json) { socket, id, method ->
-          if (method == "connect") socket.send(connectResponseFrame(id))
+          when (method) {
+            "connect" -> socket.send(connectResponseFrame(id))
+            "health" -> probe.complete(Unit)
+          }
+        }
+      val harness =
+        createReconnectHarness(
+          lifecycleDispatcher = dispatcher,
+          onConnected = { connected.trySend(Unit) },
+        )
+      try {
+        connectSession(harness.session, server.port)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+        repeat(3) { harness.session.retryAfterNetworkRestore() }
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.await() }
+        assertEquals(1, server.requestFrames.count { it["method"]?.jsonPrimitive?.content == "health" })
+        assertEquals(
+          "false",
+          server.requestFrames
+            .first { it["method"]?.jsonPrimitive?.content == "health" }["params"]
+            ?.jsonObject
+            ?.get("probe")
+            ?.jsonPrimitive
+            ?.content,
+        )
+        assertTrue(harness.session.isReady())
+        val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+        assertEquals(15_000L, timeout.delayMs)
+        ShadowSystemClock.advanceBy(Duration.ofMillis(timeout.delayMs))
+        dispatcher.advanceRegisteredTimeBy(timeout.delayMs)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+        assertTrue(harness.session.isReady())
+        assertEquals(2, server.requestCount)
+      } finally {
+        connected.close()
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun networkAttachmentKeepsTransportAfterAnyPeerResponse() =
+    runBlocking {
+      for (response in listOf("success", "error", "event")) {
+        val dispatcher = ReconnectTestDispatcher()
+        val connected = CompletableDeferred<Unit>()
+        val probe = CompletableDeferred<Pair<WebSocket, String>>()
+        val server =
+          startGatewayServer(json = Json) { socket, id, method ->
+            when (method) {
+              "connect" -> socket.send(connectResponseFrame(id))
+              "health" -> probe.complete(socket to id)
+            }
+          }
+        val harness =
+          createReconnectHarness(
+            lifecycleDispatcher = dispatcher,
+            onConnected = { connected.complete(Unit) },
+          )
+        try {
+          connectSession(harness.session, server.port)
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
+          harness.session.retryAfterNetworkRestore()
+          val (socket, id) = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.await() }
+          val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+          when (response) {
+            "success" -> socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true}}""")
+            "error" -> socket.send("""{"type":"res","id":"$id","ok":false,"error":{"code":"FORBIDDEN","message":"not allowed"}}""")
+            "event" -> socket.send("""{"type":"event","event":"probe-settled","payload":{}}""")
+          }
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { timeout.disposed.await() }
+          dispatcher.advanceRegisteredTimeBy(timeout.delayMs)
+          assertTrue("Peer response $response must keep the socket ready", harness.session.isReady())
+          assertEquals(1, server.requestCount)
+        } finally {
+          shutdownReconnectHarness(harness, server)
+        }
+      }
+    }
+
+  @Test
+  fun networkProbeCannotRetireAReplacementEndpoint() =
+    runBlocking {
+      val dispatcher = ReconnectTestDispatcher()
+      val connected = Channel<Unit>(Channel.UNLIMITED)
+      val probe = CompletableDeferred<Unit>()
+      val oldServer =
+        startGatewayServer(json = Json) { socket, id, method ->
+          when (method) {
+            "connect" -> socket.send(connectResponseFrame(id))
+            "health" -> probe.complete(Unit)
+          }
+        }
+      val newServer =
+        startGatewayServer(json = Json) { socket, id, method ->
+          if (method == "connect") {
+            socket.send(connectResponseFrame(id))
+          } else {
+            socket.send("""{"type":"res","id":"$id","ok":true,"payload":{"ok":true}}""")
+          }
+        }
+      val harness =
+        createReconnectHarness(
+          lifecycleDispatcher = dispatcher,
+          onConnected = { connected.trySend(Unit) },
+        )
+      try {
+        connectSession(harness.session, oldServer.port)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+        harness.session.retryAfterNetworkRestore()
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { probe.await() }
+        val timeout = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { dispatcher.awaitNextTimeoutRegistration() }
+        connectSession(harness.session, newServer.port)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.receive() }
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { timeout.disposed.await() }
+        dispatcher.advanceRegisteredTimeBy(timeout.delayMs)
+        assertTrue(harness.session.isReady())
+        assertEquals("manual|127.0.0.1|${newServer.port}", harness.session.currentEndpointStableId())
+        assertEquals("""{"ok":true}""", harness.session.request("health", "{}", timeoutMs = 2_000))
+        assertEquals(1, oldServer.requestCount)
+        assertEquals(1, newServer.requestCount)
+      } finally {
+        connected.close()
+        shutdownReconnectHarness(harness, oldServer, newServer)
+      }
+    }
+
+  @Test
+  fun networkAttachmentPreservesHandshakeAndDisconnectedState() =
+    runBlocking {
+      val connected = CompletableDeferred<Unit>()
+      val handshake = CompletableDeferred<Pair<WebSocket, String>>()
+      val server =
+        startGatewayServer(json = Json) { socket, id, method ->
+          if (method == "connect") handshake.complete(socket to id)
         }
       val harness = createReconnectHarness(onConnected = { connected.complete(Unit) })
       try {
         connectSession(harness.session, server.port)
+        val (socket, id) = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { handshake.await() }
+        repeat(3) { harness.session.retryAfterNetworkRestore() }
+        socket.send(connectResponseFrame(id))
         withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
-        harness.session.retryAfterNetworkRestore()
-        assertTrue("An unrelated available network must not retire a ready socket", harness.session.isReady())
+        assertTrue("An unrelated available network must preserve the open handshake", harness.session.isReady())
+        assertEquals(1, server.requestFrames.size)
         assertEquals(1, server.requestCount)
         harness.session.disconnectAndJoin()
         harness.session.retryAfterNetworkRestore()
@@ -308,6 +453,79 @@ class GatewaySessionReconnectTest {
         val attempts = starts.toList()
         val intervalMs = attempts[7] - attempts[6]
         assertTrue("Persistent per-session attempt interval was ${intervalMs}ms", intervalMs > 9_000)
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun onlyTimeAfterHelloCountsTowardStableReconnect() =
+    runBlocking {
+      val dispatcher = ReconnectTestDispatcher()
+      val ready = Channel<Unit>(Channel.UNLIMITED)
+      val server =
+        startGatewayServer(json = Json) { socket, id, method ->
+          if (method == "connect") {
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+            socket.send(connectResponseFrame(id))
+          }
+        }
+      val harness = createReconnectHarness(onConnected = { ready.trySend(Unit) }, lifecycleDispatcher = dispatcher)
+      try {
+        connectSession(harness.session, server.port)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+          ready.receive()
+          for (attempt in listOf(1, 2, 1)) {
+            val start = dispatcher.nowMs
+            server.sockets.last().close(1012, "restart")
+            dispatcher.advanceNextTimeout()
+            ready.receive()
+            assertEquals(gatewayReconnectDelayMs(attempt), dispatcher.nowMs - start)
+            if (attempt == 2) {
+              harness.session.reconnect()
+              ready.receive()
+            }
+          }
+          ShadowSystemClock.advanceBy(Duration.ofSeconds(10))
+          server.sockets.last().close(1012, "restart")
+          ready.receive() // No retry clock advance after a stable connection.
+        }
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun gatewayThatClosesRightAfterHelloGetsTheRetryLadder() =
+    runBlocking {
+      val dispatcher = ReconnectTestDispatcher()
+      val starts = ConcurrentLinkedQueue<Long>()
+      val fourthAttempt = CompletableDeferred<Unit>()
+      val server =
+        startGatewayServer(json = Json) { socket, id, method ->
+          if (method == "connect") {
+            socket.send(connectResponseFrame(id))
+            socket.close(1012, "service restart")
+          }
+        }
+      val harness =
+        createReconnectHarness(
+          lifecycleDispatcher = dispatcher,
+          onDisconnected = { message ->
+            if (message == "Connecting…" || message == "Reconnecting…") {
+              starts += dispatcher.nowMs
+              if (starts.size == 4) fourthAttempt.complete(Unit)
+            }
+          },
+        )
+      try {
+        connectSession(harness.session, server.port)
+        withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) {
+          repeat(3) { dispatcher.advanceNextTimeout() }
+          fourthAttempt.await()
+        }
+        val spanMs = starts.toList()[3] - starts.toList()[0]
+        assertTrue("Three hello-then-close cycles took ${spanMs}ms of backoff", spanMs >= 3_000)
       } finally {
         shutdownReconnectHarness(harness, server)
       }
@@ -1110,6 +1328,39 @@ class GatewaySessionReconnectTest {
     }
 
   @Test
+  fun oversizedRequestFailsWithoutDroppingTheSocket() =
+    runBlocking {
+      val connected = CompletableDeferred<GatewaySession.RequestLease>()
+      val readyCount = AtomicInteger()
+      val server =
+        startGatewayServer(json = Json { ignoreUnknownKeys = true }) { webSocket, id, method ->
+          when (method) {
+            "connect" -> webSocket.send(connectResponseFrame(id))
+            "health" -> webSocket.send("""{"type":"res","id":"$id","ok":true,"payload":{"connection":1}}""")
+          }
+        }
+      val harness = createReconnectHarness()
+      val onReady = {
+        readyCount.incrementAndGet()
+        connected.complete(requireNotNull(harness.session.captureRequestLease("manual|127.0.0.1|${server.port}")))
+        Unit
+      }
+
+      try {
+        connectSession(harness.session, server.port, onReady = onReady)
+        val lease = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connected.await() }
+        val content = "A".repeat(4 * ((13 * 1024 * 1024 + 2) / 3))
+        val error = runCatching { lease.request(method = "chat.send", paramsJson = """{"attachments":[{"content":"$content"}]}""") }.exceptionOrNull()
+
+        assertTrue(error is GatewayRequestTooLarge)
+        assertTrue(lease.request(method = "health", paramsJson = "{}").contains("\"connection\":1"))
+        assertEquals(1, readyCount.get())
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
   fun retiringConnectionRejectsQueuedRequestsBeforeSocketCancellation() =
     runBlocking {
       for (fireAndForget in listOf(false, true)) {
@@ -1388,6 +1639,32 @@ class GatewaySessionReconnectTest {
         assertEquals("operator", summary.authRole)
         assertEquals(listOf("operator.write"), summary.authScopes)
         assertEquals("view", summary.authSessionCap)
+        assertNull(summary.authRoleAllowsAdmin)
+      } finally {
+        shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun connectedOperatorHelloKeepsTheRoleCeiling() =
+    runBlocking {
+      val json = Json { ignoreUnknownKeys = true }
+      val hello = CompletableDeferred<GatewayHelloSummary>()
+      val auth =
+        json
+          .parseToJsonElement("""{"role":"operator","scopes":["operator.read","operator.write"],"roleAllowsAdmin":false}""")
+          .jsonObject
+      val server =
+        startGatewayServer(json = json) { webSocket, id, method ->
+          if (method == "connect") webSocket.send(connectResponseFrame(id, auth = auth))
+        }
+      val harness = createReconnectHarness(onHello = hello::complete)
+
+      try {
+        connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read", "operator.write"))
+        val summary = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { hello.await() }
+        assertEquals(listOf("operator.read", "operator.write"), summary.authScopes)
+        assertEquals(false, summary.authRoleAllowsAdmin)
       } finally {
         shutdownReconnectHarness(harness, server)
       }
@@ -1842,6 +2119,83 @@ class GatewaySessionReconnectTest {
         assertNull(reconnectAuth["password"])
       } finally {
         shutdownReconnectHarness(harness, server)
+      }
+    }
+
+  @Test
+  fun handshakeRejectionIsNotRepublishedAsTransportDisconnect() =
+    runBlocking {
+      for (transportFailure in listOf(false, true)) {
+        val detailCode = if (transportFailure) "AUTH_UNAUTHORIZED" else "AUTH_VERIFIED_USER_REQUIRED"
+        val authReason = if (transportFailure) "trusted_proxy_user_missing" else null
+        val connectRequestId = CompletableDeferred<String>()
+        val blockEventStarted = CountDownLatch(1)
+        val allowBlockEvent = CountDownLatch(1)
+        val connectFailure = CompletableDeferred<Pair<ErrorShape, Boolean>>()
+        val callbacks = ConcurrentLinkedQueue<String>()
+        val server =
+          startGatewayServer(json = Json) { _, id, method ->
+            if (method == "connect") connectRequestId.complete(id)
+          }
+        val harness =
+          createReconnectHarness(
+            onConnected = { callbacks += "connected" },
+            onDisconnected = { callbacks += "disconnected:$it" },
+            onConnectFailure = { error, paused ->
+              callbacks += "failure:${error.details?.code}"
+              connectFailure.complete(error to paused)
+            },
+            onEvent = { event, _ ->
+              if (event == "block") {
+                blockEventStarted.countDown()
+                check(allowBlockEvent.await(LIFECYCLE_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+              }
+            },
+          )
+        var clientSocket: WebSocket? = null
+        try {
+          connectSession(harness.session, server.port, role = "operator", scopes = listOf("operator.read"))
+          val requestId = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connectRequestId.await() }
+          val connection = readField<Any>(harness.session, "currentConnection")
+          val listener = readField<WebSocketListener>(connection, "listener")
+          val socket = readField<WebSocket>(connection, "socket").also { clientSocket = it }
+          val closed = readField<CompletableDeferred<Unit>>(connection, "closedDeferred")
+          listener.onMessage(socket, """{"type":"event","event":"block","payload":{}}""")
+          assertTrue(blockEventStarted.await(LIFECYCLE_TEST_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+          // Hold the pump so the terminal callback closes CONNECTING before it drains the rejection.
+          listener.onMessage(
+            socket,
+            """{"type":"res","id":"$requestId","ok":false,"error":{"code":"INVALID_REQUEST","message":"verified user identity required","details":{"code":"$detailCode","authReason":${JsonPrimitive(authReason)},"recommendedNextStep":"review_auth_configuration"}}}""",
+          )
+          if (transportFailure) {
+            listener.onFailure(socket, IOException("test transport failure"), null)
+          } else {
+            listener.onClosed(socket, 1008, "verified user identity required")
+          }
+          assertFalse(closed.isCompleted)
+          allowBlockEvent.countDown()
+
+          withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { closed.await() }
+          val (error, paused) = withTimeout(LIFECYCLE_TEST_TIMEOUT_MS) { connectFailure.await() }
+          assertEquals(detailCode, error.details?.code)
+          assertEquals(authReason, error.details?.reason)
+          assertTrue(paused)
+          // Both schedules are wrong: a generic close before OR after the structured failure.
+          assertEquals(
+            listOf(
+              "disconnected:Connecting…",
+              "disconnected:Gateway error: verified user identity required",
+              "failure:$detailCode",
+            ),
+            callbacks.toList(),
+          )
+          assertFalse(harness.session.isReady())
+        } finally {
+          allowBlockEvent.countDown()
+          // Synthetic terminal delivery does not close the real OkHttp transport.
+          clientSocket?.cancel()
+          shutdownReconnectHarness(harness, server)
+        }
       }
     }
 
@@ -2534,6 +2888,8 @@ class GatewaySessionReconnectTest {
         Triple("AUTH_TOKEN_MISMATCH", false, true),
         Triple("AUTH_TOKEN_MISMATCH", true, false),
         Triple("AUTH_DEVICE_TOKEN_MISMATCH", false, true),
+        Triple("AUTH_DEVICE_TOKEN_STALE", false, true),
+        Triple("AUTH_DEVICE_TOKEN_LEGACY", false, true),
         Triple("AUTH_TOKEN_NOT_CONFIGURED", false, true),
         Triple("AUTH_PASSWORD_MISSING", false, true),
         Triple("AUTH_PASSWORD_NOT_CONFIGURED", false, true),

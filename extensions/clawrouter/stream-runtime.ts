@@ -7,8 +7,6 @@ import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-str
 import {
   createAnthropicThinkingPrefillPayloadWrapper,
   createOpenAIHostedWebSearchWrapper,
-  mapAssistantMessageStream,
-  transformProviderStreamMessages,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
@@ -17,8 +15,15 @@ import {
   normalizeFastMode,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { containsAsciiControlCharacter } from "openclaw/plugin-sdk/string-normalization-runtime";
+import {
+  bridgeOpenCodeProxySession,
+  restoreClawRouterResponseModel,
+  wrapOpenCodeProxyStream,
+} from "./opencode-session.js";
 import { prepareClawRouterRequestModel } from "./provider-catalog.js";
 import { resolveClawRouterServiceTiers, resolveNativeWebSearch } from "./provider-policy-api.js";
+
+export { resolveOpenCodeProxyTurnState } from "./opencode-session.js";
 
 const ENV_API_KEY_MARKER = "CLAWROUTER_API_KEY";
 const ATTRIBUTION_VALUE_MAX_LENGTH = 256;
@@ -78,9 +83,6 @@ function sanitizeBoundedId(value: string | undefined, policy: BoundedIdPolicy): 
   ) {
     return normalized;
   }
-  // Hash UTF-16 code units losslessly: UTF-8 string hashing replaces lone
-  // surrogates with U+FFFD. The reserved encoded suffix keeps a rewritten ID
-  // from aliasing an otherwise safe input that already looks encoded.
   const hash = createHash("sha256")
     .update(Buffer.from(normalized, "utf16le"))
     .digest("hex")
@@ -114,12 +116,40 @@ const cohereCompatibility = buildProviderStreamFamilyHooks("cohere-compatibility
 const xaiReasoning = buildProviderStreamFamilyHooks("xai-responses-reasoning");
 const log = createSubsystemLogger("clawrouter-stream");
 
+function inlineResponsesAudio(payload: unknown, replacement: unknown) {
+  const body = readRecord(replacement ?? payload);
+  if (!Array.isArray(body?.input)) {
+    return replacement;
+  }
+  let input: unknown[] | undefined;
+  for (const [index, item] of body.input.entries()) {
+    const message = readRecord(item);
+    if (message?.role !== "user" || !Array.isArray(message.content)) {
+      continue;
+    }
+    let content: unknown[] | undefined;
+    for (const [offset, part] of message.content.entries()) {
+      const block = readRecord(part);
+      const audio = block?.type === "input_audio" ? readRecord(block.input_audio) : undefined;
+      if (typeof audio?.data !== "string" || (audio.format !== "wav" && audio.format !== "mp3")) {
+        continue;
+      }
+      content ??= [...message.content];
+      const mime = audio.format === "wav" ? "audio/wav" : "audio/mpeg";
+      content[offset] = { type: "input_audio", audio_url: `data:${mime};base64,${audio.data}` };
+    }
+    if (content) {
+      input ??= [...body.input];
+      input[index] = { ...message, content };
+    }
+  }
+  return input ? { ...body, input } : replacement;
+}
+
 export function wrapClawRouterStream(
   ctx: ProviderWrapStreamFnContext,
   streamFn: StreamFn,
 ): StreamFn {
-  // Same Claude contract as the native Anthropic provider: extended thinking needs a
-  // final user turn, and the transport strips prefill only for some Claude families.
   const claudeStream = createAnthropicThinkingPrefillPayloadWrapper(streamFn, (stripped) => {
     log.warn(
       `removed ${stripped} trailing assistant prefill message${stripped === 1 ? "" : "s"} because Anthropic extended thinking requires conversations to end with a user turn`,
@@ -134,6 +164,7 @@ export function wrapClawRouterStream(
           : model.api === "openai-responses" && model.id.startsWith("xai/")
             ? (xaiReasoning.wrapStreamFn?.({ ...ctx, streamFn }) ?? streamFn)
             : streamFn;
+    const decorated = wrapOpenCodeProxyStream(ctx, model, underlying);
     const apiKey = options?.apiKey?.trim();
     const dispatchKey = apiKey && apiKey !== ENV_API_KEY_MARKER ? apiKey : undefined;
     const preparedModel = prepareClawRouterRequestModel(model);
@@ -160,19 +191,17 @@ export function wrapClawRouterStream(
     if (dispatchKey) {
       headers.Authorization = `Bearer ${dispatchKey}`;
     }
-    const tiers = resolveClawRouterServiceTiers(model, ctx.fallbackActive ? "permitted" : "direct");
+    const tiers = resolveClawRouterServiceTiers(model);
     const preference = ctx.extraParams?.fastMode ?? ctx.extraParams?.fast_mode;
-    // Reuse the native tier/Auto precedence only for catalog-qualified routes.
     const stream = tiers
       ? (openAiServiceTier.wrapStreamFn?.({
           ...ctx,
           streamFn: (requestModel, requestContext, requestOptions) =>
-            underlying(requestModel, requestContext, {
+            decorated(requestModel, requestContext, {
               ...requestOptions,
               onPayload: wrapProviderPayloadHook(
                 requestOptions?.onPayload,
                 (payload, replacement) => {
-                  // The caller owns explicit tiers, including async replacements.
                   const body = readRecord(replacement ?? payload);
                   if (body?.service_tier === "ultrafast" && !tiers.includes("ultrafast")) {
                     throw new Error(
@@ -192,32 +221,43 @@ export function wrapClawRouterStream(
               const fast = normalizeFastMode(
                 typeof preference === "function" ? preference() : preference,
               );
-              if (ctx.fallbackActive && fast === "ultrafast" && !tiers.includes("ultrafast")) {
-                if (tiers.includes("priority")) {
-                  return true;
-                }
-                if (tiers.includes("default")) {
-                  return false;
-                }
+              if (fast === "ultrafast" && tiers.includes("ultrafast")) {
+                return fast;
               }
-              return fast === true && !tiers.includes("priority") ? undefined : fast;
+              if (fast === true || fast === "ultrafast") {
+                return tiers.includes("priority");
+              }
+              return fast;
             },
           },
-        }) ?? underlying)
-      : underlying;
-    const response = stream({ ...preparedModel, headers }, context, options);
+        }) ?? decorated)
+      : decorated;
+    const requestOptions = bridgeOpenCodeProxySession({
+      model,
+      sourceApi: ctx.sourceApi,
+      headers,
+      options,
+    });
+    const response = stream(
+      { ...preparedModel, headers },
+      context,
+      model.api === "openai-responses" && model.id.startsWith("openai/")
+        ? {
+            ...requestOptions,
+            onPayload: wrapProviderPayloadHook(
+              requestOptions?.onPayload,
+              inlineResponsesAudio,
+              undefined,
+              true,
+            ),
+          }
+        : requestOptions,
+    );
     if (preparedModel.id === model.id) {
       return response;
     }
-    // Upstream IDs belong on the wire; session state needs the resolvable catalog ID.
-    // Keep responseModel intact so genuine upstream reroutes remain observable.
-    return mapAssistantMessageStream(response, (output) =>
-      transformProviderStreamMessages(output, (message) => {
-        message.model = model.id;
-      }),
-    );
+    return restoreClawRouterResponseModel(response, model);
   };
-  // Evaluate catalog facts before dispatch removes private route metadata.
   return createOpenAIHostedWebSearchWrapper(
     routedStream,
     ({ model }) =>

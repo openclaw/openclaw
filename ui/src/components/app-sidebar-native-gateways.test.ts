@@ -136,17 +136,16 @@ it("keeps an open gateway submenu in place while the identity menu rebuilds", as
   const menu = await open(true);
   const switcher = item(menu, "command:gateways")!;
   expect(switcher.getAttribute("aria-expanded")).toBe("true");
-  // Re-inserting a node silently closes its native popover, so the open branch must never move.
   const branch = switcher.parentElement!;
   const detached: Node[] = [];
   const observer = new MutationObserver((records) =>
     detached.push(...records.flatMap((record) => [...record.removedNodes])),
   );
   observer.observe(menu, { childList: true });
-  sidebar.canPairDevice = !sidebar.canPairDevice;
+  sidebar.connectionStatus = "offline";
   await sidebar.updateComplete;
   observer.disconnect();
-  expect(item(menu, "command:pair-mobile")?.hasAttribute("disabled")).toBe(!sidebar.canPairDevice);
+  expect(item(menu, "command:retry-connect")).not.toBeNull();
   expect(detached).not.toContain(branch);
   expect(switcher.getAttribute("aria-expanded")).toBe("true");
 });

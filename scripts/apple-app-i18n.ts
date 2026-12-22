@@ -5,6 +5,7 @@ import { decodeXml } from "../src/shared/xml.ts";
 import { selectDeterministicTranslation } from "./android-app-i18n.ts";
 import { compareAscii as compareCodeUnits } from "./lib/canonical-json.mjs";
 import {
+  expandNativeTranslations,
   type NativeI18nInventoryEntry,
   parseNativeI18nInventory,
 } from "./native-i18n-inventory.ts";
@@ -32,20 +33,13 @@ const IOS_SOURCE_PREFIXES = [
   SHARED_CHAT_UI_SOURCE_PREFIX,
   "apps/shared/OpenClawKit/Sources/OpenClawKit/",
 ] as const;
-const IOS_CATALOG_EXCLUSIONS = new Set([
-  // Product names and preview-only single-character fixtures are intentionally verbatim.
-  "OpenClaw",
-  "z",
-]);
+const IOS_CATALOG_EXCLUSIONS = new Set(["OpenClaw", "z"]);
 const MACOS_SOURCE_PREFIXES = [
   "apps/macos/Sources/OpenClaw/",
   SHARED_CHAT_UI_SOURCE_PREFIX,
   SHARED_GATEWAY_DISCOVERY_STATUS_SOURCE,
 ] as const;
-const MACOS_CATALOG_EXCLUSIONS = new Set([
-  // Product names are intentionally verbatim.
-  "OpenClaw",
-]);
+const MACOS_CATALOG_EXCLUSIONS = new Set(["OpenClaw"]);
 const IOS_INFO_PLIST_TARGETS = [
   {
     outputRoot: "apps/ios/Sources",
@@ -167,7 +161,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     'format: String(localized: "Agent: %@")',
   ],
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        title: LocalizedStringKey",
     "func aboutLinkRow(title: LocalizedStringKey",
     "func gatewaySecureField(\n        _ title: LocalizedStringKey",
     "func settingsToggle(\n        _ title: LocalizedStringKey",
@@ -189,7 +182,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
   ],
   "apps/ios/Sources/Design/CommandCenterTab.swift": ["Text(verbatim: title)"],
   "apps/ios/Sources/Design/CommandCenterSupport.swift": [
-    "struct CommandEmptyStateRow: View {\n    let icon: String\n    let title: OpenClawTextValue\n    let detail: OpenClawTextValue",
     "private func actionButton(\n        _ title: OpenClawTextValue",
     "self.actionButton(.verbatim(category)",
   ],
@@ -204,7 +196,9 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
     "message: .verbatim(self.problem.localizedMessage)",
     "Text(verbatim: primaryActionTitle)",
   ],
-  "apps/ios/Sources/LiveActivity/LiveActivityManager.swift": ["status: .disconnected"],
+  "apps/ios/Sources/LiveActivity/LiveActivityStateMapper.swift": [
+    "phase: .offline, caption: caption, updatedAt: lastUpdate",
+  ],
   "apps/ios/WatchApp/Sources/WatchInboxView.swift": [
     "enum WatchTextValue {\n    case localized(LocalizedStringResource)",
     "private struct WatchFaceHeader: View {\n    let section: WatchTextValue\n    let title: WatchTextValue\n    let subtitle: WatchTextValue",
@@ -228,7 +222,6 @@ const LOCALIZED_WRAPPER_CONTRACTS: Record<string, readonly string[]> = {
 };
 const RAW_LOCALIZATION_BYPASSES: Record<string, readonly string[]> = {
   "apps/ios/Sources/Design/SettingsProTabSections.swift": [
-    "func settingsListRow(\n        icon: String,\n        title: String",
     "func aboutLinkRow(title: String",
     "func gatewayActionButton(\n        title: String",
     "func gatewaySecureField(\n        _ title: String",
@@ -574,14 +567,33 @@ function buildAppleCatalog(
   };
 }
 
+function isIosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS);
+}
+
+function isMacosCatalogEntry(entry: NativeI18nInventoryEntry): boolean {
+  return isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS);
+}
+
+export function usesAppleTranslation(entry: NativeI18nInventoryEntry): boolean {
+  return (
+    isIosCatalogEntry(entry) ||
+    isMacosCatalogEntry(entry) ||
+    entry.sites.some(
+      (site) =>
+        site.kind === "plist-string" &&
+        (site.path === MACOS_INFO_PLIST_PATH ||
+          IOS_INFO_PLIST_TARGETS.some((target) => site.path === target.sourcePath)),
+    )
+  );
+}
+
 export function buildIosCatalog(
   existingCatalog: Catalog,
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, IOS_SOURCE_PREFIXES, IOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isIosCatalogEntry);
 }
 
 export function buildMacosCatalog(
@@ -589,9 +601,7 @@ export function buildMacosCatalog(
   nativeSource: readonly NativeI18nInventoryEntry[],
   translations: readonly NativeTranslationArtifact[],
 ): AppleCatalogBuild {
-  return buildAppleCatalog(existingCatalog, nativeSource, translations, (entry) =>
-    isAppleCatalogEntry(entry, MACOS_SOURCE_PREFIXES, MACOS_CATALOG_EXCLUSIONS),
-  );
+  return buildAppleCatalog(existingCatalog, nativeSource, translations, isMacosCatalogEntry);
 }
 
 async function listSwiftFiles(directory: string): Promise<string[]> {
@@ -667,7 +677,10 @@ async function readNativeTranslations(): Promise<NativeTranslationArtifact[]> {
           `native Apple translation artifact ${locale} declares locale ${artifact.locale}`,
         );
       }
-      return artifact;
+      return {
+        ...artifact,
+        translations: expandNativeTranslations(locale, artifact.version, artifact.translations),
+      };
     }),
   );
 }
@@ -709,8 +722,6 @@ export function validateAppleCatalog(
   let checked = 0;
   for (const [key, entry] of Object.entries(catalog.strings)) {
     if (activeKeys && !activeKeys.has(key)) {
-      // Retired rows still reach Xcode. Admit only valid plain generator shapes, without
-      // requiring inactive locales, translated state, nonempty copy or matching placeholders.
       const valid =
         isCatalogDictionary(entry, ["localizations"]) &&
         (entry.localizations === undefined ||
@@ -814,7 +825,6 @@ export function assertAppleCatalogCurrent(
     if (isCatalogDictionary(strings) && actual === serializeAppleCatalog(catalog)) {
       const active = expectedCatalog.strings ?? {};
       const obsolete = Object.keys(strings).filter((key) => !Object.hasOwn(active, key));
-      // Ignore only complete obsolete rows; active values, metadata and formatting stay exact.
       const filtered = {
         ...catalog,
         strings: Object.fromEntries(
@@ -851,11 +861,6 @@ async function syncAppleCatalog(
   return build;
 }
 
-/**
- * Regenerates every Apple derived artifact (app catalogs and InfoPlist strings).
- * Shared by this CLI and native-app-i18n's sync so the inventory can never be
- * rewritten without its derived catalogs.
- */
 export async function syncAppleAppI18n(): Promise<{
   build: AppleCatalogBuild;
   infoPlistFiles: number;
@@ -930,9 +935,6 @@ export async function checkAppleAppI18n(
 }
 
 export async function compileMacosLocalizations(outputDir: string) {
-  // Source PRs intentionally leave generated Apple catalogs for the serialized
-  // post-merge refresh. Package from the derived catalog so source changes
-  // cannot ship stale localization coverage before that refresh lands.
   await verifyAppleAppI18n();
   const catalog = (await readAppleCatalogBuild(MACOS_CATALOG_PATH, buildMacosCatalog)).catalog;
   validateAppleCatalog(MACOS_CATALOG_PATH, catalog);

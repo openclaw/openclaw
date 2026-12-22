@@ -54,13 +54,8 @@ type PiFileCandidateCacheEntry = {
   candidates: Promise<PiFileCandidate[]>;
 };
 
-// Pi owns session-file mutation. The bounded cache resumes append-only metadata
-// scans, avoiding a full reread every time an active transcript grows.
 const summaryCache = new Map<string, CachedSummary>();
 const threadFileCache = new Map<string, string>();
-// Candidate snapshots are valid for one session-root/ACP-root identity for 32s, just beyond stable
-// polling. Root changes or expiry re-walk; rejected scans are removed so transient I/O recovers.
-// Keeping this bounded avoids rescanning every file each poll without retaining obsolete stores.
 const piFileCandidateCache = new Map<string, PiFileCandidateCacheEntry>();
 
 function threadCacheKey(storeRoot: string, threadId: string): string {
@@ -248,7 +243,6 @@ function processSummaryLine(state: PiSummaryScanState, line: Buffer): void {
     return;
   }
   if (entry.type === "session_info") {
-    // Latest metadata wins, including an explicit empty-name clear.
     state.name = readBoundedString(entry.name, 1_000);
   } else if (
     !state.firstMessage &&
@@ -319,8 +313,6 @@ async function readPiSessionSummary(
   let summary: PiSessionSummary | undefined;
   let scanState: PiSummaryScanState;
   try {
-    // Pi appends active sessions. An in-place rewrite that also grows may leave
-    // this read-only catalog stale until eviction; full reads still verify identity.
     const resumable =
       cached?.identity === candidate.identity && cached.size < candidate.size ? cached : undefined;
     scanState = resumable
@@ -331,8 +323,6 @@ async function readPiSessionSummary(
           invalid: false,
         };
     await scanSummaryAppend(candidate, resumable?.size ?? 0, scanState);
-    // A complete final record is valid without a newline. Project it from a
-    // clone so later appends can still finish the cached pending line once.
     const projectedState = { ...scanState };
     if (!projectedState.discarding && projectedState.pending.length > 0) {
       processSummaryLine(projectedState, projectedState.pending);
@@ -362,8 +352,6 @@ async function readPiSessionSummary(
       };
     }
   } catch {
-    // Permissions and concurrent file replacement are retryable. Preserve the
-    // last good index instead of poisoning future append scans.
     return cached?.summary;
   }
   cacheSummary(candidate.file, { ...candidate, summary, scanState });
@@ -475,8 +463,6 @@ export async function readPiSessionFileBaseline(
   }
 }
 
-// One authoritative candidate snapshot serves every selected thread in this poll.
-// Discarding the native discovery generation also retires its file-origin mapping.
 const exportFilesByDiscovery = new WeakMap<
   PiFileCandidate[],
   Promise<Map<string, PiFileCandidate | null>>
@@ -517,8 +503,6 @@ export async function readPiSessionById(
   if (sourceHomeId === undefined) {
     file = threadFileCache.get(cacheKey) ?? (await findPiSummary(threadId, env))?.file;
   } else {
-    // Legacy publication IDs omit the backing file. Refuse duplicate IDs and
-    // store changes even when the normal interactive cache has selected a winner.
     file = (await resolvePiExportCandidate(threadId, env, sourceHomeId))?.file;
     if (!file) {
       throw new Error("Pi source selection changed or is ambiguous");
@@ -541,7 +525,6 @@ export async function readPiSessionById(
     }
     return entries;
   } catch (error) {
-    // A replaced or pruned file fails this request; a later catalog scan rediscovers it.
     threadFileCache.delete(cacheKey);
     if (error instanceof RangeError) {
       throw error;

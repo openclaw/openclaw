@@ -16,6 +16,7 @@ function handleToolCall(
   submitToolResult: RealtimeVoiceBridgeSession["submitToolResult"],
   events: Array<{ type: string; final?: boolean }>,
   agentId: string | undefined,
+  requesterSessionKey?: string,
 ) {
   return createMeetingRealtimeEngineBindings({
     platform: TEST_MEETING_PLATFORM_METADATA,
@@ -25,6 +26,7 @@ function handleToolCall(
     logger: {} as never,
   }).handleToolCall({
     meetingSessionId: "meeting-1",
+    requesterSessionKey,
     transcript: [],
     strategy,
     session: {
@@ -58,15 +60,15 @@ it("emits a final tool event only after the bridge accepts the result", async ()
 });
 
 it.each([
-  [undefined, "operator"],
-  ["Support", "support"],
-])("routes agent %s and does not retry a rejected result", async (configured, expected) => {
+  [undefined, "operator", undefined, "isolated"],
+  ["Support", "support", "agent:support:main", "fork"],
+])("routes %s without retrying rejected results", async (id, expected, requester, contextMode) => {
   const submitToolResult = vi.fn(async () => {
     throw new Error("result delivery failed");
   });
   const events: Array<{ type: string }> = [];
 
-  await expect(handleToolCall("bidi", submitToolResult, events, configured)).rejects.toThrow(
+  await expect(handleToolCall("bidi", submitToolResult, events, id, requester)).rejects.toThrow(
     "result delivery failed",
   );
 
@@ -76,8 +78,7 @@ it.each([
       agentId: expected,
       sessionKey: `agent:${expected}:subagent:test-meeting:meeting-1`,
       spawnedBy: `agent:${expected}:main`,
-      contextMode: "fork",
-      // A meeting participant is a guest; the turn runs on the agent's own runtime.
+      contextMode,
       runner: "agent-turn",
     }),
   );

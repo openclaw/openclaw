@@ -15,8 +15,6 @@ const SERIAL_SELECTED_16_CONFIGS = new Set([
   "test/vitest/vitest.agents-embedded-agent.config.ts",
 ]);
 export const TOOLING_LARGE_CAPACITY_TEST_FILES = new Set([
-  // Generation-retention cases require eight CPUs / 24 GiB; the two-CPU
-  // screen also peaked at 6.05 GiB before those gated cases could run.
   "test/scripts/vitest-worker-artifacts.ci.test.ts",
   "test/scripts/write-unified-entry-dts.test.ts",
   "test/scripts/write-plugin-sdk-entry-dts.test.ts",
@@ -54,7 +52,6 @@ export function resolveCompactNodeTestRunner(
   if (canUseSerialTooling16Runner(job, runnerBackend)) {
     return "blacksmith-16vcpu-ubuntu-2404";
   }
-  // The 4/8 classes both deliver two CPUs. Keep the original placement anchors.
   return usesNativeCapacity && job.runner === BUNDLED_NODE_TEST_RUNNER
     ? DEFAULT_NODE_TEST_RUNNER
     : job.runner;
@@ -64,8 +61,6 @@ export function resolveSelectedNodeTestRunner(
   job: CompactNodeTestShard,
   runnerBackend: string | undefined,
 ) {
-  // Two selected files cannot use the full owner's wider worker allowance.
-  // Apply after packing so the capacity cut does not change process placement.
   return ["blacksmith", "hybrid"].includes(runnerBackend ?? "blacksmith") &&
     job.runner === EXTRA_LARGE_NODE_TEST_RUNNER &&
     job.planConcurrency === 1 &&
@@ -99,7 +94,7 @@ export function resolveSelectedNodeTestRunner(
         [BUNDLED_NODE_TEST_RUNNER, DEFAULT_NODE_TEST_RUNNER].includes(group.runner) &&
         (group.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" ||
           (group.env?.OPENCLAW_VITEST_MAX_WORKERS === undefined &&
-            group.fallbackMaxWorkers === 2)) &&
+            (job.env?.OPENCLAW_VITEST_MAX_WORKERS === "2" || group.fallbackMaxWorkers === 2))) &&
         (group.minTotalMemoryBytes === undefined || isQualifiedBoardStore) &&
         !group.requiresDist &&
         !group.pretestBuildMode &&
@@ -121,7 +116,6 @@ const BOAT_NODE_TEST_CAPACITY: Record<string, { runner: string; cpuBudget: numbe
 
 type BoatStartWindow = { limit: number; used: number; remaining: number };
 
-/** Spend included starts steadily, leaving room for overlapping runs and manual work. */
 export function resolveBoatNodeJobBudget(limits: {
   canStart?: boolean;
   starts?: { day?: BoatStartWindow; hour?: BoatStartWindow; minute?: BoatStartWindow };
@@ -168,7 +162,6 @@ export function resolveBoatNodeTestCapacity(
   minTotalMemoryBytes = 0,
   files: readonly string[] = [],
 ) {
-  // These rows already receive the 16-class physical runner in the workflow.
   const promotedRunner =
     runner === DEFAULT_NODE_TEST_RUNNER &&
     (checkName === "checks-node-compact-large-9" || checkName === "checks-node-compact-large-5")
@@ -178,11 +171,9 @@ export function resolveBoatNodeTestCapacity(
   if (!capacity) {
     return undefined;
   }
-  // Physical memory can grow without widening the logical test concurrency.
   if (minTotalMemoryBytes > 16 * 1024 ** 3) {
     return { ...capacity, runner: "boat-xlarge" };
   }
-  // Prepared compiler fixtures build the application graph before their tests.
   if (
     capacity.runner === "boat" &&
     (minTotalMemoryBytes > 8 * 1024 ** 3 ||
@@ -224,7 +215,6 @@ function splitBoatHostedWorkspace<
   };
 }
 
-// Map only final jobs: group runners remain logical placement/timing identities.
 export function routeBoatNodeTestJobs<
   T extends Omit<NodeTestShard, "configs"> & { configs?: string[]; targets?: string[] },
 >(jobs: T[], jobCap?: number): T[] {
@@ -251,8 +241,6 @@ export function routeBoatNodeTestJobs<
           Math.min(2, Number(job.env?.OPENCLAW_VITEST_MAX_WORKERS ?? 2)),
         ),
       },
-      // No measured cost exists for the extracted hosted allocation. Retained
-      // Boat rows keep their conservative parent estimate, as RunsOn extraction does.
       predictedSeconds: undefined,
       predictedTestSeconds: undefined,
     });

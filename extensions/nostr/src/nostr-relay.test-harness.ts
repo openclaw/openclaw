@@ -68,7 +68,6 @@ export async function createNostrRelayFixture(
             }
           });
           acceptSubscription?.();
-          // Settle the real pool's EOSE timer through the wire, including cleanup paths.
           socket.send(JSON.stringify(["EOSE", value]));
         } else if (kind === "EVENT" && typeof value !== "string") {
           if (!verifyEvent(value)) {

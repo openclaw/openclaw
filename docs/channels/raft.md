@@ -9,12 +9,12 @@ sidebarTitle: "Raft"
 ---
 
 Raft connects an OpenClaw agent to a Raft External Agent through the local
-Raft CLI. Raft sends authenticated wake hints to the Gateway; the agent then
-uses the Raft CLI to check and send messages. Direct chat only (no groups).
+Raft CLI. Raft wakes the agent, and the agent uses the Raft CLI to check and send
+messages. Direct chat only (no groups).
 
 ## Install
 
-Raft is an official external plugin. Install it on the Gateway host:
+Install the plugin on the Gateway host:
 
 ```bash
 openclaw plugins install @openclaw/raft
@@ -82,24 +82,9 @@ openclaw channels add --channel raft
 
 ## How it works
 
-When the Gateway starts, the plugin:
-
-1. Opens a loopback-only HTTP wake endpoint on an ephemeral port.
-2. Starts `raft --profile <profile> agent bridge` with that endpoint and a
-   per-process token.
-3. Accepts only authenticated, content-free wake hints with a replay identity
-   from the local bridge.
-4. Requires one of `eventId`, `attemptId`, `messageId`, `delivery_id`,
-   `wake_id`, or `id` on every wake payload.
-5. Deduplicates retried wake deliveries by bridge event id for 24 hours,
-   including across Gateway restarts.
-6. Returns a stable runtime session for the current bridge and an empty
-   activity-drain batch for the Raft CLI protocol.
-7. Starts one serialized OpenClaw agent turn per accepted wake.
-
-The bridge owns Raft delivery retries and reconnects. The OpenClaw turn
-receives only a wake notice, not a copied Raft message body. It uses the CLI
-to read pending messages and to send its response:
+The plugin starts `raft --profile <profile> agent bridge` with the Gateway. Each
+wake starts one agent turn. The agent is told that messages are waiting, not what
+they say, so it reads and answers them with the CLI:
 
 ```bash
 raft --profile openclaw message check
@@ -107,7 +92,7 @@ raft --profile openclaw message send
 ```
 
 <Note>
-Raft is not a push-message transport. OpenClaw does not automatically send the model's final text back through the bridge, so the agent must use the Raft CLI after processing a wake.
+OpenClaw does not send the agent's final text to Raft. The agent must use the Raft CLI to reply.
 </Note>
 
 ## Verify
@@ -136,9 +121,8 @@ the configured Raft profile to check its pending messages.
     to see the CLI diagnostic.
   </Accordion>
   <Accordion title="A wake arrives but no Raft response is sent">
-    This is expected when the agent does not invoke the Raft CLI. The wake
-    bridge does not carry message bodies or automatic final replies. Check the
-    agent's tool policy and check that it can run `raft --profile <profile>
+    The agent did not use the Raft CLI. Check its tool policy, and check that it
+    can run `raft --profile <profile>
     message check` and `message send`.
   </Accordion>
 </AccordionGroup>

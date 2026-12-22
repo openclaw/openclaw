@@ -57,7 +57,6 @@ it("reuses current participants across transcript appends and publishes new acto
             participantCount: 1,
           },
         });
-        // Returned rows cannot mutate the owner projection reused by the next append.
         const identity = result.sessionEntry?.participants?.[0]?.identity;
         if (identity) {
           identity.id = "caller-owned";

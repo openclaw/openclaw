@@ -139,8 +139,6 @@ export async function validate(ctx: ReleaseContext): Promise<void> {
     "-f",
     "run_release_soak=true",
   ];
-  // validate.toolingSha/tag retain their publication (P) meaning, including old
-  // state. The retained helper request owns Q and all original dispatch inputs.
   const retained = !ctx.options.dryRun && existsSync(requestFile);
   if (!ctx.options.dryRun && state.validate.runId && !retained) {
     throw new ReleaseRefusal(

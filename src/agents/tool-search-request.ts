@@ -115,7 +115,6 @@ function readBatchToolSearchRequest(
   return { kind: "batch", searches };
 }
 
-/** Normalize scalar and batch shapes without dropping independent searches. */
 export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): ToolSearchRequest {
   const params = asToolParamsRecord(args);
   const query = params.query;
@@ -139,14 +138,18 @@ export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): 
     }
     return { kind: "single", search: readToolSearchArgs(params, query, config) };
   }
-  if (singleQuery === undefined && (params.limit != null || params.options !== undefined)) {
+  const { limit, options } = params;
+  if (
+    singleQuery === undefined &&
+    (options !== undefined ||
+      (limit != null && batchEntries.some((entry) => !isRecord(entry) || entry.limit !== limit)))
+  ) {
     throw new ToolInputError("set limit on each batch query, not on the batch request.");
   }
   const searches = batchEntries.map((value, index) =>
     readBatchToolSearchEntry(value, index, config),
   );
   if (singleQuery !== undefined) {
-    // Even identical text is an independent search with its own limit and budget.
     const single = readToolSearchArgs(params, singleQuery, config);
     searches.unshift({ query: single.query.trim(), limit: single.limit });
   }

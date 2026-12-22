@@ -145,7 +145,6 @@ describe("execution auth binding fingerprints", () => {
   });
 
   it("fingerprints the same resolved credential identically across resolution sources", () => {
-    // Regression #138584: capture and revalidation may use different resolution sources.
     const material = "shared-credential-material";
     const fromEnv = resolved(material, { source: "env: OPENAI_API_KEY" });
     const fromProfile = resolved(material, { profileId: "openai:bound" });
@@ -170,7 +169,6 @@ describe("execution auth binding fingerprints", () => {
 
     expect(fromPlaintext).toBeDefined();
     expect(fromPlaintext).toBe(fromSentinel);
-    // Tampered sentinels must not silently resolve to the wrong credential.
     expect(resolved(`${sealed.slice(0, -4)}AAAA.end`, { source: "env: TEST" })).toBeUndefined();
   });
 

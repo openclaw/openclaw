@@ -1,4 +1,3 @@
-/** Read live DOM facts without retaining nodes across a render. */
 export function domProbe(root: Pick<ParentNode, "querySelector" | "querySelectorAll">) {
   const query = root.querySelector.bind(root);
   const all = root.querySelectorAll.bind(root);

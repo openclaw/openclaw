@@ -4,14 +4,15 @@ import {
   createPluginRuntimeMock,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it, vi } from "vitest";
+import type { ResearchRequest } from "./contract.js";
 import type { ResearchMemo } from "./jobs.js";
 import { executePortableResearch } from "./portable-tool.js";
 
-function fixture(direct = false) {
+function fixture(direct = false, questions = ["river length"]) {
   const runtime = createPluginRuntimeMock();
   const complete = vi.mocked(runtime.llm.complete);
   const responses = [
-    { questions: ["river length"] },
+    { questions },
     {
       findings: [
         {
@@ -60,8 +61,7 @@ function fixture(direct = false) {
     assertInvocationCurrent: current,
   };
   const tool = {
-    execute: (_id: string, input: { question: string; requiredAuthMode?: "oauth" }) =>
-      executePortableResearch(api, context, input),
+    execute: (_id: string, input: ResearchRequest) => executePortableResearch(api, context, input),
   };
   return { tool, complete, request, current, api, context };
 }
@@ -102,7 +102,10 @@ describe("deep research tool", () => {
 
   it("uses the selected isolated runtime and policy-checked tools in the originating session", async () => {
     const { tool, complete, request } = fixture();
-    const output = await tool.execute("call-1", { question: "How long is the river?" });
+    const output = await tool.execute("call-1", {
+      question: "How long is the river?",
+      budget: { durationMs: 60_000 },
+    });
     expect(output).toMatchObject({
       status: "completed",
       route: {
@@ -112,9 +115,9 @@ describe("deep research tool", () => {
       },
     });
     expect(complete.mock.calls).toHaveLength(3);
-    expect(
-      complete.mock.calls.every(([input]) => input.execution?.mode === "isolated-agent-runtime"),
-    ).toBe(true);
+    for (const [input] of complete.mock.calls) {
+      expect(input.execution).toEqual({ mode: "isolated-agent-runtime", timeoutMs: 60_000 });
+    }
     expect(request).toHaveBeenNthCalledWith(
       1,
       "tools.invoke",
@@ -165,6 +168,23 @@ describe("deep research tool", () => {
     expect(output.route.runtime).toBe("unobserved");
     expect(complete).toHaveBeenCalledTimes(1);
     expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["forbidden", "Check your search settings"],
+    ["requires_approval", "Web search needs approval"],
+  ])("stops searching without charging refused queries (%s)", async (code, reason) => {
+    const { tool, request } = fixture(false, ["river length", "river basin"]);
+    request.mockReset().mockResolvedValue({ ok: false, error: { code } });
+    const output = await tool.execute("refused", { question: "Describe the river." });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(output.usage).toMatchObject({
+      searches: 0,
+      modelCalls: 1,
+      reportedTokens: 30,
+      tokensComplete: true,
+    });
+    expect(output.gaps).toContainEqual(expect.stringContaining(reason));
   });
 
   it("does not fetch or publish when authority is revoked during search", async () => {

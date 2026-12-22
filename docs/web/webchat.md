@@ -6,208 +6,121 @@ read_when:
 title: "WebChat"
 ---
 
-Status: the macOS/iOS SwiftUI chat UI talks directly to the Gateway WebSocket. No embedded browser, no local static server.
-
-## What it is
-
-- A native chat UI for the gateway.
-- Uses the same sessions and routing rules as other channels.
-- Replies always go back to WebChat.
-- History is always fetched from the gateway (no local file watching). If the gateway is unreachable, WebChat is read-only.
+WebChat is the built-in chat with your agents. You can use it in the macOS and iOS apps or in the [Control UI](/web/control-ui/chat). It connects directly to the Gateway and uses the same sessions as your other channels. Replies always return to WebChat.
 
 ## Quick start
 
-1. Start the gateway.
-2. Open the WebChat UI (macOS/iOS app) or the Control UI chat tab.
-3. Configure a valid gateway auth path (shared-secret by default, even on loopback). See [Auth basics (local vs remote)](/web/dashboard#auth-basics-local-vs-remote).
+1. Start the Gateway.
+2. Open the chat in the macOS or iOS app, or the Control UI.
+3. Sign in to the Gateway. See [Auth basics](/web/dashboard#auth-basics-local-vs-remote).
 
-## How it works
+For a remote Gateway, connect over [SSH or Tailscale](/gateway/remote). You do not need a separate WebChat server.
 
-- The UI connects to the Gateway WebSocket and uses the `chat.history`, `chat.send`, `chat.inject`, and `chat.message.get` RPC methods.
-- Control UI opens a chat with a small recent-history page through `chat.startup`. Short chat links resolve their session in that same request. Short-reference startup also subscribes the connection to authorized session events before reading history, so updates arriving before the chat pane mounts are not missed. Scroll upward to load older messages. A restored Home pane waits for the selected chat to finish loading, while explicitly opening Home loads it immediately.
-- Unsent-message page controls appear at the top of the scrolling transcript once all earlier history has loaded, so they never stack with the earlier-history control. Runnable queued messages, input-history errors and **Dismiss all** remain beside the composer.
-- Startup metadata contains commands, swarm availability, and required worker policy. The model picker loads its catalog and account selection through `models.list`; `chat.startup` does not duplicate them. Session model and runtime details remain in `sessionInfo` and `defaults`.
-- Clients retaining the command catalog can send its `stateRevision.commands` as `knownState.commands` on later `chat.startup` requests. Matching revisions omit `metadata.commands`; other metadata stays current. Cold clients and changed catalogs receive the full list. The revision comes from the same prepared command owner as compact `chat.metadata`, including config, plugin, and skill invalidation.
-- `chat.history` is bounded for stability: Gateway may truncate long text fields, omit heavy metadata, and replace oversized entries with `[chat.history omitted: message too large]`. History pages skip hidden and tool-only transcript entries while filling the requested visible-message window from the existing indexed transcript. A byte-full window can finish before the requested message count, with older content available through pagination. API clients can send a per-request `maxChars` to override the default limit for one call.
-- Paginated `chat.history` and `chat.startup` requests accept a `maxBytes` page target, defaulting to 512 KiB with a 6 MiB hard ceiling for messages and their activity. The Control UI requests up to 80 messages within 256 KiB for the initial tail, then up to 1,000 older messages within 1 MiB and follows `nextOffset` to continue. Messages and indivisible groups projected from one transcript row that exceed the page budget use fetchable references rather than exceeding the budget. Anchored `messageId` reads retain the same default page budget. Bound Claude CLI transcripts use the same page budget and back-scroll pagination, including messages that exist only in the native transcript.
-  The requested message count is a soft target: display fragments from one transcript row stay together, including on the initial tail. The byte budget still applies.
-- If history changes during a page read, the Gateway returns a coherent page from the current history. A `windowReset: true` response contains a replacement tail; clients replace their loaded history and continue with its `deltaCursor` and pagination fields. A stale delta cursor returns `{ kind: "reset" }`, prompting a fresh tail request. Reads racing a projection rebuild wait briefly before returning a retryable rebuilding error.
-- Board session summaries keep their latest 20 messages and use cursor catch-up for updates. Event bursts share a refresh after four to five seconds, with at least five seconds between automatic reads; opening a summary or retrying loads immediately. Hidden summaries catch up when shown again. Cursor reads honor the same `maxChars` and `toolResultMaxChars` preview limits as tail pages.
-- When a visible assistant message was truncated in `chat.history`, the Control UI automatically fetches the full display-normalized entry through `chat.message.get`. That fetch does not increase the default history payload. The preview remains visible while it loads. Recovered content replaces it inline. `chat.message.get` uses the same transcript branch and display rules as `chat.history`. Unlike `chat.history`, it targets one entry by `messageId`. It returns an honest unavailable reason when the full content can no longer be returned.
-- `chat.history` follows the active transcript branch for append-only session files, so abandoned rewrite branches and superseded prompt copies are not rendered in WebChat.
-- Compaction entries render as a history divider showing the context reduction when token measurements are available. Ordinary conversation history and Fork remain available; compaction does not create a separate checkpoint browsing or restoration surface.
-- Control UI remembers the backing Gateway `sessionId` returned by `chat.history`. It includes that id on follow-up `chat.send` calls. Reconnects and page refreshes therefore continue the same stored conversation, unless the user starts or resets a session.
-- After a graceful Gateway restart, a running root conversation receives one ordinary resume input and keeps its transcript. The new turn uses current authority and delivery context, without restoring an old client or requester grant. A crash does not resume work automatically; send a message to continue. See [Restart recovery](/gateway/restart-recovery).
-- Foreground sends also include the displayed branch's leaf from the rendered history as `expectedLeafEntryId`. A message queued during a turn is still sent after the reply lands, because the displayed leaf stays on the active branch. If another client rewound or switched branches away from that leaf, Control UI parks the message for review and refreshes the transcript instead of posting it to the new branch. Reconnect and restored-outbox replays intentionally omit this precondition after reconciling current history.
-- When you change a chat setting and immediately send, Control UI shows **Applying session settings** until that change and its session refresh finish. Later background session refreshes do not extend this wait. Opening a pane without changing a setting does not create a settings wait.
-- Control UI shows an attempted prompt immediately with its normal message footer and working indicator. Routine send latency does not add a **Queued** footer or a **Waiting for turn to start** notice. Failed sends, review holds, and connection recovery keep their visible recovery actions; unsubmitted follow-ups remain in the composer queue.
-- `chat.send` takes a key that prevents duplicate requests (Control UI uses the run id). The Gateway dedupes repeated requests that reuse the same key. Retried or duplicate in-flight submits do not create a second run when the session, message, attachments, and mention selections match. Reusing that key with different mention selections is rejected.
-- Audio uploads declared with an `audio/*` MIME type wait for the durable `chat.send` acknowledgment without the usual client request deadline, because transcription can take longer. Disconnecting still ends the wait. Native clients also preserve caller cancellation and explicitly supplied request deadlines.
-- Queued messages keep their original send identity even when execution starts under a different run id. Clients reconcile the local pending message with its saved transcript entry by that send identity, so completion and history reload show one copy.
-- During reconnect, an attempted message whose delivery is uncertain stays in the transcript with a **Waiting for reconnect** status. Messages that have not been attempted stay in the composer queue. Messages the Gateway has queued for a later turn also appear above the composer until consumed or canceled, without a duplicate transcript bubble or another send. Their remove action cancels the exact queued message on the Gateway. Once removal is confirmed, that prompt and its attachments disappear from the queue and conversation, including after reconnect or reload. Stop, timeout, and unsuccessful-send cancellations keep their recovery messages visible. Reordering applies only to messages still owned by the browser. **Discard** on an uncertain local message removes only its browser copy; it does not cancel a message the Gateway already received.
-- Replying to a specific message (right-click → Reply) sends the target's transcript id as `replyToId` on `chat.send`. For sources with visible text, the Gateway resolves that message from session history. It hydrates the same channel-agnostic reply context metadata Discord replies use. Agents see `has_reply_context` plus the untrusted "Reply target of current user message" block with sender label and body. Webchat prompts keep volatile conversation ids such as `reply_to_id` suppressed, per the existing byte-stable prompt policy for direct webchat sessions. Reply targets without a persisted transcript id (for example pending sends) fall back to an inline quote in the message body.
-- History pages include bounded quoted-reply previews, so displaying references does not fetch each original separately. `chat.message.get` reads the selected indexed row, with preceding-row context only when needed to hide an old announce pair. Explicit full-message reads are cached across reconnects within the same session lifecycle; reset or replacement invalidates them.
-- Attachment-only messages keep their Reply action. The preview uses filenames or image labels, and `replyToId` still points to the original entry. Replying does not attach the source files to the new message.
-- Workspace startup files and pending `BOOTSTRAP.md` instructions are supplied through the agent system prompt's `# Project Context` section, not copied into the WebChat user message. If bootstrap content is truncated, the system prompt gets a short "Bootstrap Context Notice" instead. Detailed counts and config knobs stay on diagnostic surfaces.
-- Gateway display normalization on `chat.history` strips runtime-only OpenClaw context, inbound envelope wrappers, inline delivery directive tags such as `[[reply_to_current]]`, `[[reply_to:<id>]]`, and `[[audio_as_voice]]`, plain-text tool-call XML payloads (`<tool_call>`, `<function_call>`, `<tool_calls>`, `<function_calls>`, including truncated blocks), and leaked ASCII/full-width model control tokens. Removing model control tokens preserves punctuation and Markdown formatting, keeps adjacent words separated, and leaves code examples intact. Stored assistant history honors explicit visibility, phase, and delivery facts first. Otherwise, an answer consisting solely of `NO_REPLY` is hidden regardless of casing, including inside `<final>` tags with or without preceding inline reasoning. User text is never classified as silence. Clients render prepared history and live output without interpreting silence tokens.
-- When a reply attachment cannot be read or prepared, WebChat preserves any deliverable attachments. It shows one short failure warning without exposing local filesystem paths. Unsupported file types receive recovery guidance instead of a retry warning: if the original is saved in the session, use [Files to download it](/web/control-ui#download-files), or ask for a ZIP containing the original file. Downloads still require existing file-read access; packaging the original preserves its bytes.
-- In Control UI chat and new-session composers, pasting text into an empty message box keeps it in the text field, regardless of length. When uploads are enabled and the box already contains text, pastes longer than 1,000 characters become text attachments instead. Pastes up to 1,000 characters stay inline. Choose **Show in text field** on a pasted-text attachment to move its contents into the message.
-- In Control UI chat and new-session composers, oversized static PNG uploads are resized in a browser worker before sending, keeping image decoding and encoding off the composer’s main thread. This applies to drag-and-drop, the file picker, and image paste. Images already within the Gateway-advertised limit stay unchanged; resized images keep their aspect ratio and PNG transparency. Browser resizing is limited to 25 megapixels of source data. Animated PNGs are not flattened, and other file types retain their size limits. If an image cannot be decoded or resized, its attachment shows a read failure instead of sending oversized bytes.
-- Control UI reports rejected files and failed attachment reads in a dismissible error toast, while preserving draft text and valid attachments. Choose a smaller file after a size rejection, or attach the file again after a read failure. Video compression failures instead remain beside the composer with **Retry compression** and a remove action. Uploaded-photo and managed-image previews are capped at 512 KiB; open or download an image to load the original. A failed same-origin HTTPS preview never falls back to transferring the full image over WebSocket. Animated or unsupported preview formats remain available through explicit original-image actions instead of being silently flattened.
-- In the Control UI, assistant images and attachments appear in message order, between their surrounding paragraphs. Before/after labels stay beside the corresponding images.
-- Transcript link favicons load as their links approach the viewport. Their space stays reserved while loading, so arriving icons do not move the text. If an icon is unavailable, its empty slot is removed. Links and browser tabs share a bounded image cache within the same Gateway credential context, including across transcript row remounts. Closing the transcript or browser releases its unused local image URLs.
-- Attachment directives owned by the current WebChat reply stay hidden in live transcript events while files are prepared. User prompts, fenced examples, and references outside that reply's attachment pipeline remain unchanged.
-- WebChat excludes reasoning-flagged reply payloads (`isReasoning: true`) from assistant content, transcript replay text, and audio content blocks. Thinking-only payloads therefore do not surface as visible assistant messages or playable audio.
-- `chat.inject` appends an assistant note directly to the transcript and broadcasts it to the UI (no agent run). When session keys share a transcript, such as a cron base key and its isolated run key, the note is appended under the transcript's owner. The Control UI reconciles each note by transcript identity, so identical notes remain separate and do not become run activity or duplicate after a history reload.
-- Aborted runs can keep partial assistant output visible in the UI. Gateway persists that partial text into transcript history when buffered output exists, and marks the entry with abort metadata.
-- Accepted background image, video, and music generation hands the conversation off until its result arrives. Control UI does not mark that handoff as **Interrupted**, including after reload; actual stops and failures remain visible.
+## Sending messages
 
-### Transcript and delivery model
+- If the connection drops, see [Offline and reconnect](/web/control-ui/offline-and-reconnect) for queued messages and retries.
+- If another person rewinds or switches the conversation before your message is sent, the Control UI holds it for review.
+- After a graceful Gateway restart, a running conversation resumes by itself. After a crash, send a message to continue. See [Restart recovery](/gateway/restart-recovery).
+- To reply to a specific message, right-click it and choose **Reply**. Replying to an attachment does not send the file again.
+- A stopped reply can stay in the conversation as partial text.
 
-Admission and transcript persistence are separate. A `chat.send`, `sessions.send`,
-or initial `sessions.create` acknowledgment can arrive while approved input
-waits in durable pending-input custody, including during workspace preparation.
-Uploads are validated and saved before acknowledgment. Copying saved attachments
-into the agent workspace happens during turn preparation; a failed copy appears
-as a run error while the saved original remains in the conversation.
-Skill-library selection and authoring preparation run after that acknowledgment,
-under the admitted run's cancellation and error handling, alongside workspace
-and reply startup. Preparation failures appear as run errors. The Gateway reserves the existing
-reply-admission ticket before acknowledging, so a later send cannot overtake a
-message whose preparation is still pending.
-An optional `messageSeq` comes only from a committed transcript receipt. Clients
-must not predict it from history length or treat `status: "started"` as persistence.
-Chat admission rechecks current committed session access independently of sidebar
-refreshes. Durable input custody still checks that authority at the write boundary.
-The Control UI replaces its provisional source with accepted custody, then with
-the saved transcript row. Accepted queued inputs initially follow saved conversation
-history. In an open chat pane, an input already displayed stays before later user
-turns, including turns that arrive as saved rows without a local send. Its renderer
-keeps a loaded local preview in the same image element during this handoff while
-saved media metadata and image bytes load.
-Authoritative text, media replacements, and removals still win. Unavailable or
-access-denied media shows a visible reason.
-Once custody, a consumption record, or a committed user-message receipt retires
-a local source, replayed terminal events cannot bring it back, even when its row
-is absent from a later history page. Submission identity stays separate from the
-execution run, so two intentionally identical sends remain two inputs.
+### Attachments
 
-WebChat has two separate data paths:
+- Text of more than 1,000 characters that you paste into a non-empty message becomes an attachment. Choose **Show in text field** to undo that.
+- PNG images that are too large are resized in the browser, up to 25 megapixels. Animated PNGs and other file types are not resized.
+- If a file is rejected, your text and other files stay. Choose a smaller file, or attach it again after a read error.
+- If video compression fails, choose **Retry compression** or remove the video.
+- **Download image** saves the original. See [Image viewing](/web/control-ui/chat#image-viewing).
+- If the agent cannot send a file type, use [Files](/web/control-ui/chat#files) to download it, or ask for a ZIP.
 
-- The SQLite transcript rows are the durable model/runtime transcript. For normal agent runs, the embedded OpenClaw runtime persists model-visible `user`, `assistant`, and `toolResult` messages through the session accessor. WebChat does not write arbitrary delivery, status, or helper text into that transcript.
-- Gateway `ReplyPayload` events are the live delivery projection: normalized for WebChat/channel display, block streaming, directive tags, media embedding, TTS/audio flags, and UI fallback behavior. They are not themselves the saved session log.
-- Harnesses that require visible replies through `tools.message` still use WebChat as a current-run internal source reply sink. A targetless `message.send` from that active WebChat run is projected into the same chat and mirrored to the session transcript. WebChat does not become a reusable outbound channel and never inherits `lastChannel`.
-- A reply already published through its committed transcript row is not repeated in a later `chat` final. The native run lifecycle owns completion, while queued source replies retain their own completion event.
-- WebChat injects assistant transcript entries only when the Gateway owns a displayed message outside a normal embedded agent turn. Those cases are `chat.inject`, non-agent command replies, aborted partial output, and WebChat-managed media transcript supplements.
-- When `tools.media.audio.echoTranscript` is enabled, a voice note sent from WebChat/Control UI (or the mobile apps) gets its formatted transcript persisted into the user's own turn text, so the transcript stays visible in history after reload. This is persistence of the user's own message content, not outbound delivery: WebChat remains an internal, non-deliverable channel and the transcript echo is never sent through the WebChat messaging pipeline.
-- If live assistant text appears during a run but disappears after history reload, check three things in order. First, whether the SQLite transcript contains the assistant text. Second, whether the `chat.history` display projection stripped it. Third, whether the Control UI optimistic-tail merge replaced local delivery state with the persisted snapshot.
+### History
 
-Normal agent-run final answers should be durable because the embedded runtime writes the assistant `message_end`. Any fallback that mirrors a delivered final payload into the transcript must first avoid duplicating an assistant turn that the embedded runtime already wrote.
+- Scroll up to load older messages.
+- Very long messages load shortened first, then in full. `[chat.history omitted: message too large]` marks a message that is too large to show.
+- Compaction appears as a divider. Earlier messages stay readable.
+- Select the time on a finished reply to see its statistics. Generation speed (`tok/s`) appears only for supported local models.
 
 ## Speech
 
-When `tts` is configured, assistant messages offer **Read aloud**. Audio is
-synthesized by the Gateway using the configured TTS provider, voice, and endpoint.
-**Stop reading** cancels browser playback. Long replies play in ordered chunks
-within `tts.maxTextLength`. Starting another Read aloud or Talk action stops the
-previous playback. The control does not use browser speech synthesis. The former `messages.tts` configuration is migrated to `tts` by Doctor.
+| Feature                         | Setup                                                                                                                                              |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Read aloud**                  | Configure `tts`. Run `openclaw doctor --fix` to move an older `messages.tts` config.                                                               |
+| Dictation (hold the mic)        | Configure an audio model in `tools.media.models`, a Talk transcription provider, a matching `agents.defaults.voiceModel`, or Voice Call streaming. |
+| Talk with your chat's agent     | Set `talk.realtime.mode: "stt-tts"`, and configure both transcription and speech output. Speech uses `talk.provider`, or else `tts`.               |
+| Speech endpoint on your network | Set `models.providers.<id>.request.allowPrivateNetwork: true`.                                                                                     |
 
-Already-downloaded speech keeps playing through a Gateway connection blip, and
-**Stop reading** remains available. New synthesis requires a live connection;
-changing Gateway or losing speech access stops the old playback.
-
-Hold the microphone button for dictation. Explicit audio models in
-`tools.media.models` use the same transcription owner as uploaded voice notes,
-including local OpenAI-compatible `/v1/audio/transcriptions` endpoints and local
-CLI models. Audio is transcribed when capture ends; file-based providers do not
-produce partial captions. An explicit Talk transcription provider, matching
-`agents.defaults.voiceModel`, or Voice Call streaming configuration keeps the
-streaming path. Dictation is unavailable when none of the configured file
-providers or CLI commands can run.
-Guests can dictate in a session they can write to without operator-wide read or
-Talk access. Dictation uses the configured transcription provider; guests cannot
-choose a different provider or model, read provider settings, or start Talk.
-For operators, the microphone menu's Dictation **Configure** action opens Talk
-settings without changing the default chat model.
-Loopback and private-network endpoints use the existing provider opt-in:
-`models.providers.<id>.request.allowPrivateNetwork: true`.
-
-Set `talk.realtime.mode: "stt-tts"` for split browser Talk: the Gateway transcribes
-each utterance, the current chat session's agent answers it, and the browser plays
-the Gateway's generated speech. This uses the configured agent model, including
-local models. Output uses `talk.provider` when set, otherwise `tts`.
-The browser pauses capture while generating and playing the answer. Stop ends
-capture and playback and cancels that call's active chat run. A Talk failure,
-including the two-minute answer timeout, ends capture and playback but leaves the
-accepted chat run to finish in the conversation. The timeout message tells you to
-look for the answer in chat. Leaving the chat or switching away from Talk also
-leaves accepted work running. Split Talk requires
-both transcription and speech output to be configured. Dictation in an existing
-conversation uses that conversation's agent credentials; the catalog remains an
-advisory view of the configured Talk agent.
-
-Without these settings, the existing realtime Talk and transcription-provider
-selection remain unchanged. Browser microphone capture requires a secure context
-(HTTPS or localhost) and microphone permission.
+- The microphone needs HTTPS or localhost, and browser permission.
+- File-based transcription shows text only after you stop.
+- Guests can dictate in sessions they can write to. They cannot change the provider or start Talk.
+- With `stt-tts`, **Stop** ends the call and its active reply. If an answer takes more than two minutes, the call ends and the answer appears in the chat.
+- With `tools.media.audio.echoTranscript` enabled, the transcript of your voice note is saved in your message.
 
 ## Human mention delivery
 
-The Control UI binds each [selected person](/concepts/multi-user#mentioning-people) to the submitted message text. `chat.send`, the initial message on `sessions.create`, and `sessions.send` accept an optional `mentions` array of `{ profileId, start, end }` annotations. There are at most ten annotations. `start` is inclusive and `end` is exclusive, measured in UTF-16 code units. The Gateway validates their text ranges and recipients before accepting the input. Plain `@name` text and agent output do not create human mentions. Copying or quoting text does not copy its recipient selections.
+Pick a person from the `@` list to [mention them](/concepts/multi-user#mentioning-people). Typing or copying `@name` as text does not notify anyone, and agents cannot mention people.
 
-When the message starts with a selected person and its remaining text does not match the agent's mention patterns (see [Mentioning people](/concepts/multi-user#mentioning-people)), `chat.send` commits the human message and finishes the run without an agent turn: the `chat` terminal event carries no assistant message, the run does not steer or queue behind an active run, and the agent sees the message as transcript context on its next turn.
+- A message that starts with a person and does not address the agent goes only to people. The agent does not run, but sees the message on its next turn.
+- Other messages can still start the agent, for example `Thanks @Bob, those stickers look good.`
+- The mention appears in **Notifications → Mentions** once the message is saved in the conversation. A message that is still queued does not notify.
+- A resend does not notify twice. A new message does, even with the same text.
+- Delivery is best-effort. See [mention retention](/concepts/multi-user#temporary-mentions-inbox) and [notification settings](/web/notifications#receive-human-mention-alerts).
 
-Other messages can still invoke the agent, including incidental mentions such as `Thanks @Bob, those stickers look good.` An agent turn is not an obligation to post a reply: when no response is useful, the agent can finish with exactly `NO_REPLY`. Human WebChat turns honor that explicit silence without retrying it into an acknowledgment. Empty answers still use missing-answer recovery, and internal tasks and private child runs still require their result.
+### Mention API
 
-The mention becomes eligible for an Inbox entry and optional browser push only after the original human message is newly committed to the transcript. An early `status: "started"` acknowledgment, a staged initial message, or durable pending-input custody is not that commit. A queued or remotely placed first message therefore does not notify while it is still waiting to be recorded. A later agent failure does not undo a mention whose human message was already committed.
+`chat.send`, `sessions.create` (initial message), and `sessions.send` accept `mentions`: up to ten `{ profileId, start, end }` items. `start` is inclusive and `end` is exclusive, in UTF-16 code units.
 
-Transport retries preserve the exact submitted text, mention annotations, and original send identity, even when execution gets a different run id. Replaying that committed input does not create another mention or restore a dismissed entry. An intentional new send has a new identity and may notify again, even when its text is identical. Transcript loading, hidden continuations, and attachment enrichment are not new human sends.
+These methods act for the authenticated profile. They need `operator.sessions.read` or broader read access.
 
-The supporting RPCs use the authenticated profile, never a caller-selected Inbox owner. `users.mentionable` accepts `operator.sessions.read` (also implied by session write) or broader read access and checks the caller’s current role and session visibility. It returns only eligible recipients for that conversation; it does not grant directory access. `mentions.list` and `mentions.dismiss` accept the same scopes and expose only the authenticated profile’s currently accessible Inbox entries. Guests receive automatic Inbox updates and can dismiss their own eligible entries without broader directory access:
+| Method or event     | Contract                                                                                                                                                                                                                 |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `users.mentionable` | Search with `{ sessionKey, agentId?, query? }`, or `{ agentId, visibility?, query? }` before a session exists. Optional `profileId` selects one person. Returns `{ users, truncated }` with only people you can mention. |
+| `mentions.list`     | Call with `{}`. Returns `{ gatewayInstanceId, revision, items }`.                                                                                                                                                        |
+| `mentions.dismiss`  | Pass `{ ids }` with up to 100 distinct entry ids. Returns the same shape. Unknown ids are ignored.                                                                                                                       |
+| `mentions.changed`  | Event `{ gatewayInstanceId, revision }`. Call `mentions.list` again.                                                                                                                                                     |
 
-| Method or event     | Contract                                                                                                                                                                                                                                   |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `users.mentionable` | Search with `{ sessionKey, agentId?, query? }`, or use `{ agentId, visibility?, query? }` before creating a session. Returns bounded `{ users, truncated }` results with profile id, display name, optional avatar URL, and online status. |
-| `mentions.list`     | Call with `{}` to fetch your current `{ gatewayInstanceId, revision, items }` snapshot.                                                                                                                                                    |
-| `mentions.dismiss`  | Pass `{ ids }` containing up to 100 distinct visible entry ids. Returns the same snapshot shape after dismissal.                                                                                                                           |
-| `mentions.changed`  | Targeted `{ gatewayInstanceId, revision }` invalidation. Fetch `mentions.list` again. Revisions describe that connection's authorized view, not global Gateway activity.                                                                   |
-
-Delivery is best-effort. The Inbox and replay bookkeeping survive Gateway restarts within their retention limits. Capacity limits can still skip alerts. Restarting or reconnecting does not resend old browser notifications or restore dismissed entries. Notification failures do not retry or undo the posted chat message. Browser push does not provide exactly-once delivery. See [Inbox retention](/concepts/multi-user#temporary-mentions-inbox) and [notification preferences](/web/notifications#receive-human-mention-alerts).
-
-Dismissing an unknown or already dismissed entry is harmless and returns the current Inbox snapshot. If an Inbox request returns an `UNAVAILABLE` error, the Control UI retries with increasing delays and respects the Gateway’s minimum retry delay. Ordinary connection updates and mention events do not bypass that backoff.
-
-Background Inbox refresh failures retry after one minute, doubling the delay up to fifteen minutes until a refresh succeeds. Session and profile updates respect the pending background retry; explicit Inbox reads can still retry immediately. The `gateway/mentions` warning records the failing phase, source, error class and code, cause, elapsed time, and next retry delay.
+On `UNAVAILABLE`, wait for the returned retry delay before you try again.
 
 ## Control UI agents tools panel
 
-- The Control UI `/agents` Tools panel has a "Tool preview" backed by `tools.effective(sessionKey=...)`. It previews core, plugin, channel-owned, and already-discovered MCP server tools using the session's saved settings. It does not report the exact tools of an active run.
-- A separate config-editing view (backed by `tools.catalog`) covers profiles, per-agent overrides, and catalog semantics.
-- The preview is session-scoped. Switching sessions on the same agent can change it, and resetting a session refreshes it. Unsaved config edits are not reflected in the preview, and saved or runtime changes may take time to appear. Run-specific tools can become available when a run starts; a tool missing from the preview is not necessarily disabled. The run still applies its current policy, credentials, and execution checks.
-- The panel shows a notice when configured MCP servers have not been connected or changed since the last discovery. It does not silently start MCP transports from the read path. Loading and failed previews do not mean the session has zero tools.
-- The config editor does not imply runtime availability. Effective access still follows policy precedence (`allow`/`deny`, per-agent and provider/channel overrides).
+**Agent settings → Tools** has a **Tool preview** for the current session. It shows core, plugin, channel, and already-discovered MCP tools, using saved settings.
 
-## Remote use
+- A tool that is missing from the preview is not always disabled. Some tools appear only when a run starts.
+- The panel shows a notice when MCP servers have not been connected or have changed. The preview does not start them.
+- Clients can use `tools.effective(sessionKey=...)` for the preview and `tools.catalog` for the full catalog.
 
-- Remote mode tunnels the gateway WebSocket over SSH/Tailscale.
-- You do not need to run a separate WebChat server.
+## Client developers
+
+Clients use `chat.history`, `chat.startup`, `chat.send`, `chat.inject`, and `chat.message.get`. See [Chat history](/gateway/protocol/rpc-session-control#chat-history) for paging, cursors, and truncated messages.
+
+| Parameter             | Methods                        | Effect                                                        |
+| --------------------- | ------------------------------ | ------------------------------------------------------------- |
+| `maxChars`            | `chat.history`, `chat.startup` | Text limit for one call.                                      |
+| `toolResultMaxChars`  | `chat.history`, `chat.startup` | Shorter tool-result previews. Repeat it on each page request. |
+| `maxBytes`            | `chat.history`, `chat.startup` | Page size target. Default 512 KiB, at most 6 MiB.             |
+| `replyToId`           | `chat.send`                    | Transcript id of the message you reply to.                    |
+| `expectedLeafEntryId` | `chat.send`                    | Reject the message if the conversation branch has changed.    |
+
+`chat.send` needs an `idempotencyKey`. Reusing a key with the same content does not start a second run. Reusing it with different mentions is rejected. A `status: "started"` reply does not mean that the message is saved yet.
+
+If assistant text appears during a run but disappears after a reload, compare the saved transcript with the `chat.history` result to see whether display filtering removed it.
 
 ## Configuration reference (WebChat)
 
-Full configuration: [Configuration](/gateway/configuration)
+WebChat has no config section of its own. If you still have `channels.webchat` or `gateway.webchat`, run `openclaw doctor --fix` to remove them.
 
-WebChat has no persisted config section. Gateway uses the built-in `chat.history` display limit. API clients can send per-request `maxChars` to override it for a single call. Clients that can expand tool output with `chat.message.get` may also send `toolResultMaxChars` to request shorter tool-result text previews without reducing user or assistant text. Complete JSON objects and arrays that fit the existing display limit retain that limit because clients use them for source cards and embedded views. This optional limit applies to `chat.history` and `chat.startup`, including history pages and delta catch-up; omit it to retain the default behavior. Repeat it on each page request. Legacy `channels.webchat` and `gateway.webchat` config is retired. Run `openclaw doctor --fix` to remove it.
+These settings affect it. See [Configuration](/gateway/configuration) for details.
 
-Related global options:
-
-- `gateway.port`, `gateway.bind`: WebSocket host/port.
-- `gateway.auth.mode`, `gateway.auth.token`, `gateway.auth.password`:
-  shared-secret WebSocket auth.
-- `gateway.auth.allowTailscale`: browser Control UI chat tab can use Tailscale
-  Serve identity headers when enabled.
-- `gateway.auth.mode: "trusted-proxy"`: reverse-proxy auth for browser clients behind an identity-aware **non-loopback** proxy source (see [Trusted Proxy Auth](/gateway/trusted-proxy-auth)).
-- `gateway.remote.url`, `gateway.remote.token`, `gateway.remote.password`: remote gateway target.
-- `session.*`: session routing and storage.
+| Key                                                                     | Effect                                                                                 |
+| ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `gateway.port`, `gateway.bind`                                          | WebSocket host and port                                                                |
+| `gateway.auth.mode`, `gateway.auth.token`, `gateway.auth.password`      | Shared-secret sign-in                                                                  |
+| `gateway.auth.allowTailscale`                                           | Tailscale Serve identity sign-in for the Control UI                                    |
+| `gateway.auth.mode: "trusted-proxy"`                                    | Sign-in through a **non-loopback** [identity-aware proxy](/gateway/trusted-proxy-auth) |
+| `gateway.remote.url`, `gateway.remote.token`, `gateway.remote.password` | Remote Gateway to connect to                                                           |
+| `session.*`                                                             | Session routing and storage                                                            |
 
 ## Related
 
 - [Control UI](/web/control-ui)
 - [Dashboard](/web/dashboard)
+- [Notifications](/web/notifications)

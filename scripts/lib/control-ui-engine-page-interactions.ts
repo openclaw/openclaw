@@ -8,7 +8,6 @@ export type EnginePageReadiness = {
   ready: string;
   landed?: RouteId;
   rows?: { selector: string; minimum: number; totalSelector?: string };
-  /** Keep the measurement open through incremental mounting, after first visibility. */
   completion?: { selector: string; minimum: number; maximum?: number }[];
 };
 
@@ -88,6 +87,15 @@ export async function openInstalledDiscoverySkills(page: Page) {
       totalSelector: `${installed} [role="listitem"][aria-setsize]`,
     },
   });
+  await page.waitForFunction(() => {
+    const discovery = document.querySelector(".skill-discovery");
+    return (
+      discovery !== null &&
+      discovery.querySelector('[data-skill-id="local:data-skill-0000"]') !== null &&
+      discovery.querySelector('[data-skill-id="local:data-skill-0999"]') !== null &&
+      discovery.querySelector("[aria-setsize]")?.getAttribute("aria-setsize") === "1000"
+    );
+  });
 }
 
 export async function filterInstalledDiscoverySkills(page: Page) {
@@ -97,5 +105,5 @@ export async function filterInstalledDiscoverySkills(page: Page) {
     return rows.length === 1 && rows[0]?.getAttribute("data-skill-id") === "local:data-skill-0999";
   });
   await frames(page);
-  return { matchingSkills: 1 };
+  return { fixtureSkills: 1000, openedInstalledSkills: 1000, matchingSkills: 1 };
 }

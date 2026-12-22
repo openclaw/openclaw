@@ -173,15 +173,14 @@ struct GatewaySettings: View {
                         set: { enabled in
                             self.isSavingSignInChoice = true
                             Task { await self.setTailscaleSignIn(profile, enabled: enabled) }
-                        }))
-                    {
-                        Text("Sign in with my Tailscale account")
-                        Text("""
-                        Chat and the Dashboard act as your Tailscale user, not the shared owner. \
-                        No shared token is sent.
-                        """)
-                    }
-                    .disabled(self.isRemoving || self.isSavingSignInChoice)
+                        })) {
+                            Text("Sign in with my Tailscale account")
+                            Text("""
+                            Chat and the Dashboard act as your Tailscale user, not the shared owner. \
+                            No shared token is sent.
+                            """)
+                        }
+                        .disabled(self.isRemoving || self.isSavingSignInChoice)
                 }
             }
         }

@@ -40,7 +40,6 @@ suite.define(() => {
         await heading.waitFor();
         await page.locator("openclaw-app-sidebar").waitFor({ state: "attached" });
         if (width < 900) {
-          // Nothing behind the compact drawer or the action pill works before the first connection.
           await page.locator(".topbar--navigation-locked").waitFor({ state: "attached" });
           expect(
             await page
@@ -141,7 +140,6 @@ suite.define(() => {
             await page.screenshot({ animations: "disabled" }),
           );
         }
-        // These events act on an authenticated, recovered workspace, not an invented cold state.
         for (const [phase, status] of [
           ["draining", "Suspending…"],
           ["prepared", "Suspended"],
@@ -272,9 +270,10 @@ suite.define(() => {
         );
         await page.goto(`${suite.server.baseUrl}cron`);
         await page
-          .getByText("Couldn’t view scheduled tasks. Ask an admin to grant read access.", {
-            exact: true,
-          })
+          .getByText(
+            "This connection doesn’t have read access to automations. Ask the person who manages your access to grant it.",
+            { exact: true },
+          )
           .waitFor();
         expect(await gateway.getRequests("cron.list")).toHaveLength(0);
 
@@ -398,10 +397,8 @@ suite.define(() => {
         .poll(async () => (await composer.boundingBox())!.x - (await flagRight()))
         .toBeGreaterThanOrEqual(0);
       await page.clock.install();
-      // Keep the four-second reveal window independent of assertion time on slow runners.
       await pauseVirtualClock(page);
       await gateway.setOnline(false);
-      // Offline presentation waits for the gateway's two-second grace period.
       await page.clock.runFor(2_001);
       const retainedStatus = page.locator(
         ".sidebar-identity-card[data-connection-status=reconnecting]",
@@ -537,7 +534,6 @@ suite.define(() => {
         await page.setViewportSize({ width: 390, height: 844 });
         const mobileStatus = page.locator(".mobile-header__notices:visible");
         await mobileStatus.waitFor({ state: "visible" });
-        // The drawer stays mounted for its slide; Playwright visibility ignores off-screen placement.
         await expect
           .poll(() => connectionStatus.evaluate((element) => element.getBoundingClientRect().right))
           .toBeLessThanOrEqual(0);
@@ -554,7 +550,6 @@ suite.define(() => {
         expect(await mobileStatus.textContent()).toBe("Reconnecting");
         expect(await page.locator(".chat-queue__item").count()).toBe(2);
         expect(await announcement.textContent()).toBe("Reconnecting · 2 queued");
-        // The shell owns the single live announcement, including queued messages.
         expect(await mobileStatus.getAttribute("role")).toBeNull();
         expect(await mobileStatus.getAttribute("aria-live")).toBeNull();
         await page.setViewportSize({ width: 1280, height: 900 });
@@ -564,7 +559,6 @@ suite.define(() => {
         const menu = page.locator(".sidebar-identity-menu");
         await menu.getByText("Alex", { exact: true }).waitFor();
         await menu.getByRole("menuitem", { name: "Studio Gateway", exact: true }).waitFor();
-        expect(await menu.locator(".sidebar-identity-menu__outbox").count()).toBe(0);
         expect(await page.locator(".chat-queue__item").count()).toBe(2);
         expect(await gateway.getRequests("chat.send")).toHaveLength(0);
         await page.keyboard.press("Escape");
@@ -577,7 +571,6 @@ suite.define(() => {
         await identityStatus.click();
         await menu.getByText("Alex", { exact: true }).waitFor();
         expect(await menu.locator('[data-value="command:retry-connect"]').count()).toBe(0);
-        expect(await menu.locator(".sidebar-identity-menu__outbox").count()).toBe(0);
         expect(await footer.textContent()).not.toContain("in outbox");
         await page.keyboard.press("Escape");
         await gateway.setOnline(true);

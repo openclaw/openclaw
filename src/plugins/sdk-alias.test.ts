@@ -1,4 +1,3 @@
-// Verifies plugin SDK alias resolution for public import paths.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -1082,22 +1081,11 @@ describe("plugin sdk alias helpers", () => {
       sourceChannelRuntimePath,
     } = createUserInstalledPluginSdkAliasFixture();
 
-    // Simulate loader.ts passing its own import.meta.url as the moduleUrl hint.
-    // This covers installations where argv1 does not resolve to the openclaw root
-    // (e.g. single-binary distributions or custom process launchers).
-    // Use openclaw.mjs which is created by createPluginSdkAliasFixture (bin+marker mode).
     const loaderModuleUrl = pathToFileURL(path.join(fixture.root, "openclaw.mjs")).href;
 
-    // Use externalPluginRoot as cwd so process.cwd() fallback cannot accidentally
-    // resolve to the fixture root — only the moduleUrl hint can bridge the gap.
-    // Disable the startup argv hint so this row exercises the explicit host alone.
     const aliases = withCwd(externalPluginRoot, () =>
       withEnv({ NODE_ENV: undefined }, () =>
-        buildPluginLoaderAliasMap(
-          externalPluginEntry,
-          "", // explicitly disable argv1 (empty string bypasses STARTUP_ARGV1 default)
-          loaderModuleUrl,
-        ),
+        buildPluginLoaderAliasMap(externalPluginEntry, "", loaderModuleUrl),
       ),
     );
 
@@ -1628,4 +1616,3 @@ describe("buildPluginLoaderJitiOptions", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

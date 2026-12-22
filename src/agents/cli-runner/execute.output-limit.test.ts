@@ -176,7 +176,6 @@ describe("CLI stream-json output limit", () => {
       try {
         expect(managedRun.cancel).toHaveBeenCalledWith("manual-cancel");
       } finally {
-        // Let the baseline finish too; a missing cancel must fail without hanging.
         exited.resolve();
         await failure;
       }
@@ -192,7 +191,6 @@ describe("CLI stream-json output limit", () => {
     let yielded = 0;
     let closed = false;
     let aborted = false;
-    // Plugin transports still resolve the backend executable; keep that off the host PATH.
     context.preparedBackend.backend.command = process.execPath;
     context.executionTarget = {
       kind: "plugin",
@@ -202,7 +200,6 @@ describe("CLI stream-json output limit", () => {
         });
         try {
           yield { type: "system", subtype: "init", session_id: "native-first-turn" };
-          // The baseline keeps pulling these records after the turn is already lost.
           while (yielded < 12) {
             yielded += 1;
             yield record;
@@ -220,13 +217,10 @@ describe("CLI stream-json output limit", () => {
       reason: "format",
       message: `CLI JSONL output exceeded ${maxTurnRawChars} characters; refusing to parse output.`,
     });
-    // No tool ran, so model fallback may replay the prompt.
     expect(hasModelFallbackStop(failure)).toBe(false);
-    // The fallback retry resumes this refused first turn's native session.
     expect(context.params.persistStoppedFirstCliSession).toHaveBeenCalledWith(
       expect.objectContaining({ sessionId: "native-first-turn" }),
     );
-    // The record that crosses the budget is the last one pulled from the CLI.
     expect(yielded).toBe(Math.floor(maxTurnRawChars / recordChars) + 1);
     expect(aborted).toBe(true);
     expect(closed).toBe(true);
@@ -253,7 +247,6 @@ describe("CLI stream-json output limit", () => {
     expect(failure).toMatchObject({
       message: expect.stringContaining("CLI JSONL output exceeded"),
     });
-    // Another model replaying the prompt would run the completed tool again (#200744).
     expect(hasModelFallbackStop(failure)).toBe(true);
   });
 });
