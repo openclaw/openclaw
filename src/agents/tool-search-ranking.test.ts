@@ -152,6 +152,46 @@ it("indexes non-Latin text rather than discarding it", () => {
   expect(scoreLexical(index, tokenizeQuery("価格")).map((hit) => hit.value)).toEqual(["jp"]);
 });
 
+it.each([
+  ["a word inside a phrase", "导航", ["maps"]],
+  ["the start of a phrase", "百度网盘", ["storage"]],
+  ["the whole phrase", "百度网盘容量配额", ["storage"]],
+  ["a word next to Latin text", "接口", ["gitlab"]],
+  ["Latin text next to a Chinese word", "api", ["gitlab"]],
+  ["characters outside the basic plane", "𠮷野", ["restaurant"]],
+  ["an unrelated word", "天气", []],
+])("finds Chinese descriptions by %s", (_case, query, expected) => {
+  const index = buildLexicalIndex([
+    document("maps", "高德导航，规划驾车路线"),
+    document("storage", "百度网盘容量配额(查询)"),
+    document("gitlab", "代码托管API接口"),
+    document("restaurant", "预订𠮷野家"),
+  ]);
+
+  expect(scoreLexical(index, tokenizeQuery(query)).map((hit) => hit.value)).toEqual(expected);
+});
+
+it("ranks a full Chinese phrase ahead of a description sharing one of its words", async () => {
+  const search = catalogRuntime([
+    { name: "video_meeting", description: "视频会议" },
+    { name: "video_download", description: "批量视频下载工具" },
+  ]);
+
+  expect(await names(search, "视频下载")).toEqual(["video_download", "video_meeting"]);
+});
+
+it("adds no extra terms to text without Chinese", () => {
+  expect(tokenizeDocument("readHTTPFile 価 カタログ 검색도구")).toEqual([
+    "readhttpfil",
+    "read",
+    "http",
+    "fil",
+    "価",
+    "カタログ",
+    "검색도구",
+  ]);
+});
+
 it("marks literal overlap so callers can rank it ahead of expansion-only hits", () => {
   const index = buildLexicalIndex([document("weather", "weather"), document("web", "search")]);
 
