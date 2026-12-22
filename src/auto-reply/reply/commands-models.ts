@@ -27,6 +27,8 @@ const PAGE_SIZE_DEFAULT = 20;
 const PAGE_SIZE_MAX = 100;
 const MODELS_ADD_DEPRECATED_TEXT =
   "⚠️ /models add is deprecated. Use /models to browse providers and /model to switch models.";
+const MODELS_NO_PROVIDERS_GUIDANCE =
+  "No providers are connected yet. Run /login to see connectable providers, or set up a model in the OpenClaw app under Models.";
 export const MODEL_PICKER_CHANGED_MESSAGE =
   "Available models changed. Open /models and choose again.";
 
@@ -241,6 +243,9 @@ async function buildModelsCommandReply(
   }));
 
   const providerMenuReply = (preferMenu: boolean): ReplyPayload & { text: string } => {
+    if (providers.length === 0) {
+      return { text: withAvailability(MODELS_NO_PROVIDERS_GUIDANCE) };
+    }
     const channelData =
       (preferMenu
         ? commandPlugin?.commands?.buildModelsMenuChannelData?.({ providers: providerInfos })
@@ -285,6 +290,11 @@ async function buildModelsCommandReply(
 
   const providerModels = byProvider.get(provider);
   if (!providerModels) {
+    if (providers.length === 0) {
+      return {
+        text: [`Unknown provider: ${provider}`, "", MODELS_NO_PROVIDERS_GUIDANCE].join("\n"),
+      };
+    }
     return {
       text: [
         `Unknown provider: ${provider}`,
@@ -293,6 +303,7 @@ async function buildModelsCommandReply(
         ...providers.map((entry) => `- ${formatProviderEntry(entry, nameOf(entry))}`),
         "",
         "Use: /models <provider>",
+        "(another provider? connect it first with /login)",
       ].join("\n"),
     };
   }

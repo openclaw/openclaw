@@ -355,7 +355,7 @@ export async function runProviderChannelLoginFlow(params: {
 
 function formatProviderLoginControlUiHandoff(choice: ProviderChannelLoginChoice): string {
   if (choice.mode === "setup") {
-    return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Configure Models, then choose “${choice.label}”.`;
+    return `${choice.label} needs provider setup. In the OpenClaw app, open Models → Connect a provider, then choose “${choice.label}”.`;
   }
   return choice.mode === "secret"
     ? `${choice.label} needs secure input that chat must not store. In the OpenClaw app, open Models → Connect provider, then choose “${choice.label}”.`

@@ -142,6 +142,25 @@ describe("provider channel login runtime", () => {
     expect(loginParams.sendMessage).not.toHaveBeenCalled();
   });
 
+  it("points a setup-mode login handoff at the existing Connect a provider control", async () => {
+    resolveChoice.mockReturnValue({
+      status: "resolved",
+      choice: { ...choice, mode: "setup", label: "Ollama" },
+    });
+    const prepared = await prepareProviderChannelLogin({
+      commandText: "/login ollama/ollama",
+      commandAuthorized: true,
+      senderIsOwner: true,
+      isPrivateChat: true,
+      config: { commands: { ownerAllowFrom: ["owner"] } },
+      agentId: "main",
+      refreshAuth: async () => {},
+    });
+    const reply = prepared?.status === "reply" ? prepared.reply : expect.unreachable();
+    expect(reply.text).toContain("Connect a provider");
+    expect(reply.text).not.toContain("Configure Models");
+  });
+
   it("keeps every provider button and its text fallback bound to the same command", async () => {
     const providers = Array.from({ length: 12 }, (_, index) => ({
       pluginId: `plugin-${index}`,
