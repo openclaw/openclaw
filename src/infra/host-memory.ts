@@ -75,6 +75,19 @@ export function readHostFreeMemoryBytes(): number {
   return available > 0 ? available : os.freemem();
 }
 
+export function readProcessMemoryLimitBytes(): number {
+  const view = process.versions.bun ? undefined : readCgroupV2View();
+  if (!view?.verified) {
+    return process.constrainedMemory();
+  }
+  const processLimit = view.delegated ? readLibuvMemoryRlimit() : process.constrainedMemory();
+  let limit = processLimit || Infinity;
+  for (const directory of view.directories) {
+    limit = Math.min(limit, readCgroupV2Limit(directory, view.overmounts));
+  }
+  return Number.isFinite(limit) ? limit : processLimit;
+}
+
 let pressureCgroup: { membership: string; view: ReturnType<typeof readCgroupV2View> } | undefined;
 
 /** Defer optional background work before consuming the last 20% of process or host capacity. */
@@ -245,6 +258,13 @@ function readCgroupV2Number(
 
 // libuv 1.52.1 began including the two soft rlimits in constrainedMemory(), but not in
 // availableMemory(). Read them independently: the native combined result may belong to a decoy.
+function readCgroupV2Limit(directory: string, overmounts?: ReadonlySet<string>): number {
+  return Math.min(
+    readCgroupV2Number(directory, "memory.high", overmounts) ?? Infinity,
+    readCgroupV2Number(directory, "memory.max", overmounts) ?? Infinity,
+  );
+}
+
 function readLibuvMemoryRlimit() {
   const [major = 0, minor = 0, patch = 0] = process.versions.uv.split(".").map(Number);
   let limit = Infinity;
@@ -305,10 +325,7 @@ function isCgroupV2AncestorPressured(view: ReturnType<typeof readCgroupV2View>):
     if (directory === view.leaf) {
       return false;
     }
-    const limit = Math.min(
-      readCgroupV2Number(directory, "memory.high", view.overmounts) ?? Infinity,
-      readCgroupV2Number(directory, "memory.max", view.overmounts) ?? Infinity,
-    );
+    const limit = readCgroupV2Limit(directory, view.overmounts);
     if (!Number.isFinite(limit)) {
       return false;
     }

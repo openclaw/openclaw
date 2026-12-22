@@ -1,6 +1,7 @@
 // Managed Gateway heap tests cover capacity policy and safe native service controls.
 import os from "node:os";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as hostMemory from "../infra/host-memory.js";
 import {
   formatGatewayHeapLimitReport,
   inspectGatewayHeapLimit,
@@ -11,6 +12,24 @@ import {
 const MIB = 1024 * 1024;
 
 describe("Gateway service heap controls", () => {
+  it.each([
+    [1024, 768],
+    [4096, 2048],
+  ])("sizes service heaps from the %s MiB ancestor capacity", (capacity, expected) => {
+    const native = vi.spyOn(process, "constrainedMemory").mockReturnValue(2 ** 64);
+    const memory = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(capacity * MIB);
+    const physical = vi.spyOn(os, "totalmem").mockReturnValue(65536 * MIB);
+    onTestFinished(() => native.mockRestore());
+    onTestFinished(() => memory.mockRestore());
+    onTestFinished(() => physical.mockRestore());
+    expect(resolveGatewayHeapExecArgv()).toEqual([`--max-old-space-size=${expected}`]);
+    expect(resolveGatewayHeapNodeOptions(undefined, "bun")).toBe(
+      `--max-old-space-size=${expected}`,
+    );
+  });
+
   it.each([
     ["--max-old-space-size 6144", "--max-old-space-size=6144"],
     [
@@ -56,7 +75,9 @@ describe("Gateway service heap controls", () => {
   });
 
   it("does not infer automatic provenance when configured heap matches the recommendation", () => {
-    const constrained = vi.spyOn(process, "constrainedMemory").mockReturnValue(8192 * MIB);
+    const constrained = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(8192 * MIB);
     const physical = vi.spyOn(os, "totalmem").mockReturnValue(16384 * MIB);
     onTestFinished(() => constrained.mockRestore());
     onTestFinished(() => physical.mockRestore());
@@ -69,7 +90,7 @@ describe("Gateway service heap controls", () => {
   });
 
   it("reports unavailable capacity without inventing a recommendation", () => {
-    const constrained = vi.spyOn(process, "constrainedMemory").mockReturnValue(0);
+    const constrained = vi.spyOn(hostMemory, "readProcessMemoryLimitBytes").mockReturnValue(0);
     const physical = vi.spyOn(os, "totalmem").mockReturnValue(Number.NaN);
     onTestFinished(() => constrained.mockRestore());
     onTestFinished(() => physical.mockRestore());

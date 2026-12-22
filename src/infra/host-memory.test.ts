@@ -3,7 +3,11 @@ import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
-import { readHostFreeMemoryBytes, readProcessAvailableMemoryBytes } from "./host-memory.js";
+import {
+  readHostFreeMemoryBytes,
+  readProcessAvailableMemoryBytes,
+  readProcessMemoryLimitBytes,
+} from "./host-memory.js";
 import { resolveUpdateHashWorkerCount } from "./worker-pool-sizing.js";
 
 const PAGE_BYTES = 16 * 1024;
@@ -69,6 +73,33 @@ function setMachMemory(params: { free: number; inactive: number; purgeable: numb
 const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
 let isMemoryPressureHigh: typeof import("./host-memory.js").isMemoryPressureHigh;
+
+it.each(["/", "/pod"])("reads inherited limits without sampling working sets under %s", (root) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(8192);
+  const parent = "/sys/fs/cgroup/slice";
+  const leaf = `${parent}/service`;
+  const files = new Map([
+    ["/proc/self/cgroup", `0::${root === "/" ? "" : root}/slice/service`],
+    ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+    [`${leaf}/memory.max`, "4096"],
+    [`${parent}/memory.max`, "2048"],
+    [`${parent}/memory.high`, "max"],
+  ]);
+  const reads = mockCgroupFiles(files);
+
+  expect(readProcessMemoryLimitBytes()).toBe(2048);
+  files.set(`${parent}/memory.high`, "1024");
+  expect(readProcessMemoryLimitBytes()).toBe(1024);
+  files.set(`${leaf}/memory.max`, "512");
+  expect(readProcessMemoryLimitBytes()).toBe(512);
+  expect(process.availableMemory).not.toHaveBeenCalled();
+  expect(os.freemem).not.toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => /\/memory\.(?:current|stat)$/u.test(String(file)))).toBe(
+    false,
+  );
+});
 
 async function loadMemoryPressureCheck() {
   vi.resetModules();
