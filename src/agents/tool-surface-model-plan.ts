@@ -161,6 +161,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
   const toolSearchControlsEnabled =
     toolsAvailable && !codeModeControlsEnabled && toolSearchConfig.enabled;
   return {
+    agentId,
     codeModeConfig: Object.freeze(codeModeConfig),
     codeModeOrigins,
     codeModeLimitAdjustments,

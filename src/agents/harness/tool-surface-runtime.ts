@@ -70,6 +70,7 @@ type PreparedPlan = Pick<
         typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan
       >["toolSearchProfileDefaults"]
     | undefined;
+  agentId?: string;
   toolSearchEnabledOverride?: boolean;
   exactGrantDisabledControls?: boolean;
 };
@@ -187,6 +188,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     const createdControls = createControls
       ? createControls({
           ...params,
+          agentId: plan.agentId ?? params.agentId,
           pluginExecutionAuthority,
           codeModeConfig: plan.codeModeConfig,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
@@ -246,7 +248,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           toolSearchControlsEnabled || codeModeControlsEnabled
             ? {
                 config: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
-                agentId: params.agentId,
+                agentId: plan.agentId ?? params.agentId,
                 sessionKey: params.sessionKey,
                 contextTokenBudget: params.contextTokenBudget ?? params.model?.contextWindow,
                 toolSearchConfig,
