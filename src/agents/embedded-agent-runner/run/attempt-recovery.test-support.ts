@@ -95,6 +95,8 @@ export type TransportDropScenario = {
   fallbackConfigured?: boolean;
   isFinalFallbackAttempt?: boolean;
   providerRetryMaxDelayMs?: number;
+  providerRetryMaxRetries?: number;
+  runTimeoutMs?: number;
   terminal?: Parameters<typeof makeEmbeddedRunnerAttempt>[0]["terminal"];
   usage?: AssistantMessage["usage"];
   terminate?: boolean;
@@ -300,7 +302,7 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     ...(scenario.terminal ? { terminal: scenario.terminal } : {}),
     ...(scenario.yieldDetected ? { yieldDetected: true } : {}),
     providerRetryMaxDelayMs: scenario.providerRetryMaxDelayMs,
-    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : undefined,
+    providerRetryMaxRetries: scenario.retryAvailable === false ? 0 : scenario.providerRetryMaxRetries,
   });
   rawAttempt.currentAttemptReplayMetadata = rawAttempt.replayMetadata;
   rawAttempt.answerSegments = scenario.answerSegments;
@@ -317,6 +319,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
       runParams: {
         runId: "run:transport-drop",
         config: scenario.config,
+        timeoutMs: scenario.runTimeoutMs,
+        isFinalFallbackAttempt: scenario.isFinalFallbackAttempt,
         retryConnectionErrors: scenario.retryConnectionErrors,
       } as Parameters<typeof createEmbeddedRunFailoverRetryController>[0]["runInput"]["runParams"],
       globalLane: "test",
@@ -338,8 +342,8 @@ export async function recoverAfterTransportDrop(scenario: TransportDropScenario 
     },
     getSessionId: () => "session:transport-drop",
   });
-  if (scenario.retryAvailable === false) {
-    failoverRetryController.observeAttempt({ providerRetryMaxRetries: 0 });
+  if (attempt.providerRetryMaxRetries !== undefined) {
+    failoverRetryController.observeAttempt({ providerRetryMaxRetries: attempt.providerRetryMaxRetries });
   }
   vi.spyOn(failoverRetryController, "advanceAuthProfile");
   vi.spyOn(failoverRetryController, "maybeMarkAuthProfileFailure");

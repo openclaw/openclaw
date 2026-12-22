@@ -32,6 +32,7 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 export type ProviderRetryState = {
   transientRetryCount: number;
   outputLimitRetryCount: number;
+  idleRetryCount: number;
   rateLimitSeen: boolean;
   sharedTpmFallback: boolean;
   transientRetryWindowStartMs: number | null;
@@ -42,6 +43,7 @@ export function createProviderRetryState(): ProviderRetryState {
   return {
     transientRetryCount: 0,
     outputLimitRetryCount: 0,
+    idleRetryCount: 0,
     rateLimitSeen: false,
     sharedTpmFallback: false,
     transientRetryWindowStartMs: null,

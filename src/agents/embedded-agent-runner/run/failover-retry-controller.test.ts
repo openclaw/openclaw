@@ -137,6 +137,39 @@ it("shares the retry index between scheduled and ordinary transient failures", a
   expect(sleep.mock.calls.map(([delay]) => delay)).toEqual([1000, 4000, 8000]);
 });
 
+const idleRetry = { reason: "timeout", idleTimedOut: true } satisfies RetryInput;
+
+it.each([
+  ["no fallback", false, 2],
+  ["a fallback", true, 1],
+] as const)(
+  "keeps idle retries separate from earlier server errors with %s",
+  async (_label, fallbackConfigured, idleRetries) => {
+    controller = createRetryController({
+      fallbackConfigured,
+      runParams: { isFinalFallbackAttempt: false },
+    });
+    await checkRetry({ reason: "server_error" });
+    await checkRetry({ reason: "server_error" });
+    for (let count = 0; count < idleRetries; count += 1) {
+      await checkRetry(idleRetry);
+    }
+    await checkRetry(idleRetry, false);
+    expect(controller.transientRetryCount).toBe(2 + idleRetries);
+  },
+);
+
+it("keeps idle retries inside the overall retry budget", async () => {
+  vi.spyOn(Math, "random").mockReturnValue(0);
+  for (let count = 0; count < 7; count += 1) {
+    await checkRetry({ reason: "server_error" });
+  }
+  await checkRetry({ ...idleRetry, onRetry });
+  expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ attempt: 1, maxRetries: 1 }));
+  await checkRetry(idleRetry, false);
+  expect(controller.transientRetryCount).toBe(8);
+});
+
 const unboundedFallback = { fallbackConfigured: true, runParams: { timeoutMs: 2_147_483_647 } };
 
 it.each([
