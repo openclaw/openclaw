@@ -50,6 +50,7 @@ export function createEditorSubmitHandler(params: {
   sendMessage: (value: string) => Promise<void> | void;
   handleBangLine: (value: string) => Promise<void> | void;
   onSubmitError: (action: TuiSubmitAction, error: unknown) => void;
+  hasPendingAttachments?: () => boolean;
   admitMessage?: (value: string, snapshot?: TuiChatSubmitSnapshot) => TuiChatSubmitAdmission;
   onBlockedMessageSubmit?: (admission: TuiChatSubmitBlock) => void;
   onStartupQueueSubmit?: (
@@ -71,10 +72,11 @@ export function createEditorSubmitHandler(params: {
   return (text: string, snapshot?: TuiChatSubmitSnapshot) => {
     const raw = text;
     const value = raw.trim();
+    const hasAttachments = params.hasPendingAttachments?.() === true;
     const action = resolveEditorSubmitAction(raw);
     const trimChangesAction = resolveEditorSubmitAction(value) !== action;
 
-    if (!value) {
+    if (!value && !hasAttachments) {
       clearEditorIfEmpty();
       return;
     }
@@ -107,7 +109,7 @@ export function createEditorSubmitHandler(params: {
         const queued = params.onStartupQueueSubmit?.(value, admission) ?? "decline";
         if (queued === "queued" || queued === "handled") {
           clearEditorIfEmpty();
-          if (!trimChangesAction) {
+          if (value && !trimChangesAction) {
             params.editor.addToHistory(value);
           }
           return;
@@ -123,7 +125,7 @@ export function createEditorSubmitHandler(params: {
     }
 
     clearEditorIfEmpty();
-    if (!trimChangesAction) {
+    if (value && !trimChangesAction) {
       params.editor.addToHistory(value);
     }
     runSubmitAction("message", () => params.sendMessage(value), params.onSubmitError);

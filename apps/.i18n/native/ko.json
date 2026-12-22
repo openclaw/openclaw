@@ -5176,6 +5176,7 @@
     "native.apple.fa9db01ce77b0c4e": "Mac",
     "native.apple.fab7e7f265f19b14": "디버그 음성 텍스트 보내기",
     "native.apple.fad811608482da37": "파일이 너무 커서 전송할 수 없습니다: %@",
+    "native.apple.fae6b76282a50056": "데스크톱에서 직접 제어한 다음, 여기로 돌아와 '다시 확인할 준비 완료' 또는 '중지'를 선택하세요.",
     "native.apple.fafb63816f15d475": "Talk에서 메시지를 보내지 못했습니다. Gateway 연결을 확인한 후 다시 시도하세요",
     "native.apple.fb1a9e143843140e": "요청이 만료되었습니다",
     "native.apple.fb1ad26ac8e739a2": "네트워크에서 Gateway 1개를 찾았습니다 — 연결 안내를 보려면 클릭하세요.",
