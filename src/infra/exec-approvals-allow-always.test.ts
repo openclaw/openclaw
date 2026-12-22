@@ -621,7 +621,22 @@ it.skipIf(process.platform === "win32")(
     });
     const file = saved(script, "report");
     const launcher = saved(wrapper, "/bin/sh", "./job.sh", "report");
-    await f.expectAllowed(command, [launcher, file], true);
+    const allowlist = [launcher, file];
+    const direct = await evaluateExecAllowlist({
+      analysis: await f.analyze(command.split(" ")),
+      allowlist,
+      safeBins: new Set(),
+      cwd: f.dir,
+      env: f.env,
+    });
+    for (const result of [direct, await f.evaluate(command, allowlist)]) {
+      expect(result.allowlistSatisfied).toBe(true);
+      expect(result.segmentAllowlistEntries).toEqual([file]);
+      expect(result.allowlistMatches.map((match) => match.pattern).toSorted()).toEqual([
+        script,
+        wrapper,
+      ]);
+    }
     await f.expectAllowed(command, [{ pattern: wrapper }, { pattern: script }], true);
     await f.reject(command, [file]);
     await f.reject(command, [launcher]);

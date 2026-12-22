@@ -4,7 +4,7 @@ import {
   normalizeLowercaseStringOrEmpty,
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
-import { splitShellArgs } from "../utils/shell-argv.js";
+import { hasTopLevelShellControlOperator, splitShellArgs } from "../utils/shell-argv.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { inspectEnvInvocation, isEnvAssignmentToken } from "./command-carriers.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
@@ -107,7 +107,9 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
       if (prelude.usesModifiers) {
         unboundLauncher ||=
           prelude.splitArgv !== undefined ||
-          !current.slice(1, prelude.commandIndex).every(isLookupPreservingAssignment);
+          !current
+            .slice(current[1] === "--" ? 2 : 1, prelude.commandIndex)
+            .every(isLookupPreservingAssignment);
         if (!isPosixScriptShell(next[0] ?? "")) {
           const chain = resolveExecWrapperTrustPlan(next).dispatchChain;
           if (!chain) {
@@ -133,7 +135,7 @@ export function unwrapArgvForMutableOperand(argv: string[]): {
     if (!next) {
       break;
     }
-    unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH;
+    unboundLauncher ||= depth >= MAX_DISPATCH_WRAPPER_DEPTH || next[0] !== next[0]?.trim();
     baseIndex += current.length - next.length;
     current = next;
   }
@@ -483,7 +485,9 @@ async function shellPayloadNeedsStableBinding(
   cwd: string | undefined,
   shellExecutable: string,
 ): Promise<boolean> {
-  const needsLiteralCheck = /[;&|<>]/u.test(shellCommand);
+  const needsLiteralCheck =
+    /[;&|<>]/u.test(shellCommand) ||
+    (/[\r\n]/u.test(shellCommand) && hasTopLevelShellControlOperator(shellCommand));
   if (needsLiteralCheck && shellExecutable !== "sh") {
     return true;
   }
@@ -706,7 +710,11 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     };
   }
   if (unwrapped.unboundLauncher && isPosixScriptShell(executable)) {
-    return { ok: false, message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command" };
+    return {
+      ok: false,
+      message:
+        "SYSTEM_RUN_DENIED: approval cannot verify the shell launcher or its environment. Retry the executable directly by absolute path with an explicit working directory. No approval request was created.",
+    };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd, unwrapped);
   if (argvIndex === null) {

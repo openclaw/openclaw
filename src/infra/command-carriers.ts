@@ -14,15 +14,20 @@ const ENV_OPTIONS_WITH_VALUE = new Set([
   "-s",
   "-u",
   "--argv0",
-  "--block-signal",
   "--chdir",
-  "--default-signal",
-  "--ignore-signal",
   "--split-string",
   "--unset",
 ]);
 const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
-const ENV_STANDALONE_OPTIONS = new Set(["-0", "-i", "--ignore-environment", "--null"]);
+const ENV_STANDALONE_OPTIONS = new Set([
+  "-0",
+  "-i",
+  "--block-signal",
+  "--default-signal",
+  "--ignore-environment",
+  "--ignore-signal",
+  "--null",
+]);
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   "-C",
   "-D",

@@ -1285,7 +1285,7 @@ describe("processGatewayAllowlist", () => {
     try {
       fs.writeFileSync(script, "#!/bin/sh\necho approved\n");
       mockAllowlist({
-        segments: [{ resolution: null, argv: ["sh", "script.sh"] }],
+        segments: [{ raw: command, resolution: null, argv: ["sh", "script.sh"] }],
         segmentSatisfiedBy: [],
       });
       mockExactTrust(command);
@@ -1322,7 +1322,9 @@ describe("processGatewayAllowlist", () => {
         try {
           fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
           mockAllowlist({
-            segments: [{ resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] }],
+            segments: [
+              { raw: command, resolution: null, argv: ["/bin/bash", "-lc", "./report.sh"] },
+            ],
             segmentSatisfiedBy: [],
           });
           await run(workdir, script);

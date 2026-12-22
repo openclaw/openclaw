@@ -560,6 +560,7 @@ describe("hardenApprovedExecutionPaths", () => {
       for (const command of [
         "command /bin/sh - -x report",
         "exec /bin/sh - -x report",
+        "echo ok\n/bin/sh - -x report",
         "LANG=C /bin/sh - -x report",
         "LANG=C exec /bin/sh - -x report",
         "LANG=C sh -c 'sh - -x report'",
@@ -572,6 +573,7 @@ describe("hardenApprovedExecutionPaths", () => {
         expect(await shellPlan(command, cwd), command).toEqual(DENIED_RUNTIME_APPROVAL);
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("echo 'ok\n/bin/sh - -x report'", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
@@ -591,6 +593,9 @@ describe("hardenApprovedExecutionPaths", () => {
       }
       for (const command of [
         ["env", "-v", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--ignore-signal", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--block-signal=INT", "-C", "sub", "/bin/sh", "./job.sh"],
+        ["env", "--", "PATH=.", "/bin/sh", "./job.sh"],
         ["env", "env", "-C", "sub", "/bin/sh", "./job.sh"],
         ["./link/../sh", "./job.sh"],
       ]) {
@@ -598,10 +603,21 @@ describe("hardenApprovedExecutionPaths", () => {
           false,
         );
       }
-      const command = ["env", "LANG=C", "/bin/sh", "./job.sh"];
-      expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
-        ok: true,
-        plan: { mutableFileOperand: { argvIndex: 3 } },
+      for (const options of [[], ["--"]]) {
+        const command = ["env", ...options, "LANG=C", "/bin/sh", "./job.sh"];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
+          ok: true,
+          plan: { mutableFileOperand: { argvIndex: 3 + options.length } },
+        });
+      }
+      expect(
+        await buildSystemRunApprovalPlan({
+          command: ["env", "-i", "/bin/sh", "./job.sh"],
+          cwd,
+        }),
+      ).toMatchObject({
+        ok: false,
+        message: expect.stringMatching(/launcher.*direct/i),
       });
     },
   );

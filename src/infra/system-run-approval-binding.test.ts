@@ -563,6 +563,20 @@ describe("mutable file operand binding", () => {
         const launcher = path.join(cwd, "sh");
         fs.writeFileSync(launcher, "# initial", { mode: 0o755 });
         fs.writeFileSync(path.join(cwd, "job.sh"), "# script");
+        fs.writeFileSync(launcher + " ", "# distinct", { mode: 0o755 });
+        const ambiguous = ["env", "LANG=C", "./sh ", "./job.sh", "report"];
+        const ambiguousResolution = await resolveCommandResolutionFromArgv(ambiguous, cwd);
+        expect(
+          (
+            await prepareSystemRunExecutableIdentityBinding({
+              cwd,
+              segments: [
+                { argv: ambiguous, raw: ambiguous.join(" "), resolution: ambiguousResolution },
+              ],
+              shellCommand: false,
+            })
+          ).ok,
+        ).toBe(false);
         const command = "command env LANG=C ./sh ./job.sh report";
         const approval = expectOk(await prepareSystemRunMutableFileApproval({ command, cwd }));
         const argv = ["env", "LANG=C", "./sh", "./job.sh", "report"];

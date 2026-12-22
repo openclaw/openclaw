@@ -345,8 +345,9 @@ In allowlist mode:
 
 `allow-always` saves the inner executable only after safely unwrapping
 `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` or BusyBox/Toybox shell
-applets. Script rules require separate approval by exact path for each
-non-system wrapper. POSIX script prompts offer only **Allow once** and **Deny**
+applets. Approve each non-system wrapper by exact path if it runs. A script
+rule still works when execution drops the wrapper. POSIX script prompts offer
+only **Allow once** and **Deny**
 for special terminators like `-` in `sh - -x report`, blank arguments or
 earlier words resolving to the script. A `PATH` substitute cannot inherit
 a missing script's rule.

@@ -1072,6 +1072,52 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   );
 
   it.skipIf(process.platform === "win32")(
+    "commits only the grants for the launchers and script that run",
+    async () => {
+      const cwd = fixtureDir("launcher-grants-");
+      const launcher = { pattern: executable(cwd, "nice") };
+      const script = { pattern: executable(cwd, "job.sh") };
+      const argv = ["./nice", "/bin/sh", "./job.sh", "report"];
+      const save = (...allowlist: { pattern: string }[]) =>
+        approvalsStore.saveExecApprovals(
+          policy("allowlist", "off", "deny", { main: { allowlist } }),
+        );
+      const invoke = (
+        command: string[],
+        commitExecAuthorization?: typeof commitExecAuthorizationLocked,
+      ) => runLocal({ security: "allowlist", ask: "off", cwd, command, commitExecAuthorization });
+      save(script);
+      const direct = await invoke(argv);
+      expectOk(direct.sendInvokeResult);
+      expect(runArgv(direct.runCommand)).toEqual([
+        fs.realpathSync("/bin/sh"),
+        "./job.sh",
+        "report",
+      ]);
+      const transport = ["/bin/sh", "-c", argv.join(" ")];
+      expect((await invoke(transport)).runCommand).not.toHaveBeenCalled();
+      for (const keep of [script, launcher]) {
+        save(launcher, script);
+        const revoked = await invoke(transport, async (input) => {
+          save(keep);
+          return await commitExecAuthorizationLocked(input);
+        });
+        expectWriteDenied(revoked);
+        expect(revoked.runCommand).not.toHaveBeenCalled();
+      }
+      save(launcher, script);
+      const restored = await invoke(transport);
+      expectOk(restored.sendInvokeResult);
+      expect(runArgv(restored.runCommand)).toEqual(transport);
+      const stored = loadExecApprovals().agents?.main?.allowlist;
+      expect(stored?.map((entry) => entry.lastResolvedPath)).toEqual([
+        launcher.pattern,
+        script.pattern,
+      ]);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "rechecks each direct env launcher and the script after local authorization",
     async () => {
       const cwd = fixtureDir("env-identity-");

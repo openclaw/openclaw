@@ -119,6 +119,7 @@ export async function processGatewayAllowlist(
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
+    enforcePlannedArgv: hostSecurity === "allowlist",
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
