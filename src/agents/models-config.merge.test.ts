@@ -22,6 +22,19 @@ const provider = (overrides: ProviderOverrides = {}): ExistingProviderConfig => 
   models: [model()],
   ...overrides,
 });
+it.each([configUrl, agentUrl])(
+  "keeps an unlisted model's observations on %s only if unchanged",
+  (baseUrl) => {
+    const observed = model({ parameterCount: 7_000_000_000, family: "zai" });
+    const [row] = merge.mergeProviderModels(
+      provider({ models: [observed] }),
+      provider({ baseUrl, models: [] }),
+    ).models;
+    expect(row?.parameterCount).toBe(baseUrl === configUrl ? observed.parameterCount : undefined);
+    expect(row?.family).toBe(baseUrl === configUrl ? observed.family : undefined);
+  },
+);
+
 type Providers = Record<string, ExistingProviderConfig>;
 function mergeSecrets(
   nextProviders: Parameters<typeof merge.mergeWithExistingProviderSecrets>[0]["nextProviders"],

@@ -6,6 +6,7 @@ import { canAccess } from "../../infra/path-existence.js";
 import type { ModelRequestHeaders } from "../../llm/types.js";
 import { planEffectiveModelCatalogRows } from "../../model-catalog/index.js";
 import { buildEffectiveManifestProviderConfig } from "../../plugins/provider-catalog.js";
+import { modelTransportRoutesMatch } from "../model-compat-catalog.js";
 import { mergeProviderModels, type ProviderModelCatalog } from "../models-config.merge.js";
 import { loadPersistedPluginModelCatalogs } from "../plugin-model-catalog-execution.js";
 import type { PersistedPluginModelCatalog } from "../plugin-model-catalog-read.types.js";
@@ -190,8 +191,12 @@ export function projectProviderRequestConfig(config: {
  */
 export function readGeneratedPluginModelCatalogProviders<
   T extends {
+    api?: string;
+    baseUrl?: string;
     models?: readonly {
       id: string;
+      api?: string;
+      baseUrl?: string;
       cost?: unknown;
       inference?: { chat?: boolean };
       compat?: ModelCompatConfig;
@@ -227,6 +232,18 @@ export function readGeneratedPluginModelCatalogProviders<
           return model;
         }
         const { api: _api, baseUrl: _baseUrl, headers: _headers, ...metadata } = catalogModel;
+        // Keep the saved endpoint's sizing facts when refreshing its description by ID.
+        // A different host can serve a smaller or larger model under the same name.
+        if (
+          (metadata.parameterCount !== undefined || metadata.family !== undefined) &&
+          !modelTransportRoutesMatch(row, {
+            api: model.api ?? provider.api,
+            baseUrl: model.baseUrl ?? provider.baseUrl,
+          })
+        ) {
+          delete metadata.parameterCount;
+          delete metadata.family;
+        }
         const { inference: discoveredInference, ...discovered } = model;
         // A declared non-chat kind is listing evidence; weak "unlikely" evidence yields to the row.
         const inference = discoveredInference?.chat === false ? discoveredInference : row.inference;
