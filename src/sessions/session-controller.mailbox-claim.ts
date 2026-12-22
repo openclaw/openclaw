@@ -141,6 +141,7 @@ export function releaseSessionControllerClaim(claim: SessionControllerMailboxCla
           input.reject = undefined;
           input.claim = undefined;
           input.phase = "waiting";
+          mailbox.personStreak = claim.personStreakBefore ?? mailbox.personStreak;
         } else {
           retireSessionControllerInput(input);
         }

@@ -9,6 +9,7 @@ import { clearFollowupQueue } from "../auto-reply/reply/queue/state.js";
 import { ownedTranscriptWriteContext } from "../config/sessions/transcript-write-context-store.js";
 import { decideTurnGrant } from "../gateway/operator-admission.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { beginGatewayRestartSignalAdmission } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -490,6 +491,55 @@ describe("controller mailbox scheduling", () => {
         },
       );
       expect(order.at(-1)).toBe("result 1");
+    });
+
+    it("does not count a turn that was put back before it started", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = queueTask(order, "result");
+      const putBack = reserveSource();
+      putBack.fromPerson = true;
+      const first = claimSessionControllerTask(putBack, () => {});
+      const people = [2, 3, 4, 5].map((index) => queueTask(order, `person ${index}`));
+      active.complete();
+      const claim = await first;
+      expect(deferSessionControllerClaimBeforeExecution(claim)).toBe(true);
+      // The turn asks again before the queue picks the next one, as a refused start does.
+      const release = releaseClaim(claim);
+      const again = claimSessionControllerTask(putBack, () => order.push("person 1")).then(
+        async (retried) => {
+          retireSessionControllerInput(putBack);
+          await releaseClaim(retried);
+        },
+      );
+      await Promise.all([release, again, result.done, ...people.map((person) => person.done)]);
+      expect(order).toEqual(["person 1", "person 2", "person 3", "person 4", "person 5", "result"]);
+    });
+
+    it("leaves everything waiting while a restart begins and picks again if it is called off", async () => {
+      const active = activeOperation("running-turn");
+      const order: string[] = [];
+      const result = source("result");
+      const dispatch = async (run: typeof result) => {
+        order.push(run.prompt);
+      };
+      const settings = { mode: "followup" as const, debounceMs: 0 };
+      expect(enqueueFollowupRun(key, result, settings, "none", dispatch)).toBe(true);
+      ownedInputs.push(result.controllerInput!);
+      const person = queueTask(order, "person");
+      const restart = beginGatewayRestartSignalAdmission();
+      assert(restart);
+      try {
+        active.complete();
+        await new Promise((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(order).toEqual([]);
+      } finally {
+        restart.rollback();
+      }
+      await vi.waitFor(() => expect(order).toEqual(["person", "result"]));
+      await person.done;
     });
   });
 

@@ -585,6 +585,8 @@ export type SessionControllerMailboxClaim = {
   released: boolean;
   releaseRequested?: boolean;
   retryBeforeExecution?: boolean;
+  /** The mailbox's `personStreak` before this claim, restored when its turn is put back. */
+  personStreakBefore?: number;
 };
 
 export type SessionControllerMailbox = {

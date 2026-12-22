@@ -21,6 +21,7 @@ import {
   isGatewayRestartDrainError,
   isGatewayRestartDraining,
   runWithGatewayDetachedWorkContinuation,
+  waitForGatewayRestartFenceSettlement,
 } from "../process/gateway-work-admission.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -122,7 +123,14 @@ function selectNextInTurnOrder(
   const unknownBefore = eligible
     .slice(0, index)
     .some((input) => input.phase === "preparing" && input.fromPerson === undefined);
-  if (head?.phase !== "waiting" || !person || !canStart(person) || unknownBefore) {
+  if (
+    head?.phase !== "waiting" ||
+    !person ||
+    !canStart(person) ||
+    unknownBefore ||
+    // A restart holds the head back; nobody passes it into a turn that would be stopped.
+    isGatewayRestartDraining()
+  ) {
     return head;
   }
   if (mailbox.personStreak >= 5) {
@@ -177,7 +185,15 @@ function selectSessionControllerMailbox(
     return undefined;
   }
   if (!first.ready && !first.task && isGatewayRestartDraining()) {
+    const resume = mailbox.dispatchEnabled;
     mailbox.dispatchEnabled = false;
+    // A restart can still be called off; then this mailbox picks again by itself.
+    void waitForGatewayRestartFenceSettlement().then(() => {
+      if (!isGatewayRestartDraining()) {
+        mailbox.dispatchEnabled ||= resume;
+        mailbox.wake();
+      }
+    });
     mailbox.selectionRefusal = { reason: "gateway-draining", input: first };
     return undefined;
   }
@@ -371,6 +387,7 @@ function claimSessionControllerMailboxSelection(
     (input) => !input.fromPerson && input.phase === "waiting" && !inputs.includes(input),
   );
   const people = inputs.filter((input) => input.fromPerson).length;
+  claim.personStreakBefore = mailbox.personStreak;
   mailbox.personStreak = people && otherWaits ? mailbox.personStreak + people : 0;
   if (mailbox.priority === first) {
     mailbox.priority = undefined;
