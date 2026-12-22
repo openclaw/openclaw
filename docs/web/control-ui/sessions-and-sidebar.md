@@ -176,13 +176,14 @@ the owner choice.
 - **System sessions** shows internal GitHub publication records.
 - The filter button shows a dot when **Status** is not Active.
 
-**Zones.** With **Custom groups**, the list has **Pinned**, custom groups (the
-session `category`), **Other** (ungrouped chats), **Groups** (group and room
-conversations), and **Coding** (worktree or exec-node sessions, which show a
-`repo · branch` line and the node host, ACP harness sessions, and external CLI
-catalogs). Coding starts collapsed. **Project** buckets by repository or workspace
-checkout, **Person** by owner, and **None** shows one flat list. The main session is
-under Home.
+**Zones.** With **Custom groups**, unassigned chats, including coding chats,
+appear in **Other**. Pins, custom groups, group conversations and CLI catalogs
+stay separate. **Project** groups by checkout, **Person** by owner, and **None**
+shows a flat list. **Home** opens the main session.
+
+In **Other**, even without its heading, **Show more** flags hidden activity and
+attention while connected. Saved **Coding** chats remain accessible offline
+after upgrading. Reconnect for more.
 
 **Custom groups.** The **+** in a group header starts a session in that group. The group
 menu offers **New session defaults** (working directory and Local or Worktree),
