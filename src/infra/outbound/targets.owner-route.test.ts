@@ -99,6 +99,21 @@ it("keeps a Telegram direct owner when the remembered Twitch allowFrom is only a
   ).toMatchObject({ channel: "telegram", to: "telegram:987654321", chatType: "direct" });
 });
 
+it("does not promote a later Telegram allowFrom entry when the first is not direct", async () => {
+  const cfg: OpenClawConfig = {
+    channels: {
+      telegram: {
+        botToken: "telegram-token",
+        allowFrom: ["accessGroup:operators", "987654321"],
+      },
+    },
+  };
+  setActivePluginRegistry(telegramRegistry);
+  expect(
+    await resolveProactiveDeliveryTargetWithSessionRoute({ cfg, agentId: "main" }),
+  ).toMatchObject({ channel: "none", reason: "no-route" });
+});
+
 it("reports a scoped Telegram owner's heartbeat ready in the Gateway status summary", async () => {
   await withOpenClawTestState({ prefix: "heartbeat-owner-status-" }, async (state) => {
     const cfg: OpenClawConfig = {
