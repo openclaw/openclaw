@@ -16,6 +16,7 @@ import {
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateVideoRuntime } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { testVideoGenerationDeadlines } from "../test-support/video-generation-deadline.test-support.js";
 import plugin from "./index.js";
@@ -120,6 +121,41 @@ it("registers media-only API-key onboarding alongside video generation", async (
     flagName: "--runway-api-key",
     envVar: "RUNWAYML_API_SECRET",
   });
+});
+
+it.each([
+  ["veo3.1", "imageToVideo", false, false],
+  ["veo3.1_fast", "imageToVideo", false, false],
+  ["veo3.1", "generate", false, false],
+  ["veo3.1_fast", "generate", false, false],
+  ["veo3.1", "generate", true, true],
+  ["veo3.1_fast", "imageToVideo", undefined, undefined],
+  ["veo3", "imageToVideo", false, undefined],
+  ["gen4.5", "imageToVideo", false, undefined],
+] as const)("submits %s %s with audio %s", async (model, mode, audio, expectedAudio) => {
+  mockSuccessfulTask();
+  const result = await generateVideoRuntime(
+    {
+      cfg: {},
+      prompt,
+      modelOverride: `runway/${model}`,
+      durationSeconds: model === "veo3" ? 8 : 4,
+      audio,
+      ...(mode === "imageToVideo"
+        ? { inputImages: [{ url: "https://example.com/frame.png" }] }
+        : {}),
+    },
+    { getProvider: () => provider, listProviders: () => [provider], getProviderEnvVars: () => [] },
+  );
+  const { body } = requireFirstPostJsonRecordRequest(postJsonRequestMock, "Runway");
+  if (expectedAudio === undefined) {
+    expect(body).not.toHaveProperty("audio");
+  } else {
+    expect(body).toMatchObject({ audio: expectedAudio });
+  }
+  expect(result.ignoredOverrides).toEqual(
+    audio !== undefined && expectedAudio === undefined ? [{ key: "audio", value: audio }] : [],
+  );
 });
 
 it.each<[string, Request, Record<string, unknown>]>([

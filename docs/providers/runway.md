@@ -53,6 +53,11 @@ For `veo3.1` and `veo3.1_fast`, OpenClaw defaults to 4 seconds and accepts
 4, 6, or 8 seconds. It rounds fractional durations before checking them, so a
 request for 5.9 seconds becomes 6 seconds.
 
+For both models, set `audio: false` in `video_generate` to request video without
+audio, with or without a reference image. `audio: true` requests audio; omitting
+it keeps Runway’s default of generating audio. Audio inclusion affects pricing
+([Runway request schema](https://docs.dev.runwayml.com/openapi.json), checked December 20, 2026).
+
 OpenClaw also recognizes the legacy `veo3` setting, which defaults to 8 seconds
 and accepts only 8. For new requests, use a model in
 [Runway's current catalog](https://docs.dev.runwayml.com/guides/models/).

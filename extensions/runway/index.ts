@@ -44,7 +44,8 @@ type RunwayTaskDetailResponse = {
 
 type RunwaySourceAsset = Pick<VideoGenerationSourceAsset, "buffer" | "mimeType" | "url">;
 
-const VEO_MODELS = new Set(["veo3.1", "veo3.1_fast", "veo3"]);
+const VEO_31_MODELS = new Set(["veo3.1", "veo3.1_fast"]);
+const VEO_MODELS = new Set([...VEO_31_MODELS, "veo3"]);
 const VEO_31_DURATION_SECONDS = new Set([4, 6, 8]);
 const TEXT_ONLY_MODELS = new Set(["gen4.5", ...VEO_MODELS]);
 const IMAGE_MODELS = new Set(["gen4.5", "gen4_turbo", "gen3a_turbo", ...VEO_MODELS]);
@@ -62,6 +63,16 @@ const VEO_CAPABILITIES = {
   generate: GENERATE_CAPABILITIES,
   imageToVideo: { ...GENERATE_CAPABILITIES, enabled: true, maxInputImages: 1 },
 };
+
+function resolveVeoCapabilities(model: string) {
+  if (!VEO_31_MODELS.has(model)) {
+    return VEO_CAPABILITIES;
+  }
+  return {
+    generate: { ...VEO_CAPABILITIES.generate, supportsAudio: true },
+    imageToVideo: { ...VEO_CAPABILITIES.imageToVideo, supportsAudio: true },
+  };
+}
 
 const IMAGE_CAPABILITIES = {
   ...VEO_CAPABILITIES.imageToVideo,
@@ -188,6 +199,7 @@ function buildCreateBody(
       ...(imageToVideo ? { promptImage } : {}),
       ratio,
       duration,
+      ...(VEO_31_MODELS.has(model) && typeof req.audio === "boolean" ? { audio: req.audio } : {}),
     };
   }
 
@@ -267,12 +279,15 @@ export default definePluginEntry({
         ...Object.fromEntries(
           Array.from(VEO_MODELS, (model) => [
             model,
-            { modes: ["generate", "imageToVideo"] as const, capabilities: VEO_CAPABILITIES },
+            {
+              modes: ["generate", "imageToVideo"] as const,
+              capabilities: resolveVeoCapabilities(model),
+            },
           ]),
         ),
       },
       resolveModelCapabilities: ({ model }) =>
-        VEO_MODELS.has(model) ? VEO_CAPABILITIES : undefined,
+        VEO_MODELS.has(model) ? resolveVeoCapabilities(model) : undefined,
       capabilities: {
         generate: GENERATE_CAPABILITIES,
         imageToVideo: IMAGE_CAPABILITIES,
