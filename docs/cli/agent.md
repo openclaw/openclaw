@@ -104,6 +104,8 @@ openclaw agent exec "Inspect this repository" \
 
 The timeout defaults to `agents.defaults.timeoutSeconds` (48 hours unless configured) per model attempt, the same deadline as `agent --local`, Gateway turns, and cron, with a fresh budget for each configured fallback. A successful run exits `0`, any model or result error exits `1`, and a timeout exits `2`. Failure includes `meta.error`, aborted runs, exhausted model fallbacks, an error stop reason, and any error payload.
 
+If a one-shot run finishes its answer while a background command is still running, OpenClaw waits for the command. At the deadline it stops any unfinished command, prints the answer with a note that results are missing, and retains the timeout status.
+
 A tool-free recovery summary after a non-visible output-limit stop still exits `1`: the summary and warning remain visible, but `meta.error.kind` is `incomplete_turn` and the recorded stop reason remains `length`. Summary recovery after a normally completed turn remains successful.
 
 `SIGINT` and `SIGTERM` cancel the run and wait for owned cleanup before exiting with

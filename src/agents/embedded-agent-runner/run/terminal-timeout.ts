@@ -75,7 +75,13 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         : "Request timed out before a response was generated: the run reached its " +
           `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
           "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
-  const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
+  const { answeredBeforeCommandTimeout } = input.terminalPrepared;
+  const timeoutText =
+    input.attempt.promptTimeoutOutcome?.message?.trim() ||
+    (answeredBeforeCommandTimeout
+      ? `The run reached its ${formatDurationHuman(input.runParams.timeoutMs)} limit before all commands finished, so the answer does not include their results. ` +
+        "Check the current state before running them again. To wait longer, raise `--timeout <seconds>`."
+      : defaultTimeoutText);
   if (timeoutText === SILENT_MODEL_TEXT) {
     log.warn(
       `model idle timeout ended the run (run limit ${formatDurationHuman(input.runParams.timeoutMs)}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`,
@@ -85,7 +91,9 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
     input.attempt.promptTimeoutOutcome?.livenessState ??
     resolveRunLivenessState({
       payloadCount:
-        unfinishedWorkTimeout || input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
+        unfinishedWorkTimeout ||
+        answeredBeforeCommandTimeout ||
+        input.terminalPrepared.hasPartialAssistantTextAfterPromptTimeout
           ? 0
           : (input.terminalPrepared.payloads?.length ?? 0),
       aborted: false,
