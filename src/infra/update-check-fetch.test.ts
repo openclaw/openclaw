@@ -330,3 +330,60 @@ it("rejects an ambiguous hexadecimal receipt prefix without interpreting it as a
       upstreamSource: "tracking",
     });
   }));
+
+async function temporaryObjectFiles(root: string) {
+  const objects = path.join(root, ".git", "objects");
+  const names = [
+    ...(await fs.readdir(objects)),
+    ...(await fs.readdir(path.join(objects, "pack"))).map((name) => `pack/${name}`),
+  ];
+  return names.filter((name) => /(?:^|\/)tmp_/u.test(name));
+}
+
+it.skipIf(process.platform === "win32")(
+  "leaves no partial pack behind when a slow fetch times out",
+  withRemote(async (source, receiver) => {
+    await git(source, "clone", "--quiet", pathToFileURL(source).href, receiver);
+    await fs.writeFile(path.join(source, "payload.bin"), randomBytes(4 * 1024 * 1024));
+    await git(source, "add", "payload.bin");
+    await commit(source, "large payload");
+    const upstreamSha = await git(source, "rev-parse", "HEAD");
+    const stall = path.join(path.dirname(source), "stall-upload-pack");
+    const stalled = path.join(path.dirname(source), "stalled");
+    await fs.writeFile(
+      stall,
+      [
+        "#!/bin/sh",
+        'git-upload-pack "$@" | python3 -c \'',
+        "import os, signal",
+        "n = 0",
+        "while True:",
+        "    b = os.read(0, 65536)",
+        "    if not b: break",
+        "    v = memoryview(b)",
+        "    while v: v = v[os.write(1, v):]",
+        "    n += len(b)",
+        "    if n > 1048576:",
+        `        open(${JSON.stringify(stalled)}, "w").close()`,
+        "        signal.pause()",
+        "'",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    await git(receiver, "config", "fetch.unpackLimit", "1");
+    await git(receiver, "config", "remote.origin.uploadpack", stall);
+
+    expect((await inspect(receiver, { timeoutMs: 3000 })).git).toMatchObject(failedFetch);
+    await expect(fs.stat(stalled)).resolves.toBeTruthy();
+    expect(await temporaryObjectFiles(receiver)).toEqual([]);
+
+    await git(receiver, "config", "--unset", "remote.origin.uploadpack");
+    expect((await inspect(receiver, { timeoutMs: 5000 })).git).toMatchObject({
+      upstreamSha,
+      ...oneBehind,
+    });
+    expect(await temporaryObjectFiles(receiver)).toEqual([]);
+    expect(await git(receiver, "cat-file", "-t", `${upstreamSha}:payload.bin`)).toBe("blob");
+  }),
+);
