@@ -90,7 +90,6 @@ function formatNumberedOptions(
   );
 }
 
-/** Repeats the choices of a single question that only accepts its listed options. */
 export function formatFixedQuestionChoices(
   questions: readonly AgentHarnessUserInputQuestion[],
   formatText: (text: string) => string = (text) => text,
@@ -100,7 +99,7 @@ export function formatFixedQuestionChoices(
     return undefined;
   }
   return [
-    "Choose one of these options:",
+    question.multiSelect ? "Choose from these options:" : "Choose one of these options:",
     "",
     ...formatNumberedOptions(question, formatText),
     "",
@@ -243,7 +242,9 @@ function questionReplyGuidance(questions: readonly AgentHarnessUserInputQuestion
     return "Reply with your answer.";
   }
   if (question.multiSelect) {
-    return "Reply with comma-separated option numbers or text, or your own answer.";
+    return question.isOther
+      ? "Reply with comma-separated option numbers or text, or your own answer."
+      : "Reply with comma-separated option numbers or text.";
   }
   return question.isOther
     ? "Reply with the number, the option text, or your own answer."

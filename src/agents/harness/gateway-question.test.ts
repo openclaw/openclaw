@@ -210,6 +210,11 @@ describe("gateway harness questions", () => {
       [fixedChoice],
       "Choose one of these options:\n\n1. I\u2019ve finished\n2. Decline - Skip this step\n\nReply with the number or option text.",
     ],
+    [
+      "one fixed-choice question that takes several answers",
+      [{ ...fixedChoice, multiSelect: true }],
+      "Choose from these options:\n\n1. I\u2019ve finished\n2. Decline - Skip this step\n\nReply with comma-separated option numbers or text.",
+    ],
     ["a question that accepts other answers", [{ ...fixedChoice, isOther: true }], undefined],
     ["several questions", [fixedChoice, { ...fixedChoice, id: "second" }], undefined],
   ])("reports the choices of %s after a rejected channel answer", async (_name, asked, choices) => {
