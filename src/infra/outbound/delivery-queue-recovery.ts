@@ -16,6 +16,7 @@ import {
   getErrnoCode,
   isAmbiguousDeliveryTransportError,
   isDeliveryRecoveryRetryEligible,
+  isDeliveryWaitingForConnection,
   isProvenDeliveryNotSentError,
   resolveDeliveryRecoveryDeadlineMs,
   type DeliveryRecoveryDrainDecision,
@@ -25,11 +26,10 @@ import { formatErrorMessage } from "../errors.js";
 import { resolveOutboundChannelMessageAdapter } from "./channel-resolution.js";
 import { prepareDeferredDeliveryAdmission } from "./deferred-delivery-admission.js";
 import type { DeliverOutboundPayloadsParams } from "./deliver-contracts.js";
-import { OUTBOUND_DELIVERY_LOG_SCOPE } from "./deliver-log.js";
-import { buildPayloadSummary } from "./deliver-payload.js";
 import {
   createQueuedDeliveryOwner,
   findTerminalBatchRejection,
+  isProvenBatchNotSent,
   persistQueuedPostSendState,
   type QueuedPostSendState,
   type QueuedDeliveryOwner,
@@ -68,6 +68,11 @@ import {
   reconcileUnknownQueuedDelivery,
 } from "./delivery-queue-reconciliation.js";
 import { recoveryCoordinator, recoveryLaneKey } from "./delivery-queue-recovery-coordinator.js";
+import {
+  emitRecoveredMessageSentEvents,
+  type IndexedMessageSentEvent,
+  emitRecoveredTerminalEvents,
+} from "./delivery-queue-recovery-events.js";
 import { buildRecoveryDeliverParams } from "./delivery-queue-recovery-params.js";
 import {
   canReplayAmbiguousFinalText,
@@ -92,14 +97,15 @@ import {
 } from "./delivery-queue-storage.js";
 import { commitRecoveredVisibleMessages } from "./delivery-queue-transcript.js";
 import type { DeliveryFailureSettlement } from "./delivery-queue-types.js";
-import { createOutboundMessageSentEmitter, type MessageSentEvent } from "./message-sent-hook.js";
 import {
   completedOutboundAuditTerminals,
   emitOutboundAuditTerminals,
   failedOutboundAuditTerminals,
   uniformOutboundAuditTerminals,
 } from "./outbound-audit.js";
-import { acceptedPreparedOutboundEntries, preparedOutboundPayloads } from "./prepared-batch.js";
+import { preparedOutboundPayloads } from "./prepared-batch.js";
+
+const CONNECTION_RETRY_DELAY_MS = 30_000;
 
 export const withActiveDeliveryClaim = recoveryCoordinator.withClaim;
 
@@ -135,81 +141,6 @@ type EntryRecoveryOptions = RecoveryOptions & {
   ) => void;
   onAttemptFailed?: (error: OutboundDeliveryError) => void;
 };
-
-function emitRecoveredMessageSentEvents(
-  entry: QueuedDelivery,
-  events: readonly MessageSentEvent[],
-): void {
-  const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE);
-  for (const event of events) {
-    emitMessageSent(event);
-  }
-}
-
-type IndexedMessageSentEvent = {
-  sourceIndex: number;
-  event: MessageSentEvent;
-};
-
-function emitRecoveredTerminalEvents(
-  entry: QueuedDelivery,
-  outcome:
-    | { result: OutboundDeliveryResult }
-    | { error: string; collected?: readonly IndexedMessageSentEvent[] },
-): void {
-  if (entry.legacyPreparedContentUnavailable) {
-    return;
-  }
-  // Rendering can suppress an accepted payload before later payloads settle.
-  // Source indices keep a gap from duplicating or misattributing events.
-  const collectedBySourceIndex =
-    "error" in outcome
-      ? new Map(
-          (outcome.collected ?? []).map(({ sourceIndex, event }) => [sourceIndex, event] as const),
-        )
-      : undefined;
-  const preparedEntries = acceptedPreparedOutboundEntries(entry.preparedBatch);
-  let messageIds: readonly (string | undefined)[] = [];
-  if ("result" in outcome) {
-    if (preparedEntries.length === 0) {
-      return;
-    }
-    const { result } = outcome;
-    const receiptMessageIds = result.receipt?.parts.length
-      ? result.receipt.parts
-          .toSorted((left, right) => left.index - right.index)
-          .map((part) => part.platformMessageId)
-      : result.receipt?.platformMessageIds;
-    messageIds =
-      preparedEntries.length === 1
-        ? [result.messageId || receiptMessageIds?.[0]]
-        : receiptMessageIds?.length === preparedEntries.length
-          ? receiptMessageIds
-          : [];
-  }
-  emitRecoveredMessageSentEvents(
-    entry,
-    preparedEntries.map((prepared, index) => {
-      const summary = buildPayloadSummary(prepared.payload);
-      const content = summary.hookContent ?? summary.text;
-      if ("error" in outcome) {
-        return (
-          collectedBySourceIndex?.get(prepared.sourceIndex) ?? {
-            success: false,
-            content,
-            error: outcome.error,
-          }
-        );
-      }
-      const messageId = messageIds[index];
-      const event: MessageSentEvent = { success: true, content };
-      if (messageId) {
-        event.messageId = messageId;
-      }
-      return event;
-    }),
-  );
-}
 
 function emitQueuedAuditTerminals(
   entry: QueuedDelivery,
@@ -519,7 +450,7 @@ async function drainQueuedEntry(
   opts: EntryRecoveryOptions,
   stateContext: DeliveryQueueStateContext,
   internalDeliver?: InternalRecoveryDeliver,
-): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped"> {
+): Promise<"recovered" | "failed" | "moved-to-failed" | "already-gone" | "stopped" | "deferred"> {
   const { entry } = opts;
   const deliver: DeliverFn = internalDeliver
     ? (params) => internalDeliver(params, stateContext)
@@ -872,18 +803,6 @@ async function drainQueuedEntry(
     opts.onDelivered?.(results, payloadOutcomes);
     return "recovered";
   } catch (err) {
-    if (isOutboundDeliveryAdmissionClosedError(err)) {
-      await restoreDeliveryAttemptBeforeDispatch(
-        entry,
-        reservation.attemptCount,
-        opts.stateDir,
-        producerClaimId,
-        stateContext,
-      );
-      return "stopped";
-    }
-    const errMsg = formatErrorMessage(err);
-    opts.onFailed?.(entry, errMsg);
     if (isOutboundDeliveryError(err)) {
       if (err.results.length > 0) {
         deliveredResults = [...err.results];
@@ -892,11 +811,34 @@ async function drainQueuedEntry(
         collectPayloadOutcome(outcome);
       }
     }
-    recordAttemptError(err);
     const hasSendEvidence =
       deliveredResults.length > 0 ||
       postSendState !== undefined ||
       (isOutboundDeliveryError(err) && err.sentBeforeError);
+    const stopped = isOutboundDeliveryAdmissionClosedError(err);
+    if (
+      stopped ||
+      (entry.completionRetention !== "permanent" &&
+        !hasSendEvidence &&
+        owner.custody === "held" &&
+        isProvenBatchNotSent(err, payloadOutcomes, isDeliveryWaitingForConnection))
+    ) {
+      await restoreDeliveryAttemptBeforeDispatch(
+        stopped ? entry : { ...entry, connectionRetryAt: Date.now() + CONNECTION_RETRY_DELAY_MS },
+        reservation.attemptCount,
+        opts.stateDir,
+        producerClaimId,
+        stateContext,
+      );
+      if (stopped) {
+        return "stopped";
+      }
+      opts.log.info(`Delivery entry ${entry.id} deferred until the channel connects`);
+      return "deferred";
+    }
+    const errMsg = formatErrorMessage(err);
+    opts.onFailed?.(entry, errMsg);
+    recordAttemptError(err);
     if (hasSendEvidence) {
       // A rejected batch can still contain successful earlier sends. Preserve
       // that concrete evidence so reconnect recovery never replays the batch.
@@ -1142,6 +1084,9 @@ async function processQueuedRecovery(
     stateContext,
     internalDeliver,
   );
+  if (result === "deferred" && context.kind === "startup") {
+    context.summary.deferredBackoff += 1;
+  }
   return result === "stopped" ? "stop" : "continue";
 }
 

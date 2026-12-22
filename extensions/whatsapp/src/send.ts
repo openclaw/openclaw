@@ -50,7 +50,10 @@ function requireOutboundActiveWebListener(params: { cfg: OpenClawConfig; account
     const cause = new Error(
       `No active WhatsApp Web listener (account: ${resolvedAccountId}). Start the gateway, then link WhatsApp with: ${formatCliCommand(`openclaw channels login --channel whatsapp --account ${resolvedAccountId}`)}.`,
     );
-    throw new PlatformMessageNotDispatchedError(cause.message, { cause });
+    throw new PlatformMessageNotDispatchedError(cause.message, {
+      cause,
+      retryable: "when_connected",
+    });
   }
   return { accountId: resolvedAccountId, listener };
 }
