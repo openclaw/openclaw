@@ -165,37 +165,37 @@ describe("waitForDescendantSubagentSummary", () => {
   });
 
   it("waits for a queued descendant's successor to produce the synthesis", async () => {
+    vi.useFakeTimers();
     let descendants = [createDescendantRun({ runId: "queued-run", active: true })];
     let parentReply = "on it";
     listRuns.mockImplementation(async () => descendants);
     latestReply.mockImplementation(async () => parentReply);
     callGateway.mockImplementation(async (request) => {
       if ((request.params as { runId: string }).runId === "queued-run") {
+        setTimeout(() => {
+          descendants = [createDescendantRun({ runId: "successor-run", active: true })];
+        }, 0);
         return { status: "pending", timeoutPhase: "queue", providerStarted: false };
       }
       descendants = [];
       parentReply = "The successor completed the report.";
       return { status: "ok" };
     });
-    const completion = setTimeout(() => {
-      descendants = [createDescendantRun({ runId: "successor-run", active: true })];
-    }, 0);
 
-    try {
-      const result = await waitSummary({
+    const result = await resolveAfterAdvancingTimers(
+      waitSummary({
         sessionKey: "test-session",
         initialReply: parentReply,
         timeoutMs: 300,
         observedActiveDescendants: undefined,
-      });
+      }),
+      300,
+    );
 
-      expect(result).toBe("The successor completed the report.");
-      expect(
-        callGateway.mock.calls.map(([request]) => (request.params as { runId: string }).runId),
-      ).toEqual(["queued-run", "successor-run"]);
-    } finally {
-      clearTimeout(completion);
-    }
+    expect(result).toBe("The successor completed the report.");
+    expect(
+      callGateway.mock.calls.map(([request]) => (request.params as { runId: string }).runId),
+    ).toEqual(["queued-run", "successor-run"]);
   });
 
   it.each(["on it\n\nMEDIA:/workspace/report.png", "HEARTBEAT_OK"])(
