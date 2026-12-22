@@ -5,7 +5,7 @@ import { ROOT_VALUE_FLAGS } from "../../cli-root-options.mjs";
 import { GATEWAY_RUN_VALUE_FLAGS } from "../../gateway-run-argv.mjs";
 import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../../gateway-shutdown-budget.mjs";
 import { ignoreMissingPath } from "../infra/errno.js";
-import { LAUNCHER_CONFIG_URL } from "./launcher-config.generated.js";
+import { LAUNCHER_CONFIG_BROTLI } from "./launcher-config.generated.js";
 import { LEGACY_ROLLBACK_SOURCE } from "./legacy-rollback-source.js";
 import { LINK_SOURCE } from "./link-source.js";
 import { MANIFEST_RESTORE_SOURCE } from "./rollback-source.js";
@@ -20,6 +20,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fork, spawn } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { brotliDecompressSync } from "node:zlib";
 
 const prefix = path.dirname(fileURLToPath(import.meta.url));
 // A first-conversion fallback may still be a checkout/global package with its own forwarder.
@@ -193,8 +194,7 @@ if (!gatewayRun) {
     try { const next = process.execve && fs.readFileSync(self, "utf8"); if (next && next !== loaded) process.execve(process.execPath, [process.execPath, ...process.execArgv, self, ...(next.includes("--launcher-exited-ago=") ? ["--launcher-exited-ago=" + (performance.now() - childExitedAt)] : []), ...args]); }
     catch (error) { console.error("openclaw: launcher reload skipped: " + error.message); }
     finishSwitch();
-    // Loaded lazily: only a Gateway run needs the embedded resolver.
-    selection ??= await import(${JSON.stringify(LAUNCHER_CONFIG_URL)})
+    selection ??= await import("data:text/javascript;base64," + brotliDecompressSync(Buffer.from(${JSON.stringify(LAUNCHER_CONFIG_BROTLI)}, "base64")).toString("base64"))
       .then(({ run }) => run() ?? false)
       .catch(() => false);
     const owned = readOwnTrial();

@@ -6,6 +6,7 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Script } from "node:vm";
+import { brotliCompressSync } from "node:zlib";
 import { buildSync } from "esbuild";
 import JSON5 from "json5";
 import { format } from "oxfmt";
@@ -31,7 +32,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const FORMAT_OPTIONS = JSON5.parse(
   fs.readFileSync(new URL("../.oxfmtrc.jsonc", import.meta.url), "utf8"),
 );
-/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url"} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
+/** @type {({entry: string, output: string, constant: string, platform: import("esbuild").Platform, encoding?: "data-url" | "brotli"} & ({program: true, exportName?: string} | {program?: false, exportName: string}))[]} */
 const ASSETS = [
   {
     entry: "src/shared/provider-rejection-text.ts",
@@ -71,9 +72,9 @@ const ASSETS = [
   {
     entry: "src/update/launcher-config.ts",
     output: "src/update/launcher-config.generated.ts",
-    constant: "LAUNCHER_CONFIG_URL",
+    constant: "LAUNCHER_CONFIG_BROTLI",
     platform: "node",
-    encoding: "data-url",
+    encoding: "brotli",
     program: true,
     exportName: "resolveLauncherConfig",
   },
@@ -157,7 +158,9 @@ async function generateRuntimeScriptAssets(rootDir = ROOT) {
     const value =
       asset.encoding === "data-url"
         ? `data:text/javascript;base64,${Buffer.from(program).toString("base64")}`
-        : program;
+        : asset.encoding === "brotli"
+          ? brotliCompressSync(Buffer.from(program)).toString("base64")
+          : program;
     programs.set(asset.output, program);
     return {
       outputPath: asset.output,

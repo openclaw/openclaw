@@ -665,6 +665,15 @@ describe("resident update launcher", () => {
         config: path.join(state, ".openclaw", "openclaw.json"),
       };
       await writeTrial(trial, prefix);
+      if (selector === "home") {
+        const dir = path.join(state, "other", ".openclaw");
+        await fs.mkdir(dir, { recursive: true });
+        await fs.writeFile(path.join(dir, "openclaw.json"), '{$include: "settings.json5"}');
+        await fs.writeFile(
+          path.join(dir, "settings.json5"),
+          '{env: {vars: {MY_CACHE: "${HOME}/cache"}}}',
+        );
+      }
       const args =
         selector === "profile" ? ["--profile", "other", "gateway", "run"] : ["gateway", "run"];
       const run = start(launcher, args, undefined, {
