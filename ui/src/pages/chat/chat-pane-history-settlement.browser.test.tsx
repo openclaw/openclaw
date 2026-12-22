@@ -8,6 +8,7 @@ import {
   createGatewayBrowserClientFixture,
   createInitializationContext,
 } from "./chat-application-context.test-support.ts";
+import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import {
   connectPaneTestView,
@@ -62,6 +63,8 @@ it("fills an initially short transcript when its first geometry settles without 
   await expect.poll(() => pane.transcript.isPositionSettled).toBe(true);
   expect(root.scrollHeight).toBeLessThanOrEqual(root.clientHeight);
   await expect.poll(() => historyRequest.mock.calls.length).toBe(1);
+  // Keep the page pending until the lazy prepend module is ready, even on a cold Vite server.
+  await loadOlderHistoryPage();
   expect(state.chatMessages).toEqual(messages.slice(2));
   olderPage.resolve({ messages: messages.slice(0, 2), hasMore: false, totalMessages: 4 });
   await expect.poll(() => state.chatMessages).toEqual(messages);
