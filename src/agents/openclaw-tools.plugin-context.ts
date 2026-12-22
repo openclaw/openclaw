@@ -60,7 +60,7 @@ export type OpenClawPluginToolOptions = Pick<
   | "allowLocalBrowserLoopback"
   | "assertLocalBrowserLoopbackCurrent"
   | "sandboxed"
-  | "sandboxWorkspaceWriteAllowed"
+  | "sandboxWorkspace"
   | "allowGatewaySubagentBinding"
   | "toolBindings"
   | "sandbox"
@@ -86,6 +86,16 @@ export type ToolFactoryOptions = OpenClawToolsOptions &
   };
 
 export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
+
+export function sessionSandboxToolOptions(
+  runtime: { sandboxed: boolean; sandboxRequired: boolean },
+  workspace: OpenClawToolsOptions["sandboxWorkspace"],
+) {
+  return {
+    sandboxed: runtime.sandboxed,
+    sandboxWorkspace: runtime.sandboxRequired ? undefined : workspace,
+  };
+}
 
 export function resolveOpenClawPluginToolInputs(params: {
   options?: OpenClawPluginToolOptions;
@@ -128,15 +138,14 @@ export function resolveOpenClawPluginToolInputs(params: {
     config: resolvedConfig,
     agentId: options?.requesterAgentIdOverride,
   });
-  const sandbox = options?.sandbox;
-  const sandboxAllowsWrites = sandbox?.enabled
-    ? !sandbox.required && sandbox.workspaceAccess === "rw"
-    : options?.sandboxWorkspaceWriteAllowed;
+  const sandbox = options?.sandbox ?? options?.sandboxWorkspace;
   const sandboxConfig = runtimeConfig ?? config;
   const sandboxWorkspaceWritable = Boolean(
     sessionKey &&
     options?.sandboxed &&
-    sandboxAllowsWrites &&
+    (sandbox === "session"
+      ? options.sessionId
+      : sandbox?.enabled && !sandbox.required && sandbox.workspaceAccess === "rw") &&
     resolveSandboxRuntimeSettings(
       sandboxConfig.agents?.defaults?.sandbox,
       readAgentConfigEntry(sandboxConfig, sessionAgentId)?.sandbox,

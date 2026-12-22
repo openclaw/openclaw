@@ -1,7 +1,7 @@
 import path from "node:path";
 import { afterAll, afterEach, expect, it, vi } from "vitest";
 import * as factories from "../agents/openclaw-tools.js";
-import { resolveOpenClawPluginToolInputs } from "../agents/openclaw-tools.plugin-context.js";
+import * as pluginContext from "../agents/openclaw-tools.plugin-context.js";
 import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -91,7 +91,7 @@ it.each([
     };
     setRuntimeConfigSnapshot(cfg);
     setActivePluginRegistry(createTestRegistry());
-    const spy = vi.spyOn(factories, "createOpenClawToolsAsync").mockResolvedValue([]);
+    const inputs = vi.spyOn(pluginContext, "resolveOpenClawPluginToolInputs");
     const sessionKey = "agent:main:workspace-permission";
     const workspaceDir = dirs.make();
     if (surface === "http") {
@@ -122,17 +122,14 @@ it.each([
     } else {
       await resolveMcpLoopbackScopedTools({
         cfg,
-        context: { sessionKey, workspaceDir, senderIsOwner: true },
+        context: { sessionKey, sessionId: "existing", workspaceDir, senderIsOwner: true },
         preparedSandbox: access
           ? createAgentToolsSandboxContext({ sessionKey, workspaceDir, workspaceAccess: access })
           : undefined,
       });
     }
-    const options = spy.mock.calls.at(-1)?.[0];
-    expect(options?.sandboxed).toBe(true);
-    expect(
-      resolveOpenClawPluginToolInputs({ options, resolvedConfig: cfg }).context
-        .sandboxWorkspaceWritable,
-    ).toBe(writable);
+    expect(inputs.mock.results.at(-1)?.value).toMatchObject({
+      context: { sandboxed: true, sandboxWorkspaceWritable: writable },
+    });
   },
 );
