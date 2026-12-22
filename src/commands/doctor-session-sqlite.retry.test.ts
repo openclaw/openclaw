@@ -6,7 +6,6 @@ import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sq
 import { assertSessionStoreMigrationComplete } from "../config/sessions/startup-migration.js";
 import * as disk from "../infra/disk-space.js";
 import { createTranscriptEventReader } from "../infra/session-sqlite-migration-readers.js";
-import * as bulk from "./doctor-session-sqlite-bulk.js";
 import { formatSessionSqliteMigrationWarnings } from "./doctor-session-sqlite-warnings.js";
 import { jsonl, sessionScope } from "./doctor-session-sqlite.fixtures.test-support.js";
 import { runDoctorSessionSqlite } from "./doctor-session-sqlite.js";
@@ -144,19 +143,13 @@ it("checks existing chat backups and needs space only for the missing copy on re
   fs.mkdirSync(backup);
   fs.writeFileSync(copy, "different");
   const index = fs.readFileSync(storePath);
-  const sources = vi
-    .spyOn(bulk, "bulkSessionSources")
-    .mockReturnValue(new Map([[sessionDir, [transcriptPath, storePath]]]));
   const space = vi.spyOn(disk, "tryReadDiskSpace").mockReturnValue({
     availableBytes: index.length,
     totalBytes: null,
     targetPath: sessionDir,
     checkedPath: sessionDir,
   });
-  onTestFinished(() => {
-    sources.mockRestore();
-    space.mockRestore();
-  });
+  onTestFinished(() => space.mockRestore());
   env.OPENCLAW_UPDATE_IN_PROGRESS = "off";
   const retry = () =>
     withDoctorSqliteMaintenanceLock({
