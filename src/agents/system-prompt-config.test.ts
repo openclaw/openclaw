@@ -444,8 +444,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
       const prompt = await buildPrompt({ ...params, preparedModelRuntime: owner });
       expect(prompt).toContain("- Current: fixture/current");
       expect(prompt).toContain("- Another: fixture/another");
-      expect(prompt).not.toContain("Unavailable");
-      expect(prompt).not.toContain("fixture/unsupported");
+      expect(prompt).toContain("- Unavailable: fixture/unsupported");
       admitted = prompt;
     }
     owner.isCurrent.mockReturnValue(false);
@@ -462,6 +461,22 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     expect(owner.createStores).not.toHaveBeenCalled();
     expect(owner.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("keeps configured aliases when a later catalog no longer lists the model", async () => {
+    const config = modelConfig(
+      { "fixture/current": "Current", "fixture/discovered": "Discovered" },
+      { model: "fixture/current" },
+    );
+    const params = { config, agentId: "main" };
+    const listed = await buildPrompt({
+      ...params,
+      preparedModelRuntime: preparedOwner(config, ["current", "discovered"]),
+    });
+    expect(listed).toContain("- Discovered: fixture/discovered");
+    expect(
+      await buildPrompt({ ...params, preparedModelRuntime: preparedOwner(config, ["current"]) }),
+    ).toBe(listed);
   });
 
   it.each([
