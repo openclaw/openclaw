@@ -51,8 +51,7 @@ export const AGENT_PORT_PROJECTION_TABLES = [
 export async function rebuildAgentPortProjections(target: PortEndpoint): Promise<void> {
   const sessions =
     target.engine === "sqlite"
-      ? // sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection.
-        target.db
+      ? target.db /* sqlite-allow-raw -- Offline port enumeration; the transcript owner prepares each projection. */
           .prepare(`SELECT session_id FROM session_windows AS session
           WHERE NOT EXISTS (SELECT 1 FROM session_transcript_cold_archives AS archive
             WHERE archive.session_id = session.session_id) ORDER BY session_id`)
