@@ -117,7 +117,9 @@ Public readers cannot send messages, invoke tools, or open private dashboards.
 
 ### Public session card appearance
 
-The card shows the agent's name as text on a dark background, never its private avatar. Customize it in `agents.entries.<agentId>.publicCard`:
+The card shows the agent's name as text on a dark background, never its private avatar. Customize it in `agents.entries.<agentId>.publicCard`.
+
+Requires OpenClaw 2026.12.18 or later. Check with `openclaw --version`; upgrade with `openclaw update`. Earlier versions reject `publicCard` as an unrecognized key, so leave it out until you upgrade. After editing your config, run `openclaw config validate` to confirm your version accepts the settings.
 
 | Key               | Value                                                                                                                                                 |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
