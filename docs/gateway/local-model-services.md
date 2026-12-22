@@ -7,69 +7,24 @@ read_when:
 title: "Local model services"
 ---
 
-`models.providers.<id>.localService` starts a provider-owned local model server on demand. When a model or embedding request selects that provider, OpenClaw checks the health endpoint, starts the process if it is down, waits for readiness, then sends the request. Use it to avoid keeping expensive local servers running all day.
+OpenClaw can start a local model server when a request needs it, and stop it when it is idle. Set `models.providers.<id>.localService` on the provider.
 
 ## How it works
 
-1. A model or embedding request resolves to a configured provider.
-2. If that provider has `localService`, OpenClaw checks `healthUrl`.
-3. On a successful check, OpenClaw uses the already-running server.
-4. On a failed check, OpenClaw reuses its live managed process if another request still holds a lease on that process and no startup or stop is in progress. Otherwise, it restarts an unhealthy managed process or spawns `command` with `args`.
-5. OpenClaw polls the health endpoint until `readyTimeoutMs` expires.
-6. The request goes through the normal model or embedding transport.
-7. If OpenClaw started the process and `idleStopMs` is set, it stops the process after the last in-flight request has been idle that long.
+1. A chat or embedding request selects the provider.
+2. OpenClaw checks `healthUrl`. If a server already answers, OpenClaw uses it, even if something else started it.
+3. Otherwise, OpenClaw runs `command` and waits up to `readyTimeoutMs`.
+4. If you set `idleStopMs`, OpenClaw stops the server after that much idle time. It stops only servers it started, and never during a request.
 
-OpenClaw does not install launchd, systemd, Docker, or any daemon for this. The server is a plain child process of whichever OpenClaw process first needed it.
+The server runs as a child process of OpenClaw. OpenClaw does not install a system service for it.
 
-Startup is serialized per configured provider and command/argument/env set, so concurrent chat and embedding requests for the same service do not spawn duplicate servers. Each request holds its own lease until response handling completes, so idle shutdown waits for every in-flight model and embedding request. Configured provider aliases remain distinct: two aliases can point at different GPU hosts without collapsing onto the same Ollama, LM Studio, or OpenAI-compatible adapter id.
-
-A failed health check does not interrupt another request that already holds an issued lease on a live managed process. Requests still waiting to acquire a lease do not prevent recovery: concurrent requests to an idle unhealthy server share one restart. If the server is genuinely hung, it stays running while a stuck request holds a lease; that request's own timeout releases the lease. After all leases are released, the next request can restart the unhealthy server. An exited process is still replaced even if older leases have not been released. Those older leases do not prevent recovery of an idle, unhealthy replacement.
-
-OpenClaw waits for any idle shutdown already in progress when it closes local services. A new request for the same service waits for that stop before acquiring a replacement. Shutdown errors remain visible; subsequent requests recheck the owned process before starting a replacement.
-
-Shutdown completion requires the child and its output streams to close and pending tree-termination operations to finish. A missing PID alone does not release the service for replacement.
-
-Final exit observation starts after bounded tree-termination helpers finish. On Windows, this lets `taskkill` complete without reporting an already-closed service as a shutdown failure.
-
-If another OpenClaw process already has a healthy server at the same `healthUrl`, this process reuses it without adopting it (each process only manages the child it personally started). Startup and exit logs include timing and exit details.
-
-For a child it started, OpenClaw retains the most recent 8 KiB of raw stderr in memory and exposes up to 64 recent lines with the owning request's failure. Diagnostic output is redacted before it leaves the owner, including configured environment and request credential values. This captures lazy model-load failures that occur after readiness. The output pipes remain unreferenced so they do not keep a one-shot CLI host alive.
-
-If the server fails to start, does not become ready in time, or stops while streaming a reply, OpenClaw names the server and reports its exit code or signal when known. If the server wrote to stderr, its recent redacted output starts on the next line. OpenClaw does not repeatedly restart that server within the turn. It can still try a configured fallback.
-
-Embedding failures also reach the existing Gateway memory diagnostics and `memory status --deep`. A separate process reusing a healthy server cannot read its owner's in-memory tail or exit status. Chat HTTP failures include the tail for bounded OpenAI-compatible JSON errors; existing SDK message limits still apply. Successful responses and service exit logs do not emit the tail.
-
-For its pinned managed installation, llama.cpp checks for orphaned servers before
-the first local-service request in a new host process. On native Apple silicon
-macOS, it reclaims a launchd-adopted router only when the native executable
-is exactly this state directory's managed binary and its explicit host, port,
-and preset arguments match; relative presets also require the configured working
-directory. It captures matching descendants, sends SIGTERM, waits up to five
-seconds, then uses SIGKILL if needed. Process birth and executable identities are
-rechecked before each signal. Live parents, custom binaries, other state
-directories, configurations without unique explicit host/port/preset arguments,
-and different ports or presets are left alone. A new managed child
-then starts normally, including after a previous Gateway died from SIGHUP,
-SIGKILL, or a crash. This does not change inherited `nohup` signal handling.
-
-Update the host and plugin together to enable recovery; older compatible hosts
-without the recovery capability keep their existing reuse behavior.
-Hosts without native process identity support, Linux, and Windows retain
-the existing reuse behavior; Linux PID 1 may itself be a live Gateway, so parent
-PID alone cannot identify an orphan. On a supported host, if a matching orphan cannot be safely identified,
-startup reports its PID and asks you to stop it manually before retrying.
+If the server fails to start or crashes during a reply, the error shows its exit code and its last output, with secrets removed. OpenClaw does not restart it again in the same turn, but it can use a [fallback model](/concepts/model-failover). For embeddings, see `openclaw memory status --deep`. A hung server is replaced after the requests that use it time out.
 
 ## Managed llama.cpp
 
-The official llama.cpp provider generates this shape automatically. Its guided
-setup installs a pinned, verified `llama-server`, writes an absolute command and
-router preset, selects a free loopback port, and stores the resulting `baseUrl`
-and `localService` config. Chat and local embeddings lease the same managed
-router through the normal OpenAI-compatible transports.
+The [llama.cpp plugin](/plugins/llama-cpp) writes this config for you, for both chat and local embeddings. Run its setup on each Gateway host. Do not copy the generated command to another machine.
 
-Do not copy a generated command path between machines. Run llama.cpp setup on
-each Gateway host so OpenClaw selects and verifies the matching platform build.
-See [llama.cpp Provider](/plugins/llama-cpp).
+If the Gateway crashed and its old llama.cpp server still runs, startup can report the PID. Stop that process and retry. On Apple silicon Macs, OpenClaw usually cleans it up by itself.
 
 ## Config shape
 
@@ -108,25 +63,21 @@ See [llama.cpp Provider](/plugins/llama-cpp).
 }
 ```
 
-Set `timeoutSeconds` on the provider entry (not `localService`) so slow cold starts and long generations do not hit the default model request timeout. Set an explicit `healthUrl` whenever your server exposes readiness somewhere other than `/models` on the base URL.
-
-During `memory_search`, managed embedding startup uses `readyTimeoutMs` instead of the search and query-embedding timeouts. Those timers resume after the service is ready. Embedding requests, retrieval, and result processing keep their existing time limits. Concurrent wiki searches and manager cleanup keep separate limits, and caller cancellation can still stop startup.
+Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts and long replies do not time out. Set `healthUrl` if your server does not answer at `/models` under the base URL.
 
 ## Fields
 
 | Field            | Required | Description                                                                                                                          |
 | ---------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `command`        | yes      | Absolute executable path. No shell PATH lookup.                                                                                      |
-| `args`           | no       | Process arguments. No shell expansion, pipes, globbing, or quoting.                                                                  |
+| `command`        | yes      | Absolute executable path. `PATH` is not searched.                                                                                    |
+| `args`           | no       | Process arguments. They are not run through a shell.                                                                                 |
 | `cwd`            | no       | Working directory for the process.                                                                                                   |
-| `env`            | no       | Environment variables merged over the OpenClaw process environment.                                                                  |
+| `env`            | no       | Extra environment variables for the process.                                                                                         |
 | `healthUrl`      | no       | Readiness URL. Defaults to `baseUrl` with `/models` appended (`http://127.0.0.1:8000/v1` becomes `http://127.0.0.1:8000/v1/models`). |
-| `readyTimeoutMs` | no       | Startup readiness deadline. Default: `120000`.                                                                                       |
+| `readyTimeoutMs` | no       | How long to wait for the server to start. Default: `120000`. Also applies when `memory_search` starts it.                            |
 | `idleStopMs`     | no       | Idle shutdown delay for an OpenClaw-started process. `0` or omitted keeps it alive until OpenClaw exits.                             |
 
 ## llmman example
-
-llmman is an OpenAI-compatible `/v1` backend, so the same `localService` API works with an `llmman` provider entry. It listens on `127.0.0.1:17434` by default; `LLMMAN_HOST` overrides the bind address, while `LLMMAN_LLM_LIBRARY` overrides GPU auto-detection. Off loopback it refuses to start without `LLMMAN_API_KEYS`, so keep the default loopback bind unless you need remote access. llmman has no `/health` route; use `/v1/models` or `/api/version` as `healthUrl`.
 
 ```json5
 {
@@ -168,7 +119,7 @@ llmman is an OpenAI-compatible `/v1` backend, so the same `localService` API wor
 }
 ```
 
-Replace `command` with the result of `which llmman` on the machine running OpenClaw, and set `LLMMAN_API_KEY=llmman-local` in `~/.openclaw/.env`. Bare `llmman serve` requires no model argument and loads the model on the first request that names it; an optional model argument preloads it instead. Daemon settings such as `LLMMAN_CONTEXT_LENGTH` go in `env`. Full llmman setup, including hybrid local + hosted routing: [llmman](/providers/llmman).
+Use the path from `which llmman` as `command`, and set `LLMMAN_API_KEY=llmman-local` in `~/.openclaw/.env`. llmman has no `/health` route, so use `/v1/models` as `healthUrl`. Keep it on the default `127.0.0.1`; on any other address it needs `LLMMAN_API_KEYS`. See [llmman](/providers/llmman) for the full setup.
 
 ## ds4 example
 

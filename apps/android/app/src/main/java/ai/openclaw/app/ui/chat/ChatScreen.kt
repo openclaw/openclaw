@@ -1,12 +1,12 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.DesktopCommandPresentation
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayApprovalKind
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
-import ai.openclaw.app.NodeRuntime
 import ai.openclaw.app.PendingAssistantAutoSend
 import ai.openclaw.app.ProviderAuthController
 import ai.openclaw.app.R
@@ -581,7 +581,7 @@ internal fun ChatScreen(
   val canPresentDesktop = foreground && composerOwnerReady && allowDesktopHandoffPresentation && !talkStarting && liveCameraTarget == null
   val acceptsDesktopCommand = composerOwnerReady && allowDesktopHandoffPresentation && gatewayConnectionDisplay.isConnected
   var presentedDesktopCommand by remember(composerOwner, controlPage, selectionGeneration, acceptsDesktopCommand) {
-    mutableStateOf<NodeRuntime.DesktopCommandPresentation?>(null)
+    mutableStateOf<DesktopCommandPresentation?>(null)
   }
   LaunchedEffect(composerOwner, controlPage, desktopQuestions, canPresentDesktop) {
     val owners = desktopQuestions.map { it.promptOwner }.toSet()

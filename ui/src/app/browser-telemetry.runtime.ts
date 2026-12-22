@@ -13,6 +13,7 @@ import {
   GatewayPayloadLimitError,
   GatewayProtocolRequestError,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { type ChatReplyStage, setGatewayRequestTracer } from "../api/gateway-request-trace.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -340,10 +341,7 @@ class GatewayRelayTransport extends BaseTransport {
             }
             return;
           }
-          if (
-            (error.details as { reason?: unknown } | undefined)?.reason ===
-            BROWSER_TELEMETRY_OFF_REASON
-          ) {
+          if (asOptionalRecord(error.details)?.reason === BROWSER_TELEMETRY_OFF_REASON) {
             this.disable();
             this.onTracingOff();
             return;
@@ -392,8 +390,8 @@ export function startBrowserTelemetry(params: {
       if (item.meta.page?.url) {
         item.meta.page = { ...item.meta.page, url: withoutUrlSecrets(item.meta.page.url) };
       }
-      const payload = item.payload as { trace?: unknown };
-      if (item.type !== TransportItemType.TRACE && !payload.trace) {
+      const payload = asOptionalRecord(item.payload);
+      if (item.type !== TransportItemType.TRACE && payload && !payload.trace) {
         const trace = interactions?.activeTraceContext();
         if (trace) {
           payload.trace = trace;

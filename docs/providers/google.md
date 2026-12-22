@@ -106,7 +106,7 @@ and web search via Gemini Grounding.
       </Step>
     </Steps>
 
-    See [CLI backends](/gateway/cli-backends) for argv, output parsing, session, and compaction behavior. Existing Gemini CLI OAuth profiles still run but cannot be created or repaired; replace a broken one with an API key profile. `google-gemini-cli/*` refs are legacy aliases; use `google/*` refs with the runtime selection above.
+    See [CLI backends](/gateway/cli-backends) for argv, parsing, sessions and compaction. Existing Gemini CLI OAuth profiles work. Replace broken profiles with API keys. Creation and repair are unavailable. Use `google/*` with the runtime above. `google-gemini-cli/*` remains a legacy alias.
 
   </Tab>
 </Tabs>
@@ -319,7 +319,7 @@ See [Image generation](/tools/image-generation).
 
 ## Video generation
 
-Select `google/gemini-omni-1.2-flash` for a single request or configure it as a primary model or fallback. A Gemini API key alone never selects Google for video.
+Select `google/gemini-omni-1.2-flash` per request, as primary or as fallback. A Gemini key alone never selects Google for video.
 
 | Setting    | Value                                                                                                                                                             |
 | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -330,9 +330,9 @@ Select `google/gemini-omni-1.2-flash` for a single request or configure it as a 
 | Duration   | 3 to 15 seconds, rounded to the nearest supported value. Omni defaults to 10 seconds.                                                                             |
 | Audio      | Always generated. OpenClaw reports the `audio` option as ignored.                                                                                                 |
 
-Google stores the prompt and any reference image because URI delivery requires a stored interaction. Review [Google's retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sending private material.
+URI delivery stores the interaction, including prompt and reference image. Review [Google’s retention policy](https://aistudio.google.com/docs/interactions-overview#data-storage-retention) before sharing private material.
 
-Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them before sending a request. If you set `models.providers.google.baseUrl`, the endpoint must support both Interactions and Files for creation, status checks, and download. Veo-only proxies cannot serve Omni.
+Replace retired `google/veo-*` selections with Omni. OpenClaw rejects them locally. Custom `models.providers.google.baseUrl` must support Interactions and Files for creation, status and downloads. Veo-only proxies cannot serve Omni.
 
 To make Omni the primary video model, use this configuration.
 
@@ -575,9 +575,9 @@ consent before streaming their speech or replicating their voice.
 
 <AccordionGroup>
   <Accordion title="Gemini text interactions (stateless)">
-    Gemini text models use the Interactions API by default when the `google` provider points at the official AI Studio endpoint. Gemma models and custom proxy URLs use `google-generative-ai` (GenerateContent). Vertex AI, Gemini CLI, media, speech, Live, embeddings, and web search keep their own routes. GenerateContent, music, and video clients use `v1beta` unless the base URL includes a version; Vertex uses `v1`.
+    On the official AI Studio endpoint, `google` defaults to Interactions for Gemini text. Gemma and custom proxies use `google-generative-ai` (GenerateContent). Vertex AI, Gemini CLI, media, speech, Live, embeddings and web search retain separate routes. GenerateContent, music and video default to `v1beta` on unversioned URLs. Vertex uses `v1`.
 
-    OpenClaw sends text interactions with `store: false` and relies on implicit caching, so it ignores `cachedContent` handles. To use explicit cache handles, force GenerateContent with `api`:
+    Text interactions use `store: false` and implicit caching, ignoring `cachedContent`. For explicit handles, select GenerateContent.
 
     ```json5
     {
@@ -607,12 +607,12 @@ consent before streaming their speech or replicating their voice.
     }
     ```
 
-    A model-level `api` overrides the provider-level value, and either wins over defaults. Set `api: "google-interactions"` to use Interactions on another model or provider-wide through a compatible proxy. Interactions honors `request.proxy`, `request.tls`, and local-service settings, and supports tools, thinking levels, image and native video input (with [video processing settings](https://ai.google.dev/gemini-api/docs/video-understanding#customize-video-processing)), and streaming. API-key rotation on rate limits applies only to the official endpoint.
+    Model `api` overrides provider `api`, which overrides defaults. Set `api: "google-interactions"` per model or provider-wide through compatible proxies. Interactions supports `request.proxy`, `request.tls`, local-service settings, tools, thinking levels, images, native video ([processing settings](https://ai.google.dev/gemini-api/docs/video-understanding#customize-video-processing)) and streaming. Rate-limit key rotation requires the official endpoint.
 
   </Accordion>
 
   <Accordion title="Direct Gemini cache reuse">
-    With `api: "google-generative-ai"`, OpenClaw passes a configured `cachedContent` handle (or legacy `cached_content`) to supported models. Model-level params win over global; within one scope, `cached_content` wins, so set only one. Cache hits are reported as `cacheRead`. Gemini 4 Argon supports implicit caching only.
+    `api: "google-generative-ai"` forwards `cachedContent` on supported models. Model params override global params. Within each scope legacy `cached_content` takes precedence, so set one spelling. Hits count as `cacheRead`. Gemini 4 Argon supports only implicit caching.
 
     ```json5
     {
@@ -633,7 +633,7 @@ consent before streaming their speech or replicating their voice.
   </Accordion>
 
   <Accordion title="Gemini CLI usage notes">
-    The `google-gemini-cli` runtime uses Gemini CLI `stream-json` output; a legacy `--output-format json` override uses the JSON `response` field instead. Usage comes from the final `stats` payload: `stats.cached` becomes `cacheRead`, and a missing `stats.input` is derived from `stats.input_tokens - stats.cached`.
+    `google-gemini-cli` reads Gemini CLI `stream-json` or, with legacy `--output-format json`, the `response` field. Final `stats.cached` supplies `cacheRead`. Missing `stats.input` defaults to `stats.input_tokens - stats.cached`.
   </Accordion>
 </AccordionGroup>
 

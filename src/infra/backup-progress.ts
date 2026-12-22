@@ -12,6 +12,7 @@ export type BackupProgressStage =
   | "archive-write"
   | "verify-archive-read"
   | "verify-spool"
+  | "verify-sqlite-content"
   | "verify-sqlite-integrity";
 
 export type BackupProgressEvent = {
