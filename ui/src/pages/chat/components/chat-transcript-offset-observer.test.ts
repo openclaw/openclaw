@@ -172,6 +172,41 @@ it("keeps a shorter end request smooth while the native viewport is still travel
   expect(nativeScroll).toHaveBeenCalledExactlyOnceWith({ top: 943, behavior: "smooth" });
 });
 
+it.each([
+  { name: "horizontal", wheel: { deltaX: 120, deltaY: 0 } },
+  { name: "horizontal diagonal", wheel: { deltaX: 120, deltaY: 1 } },
+  { name: "shift wheel", wheel: { deltaY: 120, shiftKey: true } },
+])("keeps following streamed content after $name", ({ wheel }) => {
+  const element = document.createElement("div");
+  Object.defineProperties(element, {
+    clientHeight: { configurable: true, value: 400 },
+    scrollHeight: { configurable: true, value: 2000 },
+  });
+  element.scrollTop = 1600;
+  const state = new TranscriptOffsetState();
+  const virtualizer = offsetVirtualizer(element, 120);
+  virtualizer.scrollOffset = 1600;
+  virtualizer.targetWindow = window;
+  const endAnchor = new TranscriptEndAnchor(() => {});
+  endAnchor.capture(element);
+  const onReaderScroll = vi.fn();
+  onTestFinished(
+    observeTranscriptOffset(
+      offsetOwner(state, element, { endAnchor, onReaderScroll, canFollowEnd: () => true }),
+      virtualizer,
+      () => {},
+    ),
+  );
+  const code = element.appendChild(document.createElement("pre"));
+  code.dispatchEvent(new WheelEvent("wheel", { ...wheel, bubbles: true }));
+  Object.defineProperty(element, "scrollHeight", { configurable: true, value: 2087 });
+  const follow = vi.fn();
+  endAnchor.reconcile(element, true, false, follow);
+  expect(follow).toHaveBeenCalledOnce();
+  expect(onReaderScroll).not.toHaveBeenCalled();
+  expect(state.nativeInputActive).toBe(false);
+});
+
 function createWheelForecastObserver() {
   const element = document.createElement("div");
   Object.defineProperties(element, {
