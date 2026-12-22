@@ -3,7 +3,10 @@ import { normalizeMediaProviderId } from "../../../packages/media-understanding-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MediaUnderstandingModelConfig } from "../../config/types.tools.js";
 import { MEDIA_CAPABILITY_DEFAULTS } from "../../media-understanding/defaults.constants.js";
-import { matchesImageEntryCapability } from "../../media-understanding/entry-capabilities.js";
+import {
+  matchesImageEntryCapability,
+  mediaModelMatchRank,
+} from "../../media-understanding/entry-capabilities.js";
 import {
   describeImageWithModel,
   describeImagesWithModel,
@@ -108,11 +111,7 @@ function matchesImageTimeoutEntry(params: {
   if (!configuredModel) {
     return true;
   }
-  const providerPrefix = `${selectedProvider}/`;
-  const normalizedConfiguredModel = configuredModel.startsWith(providerPrefix)
-    ? configuredModel.slice(providerPrefix.length)
-    : configuredModel;
-  return normalizedConfiguredModel === params.model;
+  return mediaModelMatchRank(selectedProvider, configuredModel, params.model) > 0;
 }
 
 export async function runImagePrompt(params: {
@@ -186,7 +185,10 @@ export async function runImagePrompt(params: {
         const matches = providerCfg.tools?.media?.models?.filter((entry) =>
           matchesImageTimeoutEntry({ entry, provider, model: modelId, providerRegistry }),
         );
-        const exact = matches?.find((entry) => entry.model?.trim());
+        const exact =
+          matches?.find((entry) => entry.model?.trim() === modelId) ??
+          matches?.find((entry) => mediaModelMatchRank(provider, entry.model, modelId) === 2) ??
+          matches?.find((entry) => entry.model?.trim());
         const providerEntry = matches?.find((entry) => !entry.model?.trim());
         const timeoutMs = resolveTimeoutMs(
           exact?.timeoutSeconds ??

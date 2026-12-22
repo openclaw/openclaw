@@ -1,3 +1,5 @@
+import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { describe, expect, it } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
@@ -14,9 +16,16 @@ function resolve(
   models: MediaUnderstandingModelConfig[],
   capability: MediaUnderstandingCapability,
   preferredModel?: string,
+  modelOverride?: ProviderModelRef,
 ) {
   const cfg: OpenClawConfig = { tools: { media: { models } } };
-  return resolveModelEntries({ cfg, capability, config: { preferredModel }, providerRegistry });
+  return resolveModelEntries({
+    cfg,
+    capability,
+    config: { preferredModel },
+    providerRegistry,
+    modelOverride,
+  });
 }
 
 describe("media timeout resolution", () => {
@@ -32,6 +41,84 @@ describe("media timeout resolution", () => {
 });
 
 describe("resolveModelEntries", () => {
+  it.each([
+    "pin",
+    "prefixed pin",
+    "qualified preference",
+    "bare preference",
+    "provider preference",
+    "aliased provider preference",
+  ] as const)(
+    "keeps the configured account for a literal %s ahead of equivalent aliases",
+    (mode) => {
+      const model = "gemini-3-flash-preview";
+      const alias: MediaUnderstandingModelConfig = {
+        provider: mode === "provider preference" ? "gemini" : "google",
+        model: mode === "provider preference" ? model : "gemini-3-flash",
+        profile: "google:alias",
+        capabilities: ["audio"],
+      };
+      const canonical = mode === "prefixed pin" ? `google/${model}` : model;
+      const models = [
+        alias,
+        { ...alias, provider: "google", model: canonical, profile: "google:canonical" },
+      ];
+      const pin = mode.endsWith("pin") ? { provider: "google", model } : undefined;
+      const preferred = pin
+        ? undefined
+        : mode === "bare preference"
+          ? model
+          : `${mode === "aliased provider preference" ? "gemini" : "google"}/${model}`;
+      expect(resolve(models, "audio", preferred, pin)[0]?.entry.profile).toBe("google:canonical");
+    },
+  );
+
+  it("matches aliases declared by the active provider manifest", () => {
+    const entry: MediaUnderstandingModelConfig = {
+      provider: "acme",
+      model: "vision-v2",
+      profile: "acme:work",
+      capabilities: ["image"],
+    };
+    setCurrentManifestModelIdNormalizationPolicies(
+      new Map([["acme", { aliases: { quick: "vision-v2" } }]]),
+    );
+    try {
+      expect(
+        resolve([entry], "image", undefined, { provider: "acme", model: "quick" })[0]?.entry
+          .profile,
+      ).toBe("acme:work");
+    } finally {
+      setCurrentManifestModelIdNormalizationPolicies(undefined);
+    }
+  });
+
+  it.each([
+    { provider: "google", model: "gemini-3-flash-preview", preferred: "google/gemini-3-flash" },
+    { provider: "google", model: "gemini-3-flash-preview", preferred: "gemini-3-flash" },
+    {
+      provider: "together",
+      model: "moonshotai/Kimi-K2.6",
+      preferred: "together/moonshotai/Kimi-K2.5",
+    },
+  ])(
+    "orders media entries by the normalized preference $preferred",
+    ({ provider, model, preferred }) => {
+      const imageEntries = resolve(
+        [
+          { type: "cli", command: "unused-media-fixture" },
+          { provider, model: "other-model", capabilities: ["image"] },
+          { provider, model, capabilities: ["image"] },
+        ],
+        "image",
+        preferred,
+      );
+      expect(imageEntries).toMatchObject([
+        { entry: { model }, secretOwnerId: "media-model:shared:2" },
+        { entry: { model: "other-model" }, secretOwnerId: "media-model:shared:1" },
+      ]);
+    },
+  );
   it.each(["audio", "video"] as const)(
     "pins an explicit %s model, reusing only its exact configured descriptor",
     (capability) => {

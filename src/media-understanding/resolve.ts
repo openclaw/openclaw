@@ -21,7 +21,10 @@ import { logVerbose, shouldLogVerbose } from "../globals.js";
 import { toAgentRequestSessionKey } from "../routing/session-key.js";
 import { runtimeMediaModelSecretOwnerId } from "../secrets/runtime-media-secret-owner.js";
 import { DEFAULT_MEDIA_CONCURRENCY, MEDIA_CAPABILITY_DEFAULTS } from "./defaults.constants.js";
-import { resolveEffectiveMediaEntryCapabilities } from "./entry-capabilities.js";
+import {
+  mediaModelMatchRank,
+  resolveEffectiveMediaEntryCapabilities,
+} from "./entry-capabilities.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
 export type ResolvedMediaModelEntry = {
@@ -220,7 +223,7 @@ export function resolveModelEntries(params: {
       entries.push({ entry, secretOwnerId: runtimeMediaModelSecretOwnerId(index) });
     }
   });
-  const preferred = config?.preferredModel;
+  const preferred = config?.preferredModel?.trim();
   if (preferred) {
     entries.sort(
       (left, right) =>
@@ -233,29 +236,44 @@ export function resolveModelEntries(params: {
     // configured descriptor (credential owner, transport) only for the same provider/model.
     const provider = normalizeMediaExecutionProviderId(params.modelOverride.provider);
     const model = params.modelOverride.model.trim();
-    const exact = entries.find(
+    const candidates = entries.filter(
       ({ entry }) =>
         (entry.type ?? (entry.command ? "cli" : "provider")) === "provider" &&
-        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider &&
-        entry.model?.trim() === model,
+        normalizeMediaExecutionProviderId(entry.provider ?? "") === provider,
     );
-    return [exact ?? { entry: { provider, model } }];
+    const exact = candidates.find(({ entry }) => entry.model?.trim() === model);
+    if (exact) {
+      return [exact];
+    }
+    const matching = (rank: number) =>
+      candidates.find(({ entry }) => mediaModelMatchRank(provider, entry.model, model) === rank);
+    const inherited = matching(2) ?? matching(1);
+    return [{ ...inherited, entry: { provider, ...inherited?.entry, model } }];
   }
   return entries;
 }
 
 function preferredMediaModelRank(entry: MediaUnderstandingModelConfig, preferred: string): number {
   if (entry.type === "cli" || entry.command) {
-    return preferred === `cli:${entry.command ?? ""}` ? 2 : 0;
+    return preferred === `cli:${entry.command ?? ""}` ? 5 : 0;
   }
   const model = entry.model?.trim();
   if (!model) {
-    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 2 : 0;
+    return preferred === `provider:${entry.provider?.trim() ?? ""}` ? 5 : 0;
   }
-  if (preferred === `${entry.provider?.trim() ?? ""}/${model}`) {
-    return 2;
+  const configuredProvider = entry.provider?.trim() ?? "";
+  if (preferred === `${configuredProvider}/${model}`) {
+    return 5;
   }
-  return preferred === model ? 1 : 0;
+  const provider = normalizeMediaExecutionProviderId(configuredProvider);
+  const slash = preferred.indexOf("/");
+  if (slash !== -1 && normalizeMediaExecutionProviderId(preferred.slice(0, slash)) === provider) {
+    const match = mediaModelMatchRank(provider, model, preferred.slice(slash + 1));
+    if (match) {
+      return 2 + match;
+    }
+  }
+  return mediaModelMatchRank(provider, model, preferred);
 }
 
 export function resolveConcurrency(cfg: OpenClawConfig): number {

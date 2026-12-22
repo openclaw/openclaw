@@ -1,3 +1,4 @@
+import { normalizeConfiguredProviderCatalogModelId } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { normalizeMediaProviderId } from "../../packages/media-understanding-common/src/provider-id.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
 import type {
@@ -51,4 +52,26 @@ export function matchesImageEntryCapability(params: {
 }): boolean {
   const capabilities = resolveEffectiveMediaEntryCapabilities(params);
   return capabilities?.includes("image") ?? false;
+}
+
+export function mediaModelMatchRank(
+  provider: string,
+  configuredModel: string | undefined,
+  requestedModel: string,
+): 0 | 1 | 2 {
+  const model = configuredModel?.trim();
+  const requested = requestedModel.trim();
+  if (!model || !requested) {
+    return 0;
+  }
+  const prefix = `${provider}/`;
+  const configured = model.startsWith(prefix) ? model.slice(prefix.length) : model;
+  const wanted = requested.startsWith(prefix) ? requested.slice(prefix.length) : requested;
+  if (configured === wanted) {
+    return 2;
+  }
+  return normalizeConfiguredProviderCatalogModelId(provider, configured) ===
+    normalizeConfiguredProviderCatalogModelId(provider, wanted)
+    ? 1
+    : 0;
 }
