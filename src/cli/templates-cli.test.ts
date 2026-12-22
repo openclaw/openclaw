@@ -176,6 +176,25 @@ describe("templates cli", () => {
     expect(logLines()).not.toContainEqual(expect.stringMatching(/^(Added agent|Workspace):/));
   });
 
+  it("shows where to check the agent when rollback cannot remove its config", async () => {
+    const workspace = join(tempDirs.make("openclaw-template-add-"), "workspace");
+    const expectedPath = await cliTestHelpers.canonicalFuturePath(workspace);
+    mocks.applyTemplateAddPlanStateless.mockImplementationOnce(async (plan) => ({
+      status: "partial",
+      agent: plan.agent,
+      workspaceCreated: true,
+      configCommitted: true,
+      error: { code: "add_rollback_incomplete", message: "Agent cleanup failed" },
+    }));
+
+    await add(["--workspace", workspace]);
+
+    expect(mocks.runtime.exit).toHaveBeenCalledWith(1);
+    expect(mocks.runtime.error).toHaveBeenCalledWith("Agent cleanup failed");
+    expect(mocks.runtime.error).toHaveBeenCalledWith(`Check agent demo-agent: ${expectedPath}`);
+    expect(logLines()).not.toContainEqual(expect.stringMatching(/^Added agent:/));
+  });
+
   it("blocks local Add while Templates is off", async () => {
     mocks.loadConfig.mockReturnValue(disabledTemplatesConfig);
     mocks.readCurrentConfigForPolicyCheck.mockReturnValue(disabledTemplatesConfig);

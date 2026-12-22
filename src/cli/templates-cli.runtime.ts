@@ -550,9 +550,12 @@ async function runTemplatesAddFromSource(
   if (opts.json) {
     writeRuntimeJson(runtime, addResult);
   } else {
+    const { finalId, workspace } = addResult.agent;
     if (addResult.status === "complete" || addResult.agentRetained) {
-      runtime.log(`Added agent: ${addResult.agent.finalId}`);
-      runtime.log(`Workspace: ${addResult.agent.workspace}`);
+      runtime.log(`Added agent: ${finalId}`);
+      runtime.log(`Workspace: ${workspace}`);
+    } else if (addResult.configCommitted) {
+      runtime.error(sanitizeTerminalText(`Check agent ${finalId}: ${workspace}`));
     }
     if (addResult.error) {
       runtime.error(addResult.error.message);
