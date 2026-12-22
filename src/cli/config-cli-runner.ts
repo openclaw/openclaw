@@ -225,7 +225,7 @@ export async function runConfigOperations(params: {
   const roster = new ConfigMutationAgentRoster(
     next,
     snapshot.sourceConfigBeforeMigrations,
-    operations,
+    params.successMode === "patch" ? operations : [],
   );
   let unsetPaths: PathSegment[][] = [];
   const allowedAgentRosterRemovals: string[] = [];

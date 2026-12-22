@@ -64,6 +64,15 @@ describe("config cli roster integration", () => {
       const unsetSaved = load(configPath);
       expect(unsetSaved.agents.entries.Work).toEqual({});
       expect(Object.keys(unsetSaved.agents.entries)).toEqual(["main", "Work"]);
+
+      await set(
+        "--batch-json",
+        JSON.stringify([
+          { path: "agents.entries.Work.name", value: "First" },
+          { path: "agents.entries.work.name", value: "Second" },
+        ]),
+      );
+      expect(load(configPath).agents.entries).toEqual({ main: {}, Work: { name: "Second" } });
       expect(errors).toEqual([]);
     });
   });

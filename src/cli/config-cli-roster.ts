@@ -11,9 +11,9 @@ export class ConfigMutationAgentRoster {
   constructor(
     private readonly root: Record<string, unknown>,
     sourceConfigBeforeMigrations: unknown,
-    operations: readonly ConfigSetOperation[],
+    patchOperations: readonly ConfigSetOperation[],
   ) {
-    for (const { setPath } of operations) {
+    for (const { setPath } of patchOperations) {
       const [section, kind, key] = setPath;
       if (section === "agents" && kind === "entries" && key) {
         const id = key.toLowerCase();
