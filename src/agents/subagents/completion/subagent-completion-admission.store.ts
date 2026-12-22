@@ -11,6 +11,7 @@ import {
 import { resolveSqliteScope } from "../../../config/sessions/session-accessor.sqlite-read-scope.js";
 import { toDatabaseOptions } from "../../../config/sessions/session-accessor.sqlite-scope-helpers.js";
 import { readSessionEntryReadOnlyInWorker } from "../../../config/sessions/session-entry-read-runtime.js";
+import { matchesSessionTranscriptRef } from "../../../config/sessions/transcript-store-identity.js";
 import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import { withSessionTranscriptWriteAssertion } from "../../../config/sessions/transcript-write-context.js";
 import type { InternalSessionEntry } from "../../../config/sessions/types.js";
@@ -22,6 +23,8 @@ import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-cont
 import { getGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { isIncognitoSessionKey } from "../../../routing/session-key.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
+import { findSessionControllerEntries } from "../../../sessions/session-controller.state.js";
 import { resolveOpenClawAgentSqlitePath } from "../../../state/openclaw-agent-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -212,6 +215,40 @@ function canSettleChildStatus(expected: SubagentRunRecord): boolean {
   );
 }
 
+// Use the same turn ownership as isSessionRunActive. Appends still require a fresh store read.
+function hasRunningRequester(child: SubagentRunRecord): boolean {
+  const {
+    completionRequesterSessionId,
+    requesterAgentId,
+    requesterSessionKey,
+    requesterStorePath,
+  } = child;
+  if (
+    !completionRequesterSessionId ||
+    !requesterStorePath ||
+    !requesterAgentId ||
+    subagentRuns.get(child.runId) !== child
+  ) {
+    return false;
+  }
+  return findSessionControllerEntries(requesterSessionKey).some(
+    ({ target, active }) =>
+      target?.agentId === requesterAgentId &&
+      target.sessionKey === requesterSessionKey &&
+      active?.hasOwnedSessionId(completionRequesterSessionId) &&
+      (!active.resetTriggered ||
+        matchesSessionTranscriptRef(
+          { sessionKey: active.key, sessionId: active.sessionId },
+          requesterSessionKey,
+          completionRequesterSessionId,
+        )) &&
+      !active.abortSignal.aborted &&
+      (getReplyOperationSessionReader(active)?.database.path ??
+        target.physicalStorePath ??
+        target.storeScope) === requesterStorePath,
+  );
+}
+
 async function appendChildStatusToRequester(
   batch: readonly SubagentRunRecord[],
   reason: string | undefined,
@@ -221,6 +258,10 @@ async function appendChildStatusToRequester(
   const first = shown[0];
   if (!first) {
     return undefined;
+  }
+  if (hasRunningRequester(first)) {
+    assertCurrent();
+    return "requesterBusy";
   }
   const requester = {
     agentId: first.requesterAgentId,
