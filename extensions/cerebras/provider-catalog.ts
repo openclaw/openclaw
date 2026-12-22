@@ -54,7 +54,12 @@ export const CEREBRAS_MODEL_DISCOVERY: OpenAICompatibleModelDiscoveryOptions = {
         ...seed,
         id,
         name: normalizeOptionalString(record.name) ?? id,
-        reasoning: capabilities?.reasoning === true,
+        // Omission leaves the exact catalog model's capability intact. An
+        // explicit opt-out still suppresses reasoning on the refreshed row.
+        reasoning:
+          capabilities?.reasoning === undefined
+            ? (seed?.reasoning ?? false)
+            : capabilities.reasoning === true,
         input: capabilities?.vision === true ? ["text", "image"] : ["text"],
         contextWindow,
         maxTokens,
