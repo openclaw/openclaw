@@ -431,8 +431,13 @@ export async function searchKeyword(
   ): Array<MemorySearchRow & { rank: number | null }> => {
     let filter = buildSubstringFilter(terms, "text", params.matchAny);
     const mixedOr = params.matchAny && matchQuery && terms.length > 0;
+    const useWordMatchers =
+      terms.length > 0 ||
+      (params.ftsTokenizer === "trigram" &&
+        queryTokens.length === 1 &&
+        Array.from(queryTokens[0]!).length === 3);
     const wholeWordOrder =
-      params.boostFallbackRanking && terms.length > 0
+      params.boostFallbackRanking && useWordMatchers
         ? `${WHOLE_WORDS_SQL_FUNCTION}(text) DESC`
         : "";
     // Indexed matches must not crowd out notes that hold more of the query in short words.
@@ -445,7 +450,7 @@ export async function searchKeyword(
         THEN text LIKE ('%' || ? || '%') ESCAPE '\\'
         ELSE ${NORMALIZED_CONTAINS_SQL_FUNCTION}(text, ?) END`;
     }
-    if (terms.length > 0) {
+    if (useWordMatchers) {
       registerSubstringSqlFunction(params.db, terms);
       if (wholeWordOrder) {
         resolveSearchSqlFunctions(params.db).wholeWords = queryTokens.map((word) =>
