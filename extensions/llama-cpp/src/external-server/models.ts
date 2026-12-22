@@ -90,10 +90,11 @@ function resolveAudioDecision(
   props: LlamaServerPropsWire | undefined,
 ): boolean | undefined {
   const audioDecision = readLiveModelAudioInputDecision(row);
-  if (audioDecision !== undefined) {
-    return audioDecision;
+  const runtimeAudio = props?.modalities?.audio;
+  if (audioDecision === false || runtimeAudio === false) {
+    return false;
   }
-  return typeof props?.modalities?.audio === "boolean" ? props.modalities.audio : undefined;
+  return audioDecision ?? (runtimeAudio === true ? true : undefined);
 }
 
 function resolveInput(

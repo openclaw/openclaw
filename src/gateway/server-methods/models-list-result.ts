@@ -579,6 +579,12 @@ export async function prepareModelsListResult({
           supportsRecordingInput(entry, route, {
             manifestRegistry: metadataSnapshot?.manifestRegistry,
           });
+        const deniedInput =
+          !recording &&
+          entry.inference?.audioInput === false &&
+          preparedEntry.input?.includes("audio")
+            ? preparedEntry.input.filter((modality) => modality !== "audio")
+            : undefined;
         const choice: ModelChoice = {
           ...preparedEntry,
           ...(recording
@@ -587,7 +593,9 @@ export async function prepareModelsListResult({
                   ? entry.input
                   : [...(entry.input ?? ["text"]), "audio" as const],
               }
-            : {}),
+            : deniedInput !== undefined
+              ? { input: deniedInput.length > 0 ? deniedInput : ["text"] }
+              : {}),
           ...(supportsFastMode === undefined ? {} : { supportsFastMode }),
           ...(speedPolicy.supportsServiceTierRecovery === true
             ? { supportsServiceTierRecovery: true }

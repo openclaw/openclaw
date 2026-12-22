@@ -3,7 +3,6 @@ import {
   buildLiveModelProviderConfig,
   collectEligibleLiveModelCapabilities,
   readEligibleOpenAICompatibleLiveModelId,
-  readLiveModelCatalogStringField,
   readLiveModelChatCapability,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -13,6 +12,7 @@ import {
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
+  asOptionalRecord,
   asPositiveSafeInteger,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -73,9 +73,10 @@ export async function discoverChutesModels(
     fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
     fallbackToAnonymousOnUnauthorized: true,
     projectRows: (rows): ModelDefinitionConfig[] => {
-      const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) =>
-        readLiveModelCatalogStringField(row, "id"),
-      );
+      const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) => {
+        const record = asOptionalRecord(row);
+        return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+      });
       const seen = new Set<string>();
       const models: ModelDefinitionConfig[] = [];
       for (const row of rows) {

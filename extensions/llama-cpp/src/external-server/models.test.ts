@@ -312,12 +312,18 @@ it("carries runtime audio=false denials over stale configured audio while keepin
     maxTokens: 2048,
   };
   const denied = mapLlamaServerModel(row("local-audio"), { modalities: { audio: false } });
+  const deniedOverListing = mapLlamaServerModel(
+    { ...row("local-audio"), input_modalities: ["text", "audio"] },
+    { modalities: { audio: false } },
+  );
   const silent = mapLlamaServerModel(row("local-audio"), { modalities: { vision: false } });
-  if (!denied || !silent) {
+  if (!denied || !deniedOverListing || !silent) {
     throw new Error("expected llama-server models to map");
   }
   expect(denied.config.input).toEqual(["text"]);
   expect(denied.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(deniedOverListing.config.input).toEqual(["text"]);
+  expect(deniedOverListing.config.inference).toEqual({ chat: true, audioInput: false });
   expect(silent.config.input).toEqual(["text"]);
   expect(silent.config.inference).toBeUndefined();
 

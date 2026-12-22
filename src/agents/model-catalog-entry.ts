@@ -1,5 +1,6 @@
 import type { ModelCatalogContextWindowOption } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import {
   MODEL_APIS,
   type ModelDefinitionConfig,
@@ -177,7 +178,7 @@ export function configuredModelCatalogEntry(params: {
     typeof model?.contextTokens === "number" && model.contextTokens > 0
       ? model.contextTokens
       : undefined;
-  const input = model.input;
+  const input = hasDefaultedInput(model) ? (routed?.input ?? model.input) : model.input;
   const reasoning =
     model.reasoning ?? (isVllmQwenThinkingCompat(providerId, model.compat) ? true : undefined);
   return {

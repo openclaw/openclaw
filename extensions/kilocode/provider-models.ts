@@ -147,10 +147,13 @@ export async function discoverKilocodeModels(
         if (!isRecord(rawEntry)) {
           continue;
         }
-        const id = readEligibleOpenAICompatibleLiveModelId(rawEntry);
+        const id = readLiveModelCatalogStringField(rawEntry, "id");
+        if (!id || !readEligibleOpenAICompatibleLiveModelId(rawEntry)) {
+          continue;
+        }
         try {
           const entry = asGatewayModelEntry(rawEntry);
-          if (!id || entry.architecture?.output_modalities?.includes("image")) {
+          if (entry.architecture?.output_modalities?.includes("image")) {
             continue;
           }
           validEntries.push({ id, entry });

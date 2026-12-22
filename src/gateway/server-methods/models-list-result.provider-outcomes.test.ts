@@ -1360,6 +1360,7 @@ it("resolves attempt audio denial from the matching physical route variant even 
 
 it("distinguishes defaulted text input from explicit text-only choices across picker overrides and attempt input", async () => {
   const { applyModelDefaults } = await import("../../config/defaults.js");
+  const { configuredModelCatalogEntry } = await import("../../agents/model-catalog-entry.js");
   const { createConfiguredModelCatalogOverridesResolver } =
     await import("../../agents/model-catalog-route.js");
   const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
@@ -1381,6 +1382,35 @@ it("distinguishes defaulted text input from explicit text-only choices across pi
     },
   } as unknown as OpenClawConfig;
   const materializedCfg = applyModelDefaults(rawCfg);
+  const bifrostProvider = materializedCfg.models!.providers!.bifrost!;
+  const sparseModel = bifrostProvider.models.find((model) => model.id === "sparse-audio")!;
+  const explicitTextModel = bifrostProvider.models.find((model) => model.id === "explicit-text")!;
+  const acceptedAudio = {
+    provider: "bifrost",
+    id: "sparse-audio",
+    name: "Sparse Audio",
+    api: "openai-completions" as const,
+    baseUrl,
+    input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+  };
+  expect(
+    configuredModelCatalogEntry({
+      provider: "bifrost",
+      id: "sparse-audio",
+      model: sparseModel,
+      providerConfig: bifrostProvider,
+      accepted: acceptedAudio,
+    }).input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    configuredModelCatalogEntry({
+      provider: "bifrost",
+      id: "explicit-text",
+      model: explicitTextModel,
+      providerConfig: bifrostProvider,
+      accepted: { ...acceptedAudio, id: "explicit-text", name: "Explicit Text" },
+    }).input,
+  ).toEqual(["text"]);
 
   const resolveOverrides = createConfiguredModelCatalogOverridesResolver({ cfg: materializedCfg });
   expect(resolveOverrides({ provider: "bifrost", id: "sparse-audio" })?.input).toBeUndefined();
