@@ -66,11 +66,11 @@ export function validateSessionPurgePrecondition(request: {
   return undefined;
 }
 
-export function pendingSessionFailure<T extends { runId: string; sessionId?: string }>(
-  event: T | undefined,
+export function selectBySessionId<T extends { sessionId?: string }>(
+  candidate: T | undefined,
   sessionId: string | undefined,
 ) {
-  return event && sessionId && event.sessionId === sessionId ? event : undefined;
+  return sessionId && candidate?.sessionId === sessionId ? candidate : undefined;
 }
 
 export function omitPendingSessionFailure(messages: unknown[], pending: { runId: string }) {

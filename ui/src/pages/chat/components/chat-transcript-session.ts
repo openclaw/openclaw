@@ -36,7 +36,6 @@ export type TranscriptCallbacks = {
   onRequestEnd?: () => void;
   onNativeScroll?: (event: Event) => void;
   canFollowEnd?: () => boolean;
-  hasPendingScrollCommand?: () => boolean;
 };
 
 export const CHAT_TRANSCRIPT_ESTIMATED_ROW_PX = 120;

@@ -113,8 +113,11 @@ function createGitHubReadHandler<
     }
     const startedAt = performance.now();
     let preparedAt: number | undefined;
+    let oauthCheckMs = 0;
+    let tokenReadMs = 0;
+    const sessionRead = params.sessionKey !== undefined || params.githubHost !== undefined;
     try {
-      if (params.sessionKey !== undefined || params.githubHost !== undefined) {
+      if (sessionRead) {
         await withControlUiSessionGitHubRead(
           options,
           resolved.agentId,
@@ -124,13 +127,23 @@ function createGitHubReadHandler<
         );
         return;
       }
-      const { identity, assertSelected } = await prepareControlUiGitHubIdentity(
-        options,
-        resolved.agentId,
-      );
+      const prepared = await prepareControlUiGitHubIdentity(options, resolved.agentId);
+      const { identity, assertSelected } = prepared;
+      oauthCheckMs = prepared.oauthCheckMs;
       assertSelected();
       preparedAt = performance.now();
-      const result = await load(target, identity, undefined, params.refresh === true, section);
+      const timedIdentity = identity && {
+        ...identity,
+        async revalidate() {
+          const checkStartedAt = performance.now();
+          try {
+            await identity.revalidate();
+          } finally {
+            tokenReadMs += performance.now() - checkStartedAt;
+          }
+        },
+      };
+      const result = await load(target, timedIdentity, undefined, params.refresh === true, section);
       assertSelected();
       respond(true, result, undefined);
     } catch (error) {
@@ -143,11 +156,18 @@ function createGitHubReadHandler<
       respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message, details));
     } finally {
       const finishedAt = performance.now();
-      if (method === "controlUi.githubPreview" && finishedAt - startedAt >= 500) {
-        context.logGateway?.info("Slow GitHub preview handler", {
-          identityMs: Math.round((preparedAt ?? finishedAt) - startedAt),
-          loadMs: preparedAt === undefined ? 0 : Math.round(finishedAt - preparedAt),
-        });
+      if (finishedAt - startedAt >= 500 && (method === "controlUi.githubPreview" || !sessionRead)) {
+        context.logGateway?.info(
+          method === "controlUi.githubPreview"
+            ? "Slow GitHub preview handler"
+            : "Slow GitHub detail handler",
+          {
+            identityMs: Math.round((preparedAt ?? finishedAt) - startedAt),
+            oauthCheckMs,
+            loadMs: preparedAt === undefined ? 0 : Math.round(finishedAt - preparedAt),
+            tokenReadMs: Math.round(tokenReadMs),
+          },
+        );
       }
     }
   };

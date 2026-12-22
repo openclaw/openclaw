@@ -74,6 +74,7 @@ export type RunCliAgentParams = Pick<
   | "toolExecutionAllow"
   | "skillLibraryAuthoring"
   | "disableTrajectory"
+  | "progressCardVisibleInChat"
   | "toolBindings"
 > & {
   /** The provisional choice travels with the route until the final backend and wire model are known. */
@@ -94,6 +95,7 @@ export type RunCliAgentParams = Pick<
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
   isolatedCompletion?: true;
+  onWebSearchResults?: import("../isolated-completion-types.js").RunIsolatedCompletionParams["onWebSearchResults"];
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";
@@ -224,6 +226,7 @@ export type PreparedCliRunContext = {
   contextEngineSystemPromptAddition?: string;
   promptContext?: CliBackendPromptContext;
   beforeModelRequest?: import("./model-request-hook.js").CliModelRequestGate;
+  submittedUserTurns?: NonNullable<RunCliAgentParams["userTurnTranscriptRecorder"]>[];
   promptForHooks?: string;
   /** The switch view this run's reseed was served; its reply records it. */
   contextHandoff?: import("../harness/context-handoff.js").ContextHandoffRecord;
@@ -233,6 +236,7 @@ export type PreparedCliRunContext = {
   contextWindowInfo?: ContextWindowInfo;
   systemPrompt: string;
   systemPromptReport: SessionSystemPromptReport;
+  toolNames?: readonly string[];
   cliMcpCatalog?: { schemaHash: string; toolsAllow: string[] };
   claudeSkillsPlugin: Pick<
     import("./claude-skills-plugin.js").ClaudeCliSkillsPlugin,

@@ -283,6 +283,21 @@ it("adds the pending-update background hint only when an unheld campaign and dur
 
   expect(await hasHint()).toBe(true);
   expect(
+    await pendingUpdateExecHint({
+      ...input,
+      capabilityToolNames: new Set(["gateway_exec", "gateway_process"]),
+    }),
+  ).toContain("non-PTY `gateway_exec` work");
+  expect(await hasHint({ capabilityToolNames: new Set(["gateway_exec"]) })).toBe(false);
+  expect(
+    await pendingUpdateExecHint({
+      ...input,
+      sandboxAvailable: true,
+      bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },
+      capabilityToolNames: new Set(["sandbox_exec", "sandbox_process"]),
+    }),
+  ).toContain("non-PTY `sandbox_exec` work");
+  expect(
     await hasHint({
       sandboxAvailable: true,
       bashElevated: { enabled: true, allowed: true, defaultLevel: "on" },

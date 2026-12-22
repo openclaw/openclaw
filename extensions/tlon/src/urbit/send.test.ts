@@ -51,7 +51,8 @@ describe("sendDm", () => {
         },
       },
     });
-    expect(result.receipt.threadId).toBe("club:0v1.abcde");
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
   });
 
   it("passes numeric group reply ids through aura formatting", async () => {
@@ -73,7 +74,32 @@ describe("sendDm", () => {
       mark: "channel-action-1",
       json: { channel: { nest: "chat/~nec/general", action } },
     });
-    expect(result.receipt.threadId).toBe("~nec/general");
+    expect(result.receipt.parts[0]?.raw).toMatchObject({ conversationId: "chat/~nec/general" });
+  });
+
+  it("reports a group reply's parent post as the receipt thread", async () => {
+    const result = await sendGroupMessage({
+      ...sender,
+      hostShip: "~nec",
+      channelName: "general",
+      text: "threaded",
+      replyToId: "1700000000000",
+    });
+
+    expect(result.receipt.threadId).toBe("1700000000000");
+    expect(result.receipt).not.toHaveProperty("replyToId");
+  });
+
+  it("leaves a top-level group post without receipt placement", async () => {
+    const result = await sendGroupMessage({
+      ...sender,
+      hostShip: "~nec",
+      channelName: "general",
+      text: "hello",
+    });
+
+    expect(result.receipt).not.toHaveProperty("threadId");
+    expect(result.receipt).not.toHaveProperty("replyToId");
   });
 });
 

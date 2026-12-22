@@ -15,6 +15,7 @@ import { makeAgentAssistantMessage } from "../../agents/test-helpers/agent-messa
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
 import { revokeSqliteDatabaseAdmissionsForPath } from "../../infra/sqlite-database-admission.js";
+import { OpenClawStateExternalOwnershipError } from "../../infra/sqlite-lifecycle-errors.js";
 import { getTrackedWorkerLifecycleSnapshot } from "../../infra/worker-cpu.js";
 import { flushLogger, setLoggerOverride } from "../../logging/logger.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
@@ -38,6 +39,8 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
+import { claimOpenClawStateOwnership } from "../../state/openclaw-state-ownership-operations.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { formatSessionArchiveTimestamp } from "./artifacts.js";
 import {
   appendSessionTranscriptReport,
@@ -587,7 +590,7 @@ describe("cold transcript storage workers", () => {
     return fixture;
   }
 
-  it("defers idle pages under pressure and resumes after a slow reclamation unit", async () => {
+  it("defers idle pages under pressure or a long writer wait and resumes after a slow unit", async () => {
     const fixture = await createIdleFixture();
     const database = fixture.database();
     database
@@ -601,9 +604,11 @@ describe("cold transcript storage workers", () => {
     const before = freePages();
     expect(before).toBeGreaterThan(8);
 
+    const prepare = vi.spyOn(archiveWorkers, "prepareSqliteColdArchiveBatch");
     const workers = vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation");
     let clock = 0;
-    let unitMs = 1_000;
+    let waitMs = 1_000;
+    let unitMs = 0;
     let units = 0;
     vi.spyOn(performance, "now").mockImplementation(() => clock);
     const write = writeAdmission.runOpenClawAgentWorkerWrite;
@@ -611,7 +616,10 @@ describe("cold transcript storage workers", () => {
       <T>(...args: Parameters<typeof write<T>>) => {
         if (args[2]?.operationLabel === "session.history.free-pages") {
           units++;
-          clock += unitMs;
+          clock += waitMs;
+          return write(...args).finally(() => {
+            clock += unitMs;
+          });
         }
         return write(...args);
       },
@@ -624,15 +632,24 @@ describe("cold transcript storage workers", () => {
       }),
       0,
     );
+    expect(prepare).not.toHaveBeenCalled();
     expect(units).toBe(0);
     expect(freePages()).toBe(before);
 
     await expectCounts(maintain(fixture), 0);
-    const remaining = freePages();
+    expect(prepare).toHaveBeenCalled();
     expect(units).toBe(1);
+    expect(freePages()).toBe(before);
+
+    waitMs = 999;
+    unitMs = 1;
+    await expectCounts(maintain(fixture), 0);
+    const remaining = freePages();
+    expect(units).toBe(2);
     expect(remaining).toBeGreaterThan(0);
     expect(remaining).toBeLessThan(before);
 
+    waitMs = 0;
     unitMs = 0;
     await expectCounts(maintain(fixture), 0);
     expect(freePages()).toBeLessThan(remaining);
@@ -659,6 +676,34 @@ describe("cold transcript storage workers", () => {
     } finally {
       await fs.chmod(pathname, 0o600);
     }
+  });
+
+  it("archives and restores transcripts under external supervision", async () => {
+    await withOpenClawTestState(
+      { label: "supervised-cold-storage", env: { OPENCLAW_SUPERVISOR_MODE: "external" } },
+      async (state) => {
+        const fixture = await createSessionColdStorageFixture(
+          path.join(state.agentDir(), "openclaw-agent.sqlite"),
+        );
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+        claimOpenClawStateOwnership("fixture-supervisor", { env: state.env });
+        await closeOpenClawStateDatabaseAsync();
+        await expectCounts(maintain(fixture));
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await expect(
+          restoreSessionColdTranscript({
+            ...fixture.scope,
+            env: { OPENCLAW_STATE_DIR: state.stateDir },
+          }),
+        ).rejects.toBeInstanceOf(OpenClawStateExternalOwnershipError);
+        expect(readSessionColdTranscript(fixture.database(), historicalId)).toBeDefined();
+        await closeOpenClawAgentDatabasesAsync();
+        await restoreSessionColdTranscript(fixture.scope);
+        expect(fixture.snapshot()).toEqual(fixture.original);
+      },
+    );
   });
 
   it("archives several inactive sessions in one maintenance pass and restores both exactly", async () => {

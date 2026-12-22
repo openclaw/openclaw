@@ -165,6 +165,10 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
           : {
               resumeAfterRestart: {
                 ...(mode === "prepared" ? { sourceRunId: "retained-run" } : {}),
+                memoryImport:
+                  mode === "managed"
+                    ? { kind: "memory", sources: ["memory-md", "dreams"] }
+                    : undefined,
                 operatorSource: source,
               },
             }),
@@ -295,10 +299,20 @@ it.for(["prepared", "managed", "crash", "slow-crash", "failed"] as const)(
               expect(recovered).toBe(false);
               if (mode === "prepared") {
                 expect(startupFinished).toBe(false);
+              } else {
+                expect(resume.mock.calls[0]?.[1].memoryImport).toEqual({
+                  kind: "memory",
+                  sources: ["memory-md"],
+                });
               }
               accepted.resolve({ ok: true });
             }
             await withinTest(Promise.all([startup, recovering]), test.signal);
+            if (mode === "managed") {
+              await expect
+                .poll(() => loadExactSessionEntry(target)?.entry.resumeAfterRestart)
+                .toBeUndefined();
+            }
             await resumeMarkedSessions(params);
             expect(resume).toHaveBeenCalledTimes(crash ? 0 : 1);
             if (mode === "failed") {

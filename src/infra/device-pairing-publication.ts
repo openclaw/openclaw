@@ -72,16 +72,20 @@ export function invalidateDevicePairingNodeSnapshot(path: string): void {
   }
 }
 
+function discardPublication(publication: Publication) {
+  for (const [alias, current] of publications) {
+    if (current === publication) {
+      publications.delete(alias);
+    }
+  }
+}
+
 export function captureDevicePairingPublication(admission: OpenClawStateDatabaseReadAdmission) {
   const path = admission.databasePath;
   const { identity } = admission;
   let publication = publications.get(identity.key) ?? publications.get(identity.canonicalPath);
   if (publication && publication.identity !== identity.key) {
-    for (const [alias, current] of publications) {
-      if (current === publication) {
-        publications.delete(alias);
-      }
-    }
+    discardPublication(publication);
     publication = undefined;
   }
   if (!publication) {
@@ -200,12 +204,26 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
           captured.mutation = undefined;
           captured.epoch++;
         },
-        finish(settled: boolean) {
-          if (settled && captured.mutation === mutation) {
+        finish(settled: boolean, nativeStopped?: Promise<void>) {
+          if (captured.mutation !== mutation) {
+            return;
+          }
+          if (settled) {
             captured.mutation = undefined;
             captured.epoch++;
-          } else if (!settled && captured.mutation === mutation) {
+          } else {
+            // A later delta cannot establish which rows survived an uncertain commit.
+            captured.rows.clear();
+            captured.devices = Object.create(null);
+            captured.nodes = undefined;
+            captured.revision = undefined;
+            captured.complete = false;
             captured.blocked = true;
+            void nativeStopped?.then(() => {
+              if (captured.mutation === mutation) {
+                discardPublication(captured);
+              }
+            });
           }
         },
       };

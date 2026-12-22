@@ -1,3 +1,4 @@
+import { readGatewayToolOperatorScopes } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type {
   OpenClawPluginApi,
   OpenClawPluginToolContext,
@@ -7,6 +8,31 @@ import { consoleTools } from "./catalog.js";
 import { redact } from "./process.js";
 import { makeConsole } from "./runtime.js";
 import { consoleSettings } from "./settings.js";
+
+const WEB_OPERATOR_SESSION_RE = /^agent:[^:]+:(?:dashboard:[^:]+|main)$/u;
+
+function allowsConsoleCaller(
+  access: "write" | "owner",
+  context: OpenClawPluginToolContext<2>,
+): boolean {
+  const { agentId, sessionKey, messageChannel } = context;
+  if (context.sandboxed || !agentId || !sessionKey) {
+    return false;
+  }
+  if (context.senderIsOwner === true) {
+    return true;
+  }
+  if (access !== "write") {
+    return false;
+  }
+  if (!WEB_OPERATOR_SESSION_RE.test(sessionKey)) {
+    return false;
+  }
+  if (messageChannel === undefined || messageChannel === "") {
+    return true;
+  }
+  return messageChannel.trim().toLowerCase() === "webchat";
+}
 
 export function registerConsole(api: OpenClawPluginApi) {
   api.session.controls.registerControlUiDescriptor({
@@ -21,13 +47,24 @@ export function registerConsole(api: OpenClawPluginApi) {
     return;
   }
   const config = consoleSettings(settings);
+  const requiredScope = config.access === "owner" ? "operator.admin" : "operator.write";
+  const assertConsoleScope = () => {
+    const scopes = readGatewayToolOperatorScopes();
+    if (!scopes?.includes("operator.admin") && !scopes?.includes(requiredScope)) {
+      const access =
+        config.access === "owner" ? "Gateway admin access" : "Gateway-wide write access";
+      throw new Error(
+        `The Crabbox console requires ${access} (${requiredScope}). Ask a Gateway admin for access.`,
+      );
+    }
+  };
   api.session.controls.registerControlUiDescriptor({
     surface: "inline",
     id: "snapshot",
     version: 1,
     label: "Crabbox leases",
     description: "Point-in-time Crabbox lease inventory.",
-    requiredScopes: ["operator.admin"],
+    requiredScopes: [requiredScope],
   });
   let service: ReturnType<typeof makeConsole> | undefined;
   api.registerService({
@@ -53,6 +90,7 @@ export function registerConsole(api: OpenClawPluginApi) {
       return undefined;
     }
     try {
+      assertConsoleScope();
       const requireApproval = await current().approval(
         {
           toolName: event.toolName,
@@ -79,17 +117,25 @@ export function registerConsole(api: OpenClawPluginApi) {
         contextVersion: 2,
         create(context: OpenClawPluginToolContext<2>) {
           const { agentId, sessionKey, sessionId } = context;
-          if (context.sandboxed || context.senderIsOwner !== true || !agentId || !sessionKey) {
+          if (
+            (config.mode === "session" && !context.sessionExec) ||
+            !allowsConsoleCaller(config.access, context) ||
+            !agentId ||
+            !sessionKey
+          ) {
             return null;
           }
           return {
             ...spec,
-            ownerOnly: true,
+            ...(config.access === "owner" ? { ownerOnly: true } : {}),
             resultContentSource: "network",
             async execute(toolCallId, params, signal) {
               try {
+                assertConsoleScope();
                 const result = await current().execute(
                   {
+                    sessionExec: context.sessionExec,
+                    workspaceDir: context.workspaceDir,
                     agentId,
                     sessionKey,
                     sessionId,

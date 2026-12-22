@@ -23,6 +23,7 @@ import type { TranscriptEntryAnchor } from "../config/sessions/transcript-entry-
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
 import {
   captureSessionTranscriptTargetBinding,
+  type SessionTranscriptTargetBinding,
   sessionModelContextMemoryOwner,
 } from "../config/sessions/transcript-target-binding.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -48,6 +49,7 @@ import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
 import { runOutsideAsyncWorkScope } from "../shared/async-work-scope.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
+import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { buildCoreCompactionInstructions } from "./agent-hooks/compaction-instructions.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "./agent-project-settings.js";
 import { resolveAgentDir, resolveAgentWorkspaceDir } from "./agent-scope-config.js";
@@ -60,6 +62,7 @@ import {
   resolveReplayCacheLifetimeMs,
 } from "./embedded-agent-runner/cache-ttl.js";
 import { resolveCompactionTimeoutMs } from "./embedded-agent-runner/compaction-safety-timeout.js";
+import type { EmbeddedAgentExecutionPhaseInfo } from "./embedded-agent-runner/execution-phase.js";
 import { resolveExtraParams } from "./embedded-agent-runner/extra-params.js";
 import {
   getHistoryLimitFromSessionKey,
@@ -71,7 +74,7 @@ import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapsh
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { resolveHandoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { nextRequestView, resolveHandoffMaxBytes } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -158,8 +161,8 @@ type Series = {
   interactive: boolean;
   /** An operator copied this chat; a prewarm cannot rebuild its switch view. */
   copiedChat: boolean;
-  /** Whether this route's next request replays these messages whole, not a switch view. */
-  replaysWhole: (messages: readonly AgentMessage[]) => Promise<boolean>;
+  /** The view this route's next request reads; undefined when it replays these messages whole. */
+  nextView: (messages: readonly AgentMessage[]) => Promise<ReturnType<typeof nextRequestView>>;
   /** Whether the foreground history window keeps every one of these messages. */
   windowCovers: (messages: readonly AgentMessage[]) => Promise<boolean>;
 };
@@ -470,8 +473,8 @@ async function readPlan(
     }
     return projection;
   };
-  const replaysWhole = async (messages: readonly AgentMessage[]) =>
-    replaysWholeHistory({
+  const nextView = async (messages: readonly AgentMessage[]) =>
+    nextRequestView({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
       maxBytes: resolveHandoffMaxBytes({
@@ -492,20 +495,22 @@ async function readPlan(
     });
   const contextMessages = manager.buildSessionContext().messages;
   let sourceMessages: readonly AgentMessage[] | undefined;
-  let switchView = !(await replaysWhole(contextMessages));
-  if (!switchView && (copiedChat || (!interactive && summaryCandidate))) {
+  let view = await nextView(contextMessages);
+  if (!view && (copiedChat || (!interactive && summaryCandidate))) {
     sourceMessages = (
       await SessionManager.openModelContextAsync(scope, { signal })
     ).buildSessionContext().messages;
-    switchView = !(await replaysWhole(sourceMessages));
+    view = await nextView(sourceMessages);
   }
-  if (copiedChat && switchView) {
+  if (copiedChat && view) {
     return "copied chat fork with a switch view";
   }
   // With `compaction.idle` on, large sessions of every kind keep-warm admits end with an idle
   // summary, unless compaction is off or a selected context engine may own it.
-  // A session whose next request on this route is a bounded switch view only pings: the pings
-  // warm that view, and an idle summary would read the whole history instead.
+  // Inside this route's own idle return view the summary request reads the view the pings
+  // warmed, and its compaction ends the view: the rows the view left out stay behind the
+  // checkpoint's index, as they stayed behind the view's pointer. A view of another model's
+  // history only pings, since that model's turns are not this route's to compact.
   // The summary request reads the foreground window and the transcript byte cut, but its cut
   // replaces all history before the kept tail, so either leaving out earlier messages only pings.
   const windowCovers = async (messages: readonly AgentMessage[]) => {
@@ -521,7 +526,7 @@ async function readPlan(
   let compaction: Series["compaction"];
   if (
     summaryCandidate &&
-    !switchView &&
+    view?.kind !== "switch" &&
     (await windowCovers(contextMessages)) &&
     (sourceMessages === undefined || (await windowCovers(sourceMessages)))
   ) {
@@ -552,7 +557,7 @@ async function readPlan(
     ...(compaction ? { compaction } : {}),
     interactive,
     copiedChat,
-    replaysWhole,
+    nextView,
     windowCovers,
   };
   const source = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: last.id }, signal);
@@ -684,8 +689,8 @@ type SlotOutcome =
       error: unknown;
       cancelled: boolean;
       /**
-       * The full source refused the summary: the session's requests use a switch view, or the
-       * history window leaves out messages its cut would replace.
+       * The full source refused the summary: the session's requests use a view of another
+       * model's history, or the history window leaves out messages its cut would replace.
        */
       refusedOnSource?: true;
     }
@@ -700,15 +705,45 @@ type SlotOutcome =
       };
     };
 
+function guardWarmRequest(expiresAt: number, kind: "keep-warm" | "idle summary") {
+  let entered = false;
+  let started = false;
+  let expired = false;
+  return {
+    onExecutionPhase: ({ phase, firstModelCallStarted }: EmbeddedAgentExecutionPhaseInfo) => {
+      entered ||= phase === "runner_entered";
+      started ||= phase === "model_call_started" || firstModelCallStarted === true;
+    },
+    assertCallerCurrent: () => {
+      // A summary already generating at expiry can still be used.
+      if (kind === "idle summary" && started) {
+        return;
+      }
+      if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
+        expired = true;
+        throw new Error(`Prompt cache ${kind} reached the cache expiry before sending.`);
+      }
+    },
+    failure(outcome: Extract<SlotOutcome, { ok: false }>) {
+      // A provider can return the same text. Require the local admission error
+      // and positive evidence that the runner entered before the first call.
+      const retired = entered && !started && outcome.error instanceof InactiveAdmittedRunError;
+      return expired || retired ? { ...outcome, cancelled: true } : outcome;
+    },
+  };
+}
+
 async function summarizeIdleSession(params: {
   cfg: OpenClawConfig;
   source: NonNullable<Plan["source"]>;
+  /** The session's transcript binding, under which the summary request rebuilds its view. */
+  target: SessionTranscriptTargetBinding;
   model: { provider: string; model: string; authProfileId?: string };
   requester: SessionForkRequester;
   workspaceDir: string;
   compaction: NonNullable<Series["compaction"]>;
   expiresAt: number;
-  series: Pick<Series, "promptTokens" | "ttlMs" | "replaysWhole" | "windowCovers">;
+  series: Pick<Series, "promptTokens" | "ttlMs" | "nextView" | "windowCovers">;
   signal: AbortSignal;
 }): Promise<SlotOutcome> {
   const { cfg, source, model, compaction, signal } = params;
@@ -720,10 +755,11 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "history guard requires compaction", cancelled: true };
   }
   // The plan reads a bounded suffix; another model's reply before it still makes this route's
-  // requests a switch view, which a whole-history summary request would not reuse, and older
-  // turns before it can fall outside the window the summary request reads.
+  // requests a switch view, whose turns are not this route's to compact, and older turns before
+  // it can fall outside the window the summary request reads.
   const sourceMessages = manager.buildSessionContext().messages;
-  if (!(await params.series.replaysWhole(sourceMessages))) {
+  const view = await params.series.nextView(sourceMessages);
+  if (view?.kind === "switch") {
     return {
       ok: false,
       error: "the history uses a switch view",
@@ -763,6 +799,11 @@ async function summarizeIdleSession(params: {
     return { ok: false, error: "nothing to summarize", cancelled: true };
   }
   const { preparation } = work;
+  // Inside its own idle view the summary request reads only the view, which may hold an earlier
+  // request without its outcome; quoted, that request would read as pending. The view holds the
+  // idle run's turns whole, so the checkpoint quotes only requests from the run's start on. Earlier
+  // ones stay in the transcript behind the history pointer.
+  const quotedSince = view?.kind === "idle" ? (view.since ?? Number.POSITIVE_INFINITY) : undefined;
   let usage: NormalizedUsage | undefined;
   let failure: SlotOutcome | undefined;
   let endedAt: number | undefined;
@@ -771,7 +812,9 @@ async function summarizeIdleSession(params: {
     preparation,
     source: {
       messages: collectCheckpointMessages(pathEntries, preparation, (message) =>
-        entryByMessage.get(message),
+        quotedSince === undefined || Number(Reflect.get(message, "timestamp")) >= quotedSince
+          ? entryByMessage.get(message)
+          : undefined,
       ),
       previousSummary: preparation.previousSummary,
       historyDropped:
@@ -786,7 +829,7 @@ async function summarizeIdleSession(params: {
       preparation.latestUnresolvedUserRequest,
     ),
     warm: async (instruction, requestSignal): Promise<CheckpointReply> => {
-      let started = false;
+      const guard = guardWarmRequest(expiresAt, "idle summary");
       const outcome = await runSessionFork(
         {
           config: cfg,
@@ -800,20 +843,15 @@ async function summarizeIdleSession(params: {
           requester: params.requester,
           timeoutMs: resolveCompactionTimeoutMs(cfg),
           cachedReply: true,
+          sourceTarget: params.target,
           abortSignal: requestSignal,
-          assertCallerCurrent: () => {
-            if (!started && Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-              throw new Error("Prompt cache idle summary reached the cache expiry before sending.");
-            }
-          },
-          onExecutionPhase: ({ phase }) => {
-            started ||= phase === "model_call_started";
-          },
+          assertCallerCurrent: guard.assertCallerCurrent,
+          onExecutionPhase: guard.onExecutionPhase,
         },
         async (settled) => settled,
       );
       if (!outcome.ok) {
-        failure ??= outcome;
+        failure ??= guard.failure(outcome);
         throw outcome.error;
       }
       endedAt = Date.now();
@@ -1038,7 +1076,7 @@ async function processCandidate(
     held &&
     foreignHeld &&
     series.compaction &&
-    (await series.replaysWhole(
+    !(await series.nextView(
       (await SessionManager.openModelContextAsync(target, { signal })).buildSessionContext()
         .messages,
     ))
@@ -1090,9 +1128,9 @@ async function processCandidate(
     return undefined;
   }
   const startedAt = Date.now();
-  let late = false;
-  const ping = (): Promise<SlotOutcome> =>
-    runSessionFork(
+  const ping = (): Promise<SlotOutcome> => {
+    const guard = guardWarmRequest(expiresAt, "keep-warm");
+    return runSessionFork(
       {
         config: cfg,
         source,
@@ -1107,13 +1145,8 @@ async function processCandidate(
         cachePrewarm: true,
         sourceTarget: target,
         abortSignal: signal,
-        // A late wake must not pay to write a cache that already expired.
-        assertCallerCurrent: () => {
-          if (Date.now() > expiresAt - EGRESS_MARGIN_MS) {
-            late = true;
-            throw new Error("Prompt cache keep-warm reached the cache expiry before sending.");
-          }
-        },
+        assertCallerCurrent: guard.assertCallerCurrent,
+        onExecutionPhase: guard.onExecutionPhase,
       },
       async (settled) =>
         settled.ok
@@ -1123,14 +1156,14 @@ async function processCandidate(
                 settled.result.meta.agentMeta?.lastCallUsage ??
                 settled.result.meta.agentMeta?.usage,
             }
-          : late
-            ? { ...settled, cancelled: true }
-            : settled,
+          : guard.failure(settled),
     );
+  };
   let outcome: SlotOutcome = summarize
     ? await summarizeIdleSession({
         cfg,
         source,
+        target,
         model,
         requester,
         workspaceDir: prepared.workspaceDir,
