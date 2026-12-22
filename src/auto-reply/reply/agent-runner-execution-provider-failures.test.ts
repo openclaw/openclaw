@@ -1203,6 +1203,7 @@ describe("executeAgentTurn: provider failures", () => {
   );
 
   it("surfaces typed periodic rate-limit details in non-direct chats", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-21T17:59:30Z") });
     const periodicLimitMessage = "You've hit your weekly limit · resets 6pm (UTC)";
     const payload = await rejectedPayload(
       new FailoverError(periodicLimitMessage, {
