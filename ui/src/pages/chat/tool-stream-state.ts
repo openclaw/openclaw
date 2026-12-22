@@ -242,9 +242,6 @@ export function publishGuardianNotice(
 ): void {
   const current = host.guardianNotices ?? [];
   const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
-  if (current[existingIndex]?.source === "webchat") {
-    return;
-  }
   host.guardianNotices =
     existingIndex === -1
       ? [...current.slice(-49), notice]

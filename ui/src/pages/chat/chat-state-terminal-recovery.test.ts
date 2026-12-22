@@ -222,6 +222,49 @@ describe("terminal reply recovery", () => {
     expect(request).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { presented: true, terminal: "error" },
+    { presented: false, terminal: "error" },
+    { presented: true, terminal: "aborted" },
+    { presented: false, terminal: "aborted" },
+  ])("keeps delivered notices through terminal replay: %o", ({ presented, terminal }) => {
+    const runId = "replayed-notice";
+    const { state } = fixture(runId, "Finish", []);
+    event(state, { runId, state: "final", message: assistant("Done") }, presented)();
+    const notice = { type: "text", text: BOUNDED_CONTEXT_NOTICE, openclawStatusNotice: true };
+    const finish = (timestamp: number) =>
+      event(
+        state,
+        { runId, state: "final", message: { role: "assistant", content: [notice], timestamp } },
+        presented,
+      )();
+    finish(1);
+    const delivered = state.guardianNotices?.[0];
+    expect(delivered).toMatchObject({ runId, source: "webchat", timestamp: 1 });
+    finish(2);
+    for (const webchatNotice of [false, true]) {
+      handlePageGatewayEvent(
+        state,
+        gatewayEventFrame("agent", {
+          sessionKey: state.sessionKey,
+          runId,
+          seq: webchatNotice ? 3 : 2,
+          ts: 3,
+          stream: "compaction",
+          data: { phase: "context_bounded", message: notice.text, webchatNotice },
+        }),
+        () => presented,
+      );
+    }
+    event(state, { runId, state: terminal, errorMessage: "Late terminal replay" }, presented)();
+    expect(state.guardianNotices).toHaveLength(1);
+    expect(state.guardianNotices?.[0]).toBe(delivered);
+    expect(state.pendingHistoryNotice ?? null).toBeNull();
+    expect(renderedTranscript(state)).toEqual(
+      transcript(["user", "Finish"], ["assistant", "Done"]),
+    );
+  });
+
   it("leaves quoted notice text alone and ignores another session's warning", () => {
     const runId = "quote-turn";
     const { state } = fixture(runId, "Quote", []);

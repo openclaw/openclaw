@@ -184,14 +184,19 @@ function separateBoundedNotice(
   }
   const content = message.content.filter((part: unknown) => !isBoundedNotice(part));
   if (state) {
-    publishGuardianNotice(state, {
-      key: `system:${payload.runId}:context_bounded`,
-      runId: payload.runId,
-      timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
-      kind: "warning",
-      source: "webchat",
-      message: BOUNDED_CONTEXT_NOTICE,
-    });
+    const key = `system:${payload.runId}:context_bounded`;
+    if (
+      !state.guardianNotices?.some((notice) => notice.key === key && notice.source === "webchat")
+    ) {
+      publishGuardianNotice(state, {
+        key,
+        runId: payload.runId,
+        timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+        kind: "warning",
+        source: "webchat",
+        message: BOUNDED_CONTEXT_NOTICE,
+      });
+    }
     if (state.chatRunId === payload.runId && state.chatStream === BOUNDED_CONTEXT_NOTICE) {
       state.chatStream = null;
     }
