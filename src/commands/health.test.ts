@@ -64,6 +64,7 @@ const {
 const rpc = vi.hoisted(() => ({
   callGateway: vi.fn(),
   isGatewayCredentialsRequiredError: vi.fn<(_value: unknown) => boolean>(),
+  isGatewayExplicitAuthRequiredError: vi.fn<(_value: unknown) => boolean>(),
   buildGatewayConnectionDetails: vi.fn<(...args: unknown[]) => { message: string; url: string }>(),
   buildGatewayProbeConnectionDetails:
     vi.fn<(...args: unknown[]) => { message: string; url: string }>(),
@@ -111,8 +112,28 @@ describe("healthCommand", () => {
       formatterMock.mockReset().mockReturnValue(null);
     }
     rpc.isGatewayCredentialsRequiredError.mockReturnValue(false);
+    rpc.isGatewayExplicitAuthRequiredError.mockReset();
     isGatewaySecretRefUnavailableErrorMock.mockReturnValue(false);
     probeGatewayStatusMock.mockReset();
+  });
+
+  async function diagnose(url: string) {
+    const { emitReachableGatewayAuthDiagnostic } = await import("./health.js");
+    return emitReachableGatewayAuthDiagnostic({ url, error: new Error(), config: {}, runtime });
+  }
+  it("ignores a blank URL on explicit auth errors", async () => {
+    rpc.isGatewayExplicitAuthRequiredError.mockReturnValueOnce(true);
+    expect(await diagnose("   ")).toBe(false);
+    expect(probeGatewayStatusMock).not.toHaveBeenCalled();
+  });
+
+  const errors = [rpc.isGatewayCredentialsRequiredError, rpc.isGatewayExplicitAuthRequiredError];
+  it.each(errors)("probes the trimmed health URL on auth error %#", async (matches) => {
+    const url = "ws://127.0.0.1:19084";
+    matches.mockReturnValueOnce(true);
+    probeGatewayStatusMock.mockResolvedValueOnce({ ok: false });
+    await diagnose(` ${url} `);
+    expect(probeGatewayStatusMock.mock.calls[0]?.[0]).toMatchObject({ urlOverride: url });
   });
 
   it("preserves plugin health in JSON while surfacing configured failures and unavailable warnings", async () => {
