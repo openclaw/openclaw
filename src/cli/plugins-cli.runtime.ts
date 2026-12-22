@@ -24,7 +24,7 @@ import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { tracePluginLifecyclePhaseAsync } from "../plugins/plugin-lifecycle-trace.js";
 import { defaultRuntime } from "../runtime.js";
 import { displayPath, shortenHomeInString, shortenHomePath } from "../utils.js";
-import { formatCliCommand } from "./command-format.js";
+import { formatRecoveryCommand } from "./command-format.js";
 import { formatMissingPluginMessage } from "./error-format.js";
 import { ExpectedCliError, formatCliJsonFailure } from "./failure-output.js";
 import { exitCliAfterOutput } from "./one-shot-exit.js";
@@ -160,7 +160,7 @@ export async function runPluginsInstallAction(
 
 export async function runPluginsRegistryCommand(opts: PluginRegistryOptions): Promise<void> {
   const { inspectPluginRegistry } = await import("../plugins/plugin-registry.js");
-  const refreshCommand = formatCliCommand("openclaw plugins registry --refresh");
+  const refreshCommand = formatRecoveryCommand("openclaw plugins registry --refresh");
 
   const formatDifferences = (
     differences: Awaited<ReturnType<typeof inspectPluginRegistry>>["differences"],
@@ -266,8 +266,8 @@ export async function runPluginsDoctorCommand(opts: PluginDoctorOptions = {}): P
     isStalePluginAutoRepairBlocked,
     scanStalePluginConfig,
   } = await import("../commands/doctor/shared/stale-plugin-config.js");
-  const pluginsCommand = formatCliCommand("openclaw plugins");
-  const doctorFixCommand = formatCliCommand("openclaw doctor --fix");
+  const pluginsCommand = formatRecoveryCommand("openclaw plugins");
+  const doctorFixCommand = formatRecoveryCommand("openclaw doctor --fix");
   const cfg = await captureRuntimeConfigAsyncReader()();
   const configSnapshot = await readConfigFileSnapshot().catch(() => null);
   const sourceCfg = configSnapshot?.sourceConfig ?? configSnapshot?.config ?? cfg;

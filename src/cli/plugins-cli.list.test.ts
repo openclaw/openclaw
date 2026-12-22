@@ -335,6 +335,7 @@ describe("plugins cli list", () => {
 
   it.each([
     [undefined, undefined, "openclaw"],
+    ["default", undefined, "openclaw --profile default"],
     ["work", undefined, "openclaw --profile work"],
     ["dev", undefined, "openclaw --profile dev"],
     [undefined, "demo", "openclaw --container demo"],
