@@ -804,7 +804,6 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
                     if closesExecution, result.ok {
                         self.nativeDesktopExecutions.removeValue(forKey: parentID)
                     } else if !closesExecution, self.nativeDesktopTasks[parentID]?.isEmpty == true {
-                        // Neither an explicit close nor parent cleanup can now overtake admission.
                         self.nativeDesktopExecutions[parentID]?.parent.admissionSettled = true
                     }
                 }

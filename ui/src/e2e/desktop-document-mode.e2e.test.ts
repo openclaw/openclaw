@@ -475,7 +475,7 @@ suite.define(() => {
         const host = { ...gatewayEnvironment, desktop: false, platform: "darwin" };
         const native = selector === "native";
         const needsServer = selector === "session";
-        const config = { desktop: { host: { enabled: false } } };
+        const config = { desktop: { host: { enabled: false, native } } };
         const gateway = await installMockGateway(page, {
           sessionKey,
           operatorScopes: ["operator.admin"],
@@ -575,7 +575,7 @@ suite.define(() => {
           await gateway.setMethodResponse("environments.status", { ...host, desktop: true });
           await gateway.resolveDeferred("config.patch", {
             ok: true,
-            config: { desktop: { host: { enabled: true } } },
+            config: { desktop: { host: { enabled: true, native } } },
             hash: "host-on",
           });
         }
