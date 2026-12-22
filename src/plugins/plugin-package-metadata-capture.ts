@@ -122,7 +122,23 @@ function pluginDependencyNames(manifest: Record<string, unknown> | undefined): S
   ]);
 }
 
-type PluginNativeDependencyScope = { prepareDependencies?: () => void };
+type PluginNativeDependencyScope = {
+  modeSpecificImports: boolean;
+  prepareDependencies?: () => void;
+};
+
+function hasModeSpecificImportTarget(target: unknown): boolean {
+  if (Array.isArray(target)) {
+    return target.some(hasModeSpecificImportTarget);
+  }
+  const conditions = asOptionalRecord(target);
+  return (
+    conditions !== undefined &&
+    (Object.hasOwn(conditions, "import") ||
+      Object.hasOwn(conditions, "require") ||
+      Object.values(conditions).some(hasModeSpecificImportTarget))
+  );
+}
 
 export type PluginModuleCapture = {
   staticImports?: ReadonlySet<string>;
@@ -150,6 +166,9 @@ export function createPluginNativeDependencyScopes(
         (name) => name !== "openclaw" && name !== "@openclaw/plugin-sdk",
       );
       scope = {
+        modeSpecificImports: Object.values(asOptionalRecord(manifest?.imports) ?? {}).some(
+          hasModeSpecificImportTarget,
+        ),
         prepareDependencies: dependencies.length
           ? () => {
               for (const name of dependencies) {
