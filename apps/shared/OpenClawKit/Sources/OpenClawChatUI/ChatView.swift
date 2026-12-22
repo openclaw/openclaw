@@ -604,7 +604,7 @@ extension OpenClawChatView {
     }
     #endif
 
-    private func messageListScrollContent(transcript: TranscriptPresentation) -> some View {
+    private func messageListScrollContent(transcript: TranscriptPresentation, hasVisibleContent: Bool) -> some View {
         #if !os(iOS)
         let groups = self.runGroups(transcript)
         let latestTurn = ChatAssistantRunGroup.latestTurnStart(in: groups)
@@ -665,6 +665,17 @@ extension OpenClawChatView {
                         viewModel: self.viewModel,
                         scroll: self.scroll,
                         load: self.loadOlderHistory)
+                    .onScrollGeometryChange(for: ChatWidgetReaderPosition.self) { geometry in
+                        ChatWidgetReaderPosition(
+                            distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY,
+                            viewportHeight: geometry.visibleRect.height)
+                    } action: { _, position in
+                        self.handleTranscriptDistanceChange(position.distanceFromEnd)
+                        self.widgetPages.readerMoved(to: position)
+                    }
+                    .onScrollPhaseChange { _, phase in
+                        self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
+                    }
                     .onAppear {
                         self.scroll.readingPosition.listHistory = self.listHistory
                         self.scroll.readingPosition.seekRow = { id in
@@ -716,7 +727,7 @@ extension OpenClawChatView {
         }
         let isWaitingForTranscript = self.showsCleanLoadingPlaceholder(hasVisibleContent: hasVisibleContent)
         return ZStack {
-            self.messageListScrollContent(transcript: transcript)
+            self.messageListScrollContent(transcript: transcript, hasVisibleContent: hasVisibleContent)
                 .chatTranscriptReveal(
                     isWaiting: isWaitingForTranscript,
                     session: self.viewModel.currentSessionTarget,
@@ -738,25 +749,16 @@ extension OpenClawChatView {
                 .modifier(ChatScrollFollowAnchorModifier(scroll: self.scroll))
                 // Lazy row sizing can cross the threshold repeatedly within one layout. Observe the
                 // distance so a coalesced update still reconciles the stored live-edge state.
-                #if os(iOS)
-                .onScrollGeometryChange(for: ChatWidgetReaderPosition.self) { geometry in
-                    ChatWidgetReaderPosition(
-                        distanceFromEnd: geometry.contentSize.height - geometry.visibleRect.maxY,
-                        viewportHeight: geometry.visibleRect.height)
-                } action: { _, position in
-                    self.handleTranscriptDistanceChange(position.distanceFromEnd)
-                    self.widgetPages.readerMoved(to: position)
-                }
-                #else
+                #if !os(iOS)
                 .onScrollGeometryChange(for: CGFloat.self) { geometry in
                     geometry.contentSize.height - geometry.visibleRect.maxY
                 } action: { _, distanceFromBottom in
                     self.handleTranscriptDistanceChange(distanceFromBottom)
                 }
-                #endif
                 .onScrollPhaseChange { _, phase in
                     self.handleTranscriptScrollPhase(phase, hasVisibleContent: hasVisibleContent)
                 }
+                #endif
                 .chatBehaviorProbeScroll()
                 #if os(iOS)
                 .modifier(ChatTranscriptTimeReveal(margin: self.columnLayout.margin))
