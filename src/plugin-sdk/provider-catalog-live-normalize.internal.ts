@@ -507,9 +507,19 @@ export function buildOpenAICompatibleLiveModels(
       ),
     )
     .filter((model): model is ModelDefinitionConfig => Boolean(model));
-  return [...new Map(models.map((model) => [model.id, model])).values()].toSorted((a, b) =>
-    a.id.localeCompare(b.id),
-  );
+  // Compare eligible peers after normalizing all supported wire ID aliases. Preserve
+  // last-row selection for other metadata and never mutate an exact fallback row.
+  const selected = new Map<string, ModelDefinitionConfig>();
+  for (const model of models) {
+    const previous = selected.get(model.id);
+    if (previous && previous.parameterCount !== model.parameterCount) {
+      const { parameterCount: _count, ...withoutSize } = model;
+      selected.set(model.id, withoutSize);
+    } else {
+      selected.set(model.id, model);
+    }
+  }
+  return [...selected.values()].toSorted((a, b) => a.id.localeCompare(b.id));
 }
 
 const UPSTREAM_PROVIDER_API_BY_PACKAGE = new Map<
