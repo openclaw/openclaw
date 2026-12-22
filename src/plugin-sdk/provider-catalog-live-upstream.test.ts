@@ -150,6 +150,7 @@ it("projects pricing, reasoning, tools, and modalities from object tiers JSON", 
   expect(model).toEqual({
     id: "frontier-model",
     name: "Frontier Model",
+    inference: { chat: true, audioInput: false },
     parameterCount: 4_000_000_000,
     provider: "opencode-go",
     api: "openai-responses",
@@ -561,6 +562,60 @@ it("preserves weak chatEvidence when snapshot reconciliation only denies audio",
       routeVariants: [liveGranted],
     }),
   ).toEqual(["text", "image", "audio"]);
+
+  const modalityDenied = project({
+    id: "upstream-modality-text-only",
+    name: "Upstream Modality Text Only",
+    limit: { context: 32_768, output: 4_096 },
+    modalities: { input: ["text", "image"], output: ["text"] },
+  });
+  assert(modalityDenied);
+  expect(modalityDenied.inference).toEqual({ chat: true, audioInput: false });
+  const modalitySnapshot = new Map([[modalityDenied.id.toLowerCase(), { model: modalityDenied }]]);
+  const [modalityIdOnly] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-modality-text-only" }],
+    modalitySnapshot,
+  );
+  assert(modalityIdOnly);
+  expect(modalityIdOnly.inference).toEqual({ chat: true, audioInput: false });
+  const modalityRuntime = toProjectedCatalogRuntimeModel(modalityDenied);
+  assert(modalityRuntime);
+  expect(
+    resolveAttemptProviderInput(
+      modalityRuntime,
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: modalityIdOnly.api,
+              baseUrl: modalityIdOnly.baseUrl,
+              models: [
+                {
+                  id: "upstream-modality-text-only",
+                  name: "Upstream Modality Text Only",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [modalityIdOnly],
+        routeVariants: [modalityIdOnly],
+      },
+    ),
+  ).toBeUndefined();
+  const [modalityReEnabled] = projectProviderCatalogSnapshotRows(
+    [{ id: "upstream-modality-text-only", input_modalities: ["text", "audio"] }],
+    modalitySnapshot,
+  );
+  expect(modalityReEnabled?.input).toEqual(["text", "image", "audio"]);
+  expect(modalityReEnabled?.inference?.audioInput).toBeUndefined();
   expect(
     resolveAttemptProviderInput(
       runtimeFromPublicDenied,

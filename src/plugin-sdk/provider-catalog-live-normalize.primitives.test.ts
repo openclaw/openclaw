@@ -188,6 +188,55 @@ describe("live model catalog primitive fields", () => {
     expect(crossEndpointPreserved?.input).toEqual(["text", "audio"]);
     expect(crossEndpointPreserved?.inference?.audioInput).toBeUndefined();
 
+    const [accountCrossEndpointPreservedAudio] = buildOpenAICompatibleLiveModels(
+      [{ id: "account/audio-model", input_modalities: ["text"] }],
+      {
+        api: "openai-completions",
+        baseUrl: "https://a.example/v1",
+        models: [
+          {
+            id: "account/audio-model",
+            name: "Account Audio",
+            baseUrl: "https://b.example/v1",
+            reasoning: false,
+            input: ["text", "audio"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+      undefined,
+      undefined,
+      "account",
+    );
+    expect(accountCrossEndpointPreservedAudio?.input).toEqual(["text", "audio"]);
+    expect(accountCrossEndpointPreservedAudio?.inference?.audioInput).toBeUndefined();
+
+    const [accountCrossEndpointNoGrant] = buildOpenAICompatibleLiveModels(
+      [{ id: "account/text-model", input_modalities: ["text", "audio"] }],
+      {
+        api: "openai-completions",
+        baseUrl: "https://a.example/v1",
+        models: [
+          {
+            id: "account/text-model",
+            name: "Account Text",
+            baseUrl: "https://b.example/v1",
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8192,
+          },
+        ],
+      },
+      undefined,
+      undefined,
+      "account",
+    );
+    expect(accountCrossEndpointNoGrant?.input).toEqual(["text"]);
+
     const [azureDistinctResource] = buildOpenAICompatibleLiveModels(
       [{ id: "azure-audio-model", input_modalities: ["text"] }],
       {
