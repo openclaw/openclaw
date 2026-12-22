@@ -141,12 +141,18 @@ function UnavailableReason(props: {
           <code class="new-session-page__command">openclaw node install --force</code>
         </>
       ) : props.item.remediation === "update-device" ? (
-        <Show when={needsCommands()}>
-          <div>{t("newSession.updateAction")}</div>
-          <code class="new-session-page__command">openclaw update</code>
-          <div>{t("newSession.reconnectAction")}</div>
-          <code class="new-session-page__command">openclaw node restart</code>
-        </Show>
+        <>
+          <Show when={needsCommands()}>
+            <div>{t("newSession.updateAction")}</div>
+            <code class="new-session-page__command">openclaw update</code>
+            <div>{t("newSession.reconnectAction")}</div>
+            <code class="new-session-page__command">openclaw node restart</code>
+          </Show>
+          <Show when={props.item.updateStatus?.phase === "done"}>
+            {/* The newest release may still not work with this Gateway. */}
+            <div>{t("newSession.updateNeeded")}</div>
+          </Show>
+        </>
       ) : (
         props.reason
       )}

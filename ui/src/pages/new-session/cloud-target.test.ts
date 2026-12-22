@@ -151,16 +151,15 @@ describe("cloud target menu", () => {
   it.each([
     ["no free slots", undefined, "No session slots are available."],
     ["hosting off", "enable-session-hosting", "Session hosting is disabled."],
-    ["update still required", "update-device", ""],
+    ["update still required", "update-device", "This device needs an update."],
   ] as const)("shows a finished update beside another blocker (%s)", (_, remediation, blocker) => {
     const { card } = updateCard({
-      title: blocker || "Update required",
+      title: blocker,
       remediation,
       updateStatus: { requestId: "request-1", phase: "done", targetVersion: "2026.12.17" },
     });
     expect(card.textContent).toContain("Updated to 2026.12.17");
     expect(card.textContent).toContain(blocker);
-    expect(card.textContent).not.toContain("needs an update");
   });
 
   it("keeps the update commands for a device that cannot update itself", () => {

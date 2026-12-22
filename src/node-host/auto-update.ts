@@ -183,7 +183,12 @@ export function startNodeHostAutoUpdate(params: {
     if (phase === "done" || phase === "failed") {
       requested = undefined;
     }
-    report({ requestId: request.requestId, phase, ...details });
+    report({
+      requestId: request.requestId,
+      phase,
+      targetVersion: request.targetVersion,
+      ...details,
+    });
   };
   const disable = (reason: string) => {
     unavailable = reason;

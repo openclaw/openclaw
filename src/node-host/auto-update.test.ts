@@ -392,11 +392,12 @@ describe("requested node update", () => {
     const host = start();
     await host.advance(0, { discover: 1 });
     mocks.prepare.mockRejectedValueOnce(new Error("state schema 9 is not supported"));
-    host.controller.request({ requestId: "schema" });
+    host.controller.request({ requestId: "schema", targetVersion: "2026.9.19" });
     await host.advance(0, { prepare: 1, restart: 0 });
     expect(host.statuses().at(-1)).toMatchObject({
       requestId: "schema",
       phase: "failed",
+      targetVersion: "2026.9.19",
       reason: "state schema 9 is not supported",
     });
     mocks.config = { nodeHost: { autoUpdate: { enabled: false } } };
