@@ -553,6 +553,8 @@ it("keeps profile intent while the selected model excludes high on the wire", as
 });
 
 it.each([
+  ["claude-opus-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
+  ["claude-sonnet-5-6", "openclaw/anthropic-opus-sonnet-5-6", "medium"],
   ["opus", "openclaw/anthropic-opus-5-5", "medium"],
   ["sonnet", "openclaw/anthropic-sonnet-5-5", "high"],
   ["claude-haiku-5-5", "openclaw/anthropic-haiku-5-5", "medium"],

@@ -53,7 +53,7 @@ openclaw tui --local
 - Chat log: user messages, assistant replies, system notices, tool cards.
 - On terminals with hyperlink support, Markdown links open their authored destination, including wrapped links and URL-shaped labels.
 - On terminals with image support, image attachments appear as inline previews in messages and tool output.
-- Status line: connection/run state (connecting, running, streaming, idle, error).
+- Status line: connection/run state (connecting, running, working, idle, error).
 - Footer: agent + session + model + goal state + think/fast/verbose/trace/reasoning + token counts + deliver.
 - Input: text editor with autocomplete and emoji shortcodes. Type a complete shortcode such as `:heart:` to insert the Unicode emoji on the closing `:`, or type `:` plus at least two characters (such as `:hea`) for suggestions (`Tab` or `Enter` inserts, `Esc` dismisses). Code, URLs, slash commands, `!` shell lines, escaped shortcodes, pasted text, and unknown names stay literal.
 
