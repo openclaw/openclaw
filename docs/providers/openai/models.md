@@ -100,6 +100,10 @@ Move them to a specific approved model and Access program with
 [Daybreak alias migration](/cli/doctor/running#daybreak-alias-migration). For
 direct Responses API use, see the
 [Daybreak guide](https://developers.openai.com/api/docs/guides/daybreak).
+`openai/gpt-6.2-cyber` needs an API key from a project with Daybreak Red and OpenAI's
+approval for the model. A ChatGPT sign-in cannot run it. Turn on Daybreak in the chat, or
+set `params.accessPrograms.cyber` to `daybreak_red` for the model.
+
 Selecting a model or access program does not grant account access.
 
 With no saved session Access choice, a replay-safe cyber refusal retries once on
