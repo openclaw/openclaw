@@ -1,9 +1,10 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   recordSessionParticipant,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import * as sessionReads from "../../config/sessions/session-entry-read-runtime.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -54,6 +55,16 @@ it("describes recorded messages for human senders including the owner, not agent
     await send(other);
     expect(await describe()).toHaveProperty("participantMessageCounts", { [owner]: 1, [other]: 2 });
     expect(await describe(false)).not.toHaveProperty("participantMessageCounts");
+    const read = sessionReads.readSessionEntriesFromStoreInWorker;
+    using worker = vi.spyOn(sessionReads, "readSessionEntriesFromStoreInWorker");
+    for (const stale of [{ sessionId: "other" }, { lifecycleRevision: "old" }]) {
+      worker.mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        const row = result.entries[0]!;
+        return { ...result, entries: [{ ...row, entry: { ...row.entry, ...stale } }] };
+      });
+      expect(await describe()).not.toHaveProperty("participantMessageCounts");
+    }
     await send(owner);
     expect(await describe()).toHaveProperty("participantMessageCounts", { [owner]: 2, [other]: 2 });
   });
