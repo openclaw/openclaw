@@ -516,8 +516,7 @@ async function sample(
       };
       enqueue(error);
       const chain = [];
-      for (let index = 0; index < queue.length; index++) {
-        const failure = queue[index];
+      for (const failure of queue) {
         const name = ownField(failure, "name");
         const code = ownField(failure, "code");
         const message = ownField(failure, "message");
