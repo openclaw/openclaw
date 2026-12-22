@@ -2,7 +2,10 @@ import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
 import type { GatewayBrowserClient } from "../../../api/gateway.ts";
 import type { SessionWorkspaceStatResult } from "../../../api/types.ts";
 import { readOfflineStorageScope } from "../../../app/boot-record.ts";
-import { markdownFileLinkFromAnchor } from "../../../components/markdown-file-links.ts";
+import {
+  markdownFileLinkFromAnchor,
+  type MarkdownFileLinkTarget,
+} from "../../../components/markdown-file-links.ts";
 import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
 import type {
   SessionWorkspaceHost,
@@ -259,7 +262,7 @@ export async function checkFileLinkAvailability(
     if (!(anchor instanceof HTMLAnchorElement)) {
       continue;
     }
-    const target = markdownFileLinkFromAnchor(anchor);
+    const target = resolveFileLinkTarget(element, anchor, previous?.target);
     if (!target || target.documentRelative) {
       if (previous) {
         relink(element, previous.anchor);
@@ -277,9 +280,9 @@ export async function checkFileLinkAvailability(
     const known = availability.get(key);
     if (known === "missing") {
       if (previous) {
-        unavailableFileLinks.set(element, { anchor: previous.anchor, checks });
+        unavailableFileLinks.set(element, { anchor: previous.anchor, target, checks });
       } else {
-        unlink(anchor, checks);
+        unlink(anchor, checks, target);
       }
     } else if (known === "pending") {
       if (!previous) {
@@ -357,7 +360,11 @@ export async function checkFileLinkAvailability(
               targets?.forEach((node) => {
                 const previous = unavailableFileLinks.get(node);
                 if (previous) {
-                  unavailableFileLinks.set(node, { anchor: previous.anchor, checks });
+                  unavailableFileLinks.set(node, {
+                    anchor: previous.anchor,
+                    target: resolveFileLinkTarget(node, previous.anchor, previous.target),
+                    checks,
+                  });
                 } else if (node instanceof HTMLAnchorElement) {
                   unlink(node, checks);
                 }
@@ -383,8 +390,34 @@ export async function checkFileLinkAvailability(
 
 const unavailableFileLinks = new WeakMap<
   HTMLElement,
-  { anchor: HTMLAnchorElement; checks: object }
+  { anchor: HTMLAnchorElement; target: MarkdownFileLinkTarget | null; checks: object }
 >();
+
+function resolveFileLinkTarget(
+  element: HTMLElement,
+  anchor: HTMLAnchorElement,
+  fallbackTarget?: MarkdownFileLinkTarget | null,
+): MarkdownFileLinkTarget | null {
+  if (element === anchor) {
+    return markdownFileLinkFromAnchor(anchor);
+  }
+  const base = markdownFileLinkFromAnchor(anchor);
+  if (!base) {
+    return fallbackTarget ?? null;
+  }
+  const sessionKey =
+    element.closest<HTMLElement>("[data-file-session-key]")?.dataset.fileSessionKey ??
+    fallbackTarget?.sessionKey;
+  const messageEntryId =
+    element.closest<HTMLElement>("[data-file-entry-id]")?.dataset.fileEntryId ??
+    (!sessionKey ? element.closest<HTMLElement>("[data-entry-id]")?.dataset.entryId : undefined) ??
+    fallbackTarget?.messageEntryId;
+  return {
+    ...base,
+    ...(sessionKey ? { sessionKey } : {}),
+    ...(messageEntryId ? { messageEntryId } : {}),
+  };
+}
 
 function relink(element: HTMLElement, anchor: HTMLAnchorElement) {
   unavailableFileLinks.delete(element);
@@ -400,7 +433,11 @@ function relink(element: HTMLElement, anchor: HTMLAnchorElement) {
   }
 }
 
-function unlink(anchor: HTMLAnchorElement, checks: object): HTMLElement | undefined {
+function unlink(
+  anchor: HTMLAnchorElement,
+  checks: object,
+  target: MarkdownFileLinkTarget | null = markdownFileLinkFromAnchor(anchor),
+): HTMLElement | undefined {
   if (!anchor.isConnected) {
     return undefined;
   }
@@ -412,7 +449,7 @@ function unlink(anchor: HTMLAnchorElement, checks: object): HTMLElement | undefi
   if (focused) {
     text.tabIndex = -1;
   }
-  unavailableFileLinks.set(text, { anchor, checks });
+  unavailableFileLinks.set(text, { anchor, target, checks });
   anchor.replaceWith(text);
   if (focused) {
     text.focus({ preventScroll: true });

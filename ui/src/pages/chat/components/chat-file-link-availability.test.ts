@@ -288,3 +288,79 @@ it("scopes persisted file-link results to Gateway, viewer, agent, and active con
   expect(gatewayA.statFiles).toHaveBeenCalledTimes(2);
   expect(document.body.querySelector('a[data-file-path="secret.ts"]')).not.toBeNull();
 });
+
+it("preserves ancestor session and message context when revalidating cached-missing and scope-changed unlinked spans", async () => {
+  sessionStorage.clear();
+  const workspaceA = { sessionKey: "agent:main:a", agentId: "main" } as SessionWorkspaceState;
+  const { state, statFiles } = host(() => null);
+  Object.assign(state, {
+    connected: true,
+    connectionEpoch: 1,
+    settings: { gatewayUrl: "wss://gateway-a.example" },
+    client: { recoveryScope: "viewer-a", recoveryScopeReady: true },
+  });
+
+  // 1. Seed cached-missing for src/report.md under session B / entry-b while viewing session A.
+  statFiles.mockResolvedValueOnce({
+    sessionKey: "agent:main:b",
+    files: [{ path: "src/report.md", status: "missing" }],
+  });
+  const firstLinks = render(
+    '<div data-file-session-key="agent:main:b" data-file-entry-id="entry-b"><a data-file-path="src/report.md">report.md</a></div>',
+  );
+  await checkFileLinkAvailability(state, workspaceA, firstLinks);
+  expect(statFiles).toHaveBeenLastCalledWith(
+    "agent:main:b",
+    [{ path: "src/report.md", messageEntryId: "entry-b" }],
+    { agentId: "main" },
+  );
+
+  // 2. Fresh render on session A pre-unlinks from persisted cache, then revalidates against session B + entry-b (not session A).
+  const freshWorkspaceA = { sessionKey: "agent:main:a", agentId: "main" } as SessionWorkspaceState;
+  const preUnlinked = applyCachedFileLinkAvailability(
+    state,
+    freshWorkspaceA,
+    render(
+      '<div data-file-session-key="agent:main:b" data-file-entry-id="entry-b"><a data-file-path="src/report.md">report.md</a></div>',
+    ),
+  );
+  expect(preUnlinked[0]?.tagName).toBe("SPAN");
+
+  statFiles.mockResolvedValueOnce({
+    sessionKey: "agent:main:b",
+    files: [{ path: "src/report.md", status: "file" }],
+  });
+  await checkFileLinkAvailability(state, freshWorkspaceA, preUnlinked);
+  expect(statFiles).toHaveBeenLastCalledWith(
+    "agent:main:b",
+    [{ path: "src/report.md", messageEntryId: "entry-b" }],
+    { agentId: "main" },
+  );
+  expect(document.body.querySelector('a[data-file-path="src/report.md"]')).not.toBeNull();
+
+  // 3. Scope-change recheck on an existing unlinked span beneath data-entry-id preserves messageEntryId.
+  const entryLinks = render(
+    '<div data-entry-id="entry-a"><a data-file-path="src/notes.md">notes.md</a></div>',
+  );
+  statFiles.mockResolvedValueOnce({
+    sessionKey: "agent:main:a",
+    files: [{ path: "src/notes.md", status: "missing" }],
+  });
+  await checkFileLinkAvailability(state, freshWorkspaceA, entryLinks, "scope-1");
+  const unlinkedSpan = document.body.querySelector<HTMLElement>(
+    'span[data-file-path="src/notes.md"]',
+  )!;
+  expect(unlinkedSpan).not.toBeNull();
+
+  statFiles.mockResolvedValueOnce({
+    sessionKey: "agent:main:a",
+    files: [{ path: "src/notes.md", status: "file" }],
+  });
+  await checkFileLinkAvailability(state, freshWorkspaceA, [unlinkedSpan], "scope-2");
+  expect(statFiles).toHaveBeenLastCalledWith(
+    "agent:main:a",
+    [{ path: "src/notes.md", messageEntryId: "entry-a" }],
+    { agentId: "main" },
+  );
+  expect(document.body.querySelector('a[data-file-path="src/notes.md"]')).not.toBeNull();
+});
