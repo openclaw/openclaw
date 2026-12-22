@@ -219,6 +219,12 @@ For coding work, verified GitHub identity pays off at the commit: with **Git co-
 
 Teammates can add their own provider accounts under **Settings → Profile → Connected accounts**, using the sign-in methods offered by each provider. Their new sessions prefer that account without making it a Gateway-wide default. Collaborators use the session's selected account, and shared same-provider failover can still apply - see [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
+For Anthropic, the **Personal** account option in **Connected accounts** uses
+an Anthropic API key, not a Claude subscription sign-in. The native Claude CLI
+route is configured separately on the Gateway host for the agent; it does not
+add a Personal account to the picker. See [Personal accounts](/concepts/oauth#3-multi-user-personal-accounts)
+and [Anthropic model routes](/providers/anthropic#choose-a-model-route).
+
 To let teammates read selected sessions from a personal Gateway without controlling that machine, use [Session Share](/plugins/session-share). The source operator chooses session groups and pairs a node that advertises only the read-only session commands: the two base commands, plus an optional catalog pair for relationship filters and **Open original**. Shared transcripts appear under that node in the team Control UI; viewing requires permission to view others' sessions, and does not allow continuing the source session.
 
 ### Step 5: Bound what each person can do
@@ -345,7 +351,29 @@ guest pull requests come from the fork, where GitHub withholds secrets from
 
 - Mention the bot in the allowed team channel and confirm it replies there.
 - Open the Control UI as two different people: both should see the session, its owner avatar, and each other's presence.
+- As the invitee, confirm that the Control UI shows your own profile and that
+  you can open the intended session. For a view-only invite, seeing the
+  permitted session without being able to send a prompt is the expected result.
+- If the invitee is allowed to prompt, check the session's selected model and
+  account before sending anything. Send a harmless prompt such as
+  “Reply with OK,” and confirm that a model response appears. If an allowed
+  local model is already configured, you can use it to check the first turn
+  without a provider API key.
 - Run `openclaw security audit` on the host and resolve anything it flags about inbound access or exposure.
+
+If the invitee cannot complete the check, diagnose the first stage that fails:
+
+- **Browser reachability:** If the Control UI does not load, check the Gateway
+  URL and the Access sign-in or ingress route in [Step 1](#step-1-give-the-team-access-to-the-gateway).
+- **Identity and session access:** If sign-in succeeds but the session is
+  missing or cannot be continued, check the invitee's verified profile, role,
+  and session permissions in [Step 5](#step-5-bound-what-each-person-can-do).
+- **Sandbox readiness:** If the turn fails to start with a sandbox error,
+  have the operator check the configured runtime and image in
+  [Sandbox images and setup](/gateway/sandboxing/images-and-setup).
+- **Model and account readiness:** If the model is unavailable or the provider
+  rejects the request, check the selected model route and the session's
+  account in [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 
 ### Test roles locally
 
