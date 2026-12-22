@@ -107,6 +107,7 @@ async function runOccurrence(
   job: CronStoredJob,
   context: never,
   expectedStatus: "ok" | "error" = "ok",
+  force = false,
 ) {
   let operatorAdmitted = false;
   let memoryParent: ReturnType<typeof readScheduledMemoryParent>;
@@ -135,8 +136,12 @@ async function runOccurrence(
   setRuntimeConfigSnapshot(config);
   try {
     await execution.start();
-    clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "next occurrence"));
-    await onTimer(state);
+    if (force) {
+      await execution.run(job.id, "force");
+    } else {
+      clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "next occurrence"));
+      await onTimer(state);
+    }
     await execution.waitForIdle();
     const after = expectDefined(execution.getJob(job.id), "settled job");
     expect(after.state.lastRunStatus, after.state.lastError).toBe(expectedStatus);
@@ -150,6 +155,7 @@ async function runOccurrence(
 it.each([
   "unbound",
   "control ui owner binds",
+  "control ui owner binds after transfer",
   "control ui owner binds, then the device is revoked",
   "control ui owner binds without an agent id",
   "control ui owner binds without an agent id, then the device is revoked",
@@ -160,6 +166,7 @@ it.each([
   const { context } = fixture;
   context.resolveGatewayContext = () => context;
   const profile = ensureProfileForEmail("bind-operator@example.test");
+  const recipient = ensureProfileForEmail("bind-recipient@example.test");
   using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const recovery = await createOperatorRecoveryFixture({
     stateDir,
@@ -181,6 +188,15 @@ it.each([
     kind: "unbound-parent",
     parent: { agentId: "main", sessionKey: SESSION },
   });
+  if (scenario === "control ui owner binds after transfer") {
+    await context.cron.update(seeded.id, { enabled: false });
+    await context.cron.update(seeded.id, { ownerProfileId: recipient.id });
+    expect(context.cron.getJob(seeded.id)).toMatchObject({
+      ownerProfileId: recipient.id,
+      ownerTransferPending: true,
+      enabled: false,
+    });
+  }
   let bindResult: unknown;
   try {
     if (scenario.startsWith("control ui owner binds")) {
@@ -259,6 +275,18 @@ it.each([
     expect(refused.lastError).toMatch(
       /operator authority that created this automation was refused/,
     );
+    expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
+    return;
+  }
+  if (scenario === "control ui owner binds after transfer") {
+    expect(job).toMatchObject({
+      ownerProfileId: recipient.id,
+      ownerTransferPending: true,
+      enabled: false,
+    });
+    expect(job.useTransferredOwnerAccount).toBeUndefined();
+    const refused = await runOccurrence(config, job, context as never, "error", true);
+    expect(refused.lastError).toContain("fresh execution authority");
     expect(runEmbeddedAgentMock).not.toHaveBeenCalled();
     return;
   }

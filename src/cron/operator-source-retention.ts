@@ -115,6 +115,11 @@ export function retainCronOperatorSource(params: {
     previous.source.snapshot.openclawIdPrincipal,
     fresh?.snapshot.openclawIdPrincipal,
   );
+  const sameParent =
+    previous.source.kind !== "gateway" &&
+    fresh?.kind !== "gateway" &&
+    previous.source.agentId === fresh?.agentId &&
+    previous.source.sessionKey === fresh?.sessionKey;
   if (compatibleRequester && !controlOnly && !replaceRemovedDevice) {
     return { operatorSource: fresh, retention: "fresh" };
   }
@@ -127,7 +132,8 @@ export function retainCronOperatorSource(params: {
         controlSourceGrant(previous.source.snapshot),
         controlSourceGrant(fresh.snapshot),
       )) &&
-    (previous.source.kind === "gateway" || replaceRemovedDevice)
+    previous.source.agentId === fresh.agentId &&
+    (previous.source.kind === "gateway" || sameParent || replaceRemovedDevice)
   ) {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     const {
@@ -164,7 +170,11 @@ export function retainCronOperatorSource(params: {
           };
     return {
       retention: "narrowed",
-      operatorSource: freezeJsonSnapshot({ ...fresh, snapshot: narrowed }),
+      operatorSource: freezeJsonSnapshot({
+        ...(replaceRemovedDevice ? fresh : previous.source),
+        sourceRunId: fresh.sourceRunId,
+        snapshot: narrowed,
+      }),
     };
   }
   if (!controlOnly) {

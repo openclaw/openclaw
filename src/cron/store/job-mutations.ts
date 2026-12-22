@@ -494,10 +494,7 @@ export function planCronJobMutation(
       runtimeAuthority: options.runtimeAuthority,
       explicitlyMutatesToolsAllow,
     });
-    if (
-      mutation.kind === "update" &&
-      (options.runtimeAuthority || (options.operatorSource && options.operatorSourceCaptured))
-    ) {
+    if (mutation.kind === "update" && options.runtimeAuthority) {
       delete nextJob.ownerTransferPending;
     }
     if (nextJob.runtimeAuthority) {
@@ -524,18 +521,19 @@ export function planCronJobMutation(
     const changedOwner =
       previousJob !== undefined && nextJob.ownerProfileId !== previousJob.ownerProfileId;
     if (!options.requireOwnerReauthorization && !changedOwner) {
-      if (
-        previousJob?.ownerTransferPending &&
+      const acceptingPendingOwner =
+        previousJob?.ownerTransferPending === true &&
         options.operatorSourceCaptured &&
         options.operatorSource?.kind === "gateway" &&
-        options.operatorSource.snapshot.profileId === nextJob.ownerProfileId
-      ) {
+        options.operatorSource.snapshot.profileId === nextJob.ownerProfileId;
+      if (acceptingPendingOwner) {
         nextJob.useTransferredOwnerAccount = true;
       }
       reconcileCronOperatorSource({
         job: nextJob,
         previousJob:
-          previousJob?.openClawIdSuspension && options.reauthorizeOpenClawId
+          acceptingPendingOwner ||
+          (previousJob?.openClawIdSuspension && options.reauthorizeOpenClawId)
             ? undefined
             : previousJob,
         captured: options.operatorSource,
@@ -549,6 +547,17 @@ export function planCronJobMutation(
             : options.operatorSourceExecutionRevision,
         defaultAgentId,
       });
+      if (acceptingPendingOwner) {
+        if (
+          nextJob.operatorSource?.source.kind !== "gateway" ||
+          nextJob.operatorSource.source.snapshot.profileId !== nextJob.ownerProfileId
+        ) {
+          throw new TypeError(
+            "The receiving account did not authorize this automation definition. Refresh the job and accept its current settings.",
+          );
+        }
+        delete nextJob.ownerTransferPending;
+      }
     }
     if (
       previousJob?.openClawIdSuspension &&

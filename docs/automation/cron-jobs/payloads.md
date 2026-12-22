@@ -81,7 +81,7 @@ A signed-in operator can ask the agent to schedule an `agentTurn` back into the 
 
 - Your access is checked again on each run. If it was revoked, the job is disabled and asks you to recreate it from a signed-in turn.
 - Rotating a shared Gateway token or password disables jobs created through it. Jobs created through [trusted-proxy authentication](/gateway/trusted-proxy-auth) are refused if you remove the user from `allowUsers`, change its identity scopes, or leave trusted-proxy mode.
-- Changing what the job runs from an unauthenticated context removes this access. Renaming, pausing, and enabling keep it.
+- Changing what the job runs requires fresh authority from the original requester; a refused edit leaves the job unchanged. Pausing, enabling, rescheduling, and changing only its display label keep the saved authority. Changing a name that enters the agent, system-event, or script prompt changes what runs and requires the same authority.
 - Jobs created by guests, scripts, or `cron.add` from the CLI, and jobs for another conversation, do not get this access. To bind an older job, see [Binding older jobs](/cli/cron#binding-older-jobs-to-their-conversation).
 - Resets keep the conversation link. Removing or archiving the conversation pauses the job.
 - Disabling or removing a job cancels its active run, but a turn it started in another session (for example with `sessions_send`) keeps running.

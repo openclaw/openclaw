@@ -5,7 +5,11 @@ import { CronOperatorSourceError } from "../cron/operator-source-error.js";
 import { resolveCronOperatorExecutionRevision } from "../cron/service/jobs-tool-policy.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { retainCronControlSource, restoreCronOperatorSource } from "./cron-operator-source.js";
-import { normalizeGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.codec.js";
+import {
+  decodeGatewayOperatorRecoverySource,
+  normalizeGatewayOperatorRecoverySnapshot,
+  type RestartRecoveryOperatorSource,
+} from "./operator-run-recovery-source.codec.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createHistoryJob, createReadService } from "./server-methods/cron-read.test-support.js";
 import { operatorRecoverySnapshotFixture } from "./server/client-fixtures.test-support.js";
@@ -191,20 +195,24 @@ it.each([false, true])(
   },
 );
 
-it.each(["device-1", "device-2"])(
-  "renews a rotated credential only for the original device (%s)",
-  (deviceId) => {
+it.each(["gateway", "parent", "different device", "different parent"] as const)(
+  "renews a rotated credential while retaining its source (%s)",
+  (mode) => {
     const key = "agent:main:rotated-credential";
-    const source = {
+    const parentBound = mode === "parent" || mode === "different parent";
+    const deviceId = mode === "different device" ? "device-2" : "device-1";
+    const source: RestartRecoveryOperatorSource = {
       version: 1 as const,
-      kind: "gateway" as const,
+      ...(parentBound
+        ? { sessionKey: key, sessionId: "original-session", lifecycleRevision: "original-revision" }
+        : { kind: "gateway" as const }),
       agentId: "main",
       sourceRunId: "original",
       snapshot: operatorRecoverySnapshotFixture("profile-1", "old-generation", {
         scopes: ["operator.write"],
         sourceIngress: "control-ui",
         authPolicy: {
-          generation: "old",
+          generation: "",
           grantGeneration: "old-generation",
           role: "operator",
           authMethod: "device-token",
@@ -222,14 +230,21 @@ it.each(["device-1", "device-2"])(
       operatorSource: { source, executionRevision: "" },
     };
     job.operatorSource!.executionRevision = resolveCronOperatorExecutionRevision(job);
-    const fresh = {
+    const fresh: RestartRecoveryOperatorSource = {
       ...source,
+      ...(parentBound
+        ? {
+            sessionKey: mode === "different parent" ? "agent:main:different" : key,
+            sessionId: undefined,
+            lifecycleRevision: undefined,
+          }
+        : {}),
       sourceRunId: "renewal",
       snapshot: operatorRecoverySnapshotFixture("profile-1", "new-generation", {
         scopes: ["operator.admin"],
         sourceIngress: "control-ui",
         authPolicy: {
-          generation: "new",
+          generation: "",
           grantGeneration: "new-generation",
           role: "operator",
           authMethod: "device-token",
@@ -240,13 +255,15 @@ it.each(["device-1", "device-2"])(
         localOperator: true,
       }),
     };
+    expect(decodeGatewayOperatorRecoverySource(source)).toEqual(source);
+    expect(decodeGatewayOperatorRecoverySource(fresh)).toEqual(fresh);
     const retained = retainCronControlSource({
       job,
       executionChanged: false,
       context: createDirectChatContext(),
       capture: { operatorSource: fresh },
     });
-    if (deviceId === "device-1") {
+    if (mode === "gateway" || mode === "parent") {
       expect(retained.operatorSource).toMatchObject({
         sourceRunId: "renewal",
         snapshot: {
@@ -257,6 +274,13 @@ it.each(["device-1", "device-2"])(
           localOperator: false,
         },
       });
+      if (parentBound) {
+        expect(retained.operatorSource).toMatchObject({
+          sessionKey: key,
+          sessionId: "original-session",
+          lifecycleRevision: "original-revision",
+        });
+      }
     } else {
       expect(retained.operatorSource).toEqual(source);
     }
