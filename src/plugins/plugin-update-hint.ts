@@ -4,7 +4,10 @@ import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveClawHubBaseUrl } from "../infra/clawhub-client.js";
 import { parseRegistryNpmSpec } from "../infra/npm-registry-spec.js";
 import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
-import { getOfficialExternalPluginCatalogEntryForPackage } from "./official-external-plugin-catalog.js";
+import {
+  getOfficialExternalPluginCatalogEntryForPackage,
+  resolveOfficialExternalPluginLegacyIds,
+} from "./official-external-plugin-catalog.js";
 import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 
 type RecordedSource = Pick<PluginInstallRecord, "source" | "spec" | "clawhubUrl">;
@@ -44,8 +47,20 @@ export function resolvePluginUpdateHint(
       text: `Plugin ${pluginId} was installed from a local ${source === "path" ? "folder" : "archive"}, so OpenClaw cannot update it. Update that copy, then install it again.`,
     };
   }
-  if (parsed) {
-    const pinned = parsed.selectorKind === "exact-version";
+  const official = getOfficialExternalPluginCatalogEntryForPackage(parsed?.name);
+  const pinned = parsed?.selectorKind === "exact-version";
+  if (parsed && official && resolveOfficialExternalPluginLegacyIds(official).includes(pluginId)) {
+    // Only updates move settings to a renamed plugin's new id; an install would leave it disabled.
+    if (source === "npm" && pinned && targetVersion) {
+      const target = quoteCliArg(`${parsed.name}@${targetVersion}`);
+      const command = formatCliCommand(`openclaw plugins update ${target}`, env);
+      return {
+        kind: "offline",
+        text: formatOfflinePluginUpdateHint([], { purpose, env, commands: [command] }),
+        command,
+      };
+    }
+  } else if (parsed) {
     if (pinned && !targetVersion) {
       return {
         kind: "pinned",
@@ -60,8 +75,7 @@ export function resolvePluginUpdateHint(
     const sameTarget = pinned || parsed.selectorKind === "none" || parsed.selector === "latest";
     // Installs can pick another release than updates for these: official npm plugins get the npm
     // latest, ClawHub plugins the running Gateway's release. Naming a version would pin them.
-    const floatingInstall =
-      source === "npm" && !getOfficialExternalPluginCatalogEntryForPackage(parsed.name);
+    const floatingInstall = source === "npm" && !official;
     if (sameRegistry && sameTarget && (pinned || (floatingInstall && gatewayOnTargetRelease))) {
       const target = `${source}:${pinned ? `${parsed.name}@${targetVersion}` : parsed.raw}`;
       const command = formatCliCommand(

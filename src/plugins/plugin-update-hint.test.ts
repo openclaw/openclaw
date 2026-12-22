@@ -39,6 +39,18 @@ it.each([
   { record: { source: "marketplace", spec: "demo" }, text: offline },
   { record: { source: "npm", spec: "demo; echo unsafe" }, text: offline },
   { record: undefined, text: offline },
+  {
+    // Renamed to fish-audio-speech: an install would leave the new id disabled.
+    pluginId: "fish-audio",
+    record: { source: "npm", spec: "@openclaw/fish-audio-speech@2026.7.2-beta.7" },
+    targetVersion: "2026.12.17",
+    text: offline.replace("demo", "@openclaw/fish-audio-speech@2026.12.17"),
+  },
+  {
+    pluginId: "fish-audio",
+    record: { source: "npm", spec: "@openclaw/fish-audio-speech@2026.7.2-beta.7" },
+    text: offline.replace("demo", "fish-audio"),
+  },
 ] as const)(
   "prints an update that works while the Gateway runs: $record",
   ({ text, ...params }) => {
