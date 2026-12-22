@@ -6,7 +6,6 @@ import { deserialize } from "node:v8";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  clearConfigCache,
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "openclaw/plugin-sdk/runtime-config-snapshot";
@@ -49,7 +48,6 @@ async function withCorpusState(run: (state: OpenClawTestState) => Promise<void>)
 async function configureStore(state: OpenClawTestState, storePath: string) {
   const config = { session: { store: storePath } };
   await state.writeConfig(config);
-  clearConfigCache();
   setRuntimeConfigSnapshot(config);
 }
 

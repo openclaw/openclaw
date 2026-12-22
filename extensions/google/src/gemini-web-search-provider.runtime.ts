@@ -36,11 +36,12 @@ import type { WebSearchProviderToolDefinition } from "openclaw/plugin-sdk/provid
 import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
-import { GOOGLE_PLAN_DEFAULT_MODEL_ID, GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
+import { GOOGLE_PLAN_MODEL_IDS } from "../plan-models.js";
 import { executeGeminiPlanSearch } from "./gemini-web-search-plan.js";
 import { normalizeGoogleApiBaseUrl } from "./google-api-base-url.js";
 
 const DEFAULT_GEMINI_WEB_SEARCH_MODEL = "gemini-3.6-flash";
+const DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL = "gemini-4-hydrogen";
 
 type GeminiConfig = {
   apiKey?: unknown;
@@ -79,6 +80,22 @@ const GEMINI_UNSAFE_REQUEST_HEADER_NAMES = new Set([
 
 function throwMalformedGeminiResponse(): never {
   throw new Error("Gemini API error: malformed JSON response");
+}
+
+function dedupeCitations(
+  citations: { url: string; title?: string }[],
+): { url: string; title?: string }[] {
+  const seen = new Map<string, { url: string; title?: string }>();
+  for (const citation of citations) {
+    const title = normalizeOptionalString(citation.title);
+    const existing = seen.get(citation.url);
+    if (!existing) {
+      seen.set(citation.url, { url: citation.url, title });
+    } else if (!existing.title && title) {
+      existing.title = title;
+    }
+  }
+  return [...seen.values()];
 }
 
 const GEMINI_FRESHNESS_DAYS: Record<GeminiFreshness, number> = {
@@ -256,7 +273,7 @@ export async function executeGeminiSearch(
   const model = planAuth
     ? configuredModel && GOOGLE_PLAN_MODEL_IDS.has(configuredModel)
       ? configuredModel
-      : GOOGLE_PLAN_DEFAULT_MODEL_ID
+      : DEFAULT_GEMINI_PLAN_WEB_SEARCH_MODEL
     : (configuredModel ?? DEFAULT_GEMINI_WEB_SEARCH_MODEL);
   const baseUrl = normalizeGoogleApiBaseUrl(
     normalizeOptionalString(geminiConfig?.baseUrl) ??
@@ -460,14 +477,16 @@ export async function executeGeminiSearch(
       },
     );
   }
-  for (let index = 0; index < result.citations.length; index += 10) {
+  const uniqueCitations = dedupeCitations(result.citations);
+  for (let index = 0; index < uniqueCitations.length; index += 10) {
     await Promise.all(
-      result.citations.slice(index, index + 10).map(async (citation) => {
+      uniqueCitations.slice(index, index + 10).map(async (citation) => {
         citation.url = await resolveCitationRedirectUrl(citation.url, signal);
       }),
     );
   }
   context?.signal?.throwIfAborted();
+  const citations = dedupeCitations(uniqueCitations);
   const payload = {
     query,
     provider: "gemini",
@@ -475,7 +494,7 @@ export async function executeGeminiSearch(
     tookMs: Date.now() - start,
     externalContent: externalContentStamp("gemini"),
     content: wrapWebContent(result.content),
-    citations: result.citations,
+    citations,
   };
   writeCachedSearchPayload(cacheKey, payload, cacheTtlMs);
   return payload;

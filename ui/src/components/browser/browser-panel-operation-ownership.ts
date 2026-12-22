@@ -277,18 +277,6 @@ export function createBrowserPanelOperations(host: BrowserPanelHost) {
       return true;
     },
 
-    survivingInvocation(
-      superseded: BrowserPanelInvocation,
-      client: BrowserRequestClient,
-    ): () => boolean {
-      const epoch = lifecycleEpoch;
-      const invocationId = requestedMutation;
-      return () =>
-        operations.isLive(epoch, client) &&
-        invocationId === requestedMutation &&
-        (invocationId !== superseded.id || epoch !== superseded.epoch);
-    },
-
     beginCapture(
       client: BrowserRequestClient,
       targetId: string,

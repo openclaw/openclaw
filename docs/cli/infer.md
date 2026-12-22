@@ -102,7 +102,7 @@ shell-completion metadata.
 - Use `model run --thinking <level>` for a one-shot thinking/reasoning override: `off`, `minimal`, `low`, `medium`, `high`, `adaptive`, `xhigh`, or `max`.
 - For `image describe`, `audio transcribe`, and `video describe`, `--model` must use the form `<provider/model>`.
 - For `audio transcribe` and `video describe`, `--model` sends the file only to that model; if it fails, the error is returned and no configured `tools.media.models` entry is tried.
-- For `audio transcribe` and `video describe`, request headers and bearer tokens on the selected `tools.media.models` entry can use [SecretRefs](/gateway/secrets) without a running Gateway. Secrets on unused media entries are not required.
+- For `audio transcribe` and `video describe`, selected `tools.media.models` request headers and bearer tokens support [SecretRefs](/gateway/secrets) without a Gateway. Model headers override section headers case-insensitively; unused or overridden secrets are not required.
 - For `image describe`, `--file` accepts local paths and HTTP(S) URLs; remote URLs go through the normal media-fetch SSRF policy.
 - Stateless execution commands (`model run`, `image *`, `audio *`, `video *`, `web *`, `embedding *`) default to local. Gateway-managed state commands (`tts status`) default to gateway.
 - The local path never requires the gateway to be running.
@@ -310,7 +310,7 @@ Notes:
 - `video generate` accepts `--size`, `--aspect-ratio`, `--resolution`, `--duration`, `--audio`, `--watermark`, and `--timeout-ms`, forwarded to the video-generation runtime.
 - `--duration` is a number of seconds that must round to 1–9007199254740991 seconds. Zero, negative, nonnumeric, and smaller values that round to zero fail before provider dispatch. Valid fractions such as `2.5` retain normal provider-supported rounding; omitting the flag keeps the provider default.
 - Provider-hosted video downloads reject empty, text, and JSON responses instead of reporting an unusable file as successful output.
-- With `--output`, URL-backed video streams to a sibling temporary file and replaces the destination only after the complete non-empty download succeeds; a failed stream leaves an existing destination unchanged.
+- With `--output`, a complete, non-empty URL download is staged before publication; failed streams preserve existing files. If the generated name changes a supplied extension or adds a numbered suffix, existing files are refused. Choose a new name or explicitly name the final single-video destination to replace it.
 - `--model` must be `<provider/model>` for `video describe`. A matching media entry keeps its auth `profile` and request settings. This also applies when the entry omits `model` and the pin names the provider’s default video model.
 - If `video describe` skips a file, it reports the reason when available, such as a missing file or a file over `tools.media.video.maxBytes`.
 

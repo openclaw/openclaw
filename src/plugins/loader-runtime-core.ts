@@ -8,11 +8,12 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { artifactKey } from "./installs.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
+  resolvePluginLoadContext,
   resolveRuntimeSubagentMode,
-  type PluginLoadCacheContext,
 } from "./loader-load-context.js";
 import { createPluginLoadLoopState } from "./loader-load-loop-state.js";
 import {
@@ -39,9 +40,7 @@ import {
   prepareRuntimePluginConfig,
   type PreparedPluginConfig,
   createPluginCandidatesFromManifestRegistry,
-  matchesScopedPluginOrDreamingSidecar,
   maybeThrowOnPluginLoadError,
-  resolveAuthorizedDreamingSidecar,
 } from "./loader-shared.js";
 import type { PluginLoadOptions } from "./loader-types.js";
 import {
@@ -61,10 +60,12 @@ import { projectPluginContributions } from "./registry-contributions.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import type { PluginRegistryInspectionResources } from "./registry-inspection-resources.js";
 import {
+  bindPluginRegistryResourceOwner,
   getPluginRegistryGatewayOwner,
   isPluginRecordActive,
   isPluginRecordBorrowed,
   isPluginRegistryActivated,
+  isPluginRegistryRetired,
   markPluginRecordBorrowed,
   withPluginRegistryPreparationScope,
 } from "./registry-lifecycle.js";
@@ -75,7 +76,10 @@ import {
   getPluginRuntimeLoadContextState,
   type PluginRuntimeLoadContextState,
 } from "./runtime/load-context-state.js";
-import { setPluginRuntimeLoadContext } from "./runtime/load-context.js";
+import {
+  getPluginRuntimeLoadContext,
+  setPluginRuntimeLoadContext,
+} from "./runtime/load-context.js";
 import type { PluginRuntime } from "./runtime/types.js";
 import { hasKind } from "./slots.js";
 
@@ -138,7 +142,7 @@ function createCapabilityCatalogContextResolver(
 function bindRuntimeLoadContext(
   registry: PluginRegistry,
   options: PluginLoadOptions,
-  context: PluginLoadCacheContext,
+  context: ReturnType<typeof resolvePluginLoadContext>,
   manifestRegistry: PluginManifestRegistry,
   logger: NonNullable<PluginLoadOptions["logger"]>,
   selectedContextEngine?: PluginRuntimeLoadContextState["selectedContextEngine"],
@@ -165,6 +169,43 @@ function bindRuntimeLoadContext(
     },
     context.registrationConfigKey,
   );
+}
+
+export function bindBorrowedCachedRegistryView(
+  cached: PluginRegistry,
+  options: PluginLoadOptions,
+  context: ReturnType<typeof resolvePluginLoadContext>,
+  logger: NonNullable<PluginLoadOptions["logger"]> = options.logger ??
+    createSubsystemLogger("plugins"),
+): PluginRegistry {
+  if (!options.borrowRegistry) {
+    return cached;
+  }
+  const cachedContext = getPluginRuntimeLoadContext(cached);
+  const suppliedManifestRegistry =
+    options.manifestRegistry ??
+    (options.discovery === undefined ? context.metadataSnapshot?.manifestRegistry : undefined);
+  const manifestRegistry = suppliedManifestRegistry ?? cachedContext?.manifestRegistry;
+  if (
+    !cachedContext ||
+    !manifestRegistry ||
+    (cachedContext.workspaceDir === options.workspaceDir &&
+      (context.metadataSnapshot === undefined ||
+        cachedContext.metadataSnapshot === context.metadataSnapshot))
+  ) {
+    return cached;
+  }
+  const view: PluginRegistry = { ...cached };
+  bindPluginRegistryResourceOwner(view, cached);
+  bindRuntimeLoadContext(
+    view,
+    options,
+    context,
+    manifestRegistry,
+    logger,
+    cachedContext.selectedContextEngine,
+  );
+  return view;
 }
 
 export function loadOpenClawPluginsCore(
@@ -197,7 +238,7 @@ export function* loadOpenClawPluginsSteps(
       bindRuntimeLoadContext(
         emptyRegistry,
         options,
-        resolvePluginLoadCacheContext(options),
+        resolvePluginLoadContext(options),
         options.manifestRegistry ?? options.metadataSnapshot.manifestRegistry,
         options.logger ?? createSubsystemLogger("plugins"),
       );
@@ -223,7 +264,11 @@ export function* loadOpenClawPluginsSteps(
   const cacheEnabled = isCachedPluginRegistryLoad(options);
   if (cacheEnabled) {
     const cached = context.cacheState.get(context.cacheKey);
-    if (cached) {
+    if (
+      cached &&
+      !isPluginRegistryRetired(cached) &&
+      (!options.borrowRegistry || !isPluginRegistryRetired(options.borrowRegistry))
+    ) {
       maybeThrowOnPluginLoadError(cached, options.throwOnLoadError);
       if (context.shouldActivate) {
         activatePluginRegistry(
@@ -235,7 +280,10 @@ export function* loadOpenClawPluginsSteps(
           trackActivationCleanup,
         );
       }
-      return cached;
+      return bindBorrowedCachedRegistryView(cached, options, context, logger);
+    }
+    if (cached) {
+      context.cacheState.deleteValue(cached);
     }
   }
 
@@ -373,13 +421,6 @@ export function* loadOpenClawPluginsSteps(
       ...(options.moduleRecoveries?.keys() ?? []),
     ]);
     const memorySlot = context.normalized.slots.memory;
-    const dreamingSidecar = resolveAuthorizedDreamingSidecar({
-      cfg: context.cfg,
-      normalized: context.normalized,
-      activationSource: context.activationSource,
-      manifestRegistry,
-      memorySlot,
-    });
     const inputs = new Map<string, PluginLoadInput>();
     const retained = new Map<string, PluginRegistry["plugins"][number]>();
     const lendingConfig =
@@ -389,14 +430,7 @@ export function* loadOpenClawPluginsSteps(
         : undefined;
     const lendingEntries = lendingConfig && normalizePluginsConfig(lendingConfig.plugins).entries;
     for (const { candidate, manifest } of orderedCandidates) {
-      if (
-        inputs.has(manifest.id) ||
-        !matchesScopedPluginOrDreamingSidecar({
-          onlyPluginIdSet,
-          pluginId: manifest.id,
-          sidecar: dreamingSidecar,
-        })
-      ) {
+      if (inputs.has(manifest.id) || (onlyPluginIdSet && !onlyPluginIdSet.has(manifest.id))) {
         continue;
       }
       const activation = resolveEffectivePluginActivationState({
@@ -414,11 +448,19 @@ export function* loadOpenClawPluginsSteps(
       const preparedConfig: PreparedPluginConfig = { input: JSON.stringify(pluginConfig) };
       const degradedPlugin = findActiveDegradedPlugin(manifest.id);
       const { controlUi, schemaCacheKey: _schemaCacheKey, ...runtimeManifest } = manifest;
+      const { installSpec: _installSpec, ...runtimeTrust } = manifest.trust ?? {};
       const identityInputs = [
         candidate.source,
         candidate.origin,
-        [installOwner, installOwner ? context.installRecords[installOwner] : undefined],
-        { ...runtimeManifest, controlUi: controlUi !== undefined },
+        [
+          installOwner,
+          installOwner ? artifactKey(context.installRecords[installOwner]) : undefined,
+        ],
+        {
+          ...runtimeManifest,
+          controlUi: controlUi !== undefined,
+          trust: manifest.trust ? runtimeTrust : undefined,
+        },
         activation,
         selectedContextEngine,
         pendingStateMigrations.get(policyId),
@@ -427,7 +469,6 @@ export function* loadOpenClawPluginsSteps(
           ? degradedPlugin
           : undefined,
         hasKind(manifest.kind, "memory") ? memorySlot : undefined,
-        manifest.id === dreamingSidecar?.engineId ? dreamingSidecar : undefined,
         context.channelPluginLoadIntent,
         context.includeSetupOnlyChannelPlugins,
         context.forceSetupOnlyChannelPlugins,
@@ -543,7 +584,6 @@ export function* loadOpenClawPluginsSteps(
         context,
         options,
         onlyPluginIdSet,
-        dreamingSidecar,
         validateOnly,
         registryBuilder,
         loadPluginModule,
@@ -639,6 +679,7 @@ export function* loadOpenClawPluginsSteps(
     }
     if (
       cacheEnabled &&
+      (!options.borrowRegistry || !isPluginRegistryRetired(options.borrowRegistry)) &&
       !registry.diagnostics.some((diagnostic) => diagnostic.code === "plugin-state-migration")
     ) {
       context.cacheState.set(context.cacheKey, registry);

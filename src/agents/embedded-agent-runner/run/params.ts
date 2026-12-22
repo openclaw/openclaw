@@ -6,6 +6,7 @@ import type { CronRuntimeAuthority } from "../../../cron/runtime-authority.js";
 import type { CronScheduledToolCallerOrigin } from "../../../cron/scheduled-tool-policy.js";
 import type { CronCreatorAuthorityCapability } from "../../../gateway/cron-creator-authority-grant.types.js";
 import type { CommandQueueEnqueueFn } from "../../../process/command-queue.types.js";
+import type { ToolGrant } from "../../../shared/tool-grant.js";
 import type { ExplicitSkillSelection } from "../../../skills/types.js";
 import type { MemoryFlushToolRunContext } from "../../agent-tools.memory-flush.types.js";
 import type { AssistantErrorTranscript } from "../../assistant-error-transcript.js";
@@ -87,6 +88,7 @@ export type RunEmbeddedAgentParams = Pick<
   currentMessagingTarget?: string;
   hasRepliedRef?: { value: boolean };
   disableMessageTool?: boolean;
+  progressCardVisibleInChat?: boolean;
   swarmCollector?: boolean;
   swarmOutputSchema?: Record<string, unknown>;
   codeModeOverride?: boolean | "auto";
@@ -117,7 +119,7 @@ export type RunEmbeddedAgentParams = Pick<
   toolResultFormat?: ToolResultFormat;
   toolProgressDetail?: ToolProgressDetailMode;
   bootstrapContextMode?: "full" | "lightweight";
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   toolExecutionAllow?: readonly string[];
   sessionForkRequest?: SessionForkRequest;
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
@@ -200,6 +202,7 @@ export type EmbeddedForegroundPromptContext = Pick<
   | "chatId"
   | "currentMessagingTarget"
   | "disableMessageTool"
+  | "progressCardVisibleInChat"
   | "conversationRecall"
   | "toolOverrides"
   | "permissionMode"
@@ -218,7 +221,6 @@ export type EmbeddedForegroundPromptContext = Pick<
   | "gitCoauthorPrompt"
   | "silentReplyPromptMode"
   | "ownerNumbers"
-  | "toolsAllow"
   | "runtimePluginToolGrant"
   | "inputProvenance"
   | "scheduledToolPolicy"
@@ -228,6 +230,7 @@ export type EmbeddedForegroundPromptContext = Pick<
   AgentRunMessageContext &
   AgentRunChannelContext & {
     githubPublicationAvailable?: boolean;
+    toolsAllow?: string[];
     agentId: string;
     workspaceDir: string;
     cwd?: string;

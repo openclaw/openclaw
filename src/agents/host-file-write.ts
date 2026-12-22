@@ -1,10 +1,18 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { overwriteFileHandleWithAuthority } from "@openclaw/fs-safe/advanced";
+import { getFsSafeNativeConfig } from "@openclaw/fs-safe/config";
 import type { SessionSourceAssertion } from "../config/sessions/session-source-authority.js";
 import { isErrno } from "../infra/errno.js";
-import { FsSafeError, root as fsRoot } from "../infra/fs-safe.js";
+import {
+  assertFsSafeFilesystemSuccess,
+  runFsSafeFilesystemTask,
+} from "../infra/fs-safe-filesystem-worker.js";
+import { FsSafeError } from "../infra/fs-safe.js";
 import { lstatIfExists, statIfExists } from "../infra/path-existence.js";
+import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
+import { WorkerTaskError } from "../infra/worker-task-pool.js";
 import { expandOsHomePrefix } from "./sessions/tools/path-utils.js";
 
 export type HostFileMutationPreparer = SessionSourceAssertion["prepareSessionSourceStorageEffect"];
@@ -31,21 +39,39 @@ export async function createHostFileExclusive(
   content: string,
   assertBeforeMutation: () => void,
 ) {
-  const parent = await fsRoot(path.dirname(filePath));
-  const name = path.basename(filePath);
+  const authority = createWorkerMutationAuthority(AsyncLocalStorage.bind(assertBeforeMutation));
   try {
-    await parent.create(process.platform === "win32" ? name : `./${name}`, content, {
-      atomic: true,
-      durable: false,
-      mkdir: false,
+    const command = {
+      type: "create-host-file-exclusive" as const,
+      filePath,
+      content,
       mode: 0o666 & ~process.umask(),
-      assertBeforeMutation,
-    });
+      decision: authority.buffer,
+      nativeMode: getFsSafeNativeConfig().mode,
+    };
+    const options = {
+      onNotification: authority.onNotification,
+      inputBytes: Buffer.byteLength(content),
+    };
+    for (;;) {
+      try {
+        assertFsSafeFilesystemSuccess(await runFsSafeFilesystemTask(command, options));
+        return;
+      } catch (error) {
+        if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+          throw error;
+        }
+        await error.capacityAvailable;
+      }
+    }
   } catch (error) {
+    authority.throwIfRefused();
     if (error instanceof FsSafeError && error.code === "invalid-path" && isErrno(error.cause)) {
       throw error.cause;
     }
     throw error;
+  } finally {
+    authority.dispose();
   }
 }
 

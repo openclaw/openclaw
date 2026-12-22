@@ -20,7 +20,6 @@ export function createMemorySearchToolOrThrow(params?: {
   oneShotCliRun?: boolean;
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   activeProjectKeys?: readonly string[];
-  privateSession?: boolean;
 }) {
   const tool = createMemorySearchTool({
     runInBackgroundContext: runInMemoryTestBackgroundContext,
@@ -30,7 +29,6 @@ export function createMemorySearchToolOrThrow(params?: {
     ...(params?.oneShotCliRun ? { oneShotCliRun: params.oneShotCliRun } : {}),
     ...(params?.conversationRecall ? { conversationRecall: params.conversationRecall } : {}),
     ...(params?.activeProjectKeys ? { activeProjectKeys: params.activeProjectKeys } : {}),
-    ...(params?.privateSession ? { privateSession: true } : {}),
   });
   if (!tool) {
     throw new Error("tool missing");

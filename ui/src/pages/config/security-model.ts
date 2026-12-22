@@ -23,7 +23,7 @@ export type GatewayNetworkAccess =
     }
   | { kind: "custom" | "via" | "reportedTailnet" | "reportedHost"; host: string };
 
-export type SecurityLiveFacts = {
+type SecurityLiveFacts = {
   configLoaded?: boolean;
   authMode?: string | null;
   connectedHost?: string | null;

@@ -7,27 +7,42 @@ import { assert, describe, expect, it } from "vitest";
 import { applyCommonResponsesParams } from "../../../packages/ai/src/providers/openai-responses-shared.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../../packages/ai/src/transports/openai-completions-transport.js";
 import { buildOpenAIResponsesParams } from "../../../packages/ai/src/transports/openai-responses-params-internal.js";
+import {
+  resolveThinkingSelectionForModel,
+  toThinkingCatalogEntry,
+} from "../../auto-reply/thinking.js";
 import { materializeRuntimeConfig } from "../../config/materialize.js";
 import { cloneConfigWithResolutionFacts } from "../../config/resolution-facts.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "../../config/types.models.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { ModelCompatConfig } from "../../config/zod-schema.model-compat.js";
+import type { Model } from "../../llm/types.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
+import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { model as makeCatalogModel } from "../model-catalog-fixtures.test-support.js";
 import { createDiscoveredAgentModelNormalizer } from "../model-discovery-normalize.js";
+import { resolveAttemptProviderInput } from "../model-input.js";
+import { prepareCandidateModelProfile } from "../model-profile-selection.js";
 import { mergeProviderModels } from "../models-config.merge.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.types.js";
+import { buildAgentRuntimePlan } from "../runtime-plan/build.js";
 import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture.js";
 import { resolveAgentToolSurfacePlan } from "../tool-surface-model-plan.js";
+import { applyConfiguredProviderOverrides } from "./model.configured-overrides.js";
 import { createEmptyPreparedModelRuntimeFixture } from "./model.fixture.test-support.js";
 import { buildInlineProviderModels } from "./model.inline-provider.js";
 import { createEmptyAgentDiscoveryStores, resolveModelAsync } from "./model.js";
 import { resolveRuntimeHooks } from "./model.provider-hooks.js";
 import { normalizeConfiguredProviderModel } from "./model.registry-resolution.js";
+import {
+  createBundledStaticCatalogModelResolver,
+  resolveManifestModelCatalogProviderAliasMetadata,
+} from "./model.static-catalog.js";
 import { createPreparedConfiguredRuntimeModelLookup } from "./model.static-id.js";
+import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
 const provider = "route-compat-fixture";
 const agentDir = join(tmpdir(), provider);
@@ -115,6 +130,237 @@ function createResolutionOptions(
 }
 
 describe("model route compatibility", () => {
+  it("uses the selected endpoint input over stale configured audio in either direction", async () => {
+    const fixture = createCatalogFixture();
+    for (const audio of [true, false]) {
+      const config = providerConfig(catalogRoute, [
+        { ...configuredModel, input: audio ? ["text"] : ["text", "audio"] },
+      ]);
+      const options = createResolutionOptions(config, fixture);
+      const resolved = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+        ...options,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          shouldPreferProviderRuntimeResolvedModel: () => true,
+          prepareProviderDynamicModel: async () => ({
+            ...fixture.catalogModel,
+            [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
+              ...catalogRoute,
+              modalities: audio ? ["text", "audio"] : ["text"],
+            },
+          }),
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model.input).toEqual(["text"]);
+      expect(resolveAttemptProviderInput(resolved.model, config)).toEqual(
+        audio ? ["text", "audio"] : undefined,
+      );
+      expect(
+        resolveAttemptProviderInput({ ...resolved.model, ...customRoute }, config),
+      ).toBeUndefined();
+    }
+  });
+
+  it("only forwards declared native input on its supported transport", async () => {
+    const config = providerConfig(catalogRoute, [
+      { ...configuredModel, input: ["text", "image", "audio", "video"] },
+    ]);
+    const { model } = await resolveModelAsync(provider, configuredModel.id, agentDir, config, {
+      ...createResolutionOptions(config, createCatalogFixture()),
+      skipProviderRuntimeHooks: true,
+    });
+    assert(model);
+    expect(model.input).toEqual(["text", "image"]);
+    expect(resolveAttemptProviderInput(model, config)).toEqual(["text", "image", "audio"]);
+    expect(resolveAttemptProviderInput({ ...model, ...customRoute }, config)).toBeUndefined();
+    expect(
+      resolveAttemptProviderInput({ ...model, api: "openai-chatgpt-responses" }, config),
+    ).toBeUndefined();
+    expect(resolveAttemptProviderInput({ ...model, api: "openai-completions" }, config)).toEqual([
+      "text",
+      "image",
+      "video",
+    ]);
+  });
+
+  it("keeps catalog tool exclusion through a same-route thinking override", async () => {
+    const fixture = createCatalogFixture(catalogRoute, configuredModel.id, {
+      reasoning: true,
+      compat: { supportsTools: false },
+    });
+    const source = providerConfig(catalogRoute, [
+      { ...configuredModel, reasoning: true, compat: { thinkingLevels: ["off", "high"] } },
+    ]);
+    const { acquireEffectiveToolInventoryRuntimeModelContext } =
+      await import("../tools-effective-inventory.js");
+    await withPluginRuntimeGenerationScope(
+      { metadataSnapshot: fixture.metadataSnapshot },
+      async () => {
+        for (const cfg of configVariants(source, fixture)) {
+          const live = await resolveModelAsync(provider, configuredModel.id, undefined, cfg, {
+            ...createResolutionOptions(cfg, fixture),
+            skipProviderRuntimeHooks: true,
+          });
+          expect(live.model?.compat).toMatchObject({
+            supportsTools: false,
+            thinkingLevels: ["off", "high"],
+          });
+          await using acquired = await acquireEffectiveToolInventoryRuntimeModelContext({
+            cfg,
+            modelProvider: provider,
+            modelId: configuredModel.id,
+          });
+          const preview = acquired.run((context) => context.runtimeModel);
+          expect(preview?.compat).toEqual(live.model?.compat);
+        }
+      },
+    );
+  });
+
+  it("keeps a withdrawn size out of the next plan without losing the admitted fallback", async () => {
+    const providerId = "local-refresh";
+    const id = "renamed-70b";
+    const route = { api: "openai-completions" as const, baseUrl: "http://localhost:8080/v1" };
+    const limits = { contextWindow: 24_000, contextTokens: 16_000, maxTokens: 2_048 };
+    // No inline API or registry hit. Preparation supplies the transport and fresh metadata.
+    const config = providerConfig(
+      { baseUrl: route.baseUrl },
+      [{ ...configuredModel, id, api: undefined, ...limits }],
+      providerId,
+    );
+    const admitted = { provider: providerId, id, name: id, ...route, parameterCount: 500_000_000 };
+    const catalog = { entries: [admitted], routeVariants: [admitted] };
+    const stores = createEmptyAgentDiscoveryStores();
+    const preparedModelRuntime = {
+      ...createEmptyPreparedModelRuntimeFixture({
+        config,
+        agentDir,
+        metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        createStores: () => stores,
+      }),
+      inlineProviderModels: buildInlineProviderModels(config.models?.providers ?? {}),
+      capturedModelCatalog: { admitted: catalog, published: catalog },
+    };
+    const identity = { provider: providerId, modelId: id };
+    const preparedModelProfile = prepareCandidateModelProfile({
+      ...identity,
+      config,
+      runtime: "openclaw",
+      wireModelId: id,
+      selectedModel: admitted,
+    });
+    const current = makeProviderModelFixture({ provider: providerId, id, ...route });
+    let calls = 0;
+    for (const [row, count, size] of [
+      [{ ...current, parameterCount: 70_000_000_000 }, 70_000_000_000, "large"],
+      [current, undefined, undefined],
+      [undefined, admitted.parameterCount, "tiny"],
+      [current, undefined, undefined],
+    ] as const) {
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        ...stores,
+        preparedModelRuntime,
+        skipAgentDiscovery: true,
+        authProfileMode: "api_key",
+        runtimeHooks: {
+          ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
+          prepareProviderDynamicModel: async () => {
+            calls++;
+            return row;
+          },
+        },
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject(limits);
+      expect(resolved.model.parameterCount).toBe(count);
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(size);
+    }
+    expect(calls).toBe(4);
+    expect(preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe("tiny");
+  });
+
+  it.each(["same", "port", "api", "missing", "native"] as const)(
+    "binds an augmented Ollama total to the attempted compatible route (%s)",
+    async (variant) => {
+      const providerId = "ollama";
+      const id = "alias-70b";
+      const route = {
+        api: "openai-completions" as const,
+        baseUrl: "http://localhost:11434/v1",
+      };
+      const config = providerConfig(
+        route,
+        [{ ...configuredModel, id, params: { parameterCount: 70_000_000_000 } }],
+        providerId,
+      );
+      const catalogModel = {
+        ...makeProviderModelFixture({ provider: providerId, id, ...route }),
+        contextWindow: 32_768,
+      };
+      const { preparedModelRuntime } = createResolutionOptions(
+        config,
+        {
+          route,
+          catalogModel,
+          metadataSnapshot: createPluginMetadataSnapshotFixture(),
+        },
+        providerId,
+      );
+      const row = {
+        provider: providerId,
+        id,
+        name: id,
+        ...route,
+        ...(variant === "port" ? { baseUrl: "http://localhost:12434/v1" } : {}),
+        ...(variant === "api" ? { api: "ollama" as const } : {}),
+        ...(variant === "native" ? { nativeRuntime: "native" } : {}),
+        ...(variant === "missing" ? {} : { parameterCount: 500_000_000 }),
+      };
+      const captured = { entries: [row], routeVariants: [row] };
+      const resolved = await resolveModelAsync(providerId, id, agentDir, config, {
+        preparedModelRuntime: {
+          ...preparedModelRuntime,
+          capturedModelCatalog: { admitted: captured, published: captured },
+        },
+        selectedModelStores: true,
+        skipAgentDiscovery: true,
+        skipProviderRuntimeHooks: true,
+      });
+      assert(resolved.model);
+      expect(resolved.model).toMatchObject({ provider: providerId, id, ...route });
+      const identity = { provider: providerId, modelId: id };
+      const preparedModelProfile = prepareCandidateModelProfile({
+        ...identity,
+        config,
+        runtime: "openclaw",
+        wireModelId: id,
+        selectedModel: row,
+      });
+      const plan = buildAgentRuntimePlan({
+        ...identity,
+        config,
+        model: resolved.model,
+        preparedModelProfile,
+        harnessRuntime: "openclaw",
+        providerRuntimeHandle: { ...identity, prepared: true },
+      });
+      expect(resolved.model.parameterCount).toBe(variant === "same" ? 500_000_000 : undefined);
+      expect(plan.modelProfile?.resolved.context.modelSizeClass).toBe(
+        variant === "same" ? "tiny" : undefined,
+      );
+    },
+  );
+
   it("marks provider normalization only after merging the selected model's overrides", () => {
     const { catalogModel, metadataSnapshot } = createCatalogFixture();
     const config = providerConfig({ baseUrl: catalogRoute.baseUrl }, [
@@ -732,6 +978,116 @@ describe("model route compatibility", () => {
     },
   );
 
+  it("drops OpenAI-specific profile defaults while the Azure alias owns the route", () => {
+    const alias = "azure-openai-responses";
+    const modelId = "gpt-5.6-sol";
+    const endpoint = "https://example.openai.azure.com/openai/v1";
+    let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+    for (const baseUrl of [undefined, endpoint, undefined]) {
+      const aliasConfig = baseUrl ? { baseUrl, models: [] } : undefined;
+      const cfg: OpenClawConfig = aliasConfig
+        ? { models: { providers: { [alias]: aliasConfig } } }
+        : {};
+      const manifestAlias = resolveManifestModelCatalogProviderAliasMetadata({
+        provider: alias,
+        modelId,
+        cfg,
+      });
+      const providerId = manifestAlias.provider;
+      const discoveredModel = createBundledStaticCatalogModelResolver({
+        cfg,
+        includeRuntimeDiscovery: true,
+      })({ provider: providerId, modelId });
+      assert(discoveredModel);
+      const row = applyConfiguredProviderOverrides({
+        provider: providerId,
+        modelId,
+        discoveredModel,
+        manifestAlias,
+        cfg,
+        providerConfig: aliasConfig,
+      });
+      assert(row);
+      expect(row).toMatchObject({
+        id: modelId,
+        provider: baseUrl ? alias : "openai",
+        api: baseUrl ? alias : "openai-responses",
+        baseUrl: baseUrl ?? "https://api.openai.com/v1",
+      });
+      const selected = prepareCandidateModelProfile({
+        provider: providerId,
+        modelId,
+        wireModelId: row.id,
+        selectedModel: row,
+        modelParams: row.params,
+        runtime: "openclaw",
+        policy: resolveProviderModelProfilePolicy({ provider: providerId }),
+        previous,
+      });
+      expect(selected).not.toBe(previous);
+      previous = selected;
+      const { profileId, common } = selected.modelProfile.resolved;
+      expect(profileId).toBe(baseUrl ? "openclaw/gpt-5" : "openclaw/openai-gpt-5");
+      const defaults = common?.behavior?.chat?.defaults;
+      expect([defaults?.tools?.parallelCalls, defaults?.generation?.verbosity]).toStrictEqual(
+        baseUrl ? [undefined, undefined] : [true, "low"],
+      );
+    }
+  });
+
+  it("restricts Cloudflare Responses effort mapping to the selected gateway", async () => {
+    const providerId = "cloudflare-ai-gateway";
+    const id = "gpt-5.5";
+    const route = {
+      api: "openai-responses",
+      baseUrl: "https://gateway.ai.cloudflare.com/v1/account/gateway/openai",
+    } as const;
+    const catalogModel = {
+      ...makeProviderModelFixture({
+        provider: providerId,
+        id,
+        ...route,
+        reasoning: true,
+        thinkingLevelMap: { high: "medium" },
+      }),
+      contextWindow: 16_000,
+    };
+    const metadataSnapshot = createPluginMetadataSnapshotFixture();
+
+    for (const [baseUrl, mapped, effort] of [
+      [route.baseUrl, "medium", "medium"],
+      ["https://foreign.example/v1", undefined, "high"],
+    ] as const) {
+      const config = providerConfig(
+        { ...route, baseUrl },
+        [{ ...configuredModel, id, name: id, reasoning: true }],
+        providerId,
+      );
+      const resolved = await resolveModelAsync(providerId, id, undefined, config, {
+        ...createResolutionOptions(config, { route, catalogModel, metadataSnapshot }, providerId),
+        skipProviderRuntimeHooks: true,
+      });
+      expect(resolved.error).toBeUndefined();
+      const model = resolved.model;
+      assert(model);
+      expect(model).toMatchObject({ provider: providerId, id, api: route.api, baseUrl });
+      expect(model.thinkingLevelMap?.high).toBe(mapped);
+
+      const selected = resolveThinkingSelectionForModel({
+        provider: providerId,
+        model: id,
+        agentRuntime: "openclaw",
+        catalog: [toThinkingCatalogEntry(model)],
+        level: "high",
+      });
+      expect(selected).toMatchObject({ requestedLevel: "high", level: "high", supported: true });
+      const reasoning = mapThinkingLevel(mapThinkingLevelForProvider(selected.level, model));
+      const request = buildOpenAIResponsesParams(model, { messages: [] }, { reasoning });
+      expect(request).toMatchObject({ model: id, reasoning: { effort } });
+      expect(request).not.toHaveProperty("reasoning_effort");
+    }
+  });
+
   it.each([
     { name: "inherited API", route: { baseUrl: customRoute.baseUrl } },
     { name: "inline API", route: customRoute },
@@ -815,6 +1171,48 @@ describe("model route compatibility", () => {
     );
     expect(request.reasoning?.effort).toBe(capped && !limited ? "low" : "high");
   });
+
+  async function expectOpenRouterRequest(
+    model: Model,
+    reasoning: "off" | "high" | "xhigh" | "max",
+    expected: { model?: string; reasoning: { effort?: string; enabled?: boolean } },
+  ) {
+    const requests: unknown[] = [];
+    const host = getAiTransportHost();
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async (input, init) => {
+        const request = new Request(input, init);
+        if ("model" in expected) {
+          expect(new URL(request.url).pathname).toBe("/api/v1/chat/completions");
+        }
+        const payload: Record<string, unknown> = await request.json();
+        requests.push({
+          ...("model" in expected ? { model: payload.model } : {}),
+          reasoning: payload.reasoning,
+        });
+        const event = {
+          id: "synthetic-reply",
+          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
+        };
+        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
+          headers: { "content-type": "text/event-stream" },
+        });
+      },
+    });
+    try {
+      const stream = await createOpenAICompletionsTransportStreamFn()(
+        model,
+        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
+        { apiKey: "synthetic-key", reasoning, transport: "sse" },
+      );
+      const result = await stream.result();
+      expect(result.errorMessage).toBeUndefined();
+      expect(requests).toEqual([expected]);
+    } finally {
+      configureAiTransportHost(host);
+    }
+  }
 
   it.each([
     {
@@ -981,40 +1379,10 @@ describe("model route compatibility", () => {
     expect(clampThinkingLevel(resolved.model!, testCase.requestedLevel)).toBe(
       testCase.requestedLevel,
     );
-    const requests: Array<{ model?: string; reasoning?: { effort?: string; enabled?: boolean } }> =
-      [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const request = new Request(input, init);
-        expect(new URL(request.url).pathname).toBe("/api/v1/chat/completions");
-        const payload = (await request.json()) as {
-          model?: string;
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ model: payload.model, reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
+    await expectOpenRouterRequest(resolved.model!, testCase.requestedLevel, {
+      model: id,
+      reasoning: testCase.expectedReasoning,
     });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: testCase.requestedLevel, transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ model: id, reasoning: testCase.expectedReasoning }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
   });
 
   const cases: Array<{
@@ -1110,13 +1478,17 @@ describe("model route compatibility", () => {
     });
   });
 
-  it("refreshes a catalog-derived row through the provider resolver before offering new efforts", async () => {
+  function resolveEffortModel(options: {
+    input?: Array<"text" | "image">;
+    refreshedEfforts?: string[];
+  }) {
     const providerId = "openrouter";
     const id = "acme/effort-model";
     const route = { api: "openai-completions" as const, baseUrl: "https://openrouter.ai/api/v1" };
     const catalogRow = {
       ...makeProviderModelFixture({ provider: providerId, id, ...route }),
       reasoning: true,
+      ...(options.input ? { input: options.input } : {}),
       contextWindow: 1_000_000,
       catalogReasoningEfforts: true,
       compat: {
@@ -1124,13 +1496,15 @@ describe("model route compatibility", () => {
         supportedReasoningEfforts: ["low", "medium", "high"],
       },
     };
-    const refreshedRow = {
-      ...catalogRow,
-      compat: {
-        supportsReasoningEffort: true,
-        supportedReasoningEfforts: ["xhigh", "high", "medium", "low"],
-      },
-    };
+    const refreshedRow = options.refreshedEfforts
+      ? {
+          ...catalogRow,
+          compat: {
+            supportsReasoningEffort: true,
+            supportedReasoningEfforts: options.refreshedEfforts,
+          },
+        }
+      : undefined;
     const config = providerConfig(route, [], providerId);
     const metadataSnapshot = createPluginMetadataSnapshotFixture();
     const { preparedModelRuntime } = createResolutionOptions(
@@ -1138,7 +1512,7 @@ describe("model route compatibility", () => {
       { route, catalogModel: catalogRow, metadataSnapshot },
       providerId,
     );
-    const resolved = await resolveModelAsync(providerId, id, undefined, config, {
+    return resolveModelAsync(providerId, id, undefined, config, {
       preparedModelRuntime,
       skipAgentDiscovery: true,
       authProfileMode: "api_key",
@@ -1147,6 +1521,12 @@ describe("model route compatibility", () => {
         shouldPreferProviderRuntimeResolvedModel: () => false,
         runProviderDynamicModel: () => refreshedRow,
       },
+    });
+  }
+
+  it("refreshes a catalog-derived row through the provider resolver before offering new efforts", async () => {
+    const resolved = await resolveEffortModel({
+      refreshedEfforts: ["xhigh", "high", "medium", "low"],
     });
     expect(resolved.error).toBeUndefined();
     expect(extractModelCompat(resolved.model)?.supportedReasoningEfforts).toEqual([
@@ -1157,70 +1537,11 @@ describe("model route compatibility", () => {
     ]);
     expect(clampThinkingLevel(resolved.model!, "xhigh")).toBe("xhigh");
 
-    const requests: Array<{ reasoning?: { effort?: string; enabled?: boolean } }> = [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const payload = (await new Request(input, init).json()) as {
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
-    });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: "xhigh", transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ reasoning: { effort: "xhigh" } }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
+    await expectOpenRouterRequest(resolved.model!, "xhigh", { reasoning: { effort: "xhigh" } });
   });
 
   it("keeps the prepared catalog-derived row when the provider resolver declines after a failed capability load", async () => {
-    const providerId = "openrouter";
-    const id = "acme/effort-model";
-    const route = { api: "openai-completions" as const, baseUrl: "https://openrouter.ai/api/v1" };
-    const catalogRow = {
-      ...makeProviderModelFixture({ provider: providerId, id, ...route }),
-      reasoning: true,
-      input: ["text", "image"] as Array<"text" | "image">,
-      contextWindow: 1_000_000,
-      catalogReasoningEfforts: true,
-      compat: {
-        supportsReasoningEffort: true,
-        supportedReasoningEfforts: ["low", "medium", "high"],
-      },
-    };
-    const config = providerConfig(route, [], providerId);
-    const metadataSnapshot = createPluginMetadataSnapshotFixture();
-    const { preparedModelRuntime } = createResolutionOptions(
-      config,
-      { route, catalogModel: catalogRow, metadataSnapshot },
-      providerId,
-    );
-    const resolved = await resolveModelAsync(providerId, id, undefined, config, {
-      preparedModelRuntime,
-      skipAgentDiscovery: true,
-      authProfileMode: "api_key",
-      runtimeHooks: {
-        ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
-        shouldPreferProviderRuntimeResolvedModel: () => false,
-        runProviderDynamicModel: () => undefined,
-      },
-    });
+    const resolved = await resolveEffortModel({ input: ["text", "image"] });
     expect(resolved.error).toBeUndefined();
     expect(resolved.model?.reasoning).toBe(true);
     expect(resolved.model?.contextWindow).toBe(1_000_000);
@@ -1231,35 +1552,6 @@ describe("model route compatibility", () => {
     ]);
     expect(clampThinkingLevel(resolved.model!, "high")).toBe("high");
 
-    const requests: Array<{ reasoning?: { effort?: string; enabled?: boolean } }> = [];
-    const host = getAiTransportHost();
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async (input, init) => {
-        const payload = (await new Request(input, init).json()) as {
-          reasoning?: { effort?: string; enabled?: boolean };
-        };
-        requests.push({ reasoning: payload.reasoning });
-        const event = {
-          id: "synthetic-reply",
-          choices: [{ index: 0, delta: { content: "OK" }, finish_reason: "stop" }],
-        };
-        return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, {
-          headers: { "content-type": "text/event-stream" },
-        });
-      },
-    });
-    try {
-      const stream = await createOpenAICompletionsTransportStreamFn()(
-        resolved.model!,
-        { messages: [{ role: "user", content: "Synthetic test", timestamp: 1 }] },
-        { apiKey: "synthetic-key", reasoning: "high", transport: "sse" },
-      );
-      const result = await stream.result();
-      expect(result.errorMessage).toBeUndefined();
-      expect(requests).toEqual([{ reasoning: { effort: "high" } }]);
-    } finally {
-      configureAiTransportHost(host);
-    }
+    await expectOpenRouterRequest(resolved.model!, "high", { reasoning: { effort: "high" } });
   });
 });

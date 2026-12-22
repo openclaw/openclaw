@@ -40,8 +40,8 @@ import type { HostFileMutationPreparer } from "./host-file-write.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
 import { createLazyExecTool } from "./lazy-exec-tool.js";
 import { createLazyProcessTool } from "./lazy-process-tool.js";
-import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { relativePathInsideSandboxRoot, resolvePathFromInput } from "./path-policy.js";
+import type { FileWriteGuard } from "./private-memory-write.js";
 import { buildSandboxFsMounts } from "./sandbox/fs-paths.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "./sandbox/host-paths.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -185,8 +185,8 @@ type CoreCodingToolsOptions = {
   modelContextWindowTokens?: number;
   imageSanitization?: ImageSanitizationLimits;
   modelHasVision?: boolean;
-  memoryWriteProvenance?: MemoryWriteProvenanceObserver;
   prepareHostFileMutation?: HostFileMutationPreparer;
+  fileWriteGuard?: FileWriteGuard;
   applyPatchEnabled: boolean;
   applyPatchWorkspaceOnly: boolean;
   applyPatchContainmentSource?: ApplyPatchContainmentSource;
@@ -404,8 +404,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
     const toolOptions = {
       root: sandboxRoot,
       bridge: sandboxFsBridge!,
-      memoryWriteProvenance: options.memoryWriteProvenance,
       abortSignal: options.abortSignal,
+      fileWriteGuard: options.fileWriteGuard,
     };
     for (const createTool of [createSandboxedEditTool, createSandboxedWriteTool]) {
       const tool = createTool(toolOptions);
@@ -435,8 +435,8 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
         workspaceOnly: options.applyPatchWorkspaceOnly,
         strictWorkspaceRoot: options.strictWorkspaceRoot,
         containmentSource: options.applyPatchContainmentSource,
-        memoryWriteProvenance: options.memoryWriteProvenance,
         prepareHostFileMutation: options.prepareHostFileMutation,
+        fileWriteGuard: options.fileWriteGuard,
         abortSignal: options.abortSignal,
       }),
     );

@@ -26,17 +26,14 @@ function recordLine(...args: Parameters<typeof messageRecord>) {
 function corpusSource(
   overrides: Partial<Parameters<typeof sessionIngestionSourceFromCorpus>[0]> = {},
 ) {
-  return sessionIngestionSourceFromCorpus(
-    {
-      agentId: "main",
-      artifactKind: "active-session",
-      sessionFile: path.join(os.tmpdir(), "foo.jsonl.jsonl"),
-      sessionId: "foo.jsonl",
-      sessionKind: "interactive",
-      ...overrides,
-    },
-    "backfill",
-  );
+  return sessionIngestionSourceFromCorpus({
+    agentId: "main",
+    artifactKind: "active-session",
+    sessionFile: path.join(os.tmpdir(), "foo.jsonl.jsonl"),
+    sessionId: "foo.jsonl",
+    sessionKind: "interactive",
+    ...overrides,
+  });
 }
 
 async function createArchive() {
@@ -67,25 +64,16 @@ describe("session ingestion", () => {
     expect(corpusSource({ sessionKind: "unknown", transcriptSource: "sqlite" })).toBeNull();
   });
 
-  it.each(["dreaming", "backfill"] as const)(
-    "excludes private sessions from %s ingestion",
-    (purpose) => {
-      expect(
-        sessionIngestionSourceFromCorpus(
-          {
-            agentId: "main",
-            artifactKind: "active-session",
-            sessionFile: "agent:main:private:sealed",
-            sessionId: "private-thread",
-            sessionKind: "interactive",
-            transcriptSource: "sqlite",
-            memoryExcluded: true,
-          },
-          purpose,
-        ),
-      ).toBeNull();
-    },
-  );
+  it("excludes private sessions from ingestion", () => {
+    expect(
+      corpusSource({
+        sessionFile: "agent:main:private:sealed",
+        sessionId: "private-thread",
+        transcriptSource: "sqlite",
+        memoryExcluded: true,
+      }),
+    ).toBeNull();
+  });
 
   it("preserves file-backed scope identity for a session id ending in .jsonl", () => {
     const source = corpusSource();

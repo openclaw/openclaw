@@ -12,6 +12,7 @@ import {
   sanitizeConfiguredProviderRequest,
 } from "../agents/provider-request-config.js";
 import type { OpenClawConfig } from "../config/types.js";
+import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
 import { parseSecretRef, type SecretInput } from "../config/types.secrets.js";
 import type {
   MediaUnderstandingConfig,
@@ -56,6 +57,23 @@ export async function resolveAudioModelBearerEntry(
   return { requestEntry, authEntry: local ? requestEntry : entry };
 }
 
+export function resolveMediaRequestHeaders(
+  auth: ConfiguredProviderRequest["auth"],
+  ...headerSets: Array<ConfiguredProviderRequest["headers"]>
+) {
+  const headers = mergeProviderRequestHeaders(...headerSets);
+  if (!auth || auth.mode === "provider-default") {
+    return headers;
+  }
+  const authHeaders = new Set(["authorization"]);
+  if (auth.mode === "header") {
+    authHeaders.add(auth.headerName.trim().toLowerCase());
+  }
+  return Object.fromEntries(
+    Object.entries(headers ?? {}).filter(([name]) => !authHeaders.has(name.toLowerCase())),
+  );
+}
+
 export function resolveProviderRequestContext(params: {
   cfg: OpenClawConfig;
   entry: MediaUnderstandingModelConfig;
@@ -76,10 +94,23 @@ export function resolveProviderRequestContext(params: {
     }
   }
   const headers = Object.keys(mergedHeaders).length > 0 ? mergedHeaders : undefined;
+  const effectiveAuth = params.entry.request?.auth ?? params.config?.request?.auth;
+  const modelRequest = sanitizeConfiguredProviderRequest({
+    ...params.entry.request,
+    headers: undefined,
+  });
   const request = mergeModelProviderRequestOverrides(
     sanitizeConfiguredModelProviderRequest(providerConfig?.request),
-    sanitizeConfiguredProviderRequest(params.config?.request),
-    sanitizeConfiguredProviderRequest(params.entry.request),
+    sanitizeConfiguredProviderRequest({
+      ...params.config?.request,
+      headers: resolveMediaRequestHeaders(
+        effectiveAuth,
+        params.config?.request?.headers,
+        params.entry.request?.headers,
+      ),
+      auth: modelRequest?.auth ?? params.config?.request?.auth,
+    }),
+    modelRequest,
   );
   return { baseUrl, headers, request };
 }
@@ -236,10 +267,12 @@ export async function resolveProviderExecutionAuth(params: {
 }): Promise<ProviderExecutionAuth> {
   const apiKeyAuth = (apiKey: string, source?: string): ProviderExecutionAuth => ({
     kind: "api-key",
-    apiKeys: collectProviderApiKeysForExecution({
-      provider: params.providerId,
-      primaryApiKey: apiKey,
-    }),
+    apiKeys: params.entry.profile
+      ? [apiKey]
+      : collectProviderApiKeysForExecution({
+          provider: params.providerId,
+          primaryApiKey: apiKey,
+        }),
     source,
   });
   const providerConfig = findNormalizedProviderValue(

@@ -16,6 +16,7 @@ import type {
   CliBackendUserInputResult,
 } from "../../plugins/cli-backend.types.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { PRIVATE_SESSION_MEMORY_WRITE_REFUSAL } from "../../plugins/memory-audience.js";
 import type { RunExit, TerminationReason } from "../../process/supervisor/types.js";
 import { isHostGeneratedInputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyBackendTurnStatus } from "../../sessions/session-controller.turn-status.types.js";
@@ -29,10 +30,7 @@ import { withAgentQuestionAnswerAuthority } from "../harness/host-private-capabi
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
 import { runStructuredInput } from "../harness/structured-input-execution.js";
 import { compileStructuredInputQuestions } from "../harness/structured-input.js";
-import {
-  createMemoryWriteProvenanceObserver,
-  PRIVATE_SESSION_MEMORY_WRITE_REFUSAL,
-} from "../memory-write-provenance.js";
+import { isMemoryFilePath } from "../private-memory-write.js";
 import {
   restartCliLiveSession,
   createCliLiveSessionCapability,
@@ -190,13 +188,10 @@ function createPluginToolPermissionHandler(params: {
       canonicalToolName !== "read" &&
       typeof mutationTarget === "string"
     ) {
-      const writesMemory = await createMemoryWriteProvenanceObserver({
-        mutationRoot: params.context.workspaceDir,
-        workspaceDir: params.context.workspaceDir,
-        resolveOriginClass: () => "agent",
-      })
-        .classifies(path.resolve(params.context.cwd ?? params.context.workspaceDir, mutationTarget))
-        .catch(() => undefined);
+      const writesMemory = await isMemoryFilePath(
+        { root: params.context.workspaceDir },
+        path.resolve(params.context.cwd ?? params.context.workspaceDir, mutationTarget),
+      ).catch(() => undefined);
       if (writesMemory !== false) {
         return denyTool(
           writesMemory

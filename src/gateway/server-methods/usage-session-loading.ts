@@ -13,6 +13,7 @@ import {
   type UsageDailyBucket,
   type UsageCacheStatus,
 } from "../../infra/session-cost-usage.js";
+import { runWithRetainedGatewayRootWork } from "../../process/gateway-work-admission.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { readWithSessionStoreTopology } from "../../sessions/session-row-changes.js";
 import {
@@ -342,7 +343,7 @@ export async function runWithUsageRequestBudget<T>(
       }
       try {
         const result = await racePromiseWithAbortSignal(
-          () => data.track(load),
+          () => data.track(() => runWithRetainedGatewayRootWork(load)),
           data.signal,
           (signal) => signal.reason,
         );

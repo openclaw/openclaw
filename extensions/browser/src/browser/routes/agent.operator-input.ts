@@ -1,6 +1,7 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { ACT_MAX_BATCH_ACTIONS } from "../act-policy.js";
+import { resolveCdpTabOwnership } from "../cdp.helpers.js";
 import { BROWSER_ACT_ERROR_CODES } from "../errors.js";
 import { getBrowserProfileCapabilities } from "../profile-capabilities.js";
 import type { BrowserOperatorInput } from "../pw-tools-core.interactions.operator.js";
@@ -107,7 +108,20 @@ export function registerBrowserOperatorInputRoutes(
         if (assertCurrent) {
           await assertCurrent();
         }
-        const result = await pw.sendOperatorInputViaPlaywright({
+        const ownership = inputs.some(
+          (input) =>
+            input.kind === "clickCoords" || (input.kind === "press" && input.key === "Enter"),
+        )
+          ? await resolveCdpTabOwnership({
+              profileName: profileCtx.profile.name,
+              cdpUrl,
+              nativeTargetId: tab.targetId,
+              signal,
+              timeoutMs: ctx.state().resolved.remoteCdpTimeoutMs,
+              ssrfPolicy: cdpPolicy,
+            })
+          : undefined;
+        const { openedTargetId, ...result } = await pw.sendOperatorInputViaPlaywright({
           cdpUrl,
           cdpPolicy,
           targetId: tab.targetId,
@@ -116,7 +130,22 @@ export function registerBrowserOperatorInputRoutes(
           signal,
           ...(assertCurrent ? { assertCurrent } : {}),
         });
-        res.json({ ok: true, ...result });
+        res.json({
+          ok: true,
+          ...result,
+          ...(openedTargetId && ownership
+            ? {
+                openedTab: {
+                  targetId: openedTargetId,
+                  resolvedProfile: profileCtx.profile.name,
+                  ownership:
+                    ownership.status === "durable"
+                      ? { ...ownership, nativeTargetId: openedTargetId }
+                      : ownership,
+                },
+              }
+            : {}),
+        });
       },
     });
   });

@@ -37,7 +37,14 @@ const catalog = {
     sessionAutomation: {
       created: "Created",
       pause: "Pause",
+      pauseAll: "Pause all",
+      pauseAllLabel: "Pause all automations in this session",
+      pausing: "Pausing…",
+      pauseFailed: "Couldn’t pause all automations. Check your access and try again.",
       resume: "Resume",
+      resumeLabel: "Resume automations paused together in this session",
+      resuming: "Resuming…",
+      resumeFailed: "Couldn’t resume all automations. Check your access and try again.",
       open: "Open automation",
       pausedSchedule: "Paused · {schedule}",
       runStarted: "Started {name}",
@@ -197,38 +204,6 @@ const catalog = {
       close: "Close player",
       strict: "Inline playback is disabled in strict embed mode. Open this video on YouTube.",
       narrow: "Open this video on YouTube to play it in a larger window.",
-    },
-    rail: {
-      title: "Side chat",
-      collapse: registerChatSessionEnglish.catalog.chat.rail.collapse,
-      show: registerChatSessionEnglish.catalog.chat.rail.show,
-      clear: registerChatSessionEnglish.catalog.chat.rail.clear,
-      pullRequests: "Pull requests",
-      checksPassing: "{count} passed",
-      checksFailing: "{count} failed",
-      checksPending: "{count} running",
-      empty: "Answers come from this session’s conversation and its project files.",
-      askLabel: "Ask in side chat",
-      askPlaceholder: "Ask a question",
-      askImageQuestion: "What does this image show?",
-      askSelectionQuestion: "Respond to the selected text and comments.",
-      selectionTooLong: registerChatSessionEnglish.catalog.chat.rail.selectionTooLong,
-      askSubmit: "Ask",
-      askBusy: "Side chat is already answering a question.",
-      askHistoryUnavailable: "Couldn’t load this session’s history. Try again.",
-      askMissing: "This session is no longer available.",
-      askModelUnavailable:
-        "No model is available for Side chat. If the model picker lists a model, choose it and select Retry.",
-      askImageUnsupported:
-        "This side chat model can’t read images. Choose a model that supports images, then try again.",
-      askRateLimited: "Side chat reached its question limit. Try again shortly.",
-      askTimeout: "Side chat timed out.",
-      askStop: "Stop side chat answer",
-      askStopped: "Answer stopped.",
-      askStopFailed: "Couldn’t stop the side chat answer. Try again.",
-      askStillWaiting: "Still waiting for an answer",
-      askUnavailable: "Side chat couldn’t answer this question.",
-      askRetry: "Retry",
     },
     sessionDiff: {
       expandFile: "Expand file",
@@ -460,7 +435,6 @@ export const registerChatSessionOptionalEnglish = Object.assign(
     Object.assign(en.chat.workerRuntimeInstall, catalog.chat.workerRuntimeInstall);
     Object.assign(en.chat.skillLearned, catalog.chat.skillLearned);
     Object.assign(en.chat.youtube, catalog.chat.youtube);
-    Object.assign(en.chat.rail, catalog.chat.rail);
     Object.assign(en.chat.sessionDiff, catalog.chat.sessionDiff);
     mergeCatalog(en.chat.subagentsPanel, catalog.chat.subagentsPanel);
     mergeCatalog(en.chat.sessionHeader, catalog.chat.sessionHeader);

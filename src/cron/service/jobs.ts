@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { isRuntimeToolAllowed } from "../../agents/tool-policy-match.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { CronConfig } from "../../config/types.cron.js";
 import { normalizeOptionalAccountId } from "../../routing/account-id.js";
@@ -104,18 +106,17 @@ function normalizeJobSchedule(
     if (explicitStaggerMs !== undefined) {
       return { ...schedule, staggerMs: explicitStaggerMs };
     }
-    if (
+    const staggerMs =
       context.kind !== "create" &&
       context.previous.kind === "cron" &&
       context.previous.expr === schedule.expr
-    ) {
-      return { ...schedule, staggerMs: context.previous.staggerMs };
+        ? context.previous.staggerMs
+        : resolveDefaultCronStaggerMs(schedule.expr);
+    if (staggerMs !== undefined) {
+      return { ...schedule, staggerMs };
     }
-    const defaultStaggerMs = resolveDefaultCronStaggerMs(schedule.expr);
-    if (defaultStaggerMs !== undefined) {
-      return { ...schedule, staggerMs: defaultStaggerMs };
-    }
-    return context.kind === "declarative" ? { ...schedule } : schedule;
+    const { staggerMs: _staggerMs, ...withoutStagger } = schedule;
+    return withoutStagger;
   }
   const input = context.kind === "declarative" ? structuredClone(schedule) : schedule;
   return normalizeStreamScheduleBounds(input);
@@ -157,7 +158,10 @@ function validateFullJob(
     assertTriggerSupport(job, {
       cronConfig,
       validateAuthoredTrigger: triggerTouched,
-      lint: context.kind !== "declarative",
+      lint:
+        context.kind !== "declarative" &&
+        (triggerTouched ||
+          (context.kind === "patch" && context.patch.payload?.toolsAllow !== undefined)),
     });
     assertScriptPayloadSupport(job, {
       cronConfig,
@@ -240,7 +244,7 @@ export function createJob(
   delete initialState.autoDisabled;
   delete initialState.admissionDeferred;
   delete initialState.lastMeaningfulResult;
-  delete initialState.scriptOffer;
+  delete initialState.review;
   delete initialState.sourceIdentity;
   delete initialState.streamSourceIdentity;
   assertCronJobStateTimestamps(initialState);
@@ -336,6 +340,20 @@ export function applyJobPatch(
   if (!hasCanonicalCronDeliveryMode(job.delivery)) {
     assertCanonicalCronDeliveryMode(patch.delivery ?? job.delivery);
   }
+  const keepEventDelivery =
+    job.sessionTarget === "main" &&
+    job.payload.kind === "systemEvent" &&
+    job.delivery?.mode === "none" &&
+    !job.streamSandbox &&
+    !patch.delivery &&
+    Object.entries(patch).every(
+      ([key, value]) =>
+        key === "displayName" ||
+        key === "description" ||
+        key === "ownerProfileId" ||
+        key === "enabled" ||
+        isDeepStrictEqual(value, Reflect.get(job, key)),
+    );
   const previouslyUsedToolRuntime = cronJobUsesToolRuntime(job);
   const explicitlyClearsToolsAllow = patch.payload?.toolsAllow === null;
   const previousScheduleKind = job.schedule.kind;
@@ -472,8 +490,10 @@ export function applyJobPatch(
         delivery: authoredDelivery,
       });
     }
-    const failureDestination = job.delivery?.failureDestination;
-    job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    if (!keepEventDelivery) {
+      const failureDestination = job.delivery?.failureDestination;
+      job.delivery = failureDestination ? { mode: "none", failureDestination } : undefined;
+    }
   }
   if (patch.state) {
     if (job.requiresOperatorSource && Object.hasOwn(patch.state, "triggerState")) {
@@ -491,7 +511,7 @@ export function applyJobPatch(
     delete statePatch.autoDisabled;
     delete statePatch.admissionDeferred;
     delete statePatch.lastMeaningfulResult;
-    delete statePatch.scriptOffer;
+    delete statePatch.review;
     delete statePatch.sourceIdentity;
     delete statePatch.streamSourceIdentity;
     assertCronJobStateTimestamps(statePatch);
@@ -539,7 +559,11 @@ export function acceptsCronScriptPayload(
   opts: { cronConfig?: CronConfig; defaultAgentId?: string; hostExecutionDisabled?: boolean },
 ): boolean {
   const principal = resolveScheduledPrincipal(job, { trigger: "cron", agentId: job.agentId ?? "" });
-  if ("error" in principal || principal.kind === "parent") {
+  if (
+    "error" in principal ||
+    principal.kind === "parent" ||
+    !isRuntimeToolAllowed("exec", job.payload.toolsAllow)
+  ) {
     return false;
   }
   const candidate = cloneCronJobForMutation(job);

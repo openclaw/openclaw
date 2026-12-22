@@ -79,10 +79,10 @@ openclaw-chat-sources {
 }
 .chat-source-popover {
   --oc-overlay-max-width: min(340px, calc(100vw - 24px));
-}
-.chat-source-popover.oc-popover {
-  padding: 14px 16px;
-  background: var(--card);
+  &.oc-popover {
+    padding: 14px 16px;
+    background: var(--card);
+  }
 }
 .chat-source-popover__header {
   display: flex;

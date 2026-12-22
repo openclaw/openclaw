@@ -5,6 +5,7 @@ import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { encodePngRgba } from "../media/png-encode.js";
 import type { ExecApprovalRecord } from "./exec-approval-manager.types.js";
 import { createExecApprovalRecord } from "./exec-approval-registration.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   pairings: vi.fn(),
@@ -128,12 +129,7 @@ const readOnlyPolicy = () => ({
   scopes: ["operator.read"],
 });
 const roleConfig = (): OpenClawConfig => ({
-  gateway: {
-    roles: {
-      default: "denied",
-      definitions: { denied: { agents: [], scopes: [], sessions: { others: "none" } } },
-    },
-  },
+  gateway: gatewayWithRole("denied", { agents: [], scopes: [], sessions: { others: "none" } }),
 });
 
 function success(subscription: BoundWebPushSubscription) {

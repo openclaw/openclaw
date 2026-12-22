@@ -23,6 +23,10 @@ import {
   resolveAgentIdFromSessionKey,
 } from "../../routing/session-key.js";
 import {
+  isHostGeneratedInputProvenance,
+  type InputProvenance,
+} from "../../sessions/input-provenance.js";
+import {
   getSessionStateVersion,
   listSessionStateEventsSince,
 } from "../../sessions/session-state-events.js";
@@ -203,6 +207,12 @@ export function createSessionStatusTool(opts?: {
   sandboxed?: boolean;
   activeModelProvider?: string;
   activeModelId?: string;
+  inputProvenance?: InputProvenance;
+  recordedInputProvenance?: InputProvenance;
+  trigger?: string;
+  skipPreparedUserTurnMessage?: boolean;
+  modelFallbacksOverride?: string[];
+  oneShotCliRun?: boolean;
   requesterThinkingLevel?: ThinkLevel;
   requesterFastMode?: EmbeddedRunFastModeParam;
   metadataSnapshot?: PluginMetadataSnapshot;
@@ -605,8 +615,23 @@ export function createSessionStatusTool(opts?: {
                   ...(activeModelProvider ? { provider: activeModelProvider } : {}),
                 }
               : undefined;
+          const status = await loadCommandsStatusRuntime();
+          const statusChannel = sessionDeliveryChannel(scopedResolved.entry) ?? "unknown";
+          const channelModel =
+            !activeModelIdentity && cfg.channels?.modelByChannel
+              ? status.resolveStatusChannelModel({
+                  cfg,
+                  agentId,
+                  sessionEntry: scopedResolved.entry,
+                  statusChannel,
+                  sessionKey: scopedResolved.key,
+                  defaultProvider: configured?.provider ?? "",
+                })
+              : undefined;
           const runtimeModelIdentity =
             activeModelIdentity ??
+            channelModel ??
+            (scopedResolved.entry.modelProvider?.trim() ? configured : undefined) ??
             resolveSessionModelIdentityRef(
               cfg,
               scopedResolved.entry,
@@ -621,11 +646,17 @@ export function createSessionStatusTool(opts?: {
           const runtimeProviderForCard = runtimeModelIdentity?.provider?.trim();
           const runtimeModelForCard = runtimeModelIdentity?.model.trim() ?? "";
           const defaultProviderForCard = hasExplicitModelOverride
-            ? (configured?.provider ?? "")
+            ? scopedResolved.entry.modelProvider?.trim() || configured?.provider || ""
             : (runtimeProviderForCard ?? "");
           const defaultModelForCard = hasExplicitModelOverride
             ? (configured?.model ?? "")
             : runtimeModelForCard || (configured?.model ?? "");
+          const runSessionKey = opts?.runSessionKey?.trim();
+          const isLiveRunSession =
+            agentId === requesterAgentId &&
+            (runSessionKey
+              ? scopedResolved.key.trim() === runSessionKey
+              : liveSessionKeys.has(scopedResolved.key.trim()));
           const statusSessionEntry = activeModelIdentity
             ? withActiveStatusModelIdentity(scopedResolved.entry, activeModelIdentity)
             : !hasExplicitModelOverride && !runtimeProviderForCard && runtimeModelForCard
@@ -651,24 +682,28 @@ export function createSessionStatusTool(opts?: {
               ? { workspaceDir: statusSessionEntry.spawnedWorkspaceDir }
               : {}),
           });
-          const { buildStatusText } = await loadCommandsStatusRuntime();
-          const runSessionKey = opts?.runSessionKey?.trim();
-          const isLiveRunSession =
-            agentId === requesterAgentId &&
-            (runSessionKey
-              ? scopedResolved.key.trim() === runSessionKey
-              : liveSessionKeys.has(scopedResolved.key.trim()));
           const runModes = isLiveRunSession && modelRaw === undefined ? opts : undefined;
           const runFastMode = runModes?.requesterFastMode;
-          const statusText = await buildStatusText({
+          const input = opts?.inputProvenance ?? opts?.recordedInputProvenance;
+          const statusText = await status.buildStatusText({
             cfg,
             agentId,
+            fallbackSessionEntry: scopedResolved.entry,
+            modelFallbacksOverride: runModes?.modelFallbacksOverride,
+            modelSelectionContext:
+              isLiveRunSession &&
+              !opts?.oneShotCliRun &&
+              !opts?.skipPreparedUserTurnMessage &&
+              (opts?.trigger === "user" || (!opts?.trigger && input?.kind === "external_user")) &&
+              !isHostGeneratedInputProvenance(input)
+                ? "chat"
+                : undefined,
             sessionEntry: statusSessionEntry,
             sessionKey: scopedResolved.key,
             parentSessionKey: statusSessionEntry.parentSessionKey,
             sessionScope: cfg.session?.scope,
             storePath,
-            statusChannel: sessionDeliveryChannel(statusSessionEntry) ?? "unknown",
+            statusChannel,
             workspaceDir: statusSessionEntry.spawnedWorkspaceDir,
             provider: providerForCard,
             model: defaultModelForCard,

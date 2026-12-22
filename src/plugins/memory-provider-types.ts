@@ -21,6 +21,7 @@ export type MemoryCallerAuthority =
       conversationRecall?: ConversationRecallContext;
       sessionId?: string;
       audience?: MemoryAudience;
+      resolveUserMessageExcerpt?: (excerpt: string) => string | undefined;
     }
   | { kind: "host"; operation: string };
 

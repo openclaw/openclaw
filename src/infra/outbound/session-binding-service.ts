@@ -189,20 +189,30 @@ export function isSessionBindingAdapterCurrent(adapter: SessionBindingAdapter): 
   return registration?.adapter === adapter;
 }
 
-function assertAdapterSelectionCurrent(
+function assertAdapterRegistrationCurrent(
   ref: SessionBindingScope,
   adapter: SessionBindingAdapter | null,
 ) {
   if (adapter && isAsyncAdapter(adapter)) {
     adapter.assertCurrent();
   }
-  if (
-    resolveAdapterForChannelAccount(ref) !== adapter ||
-    (!adapter && requiresRegisteredSessionBindingAdapter(ref))
-  ) {
+  if (resolveAdapterForChannelAccount(ref) !== adapter) {
     throw new SessionBindingError(
       "BINDING_ADAPTER_UNAVAILABLE",
       `Session binding owner changed for ${ref.channel}:${ref.accountId}`,
+    );
+  }
+}
+
+function assertAdapterSelectionCurrent(
+  ref: SessionBindingScope,
+  adapter: SessionBindingAdapter | null,
+) {
+  assertAdapterRegistrationCurrent(ref, adapter);
+  if (!adapter && requiresRegisteredSessionBindingAdapter(ref)) {
+    throw new SessionBindingError(
+      "BINDING_ADAPTER_UNAVAILABLE",
+      `Session binding adapter unavailable for ${ref.channel}:${ref.accountId}`,
     );
   }
 }
@@ -364,7 +374,7 @@ function inspectSessionBindingsByConversations(
 export function prepareSessionBindingInspections(refs: readonly ConversationRef[]) {
   return prepareSessionBindingSelection(refs, {
     resolveAdapterForChannelAccount,
-    assertAdapterSelectionCurrent,
+    assertAdapterRegistrationCurrent,
     isAsyncAdapter,
     availableBindingInspection,
   });

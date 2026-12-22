@@ -229,7 +229,7 @@ export function createHumanMentionPolicy(params: {
     target: MentionTarget,
     cfg: OpenClawConfig,
     canInvite = false,
-  ): MentionProfile | undefined {
+  ): (MentionProfile & { inviteCeiling?: SessionMemberPermissionLevel }) | undefined {
     const profile = readProfile(profileId);
     if (
       !profile ||
@@ -246,21 +246,25 @@ export function createHumanMentionPolicy(params: {
     if (scopes.includes(ADMIN_SCOPE)) {
       return profile;
     }
+    const visibility = resolveSessionVisibility(target.entry);
     const access = resolveSessionMemberAccess({
       policy,
       scopes,
       creator: isSessionCreatorProfile(target.entry.createdActor, profile.profileId),
       admin: false,
       member: readSessionMemberFacts(profile.profileId, target),
-      visibility: resolveSessionVisibility(target.entry),
+      visibility,
       incognito: target.entry.incognito,
     });
-    return access.canRead ||
-      (canInvite &&
-        policy?.sessions.others === "invited" &&
-        resolveSessionVisibility(target.entry) !== "draft")
-      ? profile
-      : undefined;
+    if (
+      !access.canRead &&
+      !(canInvite && policy?.sessions.others === "invited" && visibility !== "draft")
+    ) {
+      return undefined;
+    }
+    const inviteCeiling =
+      canInvite && access.role === "viewer" && policy?.sessions.maxInvitedAccess;
+    return inviteCeiling ? { ...profile, inviteCeiling } : profile;
   }
 
   function resolveContext(
@@ -567,8 +571,7 @@ export function createHumanMentionPolicy(params: {
         }
         const users = source.profiles.flatMap(({ id, logins }) => {
           const candidate = recipientProfile(id, target, cfg, canInvite);
-          const policy = candidate && resolveOperatorRolePolicyForProfile(candidate.profileId, cfg);
-          const ceiling = policy?.sessions.maxInvitedAccess;
+          const ceiling = candidate?.inviteCeiling;
           const levels = ["read", "suggest", "send"] as const;
           return candidate
             ? [
@@ -582,7 +585,7 @@ export function createHumanMentionPolicy(params: {
                   logins,
                   online: false,
                   invitePending: candidate.invitePending,
-                  ...(canInvite && ceiling
+                  ...(ceiling
                     ? { inviteAccessOptions: levels.slice(0, levels.indexOf(ceiling) + 1) }
                     : {}),
                 },

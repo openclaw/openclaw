@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   deviceApprover,
-  memberDeviceRemovalCount,
+  memberDeviceRemovalKeys,
   memberPresence,
   memberRunning,
   removalNote,
@@ -46,7 +46,9 @@ describe("People page wording", () => {
   it("identifies owner approvers and counts an unrecorded device alone", () => {
     const unrecorded = device(0, null);
     expect(deviceApprover(unrecorded, [unrecorded], [])).toBe("Approver unavailable");
-    expect(memberDeviceRemovalCount([unrecorded], unrecorded)).toBe(1);
+    expect(memberDeviceRemovalKeys([unrecorded], unrecorded)).toEqual(
+      new Set([unrecorded.peerKey]),
+    );
     const approved = {
       ...unrecorded,
       approvedBy: { kind: "owner" as const, by: "fp:owner" as const },
@@ -83,8 +85,12 @@ describe("People page wording", () => {
       approvedBy: { kind: "member_device" as const, device_fp: "fp:first" as const },
     };
     const independent = { ...device(0, null), peerKey: "iroh:independent" };
-    expect(memberDeviceRemovalCount([first, second, independent], first)).toBe(2);
-    expect(memberDeviceRemovalCount([first, second, independent], second)).toBe(2);
+    expect(memberDeviceRemovalKeys([first, second, independent], first)).toEqual(
+      new Set([first.peerKey, second.peerKey]),
+    );
+    expect(memberDeviceRemovalKeys([first, second, independent], second)).toEqual(
+      new Set([first.peerKey, second.peerKey]),
+    );
   });
 
   it("names a single run by its session title and counts several", () => {

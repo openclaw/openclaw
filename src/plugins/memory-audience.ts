@@ -137,6 +137,9 @@ function assertRecordCurrent(record: AudienceRecord): void {
   }
 }
 
+export const PRIVATE_SESSION_MEMORY_WRITE_REFUSAL =
+  "Memory saving is off in this private session (/private off)";
+
 export function isPrivateMemoryRun(options?: {
   privateSession?: boolean;
   memoryAudience?: { privateSession?: true };

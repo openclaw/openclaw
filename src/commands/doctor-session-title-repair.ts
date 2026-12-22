@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { INTERNAL_WAKE_TRANSCRIPT_PROMPTS } from "../auto-reply/heartbeat.js";
 import {
   isSessionTranscriptProjectionUnavailableError,
   patchSessionEntryCore,
@@ -21,6 +22,11 @@ import { hasInterSessionUserProvenance } from "../sessions/input-provenance.js";
 import { getActiveOpenClawStateDatabaseReadSnapshotAsync } from "../state/openclaw-state-db-readonly.js";
 import { runDoctorAgentDatabaseOperation } from "./doctor-agent-database-operation.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
+
+const legacyWakeTitles = new Set<string>([
+  ...Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS),
+  "[OpenClaw exec completion] Disable automatic completion…",
+]);
 
 function readLegacySessionTitle(
   scope: Parameters<typeof readSessionTranscriptBoundedMessageTailPage>[0],
@@ -99,10 +105,11 @@ export async function repairLegacySessionTitles(params: {
       agentId: target.agentId,
       path: target.sqlitePath,
       run: () => {
-        const sessions: Array<{ sessionKey: string; sessionId: string }> = [];
+        const sessions: Array<{ sessionKey: string; sessionId: string; wakeTitle: boolean }> = [];
         scanDoctorSessionEntriesTolerant(
           scope,
           ({ entry, sessionKey, recoveredFromProjections }) => {
+            const wakeTitle = legacyWakeTitles.has(entry.displayName ?? "");
             if (
               !recoveredFromProjections &&
               !entry.incognito &&
@@ -110,9 +117,9 @@ export async function repairLegacySessionTitles(params: {
               !entry.privateSession &&
               !isIncognitoSessionKey(sessionKey) &&
               !isSubagentSessionKey(sessionKey) &&
-              !hasExplicitSessionName(entry)
+              !hasExplicitSessionName(wakeTitle ? { ...entry, displayName: undefined } : entry)
             ) {
-              sessions.push({ sessionKey, sessionId: entry.sessionId });
+              sessions.push({ sessionKey, sessionId: entry.sessionId, wakeTitle });
             }
           },
         );
@@ -122,14 +129,14 @@ export async function repairLegacySessionTitles(params: {
     if (!scan.ok) {
       continue;
     }
-    for (const { sessionKey, sessionId } of scan.value) {
+    for (const { sessionKey, sessionId, wakeTitle } of scan.value) {
       if (params.apply) {
         assertRepairAuthority();
       }
       try {
         const session = { ...scope, sessionKey, sessionId };
         const title = readLegacySessionTitle(session);
-        if (!title) {
+        if (!title && !wakeTitle) {
           continue;
         }
         report.found++;

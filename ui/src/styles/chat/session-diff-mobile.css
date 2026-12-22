@@ -27,17 +27,17 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   min-height: 40px;
   padding-inline: 8px;
   border-bottom: 1px solid var(--border);
-}
 
-.session-diff-mobile__rail .session-diff__scope {
-  flex: 1;
-  gap: 6px;
-  min-width: 0;
-  min-height: 32px;
-  padding: 0;
-  font-size: 14px;
-  font-weight: 400;
-  text-align: start;
+  & .session-diff__scope {
+    flex: 1;
+    gap: 6px;
+    min-width: 0;
+    min-height: 32px;
+    padding: 0;
+    font-size: 14px;
+    font-weight: 400;
+    text-align: start;
+  }
 }
 
 .session-diff-mobile__rail .btn,
@@ -270,11 +270,11 @@ openclaw-session-diff:has(> .session-diff--mobile) {
   color: var(--muted);
   font: inherit;
   cursor: var(--cursor-action);
-}
 
-.session-diff-mobile__commits svg {
-  width: 14px;
-  height: 14px;
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 .session-diff--desktop > .callout,

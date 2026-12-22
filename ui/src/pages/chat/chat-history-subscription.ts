@@ -98,6 +98,7 @@ export function disposeSelectedSessionMessageSubscription(state: ChatState): voi
   delete requests.subscriptionRetry;
   setChatHistoryRetrying(state, "subscription", false);
   requests.subscriptionReady = Promise.resolve(false);
+  delete requests.resumeOutboxOnSubscription;
   delete requests.openingSubscription;
   delete requests.initialHistory;
   const subscription = state.chatSessionMessageSubscription;
@@ -160,6 +161,9 @@ export function syncSelectedSessionMessageSubscription(
       state.chatSessionMessageSubscription != null,
   );
   requests.subscriptionReady = ready;
+  const resume = requests.resumeOutboxOnSubscription;
+  delete requests.resumeOutboxOnSubscription;
+  resume?.();
   if (recoverLiveToolOutput) {
     void ready.then((admitted) => {
       if (admitted && requests.subscriptionReady === ready) {

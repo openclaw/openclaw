@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import {
   inspectConversationBinding as inspectSessionBindingByConversation,
+  prepareConversationBindingInspections,
   type ConversationBindingInspection,
 } from "openclaw/plugin-sdk/conversation-binding-inspection-runtime";
 import { aroundEach, describe, expect, it, vi } from "vitest";
@@ -380,8 +381,21 @@ describe("session binding service", () => {
         bind(ref, { targetSessionKey: "agent:finance:bound" }),
         "BINDING_ADAPTER_UNAVAILABLE",
       );
+      await expectSessionBindingError(
+        service.resolveByConversationAsync(ref),
+        "BINDING_ADAPTER_UNAVAILABLE",
+      );
       const owner = adapter({ channel });
-      registerSessionBindingAdapter(owner);
+      const prepared = await prepareConversationBindingInspections([ref]);
+      try {
+        expectInspection(expectDefined(prepared.inspect()[0], "inspection"), ref, {
+          status: "unavailable",
+        });
+        registerSessionBindingAdapter(owner);
+        expect(() => prepared.inspect()).toThrow("Session binding owner changed");
+      } finally {
+        prepared.dispose();
+      }
       expectInspection(inspectSessionBindingByConversation(ref), ref, {
         status: "available",
         binding: null,
@@ -392,6 +406,18 @@ describe("session binding service", () => {
       });
     },
   );
+
+  it("invalidates a missing adapter inspection when the channel leaves the registry", async () => {
+    const prepared = await prepareConversationBindingInspections([conversation("adapter-chat")]);
+    try {
+      setActivePluginRegistry(createTestRegistry([]));
+      expect(() => prepared.inspect()).toThrow(
+        expect.objectContaining({ code: "BINDING_ADAPTER_UNAVAILABLE" }),
+      );
+    } finally {
+      prepared.dispose();
+    }
+  });
 
   it("falls back to generic current-conversation bindings for registered channels", async () => {
     const ref = conversation("workspace", "user:U123");

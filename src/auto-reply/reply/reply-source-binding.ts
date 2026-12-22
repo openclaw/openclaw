@@ -208,6 +208,7 @@ export async function prepareReplySourceInput(
       signal,
       authority: options?.operatorAuthority,
       initiatingPersonalOperator: options?.operatorAuthority,
+      ...(options?.senderPermissionMode ? { permissionCeiling: options.senderPermissionMode } : {}),
     },
   });
   prepared.abortSignal = input.abortSignal;

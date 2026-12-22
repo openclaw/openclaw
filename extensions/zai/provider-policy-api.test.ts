@@ -3,6 +3,32 @@ import { describe, expect, it } from "vitest";
 import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
 
 describe("zai provider thinking policy", () => {
+  it.each(["glm-5-turbo", "glm-5v-turbo", "glm-5.1"])(
+    "retains the binary offer for %s and accepts only available requests",
+    (modelId) => {
+      const ctx = { provider: "zai", modelId, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(resolveThinkingProfile(ctx)).toEqual({
+        levels: [
+          { id: "off", label: "off" },
+          { id: "low", label: "on" },
+        ],
+        defaultLevel: "off",
+        requestedDefaultLevel: "low",
+      });
+      for (const override of [
+        { modelId: modelId + "-preview" },
+        { provider: "other" },
+        { thinkingLevelMap: { low: null } },
+        { modelProfileDefaultThinkingLevel: "high" as const },
+        { modelProfileDefaultThinkingLevel: "off" as const, thinkingLevelMap: { off: null } },
+      ]) {
+        expect(resolveThinkingProfile({ ...ctx, ...override })).not.toHaveProperty(
+          "requestedDefaultLevel",
+        );
+      }
+    },
+  );
+
   const selected: ProviderDefaultThinkingPolicyContext = {
     provider: "zai",
     modelId: "glm-5.3",

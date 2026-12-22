@@ -9,8 +9,6 @@ import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
 const completionSelectionEntries = [
-  "src/gateway/session-companion.ts",
-  "src/gateway/session-companion-policy.ts",
   "src/agents/utility-completion.ts",
   "src/auto-reply/reply/conversation-label-generator.ts",
   "src/system-agent/setup-inference-detect.ts",

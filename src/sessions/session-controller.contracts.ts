@@ -53,6 +53,7 @@ import type {
   SessionControllerWatchdog,
 } from "./session-controller.watchdog.js";
 import type { SessionForkContextSnapshot } from "./session-fork-context.types.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
 
@@ -82,6 +83,7 @@ type ReplyOperationResult = Exclude<ControllerReplyOperationResult, { kind: "yie
 export type ReplyTurnKind = "visible" | "queued_followup";
 
 type ReplyMessageInjectionOwner = {
+  readonly ownerSettlement: Promise<void>;
   readonly backendIdentity: object;
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -107,6 +109,7 @@ type ReplyMessageInjectionOwner = {
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
+  recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;
   abort(): boolean;
 };
@@ -500,6 +503,8 @@ export type SessionControllerInput = {
   mailbox: SessionControllerMailbox;
   readonly custody: SessionControllerSourceCustody;
   readonly settlement: ReturnType<typeof createDeferredCore<void>>;
+  /** A steering source can retire before the turn that consumed its attachments. */
+  consumingTurnSettlement?: Promise<void>;
   sourceSessionId?: string;
   target?: SessionTarget;
   source?: FollowupRun;
@@ -526,6 +531,8 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   steer?: {
+    timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
+    requestedAtSequence?: number;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,
@@ -612,6 +619,8 @@ export type SessionControllerMailbox = {
 
 export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Sender ceiling of the admitted run, kept for restart recovery. */
+  permissionCeiling?: SessionPermissionMode;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };
@@ -736,6 +745,7 @@ export type EmbeddedAgentQueueHandle = {
   isCompacting: () => boolean;
   supportsTranscriptCommitWait?: boolean;
   supportsQueueMessageImages?: boolean;
+  supportsQueueMessageAudio?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   cancel?: (reason?: "user_abort" | "restart" | "superseded") => void;
   abort: (reason?: "restart") => void;

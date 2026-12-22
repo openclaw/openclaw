@@ -555,13 +555,14 @@ export function buildBuiltinChatCommands(
       ...choiceMenu(
         "mode",
         "on, off, ultrafast, auto, default, or status",
-        ({ cfg, provider, model }) => [
+        ({ cfg, provider, model, fastAutoOnSeconds }) => [
           "on",
           "off",
           {
             value: "auto",
             label: formatFastModeAutoLabel({
-              fastAutoOnSeconds: resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
+              fastAutoOnSeconds:
+                fastAutoOnSeconds ?? resolveFastModeModelAutoOnSeconds({ cfg, provider, model }),
             }),
           },
           "default",

@@ -21,6 +21,8 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
     toolPolicyAuditInfo.mockClear();
   });
 
+  const genericTimeout =
+    "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.";
   const repeatLimitFallback =
     "OpenClaw stopped this turn: the model repeated the same tool call too many times. Send a new message to continue.";
   const namedRepeatLimit =
@@ -35,8 +37,8 @@ describe("formatAssistantErrorText streaming JSON parse classification", () => {
       "openclaw_repetitive_output",
       "Repetitive output stopped. Shorten or rephrase your request before retrying.",
     ],
-    ["request timed out", undefined, "LLM request timed out."],
-    ["LLM request timed out.", undefined, "LLM request timed out."],
+    ["request timed out", undefined, genericTimeout],
+    ["LLM request timed out.", undefined, genericTimeout],
   ])("preserves safe user-facing copy for %s (%s)", (errorMessage, errorCode, expected) => {
     const message = makeAssistantMessageFixture({ errorMessage, errorCode });
     expect(formatUserFacingAssistantErrorText(message)).toBe(expected);

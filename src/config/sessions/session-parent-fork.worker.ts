@@ -47,6 +47,7 @@ import {
   preserveSqliteSameKeySessionRolloverLineage,
 } from "./session-entry-lineage.js";
 import { transferSessionEntryWorkerCandidate } from "./session-entry-patch.worker.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import type {
   ParentForkCandidate,
   ParentForkCommit,
@@ -259,6 +260,7 @@ function forkSessionEntryInTransaction(
     lifecycleRunId: undefined,
     lastRunId: undefined,
     sessionId: fork.transcript.sessionId,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
     totalTokens: undefined,
     totalTokensFresh: false,
     totalTokensVersion: undefined,

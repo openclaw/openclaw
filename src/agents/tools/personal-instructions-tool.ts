@@ -5,6 +5,7 @@ import {
   validateUsersPersonalFileSetParams,
   type UsersPersonalFileGetResult,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { PRIVATE_SESSION_MEMORY_WRITE_REFUSAL } from "../../plugins/memory-audience.js";
 import { assertAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { stringEnum } from "../schema/string-enum.js";
 import type { AnyAgentTool } from "./common.js";
@@ -56,7 +57,7 @@ export function createPersonalInstructionsTool(
       if (action === "set" && privateSession) {
         return jsonResult({
           status: "blocked",
-          message: "Memory saving is off in this private session (/private off)",
+          message: PRIVATE_SESSION_MEMORY_WRITE_REFUSAL,
         });
       }
       const caller = getGatewayToolCallerIdentity();

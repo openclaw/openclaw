@@ -27,6 +27,10 @@ export type HookContext = {
   runId?: string;
   trigger?: string;
   approvalReviewerDeviceId?: string;
+  requestOperatorHookApproval?: (
+    request: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<PluginApprovalResponse>;
   trace?: DiagnosticTraceContext;
   channelId?: string;
   requester?: PluginHookToolRequesterContext;
@@ -60,6 +64,13 @@ export type HookContext = {
 };
 
 export type BeforeToolCallFailureDisposition = "blocked" | DiagnosticToolTerminalReason;
+
+export type PluginApprovalResponse = {
+  id?: string;
+  decision?: unknown;
+  deliveryRoute?: string;
+  expiresAtMs?: number;
+};
 
 type PluginApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 

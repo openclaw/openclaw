@@ -135,7 +135,7 @@ const runtimeRoot = path.join(outputRoot, "runtime");
 console.log(`Building ${mode} standalone in ${outputRoot}`);
 
 copyStandaloneRuntime(sourceRoot, runtimeRoot);
-pruneStandalonePluginDirectories(runtimeRoot, plugins);
+const prunedSourceDirs = pruneStandalonePluginDirectories(runtimeRoot, plugins);
 const { preparePackagedWorkerBundle } = await import("./package-worker-bundle.mts");
 await preparePackagedWorkerBundle(runtimeRoot);
 const declaredPluginAssets = new Set(
@@ -570,7 +570,7 @@ const buildOptions = {
           build.onResolve({ filter: /.*/ }, async (args) => {
             const file = sourceGraph.files.get(args.importer);
             if (!file) {
-              return sourceGraph.resolve(args);
+              return sourceGraph.resolve(args, { native: reuseSourceLoads });
             }
             if (sourceGraph.isRuntimeImport(args, { native: reuseSourceLoads })) {
               return { path: args.path, external: true };
@@ -1008,6 +1008,7 @@ const artifactsToPublish = await compileStandaloneArtifacts({
   bun: bunIdentity,
   openclaw: openclawIdentity,
   plugins,
+  prunedSourceDirs,
   nativeModules,
   sqlite: sqlite.manifest,
   resourcePlan,

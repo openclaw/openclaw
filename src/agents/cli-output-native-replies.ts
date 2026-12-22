@@ -7,6 +7,7 @@ import {
   isClaudeStopHookNotification,
   isClaudeSubagentRecord,
   isClaudeSyntheticNoResponse,
+  isClaudeToolUseBlockType,
 } from "./cli-output-records.js";
 
 export function createClaudeNativeReplies(
@@ -18,6 +19,7 @@ export function createClaudeNativeReplies(
   let rejectedAt: number | undefined;
   let hookEligible = false;
   const ids = new Set<string>();
+  const responseIds: string[] = [];
   const startSegment = () => {
     hookEligible = false;
     ids.clear();
@@ -26,6 +28,7 @@ export function createClaudeNativeReplies(
   const start = (id: unknown) => {
     if (typeof id !== "string" || id !== messageId) {
       startSegment();
+      responseIds.length = 0;
       messageId = typeof id === "string" ? id : undefined;
     }
   };
@@ -68,10 +71,20 @@ export function createClaudeNativeReplies(
       } else {
         start(record.message.id);
       }
+      const { content, id } = record.message;
+      const blocks = Array.isArray(content) ? content.filter(isRecord) : [];
+      const toolUse = blocks.some((block) => isClaudeToolUseBlockType(block.type));
+      const endsAtTool = isClaudeToolUseBlockType(
+        blocks.findLast(
+          (block) => isClaudeToolUseBlockType(block.type) || (block.type === "text" && block.text),
+        )?.type,
+      );
+      if (toolUse && responseIds.length) {
+        callbacks.onNativeReplyPhase?.(responseIds.splice(0), "commentary");
+      }
       if (!sessionId || !externalId) {
         return false;
       }
-      const { content, id } = record.message;
       const raw =
         Array.isArray(content) && !isClaudeSyntheticNoResponse(record)
           ? content
@@ -93,12 +106,16 @@ export function createClaudeNativeReplies(
         cliSessionId: sessionId,
         externalId,
         timestamp: Number.isFinite(recordedAt) ? recordedAt : Date.now(),
+        ...(endsAtTool && { phase: "commentary" as const }),
         ...(line !== undefined && {
           line,
           sourceText: text + raw.slice(raw.trimEnd().length),
           ...(typeof id === "string" && { messageId: id }),
         }),
       });
+      if (!endsAtTool) {
+        responseIds.push(externalId);
+      }
       if (callbacks.onNativeReplyRejected) {
         ids.add(externalId);
       }

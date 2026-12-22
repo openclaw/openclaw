@@ -18,7 +18,6 @@ export type MemoryToolOptions = {
   agentSessionKey?: string;
   sandboxed?: boolean;
   oneShotCliRun?: boolean;
-  privateSession?: boolean;
   conversationRecall?: OpenClawPluginToolContext["conversationRecall"];
   activeProjectKeys?: readonly string[];
   acquireLocalService?: AcquireConfiguredProviderLocalService;
@@ -189,7 +188,7 @@ export function buildMemoryFileInstructions({
     }
     if (canWrite) {
       lines.push(
-        "When saving a memory with file tools, read the target before editing it and write the requested update before confirming the save.",
+        "Read the target before editing a memory file. When the user corrects or replaces a saved workspace fact, find its memory note and update only the matching entry unless they ask you not to store the change. Confirm a save only after the write succeeds. If you cannot save the change, say so.",
         "Use memory/YYYY-MM-DD.md for daily notes and MEMORY.md for durable facts and decisions. On a single-user Gateway, keep current preferences in USER.md and record preference changes in the daily note. On a multi-user Gateway, workspace files are shared: keep individual preferences out of them. If you cannot save a preference privately, tell the user. Periodically fold stable notes into the appropriate files and remove stale entries.",
       );
     }

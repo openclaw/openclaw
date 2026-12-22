@@ -6,6 +6,9 @@ import { promisify } from "node:util";
 import { describe, expect, it, vi } from "vitest";
 import { requireNodeTool } from "../../test/helpers/node-toolchain.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
+import { waitForSignalExitBarriers } from "../cli/signal-exit-barrier.js";
+import * as terminal from "../cli/terminal-interactivity.js";
+import * as prompts from "../commands/configure.shared.js";
 import * as nodeService from "../daemon/node-service.js";
 import * as runtimePaths from "../daemon/runtime-paths.js";
 import * as gatewayService from "../daemon/service.js";
@@ -20,9 +23,11 @@ import {
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
+import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
 import * as processExec from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
+import { databaseFixture } from "../state/database-preflight-fixtures.test-support.js";
 import { stateNativeProcessEntrypoints } from "../state/native-process-runtime.test-support.js";
 import {
   OPENCLAW_AGENT_SCHEMA_VERSION,
@@ -55,6 +60,7 @@ import {
   registerGitBuildContextTests,
   repository,
   root,
+  useIsolatedGitPath,
 } from "./prepare.test-support.js";
 import { prepareUpdate } from "./run.js";
 import { readTrial, resolvePrefix, switchLink, writeTrial } from "./store.js";
@@ -129,10 +135,7 @@ describe("release preparation", () => {
           timeoutMs: 30_000,
         });
         if (compatible) {
-          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({
-            ok: true,
-            buildId: "fixture-build",
-          });
+          expect(result, result.ok ? undefined : result.stderrTail).toMatchObject({ ok: true });
         } else {
           expect(result).toMatchObject({
             ok: false,
@@ -170,6 +173,58 @@ describe("release preparation", () => {
     expect(await git(checkout, "rev-list", sha)).toBe(sha);
   });
 
+  it("ignores Git column formatting when selecting release tags", async () => {
+    const { source, checkout } = await repository();
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    await git(source, "tag", "v2026.11.20");
+    await git(source, "commit", "--allow-empty", "-m", "next");
+    const sha = await git(source, "rev-parse", "HEAD");
+    await git(source, "tag", "v2026.11.21");
+    const head = await git(checkout, "rev-parse", "HEAD");
+    await git(checkout, "remote", "set-url", "origin", source);
+    await git(checkout, "config", "column.tag", "always");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'column.tag=always'");
+    vi.stubEnv("COLUMNS", "80");
+    try {
+      await expect(
+        resolveTarget({ kind: "git", channel: "stable", checkout }),
+      ).resolves.toMatchObject({ sha });
+      await expect(
+        readPreferredGitChannelTarget({
+          root: checkout,
+          channel: "stable",
+          sha: head,
+          timeoutMs: 15_000,
+        }),
+      ).resolves.toMatchObject({ tag: "v2026.11.21", sha });
+      await git(checkout, "config", "tag.sort", "openclaw-unknown-sort");
+      await expect(resolveTarget({ kind: "git", channel: "stable", checkout })).rejects.toThrow(
+        /git tag failed: .*openclaw-unknown-sort/su,
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")(
+    "keeps the fixture Git out of a host launcher's search path after changing directories",
+    async () => {
+      const host = path.join(root, "host");
+      await fs.mkdir(host);
+      await fs.rename(
+        await executable("git-probe", "process.stdout.write(process.env.PATH);"),
+        path.join(host, "git"),
+      );
+      vi.stubEnv("PATH", [bin, path.relative(process.cwd(), host)].join(path.delimiter));
+      await useIsolatedGitPath();
+      expect(process.env.PATH).toBe(bin);
+      const { stdout } = await exec("git", ["--version"], { cwd: root });
+      expect(path.isAbsolute(stdout)).toBe(true);
+      expect(path.resolve(stdout)).toBe(host);
+    },
+  );
+
   it("builds with the target's pnpm when no pnpm is on PATH", async () => {
     const target = await repository();
     const pnpm = path.join(root, "pnpm-from-corepack");
@@ -184,31 +239,10 @@ if (args[0] !== 'enable' || args.at(-1) !== 'pnpm') process.exit(5);
 fs.copyFileSync(${JSON.stringify(pnpm)}, path.join(args[args.indexOf('--install-directory') + 1], 'pnpm'));
 `,
     );
-    const [git = ""] = (
-      await exec(process.platform === "win32" ? "where" : "which", ["git"])
-    ).stdout
-      .trim()
-      .split(/\r?\n/u);
-    const gitPath = (process.env.PATH ?? "")
-      .split(path.delimiter)
-      .filter((entry) => entry !== bin)
-      .join(path.delimiter);
-    await executable(
-      "git",
-      `
-const { spawnSync } = require('node:child_process');
-const result = spawnSync(${JSON.stringify(git)}, process.argv.slice(2), {
-  env: { ...process.env, PATH: ${JSON.stringify(gitPath)} },
-  stdio: 'inherit',
-});
-if (result.error) throw result.error;
-process.exit(result.status ?? 1);
-`,
-    );
-    vi.stubEnv("PATH", bin);
+    await useIsolatedGitPath();
     const staging = path.join(root, "staging");
     const result = await prepareGit({ ...target, staging, node, timeoutMs: 30_000 });
-    expect(result).toMatchObject({ ok: true, version: "2026.11.21", buildId: "fixture-build" });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
     expect(await fs.readFile(path.join(staging, "openclaw", "steps.txt"), "utf8")).toBe(
       "install --frozen-lockfile\nbuild\n",
     );
@@ -258,10 +292,17 @@ process.exit(result.status ?? 1);
       expect(argv.filter((command) => command.endsWith(":package.json"))).toHaveLength(1);
       expect(argv.filter((command) => command.includes("--batch-check"))).toEqual([]);
       const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail;
+      expect(detail).toMatch(
+        /^\s*ERROR {2}Error: Build failed with 1 error:\n\n\[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30\n…\n/u,
+      );
       expect(detail).toContain("fixture build failed");
       expect(detail).not.toContain("\x1b");
       expect(detail?.length).toBeLessThanOrEqual(1024);
-      expect(error).toHaveBeenCalledWith(expect.stringContaining("fixture build failed"));
+      expect(error).toHaveBeenCalledWith(
+        expect.stringMatching(
+          /\nUpdate failed while preparing the update\. Build failed with 1 error: \[PARSE_ERROR\] Unexpected token in src\/broken\.ts:1:30 \[PARSE_ERROR\] fixture build failed(?: \[ELIFECYCLE\][^\n]*)?\nNext: The new version could not be built\. No new version was activated\./u,
+        ),
+      );
       expect(process.exitCode).toBe(1);
       expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
       expect((await exec("git", ["-C", checkout, "worktree", "list", "--porcelain"])).stdout).toBe(
@@ -273,6 +314,47 @@ process.exit(result.status ?? 1);
       closeOpenClawStateDatabaseForTest();
     }
   });
+
+  it.each([
+    { header: "", pad: 0, long: false },
+    { header: "", pad: 1, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 0, long: false },
+    { header: "Error: boom\\n    at build (file:///fixture/x.mjs:1:1)\\n", pad: 1, long: false },
+    { header: "", pad: 0, long: true },
+  ])(
+    "keeps only whole short lines at the tail cut (header=$header, pad=$pad, long=$long)",
+    async ({ header, pad, long }) => {
+      const body = long ? `${"y".repeat(1500)} ` : "x\\n".repeat(550);
+      const output = `${header}${body}src/broken.ts:1:30 bad${"!".repeat(pad)}\\n`;
+      const { checkout } = await repository(
+        `process.stderr.write('${output}'); process.exit(42);`,
+        ">=1",
+        true,
+      );
+      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      vi.stubEnv("GIT_COMMIT", "");
+      vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      try {
+        openOpenClawStateDatabase({ env: process.env });
+        await runReleaseUpdateCli({
+          json: false,
+          restart: false,
+          runningRoot: checkout,
+          storedChannel: "dev",
+        });
+        const { lastRun } = await getUpdateRunStatusAsync();
+        const detail = lastRun?.steps.find(({ step }) => step === "outcome")?.detail ?? "";
+        expect(detail.startsWith(header ? "Error: boom\n…\nx\n" : long ? "yyy" : "x\n")).toBe(true);
+        expect(detail.length).toBeGreaterThanOrEqual(1023);
+        expect(detail).toContain("src/broken.ts:1:30 bad");
+      } finally {
+        process.exitCode = undefined;
+        await closeOpenClawStateDatabaseAsync();
+        closeOpenClawStateDatabaseForTest();
+      }
+    },
+  );
 
   it.each([
     { version: "2026.11.6", state: undefined, agent: undefined, maintained: true },
@@ -377,6 +459,121 @@ process.exit(result.status ?? 1);
       expect(observed.some((entry) => entry.lastStep?.startsWith("prepare:"))).toBe(true);
       expect(observed.some((entry) => entry.phase === "validating")).toBe(true);
       expect(observed.at(-1)?.phase).toBe("activating");
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("stops a local update interrupted during preparation without arming a trial", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", true);
+    let drained: Promise<void> | undefined;
+    vi.spyOn(defaultRuntime, "log").mockImplementation((line) => {
+      if (String(line).startsWith("validating")) {
+        drained ??= waitForSignalExitBarriers();
+      }
+    });
+    vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+    vi.spyOn(terminal, "isTerminalInteractive").mockReturnValue(true);
+    const select = vi.spyOn(prompts, "select");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      await runReleaseUpdateCli({
+        json: false,
+        restart: false,
+        runningRoot: checkout,
+        storedChannel: "dev",
+      });
+      await drained;
+      const { lastRun } = await getUpdateRunStatusAsync();
+      expect(lastRun).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(lastRun?.steps.map(({ step }) => step)).not.toContain("activating");
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+      expect(select).not.toHaveBeenCalled();
+    } finally {
+      process.exitCode = undefined;
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("reports an interrupt during validation before publishing, even when the check refuses", async () => {
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    const { checkout } = await repository(false, ">=1", {
+      ok: false,
+      reason: "fixture release refusal",
+      surfaces: [],
+    });
+    const interrupt = new AbortController();
+    const publish = vi.spyOn(fs, "rename");
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: VERSION,
+        channel: "dev",
+        node,
+        signal: interrupt.signal,
+        onProgress: (record) => record.phase === "validating" && interrupt.abort(),
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(
+        publish.mock.calls.filter(([from]) => path.basename(String(from)).startsWith(".staging-")),
+      ).toEqual([]);
+      expect(await readTrial()).toBeNull();
+      expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
+    } finally {
+      await closeOpenClawStateDatabaseAsync();
+      closeOpenClawStateDatabaseForTest();
+    }
+  });
+
+  it("fails an already-current update interrupted during plugin maintenance", async () => {
+    const { checkout, sha } = await repository();
+    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+    vi.stubEnv("GIT_COMMIT", sha);
+    const plugins = {
+      status: "ok",
+      changed: true,
+      warnings: [],
+      reloadTargets: [],
+      sync: { changed: true, switchedToBundled: [], switchedToNpm: [], warnings: [], errors: [] },
+      npm: { changed: false, outcomes: [] },
+      integrityDrifts: [],
+    };
+    await fs.writeFile(
+      path.join(checkout, "openclaw.mjs"),
+      `console.log(${JSON.stringify(JSON.stringify(plugins))});`,
+    );
+    const interrupt = new AbortController();
+    try {
+      openOpenClawStateDatabase({ env: process.env });
+      const run = await createUpdateRunAsync({ trigger: "cli" });
+      const outcome = await prepareUpdate({
+        runId: run.runId,
+        runningRoot: checkout,
+        runningVersion: "2026.11.21",
+        channel: "dev",
+        sha,
+        node,
+        signal: interrupt.signal,
+        onProgress: (record) =>
+          record.steps.some(({ step }) => step === "plugins") && interrupt.abort(),
+      });
+      expect(outcome).toMatchObject({ status: "failed", reason: "interrupted" });
+      expect(await getUpdateRunAsync(run.runId)).toMatchObject({
+        status: "failed",
+        reason: "interrupted",
+      });
+      expect(await readTrial()).toBeNull();
     } finally {
       await closeOpenClawStateDatabaseAsync();
       closeOpenClawStateDatabaseForTest();
@@ -607,7 +804,9 @@ if (args[0] === 'pack') {
           npm_config_ignore_scripts: "true",
           npm_config_global: "true",
           npm_config_location: "global",
+          npm_config_dry_run: "true",
           npm_config_package_lock: "false",
+          npm_config_package_lock_only: "true",
           npm_config_prefix: root,
           npm_config_offline: "true",
           npm_config_cache: path.join(root, "cache"),
@@ -646,6 +845,49 @@ if (args[0] === 'pack') {
       );
     },
   );
+
+  it.each([
+    ["pack-destination"],
+    ["dry-run"],
+    ["package-lock-only"],
+    ["pack-destination", "dry-run", "package-lock-only"],
+  ])("stages packages despite user npmrc %s", async (...settings) => {
+    const pkg = path.join(root, "pkg");
+    const externalDest = path.join(root, "external-pack");
+    const staging = path.join(root, "staging");
+    await Promise.all([pkg, externalDest, staging].map((dir) => fs.mkdir(dir)));
+    const sentinel = path.join(externalDest, "openclaw-2026.11.21.tgz");
+    const userconfig = path.join(root, ".npmrc");
+    const values: Record<string, string> = {
+      "pack-destination": externalDest.replaceAll("\\", "/"),
+      "dry-run": "true",
+      "package-lock-only": "true",
+    };
+    await Promise.all([
+      fs.writeFile(path.join(pkg, "package.json"), '{"name":"openclaw","version":"2026.11.21"}'),
+      fs.writeFile(sentinel, "keep-existing"),
+      fs.writeFile(userconfig, settings.map((key) => `${key}=${values[key]}\n`).join("")),
+    ]);
+    const result = await preparePackage({
+      spec: pkg,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      timeoutMs: 10_000,
+      env: {
+        HOME: root,
+        USERPROFILE: root,
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        npm_config_userconfig: userconfig,
+        npm_config_offline: "true",
+        npm_config_cache: path.join(root, "cache"),
+      },
+    });
+    expect(result).toMatchObject({ ok: true, version: "2026.11.21" });
+    expect(await fs.readdir(externalDest)).toEqual(["openclaw-2026.11.21.tgz"]);
+    expect(await fs.readFile(sentinel, "utf8")).toBe("keep-existing");
+  });
 });
 
 describe("Windows staging rename resilience", () => {
@@ -808,6 +1050,57 @@ describe("interrupted npm downloads", () => {
   );
 });
 
+describe("package preparation npm freshness", () => {
+  it("lets npm pack and install the selected fresh release despite min-release-age", async () => {
+    const packedRoot = path.join(root, "packed", "package");
+    await fs.mkdir(packedRoot, { recursive: true });
+    await fs.writeFile(
+      path.join(packedRoot, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "2026.11.21", type: "module" }),
+    );
+    const archive = path.join(root, "openclaw.tgz");
+    await exec("tar", ["-czf", archive, "-C", path.dirname(packedRoot), "package"]);
+    await fs.writeFile(path.join(root, ".npmrc"), "min-release-age=7\n");
+    const staging = path.join(root, "staging");
+    await fs.mkdir(staging);
+    const npmEnvs: Record<string, NodeJS.ProcessEnv | undefined> = {};
+    const runCommand = processExec.runCommandWithTimeout;
+    vi.spyOn(processExec, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
+      const command = argv.find((arg) => arg === "pack" || arg === "install");
+      if (command && typeof options === "object") {
+        npmEnvs[command] = options.baseEnv;
+      }
+      return runCommand(argv, options);
+    });
+    const result = await preparePackage({
+      spec: `file:${archive}`,
+      staging,
+      npm: [requireNodeTool("npm")],
+      node,
+      timeoutMs: 10_000,
+      env: {
+        HOME: root,
+        PATH: process.env.PATH,
+        SystemRoot: process.env.SystemRoot,
+        npm_config_offline: "true",
+        npm_config_cache: path.join(root, "cache"),
+      },
+    });
+    if (!result.ok) {
+      throw new Error(result.stderrTail);
+    }
+    const bypass = {
+      // nosemgrep: security.opengrep.ghsa-j425-whc4-4jgc.openclaw-dangerous-host-env-override-pivots -- Test-only expectation of the env the fake npm received; no host env is overridden.
+      [process.platform === "win32" ? "NPM_CONFIG_MIN_RELEASE_AGE" : "npm_config_min_release_age"]:
+        "0",
+    };
+    expect(npmEnvs).toEqual({
+      pack: expect.objectContaining(bypass),
+      install: expect.objectContaining(bypass),
+    });
+  });
+});
+
 describe("package release conversion", () => {
   const gitTargets = [true, false, "unreadable"] as const;
   it.each(gitTargets)("admits a Git target with release support %s", async (releaseAware) => {
@@ -908,9 +1201,12 @@ describe("package release conversion", () => {
   });
 
   it.each(["git", "package"] as const)(
-    "refuses an older %s schema before staging",
+    "reports database checks before refusing an older %s schema",
     async (kind) => {
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+      const fixture = databaseFixture(path.join(root, "state"));
+      vi.stubEnv("OPENCLAW_STATE_DIR", fixture.dir);
+      fixture.agent();
+      fixture.close();
       const schemaVersions = { state: 36, agent: 43 };
       const target = await repository(false, ">=1", false, schemaVersions);
       const runningRoot = kind === "git" ? target.checkout : path.join(root, "global-package");
@@ -930,15 +1226,25 @@ describe("package release conversion", () => {
           trigger: "cli",
           before: { version: "2026.11.21" },
         });
+        const progress: (string | undefined)[] = [];
         const outcome = await prepareUpdate({
           runId: run.runId,
           runningRoot,
           runningVersion: "2026.11.21",
           channel: kind === "git" ? "dev" : "stable",
           node: kind === "git" ? node : requireNodeTool("node"),
+          onProgress: (record) => {
+            const last = record.steps.at(-1);
+            if (last?.step === "prepare:databases" && last.status === "in_progress") {
+              progress.push(last.detail);
+            }
+          },
         });
+        expect(progress).toEqual([undefined, "1 checked"]);
         expect(outcome).toMatchObject({ status: "failed", reason: "database-schema-preflight" });
-        expect(await listUpdateRunsAsync()).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        const runs = await listUpdateRunsAsync();
+        expect(runs).toMatchObject([{ runId: run.runId, status: "failed" }]);
+        expect(runs[0]?.steps.at(-1)?.detail).toBeUndefined();
         expect(await fs.readdir(path.join(resolvePrefix(), "releases"))).toEqual([]);
         await expect(fs.stat(path.join(runningRoot, ".openclaw-launcher"))).rejects.toMatchObject({
           code: "ENOENT",
@@ -1011,7 +1317,7 @@ describe("package release conversion", () => {
     { releaseAware: true, runtime: "node", build: "rebuilt" },
     { releaseAware: true, runtime: "node", build: "installed" },
     { releaseAware: true, runtime: "node", gitChannel: "stable" as const, build: "installed" },
-    { releaseAware: true, runtime: "node", gitChannel: "beta" as const },
+    { releaseAware: true, runtime: "node", gitChannel: "beta" as const, restart: false },
     { releaseAware: false, runtime: "node", gitChannel: "stable" as const },
   ])(
     "prepares a $runtime package with release support $releaseAware (npm adoption=$adopt, readOnly=$readOnly, build=$build, deferred node-only=$nodeOnly, Git channel=$gitChannel)",
@@ -1023,6 +1329,7 @@ describe("package release conversion", () => {
       build,
       nodeOnly,
       gitChannel,
+      restart,
     }) => {
       vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
       const runningVersion = adopt ? "2026.11.20" : "2026.11.21";
@@ -1196,6 +1503,7 @@ if (process.argv[2] !== 'install') {
           runningVersion,
           channel: "stable",
           requestedChannel: gitChannel,
+          restart,
           node: runner,
           ...(adopt ? { tag: `file:${frontend}` } : {}),
         });
@@ -1272,7 +1580,9 @@ if (process.argv[2] !== 'install') {
           }
         }
         if (gitChannel) {
-          expect(serviceConversion.stageReleaseService).toHaveBeenCalledOnce();
+          expect(serviceConversion.stageReleaseService).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ preferPatchedNode: restart ?? true }),
+          );
           expect(
             await fs.readFile(path.join(runningRoot, ".git", "openclaw-launcher"), "utf8"),
           ).toBe(`${path.join(prefix, "openclaw-launcher.mjs")}\n`);
@@ -1380,14 +1690,15 @@ describe("update preflight", () => {
     ).toMatchObject({ ok: false, reason: "node-engine-mismatch" });
   });
 
-  it("refuses a missing required tool", async () => {
-    const target = await repository();
-    await fs.rm(path.join(bin, "pnpm"));
+  // Under Bun, resolveNpmCommand runs the bundled npm CLI, so npm can't be missing from PATH.
+  it.skipIf(Boolean(process.versions.bun))("refuses a Bun package update without npm", async () => {
+    await fs.rm(path.join(bin, "npm"), { force: true });
     expect(
       await preflight({
-        runningRoot: target.checkout,
-        target: { kind: "git", ...target, version: "2026.11.21" },
+        runningRoot: root,
+        target: { kind: "package", spec: "openclaw@2026.11.21", version: "2026.11.21" },
         prefix: root,
+        node: path.join(bin, "bun"),
         env: { ...process.env, PATH: bin },
       }),
     ).toMatchObject({ ok: false, reason: "missing-tool" });

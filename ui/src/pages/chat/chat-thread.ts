@@ -91,7 +91,7 @@ type CachedChatProjections = Partial<Record<ChatItemsProjection, CachedChatItems
 const chatItemsByPane = new Map<string, Map<string, CachedChatProjections>>();
 const chatItemsMetadata = new WeakMap<
   readonly RenderChatItem[],
-  { generation: number; liveStreamIndex: number }
+  { generation: number; liveStreamIndex: number; targets?: ChatInputOrderState["targets"] }
 >();
 const toolCardStateBySession = new Map<string, ToolCardExpansionState>();
 const expandedUserMessagesBySession = new Map<string, Map<string, boolean>>();
@@ -157,6 +157,8 @@ const CHAT_ITEM_FIELDS = {
     "handoffDetail",
     "handoffMetric",
     "description",
+    "failure",
+    "files",
     "handoffBoundary",
     "activityBoundary",
     "startsTurn",
@@ -361,10 +363,14 @@ function updateCachedLiveStream(cached: CachedChatItems, input: BuildChatItemsPr
   return true;
 }
 
-function recordChatItemsGeneration(cached: CachedChatItems) {
+function recordChatItemsGeneration(
+  cached: CachedChatItems,
+  targets?: ChatInputOrderState["targets"],
+) {
   const live = cached.liveStream;
   chatItemsMetadata.set(cached.items, {
     generation: ++cached.generation,
+    targets,
     liveStreamIndex: live && !live.onset ? live.index : -1,
   });
 }
@@ -375,6 +381,10 @@ function scanLiveStreamIndex(items: readonly RenderChatItem[]): number {
 
 export function findLiveStreamIndex(items: readonly RenderChatItem[]): number {
   return chatItemsMetadata.get(items)?.liveStreamIndex ?? scanLiveStreamIndex(items);
+}
+
+export function chatInputTargetRunId(items: readonly RenderChatItem[], key: string) {
+  return chatItemsMetadata.get(items)?.targets?.get(key);
 }
 
 export function getChatItemsGeneration(items: readonly RenderChatItem[]): number {
@@ -489,7 +499,7 @@ export function buildCachedChatItems(
           prefix: accumulatedStreamText(input.streamSegments, sanitizeStreamText),
           ownedCanvas: collectOwnedCanvasPreviews(items),
         };
-  recordChatItemsGeneration(cached);
+  recordChatItemsGeneration(cached, projections.inputOrder.targets);
   return items;
 }
 

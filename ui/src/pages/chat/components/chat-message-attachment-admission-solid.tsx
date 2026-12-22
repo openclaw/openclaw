@@ -4,7 +4,7 @@ import { observeChatAttachmentViewport } from "./chat-attachment-viewport.ts";
 import type { AttachmentAdmission } from "./chat-message-attachment-admission-model.ts";
 import type { AttachmentItem, ImageRenderOptions } from "./chat-message-media.ts";
 
-export type AttachmentAdmissionProps = {
+type AttachmentAdmissionProps = {
   attachments: readonly AttachmentItem["attachment"][];
   options: ImageRenderOptions;
   render: (admission: AttachmentAdmission) => JSX.Element;

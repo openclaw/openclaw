@@ -14,6 +14,7 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { loadSessionEntryReadOnly } from "./session-accessor.js";
+import { createAdmissionWork } from "./session-accessor.sqlite-admission.test-support.js";
 import { observeNativeSqliteIntegrityChecks } from "./session-accessor.sqlite-native-integrity.test-support.js";
 import { runExclusiveSqliteSessionWrite } from "./session-accessor.sqlite-scope.js";
 import { createSessionHistoryBudgetFixture } from "./session-history-budget.test-support.js";
@@ -54,8 +55,7 @@ vi.mock("./session-accessor.sqlite-archive.js", async (importOriginal) => {
 });
 
 let testState: OpenClawTestState;
-const pending: Promise<unknown>[] = [];
-const releases: Array<() => void> = [];
+const { releases, own, releaseAndSettle } = createAdmissionWork();
 
 beforeEach(async () => {
   testState = await createOpenClawTestState({
@@ -65,20 +65,13 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  releases.splice(0).forEach((release) => release());
-  await Promise.allSettled(pending.splice(0));
+  await releaseAndSettle();
   hook.beforePlan = undefined;
   hook.afterMaterialize = undefined;
   vi.restoreAllMocks();
   await closeOpenClawAgentDatabasesAsync();
   await testState.cleanup();
 });
-
-function own<T>(promise: Promise<T>): Promise<T> {
-  pending.push(promise);
-  void promise.catch(() => {});
-  return promise;
-}
 
 it.each(["initial", "replan"] as const)(
   "keeps %s history preparation ordered behind queued writers",

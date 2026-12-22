@@ -1,12 +1,15 @@
+import { statSync } from "node:fs";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
+import { isPostgresSqlConnection, type EngineConnection } from "../../infra/sql-connection.js";
 import { coerceRequiredSqliteNumber as sqliteNumber } from "../../infra/sqlite-number.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
+import { trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import type { SessionStateDeletePlan } from "./session-accessor.sqlite-archive-types.js";
 import type { SessionStateDeleteSnapshot } from "./session-accessor.sqlite-delete-snapshot.types.js";
 import { readExactSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
@@ -24,6 +27,7 @@ export function sqliteSessionStateDeleteSnapshotsEqual(
     left.sessionKey === right.sessionKey &&
     left.sessionUpdatedAt === right.sessionUpdatedAt &&
     left.trajectoryLastSeq === right.trajectoryLastSeq &&
+    left.trajectoryLogRevision === right.trajectoryLogRevision &&
     left.transcriptUpdatedAt === right.transcriptUpdatedAt
   );
 }
@@ -38,7 +42,7 @@ type SessionStateDeleteSnapshotDatabase = Pick<
 >;
 
 function readSessionStateDeleteSnapshotRows(
-  database: import("../../infra/sql-connection.js").EngineConnection,
+  database: EngineConnection,
   target: import("kysely").AliasedSelectQueryBuilder<{ session_id: string }, "target">,
 ) {
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
@@ -84,10 +88,20 @@ function readSessionStateDeleteSnapshotRows(
 }
 
 function toSessionStateDeleteSnapshot(
+  database: EngineConnection,
   snapshot: ReturnType<typeof readSessionStateDeleteSnapshotRows>[number] | undefined,
   cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
+  const path = !isPostgresSqlConnection(database) && database.location();
+  const log =
+    path && snapshot
+      ? statSync(trajectoryLogPath(path, snapshot.session_id), {
+          bigint: true,
+          throwIfNoEntry: false,
+        })
+      : undefined;
   return {
+    ...(log && { trajectoryLogRevision: `${log.ino}:${log.size}:${log.mtimeNs}` }),
     acpParentStreamEventCount: sqliteNumber(snapshot?.acp_parent_stream_event_count ?? 0),
     ...(cold !== undefined && { coldArchiveSha256: cold?.archive_sha256 ?? null }),
     generation: snapshot?.generation ?? cold?.generation ?? null,
@@ -110,13 +124,14 @@ export function isPrivateSessionState(
 }
 
 export function readSessionStateDeleteSnapshot(
-  database: import("../../infra/sql-connection.js").EngineConnection,
+  database: EngineConnection,
   sessionId: string,
   cold?: ReturnType<typeof readSessionColdTranscript> | null,
 ): SessionStateDeleteSnapshot {
   const db = getNodeSqliteKysely<SessionStateDeleteSnapshotDatabase>(database);
   const target = db.selectNoFrom((eb) => eb.val(sessionId).as("session_id")).as("target");
   return toSessionStateDeleteSnapshot(
+    database,
     readSessionStateDeleteSnapshotRows(database, target)[0],
     cold,
   );
@@ -124,7 +139,7 @@ export function readSessionStateDeleteSnapshot(
 
 /** Batch variant for callers whose candidate IDs come from session_windows in the same snapshot. */
 export function readSessionStateDeleteSnapshots(
-  database: import("../../infra/sql-connection.js").EngineConnection,
+  database: EngineConnection,
   sessionIds: readonly string[],
 ): Map<string, SessionStateDeleteSnapshot> {
   const snapshots = new Map<string, SessionStateDeleteSnapshot>();
@@ -139,7 +154,7 @@ export function readSessionStateDeleteSnapshots(
     .where("session_id", "in", sqliteStringSet(uniqueIds))
     .as("target");
   for (const row of readSessionStateDeleteSnapshotRows(database, target)) {
-    snapshots.set(row.session_id, toSessionStateDeleteSnapshot(row));
+    snapshots.set(row.session_id, toSessionStateDeleteSnapshot(database, row));
   }
   return snapshots;
 }

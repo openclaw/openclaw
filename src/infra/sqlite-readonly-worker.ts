@@ -6,8 +6,9 @@ import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coerc
 import { resolveForwardedNodeCompilerArgs } from "../bootstrap/node-compiler-args.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { getSpawnBroker } from "../process/spawn-broker/context.js";
+import { getSpawnBroker, runWithSpawnBroker } from "../process/spawn-broker/context.js";
 import type { SpawnBrokerHost } from "../process/spawn-broker/host.js";
+import { supportsSpawnBrokerCommandTransport } from "../process/spawn-broker/pipe.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isArtifactPreservingStateRead } from "../state/artifact-preserving-state-reads.js";
 import type { PreservedOrphanTaskDelivery } from "../state/openclaw-state-db-task-delivery-recovery-preservation.js";
@@ -17,6 +18,7 @@ import {
   assertChildRuntimeAvailable,
   classifyChildRuntimeFailure,
   observeChildRuntime,
+  prepareChildRuntimeFailure,
 } from "./child-runtime-viability.js";
 import type { BackupEngine } from "./database-engine/types.js";
 import { hasErrnoCode } from "./errno.js";
@@ -455,6 +457,12 @@ export function runOneShotSqliteInspection<T>(
   const env = withSelectedSqliteLibraryEnv(params.env ?? resolveNodeCompileCacheEnv());
   const executable = process.execPath;
   const cwd = params.cwd ?? tryProcessCwd();
+  const broker =
+    process.platform === "linux" &&
+    process.env.OPENCLAW_GATEWAY_HOST_LIFELINE?.trim() !== "stdin" &&
+    supportsSpawnBrokerCommandTransport()
+      ? getSpawnBroker()
+      : undefined;
   let stopped = false;
   let stop = () => {
     stopped = true;
@@ -467,6 +475,60 @@ export function runOneShotSqliteInspection<T>(
     params.signal?.throwIfAborted();
     if (stopped) {
       throw new Error(params.stoppedFailure);
+    }
+    if (broker) {
+      const controller = new AbortController();
+      stop = () => controller.abort(new Error(params.stoppedFailure));
+      const signal = params.signal
+        ? AbortSignal.any([params.signal, controller.signal])
+        : controller.signal;
+      const { runUtf8CommandWithTimeout } = await import("../process/exec-runner.js");
+      return runInDetachedAsyncContext(() =>
+        runWithSpawnBroker(broker, async () => {
+          const result = await runUtf8CommandWithTimeout([executable, ...params.argv], {
+            cwd,
+            preparedEnv: { ...env },
+            signal,
+            timeoutMs: params.deadlineOwnedByCaller ? undefined : timeoutMs,
+            killSignal: "SIGKILL",
+            maxOutputBytes: SQLITE_READONLY_WORKER_MAX_BUFFER,
+            terminateOnOutputLimit: true,
+            joinBrokerCleanup: true,
+          }).catch(async (error: unknown) => {
+            if (
+              !signal.aborted &&
+              (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ENOTDIR"))
+            ) {
+              const failure = await prepareChildRuntimeFailure({ error, probe: false });
+              signal.throwIfAborted();
+              throw failure ?? error;
+            }
+            throw error;
+          });
+          signal.throwIfAborted();
+          const { stdout, stderr, code, termination } = result;
+          if (termination !== "exit" || code !== 0) {
+            const failure = await prepareChildRuntimeFailure({ stderr, probe: false });
+            signal.throwIfAborted();
+            if (failure) {
+              throw failure;
+            }
+          }
+          return params.read({
+            kind: "launched",
+            stdout,
+            stderr,
+            status: termination === "exit" ? code : null,
+            failure: result.outputLimitExceeded
+              ? "exceeded output limit"
+              : termination === "timeout"
+                ? sqliteInspectionTimeoutError(params.operation, pathname, timeoutMs, size).message
+                : code !== 0
+                  ? `exited unsuccessfully: ${result.signal ?? `code ${code}`}`
+                  : undefined,
+          });
+        }),
+      );
     }
     return new Promise<T>((resolve, reject) => {
       let output: Extract<SqliteReadOnlyWorkerOutput, { kind: "launched" }> = {

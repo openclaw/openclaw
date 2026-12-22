@@ -156,7 +156,7 @@ If a CLI backend, stdio MCP server, or skill needs a Nix-installed executable, u
   <Card title="nix-openclaw" href="https://github.com/openclaw/nix-openclaw" icon="arrow-up-right-from-square">
     Source-of-truth Home Manager module and full setup guide.
   </Card>
-  <Card title="Setup wizard" href="/start/wizard" icon="wand-magic-sparkles">
+  <Card title="Setup wizard" href="/start/onboarding#cli-onboarding" icon="wand-magic-sparkles">
     Non-Nix CLI setup walkthrough.
   </Card>
   <Card title="Docker" href="/install/docker" icon="docker">

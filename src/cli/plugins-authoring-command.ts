@@ -59,6 +59,9 @@ type PluginsInitOptions = {
   type?: string;
 };
 
+const SCAFFOLD_RELOAD_GUIDANCE =
+  "This starter lets running turns switch to a reloaded plugin at the next model step. Remove `reload.turnHandover` from `openclaw.plugin.json` before keeping in-memory state that later calls in the same turn need.";
+
 const SUPPORTED_PLUGIN_SCAFFOLD_TYPES = ["tool", "provider", "feature"] as const;
 const CLAWHUB_PACKAGE_PUBLISH_WORKFLOW_REF = "9d49df109d4ad3dc8a6ecf05d26b39f46d294721";
 const TOOL_PLUGIN_API_RANGE = ">=2026.5.17";
@@ -332,7 +335,7 @@ export async function runPluginsInitCommand(
   }
 
   if (type === "feature") {
-    writeFeaturePluginScaffold({ rootDir, id, name });
+    writeFeaturePluginScaffold({ rootDir, id, name, reloadGuidance: SCAFFOLD_RELOAD_GUIDANCE });
   } else if (type === "provider") {
     const providerId = id.startsWith("@") ? id.slice(1).replace("/", "-") : id;
     const envVar = `${providerId
@@ -543,6 +546,8 @@ describe(${idLiteral}, () => {
 
 OpenClaw provider plugin for ${name}.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Commands
 
 \`\`\`bash
@@ -626,6 +631,7 @@ jobs:
         ],
       },
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true, providers: [providerId], capabilities: ["provider"] },
     });
   } else {
@@ -689,6 +695,8 @@ describe(${idLiteral}, () => {
 
 Simple OpenClaw tool plugin.
 
+${SCAFFOLD_RELOAD_GUIDANCE}
+
 ## Build
 
 \`\`\`bash
@@ -709,6 +717,7 @@ npm test
       description,
       version: packageManifest.version,
       configSchema: createConfigSchema(),
+      reload: { turnHandover: true },
       activation: { onStartup: true },
       contracts: { tools: ["echo"] },
     });

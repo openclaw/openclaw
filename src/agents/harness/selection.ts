@@ -18,20 +18,25 @@ import {
   runWithTurnObjectCensus,
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { promptAudioInput } from "../../media/prompt-image-input.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
   isHostScopedAgentToolActive,
   runWithAgentRingZeroTools,
 } from "../agent-tools.ring-zero-context.js";
+import { withAudioUploadPrompt } from "../audio-upload-fallback.js";
 import type { EmbeddedRunAttemptInternalParams } from "../embedded-agent-runner/run/internal-params.js";
 import type {
   NativeAwareEmbeddedRunAttemptParams,
@@ -275,6 +280,12 @@ export async function runAgentHarnessAttempt(
           preparedModelProvider: params.runtimePlan?.auth !== undefined,
         });
   const harness = selection.harness;
+  const audio = selection.builtIn ? undefined : promptAudioInput(params);
+  if (audio === "recording") {
+    const message =
+      "This runtime cannot send recordings. Choose a model with native audio input in the built-in runtime and try again.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
+  }
   const censusHarness = selection.builtIn
     ? "embedded"
     : harness.id === "codex"
@@ -413,6 +424,7 @@ export async function runAgentHarnessAttempt(
   const awaitBaseline = internalParams.awaitSessionDiffBaseline;
   if (
     recorder ||
+    audio ||
     (awaitBaseline &&
       (!selection.builtIn ||
         WORKSPACE_EFFECT_HOOKS.some((hook) => hasGlobalHooks(hook)) ||
@@ -429,6 +441,15 @@ export async function runAgentHarnessAttempt(
     await awaitBaseline?.();
     internalParams.abortSignal?.throwIfAborted();
     assertCurrent();
+    if (audio) {
+      internalParams = await withAudioUploadPrompt(internalParams, audio, {
+        ...params,
+        api: params.model.api,
+        signal: params.abortSignal,
+        assertCurrent,
+      });
+      assertCurrent();
+    }
     if (recorder) {
       await recorder.persistApproved({ cwd: internalParams.cwd ?? internalParams.workspaceDir });
       assertCurrent();
@@ -442,6 +463,12 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,

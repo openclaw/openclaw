@@ -169,7 +169,7 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
     .split("\n")
     .map((line) => stripTitleLeadIn(line))
     .filter(({ text }) => text && !text.startsWith("```"));
-  const candidates = lines.filter(({ text }) => !text.endsWith(":"));
+  const candidates = lines.filter(({ text }) => !/[:：]$/u.test(text));
   const [first] = candidates;
   const chosen = (
     candidates.find(({ introduced }) => introduced) ??
@@ -179,7 +179,7 @@ function normalizeDashboardSessionTitle(raw: string): string | null {
     first ??
     lines[0]
   )?.text;
-  if (!chosen || chosen.endsWith(":")) {
+  if (!chosen || /[:：]$/u.test(chosen)) {
     return null;
   }
   const title = truncateUtf16Safe(chosen, DASHBOARD_SESSION_TITLE_MAX_CHARS);

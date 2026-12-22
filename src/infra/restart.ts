@@ -115,9 +115,31 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
         });
         return;
       }
+      const label = `gateway restart reason=${scheduledReason ?? "unspecified"}`;
+      let deferred = false;
       deferGatewayRestartUntilIdle(
         {
-          getPendingCount: pendingCheck,
+          getPendingCount: () => {
+            const pending = pendingCheck();
+            if (pending > 0 && !deferred) {
+              deferred = true;
+              restartLog.info(`${label} deferring for active work pending=${pending}`);
+            }
+            return pending;
+          },
+          hooks: {
+            onStillPending: (pending, elapsedMs) =>
+              restartLog.warn(
+                `${label} still deferred after ${Math.round(elapsedMs)}ms pending=${pending}`,
+              ),
+            onTimeout: (pending, elapsedMs) =>
+              restartLog.warn(
+                `${label} timeout after ${Math.round(elapsedMs)}ms pending=${pending ?? "unknown"}; forcing restart`,
+              ),
+            onCheckError: (err) =>
+              restartLog.warn(`${label} deferral check failed (${formatErrorMessage(err)})`),
+            onReady: () => deferred && restartLog.info(`${label} active work drained`),
+          },
           maxWaitMs: isUpdateRestart(scheduledReason)
             ? UPDATE_RESTART_DEFERRAL_TIMEOUT_MS
             : resolveGatewayRestartDeferralTimeoutMs(),

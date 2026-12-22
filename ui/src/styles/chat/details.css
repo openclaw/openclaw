@@ -232,12 +232,12 @@ openclaw-chat-details[hidden],
   color: var(--text);
   font: inherit;
   text-align: start;
-}
-.chat-details__row > svg {
-  flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--muted);
+  & > svg {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    color: var(--muted);
+  }
 }
 .chat-details__row > span,
 .chat-details__creator > span:last-child,
@@ -310,12 +310,12 @@ openclaw-chat-details[hidden],
   gap: 7px;
   min-height: 27px;
   font-size: 11px;
-}
-.chat-details__person .chat-author-avatar {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border-radius: var(--radius-sm);
+  & .chat-author-avatar {
+    width: 20px;
+    height: 20px;
+    flex: none;
+    border-radius: var(--radius-sm);
+  }
 }
 .chat-details__muted {
   padding: 5px 6px;
@@ -642,13 +642,13 @@ button.chat-details__process:is(:hover, :focus-visible) {
   font: inherit;
   text-align: start;
   cursor: var(--cursor-action);
-}
-.chat-environment__action > span:not(.chat-environment__counts) {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: clip;
-  white-space: nowrap;
+  & > span:not(.chat-environment__counts) {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: clip;
+    white-space: nowrap;
+  }
 }
 .chat-environment__action > svg,
 .chat-environment-mobile__row > svg {

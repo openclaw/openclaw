@@ -8,6 +8,7 @@ import { openNodeSqliteDatabase } from "./node-sqlite.js";
 import { compareValidSemver } from "./semver.js";
 import {
   refreshSqlitePlannerStatistics,
+  refreshSqliteTableStatistics,
   sqlitePlannerStatisticsNeedRefresh,
 } from "./sqlite-planner-statistics.js";
 
@@ -55,6 +56,28 @@ function readOnlyAnswer(pathname: string): boolean {
 }
 
 describe("SQLite planner maintenance", () => {
+  it.each([0, 64, 4000])(
+    "analyzes only selected tables and restores the previous limit of %i",
+    (limit) => {
+      using database = openNodeSqliteDatabase(":memory:");
+      database.exec(`
+        PRAGMA analysis_limit=${limit};
+        CREATE TABLE selected(value);
+        CREATE TABLE untouched(value);
+        INSERT INTO selected VALUES (1), (2);
+        INSERT INTO untouched VALUES (1);
+      `);
+      const readLimit = () => database.prepare("PRAGMA analysis_limit").get()?.analysis_limit;
+      refreshSqliteTableStatistics(database, ["selected"]);
+      expect(database.prepare("SELECT tbl, stat FROM sqlite_stat1").all()).toEqual([
+        { tbl: "selected", stat: "2" },
+      ]);
+      expect(readLimit()).toBe(limit);
+      expect(() => refreshSqliteTableStatistics(database, ["missing"])).toThrow(/no such table/);
+      expect(readLimit()).toBe(limit);
+    },
+  );
+
   it("refreshes statistics with bounded analysis on the supported SQLite 3.44 line", () => {
     using database = openNodeSqliteDatabase(":memory:");
     const admission = nodeSqlite.captureSqliteNativeRuntimeAdmission();

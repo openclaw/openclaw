@@ -679,6 +679,7 @@ it("discovers native models without a turn, resolving aliases and retaining unma
     }),
     expect.objectContaining({
       id: "claude-zzz-9-9",
+      params: { claudeCodeFastMode: false, nativeModelAliases: [] },
       thinkingLevelMap: expect.objectContaining({ off: "off", low: "low", max: null }),
     }),
     expect.objectContaining({ id: "claude-hidden", name: "Default (recommended)" }),
@@ -721,10 +722,10 @@ it("keeps Claude Code's alias selectors on the models its menu resolves them to"
   );
   expect(aliasesById).toEqual({
     "claude-opus-5-5": ["opus"],
-    "claude-fable-5-2": undefined,
+    "claude-fable-5-2": [],
     "claude-sonnet-5-5": ["sonnet"],
     "claude-haiku-5-5": ["haiku"],
     "claude-fable-5-1": ["fable"],
-    "claude-opus-5": undefined,
+    "claude-opus-5": [],
   });
 });

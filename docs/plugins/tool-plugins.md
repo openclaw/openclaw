@@ -9,27 +9,17 @@ read_when:
   - You need the plugin tool context's memory audience and currency guards
 ---
 
-`defineToolPlugin` builds a plugin that only adds agent-callable tools: no
-channel, model provider, hook, service, or setup backend. It generates the
-manifest metadata OpenClaw needs to discover tools without loading plugin
-runtime code.
+`defineToolPlugin` builds a plugin that only adds agent-callable tools. It generates the manifest metadata OpenClaw needs to discover tools without loading plugin code.
 
-For provider, channel, hook, service, or mixed-capability plugins, start with
-[Building plugins](/plugins/building-plugins), [Channel Plugins](/plugins/sdk-channel-plugins),
-or [Provider Plugins](/plugins/sdk-provider-plugins) instead.
+For provider, channel, hook, service, or mixed-capability plugins, start with [Building plugins](/plugins/building-plugins), [Channel Plugins](/plugins/sdk-channel-plugins), or [Provider Plugins](/plugins/sdk-provider-plugins).
 
 ## Requirements
 
-- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
-  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
-  on 24.x or Node 26.12.1+ is strongly recommended.
+- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+ on 24.x or Node 26.15.1+ is strongly recommended.
 - TypeScript ESM package output.
-- `typebox` in `dependencies` (not just `devDependencies` - the generated
-  plugin imports it at runtime).
-- `openclaw >=2026.5.17`, the first version that exports
-  `openclaw/plugin-sdk/tool-plugin`.
-- A package root that ships `dist/`, `openclaw.plugin.json`, and
-  `package.json`.
+- `typebox` in `dependencies`, not only `devDependencies`: the built plugin imports it at runtime.
+- `openclaw >=2026.5.17`, the first version that exports `openclaw/plugin-sdk/tool-plugin`.
+- A package root that ships `dist/`, `openclaw.plugin.json`, and `package.json`.
 
 ## Quickstart
 
@@ -42,46 +32,22 @@ npm run plugin:validate
 npm test
 ```
 
-`plugins init` creates these starter files:
+`plugins init` creates a `defineToolPlugin` entry with one `echo` tool (`src/index.ts`), a metadata test, TypeScript and Vitest configs, `package.json`, and the generated `openclaw.plugin.json`.
 
-| File                   | Purpose                                                           |
-| ---------------------- | ----------------------------------------------------------------- |
-| `src/index.ts`         | `defineToolPlugin` entry with one `echo` tool                     |
-| `src/index.test.ts`    | Metadata test asserting the tool list                             |
-| `tsconfig.json`        | NodeNext TypeScript output to `dist/`                             |
-| `vitest.config.ts`     | Vitest config for `src/**/*.test.ts`                              |
-| `package.json`         | Scripts, runtime deps, `openclaw.extensions: ["./dist/index.js"]` |
-| `openclaw.plugin.json` | Generated manifest metadata for the initial tool                  |
-
-`npm run plugin:build` runs `npm run build` (tsc) then
-`openclaw plugins build --entry ./dist/index.js`. `npm run plugin:validate`
-rebuilds and runs `openclaw plugins validate --entry ./dist/index.js`.
-Successful validation prints:
-
-```text
-Plugin stock-quotes is valid.
-```
+`npm run plugin:build` runs `tsc`, then `openclaw plugins build --entry ./dist/index.js`. `npm run plugin:validate` rebuilds and runs `openclaw plugins validate --entry ./dist/index.js`, which prints `Plugin stock-quotes is valid.`
 
 `openclaw plugins init <id>` options:
 
-| Flag                 | Default            | Effect                                 |
-| -------------------- | ------------------ | -------------------------------------- |
-| `--directory <path>` | `<id>`             | Output directory                       |
-| `--name <name>`      | Title-cased `<id>` | Display name                           |
-| `--type <type>`      | `tool`             | Plugin type: `tool` or `provider`      |
-| `--force`            | off                | Overwrite an existing output directory |
+| Flag                 | Default            | Effect                                        |
+| -------------------- | ------------------ | --------------------------------------------- |
+| `--directory <path>` | `<id>`             | Output directory                              |
+| `--name <name>`      | Title-cased `<id>` | Display name                                  |
+| `--type <type>`      | `tool`             | Plugin type: `tool`, `provider`, or `feature` |
+| `--force`            | off                | Overwrite an existing output directory        |
 
 ## Write a tool
 
-`defineToolPlugin` takes plugin identity, an optional config schema, and a
-static list of tools. Parameter and config types are inferred from the
-TypeBox schemas.
-
-Each tool can declare `workspaceAccess`: `false` for a workspace-independent tool,
-`"execute"` for a pure factory whose tool reads or writes working files, or `true`
-when its factory also reads the workspace. An omitted factory declaration waits
-for complete workspace preparation; an omitted static declaration waits only
-at execution. Explicit declarations preserve early first replies during checkout.
+`defineToolPlugin` takes plugin identity, an optional config schema, and a static list of tools. Parameter and config types are inferred from the TypeBox schemas.
 
 ```typescript
 import { defineToolPlugin } from "openclaw/plugin-sdk/tool-plugin";
@@ -124,24 +90,22 @@ export default defineToolPlugin({
 });
 ```
 
-Tool names are the stable API. Pick names that are unique, lowercase, and
-specific enough to avoid collisions with core tools or other plugins.
+Pick tool names that are unique, lowercase, and specific. They are your stable API.
 
-OpenClaw bounds tool input schemas to 128 nested schema levels, including
-expanded local references. Deeper subschemas become permissive `{}` schemas
-so the tool remains callable. A one-time warning names the affected tool;
-validation beyond the cutoff is unavailable. Keep schemas shallow enough to
-describe useful arguments to the model. This applies to MCP tools too.
+Each tool can declare `workspaceAccess` so that early replies do not wait for workspace checkout:
+
+| Value       | Use for                                                                            |
+| ----------- | ---------------------------------------------------------------------------------- |
+| `false`     | A tool that does not use the workspace                                             |
+| `"execute"` | A tool that reads or writes working files, with a factory that does not            |
+| `true`      | A factory that also reads the workspace                                            |
+| Omitted     | Factory tools wait for the complete workspace; static tools wait only at execution |
+
+Input schemas are limited to 128 nested levels, including expanded local references and MCP tools. Deeper subschemas become permissive `{}` with a one-time warning.
 
 ## Provider-portable dictionaries and validation
 
-Declare dictionaries explicitly. On native OpenAI Responses routes, compatibility
-normalization turns a nested `{ type: "object" }` or `Type.Object({})` without
-`additionalProperties` or non-empty `patternProperties` into a closed empty object,
-rejecting every key. Plain `Type.Record(Type.String(), valueSchema)` retains keys
-matched by its `patternProperties` and does not trigger this warning. Other pattern
-maps admit only matching keys after normalization. Use `additionalProperties: true`,
-or the SDK helper:
+Declare dictionaries explicitly. On native OpenAI Responses routes, a nested `{ type: "object" }` or `Type.Object({})` without `additionalProperties` or non-empty `patternProperties` becomes a closed empty object that rejects every key. `Type.Record(Type.String(), valueSchema)` is safe. Otherwise use `additionalProperties: true` or the SDK helper:
 
 ```typescript
 import { openRecord } from "openclaw/plugin-sdk/tool-plugin";
@@ -152,27 +116,9 @@ const parameters = Type.Object({
 });
 ```
 
-Registration emits one warning per affected tool, listing up to 12 nested schema
-paths and the number of remaining paths. Static tool warnings appear in
-`openclaw plugins inspect <id> --runtime` and doctor plugin diagnostics. Factory
-schemas are checked only when the factory produces tools: warnings appear in
-doctor through its default `runtime-tool-schemas` check, which resolves tools,
-and in runtime status plugin health. They do not appear in
-`plugins inspect --runtime`, which never invokes factories. Inspection is
-best-effort: unreadable or circular schemas remain the runtime quarantine
-owner's responsibility, not a registration failure. Warnings do not reject
-registration or change normalization. These warnings cover only tools passed to
-`api.registerTool`, including its factories. MCP and bundled tools assembled outside
-that API are not covered. Native OpenAI runtime inspection happens after normalization
-and emits no open-object warning; extending coverage to those tools is a follow-up.
-For fixed records, declare non-empty `properties` and an explicit
-`additionalProperties` policy instead.
+OpenClaw warns once per affected tool registered through `api.registerTool`, listing up to 12 schema paths. The warning does not reject the tool. Static tool warnings appear in `openclaw plugins inspect <id> --runtime` and doctor. Factory tool warnings appear only in doctor (`runtime-tool-schemas` check) and runtime status plugin health. MCP and bundled tools are not covered.
 
-Provider schema support differs: Gemini cleanup removes `additionalProperties`
-and flattens mixed unions. An explicitly open dictionary preserves keys through
-OpenAI compatibility normalization, but it does not promise strict-mode support
-on every provider. Validate application-specific constraints in the concrete
-tool's `prepareArguments(args)`, before execution:
+Provider schema support differs: Gemini cleanup removes `additionalProperties` and flattens mixed unions, and an open dictionary does not guarantee strict-mode support. Validate application-specific constraints in the concrete tool's `prepareArguments(args)`, which runs before schema validation:
 
 ```typescript
 import { ToolArgumentValidationError } from "openclaw/plugin-sdk/tool-plugin";
@@ -185,34 +131,13 @@ function prepareArguments(args: unknown) {
 }
 ```
 
-Only this typed error thrown by `prepareArguments(args)` is classified as
-`errorKind: "argument-validation"`. Generic preparation failures and errors thrown by
-`execute` keep their existing error classification. Typed preparation rejections
-participate in the existing argument-validation admission and tool-loop accounting.
-If the agent produces no reply, the fallback warning says "failed: invalid arguments"
-instead of "blocked".
+Only this typed error is classified as `errorKind: "argument-validation"`. Without an agent reply, the fallback warning then says "failed: invalid arguments" instead of "blocked".
 
 ## Optional and factory tools
 
-Set `optional: true` when users should explicitly allowlist the tool before it
-is sent to a model. `openclaw plugins build` writes the matching
-`toolMetadata.<tool>.optional` manifest entry, so OpenClaw can see that the
-tool is optional without loading plugin runtime code.
+Set `optional: true` when users should explicitly allowlist the tool before it is sent to a model. `openclaw plugins build` writes the matching `toolMetadata.<tool>.optional` manifest entry.
 
-```typescript
-tool({
-  name: "workflow_run",
-  description: "Run an external workflow.",
-  parameters: Type.Object({ goal: Type.String() }),
-  optional: true,
-  execute: ({ goal }) => ({ queued: true, goal }),
-});
-```
-
-Use `factory` when a tool needs the runtime tool context before it can be
-created - to opt out for a specific run, inspect sandbox state, or bind
-runtime helpers. Metadata stays static even though the concrete tool is built
-at runtime.
+Use `factory` when a tool needs runtime context before it is created, for example to opt out of a run, inspect sandbox state, or bind runtime helpers:
 
 ```typescript
 tool({
@@ -229,37 +154,54 @@ tool({
 });
 ```
 
-Factories can use `toolContext.delivery?.send({ text, mediaUrl })` for outbound
-messages in the active conversation. The host chooses the destination,
-account, thread, and local-media policy; plugins cannot retarget this helper,
-and retained copies stop working after the turn closes. The helper is unavailable
-for channels whose delivery is owned by a Gateway transport. Local media is read
-under the requesting room and sender tool policy of the tool call that sends it,
-so a room whose `tools` deny `read` cannot send workspace files through this
-helper, even in a session whose key names no group.
+A factory may return a core `AgentTool`, an array of them, or `null` or `undefined` to opt out. You still declare a fixed tool name. Use `definePluginEntry` when names are dynamic or the plugin also adds hooks, services, providers, or commands.
 
-For an admitted session turn, the optional
-`memoryAudience?: MemoryAudience` field carries the same host-resolved memory
-audience used by the selected memory provider. It is either
-`{ kind: "owner-private", agentId }` or
-`{ kind: "conversation", agentId, sessionKey, sessionId }`. The field is absent
-when the host cannot prove an audience or when no session turn exists. Plugins
-must consume this prepared value and must not infer memory authority from
-`senderIsOwner`, session-key patterns, or session lookups.
+<Warning>
+A tool returned by a factory uses `execute(toolCallId, params, signal?, onUpdate?)`. The tool call ID comes first, unlike the declarative `execute(params, config, context)`.
+</Warning>
 
-Tools that retain or use `memoryAudience` across awaited work must call both
-currency guards immediately before releasing data or performing an effect:
+Optional properties on a concrete tool:
+
+| Property                        | Effect                                                                                                                                                                                                                             |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `prepareArguments(args)`        | Normalizes input before schema validation.                                                                                                                                                                                         |
+| `executionMode: "sequential"`   | Runs tool calls one at a time in the native agent loop.                                                                                                                                                                            |
+| `async: false`                  | For a tool the model uses to wait. On GPT-6 Astra with [async function calls](/providers/openai/models), keeps it synchronous so earlier async results arrive first. Add `catalogMode: "direct-only"` to keep it directly visible. |
+| `hideFromChannelProgress: true` | Keeps its activity out of channel [progress drafts](/concepts/progress-drafts). Lifecycle events and the final result are unchanged.                                                                                               |
+
+### Tool context
+
+Context fields are facts for your plugin's policy, not authority. Never take these values from model arguments.
+
+| `toolContext` field                  | Meaning                                                                                                                                                                                                                                                                   |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sandboxed`                          | Whether the session is sandboxed.                                                                                                                                                                                                                                         |
+| `delivery?.send({ text, mediaUrl })` | Sends a message to the active conversation. The host chooses the destination. It stops working after the turn closes and is unavailable when a Gateway transport owns delivery. Local media follows the room and sender policy, so denying `read` blocks workspace files. |
+| `memoryAudience`                     | `{ kind: "owner-private", agentId }` or `{ kind: "conversation", agentId, sessionKey, sessionId }`. Absent when the host cannot prove an audience. Do not infer it from `senderIsOwner` or session keys.                                                                  |
+| `browser?.allowLocalLoopback`        | The host prepared unrestricted execution on the Gateway machine for this turn. Do not apply it to remote browser transports.                                                                                                                                              |
+| `approvalReviewerDeviceIds`          | Devices for an approval started by this tool. Pass it to `plugin.approval.request`. Each reviewer still needs `operator.approvals`.                                                                                                                                       |
+| `runId`                              | Host run id of the turn that built the tool.                                                                                                                                                                                                                              |
+| `inputProvenance`                    | Host-stamped origin of the turn's input, when known. A missing origin does not prove human input, and `external_user` does not grant owner permissions.                                                                                                                   |
+| `backgroundRun`                      | Set in a hidden background fork started with [`api.runtime.subagent.runForkedTurn`](/plugins/sdk-runtime#forked-turns-with-plugin-tools): `sourceSessionKey` and `ownerPluginId`. Absent for forks core starts.                                                           |
+| `requesterProfile?.id`               | On a personal Control UI turn, the person who started it. `requesterSenderId` remains the transport sender.                                                                                                                                                               |
+| `senderIsOwner`                      | Whether the sender is the owner. Use it for availability, not as the final check before an effect.                                                                                                                                                                        |
+
+A background exec completion wake carries `{ kind: "internal_system", sourceTool: "exec", runId }`. Compare that `runId` with the one your factory saw earlier in the session to recognize work that turn started. A wake is never an owner turn.
+
+On Claude CLI, another participant can steer an owner's active turn. Once that happens, tool factories stop reporting a direct user origin and `before_tool_call` hooks stop attesting owner authorship. A run ID alone does not prove the owner asked for a later action.
+
+### Check authority before effects
+
+Tools that use `memoryAudience` across awaited work must call both guards immediately before releasing data or performing an effect:
 
 ```typescript
 toolContext.assertInvocationCurrent();
 toolContext.assertMemoryAudienceCurrent?.();
 ```
 
-The optional `assertMemoryAudienceCurrent?(): void` guard fails after any session
-in the captured lineage changes incarnation or lifecycle.
-`assertInvocationCurrent` separately checks the admitted tool invocation and
-plugin lifetime. Use a version 2 tool context when the tool depends on these live
-authority checks.
+`assertMemoryAudienceCurrent?(): void` fails when a session in the captured lineage changes. `assertInvocationCurrent` checks the tool invocation and plugin lifetime.
+
+When persisting client-supplied bytes, also pass the optional, synchronous `assertInputCommitAllowed` to the final write guard. It checks the current upload policy. Do not call it for text-only actions, agent-generated input, or already accepted results. It does not replace the invocation guard.
 
 ### Private sessions
 
@@ -279,82 +221,9 @@ keeps its current behavior, which `/private` does not cover. For plugin callers,
 `openclaw/plugin-sdk/session-transcript-hit` returns no session keys for a private session's transcript,
 so its hits cannot be traced back to the conversation.
 
-`toolContext.browser?.allowLocalLoopback` records that the host prepared
-unrestricted execution on the Gateway machine for this turn. It is a capability
-fact, not authority: the Browser plugin combines it with `assertInvocationCurrent`,
-operator policy, and live ownership of local Chrome. Do not derive it from model
-arguments or apply it to remote browser transports.
-
-`toolContext.approvalReviewerDeviceIds` contains the host-selected devices for
-an approval initiated by this tool. Pass it to `plugin.approval.request` when
-using the trusted in-process Gateway runtime. It only routes review to those
-devices; each reviewer still needs `operator.approvals`, and the tool must not
-take reviewer IDs from model-authored arguments.
-
-`toolContext.runId` is the host run id of the agent turn that built the tool.
-`toolContext.inputProvenance` is the host-stamped origin of that turn's input,
-when its producer supplied one. On a direct Control UI turn, Codex and Claude
-CLI tool factories receive the `external_user` origin the Gateway recorded for
-that input. Telegram also records this origin for a single directly authored
-text request; a forwarded message is not proof of such a request. Origin does
-not grant owner permissions, and a missing origin does not prove human input.
-
-On Claude CLI, another participant can steer an owner’s active turn without
-changing its execution permissions. Once the turn accepts input it cannot
-attribute directly to that same owner, its tool factories no longer report a
-direct user origin and its `before_tool_call` hooks no longer attest owner
-authorship. A run ID alone is not proof that the owner asked for a later action.
-
-A background exec completion wake carries
-`{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names
-the run whose `exec` call started the command. Compare it with the `runId` the
-factory saw on that earlier turn in the same session to recognize the
-completion of work that turn started. Both fields are facts for plugin-owned
-policy, not authority: a wake is never an owner turn (`senderIsOwner` is not
-`true`), and the Gateway `agent` method accepts exec provenance only from backend
-callers. Restart uses the root session’s standard resume input rather than an
-"Exec lost" notification.
-
-`toolContext.backgroundRun` is present when the tool runs inside a hidden
-background fork of another session: `sourceSessionKey` names that session, and
-`ownerPluginId` names the plugin that started the fork with
-[`api.runtime.subagent.runForkedTurn`](/plugins/sdk-runtime#forked-turns-with-plugin-tools).
-It is absent for forks core starts. Like `inputProvenance`, it is a fact for
-plugin-owned policy, not authority.
-
-A factory may return a core `AgentTool`, an array of them, or `null` or
-`undefined` to opt out, as the example above does. When it returns a concrete
-tool, that tool uses the core runtime signature
-`execute(toolCallId, params, signal?, onUpdate?)` with the tool call ID first.
-That is the opposite argument order from the declarative
-`execute(params, config, context)` shown above, and it matches the
-`api.registerTool` examples in [Building Plugins](/plugins/building-plugins).
-Reading `params` from the first argument of a factory tool returns the tool
-call ID string instead.
-
-Concrete tools can provide `prepareArguments(args)` to normalize input before
-schema validation. The native agent loop also honors
-`executionMode: "sequential"` when tool calls must run one at a time. These
-runtime properties, schemas, and display metadata come from the current factory
-context whenever tools are assembled. Argument preparation and execution use the
-same instance. Retained tools stop working when their owning plugin registry is
-retired.
-
-Set `async: false` on a concrete tool the model uses to wait, as
-`sessions_yield` does. On GPT-6 Astra requests that use
-[async function calls](/providers/openai/models), OpenClaw marks other direct
-function tools async but keeps this one synchronous, so the response pauses at
-the call and the next request delivers earlier async results first. Other
-providers, Code Mode, and calls through the Tool Search catalog are unchanged;
-declare `catalogMode: "direct-only"` to keep the tool directly visible. Omitting
-the property keeps the default behavior.
-
-On a personal Control UI turn, `toolContext.requesterProfile?.id` identifies the person who started the turn, even if their tab disconnects. It is attribution, not permission or the identity of someone who later steers the turn. `requesterSenderId` remains the transport sender; existing tool and resource permissions are unchanged.
-
 ### Owner-authorized continuations
 
-To participate when the exact parent resumes after an explicit `sessions_yield`,
-register an `OpenClawPluginToolFactory<2>` descriptor through `api.registerTool`:
+To participate when the parent resumes after an explicit `sessions_yield`, register an `OpenClawPluginToolFactory<2>` descriptor through `api.registerTool`:
 
 ```typescript
 api.registerTool(
@@ -369,70 +238,15 @@ api.registerTool(
 );
 ```
 
-The `OpenClawPluginToolContext<2>` type requires `assertInvocationCurrent` and
-may provide `memoryAudience` with `assertMemoryAudienceCurrent`.
-Carry `assertInvocationCurrent` through awaited work and invoke it in the final
-synchronous write or request guard, before effects—not only before starting work
-or after returning. It checks the captured plugin lifetime and admitted
-run/worker authority; a continuation also checks the original owner's live
-exact-parent binding. Standalone HTTP/RPC calls use their authenticated request
-lifetime, while MCP tools retain the existing authenticated grant or
-loopback-runtime lifetime.
-The guard identifies the invoking call from its async context. Awaited work keeps
-that context, but callbacks from an event source shared across calls, such as a
-cached connection's event listeners, can run in another call's context, such as
-the call that created the source. Capture `AsyncLocalStorage.snapshot()` when the call starts and run
-the guard through it in those callbacks. The same applies to runtime helpers that
-act as the current caller, such as `api.runtime.gateway.request`.
-Metadata-only catalog construction does not grant invocation authority. A retained
-versioned tool without an admitted invocation fails when its guard is called.
+`OpenClawPluginToolContext<2>` requires `assertInvocationCurrent` and may provide `memoryAudience` with `assertMemoryAudienceCurrent`. Call `assertInvocationCurrent` in the final synchronous write or request guard, not only at the start.
 
-Client-input tools may also receive `assertInputCommitAllowed`. Carry this
-host-bound, synchronous policy callback to the storage owner's final admission
-guard when persisting client-supplied bytes. Calling it checks the current upload
-policy even for custom tool names the Gateway cannot classify. Do not call it for
-text-only actions that do not upload bytes. It performs no database reads, so
-it can run inside worker-backed write admission. It does not replace invocation
-or mutation authority. Preserve it across awaited preparation, but do not apply
-it to already accepted results or compensating cleanup. Agent-generated input
-does not require this client-upload policy callback.
+The guard identifies the call from its async context. Callbacks from a shared event source, such as a cached connection's listeners, can run in another call's context. Capture `AsyncLocalStorage.snapshot()` when the call starts and run the guard through it. The same applies to helpers that act as the current caller, such as `api.runtime.gateway.request`.
 
-Legacy function and static-tool registrations remain supported with their existing
-direct-turn context; this change introduces no removal date or shortened
-compatibility window. They do **not** receive continued owner identity. Opt-in
-alone grants nothing: management-only callers, unrelated sessions, and detached
-cron runs still cannot acquire the owner's identity. `senderIsOwner` is an
-availability check, never a substitute for the required final-effect guard.
-
-Set `hideFromChannelProgress: true` on the concrete factory tool to keep its
-transient activity out of channel progress drafts. Lifecycle events and the
-final tool result still flow normally. OpenClaw preserves the current factory's
-flag when normalizing its schema; omitted or `false` leaves normal progress
-behavior in place. See [Progress drafts](/concepts/progress-drafts).
-
-Factories still declare a fixed tool name up front. Use `definePluginEntry`
-directly when the plugin computes tool names dynamically or combines tools
-with hooks, services, providers, or commands.
+Function and static-tool registrations remain supported, with no removal date, but do **not** receive continued owner identity. Opting in grants nothing by itself: management-only callers, unrelated sessions, and detached cron runs never get the owner's identity.
 
 ## Return values
 
-`defineToolPlugin` wraps plain return values into the OpenClaw tool-result
-format:
-
-- Return a string when the model should see that exact text.
-- Return a JSON-compatible value when you want the model to see formatted JSON
-  and OpenClaw to keep the original value in `details`.
-
-```typescript
-tool({
-  name: "echo_text",
-  description: "Echo input text.",
-  parameters: Type.Object({
-    input: Type.String(),
-  }),
-  execute: ({ input }) => input,
-});
-```
+`defineToolPlugin` wraps plain return values into the OpenClaw tool-result format. Return a string when the model should see that exact text. Return a JSON-compatible value when the model should see formatted JSON and OpenClaw should keep the original value in `details`:
 
 ```typescript
 tool({
@@ -445,92 +259,28 @@ tool({
 });
 ```
 
-Use a factory tool when you need a custom `AgentToolResult` or want to reuse an
-existing `api.registerTool` implementation.
+Use a factory tool for a custom `AgentToolResult` or to reuse an existing `api.registerTool` implementation.
+
+`status`, `ok`, `success`, `error`, `timedOut`, and `exitCode` at the top level of `details` are reserved for the call outcome. A `status` such as `blocked`, `denied`, `invalid`, or `cancelled` marks the call failed unless `ok` or `success` is explicitly `true`. Put domain data that uses those names under a wrapper key, such as `{ card }`.
+
+For a timeout, return `timedOut: true` and a positive integer `timeoutMs`. For partial results, return `partial: true` with a nonempty `results` array. If the agent gives no final reply, the fallback warning includes the duration or count.
 
 ## Output contracts
 
-Add `outputSchema` when a tool returns stable JSON-compatible data. It describes
-the original value stored in `AgentToolResult.details`, not the formatted text
-in `content`:
+Add `outputSchema` when a tool returns stable JSON-compatible data, as in [Write a tool](#write-a-tool). It describes the value in `AgentToolResult.details`, not the text in `content`. [Code Mode](/tools/code-mode) and [Tool Search](/tools/tool-search) use it as a typed output hint, so a model can call the tool and transform the result in one program.
 
-```typescript
-tool({
-  name: "shipment_list",
-  description: "List shipments.",
-  parameters: Type.Object({
-    buyer: Type.Optional(Type.String()),
-  }),
-  outputSchema: Type.Array(
-    Type.Object(
-      {
-        id: Type.String(),
-        buyer: Type.String(),
-        paid: Type.Boolean(),
-        tons: Type.Number(),
-      },
-      { additionalProperties: false },
-    ),
-  ),
-  execute: ({ buyer }) => listShipments(buyer),
-});
-```
-
-[Code Mode](/tools/code-mode) and [Tool Search](/tools/tool-search) turn this
-schema into a bounded TypeScript-style output hint. That lets a model call and
-transform a known result in one program instead of spending another model turn
-observing its shape.
-
-OpenClaw compiles the schema before executing a catalog call, then validates the
-final `details` value after tool hooks before returning it through the bridge.
-An invalid schema cannot run the tool; a result mismatch fails the completed
-call. Include every non-throwing result variant, including structured error
-variants, or omit the schema when the result is not stable. Do not put secrets
-or sensitive values in schema descriptions because trusted output metadata can
-become model-visible.
-Use `{ additionalProperties: false }` on object layers when you want a complete
-compact output hint; open or truncated schemas remain available through
-Code Mode's `API.read` declarations but are not advertised as complete
-quick-index contracts. Model-facing `tool_describe` and Code Mode
-`describe()` omit output schemas unless the model explicitly requests them.
-
-Factory tools declare `outputSchema` on the concrete `AnyAgentTool` they
-return. The static `tool({ factory })` declaration does not accept a separate
-output schema because it could drift from the runtime tool.
-
-OpenClaw also grades the call outcome from `details`, so `status`, `ok`,
-`success`, `error`, `timedOut`, and `exitCode` are reserved names. A `status`
-of `blocked`, `denied`, `invalid`, `cancelled`, or any other failure value
-marks the call failed unless `ok` or `success` is explicitly `true`, even when
-`execute` returned normally. Domain data that
-uses one of those names belongs under a wrapper key, such as `{ card }`,
-instead of at the top level of `details`.
-
-For a tool-owned timeout, return `timedOut: true` and a positive integer
-`timeoutMs` in `details`. If the agent provides no final reply, OpenClaw includes
-that duration in the fallback warning without exposing raw error text. Return
-`partial: true` with a nonempty `results` array when usable partial results are
-available; the warning includes their count. These diagnostics do not turn an
-incomplete operation into a successful call.
+- An invalid schema stops the tool from running. A result that does not match fails the completed call. Include every non-throwing variant, including structured errors, or omit the schema.
+- Do not put secrets in schema descriptions; they can become model-visible.
+- Use `{ additionalProperties: false }` on object layers for a complete hint. Other schemas are available through Code Mode's `API.read`. `tool_describe` and `describe()` omit output schemas unless requested.
+- Factory tools declare `outputSchema` on the concrete `AnyAgentTool` they return, not on `tool({ factory })`.
 
 ### Network-sourced results
 
-If your tool can return content from a network service, set
-`resultContentSource: "network"` on the tool object you pass to `api.registerTool`.
-With `defineToolPlugin`, set it on the object returned by `factory`. The static
-`tool({ execute })` declaration does not forward this field. Without the marker,
-OpenClaw does not classify the result as network-sourced for
-[curated memory writes](/concepts/memory-provenance#freeform-edits-and-quarantine).
+If a tool can return content from a network service, set `resultContentSource: "network"` on the object you pass to `api.registerTool`, or on the object your `factory` returns. The static `tool({ execute })` declaration does not forward it. Without the marker, the result does not set [`ctx.turnTainted`](/plugins/hooks/prompt-and-session).
 
 ## Deliver the reply directly
 
-By default the model reads every tool result and writes the user-visible reply
-itself. A tool that already produces the finished reply, such as a report or a
-confirmation text, can hand it to OpenClaw instead and end the turn without
-that extra model step.
-
-Declare the capability on the tool and return the reply in
-`details.sourceReply`:
+A tool that already produces the finished reply, such as a report or confirmation, can end the turn without another model step. Set `canDeliverSourceReply` on the tool and return the reply in `details.sourceReply`:
 
 ```typescript
 api.registerTool({
@@ -555,91 +305,31 @@ api.registerTool({
 });
 ```
 
-OpenClaw waits for every tool call from the same model step to settle. The
-host skips the next model step only when the whole batch can finish without
-further model work, then delivers the admitted replies to the conversation.
-If a sibling fails, is rejected, or returns an ordinary or progress result,
-the model continues with the tool results instead; a partial success must not
-hide unfinished work or another call’s failure. Existing explicit terminal
-tools keep their own completion contract.
+- The reply needs `text`, `mediaUrl`, or `mediaUrls` inside `sourceReply`; `attachments` can accompany them. Top-level `details.message` and `details.mediaUrl` are not reply content.
+- The model step is skipped only when every tool call from the same step can finish without more work. If another call fails or returns an ordinary result, the model continues.
+- Remove `sourceReply`, leave it empty, or return `sourceReply.final: false` to keep the normal model path. Result middleware can also rewrite or withdraw it.
+- Calls made inside a Code Mode program return to that program and are never delivered. On the Codex harness, declare `catalogMode: "direct-only"`.
 
-After a successful send, delivery records the reply as the assistant turn in
-the session transcript, with the same session checks as any other delivered
-reply. A reply needs `text`, `mediaUrl`, or `mediaUrls` inside `sourceReply`;
-`attachments` ride along with them. Top-level result fields such as
-`details.message` and `details.mediaUrl` are not reply content. Removing
-`sourceReply`, leaving it empty, or returning `sourceReply.final: false` keeps
-the normal model path.
-
-OpenClaw reads the reply after tool hooks and result middleware run, so
-middleware can rewrite or withdraw it. Only the tool author can grant the
-capability: `canDeliverSourceReply` lives on the tool definition, never in a
-result. A call made from inside a Code Mode program returns to that program and
-is never delivered as a reply. On the Codex harness, declare
-`catalogMode: "direct-only"` as in the example. Catalog selection alone does not
-grant delivery: the tool call must appear directly in the native model response,
-not only as execution nested inside a program. A nested call remains ordinary
-program data even if native execution reports the direct catalog namespace.
-
-Use this capability for complete reports, confirmations, receipts, or other
-user-ready results. Leave it off for search hits, raw database rows, or
-intermediate results the model still needs to combine. Existing tools do not
-opt in automatically, and the `message` tool keeps its existing delivery
-contract.
+Leave it off for search hits, raw rows, or intermediate results the model still needs to combine.
 
 ## Configuration
 
-`configSchema` is optional. Omit it and OpenClaw applies a strict empty object
-schema; the generated manifest still includes `configSchema`.
+`configSchema` is optional. Without it, OpenClaw applies a strict empty object schema. With it, the second `execute` argument is typed from the schema, as in [Write a tool](#write-a-tool).
 
-```typescript
-export default defineToolPlugin({
-  id: "no-config-tools",
-  name: "No Config Tools",
-  description: "Adds tools that do not need configuration.",
-  tools: () => [],
-});
-```
-
-With a `configSchema`, the second `execute` argument is typed from it:
-
-```typescript
-const configSchema = Type.Object({
-  apiKey: Type.String(),
-});
-
-export default defineToolPlugin({
-  id: "configured-tools",
-  name: "Configured Tools",
-  description: "Adds configured tools.",
-  configSchema,
-  tools: (tool) => [
-    tool({
-      name: "configured_ping",
-      description: "Check whether configuration is available.",
-      parameters: Type.Object({}),
-      execute: (_params, config) => ({ hasKey: config.apiKey.length > 0 }),
-    }),
-  ],
-});
-```
-
-OpenClaw reads plugin config from the plugin's entry in the Gateway config. Do
-not hard-code secrets in source or docs examples; use config, environment
-variables, or SecretRefs per the plugin's security model.
+OpenClaw reads the values from the plugin's entry in the Gateway config. Do not hard-code secrets; use config, environment variables, or SecretRefs.
 
 ## Generated metadata
 
-OpenClaw must read the plugin manifest before importing plugin runtime code.
-`defineToolPlugin` exposes static metadata for this, and
-`openclaw plugins build` writes it into the package. Rerun the generator after
-changing plugin id, name, description, config schema, activation, or tool
-names:
+OpenClaw discovers tool names from `openclaw.plugin.json` without importing the plugin. Regenerate it after changing the plugin ID, name, description, config schema, activation, or tool names:
 
 ```bash
 npm run build
 openclaw plugins build --entry ./dist/index.js
 ```
+
+<Warning>
+`openclaw plugins build`, `openclaw plugins build --check`, and `openclaw plugins validate` load the selected entry and can run its code. Run them only on plugins you trust.
+</Warning>
 
 Generated manifest for a one-tool plugin:
 
@@ -663,15 +353,13 @@ Generated manifest for a one-tool plugin:
 }
 ```
 
-`contracts.tools` is the important discovery contract: it tells OpenClaw which
-plugin owns each tool without loading every installed plugin's runtime. A
-stale manifest means a tool can go missing from discovery, or a registration
-error gets blamed on the wrong plugin.
+`contracts.tools` tells OpenClaw which plugin owns each tool. A stale manifest can hide a tool or blame a registration error on the wrong plugin.
+
+The `openclaw/plugin-sdk/tool-plugin` import is deprecated but supported, with no removal date. Keep using it for `defineToolPlugin`. `getToolPluginMetadata` reads an entry you have already loaded.
 
 ## Package metadata
 
-`openclaw plugins build` also aligns `package.json` to the selected runtime
-entry:
+`openclaw plugins build` also aligns `package.json` to the selected runtime entry:
 
 ```json
 {
@@ -689,13 +377,11 @@ entry:
 }
 ```
 
-Ship built JavaScript (`./dist/index.js`), not a TypeScript source entry.
-Source entries only work for workspace-local development.
+Ship built JavaScript (`./dist/index.js`). TypeScript source entries work only for workspace-local development.
 
 ## Validate in CI
 
-`plugins build --check` fails without rewriting files when generated metadata
-is stale:
+`plugins build --check` fails without rewriting files when generated metadata is stale:
 
 ```bash
 npm run build
@@ -704,31 +390,18 @@ openclaw plugins validate --entry ./dist/index.js
 npm test
 ```
 
-OpenClaw SDK compatibility fields carry TypeScript `@deprecated` annotations,
-which editors surface as migration warnings. To enforce them in CI, enable a
-type-aware rule such as
-[`@typescript-eslint/no-deprecated`](https://typescript-eslint.io/rules/no-deprecated/).
-Oxlint is not type-aware, so it cannot enforce these annotations. The generated
-`plugins init` starter files therefore do not add a deprecation lint config.
+`plugins validate` checks that the manifest loads, the entry exports `defineToolPlugin` metadata, the manifest fields and `contracts.tools` match it, and `package.json` points `openclaw.extensions` at the selected entry.
 
-`plugins validate` checks that:
-
-- `openclaw.plugin.json` exists and passes the normal manifest loader.
-- The current entry exports `defineToolPlugin` metadata.
-- Generated manifest fields match the entry metadata.
-- `contracts.tools` matches the declared tool names.
-- `package.json` points `openclaw.extensions` at the selected runtime entry.
+To catch deprecated SDK use, enable a type-aware rule such as [`@typescript-eslint/no-deprecated`](https://typescript-eslint.io/rules/no-deprecated/).
 
 ## Install and inspect locally
-
-From a separate OpenClaw checkout or installed CLI, install the package path:
 
 ```bash
 openclaw plugins install ./stock-quotes
 openclaw plugins inspect stock-quotes --runtime
 ```
 
-For a packaged smoke test, pack first and install the tarball:
+To test the package as users receive it:
 
 ```bash
 npm pack
@@ -736,68 +409,40 @@ openclaw plugins install npm-pack:./openclaw-plugin-stock-quotes-0.1.0.tgz
 openclaw plugins inspect stock-quotes --runtime --json
 ```
 
-Installation applies to a running local Gateway automatically; start the Gateway
-if it was stopped. Ask the agent to use the tool. If the tool is not visible, inspect the plugin runtime and the effective
-tool catalog before changing code (see [Troubleshooting](#troubleshooting)).
-After later source or manifest edits, use [plugin Reload](/cli/plugins#reload).
+A running local Gateway applies the install automatically; otherwise start it. Then ask the agent to use the tool. After later source or manifest edits, use [plugin Reload](/cli/plugins#reload).
 
 ## Publish
 
-Publish through ClawHub once the package is ready. `clawhub package publish`
-takes a source: a local folder, a GitHub repo (`owner/repo[@ref]`), or a
-tarball URL.
+`clawhub package publish` takes a local folder, a GitHub repo (`owner/repo[@ref]`), or a tarball URL:
 
 ```bash
 clawhub package publish ./stock-quotes --dry-run
 clawhub package publish ./stock-quotes
 ```
 
-Install from ClawHub:
-
-```bash
-openclaw plugins install your-org/stock-quotes
-```
-
-ClawHub is the default source for package specs and the preferred
-discovery and distribution surface for OpenClaw plugins. Use `npm:<package>`
-for an npm install. See [ClawHub publishing](/clawhub/publishing) for owner scope and
-release review.
+Users then install it with `openclaw plugins install your-org/stock-quotes`. ClawHub is the default source; use `npm:<package>` for npm. See [ClawHub publishing](/clawhub/publishing) for owner scope and release review.
 
 ## Troubleshooting
 
 ### `plugin entry not found: ./dist/index.js`
 
-The selected entry file does not exist. Run `npm run build`, then rerun
-`openclaw plugins build --entry ./dist/index.js` or
-`openclaw plugins validate --entry ./dist/index.js`.
+The entry file does not exist. Run `npm run build`, then rerun the `plugins build` or `plugins validate` command.
 
 ### `plugin entry does not expose defineToolPlugin metadata`
 
-The entry did not export a value created by `defineToolPlugin`. Confirm the
-module's default export is the `defineToolPlugin(...)` result, or pass the
-correct entry with `--entry`.
+Confirm the module's default export is the `defineToolPlugin(...)` result, or pass the correct entry with `--entry`.
 
 ### `openclaw.plugin.json generated metadata is stale`
 
-The manifest no longer matches the entry metadata. Run:
-
-```bash
-npm run build
-openclaw plugins build --entry ./dist/index.js
-```
-
-Commit both `openclaw.plugin.json` and `package.json` changes.
+Run `npm run build` and `openclaw plugins build --entry ./dist/index.js`, then commit both `openclaw.plugin.json` and `package.json`.
 
 ### `package.json openclaw.extensions must include ./dist/index.js`
 
-The package metadata points at a different runtime entry. Run
-`openclaw plugins build --entry ./dist/index.js` so the generator aligns
-package metadata with the entry you intend to ship.
+Run `openclaw plugins build --entry ./dist/index.js` to align the package metadata with the entry you ship.
 
 ### `Cannot find package 'typebox'`
 
-The built plugin imports `typebox` at runtime. Keep it in `dependencies`,
-reinstall, rebuild, and rerun validation.
+Keep `typebox` in `dependencies`, reinstall, rebuild, and rerun validation.
 
 ### Tool does not appear after install
 
@@ -817,4 +462,3 @@ Check these in order:
 - [Plugin SDK subpaths](/plugins/sdk-subpaths)
 - [Plugin manifest](/plugins/manifest)
 - [Plugins CLI](/cli/plugins)
-- [ClawHub publishing](/clawhub/publishing)

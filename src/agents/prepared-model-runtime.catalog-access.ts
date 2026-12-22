@@ -79,7 +79,7 @@ export const MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS = 1;
 const limitFullModelCatalogBuild = pLimit(MAX_CONCURRENT_FULL_MODEL_CATALOG_BUILDS);
 
 export function createPersistentModelCatalogAccess(
-  { seedInventory, ...params }: PreparedModelRuntimeCatalogAccessParams,
+  { seedInventory, initialConfiguredCatalog, ...params }: PreparedModelRuntimeCatalogAccessParams,
   normalizeProvider: ReturnType<typeof createPreparedModelCatalogProviderNormalizer>,
   eligibleProviders: readonly string[],
   initialAuth: PreparedModelCatalogAuth,
@@ -168,7 +168,11 @@ export function createPersistentModelCatalogAccess(
       retirementSignal: params.retirementSignal,
     }),
   );
-  const staticCatalog = project({ catalog: params.catalogFacts.modelCatalog });
+  const staticCatalog = project(
+    { catalog: params.catalogFacts.modelCatalog },
+    undefined,
+    initialConfiguredCatalog,
+  );
   if (hasNativeCatalog) {
     staticCatalog.authoritative = false;
   }
@@ -204,6 +208,7 @@ export function createPersistentModelCatalogAccess(
   const publishCatalog = (
     candidate: PreparedModelCatalogCandidate,
     source: "provider" | "native",
+    nativeInventoryKey?: string,
   ) => {
     assertCurrent();
     const previous = published;
@@ -220,6 +225,7 @@ export function createPersistentModelCatalogAccess(
           : providers.catalog;
       const inventory = {
         ...providers,
+        key: nativeInventoryKey ?? providers.key,
         catalog: native ? mergePreparedNativeCatalog(native, apiCatalog) : apiCatalog,
       };
       setCatalogAuth(
@@ -552,6 +558,7 @@ export function createPersistentModelCatalogAccess(
       const change = publishCatalog(
         { ...latest, inventory: nextInventory, nativeCatalogAcquired: acquiredNative },
         "native",
+        completed && !failures.length && !selection && !providerIds ? inventoryKey : undefined,
       );
       notifyPreparedModelCatalogPublication(change);
       if (!completed && failures.length && (selection || refresh)) {

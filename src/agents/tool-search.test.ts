@@ -286,6 +286,21 @@ describe("Tool Search", () => {
     return { catalogRef, execute };
   }
 
+  it("accepts a batch that repeats every entry's limit at the top level", async () => {
+    const { execute } = validatedSearchFixture();
+    const queries = [
+      { query: "Slack", limit: 1 },
+      { query: "calendar", limit: 1 },
+    ];
+    const result = await execute({ query: null, limit: 1, queries });
+    expect(result.details).toMatchObject({
+      results: [
+        { query: "Slack", candidates: [expect.anything()] },
+        { query: "calendar", candidates: [expect.objectContaining({ name: "fake_calendar" })] },
+      ],
+    });
+  });
+
   it("preserves scalar-first order and distinct limits for duplicate mixed queries", async () => {
     const { catalogRef, execute } = validatedSearchFixture();
     const scalar = await execute({ query: "Slack", limit: 1 });
