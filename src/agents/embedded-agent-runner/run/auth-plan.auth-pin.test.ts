@@ -199,7 +199,10 @@ it("prepares an observed Codex subscription route for the ordered profile", asyn
     authProfileId === profileId
       ? {
           accountType: "chatgpt",
-          observedRoute: { api: subscriptionModel.api, baseUrl: subscriptionModel.baseUrl },
+          observedRoute: {
+            api: "openai-chatgpt-responses" as const,
+            baseUrl: subscriptionModel.baseUrl,
+          },
         }
       : undefined,
   );
@@ -210,7 +213,7 @@ it("prepares an observed Codex subscription route for the ordered profile", asyn
     readModelCatalogReadiness,
   };
   const { prepared } = await prepare(model, config, {}, undefined, harness, [
-    { api: platformModel.api, baseUrl: platformModel.baseUrl },
+    { api: "openai-responses", baseUrl: platformModel.baseUrl },
   ]);
 
   expect(readModelCatalogReadiness).toHaveBeenCalledWith({
