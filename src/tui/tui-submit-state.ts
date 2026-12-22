@@ -1,6 +1,4 @@
-import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
-import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
 
 export type TuiPendingSubmit =
   | { phase: "sending"; runId: string; draftText: string }
@@ -22,14 +20,6 @@ export type TuiChatSubmitSnapshot = {
   historyLoaded: boolean;
   sessionTransition: "new" | "reset" | null;
   sessionTransitionEpoch: number;
-};
-
-export type TuiEditorSubmit = {
-  snapshot?: TuiChatSubmitSnapshot;
-  attachments?: readonly TuiPendingImageAttachment[];
-  queueMode?: QueueMode;
-  restoreDraft?: () => void;
-  restoreFailedSend?: () => void;
 };
 
 type PendingSubmitState = { pendingSubmit: TuiPendingSubmit | null };

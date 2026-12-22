@@ -1,6 +1,7 @@
 import type { QueueMode } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { isAbortRequestText } from "../auto-reply/reply/abort-primitives.js";
 import { isTuiBtwCommand } from "./tui-command-rows.js";
+import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
 import {
   createTuiMessageQueue,
@@ -9,7 +10,7 @@ import {
   type TuiQueuedEntry,
   type TuiQueuedSessionScope,
 } from "./tui-message-queue.js";
-import { hasPendingSubmit, type TuiEditorSubmit } from "./tui-submit-state.js";
+import { hasPendingSubmit } from "./tui-submit-state.js";
 import type { TuiSubmitAction } from "./tui-submit.js";
 import type { TuiStateAccess } from "./tui-types.js";
 

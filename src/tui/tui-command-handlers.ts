@@ -31,6 +31,7 @@ import {
   resolveTuiCommandDescriptor,
   type TuiCommandHandlerName,
 } from "./tui-command-rows.js";
+import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import { formatTuiErrorMessage } from "./tui-formatters.js";
 import {
   toTuiChatAttachment,
@@ -57,7 +58,6 @@ import {
   tuiSessionActionBlockedMessage,
   type TuiChatSubmitBlock,
   type TuiChatSubmitSnapshot,
-  type TuiEditorSubmit,
 } from "./tui-submit-state.js";
 import type { GatewayStatusSummary, TuiHistoryLoadResult } from "./tui-types.js";
 

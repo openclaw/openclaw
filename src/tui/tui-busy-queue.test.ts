@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { createTuiBusyQueue } from "./tui-busy-queue.js";
+import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type { TuiPendingImageAttachment } from "./tui-image-attachments.js";
-import type { TuiEditorSubmit } from "./tui-submit-state.js";
 import { resolveEditorSubmitAction } from "./tui-submit.js";
 import type { TuiStateAccess } from "./tui-types.js";
 

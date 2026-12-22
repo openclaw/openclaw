@@ -1,9 +1,9 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import type { TuiEditorSubmit } from "./tui-editor-submit.js";
 import type {
   TuiChatSubmitAdmission,
   TuiChatSubmitBlock,
   TuiChatSubmitSnapshot,
-  TuiEditorSubmit,
 } from "./tui-submit-state.js";
 
 export type TuiSubmitAction = "local shell" | "command" | "message";
