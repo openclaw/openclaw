@@ -478,7 +478,7 @@ describe("mutable file operand binding", () => {
     "refuses other program sources and keeps globbed data after the option boundary",
     async () => {
       await withTempDir("approval-sources-", async (cwd) => {
-        for (const name of ["gawk", "sed", "rules", "lib", "input", "-fextra.opt"]) {
+        for (const name of ["gawk", "sed", "zsh", "rules", "lib", "input", "-fextra.opt"]) {
           await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
         }
         const env = { PATH: cwd + ":/bin" };
@@ -496,6 +496,7 @@ describe("mutable file operand binding", () => {
           "gawk --debug=./lib -f ./rules input",
           "gawk -D./lib -f ./rules input",
           "bash -lc 'gawk -e 1 ?fprog'",
+          "zsh -f -o EXTENDED_GLOB -lc 'gawk -f ./rules ^skip'",
           "sed --fil=./rules input",
           "bash -lc 'sed -f ./rules -e *.opt input'",
           "bash -lc 'sed -f ./rules *.opt input'",
@@ -506,9 +507,13 @@ describe("mutable file operand binding", () => {
           );
         }
         for (const text of [
+          "bash -lc 'x=local; sed -f ./rules input'",
+          "bash -lc 'x=local\nsed -f ./rules input'",
           "bash -lc 'sed -f ./rules -- *.opt input'",
           "bash -lc 'sed -f ./rules ./*.opt input'",
           "bash -lc 'gawk -f ./rules -- ?fprog'",
+          "zsh -f -o EXTENDED_GLOB -lc 'gawk -f ./rules -- ^skip'",
+          "zsh -f -o EXTENDED_GLOB -lc 'gawk -f ./rules \"^skip\"'",
           "gawk --field-separator -- -f ./rules input",
         ]) {
           const binding = await bind({ kind: "shell", text }, cwd, env);

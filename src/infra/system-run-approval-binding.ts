@@ -302,41 +302,56 @@ type SystemRunMutableFileBindingResult =
 const SHELL_CWD_MUTATORS = new Set(["cd", "chdir", "popd", "pushd"]);
 const SHELL_BUILTIN_DISPATCHERS = new Set(["builtin", "command"]);
 
-async function hasOnlyDataExpansions(
+async function resolveCompoundLoginPayload(
   command: string,
+  shellArgv: string[],
   zsh: boolean,
   cwd?: string,
   env?: NodeJS.ProcessEnv,
-) {
-  const plan = await planShellAuthorization({ command, cwd, env });
-  if (!plan.ok || !plan.groups.length) {
-    return false;
+): Promise<string[] | null> {
+  const expanded = hasUnquotedShellExpansionSource(command, zsh);
+  if (!expanded && !command.includes("=")) {
+    return [];
   }
-  for (const group of plan.groups) {
-    for (const { sourceSegment } of group.candidates) {
-      const { raw, argv, shellBinding } = sourceSegment;
-      if (!hasUnquotedShellExpansionSource(raw, zsh)) {
+  const plan = await planShellAuthorization({ command, shellArgv, cwd, env });
+  if (!plan.ok || !plan.groups.length) {
+    return expanded ? null : [];
+  }
+  const candidates = plan.groups.flatMap((group) => group.candidates);
+  for (const { sourceSegment, sourceStep } of candidates) {
+    const { raw, argv, shellBinding } = sourceSegment;
+    const expands = hasUnquotedShellExpansionSource(raw, zsh);
+    if (!expands && !sourceStep.assignmentContext) {
+      continue;
+    }
+    if (
+      expands &&
+      (shellBinding ||
+        hasUnquotedShellExpansionSource(argv[0] ?? "", zsh) ||
+        resolveExecWrapperTrustPlan(argv).dispatchChain?.length !== 1)
+    ) {
+      return null;
+    }
+    const target = await resolveSystemRunMutableFileOperandTarget({
+      argv,
+      cwd,
+      env,
+      shellCommand: null,
+    });
+    if (!target.ok) {
+      if (!expands && target.reason === "unsupported-command-shape") {
         continue;
       }
-      if (
-        shellBinding ||
-        hasUnquotedShellExpansionSource(argv[0] ?? "", zsh) ||
-        resolveExecWrapperTrustPlan(argv).dispatchChain?.length !== 1
-      ) {
-        return false;
-      }
-      const target = await resolveSystemRunMutableFileOperandTarget({
-        argv,
-        cwd,
-        env,
-        shellCommand: null,
-      });
-      if (!target.ok || target.argvIndex !== null) {
-        return false;
-      }
+      return null;
+    }
+    if (expands && target.argvIndex !== null) {
+      return null;
+    }
+    if (target.programFile !== undefined) {
+      return candidates.length === 1 && !shellBinding ? argv : null;
     }
   }
-  return true;
+  return [];
 }
 
 async function prepareMutableFileBindingsForArgv(params: {
@@ -376,9 +391,6 @@ async function prepareMutableFileBindingsForArgv(params: {
     if (prepared.snapshot) {
       operands.push({ kind: "mutable", argv: [...argv], snapshot: prepared.snapshot });
     } else if (shellCommand === null && hasPosixShellStartupBeforeInlineCommand(argv)) {
-      // Login and interactive shells expose no reusable payload text, since startup files run
-      // first. A payload that is one plain command still names its script file, so bind that
-      // file. Anything else keeps the unbound wrapper result.
       const text = extractShellWrapperInlineCommand(argv) ?? "";
       const zsh =
         /[=#^]/u.test(text) &&
@@ -387,20 +399,17 @@ async function prepareMutableFileBindingsForArgv(params: {
       const expanded = (index: number) => {
         expansions.add(index);
       };
-      const payloadArgv = splitShellArgs(text, {
-        rejectShellSyntax: true,
-        onUnquotedTilde: expanded,
-        onUnquotedZshExpansion: zsh ? expanded : undefined,
-        onUnquotedGlob: expanded,
-      });
-      if (
-        !payloadArgv &&
-        hasUnquotedShellExpansionSource(text, zsh) &&
-        !(await hasOnlyDataExpansions(text, zsh, params.cwd, params.env))
-      ) {
+      const payloadArgv =
+        splitShellArgs(text, {
+          rejectShellSyntax: true,
+          onUnquotedTilde: expanded,
+          onUnquotedZshExpansion: zsh ? expanded : undefined,
+          onUnquotedGlob: expanded,
+        }) ?? (await resolveCompoundLoginPayload(text, argv, zsh, params.cwd, params.env));
+      if (!payloadArgv) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      if (payloadArgv && expansions.size) {
+      if (payloadArgv.length && expansions.size) {
         const firstExpansion = expansions.values().next().value ?? Infinity;
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
         if (
@@ -411,7 +420,7 @@ async function prepareMutableFileBindingsForArgv(params: {
           return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
         }
       }
-      const payload = payloadArgv?.length
+      const payload = payloadArgv.length
         ? await resolveMutableFileOperandSnapshot({
             argv: payloadArgv,
             env: params.env,
@@ -423,7 +432,7 @@ async function prepareMutableFileBindingsForArgv(params: {
       if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {
         return payload;
       }
-      if (payloadArgv && payload?.ok && payload.snapshot) {
+      if (payload?.ok && payload.snapshot) {
         operands.push({
           kind: "mutable",
           argv: payloadArgv,

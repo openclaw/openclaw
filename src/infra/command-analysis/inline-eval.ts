@@ -449,7 +449,7 @@ export function resolveProgramFile(
       }
       break;
     }
-    if (/^[-*?[{]/u.test(token) && context.expands?.(index)) {
+    if (/^[-*?[{^]/u.test(token) && context.expands?.(index)) {
       return "ambiguous";
     }
     if (!token.startsWith("-")) {

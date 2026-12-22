@@ -1668,6 +1668,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "bash -c 'PATH=bin\nsh task.sh'",
       "bash -c 'PATH=bin\n/usr/bin/env nice /bin/sh task.sh'",
       "bash -c 'BASH_CMDS=(report ./bin/report); report'",
+      "bash -c 'shopt -s expand_aliases; BASH_ALIASES=(true ./report)\ntrue'",
+      "zsh -fc 'functions=(true ./report); true'",
       "bash -c 'for PATH in ./bin; do report; done'",
     ])("refuses uncertain executable lookup on the node for %j", async (command) => {
     approvalsStore.saveExecApprovals(allowlistPolicy());
@@ -1737,6 +1739,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       'declare -a items="(\\$((PATH=1)))"; report; /bin/bash -c true',
       'declare -a items; declare items="(\\$((PATH=1)))"; report; /bin/bash -c true',
       "BASH_ENV=./startup; unsetenv BASH_ENV; export BASH_ENV; /bin/bash -c true",
+      "export BASH_ENV; function export { :; }; export -n BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
+      "export BASH_ENV; function declare { :; }; declare +x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "shopt() { :; }; set -a; shopt -uo allexport; BASH_ENV=./startup; /bin/bash -c true",
       "function set { :; }; shopt -so allexport; set +a; BASH_ENV=./startup; /bin/bash -c true",
       "g() { local -; set -a; local -; set +a; }; g; BASH_ENV=./startup; /bin/bash -c true",
@@ -1783,6 +1787,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an ordinary integer", "declare -i seed=1"],
     ["a plain loop", "for label in ready; do echo ok; done"],
     ["a definite unexport", "export BASH_ENV; export -n BASH_ENV=unused; BASH_ENV=./startup"],
+    [
+      "an explicit unexport",
+      "export BASH_ENV; function export { :; }; builtin export -n BASH_ENV; BASH_ENV=./startup",
+    ],
+    ["an ordinary Bash array", "functions=(true ./report)"],
     ["a cleared value", "BASH_ENV=./startup; export -n BASH_ENV; unset BASH_ENV; export BASH_ENV"],
     ["an unused reference", "f() { local -n link=ordinary; }; f"],
   ])("keeps %s eligible for a shell skill", async (_label, payload) => {
@@ -1833,6 +1842,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "x=${missing:-ok}; node -e 0",
       'x=local; sh -c "node -e 0"',
       "x=local; f() { node -e 0; }; f",
+      "x=local; f() { node -e 0; }; trap f EXIT; function trap { :; }; trap - EXIT",
+      'x=local; f() { node -e 0; }; trap f EXIT; : "${1:?missing}"; trap - EXIT',
       "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
     ])("keeps wrapped inline programs visible after an assignment (%s)", async (value) => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });

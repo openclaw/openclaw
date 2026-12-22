@@ -85,10 +85,10 @@ type ShellAttributes = ShellOptions & {
 };
 
 type FunctionAction =
+  | { expansionFailure: "required" | "nounset" }
   | {
       update: (shell: ShellAttributes, conditional: boolean, locals?: FunctionLocals) => void;
       builtin?: string;
-      parameterFailure?: "required" | "nounset";
       conditional: boolean;
     }
   | {
@@ -102,6 +102,7 @@ type FunctionAction =
   | {
       body: FunctionAction[];
       name?: string;
+      exitTrap?: boolean;
       conditional?: boolean;
       options?: ShellOptions;
       loop?: boolean;
@@ -518,8 +519,8 @@ function recordDeclaration(
 function assignmentEffect(name: string, shell: string) {
   if (
     name === "PATH" ||
-    (name === "BASH_CMDS" && shell !== "dash" && shell !== "zsh") ||
-    (name === "path" && shell !== "bash" && shell !== "dash")
+    ((name === "BASH_CMDS" || name === "BASH_ALIASES") && shell !== "dash" && shell !== "zsh") ||
+    ((name === "path" || name === "functions") && shell !== "bash" && shell !== "dash")
   ) {
     return "path";
   }
@@ -590,16 +591,33 @@ function declarationRisks(parsed: CommandArgv) {
   return { unknown, expanded };
 }
 
-function parameterFailure(node: TreeSitterNode) {
+function recordExpansionFailure(node: TreeSitterNode, calls: FunctionAction[]) {
+  if (!node.text.includes("$")) {
+    return;
+  }
   let readsParameter = false;
-  for (const part of node.descendantsOfType(["simple_expansion", "expansion"])) {
+  for (const part of node.descendantsOfType([
+    "simple_expansion",
+    "expansion",
+    "arithmetic_expansion",
+  ])) {
+    if (part.type === "arithmetic_expansion") {
+      if (/^\$\(\(\s*(?:0|[1-9]\d*)(?:\s*[-+*]\s*(?:0|[1-9]\d*))*\s*\)\)$/u.test(part.text)) {
+        continue;
+      }
+      calls.push({ expansionFailure: "required" });
+      return;
+    }
     const operator = part.childForFieldName("operator")?.text;
     if (operator === ":?" || operator === "?") {
-      return "required";
+      calls.push({ expansionFailure: "required" });
+      return;
     }
     readsParameter ||= !operator || !/^:?[+-]$/u.test(operator);
   }
-  return readsParameter ? "nounset" : undefined;
+  if (readsParameter) {
+    calls.push({ expansionFailure: "nounset" });
+  }
 }
 
 function recordStandaloneAssignment(
@@ -665,9 +683,11 @@ function recordStandaloneAssignment(
   state.assignmentContext = context;
   const wrapper = state.outerWrapper;
   const array = value?.type === "array";
+  if (!loop) {
+    recordExpansionFailure(node, calls);
+  }
   calls.push({
     conditional,
-    parameterFailure: loop ? undefined : parameterFailure(node),
     update(attributes) {
       if (prior) {
         Object.assign(context, prior);
@@ -1046,6 +1066,7 @@ function visitNode(
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
+        recordExpansionFailure(node, calls);
         let index = 0;
         while (step.argv[index] === "command" || step.argv[index] === "builtin") {
           const next = resolveCommandBuiltinTargetIndex(step.argv, index);
@@ -1066,7 +1087,7 @@ function visitNode(
           const wrapper = state.outerWrapper;
           calls.push({
             conditional,
-            parameterFailure: parameterFailure(node),
+            builtin: step.executable,
             update(shell, uncertain, locals) {
               if (wrapper && unknown) {
                 wrapper.assignment = "opaque";
@@ -1264,15 +1285,14 @@ function applyShellActions(
     }
     const { scope, loop } = frame;
     const { definitions, inspected } = scope;
-    const conditional = frame.conditional || Boolean(action.conditional);
-    if ("update" in action) {
-      if (
-        scope.traps.has("EXIT") &&
-        (action.parameterFailure === "required" ||
-          (action.parameterFailure === "nounset" && scope.nounset))
-      ) {
+    if ("expansionFailure" in action) {
+      if (scope.traps.has("EXIT") && (action.expansionFailure === "required" || scope.nounset)) {
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
+      continue;
+    }
+    const conditional = frame.conditional || Boolean(action.conditional);
+    if ("update" in action) {
       const shadowed = action.builtin !== undefined && definitions.has(action.builtin);
       action.update(scope, conditional || shadowed, (frame.enclosing ?? frame).locals);
       inspected.clear();
@@ -1287,16 +1307,17 @@ function applyShellActions(
         inspectTrap(scope, scope.traps.get("EXIT"), loop);
       }
       if (action.traps) {
+        const uncertain = conditional || (action.step && definitions.has(action.step.executable));
         const handler = action.handler ?? "";
         for (const token of action.traps) {
           const signal = token === "0" ? "EXIT" : token;
           if (!handler || handler === "-") {
-            if (!conditional) {
+            if (!uncertain) {
               scope.traps.delete(signal);
             }
           } else {
             const simple = /^[a-zA-Z_][a-zA-Z_0-9]*$/u.test(handler);
-            const target = simple && !conditional ? handler : undefined;
+            const target = simple && !uncertain ? handler : undefined;
             scope.traps.set(signal, target);
             if (signal !== "EXIT") {
               inspectTrap(scope, target, loop);
@@ -1340,6 +1361,9 @@ function applyShellActions(
     } else if (action.name) {
       const prior = conditional ? definitions.get(action.name) : undefined;
       definitions.set(action.name, { body: action.body, prior });
+      if (action.exitTrap) {
+        scope.traps.set("EXIT", conditional ? undefined : action.name);
+      }
       inspected.clear();
       for (const [signal, handler] of scope.traps) {
         if (--output.remainingNodes < 0) {
@@ -1471,6 +1495,8 @@ function walk(
       const actions: FunctionAction[] = [];
       (loop ?? state.actions).push({
         name,
+        exitTrap:
+          name === "TRAPEXIT" && normalizeExecutableToken(state.shellArgv[0] ?? "") === "zsh",
         body: actions,
         conditional,
         subshell: node.type === "subshell" || node.type === "command_substitution",
