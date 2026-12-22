@@ -51,7 +51,10 @@ import { registerGatewayCronContextTests } from "./server-cron.context.test-supp
 import { registerGatewayCronMutationAuthorityTests } from "./server-cron.mutation-lifecycle.test-support.js";
 import { createWatchedRun, runExit } from "./server-cron.process.test-support.js";
 import { registerGatewayCronPublicationTests } from "./server-cron.publication.test-support.js";
-import { registerGatewayCronQueueTests } from "./server-cron.queue.test-support.js";
+import {
+  holdFirstCronList,
+  registerGatewayCronQueueTests,
+} from "./server-cron.queue.test-support.js";
 import { registerGatewayCronSystemJobTests } from "./server-cron.system-jobs.test-support.js";
 
 type RunCronIsolatedAgentTurnMock = (params: {
@@ -354,24 +357,6 @@ const addCommandJob = createJobAdder((source) => ({
   argv: [process.execPath, "-e", source],
 }));
 const addScriptJob = createJobAdder((script) => ({ kind: "script", script }));
-
-function holdFirstCronList(service: CronServiceFixture) {
-  const entered = createDeferred();
-  const release = createDeferred();
-  const read = service.cron.list.bind(service.cron);
-  let first = true;
-  service.cron.list = async (options?: Parameters<typeof read>[0]) => {
-    if (!first) {
-      return await read(options);
-    }
-    first = false;
-    const snapshot = await read(options);
-    entered.resolve();
-    await release.promise;
-    return snapshot;
-  };
-  return { entered, release };
-}
 
 function mockCronSupervisor(...runs: ReturnType<typeof createWatchedRun>[]) {
   let nextRun = 0;
@@ -2348,6 +2333,8 @@ describe("buildGatewayCronService", () => {
   });
 
   registerGatewayCronQueueTests({
+    addScriptJob,
+    script: mocks.script,
     createCronConfig,
     loadCronService,
     withCronService,

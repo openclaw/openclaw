@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { observeCronJobCommits } from "../../test/helpers/cron/runtime-mutation.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import type { CliDeps } from "../cli/deps.js";
 import { onTimer as onCronTimer } from "../cron/service/timer.test-support.js";
 import { loadCronStore } from "../cron/store.js";
 import { cronStoreKey } from "../cron/store/key.js";
@@ -9,7 +10,11 @@ import {
   createGatewaySchedulerClock,
   createTestGatewayScheduler,
 } from "../test-utils/gateway-scheduler-clock.js";
-import type { registerGatewayCronContextTests } from "./server-cron.context.test-support.js";
+import { createLazyGatewayCronState } from "./server-cron-lazy.js";
+import type {
+  CronFixture,
+  registerGatewayCronContextTests,
+} from "./server-cron.context.test-support.js";
 
 const idleState = { queuedAtMs: undefined, runningAtMs: undefined, runningReceiptId: undefined };
 
@@ -23,11 +28,104 @@ type GatewayCronQueueTestHarness = Pick<
   | "loadConfigMock"
   | "runCronIsolatedAgentTurnMock"
 > & {
+  addScriptJob: ContextHarness["addAgentTurnJob"];
+  script: {
+    mockImplementationOnce: (
+      implementation: () => Promise<{ kind: string; stateChanged: boolean }>,
+    ) => unknown;
+  };
   loadCronService: ContextHarness["createCronService"];
   expectIsolatedRunFields: (fields: Record<string, unknown>) => unknown;
 };
 
+export function holdFirstCronList(service: CronFixture) {
+  const entered = createDeferred();
+  const release = createDeferred();
+  const read = service.cron.list.bind(service.cron);
+  let first = true;
+  service.cron.list = async (options?: Parameters<typeof read>[0]) => {
+    if (!first) {
+      return await read(options);
+    }
+    first = false;
+    const snapshot = await read(options);
+    entered.resolve();
+    await release.promise;
+    return snapshot;
+  };
+  return { entered, release };
+}
+
 export function registerGatewayCronQueueTests(h: GatewayCronQueueTestHarness) {
+  const { createCronConfig, loadCronService, addScriptJob, addAgentTurnJob } = h;
+  it.each(["run", "enqueueRun"] as const)(
+    "admits a lazy manual %s from a startup catch-up script",
+    async (operation) => {
+      vi.useFakeTimers();
+      const now = Date.parse("2026-08-14T12:00:00.000Z");
+      vi.setSystemTime(now);
+      const cfg = createCronConfig("server-cron-startup-manual");
+      cfg.agents = { entries: { main: {} } };
+      const previous = loadCronService(cfg);
+      const inner = await addAgentTurnJob(previous, "inner", "run manually", {
+        enabled: false,
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+      });
+      const outer = await addScriptJob(previous, "outer", "return {};", {
+        schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
+        delivery: { mode: "none" },
+      });
+      await previous.cron.stopAndDrain?.();
+      vi.setSystemTime(now + 120_000);
+      const lazy = createLazyGatewayCronState({
+        cfg,
+        deps: {} as CliDeps,
+        broadcast: () => {},
+        storePath: previous.storePath,
+        env: { ...process.env, OPENCLAW_SKIP_CRON: "0" },
+        scheduler: createTestGatewayScheduler(),
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      let innerCompleted = false;
+      h.script.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        const result = await lazy.cron[operation](inner.id, "force");
+        if (operation === "enqueueRun") {
+          expect(result).toMatchObject({ ok: true, enqueued: true });
+          if (!("runId" in result) || typeof result.runId !== "string") {
+            throw new Error("Expected a manual run receipt");
+          }
+          expect(await lazy.cron.waitForManualRun(result.runId, 10_000)).toBe(true);
+        } else {
+          expect(result).toMatchObject({ ok: true, ran: true });
+        }
+        innerCompleted = true;
+        return { kind: "completed", stateChanged: false };
+      });
+      const starting = lazy.cron.start();
+      try {
+        await entered.promise;
+        release.resolve();
+        await vi.waitFor(() => expect(innerCompleted).toBe(true), { timeout: 10_000 });
+        await starting;
+        await vi.waitFor(async () =>
+          expect((await lazy.cron.readJob(outer.id))?.state.lastRunStatus).toBe("ok"),
+        );
+        expect(h.runCronIsolatedAgentTurnMock).toHaveBeenCalledOnce();
+        expect(h.script).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        lazy.cron.stop();
+        await starting;
+        await lazy.cron.stopAndDrain?.();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it("does not resurrect a startup agent missing from the runtime roster", async () => {
     const startupCfg = h.createCronConfig("server-cron-agent-workspace");
     startupCfg.agents = { entries: { main: {}, yinze: {} } };

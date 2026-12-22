@@ -79,7 +79,7 @@ export async function start(state: CronServiceState): Promise<void> {
   if (state.stopped || state.lifecycleGeneration !== generation) {
     return;
   }
-  await startCronScheduler(state, skipJobIds);
+  await startCronScheduler(state, skipJobIds, false);
   if (state.stopped || state.lifecycleGeneration !== generation) {
     await stopCronScheduler(state);
     return;

@@ -7,6 +7,7 @@ import {
   createCronServiceWithStateForTest,
   setupCronServiceSuite,
 } from "./service.test-harness.js";
+import { waitForCronRunQueue } from "./service/run-queue.js";
 import { createCronServiceState, type CronServiceDeps } from "./service/state.js";
 import { onTimer, runMissedJobs } from "./service/timer.test-support.js";
 import { loadCronStore, saveCronStore } from "./store.js";
@@ -82,6 +83,7 @@ async function restartFixture(jobs: Partial<CronJob> | CronJob[]) {
   };
   try {
     await cron.start();
+    await waitForCronRunQueue(state);
     return { cron, deps, state, [Symbol.asyncDispose]: dispose };
   } catch (error) {
     await dispose();
@@ -90,6 +92,67 @@ async function restartFixture(jobs: Partial<CronJob> | CronJob[]) {
 }
 
 describe("CronService restart catch-up", () => {
+  it.each(["ok", "error"] as const)(
+    "starts before a catch-up command settles with %s",
+    async (status) => {
+      const entered = createDeferred();
+      const release = createDeferred<{ status: "ok" | "error"; error?: string }>();
+      const { store, deps } = await fixture(
+        [
+          job({
+            sessionTarget: "isolated",
+            payload: { kind: "command", argv: ["synthetic-command"] },
+            state: { nextRunAtMs: Date.now() - 60_000 },
+          }),
+        ],
+        {
+          runCommandJob: async () => {
+            entered.resolve();
+            return await release.promise;
+          },
+        },
+      );
+      const cron = new CronService(deps);
+      let started = false;
+      const starting = cron.start().then(() => {
+        started = true;
+      });
+      try {
+        await entered.promise;
+        await vi.waitFor(() => expect(started).toBe(true));
+        expect(deps.onEvent).not.toHaveBeenCalledWith(
+          expect.objectContaining({ action: "finished" }),
+        );
+        release.resolve({ status, ...(status === "error" ? { error: "synthetic failure" } : {}) });
+        await vi.waitFor(() =>
+          expect(deps.onEvent).toHaveBeenCalledWith(
+            expect.objectContaining({
+              jobId: "restart-job",
+              action: "finished",
+              status,
+              ...(status === "error" ? { error: "synthetic failure" } : {}),
+            }),
+          ),
+        );
+        expect((await loadCronStore(store.storePath)).jobs).toMatchObject([
+          {
+            id: "restart-job",
+            state: {
+              lastRunStatus: status,
+              ...(status === "error" ? { lastError: "synthetic failure" } : {}),
+            },
+          },
+        ]);
+      } finally {
+        release.resolve({ status: "ok" });
+        await starting;
+        cron.stop();
+        await cron.waitForIdle();
+        await store.cleanup();
+      }
+    },
+  );
+
   it("defers an overdue immediate event without waiting for its session turn", async () => {
     const now = Date.now();
     const entered = createDeferred<"session turn">();
@@ -148,7 +211,7 @@ describe("CronService restart catch-up", () => {
         .mockResolvedValue({ status: "ok", summary: "next occurrence" });
       const { store, deps } = await fixture([], { runCommandJob });
       const original = new CronService(deps);
-      const restarted = new CronService(deps);
+      const { cron: restarted, state } = createCronServiceWithStateForTest(deps);
       try {
         await original.start();
         const added = await original.add({
@@ -171,6 +234,7 @@ describe("CronService restart catch-up", () => {
         await original.waitForIdle();
         vi.setSystemTime(startedAt + 200_000);
         await restarted.start();
+        await waitForCronRunQueue(state);
         const expectedRuns = mode === "force" ? 2 : 1;
         expect(runCommandJob).toHaveBeenCalledTimes(expectedRuns);
         expect(restarted.getJob(added.id)?.state.nextRunAtMs).toBe(startedAt + 240_000);
@@ -178,6 +242,7 @@ describe("CronService restart catch-up", () => {
         await restarted.waitForIdle();
         vi.setSystemTime(startedAt + 240_000);
         await restarted.start();
+        await waitForCronRunQueue(state);
         expect(runCommandJob).toHaveBeenCalledTimes(expectedRuns + 1);
         expect(restarted.getJob(added.id)?.state.nextRunAtMs).toBe(startedAt + 300_000);
       } finally {
