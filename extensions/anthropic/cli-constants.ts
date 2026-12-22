@@ -64,10 +64,9 @@ export const CLAUDE_CLI_CLEAR_ENV = [
   "OTEL_TRACES_EXPORTER",
 ] as const;
 
-export const CLAUDE_CLI_DEFAULT_MODEL_REF = `${CLAUDE_CLI_BACKEND_ID}/claude-opus-5-5`;
-const CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID = CLAUDE_CLI_DEFAULT_MODEL_REF.slice(
-  CLAUDE_CLI_BACKEND_ID.length + 1,
-);
+const CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID =
+  manifest.modelIdNormalization.providers.anthropic.aliases.opus;
+export const CLAUDE_CLI_DEFAULT_MODEL_REF = `${CLAUDE_CLI_BACKEND_ID}/${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID}`;
 /** Canonical model ref routed to the Claude CLI backend by Anthropic setup. */
 export const CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_REF = `anthropic/${CLAUDE_CLI_CANONICAL_DEFAULT_MODEL_ID}`;
 /**

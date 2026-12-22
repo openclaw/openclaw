@@ -9,6 +9,8 @@ sidebarTitle: "Media understanding"
 
 OpenClaw can summarize inbound media (image/audio/video) before the reply pipeline runs, so command parsing and routing work off short text instead of raw bytes. Understanding auto-detects local tools or provider keys, or you can configure explicit models. In the OpenClaw-managed reply path, successfully described images are represented by text instead of being attached again as native images. Failed, disabled, or unselected images remain eligible for normal native image delivery; understanding errors do not block the reply.
 
+Anthropic defaults to `claude-opus-5-6` for image and PDF understanding. To pin a different version, set `agents.defaults.imageModel` and `agents.defaults.pdfModel`.
+
 Vendor plugins register capability metadata (which provider supports which media type, default model, priority). OpenClaw core owns the shared `tools.media` config, fallback order, and reply-pipeline integration.
 
 ## How it works

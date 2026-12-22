@@ -101,7 +101,19 @@ describe("anthropic provider policy public artifact", () => {
     );
   });
 
-  it.each(["claude-opus-5-6", "claude-sonnet-5-6", "opus-5.6", "sonnet-5.6"])(
+  it("preserves the pinned primary and authored cache policy across repeated config reads", () => {
+    const primary = "anthropic/claude-sonnet-5-5";
+    const current = "anthropic/claude-sonnet-5-6";
+    const defaults = apiKeyDefaults({
+      model: { primary },
+      models: { [current]: { params: { cacheRetention: "none" } } },
+    }).agents?.defaults;
+    expect(defaults?.model).toEqual({ primary });
+    expect(defaults?.models?.[current]?.params?.cacheRetention).toBe("none");
+    expect(apiKeyDefaults(defaults).agents?.defaults).toEqual(defaults);
+  });
+
+  it.each(["opus", " SONNET ", "claude-opus-5-6", "claude-sonnet-5-6", "opus-5.6", "sonnet-5.6"])(
     "offers mandatory adaptive thinking at medium effort for %s on API and CLI routes",
     (modelId) => {
       for (const provider of ["anthropic", "claude-cli"]) {

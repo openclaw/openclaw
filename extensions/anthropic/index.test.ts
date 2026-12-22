@@ -195,7 +195,7 @@ describe("anthropic provider replay hooks", () => {
       { auth: { profiles: { "anthropic:api": { provider: "anthropic", mode: "api_key" } } } },
     );
 
-    for (const id of ["opus-4-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
+    for (const id of ["opus-4-6", "sonnet-5-6", "sonnet-5-5", "sonnet-5", "sonnet-4-6"]) {
       expect(next?.agents?.defaults?.models?.[`anthropic/claude-${id}`]?.params).toMatchObject({
         cacheRetention: "short",
       });

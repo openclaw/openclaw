@@ -341,9 +341,11 @@ OpenClaw release:
 
 ## Use Claude Opus 5.6 or Sonnet 5.6
 
-Select `openclaw models set anthropic/claude-opus-5-6` or
-`openclaw models set anthropic/claude-sonnet-5-6`. New setups still default to
-Opus 5.5. The bare `opus` and `sonnet` aliases still select 5.5.
+New Anthropic API and Claude CLI setups default to Opus 5.6. The built-in
+`opus` and `sonnet` aliases select 5.6. Explicit versions and custom aliases
+stay in place. To stay on 5.5 or switch back, run
+`openclaw models set anthropic/claude-opus-5-5` or
+`openclaw models set anthropic/claude-sonnet-5-5`.
 
 <Warning>
   [Opus 5.6 requires 30-day data retention unless you qualify for zero retention](https://platform.claude.com/docs/en/models/opus-5-6/migration-guide#data-retention).
@@ -375,9 +377,7 @@ After setting up either auth route above, select the standard model ref:
 openclaw models set anthropic/claude-opus-5-5
 ```
 
-The bare `opus` alias and explicit aliases `opus-5.5` / `opus-5-5` select this model.
-Fresh API and Claude CLI setup defaults to Opus 5.5; existing version-pinned
-models and authored aliases remain unchanged.
+The explicit aliases `opus-5.5` and `opus-5-5` select this model.
 
 For Claude CLI authentication, keep the standard ref and select the CLI runtime:
 
@@ -422,10 +422,8 @@ After setting up either auth route above, select the standard model ref:
 openclaw models set anthropic/claude-sonnet-5-5
 ```
 
-The bare `sonnet` alias and explicit aliases `sonnet-5.5` / `sonnet-5-5` select
-this model. Fresh API and Claude CLI setup still defaults to Opus 5.5; select
-Sonnet 5.5 explicitly. Existing version-pinned models and authored aliases
-remain unchanged. Use `sonnet-5` to keep Sonnet 5.
+The explicit aliases `sonnet-5.5` and `sonnet-5-5` select this model.
+Use `sonnet-5` to keep Sonnet 5.
 
 For Claude CLI authentication, keep the standard ref and select the CLI runtime:
 
@@ -748,8 +746,8 @@ the shipped catalog is used unchanged.
 ## Thinking defaults
 
 Bare family aliases are rolling: `opus` currently resolves to
-`anthropic/claude-opus-5-5`, and `sonnet` resolves to
-`anthropic/claude-sonnet-5-5`. Upgrading OpenClaw can move either alias onto a
+`anthropic/claude-opus-5-6`, and `sonnet` resolves to
+`anthropic/claude-sonnet-5-6`. Upgrading OpenClaw can move either alias onto a
 newer model generation. Pin a version to opt out: `opus-5`, `sonnet-5`,
 `claude-opus-5`, `claude-sonnet-5`, and other explicit versioned selections keep
 their own model.
@@ -1092,11 +1090,12 @@ OpenClaw supports Anthropic's prompt caching feature for API-key auth.
   <Accordion title="Media understanding (image and PDF)">
     The bundled Anthropic plugin registers image and PDF understanding. OpenClaw
     auto-resolves media capabilities from the configured Anthropic auth; no
-    additional config is needed.
+    additional config is needed. The default is independent of your chat model.
+    To keep 5.5, set `agents.defaults.imageModel` and `agents.defaults.pdfModel` explicitly.
 
     | Property        | Value                 |
     | --------------- | --------------------- |
-    | Default model   | `claude-opus-5-5`       |
+    | Default model   | `claude-opus-5-6`     |
     | Supported input | Images, PDF documents |
 
     When an image or PDF is attached to a conversation, OpenClaw automatically

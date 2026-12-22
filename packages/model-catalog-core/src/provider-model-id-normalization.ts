@@ -131,7 +131,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       "opus-5.5": "claude-opus-5-5",
       "opus-5-5": "claude-opus-5-5",
       "opus-5": "claude-opus-5",
-      opus: "claude-opus-5-5",
+      opus: "claude-opus-5-6",
       "opus-4.8": "claude-opus-4-8",
       "opus-4.7": "claude-opus-4-7",
       "opus-4.6": "claude-opus-4-6",
@@ -141,7 +141,7 @@ export function normalizeBuiltInProviderModelId(provider: string, model: string)
       "sonnet-5.5": "claude-sonnet-5-5",
       "sonnet-5-5": "claude-sonnet-5-5",
       "sonnet-5": "claude-sonnet-5",
-      sonnet: "claude-sonnet-5-5",
+      sonnet: "claude-sonnet-5-6",
       "sonnet-4.6": "claude-sonnet-4-6",
     };
     const providerModel = stripSelfProviderModelPrefix(normalizedProvider, model);

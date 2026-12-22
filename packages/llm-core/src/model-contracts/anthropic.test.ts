@@ -7,7 +7,7 @@ it.each([
   ["opus", claude.resolveClaudeOpus55ModelIdentity],
 ] as const)("resolves only bounded 5.5 releases for %s", (family, resolve) => {
   const id = `claude-${family}-5-5`;
-  expect(resolve({ id: family })).toBe(id);
+  expect(resolve({ id: family })).toBe(family === "haiku" ? id : undefined);
   expect(resolve({ id: `${family}-5.5` })).toBe(id);
   expect(resolve({ id: `anthropic/${id}-20260101` })).toBe(`${id}-20260101`);
   expect(resolve({ id: `${id}0` })).toBeUndefined();
@@ -90,6 +90,8 @@ it.each([
 });
 
 it.each([
+  "opus",
+  "anthropic/sonnet",
   "opus-5.6",
   "sonnet-5-6",
   "global.anthropic.claude-opus-5-6",
@@ -101,6 +103,7 @@ it.each([
     );
     expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
     expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
+    expect(claude.supportsClaudeFastMode(ref)).toBe(false);
     expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
     expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
     expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
