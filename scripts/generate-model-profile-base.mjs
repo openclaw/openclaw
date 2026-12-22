@@ -317,6 +317,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-haiku-5-5" } },
   ],
   [
+    "ANTHROPIC_OPUS_SONNET_56",
+    "extensions/anthropic/model-profiles/opus-sonnet-5-6.yml",
+    { selector: { classId: "openclaw:anthropic-opus-sonnet-5-6" } },
+  ],
+  [
     "ANTHROPIC_OPUS_SONNET_5",
     "extensions/anthropic/model-profiles/opus-sonnet-5.yml",
     { selector: { classId: "openclaw:anthropic-opus-sonnet-5" } },
@@ -419,6 +424,11 @@ const profileSources = /** @type {const} */ ([
     "KIMI_K3_1_PRO",
     "extensions/kimi-coding/model-profiles/k3-1-pro.yml",
     { provider: "kimi", model: ["k3.1-pro", "k3.1-pro-highspeed"], scope: "catalog" },
+  ],
+  [
+    "KIMI_K3_2_FLASH",
+    "extensions/kimi-coding/model-profiles/k3-2-flash.yml",
+    { provider: "kimi", model: "k3.2-flash", scope: "catalog" },
   ],
   [
     "KIMI_CODING",

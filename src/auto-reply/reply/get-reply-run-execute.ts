@@ -72,6 +72,7 @@ import {
   resolvePersonalReminderOrigin,
 } from "./personal-reminder-origin.js";
 import {
+  canOfferLogs,
   prepareProviderFailurePayload,
   type ProviderNoticeOptions,
 } from "./provider-failure-payload.js";
@@ -226,18 +227,16 @@ export async function executePreparedReplyRun(
     ctx.CommandInterpretationSuppressed !== true &&
     !isRoomEvent &&
     !opts?.scheduledAutomation &&
-    (!inputProvenance || inputProvenance.kind === "external_user") &&
-    preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
+    (!inputProvenance || inputProvenance.kind === "external_user");
+  const canChangeModel =
+    sourceCanRecoverHere && preparedSessionState.sessionEntry?.modelSelectionLocked !== true;
   const authority = opts?.operatorAuthority;
-  // Channel command permission is not Settings access. Require a linked Gateway
-  // admin in their own direct reply, and leave the Control UI's checks in place.
+  // Channel command permission alone does not establish access to the Control UI.
+  const canViewLogs = sourceCanRecoverHere && canOfferLogs(authority, replyRoute.chatType);
   const canOfferFallbackSetting =
-    sourceCanRecoverHere &&
-    replyRoute.chatType === "direct" &&
+    canChangeModel &&
+    canViewLogs &&
     authority?.grant.owner === true &&
-    authority.canonicalIdentity !== null &&
-    authority.channelRecoverySource !== undefined &&
-    !authority.participationCeiling &&
     !fallbackSelection.hasSessionModelOverride &&
     !opts?.modelOverride &&
     !isSubagentSessionKey(sessionKey) &&
@@ -246,13 +245,13 @@ export async function executePreparedReplyRun(
     ? {
         cfg,
         channel: noticeChannel,
+        canViewLogs,
         askGatewayOwnerOnAuth:
-          !sourceCanRecoverHere &&
-          (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
+          !canChangeModel && (replyRoute.chatType === "group" || replyRoute.chatType === "channel")
             ? true
             : undefined,
         allowedRecovery:
-          sourceCanRecoverHere &&
+          canChangeModel &&
           ctx.CommandAuthorized === true &&
           command.isAuthorizedSender &&
           shouldHandleTextCommands({ cfg, surface: noticeChannel })

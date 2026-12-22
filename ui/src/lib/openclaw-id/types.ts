@@ -14,7 +14,14 @@ export type OpenClawIdStatusResult = {
   protocol?: { active: "v1" | "v2" | null; offered: "v1" | "v2" };
   pendingSetup?: { hostname: string; bindingDigest: string } | null;
   upgrade?: {
-    state: "available" | "preparing" | "confirmed" | "switching" | "retiring" | "failed";
+    state:
+      | "available"
+      | "unavailable"
+      | "preparing"
+      | "confirmed"
+      | "switching"
+      | "retiring"
+      | "failed";
     hostname: string;
     members?: { accountId: string; label: string; role: string | null }[];
     impact: {

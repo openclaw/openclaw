@@ -13,6 +13,7 @@ import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
+import { isDelegatedCliSession } from "../agents/command/attempt-sandbox-cli-admission.js";
 import {
   prepareConversationCapabilityProfile,
   resolveConversationQuestionInputMode,
@@ -103,6 +104,7 @@ export async function resolveGatewayScopedTools(
   > & {
     cfg: OpenClawConfig;
     preparedSessionWorkspaceDir?: string;
+    nativeWebSearch?: OpenClawSharedToolsOptions["nativeWebSearch"];
     messageActionTurnCapability?: string;
     memoryAudience?: MemoryAudience;
     getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
@@ -213,6 +215,10 @@ export async function resolveGatewayScopedTools(
     classificationAgentId: policyAgentId,
   });
   const sandboxed = sandboxRuntime.sandboxed;
+  const blocksHostSearch =
+    params.nativeWebSearch &&
+    (sandboxRuntime.sandboxRequired ||
+      (sandboxed && isDelegatedCliSession(params.sessionKey, params.spawnedBy)));
   const sandbox = params.preparedSandbox?.enabled ? params.preparedSandbox : undefined;
   const preparedSandboxPolicy = sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined;
   const sessionControlAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
@@ -361,6 +367,8 @@ export async function resolveGatewayScopedTools(
     modelProvider: params.modelProvider,
     modelId: params.modelId,
     webSearchModelSelection: params.webSearchModelSelection,
+    webSearchEnabled: !params.webSearchDisabled,
+    nativeWebSearch: blocksHostSearch ? undefined : params.nativeWebSearch,
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,

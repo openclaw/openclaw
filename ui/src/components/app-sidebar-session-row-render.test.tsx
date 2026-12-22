@@ -449,7 +449,7 @@ it("keeps the rendered preview slot after caching without restoring live run aut
   }));
   host.sidebarSnapshot = parseSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [cached] });
   expect(host.sidebarSnapshot).not.toBeNull();
-  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!, session.key);
+  const restored = restoreSnapshotSession(host.sidebarSnapshot!.pinnedSessions[0]!);
   setCurrent(restored);
   update();
   expect(dom.text(".sidebar-recent-session__subtitle")).toBe("The report is ready for review.");
@@ -503,16 +503,13 @@ it.each([
     });
     const open = vi.fn();
     host.onOpenNewSession = open;
-    const row = restoreSnapshotSession(
-      {
-        key: "agent:main:cached",
-        label: "Cached session",
-        pinned: false,
-        isChild: false,
-        children: [],
-      },
-      "",
-    );
+    const row = restoreSnapshotSession({
+      key: "agent:main:cached",
+      label: "Cached session",
+      pinned: false,
+      isChild: false,
+      children: [],
+    });
     mountObservedHost(host, container, (observedHost) => (
       <>
         <SidebarNewSessionAction host={observedHost} class="sidebar-new-session" />
@@ -552,7 +549,7 @@ it("keeps a restored pin's badges after roster handoff until its own descriptor 
     },
   };
   host.restoreSidebarSnapshot({ ...emptySnapshot, pinnedSessions: [saved] });
-  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved, saved.key));
+  const [current, setCurrent] = createSignal(restoreSnapshotSession(saved));
   const update = mountObservedHost(host, container, (observedHost) => (
     <SessionTree host={observedHost} session={current()} />
   ));

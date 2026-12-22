@@ -77,7 +77,7 @@ Select **+** beside the composer for attachments and session capabilities. Chat 
 
 #### Compress to fit
 
-When a video exceeds the attachment limit or remaining batch budget, select **Compress to fit** to prepare a smaller copy on your device. Nothing uploads until you send. The copy keeps the displayed orientation, limits the longest edge to 1920 pixels and the frame rate to 30 fps, and must fit the per-file and batch limits. The original file is never changed. On failure, the card offers **Retry compression**; removing the file cancels preparation. If it still fails, trim the video, choose a smaller file, or try another browser.
+For videos exceeding either limit, choose **Compress to fit**. The local copy preserves orientation, capped at 1920 pixels on the longest edge and 30 fps. File and remaining batch limits apply. Nothing uploads until you send. Remove the file to cancel. If **Retry compression** fails, trim the video, choose a smaller file or switch browsers.
 
 #### Video preparation compatibility
 
@@ -142,16 +142,16 @@ When the provider reports a prompt cache lifetime, the Usage table shows **Promp
 
 ### Send a recording
 
-Drop WAV or MP3 files into Chat or New Session to send sound, even with Labs off. If the destination can’t accept audio or uploads exceed 16 MiB combined, [ordinary file handling](/nodes/audio) applies to the whole batch.
+Look for **Audio input** in the model picker. Support varies by connection. Drop WAV or MP3 files in Chat or New Session, even with Labs off. Unsupported destinations or uploads totaling over 16 MiB use [ordinary file handling](/nodes/audio) for the whole batch.
 
-**Settings → Labs → Audio recordings** controls only the microphone. It’s off by default. When enabled:
+**Settings → Labs → Audio recordings** affects only the microphone (off by default). When enabled:
 
-- **Record audio** captures a clip. Press **Send** while recording, stop to review, or **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
-- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including in remote workspaces and device folders.
+- **Record audio** captures a clip. **Send** while recording, stop to review, or press **Escape** to discard. Switching destinations keeps your draft. Plugins can’t redirect recordings. After a restart, resend if Chat can’t verify the original model and account.
+- **Dictation** (or **Dictate**) produces editable text when audio input or uploads are unavailable, including remote workspaces and device folders.
 
 The model gets sound and typed text, not captions. Choose a transcriber in **Settings → Talk → Voice notes**. **Automatic** can use a ready local transcriber. Clips over 8 MiB or five minutes show a seek bar instead of a waveform.
 
-Messages with recordings share a 16 MiB audio limit. Smaller attachment limits still apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
+Recordings share 16 MiB per message. Lower provider and attachment limits apply. History includes the newest clips that fit and marks omissions. Unconfirmed mic clips stay playable but won’t accompany later messages, even after a crash.
 
 ### Voice dictation
 
@@ -216,7 +216,7 @@ Choose **View → Inline command trail (this browser)** in the session menu to s
 
 - When a reply fails, the transcript shows a short notice where the reply would appear; partial replies are kept. Identical consecutive failures share one notice with a count.
 - A recovery card explains what stopped the reply and offers the applicable actions: **Try again** (continues without replaying the prompt), **Choose another model**, **Open Models** (opens Models settings for that provider; it does not sign in or change credentials), or **Check status**. Unrecognized failures show the provider's redacted error while live.
-- When a provider reports a reset time, the card offers **Try at [time]**. Keep the chat open to retry once then; **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching to an eligible model on another provider offers **Continue**.
+- Keep chat open to retry your message once at the provider’s reset time. **Cancel**, **Stop**, Escape, or `/stop` cancels. Switching models cancels the timer; on another provider, choose **Continue**.
 - Error banners offer **Copy error** and, when useful, **Details**.
 - While Codex waits for the previous turn to close, chat shows a busy status; if the wait times out, continue in the same chat. Use **Copy as markdown** on your message to copy the text without resending it.
 - If the conversation changes before your message runs, select **Refresh** to load the new history without losing your draft, then send again.
@@ -280,7 +280,7 @@ Include a short `accTitle` and a plain-language `accDescr` (one-line `accDescr: 
 
 Click the diagram, or press **Enter** or **Space**, to open the zoomable viewer. **Diagram options** switches to source or **Expand diagram**; the copy button copies the Mermaid source. Diagrams are rendered by Pele, so layout can differ from Mermaid.js. Rendering starts when the fence closes. Invalid or overly complex diagrams keep their source with an error. Diagram source cannot run scripts, load external images, or add CSS.
 
-If the renderer fails to load or times out, reload the dashboard and check proxy authentication. The page fetches `assets/pele.min-*.js` and `assets/frame-*.js` with its normal cookies, including under `gateway.controlUi.basePath`; check the browser Network panel for those requests being blocked or redirected to a login page. With a custom `gateway.controlUi.root` or dev server whose `index.html` does not declare the renderer script hashes, the scripts load from an isolated frame without `SameSite=Lax` or `SameSite=Strict` cookies, so a cookie-authenticated proxy must allow those two static assets without cookies.
+For renderer failures or timeouts, reload and check proxy authentication. Check the Network panel for blocked requests or login redirects on `assets/pele.min-*.js` and `assets/frame-*.js`. Both normally use page cookies, including under `gateway.controlUi.basePath`. If a custom `gateway.controlUi.root` or dev server omits renderer hashes from `index.html`, an isolated frame loads both without `SameSite=Lax` or `SameSite=Strict` cookies. Allow cookie-free access to those two assets.
 
 <a id="source-previews-and-copying-code" />
 
@@ -419,6 +419,8 @@ The header's **Panels** control opens session tools such as Files, Terminal, Bro
 ### Session details
 
 **Details** groups environment, context, people, pull requests, subagents, automations, outputs, and task progress. On wide panes it docks automatically as a right column; on narrow ones select **Details** for an overlay, or on mobile tap the conversation title. Closing it explicitly keeps it closed for that conversation.
+
+On desktop, **Participants** keeps the people list and profile links together. When at least two signed-in people have sent messages, hover over or select the message bubble to see their recorded counts, highest first. The total includes your messages and excludes agent replies. Older sessions may have incomplete counts. The bubble stays hidden when the participant list is incomplete.
 
 Task progress cards show the current step. The options menu offers **Refresh task progress**, **Hide this card**, and **Don’t show task progress again**; toggle **Show task progress cards** in **Settings → Appearance → Chat**. Hiding a card does not stop work or delete saved progress. See [Task progress cards](/tools/progress-card#where-the-card-appears).
 
