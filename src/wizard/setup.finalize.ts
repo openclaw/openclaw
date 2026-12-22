@@ -934,7 +934,7 @@ export async function finalizeSetupWizard(
                         basePath: undefined,
                         tlsEnabled: nextConfig.gateway?.tls?.enabled === true,
                       }).wsUrl
-                    : displayLinks.wsUrl,
+                    : probeLinks.wsUrl,
                   ...(settings.authMode === "token" && settings.gatewayToken
                     ? { token: settings.gatewayToken }
                     : {}),
