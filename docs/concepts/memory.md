@@ -139,7 +139,9 @@ Use **Import memory → From past sessions** or [`openclaw memory session-backfi
 
 ## Existing Dreaming data
 
-Dreaming is removed after stable `2026.12.15` and beta `2026.12.18-beta.1`. Those versions and earlier ones still support it. Their guides:
+Dreaming is removed from builds that include the retirement change. Builds that
+do not include that change still support it. Guides for the last stable and
+beta builds that include Dreaming:
 
 - Dreaming: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/concepts/dreaming.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/concepts/dreaming.md).
 - Configuration: [stable](https://github.com/openclaw/openclaw/blob/v2026.12.15/docs/reference/memory-config.md) or [beta](https://github.com/openclaw/openclaw/blob/v2026.12.18-beta.1/docs/reference/memory-config.md).
