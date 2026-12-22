@@ -147,11 +147,11 @@ export function snapshotSections(
       return [
         {
           ...section,
-          totalRowCount: section.totalRowCount - hiddenIncognitoCount,
+          totalRowCount:
+            section.totalRowCount - hiddenIncognitoCount - (section.rows.length - rows.length),
           rows,
           ...(rows.length !== section.rows.length
             ? {
-                totalRowCount: rows.length,
                 visibleRowCount: Math.min(section.visibleRowCount, rows.length),
                 collapsedVisibleRowCount: Math.min(section.collapsedVisibleRowCount, rows.length),
               }

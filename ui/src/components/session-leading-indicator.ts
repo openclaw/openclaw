@@ -13,11 +13,12 @@ export function resolveSessionYieldWaitLabel(reasons: SidebarRecentSession["yiel
       : undefined;
 }
 
-export function showsSessionActivity(row: SidebarRecentSession) {
+export function showsSessionActivity(row: SidebarRecentSession): boolean {
   return Boolean(
     row.isRunVisuallyActive ||
     rowDemandsVisibility(row, RowVisibilityReason.ActiveRun) ||
-    resolveSessionYieldWaitLabel(row.yieldWaitReasons),
+    resolveSessionYieldWaitLabel(row.yieldWaitReasons) ||
+    row.children.some(showsSessionActivity),
   );
 }
 

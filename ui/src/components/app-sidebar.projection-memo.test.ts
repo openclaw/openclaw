@@ -939,8 +939,11 @@ describe("sidebar projection memo", () => {
     expect(dot()).toBeNull();
     publish([{ ...chat, yieldWaitReasons: ["background-command"] }, peer]);
     await vi.waitFor(() => expect(dot()).not.toBeNull());
+    const toggle = other.querySelector(".sidebar-session-group-toggle");
+    expect(toggle?.getAttribute("aria-description")).toBe("Active run");
     publish([chat, peer]);
     await vi.waitFor(() => expect(dot()).toBeNull());
+    expect(toggle?.hasAttribute("aria-description")).toBe(false);
   });
 
   it("shares one cached row graph between navigation, geometry and badge consumers", async () => {

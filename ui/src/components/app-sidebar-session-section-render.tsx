@@ -327,6 +327,14 @@ function SessionSection(params: {
                   class="sidebar-session-group-toggle"
                   aria-expanded={collapsed() ? "false" : "true"}
                   aria-label={label()}
+                  aria-description={
+                    [
+                      collapsedRunningDot() && t("sessionsView.activeRun"),
+                      collapsedAttentionDot() && t("sessionsView.attentionRequired"),
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || undefined
+                  }
                   title={section().project?.path ?? undefined}
                   onClick={toggle}
                 >
