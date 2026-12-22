@@ -111,21 +111,24 @@ suite.define(() => {
           expect(ordered[index]!.left).toBeGreaterThanOrEqual(ordered[index - 1]!.right);
         }
         const otherToggle = otherSection.locator(".sidebar-session-group-toggle");
-        await otherToggle.focus();
-        await page.keyboard.press("Enter");
-        await otherSection.locator('[data-session-key="agent:main:sidebar-running"]').waitFor();
-        await otherSection.locator('[data-session-key="agent:main:sidebar-attention"]').waitFor();
-        await otherToggle.click();
+        const more = otherSection.getByRole("button", { name: "Show more", exact: true });
         for (const indicator of ["running", "attention"]) {
           await otherStatus.locator(`.sidebar-session-group-${indicator}`).click();
           await expect.poll(() => otherToggle.getAttribute("aria-expanded")).toBe("true");
-          await expect
-            .poll(() =>
-              otherSection.locator(`[data-session-key="agent:main:sidebar-${indicator}"]`).count(),
-            )
-            .toBe(1);
+          await more.locator(`.sidebar-session-group-${indicator}`).waitFor();
           await otherToggle.click();
         }
+        await otherToggle.focus();
+        await page.keyboard.press("Enter");
+        await more.locator(".sidebar-session-group-running").waitFor();
+        await more.locator(".sidebar-session-group-attention").waitFor();
+        await more.focus();
+        await page.keyboard.press("Enter");
+        for (const id of ["running", "attention"]) {
+          await otherSection.locator(`[data-session-key="agent:main:sidebar-${id}"]`).waitFor();
+        }
+        await otherSection.getByRole("button", { name: "Collapse", exact: true }).click();
+        await more.locator(".sidebar-session-group-running").waitFor();
       },
     );
   }, 120_000);

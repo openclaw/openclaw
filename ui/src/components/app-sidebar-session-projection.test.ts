@@ -256,21 +256,26 @@ it("continues native Other on scroll only with grouping set to none", () => {
   ]);
 });
 
-it("keeps status rows and a later selected chat visible when Other expands", () => {
+it.each([false, true])("signals hidden work without changing page order (peer: %s)", (peer) => {
   const rows = [
-    ...Array.from({ length: 15 }, (_, i) => sessionRow(`ordinary-${i}`)),
-    runningRow(),
+    ...Array.from({ length: 15 }, (_, i) => sessionRow(`chat-${i}`)),
+    sessionRow("running"),
     sessionRow("selected"),
-    sessionRow("peer", { category: "Planning" }),
   ];
+  if (peer) {
+    rows.push(sessionRow("peer", { category: "Team" }));
+  }
   const route = markSidebarRoute("selected", "selected");
-  project(rows, { route, collapsedSections: new Set(["ungrouped"]) });
-  const other = project(rows, { route }).sections.find((section) => section.id === "ungrouped");
-  expect(other?.rows.map((row) => row.key)).toEqual([
-    ...rows.slice(0, 13).map((row) => row.key),
-    "running",
-    "selected",
-  ]);
+  const other = () =>
+    project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+  const before = other();
+  expect(before?.renderHeader).toBe(peer);
+  expect(before?.hiddenRunning).toBe(false);
+  rows[15] = runningRow({ workSession: true });
+  const after = other();
+  expect(after?.hiddenRunning).toBe(true);
+  expect(after?.rows.map((r) => r.key)).toEqual(before?.rows.map((r) => r.key));
+  expect(after?.rows.at(-1)?.key).toBe("selected");
 });
 
 it("retains unloaded group destinations until the session list establishes their contents", () => {
