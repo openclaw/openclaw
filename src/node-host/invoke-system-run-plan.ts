@@ -3,8 +3,13 @@ import {
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
+import type { ExecAllowlistEntry } from "../infra/exec-approvals.types.js";
 import {
+  buildCwdBoundHashedArgPattern,
+  isInstalledGitShell,
   isPosixScriptShell,
+  isShellApplet,
+  isVerifiedShellApplet,
   realpathForExec,
   resolveCommandResolutionFromArgv,
   resolveExternalLauncher,
@@ -150,8 +155,14 @@ export async function hardenApprovedExecutionPaths(params: {
     return hardened;
   }
 
-  const pinnedExecutable =
-    resolution?.execution.resolvedRealPath ?? resolution?.execution.resolvedPath;
+  const execution = resolution?.execution;
+  const applet = execution && isShellApplet(execution);
+  if (applet && !(await isVerifiedShellApplet(execution))) {
+    return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+  }
+  const pinnedExecutable = applet
+    ? execution.resolvedPath
+    : (execution?.resolvedRealPath ?? execution?.resolvedPath);
   if (!pinnedExecutable) {
     return {
       ok: false,
@@ -175,6 +186,7 @@ export async function buildSystemRunApprovalPlan(
     sessionKey?: unknown;
   },
   bindApproval = true,
+  allowlist: readonly ExecAllowlistEntry[] = [],
 ): Promise<{ ok: true; plan: SystemRunApprovalPlan } | SystemRunBindingFailure> {
   const command = resolveSystemRunCommandRequest({
     command: params.command,
@@ -228,15 +240,28 @@ export async function buildSystemRunApprovalPlan(
   }
   if (mutableFileOperand.snapshot && command.shellPayload === null) {
     const { argv, launchers } = unwrapArgvForMutableOperand(hardening.argv);
-    if (launchers.length && isPosixScriptShell(argv[0] ?? "")) {
+    if (isPosixScriptShell(argv[0] ?? "")) {
       for (const name of [...launchers, argv[0] ?? ""]) {
-        const { resolvedPath } = await resolveExternalLauncher([name], {
+        const execution = await resolveExternalLauncher([name], {
           cwd: hardening.cwd,
           shellCommand: false,
         });
-        if (!resolvedPath || (await pathLooksMutableForShellPayload(resolvedPath))) {
-          return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
+        const { resolvedPath } = execution;
+        if (resolvedPath && !(await pathLooksMutableForShellPayload(resolvedPath))) {
+          continue;
         }
+        if (!launchers.length && resolvedPath && hardening.cwd) {
+          if (await isInstalledGitShell(execution)) {
+            continue;
+          }
+          const hash = buildCwdBoundHashedArgPattern(argv, hardening.cwd, process.platform);
+          if (
+            allowlist.some((entry) => entry.pattern === resolvedPath && entry.argPattern === hash)
+          ) {
+            continue;
+          }
+        }
+        return { ok: false, message: APPROVAL_UNBOUND_LAUNCHER_MESSAGE };
       }
     }
   }

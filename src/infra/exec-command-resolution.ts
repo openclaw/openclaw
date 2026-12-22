@@ -7,6 +7,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import { hasErrnoCode } from "./errno.js";
 import { compileExecAllowlistPattern } from "./exec-allowlist-pattern.js";
 import type { ExecAllowlistEntry } from "./exec-approvals.types.js";
+import { isTrustedSafeBinPath } from "./exec-safe-bin-trust.js";
 import {
   extractBindableShellWrapperInlineCommand,
   normalizeExecutableToken,
@@ -18,6 +19,7 @@ import {
   resolveExecutablePathAsync as resolveExecutableCandidatePath,
   resolveExecutablePathCandidate,
 } from "./executable-path.js";
+import { getWindowsProgramFilesRoots } from "./windows-install-roots.js";
 
 export type ExecutableResolution = {
   kind: "executable";
@@ -123,6 +125,52 @@ export function isShellApplet(execution: ExecutableResolution): boolean {
     resolvedPath !== resolvedRealPath &&
     unwrapKnownShellMultiplexerInvocation([resolvedRealPath, resolvedPath]).kind === "unwrapped",
   );
+}
+
+export async function isVerifiedShellApplet(execution: ExecutableResolution): Promise<boolean> {
+  return Boolean(
+    isShellApplet(execution) &&
+    execution.resolvedPath &&
+    execution.resolvedRealPath &&
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedPath })) &&
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })),
+  );
+}
+
+export async function isInstalledGitShell(
+  execution: ExecutableResolution | undefined,
+): Promise<boolean> {
+  if (process.platform !== "win32" || !execution?.resolvedPath || !execution.resolvedRealPath) {
+    return false;
+  }
+  const invoked = execution.resolvedPath.toLowerCase();
+  const shell = path.basename(invoked);
+  if (
+    (shell !== "bash.exe" && shell !== "sh.exe") ||
+    invoked !== execution.resolvedRealPath.toLowerCase()
+  ) {
+    return false;
+  }
+  for (const root of getWindowsProgramFilesRoots()) {
+    const git = path.join(root, "Git");
+    const runtime = path.join(git, "usr", "bin", shell);
+    if (
+      invoked === path.join(git, "bin", shell).toLowerCase() ||
+      invoked === runtime.toLowerCase()
+    ) {
+      for (const file of [
+        runtime,
+        path.join(git, "usr", "bin", "bash.exe"),
+        path.join(git, "cmd", "git.exe"),
+      ]) {
+        if ((await resolveExecutableRealPath(file))?.toLowerCase() !== file.toLowerCase()) {
+          return false;
+        }
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 function unresolvedLauncher(

@@ -4,6 +4,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildCwdBoundHashedArgPattern } from "../infra/exec-command-resolution.js";
 import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
 import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
@@ -675,10 +676,23 @@ describe("hardenApprovedExecutionPaths", () => {
         ok: false,
         message: expect.stringMatching(/ambiguous.*absolute executable path.*working directory/i),
       });
-      expect(
-        (await buildSystemRunApprovalPlan({ command: [path.join(cwd, "sub/sh"), "./job.sh"], cwd }))
-          .ok,
-      ).toBe(true);
+      const pattern = fs.realpathSync(path.join(cwd, "sub/sh"));
+      for (const args of [["./job.sh"], ["-", "-i", "report"], ["-", "-i", "", "report"]]) {
+        const command = [pattern, ...args];
+        const exact = [{ pattern, argPattern: buildCwdBoundHashedArgPattern(command, cwd) }];
+        expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/launcher/i),
+        });
+        expect(await buildSystemRunApprovalPlan({ command, cwd }, true, exact)).toMatchObject({
+          ok: true,
+          plan: { mutableFileOperand: { argvIndex: args.length === 1 ? 1 : 2 } },
+        });
+        expect(
+          (await buildSystemRunApprovalPlan({ command: [...command, "other"], cwd }, true, exact))
+            .ok,
+        ).toBe(false);
+      }
       for (const options of [[], ["--"]]) {
         const command = ["env", ...options, "LANG=C", "/bin/sh", "./job.sh"];
         expect(await buildSystemRunApprovalPlan({ command, cwd })).toMatchObject({

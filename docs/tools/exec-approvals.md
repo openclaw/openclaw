@@ -341,22 +341,25 @@ In allowlist mode:
   `NO_COLOR`, and `FORCE_COLOR`.
 
 `allow-always` can unwrap `env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout` and
-BusyBox/Toybox shell applets. Approve each non-system wrapper that runs by exact path.
-After `-` or `--`, the selected script needs its own permission. Some forms, including
-`sh - -x report` and blank arguments, allow only **Allow once** or **Deny**.
+BusyBox/Toybox shell applets. Approve non-system wrappers by exact path.
+After `-` or `--`, only the selected script counts. Commands like `sh - -x report`
+or those with blank arguments may offer only **Allow once** or **Deny**.
 
-After an upgrade, unattended jobs can stop even though rules stay saved.
-If OpenClaw cannot verify a POSIX interpreter such as a private Bash installation,
-approve its exact executable, arguments and working directory separately.
+Upgrades can stop unattended jobs without deleting rules. For an unverified
+interpreter such as a private Bash installation, separately approve the exact
+executable, arguments and working directory.
 
-Linux node login startup can change directories, affecting relative launchers, `PATH`
-lookups, scripts after `-` or `--` and names like `./-x`. Use verified absolute launcher
-and script paths (which can change `$0`) or run directly with an explicit working
-directory to skip login startup.
+Linux node login startup can change directories, affecting relative launchers,
+`PATH` lookups, scripts after `-` or `--` and `./-x`. Even absolute paths can fail
+preparation through `exec` with `host=node`, which sends shell text.
 
-For `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx`, the entry is for the package manager itself.
-**Always allow here** saves the full arguments. A manual path-only entry for `npx` gives broad access: it can run any
-package.
+For direct integrations, verify both paths. Send `command: ["/bin/sh", "-", "/work/-x", "report"]`
+and `cwd: "/work"` to `system.run.prepare`. Follow normal approval and pass the
+returned plan to `system.run`. Direct invocation skips login startup.
+Absolute script paths can change `$0`.
+
+Entries for `npx`, `npm exec`, `pnpm exec|dlx|node`, `yarn exec|dlx`, and `bunx` cover the package manager.
+**Always allow here** saves all arguments. A path-only `npx` entry allows any package.
 
 If you allowlist interpreters such as `python3` or `node`, also set `tools.exec.strictInlineEval=true`.
 
@@ -462,9 +465,8 @@ In `mode=auto`, some commands always go to a human instead of the reviewer:
 
 Interactive shells (`-i`, `--interactive`, `-ic`) are rejected.
 
-For remote commands, the device checks the main executable and one script for changes while you decide.
-It can miss changes to programs inside a wrapper. If the wrapper hides the script, the device can refuse
-the command before you get a prompt.
+During approval, nodes check the main executable and one script for changes.
+Wrappers can hide other programs. If they hide the script, nodes can refuse before prompting.
 
 ## MCP tool grants
 

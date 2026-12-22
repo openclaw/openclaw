@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { withMockedPlatform } from "../test-utils/vitest-spies.js";
 import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
@@ -19,6 +20,60 @@ import {
   resolveSafeBins,
 } from "./exec-approvals.js";
 import { buildCwdBoundHashedArgPattern, matchAllowlist } from "./exec-command-resolution.js";
+import * as windowsInstallRoots from "./windows-install-roots.js";
+
+it("preserves script grants for physical installed Git for Windows shells", async () => {
+  const root = makeExecApprovalsTempDir();
+  const git = path.join(root, "Git");
+  const runtime = path.join(git, "usr", "bin");
+  const bin = path.join(git, "bin");
+  const cmd = path.join(git, "cmd");
+  for (const dir of [runtime, bin, cmd]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+  const script = path.join(root, "job.sh");
+  const shells = ["bash.exe", "sh.exe"].flatMap((name) => [
+    path.join(runtime, name),
+    path.join(bin, name),
+  ]);
+  const substitute = path.join(root, "sh.exe");
+  for (const file of [path.join(cmd, "git.exe"), script, ...shells, substitute]) {
+    fs.writeFileSync(file, "", { mode: 0o755 });
+  }
+  const rule = {
+    pattern: script,
+    argPattern: buildCwdBoundHashedArgPattern([script, "report"], root, "win32"),
+    source: "allow-always" as const,
+  };
+  using roots = vi.spyOn(windowsInstallRoots, "getWindowsProgramFilesRoots");
+  roots.mockReturnValue([root]);
+  await withMockedPlatform("win32", async () => {
+    for (const shell of [...shells, substitute]) {
+      const argv = [shell, script, "report"];
+      const execution = makeMockExecutableResolution({
+        rawExecutable: shell,
+        resolvedPath: shell,
+        resolvedRealPath: fs.realpathSync(shell),
+        executableName: path.basename(shell),
+      });
+      const segments = [
+        { raw: argv.join(" "), argv, resolution: makeMockCommandResolution({ execution }) },
+      ];
+      const context = { cwd: root, platform: "win32", safeBins: new Set<string>() };
+      const allowed = shell !== substitute;
+      const decision = await resolveAllowAlwaysPersistenceDecision({ ...context, segments });
+      expect(decision.kind === "patterns" ? decision.patterns : [], shell).toEqual(
+        allowed ? [{ pattern: rule.pattern, argPattern: rule.argPattern }] : [],
+      );
+      const result = await evaluateExecAllowlist({
+        ...context,
+        analysis: { ok: true, segments },
+        allowlist: [rule],
+      });
+      expect(result.allowlistSatisfied, shell).toBe(allowed);
+    }
+  });
+});
 
 it("offers only one-shot approval for an agent literally named default", async () => {
   const decision = await resolveAllowAlwaysPersistenceDecision({
@@ -923,15 +978,33 @@ it.each([
   await f.expectAllowed(expanded, [{ pattern: touch }], expected);
 });
 
+it.skipIf(process.platform === "win32")(
+  "does not authorize a different physical target by its shell applet link",
+  async () => {
+    const f = fixture();
+    const link = path.join(f.dir, "sh");
+    fs.symlinkSync(f.exe("busybox"), link);
+    const script = f.write("job.sh");
+    const argv = [link, "./job.sh", "", "report"];
+    const analysis = await f.analyze(argv);
+    for (const grant of [
+      { pattern: link, argPattern: f.hash(argv) },
+      { pattern: script, argPattern: f.hash([script, "", "report"]) },
+    ]) {
+      expect(await f.allowed(analysis, [grant])).toBe(false);
+      await f.reject(`${link} ./job.sh '' report`, [grant]);
+    }
+  },
+);
+
 it("keeps generated positional carrier patterns bound to the carried argv", async () => {
   if (process.platform === "win32") {
     return;
   }
-  const f = fixture();
+  const f = fixture(true);
   const touch = f.exe("touch");
-  f.exe("sh");
   const marker = path.join(f.dir, "marker");
-  const analysis = await f.analyze(["sh", "-c", '$0 "$@"', "touch", marker], "linux");
+  const analysis = await f.analyze(["/bin/sh", "-c", '$0 "$@"', "touch", marker], "linux");
   const entries = await f.patterns(analysis, "linux");
   expect(entries).toEqual([{ pattern: touch, argPattern: f.hash([touch, marker], "linux") }]);
   expect(await f.allowed(analysis, [...entries], "linux")).toBe(true);
@@ -943,6 +1016,32 @@ it("keeps generated positional carrier patterns bound to the carried argv", asyn
   const partial = await f.analyze(["sh", "-c", '$0 "$1"', "touch", marker], "linux");
   expect(await f.patterns(partial, "linux")).toEqual([]);
 });
+
+it.skipIf(process.platform === "win32")(
+  "keeps a positional script grant on a verified receiver with the complete tail",
+  async () => {
+    const f = fixture(true);
+    const shell = f.exe("bash");
+    const job = f.exe("job.sh");
+    const tail = ["-c", 'exec "$0" "$@"', job, "", "report"];
+    const verified = await f.analyze(["/bin/sh", ...tail]);
+    const saved = await f.patterns(verified);
+    expect(saved).toEqual([{ pattern: job, argPattern: f.hash([job, "", "report"]) }]);
+    const grants = saved.map((entry) =>
+      Object.assign({}, entry, { source: "allow-always" as const }),
+    );
+    const local = await f.analyze([shell, ...tail]);
+    expect(await f.patterns(local)).toEqual([]);
+    expect(await f.allowed(local, grants)).toBe(false);
+    const text = `-c 'exec "$0" "$@"' ${job} '' report`;
+    await f.expectAllowed(`/bin/sh ${text}`, grants, true);
+    await f.reject(`/bin/sh ${text.replace("'' ", "")}`, grants);
+    await f.reject(`./bash ${text}`, grants);
+    const own = [{ pattern: shell, argPattern: f.hash([shell, job, "", "report"]) }];
+    await f.expectAllowed(`./bash ${job} '' report`, own, true);
+    await f.reject(`./bash ${job} report`, own);
+  },
+);
 
 it.each(["-c 'scripts/save_crystal.sh'", "-s scripts/save_crystal.sh"])(
   "does not treat bash %s as a persisted script path",

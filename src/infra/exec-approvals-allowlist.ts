@@ -37,9 +37,11 @@ import {
   type ExecAuthorizationPlan,
 } from "./exec-authorization-plan.js";
 import {
+  isInstalledGitShell,
   isPosixScriptShell,
   isShellApplet,
   isSystemLauncherTarget,
+  isVerifiedShellApplet,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
 } from "./exec-command-resolution.js";
@@ -419,10 +421,13 @@ async function resolveSegmentAllowlistMatch(params: {
       ? rawExecutable
       : undefined;
   const candidatePath = resolvePolicyTargetCandidatePath(resolution, params.context.cwd);
-  const trustPath =
-    executableResolution && isShellApplet(executableResolution)
-      ? candidatePath
-      : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
+  const applet = executableResolution && isShellApplet(executableResolution);
+  if (applet && !(await isVerifiedShellApplet(executableResolution))) {
+    return { effectiveArgv, inlineCommand: null, match: null, matches: [] };
+  }
+  const trustPath = applet
+    ? candidatePath
+    : await resolvePolicyTargetTrustPath(resolution, params.context.cwd);
   const candidateResolution =
     candidatePath && executableResolution
       ? { ...executableResolution, resolvedPath: candidatePath, resolvedRealPath: trustPath }
@@ -1084,17 +1089,18 @@ async function resolveShellScriptCandidate(
     return undefined;
   }
   const { token, index, posix } = operand;
-  if (
-    posix &&
-    (isWindowsPlatform(context.platform ?? process.platform) ||
-      !(await isTrustedSystemExecutable(
-        segment.argv[0] ?? "",
-        segment.resolution?.execution,
-        allowlist && context.enforcePlannedArgv && !context.transportArgv,
-      )) ||
-      (await isAmbiguousShellScriptPath(token, cwd)))
-  ) {
-    return undefined;
+  if (posix) {
+    const interpreter = segment.resolution?.execution;
+    const verified = isWindowsPlatform(context.platform ?? process.platform)
+      ? await isInstalledGitShell(interpreter)
+      : await isTrustedSystemExecutable(
+          segment.argv[0] ?? "",
+          interpreter,
+          allowlist && context.enforcePlannedArgv && !context.transportArgv,
+        );
+    if (!verified || (await isAmbiguousShellScriptPath(token, cwd))) {
+      return undefined;
+    }
   }
   const expanded = token.startsWith("~") ? expandHomePrefix(token) : token;
   const base = cwd?.trim() ? cwd : process.cwd();
@@ -1186,7 +1192,10 @@ async function resolveShellWrapperPositionalArgvCandidate(params: {
   if (inlineMatch.valueTokenIndex === null || !inlineMatch.command) {
     return undefined;
   }
-  if (!isDirectShellPositionalCarrierCommand(inlineMatch.command)) {
+  if (
+    !isDirectShellPositionalCarrierCommand(inlineMatch.command) ||
+    !(await isTrustedSystemExecutable(argv[0] ?? "", params.segment.resolution?.execution))
+  ) {
     return undefined;
   }
 
