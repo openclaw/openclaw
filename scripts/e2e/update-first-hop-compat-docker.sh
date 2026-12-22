@@ -112,6 +112,7 @@ if [ "$SCENARIO" != "missing-load-path" ] && [ -z "$SOURCE_PACKAGE" ]; then
   done <"$FIXTURE_ROOT/source-versions.txt"
 fi
 
+original_version="$(node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).sourceVersion' <"$ARTIFACT_DIR/first-hop-fixture.json")"
 for version in "${SOURCE_VERSIONS[@]}"; do
   lane_artifact_dir="$ARTIFACT_DIR"
   source_package="${SOURCE_PACKAGE:-$FIRST_HOP_TGZ}"
@@ -166,6 +167,7 @@ for version in "${SOURCE_VERSIONS[@]}"; do
     -e OPENCLAW_UPDATE_FIRST_HOP_ARTIFACT_DIR=/tmp/openclaw-update-first-hop-artifacts \
     -e OPENCLAW_UPDATE_FIRST_HOP_EXPECTED_MISSING_CHUNK="$expected_missing_chunk" \
     -e OPENCLAW_UPDATE_FIRST_HOP_ADMISSION_PROTOCOL="$ADMISSION_PROTOCOL" \
+    -e OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION="$original_version" \
     -e OPENCLAW_UPDATE_FIRST_HOP_SCENARIO="$SCENARIO" \
     -v "$lane_artifact_dir:/tmp/openclaw-update-first-hop-artifacts" \
     -v "$(docker_e2e_abs_path "$source_package"):/tmp/openclaw-update-first-hop-source.tgz:ro" \

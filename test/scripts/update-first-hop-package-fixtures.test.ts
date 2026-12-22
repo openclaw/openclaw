@@ -480,6 +480,7 @@ process.stdout.write(JSON.stringify(version === "2026.9.2" ? { openclaw: packed 
         `${tarball}:/tmp/openclaw-update-first-hop-original.tgz:ro`,
         "OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION=2026.8.1",
         "OPENCLAW_UPDATE_FIRST_HOP_SCENARIO=all",
+        "OPENCLAW_UPDATE_FIRST_HOP_ORIGINAL_VERSION=2026.8.1",
         "bash",
         "scripts/e2e/lib/upgrade-survivor/update-first-hop-compat.sh",
       ]),
