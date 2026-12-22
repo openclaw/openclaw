@@ -153,12 +153,50 @@ In a disposable SQLite 3.54.1 store, one table held independent copies and anoth
 
 A production reader must verify coverage in the requested snapshot without loading the whole transcript. Length and position checks alone do not catch a wrong payload at a valid position. The experiment did not validate concurrent publication, real storage-worker overhead, projection updates, content integrity, artifact lifetime or physical file shrinkage. The model is not a Gateway backend.
 
+## Measurement checkpoint, 2026-12-22
+
+**Recommendation: advance to storage design review, not production rollout.** Test direct ranges and a reader that walks ordered slices. Keep independent copies for unsupported cuts. The worker experiment establishes a reduction in storage work. It does not establish a V2 `sessions.create` latency or a speedup over the running product.
+
+### Current Gateway
+
+A network-disabled Linux container ran the real V1 Gateway built from the `faaa73590928` base, with a loopback provider and isolated test state. The synthetic parent held 13,616 messages (117,815,985 text bytes), a header and a committed compaction that retained the latest exchange. Exclude seeding and startup. Three successive last-completed Side Chats took 15.08, 15.85 and 16.59 seconds to create. From creation to the first provider request took another 2.69, 1.15 and 1.02 seconds. All three requests were 15,369 bytes, included the checkpoint and recent decision, and excluded the retired ledger. Median eight-message history, decision search and child purge times were 30.75 ms, 14.44 ms and 1.16 s. Three samples do not establish a p95.
+
+A different input without a committed summary took 14.06 seconds to fork, then failed history maintenance. The mock answered ordinary turns, not the required summary protocol. Do not count this as successful first-prompt proof or infer a product regression from it. The automatic-overflow test below exercises a provider that supports summaries.
+
+### Worker costs
+
+Two Mac Studio Crabbox Linux arm64 runs used the same upstream base, Node 26.12.1, SQLite 3.54.0, eight CPUs and 24 GiB. The standalone synthetic harness ran in a worker thread. Neither layout is the product database. Compare an ordered SQLite `INSERT … SELECT` copy with direct spans on the same input, not with the Gateway above. Times cover `BEGIN IMMEDIATE` through commit, WAL with full synchronization, a checkpoint before each sample, a known cut, one warm-up, then 20 samples per layout unless noted. The worker reports nearest-rank p50 and p95. No branch planning, compression, permissions, search indexes, RPC or model work. Purge here deletes the child after one local append while the parent survives.
+
+| Synthetic history                          | Copy fork p50 / p95 (ms) | Span fork p50 / p95 (ms) | Copy / span child purge p50 (ms) |
+| ------------------------------------------ | -----------------------: | -----------------------: | -------------------------------: |
+| Empty                                      |            2.602 / 3.680 |            1.423 / 2.385 |                      1.73 / 0.91 |
+| 13,616 events, 117,630,453 bytes, one span |        252.258 / 292.740 |            3.036 / 3.788 |                     25.27 / 1.97 |
+| Same bytes after 128 edits, 257 spans      |        246.677 / 256.316 |            4.445 / 5.771 |                     24.89 / 4.03 |
+| 257 small events, one span each            |            6.047 / 7.187 |            3.318 / 5.548 |                      3.88 / 4.28 |
+
+Median WAL size after the linear fork fell from 116,676 KiB to 16 KiB. With 1,024 existing siblings over smaller payloads, the span fork alone measured 2.84 ms median. At 512 MiB (8,192 events, only three samples), median fork times were 1,128.05 ms for copies and 4.11 ms for spans. The first private append took 2.67 versus 6.83 ms. Do not generalize this sparse result. A separate process exit before commit left the child absent. After commit it recovered exactly 32 inherited events and all 64 original events. These tests do not cover power loss or real concurrent writers.
+
+### Remove the read-side sort
+
+The first shared reader joined rows and sorted by logical span position and physical offset. SQLite reported a temporary B-tree for the last ordering term. A second Studio run compared that join to locating the first intersecting span and walking indexed block slices in logical order under one snapshot. Validate each position and the declared length. Across 18 trials rotating all six reader orders, median full reads for the same 13,616 records were:
+
+| Layout    | Independent rows | Joined spans | Ordered slices |
+| --------- | ---------------: | -----------: | -------------: |
+| One span  |         53.16 ms |    142.27 ms |       54.21 ms |
+| 257 spans |         53.45 ms |     96.15 ms |       56.34 ms |
+
+Median last-64 reads were 0.23 ms for copies and 0.23–0.24 ms for ordered slices. Both checked readers rejected an internal hole, missing tail, absent map and discontinuous position. The point checks do not prove arbitrary payload integrity. Validate bounded reads, cursor continuation and authorized projection access in the real worker before choosing a physical schema.
+
+### Review request
+
+Review the ownership and creation contract before adding durable tables or configuration. An absent setting must continue creating V1. A new V2 history must be independently readable after a config reversal, restore or parent purge. No migration, retention relaxation, deferred purge completion or live enablement is requested. The next implementation proof should exercise one complete same-store path with a source and a child, including restart and recovery. Stop if a fast fork requires scanning all payloads, rebuilding every projection, or moving the delay to the first prompt.
+
 ## Experiments and open decisions
 
-1. Compare the proven storage operations through an isolated worker and then the full Gateway path before proposing DDL. Count span descriptors, inherited payload bytes and projection work separately. Include empty private tails and child-only rewrites.
+1. After review, compare an integrated candidate through the actual storage worker and Gateway against the same V1 inputs. Count span descriptors, inherited payload bytes and projection work separately. Include empty private tails and child-only rewrites.
 2. Run a differential oracle over randomized fork, switch, trim, reset, compact, restore and delete sequences. Compare ordered events, visible pages, provider requests, search results, export and usage after each operation. Include sibling revocation, page-boundary cursors, recycled keys and a fork racing the last release. Crash before and after archive publication and cleanup. Check missing, overlapping and orphaned spans explicitly.
 3. Measure cold and warm p50/p95 RPC, writer hold, unrelated writer latency, first prompt, backscroll, search, peak memory, WAL growth, backup size and purge time. Use the incident shape plus empty, deep, wide and 512 MiB cases. The [large-worker test](../../src/config/sessions/session-accessor.parent-fork-worker.test.ts) asserts physical copies; retain that proof for the copy path and add equivalent logical reads and allocation checks for sharing. Set numerical budgets from these comparisons before rollout.
-4. Resolve the release blockers: permitted purge completion semantics, ownership of external artifacts, mixed-store backup and downgrade policy, projection strategy, and acceptable ordinary-session overhead. Validate automatic overflow compaction and external engine summary recovery separately. Do not infer those guarantees from manual compaction or a short plugin transcript.
+4. Resolve the release blockers: permitted purge completion semantics, ownership of external artifacts, mixed-store backup and downgrade policy, projection strategy, and acceptable ordinary-session overhead. Repeat automatic overflow compaction and external engine summary recovery separately on the candidate. Do not infer those guarantees from manual compaction or a short plugin transcript.
 
 ## Verification record
 
@@ -182,3 +220,4 @@ A network-isolated build exercised nine Gateway scenarios with a synthetic provi
 - **2026-12-21, research:** a parent-window pointer fails the cascade probe. Prototype independent blocks and direct range ownership first. No change to purge semantics is authorized.
 - **2026-12-22, agreed:** configuration opts new transcripts into V2. Leave existing transcripts in their original format. Preserve the option of a later migration without building one now. Establish the V1 differential baseline before prototyping V2; review evidence before production work.
 - **2026-12-22, research:** require independently verifiable logical coverage. A missing physical payload must not look like a valid shorter history. No production storage change follows from the prototype alone.
+- **2026-12-22, measured:** ordered range reads avoided the join sort in the synthetic worker. Retain the independent-copy control and require an integrated comparison before enabling V2.
