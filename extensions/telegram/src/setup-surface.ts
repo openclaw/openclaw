@@ -130,13 +130,13 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       }
       if (probe.status !== 401 && probe.status !== 404) {
         await prompter.note(
-          `OpenClaw couldn’t check your bot. You can finish setup offline. ${formatDocsLink("/cli/channels#common-commands", "Learn more")}`,
+          `OpenClaw couldn’t check your bot. You can finish setup offline.\nDocs: ${formatDocsLink("/cli/channels#common-commands")}`,
           "Telegram connection",
         );
         break;
       }
       await prompter.note(
-        "Telegram rejected the bot details. Copy the full value from @BotFather and try again.",
+        "Telegram rejected this bot token. Copy it again from @BotFather.",
         "Telegram connection",
       );
       const typed = typeof account.botToken === "string";
