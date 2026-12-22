@@ -11,6 +11,10 @@ import { expect, it, vi } from "vitest";
 import { LocalMemoryFileWatcher } from "./local-file-watcher.js";
 
 const workers = vi.hoisted(() => [] as Worker[]);
+const resources = vi.hoisted(() => ({ profile: "standard" as "standard" | "lean" }));
+vi.mock("openclaw/plugin-sdk/resource-profile", () => ({
+  getResourceProfile: () => resources.profile,
+}));
 vi.mock("openclaw/plugin-sdk/process-runtime", async (original) => {
   const actual = await original<typeof import("openclaw/plugin-sdk/process-runtime")>();
   return {
@@ -168,5 +172,56 @@ it("restores shared subscriptions after a worker crash and joins its final exit"
       vi.unstubAllEnvs();
       await state.cleanup();
     }
+  }
+});
+
+it("serves lean memory watches without a worker and delivers edits", async ({ signal }) => {
+  const wait = <T>(work: Promise<T>) => withinTest(work, signal);
+  const state = await createOpenClawTestState({ label: "local-memory-lean" });
+  const mode = process.versions.bun ? "poll" : "events";
+  vi.stubEnv("CHOKIDAR_USEPOLLING", mode === "poll" ? "true" : "false");
+  vi.stubEnv("CHOKIDAR_INTERVAL", "40");
+  vi.stubEnv("FS_SAFE_NATIVE_MODE", "require");
+  resources.profile = "lean";
+  const memory = path.join(state.workspaceDir, "memory");
+  const note = path.join(memory, "note.md");
+  const edited = createDeferred<void>();
+  const unavailable = vi.fn();
+  const owner = new LocalMemoryFileWatcher({
+    workspaceDir: state.workspaceDir,
+    agentId: "main",
+    runInBackgroundContext: AsyncLocalStorage.snapshot(),
+    settings: {
+      extraPaths: [],
+      multimodal: { enabled: false, modalities: [], maxFileBytes: 10485760 },
+      sync: { watchDebounceMs: 0 },
+    },
+    onUnavailable: unavailable,
+    onChange: async () => {
+      if ((await fs.readFile(note, "utf8")) === "edited") {
+        edited.resolve();
+      }
+    },
+  });
+  try {
+    await fs.mkdir(memory);
+    await fs.writeFile(note, "initial");
+    await wait(owner.start());
+    expect(workers).toHaveLength(0);
+    expect(owner.capacityDegraded).toBe(false);
+    expect(
+      owner.health().every((entry) => entry.state === "ready" || entry.state === "reconciling"),
+    ).toBe(true);
+    await fs.writeFile(note, "edited");
+    await wait(edited.promise);
+    await wait(owner.close());
+    expect(workers).toHaveLength(0);
+    expect(unavailable).not.toHaveBeenCalled();
+  } finally {
+    resources.profile = "standard";
+    await wait(owner.close());
+    await Promise.all(workers.splice(0).map((worker) => worker.terminate()));
+    vi.unstubAllEnvs();
+    await state.cleanup();
   }
 });

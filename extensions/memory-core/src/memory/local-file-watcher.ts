@@ -1,4 +1,5 @@
-import type { Worker } from "node:worker_threads";
+import { EventEmitter } from "node:events";
+import { MessageChannel, type Worker } from "node:worker_threads";
 import {
   resolveWorkspaceWorkerExecArgv,
   resolveWorkspaceWorkerUrl,
@@ -10,6 +11,7 @@ import {
   resolveGlobalSingleton,
 } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
 import { createCpuTrackedWorker } from "openclaw/plugin-sdk/process-runtime";
+import { getResourceProfile } from "openclaw/plugin-sdk/resource-profile";
 import type { MemoryFileWatcherOptions } from "./file-watcher.js";
 import type {
   LocalWatchCommand,
@@ -25,8 +27,9 @@ const owner = resolveGlobalSingleton(
 
 const RESTART_DELAYS_MS = [500, 2_000, 5_000];
 const FAILURE_WINDOW_MS = 60_000;
+type WatchHost = EventEmitter & Pick<Worker, "postMessage" | "terminate">;
 type WorkerRun = {
-  worker: Worker;
+  worker: WatchHost;
   exited: ReturnType<typeof createDeferred<void>>;
   failure?: Error;
 };
@@ -49,10 +52,13 @@ class MemoryWatchTransport {
     let run: WorkerRun;
     try {
       run = {
-        worker: createCpuTrackedWorker(resolveWorkspaceWorkerUrl("memory"), {
-          execArgv: resolveWorkspaceWorkerExecArgv("memory"),
-          name: "memory-files",
-        }),
+        worker:
+          getResourceProfile() === "lean"
+            ? startInThreadWatchHost()
+            : createCpuTrackedWorker(resolveWorkspaceWorkerUrl("memory"), {
+                execArgv: resolveWorkspaceWorkerExecArgv("memory"),
+                name: "memory-files",
+              }),
         exited: createDeferred<void>(),
       };
     } catch (error) {
@@ -178,6 +184,37 @@ class MemoryWatchTransport {
   async waitForExit(): Promise<void> {
     await this.retirement;
   }
+}
+
+function startInThreadWatchHost(): WatchHost {
+  const { port1, port2 } = new MessageChannel();
+  const closed = new Promise<void>((resolve) => {
+    port1.once("close", resolve);
+  });
+  const host = Object.assign(new EventEmitter(), {
+    postMessage: (command: LocalWatchCommand) => port1.postMessage(command),
+    terminate: async () => {
+      port1.close();
+      return await exited;
+    },
+  });
+  port1.on("message", (event: LocalWatchEvent) => host.emit("message", event));
+  const exited = import("../remote/memory-watch.worker.js")
+    .then(({ serveLocalMemoryWatches }) => serveLocalMemoryWatches(port2))
+    .then(
+      () => 0,
+      (error: unknown) => {
+        host.emit("error", error);
+        return 1;
+      },
+    )
+    .then(async (code) => {
+      port1.close();
+      await closed;
+      host.emit("exit", code);
+      return code;
+    });
+  return host;
 }
 
 export class LocalMemoryFileWatcher {
