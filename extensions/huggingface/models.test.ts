@@ -374,8 +374,9 @@ it.each([
   await outcome;
 });
 
-it("preserves advertised audio input modalities for discovered and static Hugging Face models", async () => {
+it("preserves advertised audio input modalities and honors explicit audio denials in Hugging Face", async () => {
   const bundled = HUGGINGFACE_MODEL_CATALOG[0]!;
+  const secondBundled = HUGGINGFACE_MODEL_CATALOG[1]!;
   stubModels([
     {
       id: "vendor/omni-audio",
@@ -383,13 +384,27 @@ it("preserves advertised audio input modalities for discovered and static Huggin
       providers: [{ context_length: 64000 }],
     },
     {
+      id: "vendor/denied-audio",
+      architecture: { input_modalities: ["text", "image", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+      providers: [{ context_length: 64000 }],
+    },
+    {
       id: bundled.id,
       architecture: { input_modalities: ["text", "audio"] },
+      providers: [{ context_length: 64000 }],
+    },
+    {
+      id: secondBundled.id,
+      architecture: { input_modalities: ["text", "audio"] },
+      capabilities: { audio_input: { supported: false } },
       providers: [{ context_length: 64000 }],
     },
   ]);
   const models = await discoverHuggingfaceModels("hf_test_token");
   const byId = new Map(models.map((model) => [model.id, model]));
   expect(byId.get("vendor/omni-audio")?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get("vendor/denied-audio")?.input).toEqual(["text", "image"]);
   expect(byId.get(bundled.id)?.input).toContain("audio");
+  expect(byId.get(secondBundled.id)?.input).not.toContain("audio");
 });

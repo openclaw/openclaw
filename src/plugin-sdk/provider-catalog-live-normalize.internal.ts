@@ -419,7 +419,29 @@ function readLiveModelAudioCapability(
   );
 }
 
-function applyAudioInputModality(
+export function readLiveModelAudioInputDecision(row: unknown): boolean | undefined {
+  const record = asOptionalRecord(row);
+  if (!record) {
+    return undefined;
+  }
+  const capabilities = asOptionalRecord(record.capabilities);
+  const architecture = asOptionalRecord(record.architecture);
+  const modelInfo = asOptionalRecord(record.model_info);
+  const modalities = readLiveModelStringArray(
+    [record, asOptionalRecord(record.modalities), architecture, capabilities, modelInfo],
+    ["input_modalities", "inputModalities", "input"],
+  );
+  const listedAudio = readLiveModelAudioCapability(capabilities);
+  if (listedAudio === false) {
+    return false;
+  }
+  if (modalities.length > 0) {
+    return modalities.includes("audio");
+  }
+  return listedAudio;
+}
+
+export function applyAudioInputModality(
   base: ModelDefinitionConfig["input"],
   allowAudio: boolean,
   stripAudio = false,
@@ -509,12 +531,9 @@ function buildOpenAICompatibleLiveModel(
     [record, architecture, capabilities, modelInfo],
     ["input_modalities", "inputModalities", "input"],
   );
-  const listedAudio = readLiveModelAudioCapability(capabilities);
-  const hasListedAudio =
-    inputModalities.length > 0 ? inputModalities.includes("audio") : listedAudio;
+  const audioDecision = readLiveModelAudioInputDecision(record);
   const routeAllowsAudio = (exact?.api ?? fallback.api) !== "anthropic-messages";
-  const allowListedAudio =
-    chat !== false && routeAllowsAudio && hasListedAudio === true && listedAudio !== false;
+  const allowListedAudio = chat && routeAllowsAudio && audioDecision === true;
 
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
@@ -602,7 +621,7 @@ function buildOpenAICompatibleLiveModel(
   const input = applyAudioInputModality(
     baseInput,
     allowListedAudio,
-    metadataPolicy === "account" && (hasListedAudio === false || listedAudio === false),
+    metadataPolicy === "account" && audioDecision === false,
   );
 
   const discovered = {

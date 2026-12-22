@@ -200,7 +200,9 @@ export function recordingDecision(input: {
     return unavailable;
   }
   const supported = entry
-    ? supportsRecordingInput(entry, evaluation?.selectedRoute)
+    ? supportsRecordingInput(entry, evaluation?.selectedRoute, {
+        manifestRegistry: facts?.projector.metadataSnapshot?.manifestRegistry,
+      })
     : choice.input?.includes("audio") === true;
   if (!supported) {
     const discovered = input.discovered;

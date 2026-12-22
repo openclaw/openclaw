@@ -26,19 +26,21 @@ export function isMediaUserMessage(message: {
   );
 }
 
+const AUDIO_CAPABLE_APIS: ReadonlySet<string> = new Set([
+  "openai-responses",
+  "openclaw-openai-responses-transport",
+  "azure-openai-responses",
+  "openclaw-azure-openai-responses-transport",
+  "openai-completions",
+  "google-generative-ai",
+  "openclaw-google-generative-ai-transport",
+  "google-vertex",
+  "google-interactions",
+  "mistral-conversations",
+]);
+
 export function acceptsAudioBlocks(api: string | undefined): boolean {
-  return (
-    api === "openai-responses" ||
-    api === "openclaw-openai-responses-transport" ||
-    api === "azure-openai-responses" ||
-    api === "openclaw-azure-openai-responses-transport" ||
-    api === "openai-completions" ||
-    api === "google-generative-ai" ||
-    api === "openclaw-google-generative-ai-transport" ||
-    api === "google-vertex" ||
-    api === "google-interactions" ||
-    api === "mistral-conversations"
-  );
+  return api !== undefined && AUDIO_CAPABLE_APIS.has(api);
 }
 
 export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };

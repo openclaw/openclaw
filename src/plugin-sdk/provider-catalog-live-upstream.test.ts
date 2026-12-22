@@ -12,6 +12,7 @@ import {
 import {
   listProviderCatalogSnapshotEntries,
   projectProviderCatalogSnapshotRows,
+  toProjectedCatalogRuntimeModel,
 } from "./provider-catalog-snapshot.internal.js";
 
 const endpoint = "https://models.opencode.ai/api.json";
@@ -316,4 +317,67 @@ it("preserves upstream audio input only on audio-compatible transports", () => {
     makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
   );
   expect(anthropic?.input).toEqual(["text", "image"]);
+});
+
+it("reconciles live audio additions and denials on known snapshot rows and omits endpoint-input for static seeds", () => {
+  const endpointInputSymbol = Symbol.for("openclaw.internal.endpoint-input.v1");
+  const seededText = project(
+    {
+      id: "known-text",
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  const seededAudio = project(
+    {
+      id: "known-audio",
+      modalities: { input: ["text", "image", "audio"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/openai-compatible"),
+  );
+  const seededAnthropic = project(
+    {
+      id: "known-claude",
+      modalities: { input: ["text", "image"], output: ["text"] },
+      limit: { context: 65536, output: 8192 },
+    },
+    makeProvider("opencode", "https://opencode.ai/zen/v1", "@ai-sdk/anthropic"),
+  );
+  assert(seededText && seededAudio && seededAnthropic);
+  const snapshot = new Map([
+    [seededText.id, { model: seededText }],
+    [seededAudio.id, { model: seededAudio }],
+    [seededAnthropic.id, { model: seededAnthropic }],
+  ]);
+
+  const reconciled = projectProviderCatalogSnapshotRows(
+    [
+      { id: seededText.id, input_modalities: ["text", "image", "audio"] },
+      {
+        id: seededAudio.id,
+        input_modalities: ["text", "image", "audio"],
+        capabilities: { audio_input: { supported: false } },
+      },
+      { id: seededAnthropic.id, input_modalities: ["text", "image", "audio"] },
+    ],
+    snapshot,
+  );
+  const byId = new Map(reconciled.map((model) => [model.id, model]));
+  expect(byId.get(seededText.id)?.input).toEqual(["text", "image", "audio"]);
+  expect(byId.get(seededAudio.id)?.input).toEqual(["text", "image"]);
+  expect(byId.get(seededAnthropic.id)?.input).toEqual(["text", "image"]);
+
+  const seedRuntime = toProjectedCatalogRuntimeModel(seededText);
+  expect(seedRuntime?.input).toEqual(["text", "image"]);
+  expect(seedRuntime && Reflect.get(seedRuntime, endpointInputSymbol)).toBeUndefined();
+
+  const liveRuntime = toProjectedCatalogRuntimeModel(seededAudio, { attachEndpointInput: true });
+  expect(liveRuntime?.input).toEqual(["text", "image"]);
+  expect(liveRuntime && Reflect.get(liveRuntime, endpointInputSymbol)).toEqual({
+    api: seededAudio.api,
+    baseUrl: seededAudio.baseUrl,
+    modalities: ["text", "image", "audio"],
+  });
 });

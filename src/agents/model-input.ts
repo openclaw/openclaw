@@ -5,6 +5,7 @@ import {
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
 import { resolveBundledProviderPolicySurface } from "../plugins/provider-public-artifacts.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
@@ -154,13 +155,20 @@ export async function recordingMatchesAttempt(
 export function supportsRecordingInput(
   model: RecordingRoute & { provider: string; id: string; input?: readonly string[] },
   route: RecordingRoute = model,
+  options?: { manifestRegistry?: { plugins: readonly PluginManifestRecord[] } },
 ): boolean {
   if (!route.api || !acceptsAudioBlocks(route.api)) {
     return false;
   }
+  const manifestRegistry = options?.manifestRegistry?.plugins.length
+    ? options.manifestRegistry
+    : undefined;
   return (
     model.input?.includes("audio") === true ||
-    resolveBundledProviderPolicySurface(model.provider)?.supportsNativeAudioInput?.({
+    resolveBundledProviderPolicySurface(
+      model.provider,
+      manifestRegistry ? { manifestRegistry } : undefined,
+    )?.supportsNativeAudioInput?.({
       provider: model.provider,
       modelId: model.id,
       api: route.api,

@@ -2,7 +2,6 @@ import OpenAI, { AzureOpenAI } from "openai";
 import type { ResponseCreateParamsStreaming } from "openai/resources/responses/responses.js";
 import { getEnvApiKey } from "../env-api-keys.js";
 import type { BaseOpenAIStreamOptions } from "../provider-options.js";
-import { supportsResponsesAudioInput } from "../provider-transcript-transform.js";
 import {
   PROVIDER_MODEL_INPUT,
   resolveProviderContext,
@@ -104,10 +103,7 @@ export const streamAzureOpenAIResponses: StreamFunction<
             modelId: model.id,
             deploymentMap: process.env.AZURE_OPENAI_DEPLOYMENT_NAME_MAP,
           });
-      requestContext ??= supportsResponsesAudioInput(
-        requestModel.api,
-        options?.[PROVIDER_MODEL_INPUT],
-      )
+      requestContext ??= options?.[PROVIDER_MODEL_INPUT]?.includes("audio")
         ? await resolveProviderContext(context, options)
         : context;
       const messages = convertResponsesMessages(

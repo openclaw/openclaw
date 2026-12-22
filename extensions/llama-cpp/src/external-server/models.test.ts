@@ -136,6 +136,25 @@ it("preserves image and audio input advertised by router rows or runtime propert
       architecture: { input_modalities: ["text", "image", "audio"] },
     })?.config.input,
   ).toEqual(["text", "image", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("top-level-audio"),
+      input_modalities: ["text", "audio"],
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("capability-audio"),
+      capabilities: { audio_input: { supported: true } },
+    })?.config.input,
+  ).toEqual(["text", "audio"]);
+  expect(
+    mapLlamaServerModel({
+      ...row("denied-audio"),
+      architecture: { input_modalities: ["text", "audio"] },
+      capabilities: { audio_input: { supported: false } },
+    })?.config.input,
+  ).toEqual(["text"]);
   expect(mapProps({ modalities: { vision: true } })?.config.input).toEqual(["text", "image"]);
   expect(mapProps({ modalities: { audio: true } })?.config.input).toEqual(["text", "audio"]);
 });

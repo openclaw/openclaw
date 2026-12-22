@@ -72,8 +72,10 @@ export {
 } from "./provider-catalog-live-normalize.internal.js";
 export {
   listProviderCatalogSnapshotEntries,
+  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
   projectUpstreamProviderCatalogSnapshot,
+  toProjectedCatalogRuntimeModel,
   type ProviderCatalogSnapshot,
 } from "./provider-catalog-snapshot.internal.js";
 export type {

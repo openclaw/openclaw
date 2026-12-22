@@ -20,6 +20,10 @@ import { describeToolResultMediaPlaceholder, extractToolResultText } from "./too
 type GoogleContentPart = Part & Record<string, unknown>;
 type GoogleContent = { role: string; parts: GoogleContentPart[] };
 const GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP = "skip_thought_signature_validator";
+const GOOGLE_GENERATE_CONTENT_AUDIO_APIS: ReadonlySet<string> = new Set([
+  "google-generative-ai",
+  "google-vertex",
+]);
 
 function resolveThoughtSignature(value: string | undefined): string | undefined {
   return value && value.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(value)
@@ -105,8 +109,7 @@ export function projectGoogleMessages(params: {
         }
         if (item.type === "audio") {
           const reason =
-            (model.api === "google-generative-ai" || model.api === "google-vertex") &&
-            model.input.includes("audio")
+            GOOGLE_GENERATE_CONTENT_AUDIO_APIS.has(model.api) && model.input.includes("audio")
               ? invalidAudioReason(item)
               : AUDIO_OMISSION;
           if (reason) {

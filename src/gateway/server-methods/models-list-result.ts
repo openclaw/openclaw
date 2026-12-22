@@ -576,7 +576,9 @@ export async function prepareModelsListResult({
         const recording =
           runtimeId === "openclaw" &&
           (pinnedProfileId === undefined || pinnedProfileId === evaluation.selectedProfileId) &&
-          supportsRecordingInput(entry, route);
+          supportsRecordingInput(entry, route, {
+            manifestRegistry: metadataSnapshot?.manifestRegistry,
+          });
         const choice: ModelChoice = {
           ...preparedEntry,
           ...(recording

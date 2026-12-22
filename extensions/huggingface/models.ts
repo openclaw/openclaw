@@ -198,9 +198,7 @@ export async function discoverHuggingfaceModels(
             )
           : entry.reasoning !== undefined && entry.reasoning !== null;
         const staticModel = catalogById.get(id);
-        const advertisedAudio =
-          evidence.input.includes("audio") ||
-          (Array.isArray(modalities) && modalities.includes("audio"));
+        const advertisedAudio = evidence.input.includes("audio");
         const model: ModelDefinitionConfig = staticModel
           ? advertisedAudio && !staticModel.input.includes("audio")
             ? { ...staticModel, input: [...staticModel.input, "audio"] }

@@ -3,7 +3,6 @@ import {
   PROVIDER_MODEL_INPUT,
   resolveProviderContext,
   type ProviderModel,
-  type ProviderStreamOptions,
 } from "../provider-types.js";
 import { createAssistantOutput } from "../transports/assistant-output.js";
 import type { Model, SimpleStreamOptions, StreamFunction } from "../types.js";
@@ -38,11 +37,10 @@ export function createGoogleGenerateContentStreams<
       options,
       createClient: () => createClient(model, options),
       buildParams: async () => {
-        const providerOptions = options as ProviderStreamOptions | undefined;
-        const input = providerOptions?.[PROVIDER_MODEL_INPUT] ?? model.input;
+        const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
         const requestModel: ProviderModel<T> = input === model.input ? model : { ...model, input };
         const requestContext = input.includes("audio")
-          ? await resolveProviderContext(context, providerOptions)
+          ? await resolveProviderContext(context, options)
           : context;
         return buildGoogleGenerateContentParams(requestModel, requestContext, options);
       },

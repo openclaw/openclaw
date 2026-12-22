@@ -44,17 +44,18 @@ export function transformProviderMessages<TApi extends Api>(
   );
 }
 
+const RESPONSES_AUDIO_APIS: ReadonlySet<string> = new Set([
+  "openai-responses",
+  "openclaw-openai-responses-transport",
+  "azure-openai-responses",
+  "openclaw-azure-openai-responses-transport",
+]);
+
 export function supportsResponsesAudioInput(
   api: Api,
   input: ProviderModel["input"] | undefined,
 ): boolean {
-  return (
-    (api === "openai-responses" ||
-      api === "openclaw-openai-responses-transport" ||
-      api === "azure-openai-responses" ||
-      api === "openclaw-azure-openai-responses-transport") &&
-    input?.includes("audio") === true
-  );
+  return RESPONSES_AUDIO_APIS.has(api) && input?.includes("audio") === true;
 }
 
 export function invalidAudioReason(block: AudioContent): string | undefined {

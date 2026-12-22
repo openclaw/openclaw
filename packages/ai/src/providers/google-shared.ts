@@ -13,7 +13,7 @@ import {
 } from "../internal/google-model-family.js";
 import { clampThinkingLevel } from "../model-utils.js";
 import { transformProviderMessages as transformMessages } from "../provider-transcript-transform.js";
-import type { ProviderContext, ProviderModel } from "../provider-types.js";
+import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "../provider-types.js";
 import {
   googleModelSupportsMinimalThinking,
   googleSupportsXHighThinking,
@@ -50,7 +50,7 @@ type GoogleThinkingOptions = {
   level?: `${ThinkingLevel}`;
 };
 
-export type GoogleProviderOptions = StreamOptions & {
+export type GoogleProviderOptions = ProviderStreamOptions & {
   topP?: number;
   seed?: number;
   toolChoice?: "auto" | "none" | "any";

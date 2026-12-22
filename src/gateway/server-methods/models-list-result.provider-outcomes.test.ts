@@ -720,6 +720,19 @@ it.each([
   "uses the selected native audio policy for $provider/$id with $api ($baseUrl)",
   async ({ provider, id, api, baseUrl, plan, recording }) => {
     const context = createModelsListTestContext({
+      ...(provider === "google-vertex"
+        ? {
+            metadataSnapshot: createPluginMetadataSnapshotFixture({
+              plugins: [
+                {
+                  id: "google",
+                  origin: "bundled",
+                  providers: ["google", "google-gemini-cli", "google-vertex"],
+                },
+              ],
+            }),
+          }
+        : {}),
       cfg: { models: { providers: { [provider]: { api, baseUrl, models: [] } } } },
       catalog: [
         {

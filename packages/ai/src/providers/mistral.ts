@@ -33,9 +33,9 @@ import {
   notifyProviderHttpResponse,
 } from "../transports/transport-stream-shared.js";
 import type {
+  Message,
   SimpleStreamOptions,
   StreamFunction,
-  StreamOptions,
   TextContent,
   ThinkingContent,
   ToolCall,
@@ -78,7 +78,7 @@ export function createBoundedMistralFetcher(upstreamFetch: Fetcher): Fetcher {
   };
 }
 
-interface MistralOptions extends StreamOptions {
+interface MistralOptions extends ProviderStreamOptions {
   toolChoice?:
     | "auto"
     | "none"
@@ -122,19 +122,18 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         retryConfig: { strategy: "none" },
       });
 
-      const providerOptions = options as (MistralOptions & ProviderStreamOptions) | undefined;
-      const input = providerOptions?.[PROVIDER_MODEL_INPUT] ?? model.input;
+      const input = options?.[PROVIDER_MODEL_INPUT] ?? model.input;
       const requestModel: ProviderModel<"mistral-conversations"> =
         input === model.input ? model : { ...model, input };
       const requestContext: ProviderContext = input.includes("audio")
-        ? await resolveProviderContext(context, providerOptions)
+        ? await resolveProviderContext(context, options)
         : context;
       const normalizeMistralToolCallId = createMistralToolCallIdNormalizer();
       const transformedMessages = transformMessages(
         requestContext.messages,
         requestModel,
         normalizeMistralToolCallId,
-      ) as ProviderMessage[];
+      );
 
       let payload: ChatCompletionStreamRequest = {
         model: model.id,
@@ -634,7 +633,7 @@ function resolveMistralPromptCacheKey(options?: MistralOptions): string | undefi
 }
 
 function toChatMessages(
-  messages: ProviderMessage[],
+  messages: readonly (Message | ProviderMessage)[],
   supportsImages: boolean,
   supportsAudio: boolean,
 ): ChatCompletionStreamRequestMessage[] {
