@@ -50,6 +50,7 @@ import {
   routeThreadIdsMatch,
 } from "./get-reply-run-helpers.js";
 import { waitForPreparedReplyQueue } from "./get-reply-run-queue.js";
+import { resolveFallbackThinkingPolicy } from "./model-runtime-normalization.js";
 import { resolveActiveRunQueueAction } from "./queue-policy.js";
 import { resolveQueueSettings } from "./queue/settings-runtime.js";
 import { hasPendingFollowupQueueWork } from "./queue/state.js";
@@ -320,11 +321,30 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       (directives.hasThinkDirective && directives.thinkLevel !== undefined) ||
       explicitThinkingLevelOverride !== undefined;
     if (explicitThink && !opts?.normalizeThinkingLevelOverride) {
-      const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${provider}/${model}. Use one of: ${formatThinkingLevels(provider, model, ", ", thinkingCatalog, thinkingRuntime)}.`;
-      // Session events settle before a model run starts here. Give their owner the
-      // same actionable reason the interactive caller receives.
-      opts?.internalEventExecution?.onFailed?.(text);
-      return finishReplyPreparation(typing, () => ({ text }));
+      const fallback = directives.hasModelDirective
+        ? undefined
+        : await resolveFallbackThinkingPolicy({
+            selectedProvider: provider,
+            selectedModel: model,
+            config: cfg,
+            sessionEntry,
+            agentId,
+            sessionKey,
+            autoFallbackPrimaryProbe: params.autoFallbackPrimaryProbe,
+            catalog: thinkingCatalog,
+            resolveThinkingCatalog: modelState.resolveThinkingCatalog,
+          });
+      if (!fallback || !isThinkingLevelSupported({ ...fallback, level: resolvedThinkLevel })) {
+        const active = fallback ?? {
+          provider,
+          model,
+          catalog: thinkingCatalog,
+          agentRuntime: thinkingRuntime,
+        };
+        const text = `Thinking level "${resolvedThinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime)}.`;
+        opts?.internalEventExecution?.onFailed?.(text);
+        return finishReplyPreparation(typing, () => ({ text }));
+      }
     }
   }
 

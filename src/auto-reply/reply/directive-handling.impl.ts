@@ -56,6 +56,7 @@ import {
   withOptions,
 } from "./directive-handling.shared.js";
 import {
+  resolveFallbackThinkingPolicy,
   findSelectedCatalogEntry,
   prepareModelSelectionRuntime,
 } from "./model-runtime-normalization.js";
@@ -234,6 +235,27 @@ export async function handleDirectiveOnly(
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
   };
+  const requestedLevel = directives.thinkLevel;
+  const needsThinkingPolicy =
+    directives.hasThinkDirective &&
+    !directives.clearThinkLevel &&
+    (!requestedLevel || !isThinkingLevelSupported({ ...thinkingPolicy, level: requestedLevel }));
+  const fallback =
+    !modelSelection && needsThinkingPolicy
+      ? await resolveFallbackThinkingPolicy({
+          selectedProvider: resolvedProvider,
+          selectedModel: resolvedModel,
+          config: params.cfg,
+          sessionEntry: prospectiveSessionEntry,
+          agentId: activeAgentId,
+          sessionKey: runtimePolicySessionKey,
+          catalog: thinkingCatalog,
+          resolveThinkingCatalog: params.resolveThinkingCatalog,
+        })
+      : undefined;
+  const active = fallback ?? thinkingPolicy;
+  const thinkingOptions = () =>
+    formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime);
   const fastModeState = resolveFastModeState({
     cfg: params.cfg,
     provider: resolvedProvider,
@@ -249,29 +271,28 @@ export async function handleDirectiveOnly(
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
       // The current default belongs to the previous model until a combined query commits.
+      const targetModel = fallback ?? modelSelection;
+      const row = fallback ? fallback.row : selectedCatalogEntry;
       const target =
-        modelSelection && !sessionEntry.thinkingLevel && thinkingRuntime
+        targetModel && !sessionEntry.thinkingLevel && active.agentRuntime
           ? resolveThinkingDefault({
-              ...thinkingPolicy,
+              ...active,
               cfg: params.cfg,
               agentId: activeAgentId,
-              catalogResolver: selectedCatalogEntry ? () => selectedCatalogEntry : undefined,
+              catalogResolver: row ? () => row : undefined,
             })
           : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
-        ...thinkingPolicy,
+        ...active,
         level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
-        withOptions(
-          `Current thinking level: ${level}.`,
-          `default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}`,
-        ),
+        withOptions(`Current thinking level: ${level}.`, `default, ${thinkingOptions()}`),
         "hasThinkDirective",
       );
     }
     return acknowledgeIgnoredDirective(
-      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${thinkingOptions()}.`,
       "hasThinkDirective",
     );
   }
@@ -388,15 +409,12 @@ export async function handleDirectiveOnly(
   }
 
   if (
-    directives.hasThinkDirective &&
-    directives.thinkLevel &&
-    !isThinkingLevelSupported({
-      ...thinkingPolicy,
-      level: directives.thinkLevel,
-    })
+    needsThinkingPolicy &&
+    requestedLevel &&
+    (!fallback || !isThinkingLevelSupported({ ...fallback, level: requestedLevel }))
   ) {
     return rejectModelTransaction(
-      `Thinking level "${directives.thinkLevel}" is not supported for ${resolvedProvider}/${resolvedModel}. Use one of: ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Thinking level "${directives.thinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${thinkingOptions()}.`,
     );
   }
 

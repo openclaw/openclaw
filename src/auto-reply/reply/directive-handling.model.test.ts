@@ -20,6 +20,13 @@ import {
   createModelsTestOwner,
   setFastModelsCliBackendDeps,
 } from "./commands-models.test-support.js";
+import {
+  baseAliasIndex,
+  baseConfig,
+  createSessionEntry,
+  persistedSession,
+  createGptAliasIndex,
+} from "./directive-handling.model-fixtures.test-support.js";
 
 const authProfilesStoreMock = vi.hoisted(() => ({
   profiles: {} as Record<
@@ -121,7 +128,7 @@ import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
-import type { InternalSessionEntry, SessionEntry } from "../../config/sessions.js";
+import type { SessionEntry } from "../../config/sessions.js";
 import {
   loadSessionEntry,
   persistSessionTranscriptTurn,
@@ -134,10 +141,7 @@ import {
 } from "../../hooks/internal-hooks.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { withEnvAsync } from "../../test-utils/env.js";
-import {
-  cleanupSessionStateForTest,
-  useSessionStoreTempDirs,
-} from "../../test-utils/session-state-cleanup.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { ElevatedLevel } from "../thinking.js";
 import { registerModelRuntimeDirectiveTests } from "./directive-handling.model-runtime.test-support.js";
 import { registerModelStatusDirectiveTests } from "./directive-handling.model-status.test-support.js";
@@ -251,45 +255,6 @@ const OPENAI_DATE_PROFILE_ID = "20251001";
 type AuthProfileForTest = (typeof authProfilesStoreMock.profiles)[string];
 type ApiKeyProfile = Extract<AuthProfileForTest, { type: "api_key" }>;
 
-function baseAliasIndex(): ModelAliasIndex {
-  return { byAlias: new Map(), byKey: new Map() };
-}
-
-function baseConfig(): OpenClawConfig {
-  return {
-    commands: { text: true },
-    agents: { defaults: {} },
-  } as unknown as OpenClawConfig;
-}
-
-function createSessionEntry(overrides?: Partial<InternalSessionEntry>): InternalSessionEntry {
-  return {
-    sessionId: "s1",
-    updatedAt: Date.now(),
-    delivery: { kind: "none" },
-    ...overrides,
-  };
-}
-
-const sessionTempDirs = useSessionStoreTempDirs(afterEach, "openclaw-directive-");
-async function persistedSession(
-  initial: Partial<InternalSessionEntry>,
-  concurrent: Partial<SessionEntry>,
-  sessionKey = "agent:main:dm:1",
-) {
-  const storePath = path.join(sessionTempDirs.make(), "sessions.json");
-  const sessionEntry = createSessionEntry(initial);
-  const persistedEntry = { ...sessionEntry, updatedAt: sessionEntry.updatedAt + 1, ...concurrent };
-  await replaceSessionEntry({ sessionKey, storePath }, persistedEntry);
-  return {
-    sessionKey,
-    storePath,
-    sessionEntry,
-    sessionStore: { [sessionKey]: sessionEntry },
-    persistedEntry,
-  };
-}
-
 function setOpenAiRuntimeScopedUltraProvider(): void {
   pluginPolicyMock.thinkingProfiles.set("openai", ({ agentRuntime }) => ({
     levels: [
@@ -333,13 +298,6 @@ function createDateAuthProfiles(provider: string, id = OPENAI_DATE_PROFILE_ID) {
       key: "sk-test",
     },
   } satisfies Record<string, ApiKeyProfile>;
-}
-
-function createGptAliasIndex(): ModelAliasIndex {
-  return {
-    byAlias: new Map([["gpt", { alias: "gpt", ref: { provider: "openai", model: "gpt-4o" } }]]),
-    byKey: new Map([["openai/gpt-4o", ["gpt"]]]),
-  };
 }
 
 function resolveModelSelectionForCommand(params: {
@@ -1179,6 +1137,38 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     const result = await runHandleCommand("/think off", { sessionEntry, sessionStore, storePath });
     expect(result?.isError).toBe(true);
     expect(loadSessionEntry({ sessionKey, storePath })).toEqual(persistedEntry);
+  });
+
+  it("sets and reports Persistent on the active fallback", async () => {
+    const sessionEntry = createSessionEntry({
+      fallbackNotice: {
+        kind: "active",
+        selectedModel: "anthropic/claude-opus-4-6",
+        activeModel: "openai/gpt-6.3-astra",
+      },
+    });
+    const params: Partial<HandleDirectiveParams> = {
+      sessionEntry,
+      resolveThinkingCatalog: async () => [
+        {
+          provider: "openai",
+          id: "gpt-6.3-astra",
+          api: "openai-responses",
+          baseUrl: "https://api.openai.com/v1",
+          name: "Astra",
+          reasoning: true,
+          compat: {
+            thinkingLevels: ["medium", "persistent"],
+            supportedReasoningEfforts: ["medium", "persistent"],
+          },
+        },
+      ],
+    };
+    await runHandleCommand("/think persistent", params);
+    expect(sessionEntry.thinkingLevel).toBe("persistent");
+    const reply = await runHandleCommand("/think", { ...params, currentThinkLevel: "persistent" });
+    expect(reply?.text).toContain("Current thinking level: persistent.");
+    expect(reply?.text).toMatch(/Options: .*persistent/);
   });
 
   it("reports the effective thinking level for the pinned runtime", async () => {

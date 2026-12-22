@@ -74,6 +74,7 @@ import {
   SESSION_AGENT_STATUS_MAX_TTL_MINUTES,
 } from "../sessions/session-agent-status.js";
 import { isUserModelAuthProfileId } from "../state/user-model-account-id.js";
+import { resolveActiveFallbackModel } from "../status/fallback-notice-state.js";
 import type { UserModelAccountSelection } from "./model-account-authority.js";
 import {
   createSessionAccessProgramValidation,
@@ -94,6 +95,7 @@ import {
   applySessionPatchLifecycleFlags,
   preservesSessionRecency,
 } from "./sessions-patch-lifecycle-flags.js";
+import { createPreferenceApplier } from "./sessions-patch-preferences.js";
 import { applySessionsPatchSubagentPolicy } from "./sessions-patch-subagent-policy.js";
 
 type SessionPatchProjectionParams = {
@@ -292,24 +294,7 @@ function* projectSessionPatchSteps(
     delete next.displayName;
   }
 
-  function applyNormalizedPreference<Key extends keyof SessionEntry & keyof SessionsPatchParams>(
-    key: Key,
-    normalize: (raw: NonNullable<SessionsPatchParams[Key]>) => SessionEntry[Key] | undefined,
-    error: string,
-  ): string | undefined {
-    const raw = patch[key];
-    if (raw === null) {
-      delete next[key];
-    } else if (raw !== undefined) {
-      const value = normalize(raw);
-      if (value === undefined) {
-        return error;
-      }
-      next[key] = value;
-    }
-    return undefined;
-  }
-
+  const applyNormalizedPreference = createPreferenceApplier(patch, next);
   const subagentPolicyError = applySessionsPatchSubagentPolicy({
     existing,
     next,
@@ -385,6 +370,10 @@ function* projectSessionPatchSteps(
     return { ok: false, error: lifecycleFlagsError };
   }
 
+  const thinkingFallback = (selectedProvider: string, selectedModel: string) =>
+    "model" in patch
+      ? undefined
+      : resolveActiveFallbackModel({ selectedProvider, selectedModel, config: cfg, entry: next });
   const rawThinking = patch.thinkingLevel;
   if (rawThinking === null) {
     delete next.thinkingLevel;
@@ -395,7 +384,12 @@ function* projectSessionPatchSteps(
         normalizeOptionalString(existing?.providerOverride) || getResolvedDefault().provider;
       const hintModel =
         normalizeOptionalString(existing?.modelOverride) || getResolvedDefault().model;
-      const profile = yield* loadThinkingProfileForPatch(hintProvider, hintModel, existing);
+      const fallback = thinkingFallback(hintProvider, hintModel);
+      const profile = yield* loadThinkingProfileForPatch(
+        fallback?.provider ?? hintProvider,
+        fallback?.model ?? hintModel,
+        existing,
+      );
       return invalid(
         `invalid thinkingLevel (use ${profile.levels.map(({ label }) => label).join("|")})`,
       );
@@ -666,11 +660,18 @@ function* projectSessionPatchSteps(
   if (typeof rawThinking === "string") {
     const effectiveProvider = next.providerOverride ?? getResolvedDefault().provider;
     const effectiveModel = next.modelOverride ?? getResolvedDefault().model;
-    const profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
-    if (!profile.levels.some(({ id }) => id === next.thinkingLevel)) {
-      return invalid(
-        `thinkingLevel "${next.thinkingLevel}" is not supported for ${effectiveProvider}/${effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
-      );
+    let profile = yield* loadThinkingProfileForPatch(effectiveProvider, effectiveModel, next);
+    const supportsLevel = () => profile.levels.some(({ id }) => id === next.thinkingLevel);
+    if (!supportsLevel()) {
+      const fallback = thinkingFallback(effectiveProvider, effectiveModel);
+      if (fallback) {
+        profile = yield* loadThinkingProfileForPatch(fallback.provider, fallback.model, next);
+      }
+      if (!fallback || !supportsLevel()) {
+        return invalid(
+          `thinkingLevel "${next.thinkingLevel}" is not supported for ${fallback?.provider ?? effectiveProvider}/${fallback?.model ?? effectiveModel} (use ${profile.levels.map(({ label }) => label).join("|")})`,
+        );
+      }
     }
   }
 

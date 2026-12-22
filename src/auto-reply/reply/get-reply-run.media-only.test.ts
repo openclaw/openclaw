@@ -1,19 +1,12 @@
+// Register the queued execution mock before loading the reply runtime.
+// oxfmt-ignore
 import {
   executeQueuedFollowupTurnForTest,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
-import "./get-reply-run.runtime-mocks.test-support.js";
-
-// Queue admission and channel policy have their own coverage; this seam exercises cron custody through ingress and drain.
-vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
-  prepareReplyRunToolAuthority: () => ({
-    fingerprint: async () => "isolated-channel-owner",
-    release: () => {},
-  }),
-}));
 import { expectDefined } from "@openclaw/normalization-core";
+import "./get-reply-run.runtime-mocks.test-support.js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createTestAdmittedRunContext } from "../../agents/admitted-run-context.test-support.js";
@@ -67,6 +60,15 @@ import {
   bindOwnerIngress,
   createOwnerIngress,
 } from "./get-reply-run.owner-ingress.test-support.js";
+import {
+  embeddedRuntime,
+  useQueueMode,
+  createOperation,
+  prepareActiveQueue,
+  useActualSystemEventDrain,
+  requireRunReplyAgentCall,
+  expectTurnText,
+} from "./get-reply-run.queue-fixtures.test-support.js";
 import { registerQueuedReplyRoutingCases } from "./get-reply-run.queued-routing.test-support.js";
 import { registerPendingRequesterAuthorityCases } from "./get-reply-run.requester-authority.test-support.js";
 import { registerSteeringIntentProducerCases } from "./get-reply-run.steering-intent.test-support.js";
@@ -107,6 +109,15 @@ import {
 } from "./source-reply-delivery-runtime.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
 import { withReplySystemEventContext } from "./system-event-session-key.js";
+
+// Queue admission and channel policy have their own coverage; this seam exercises cron custody through ingress and drain.
+vi.mock("./reply-tool-authority.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply-tool-authority.js")>()),
+  prepareReplyRunToolAuthority: () => ({
+    fingerprint: async () => "isolated-channel-owner",
+    release: () => {},
+  }),
+}));
 
 vi.mock("../../agents/auth-profiles/session-override.js", () => ({
   resolveSessionAuthSelection: vi.fn().mockResolvedValue(undefined),
@@ -353,80 +364,12 @@ const ROOM_EVENT_MESSAGE_TOOL_DIRECTIVE =
 
 type ReplyRunParams = Parameters<typeof runPreparedReply>[0];
 
-async function embeddedRuntime() {
-  return vi.mocked(await import("../../agents/embedded-agent.runtime.js"));
-}
-
-async function useQueueMode(mode: "steer" | "collect" | "interrupt" | "followup") {
-  const { resolveQueueSettings } = await import("./queue/settings-runtime.js");
-  vi.mocked(resolveQueueSettings).mockReturnValueOnce({ mode });
-}
-
-function createOperation(
-  sessionId: string,
-  overrides: Partial<Parameters<typeof createReplyOperation>[0]> = {},
-) {
-  return createReplyOperation({
-    sessionId,
-    sessionKey: "session-key",
-    resetTriggered: false,
-    ...overrides,
-  });
-}
-
-async function prepareActiveQueue(
-  mode: "steer" | "collect" | "interrupt" | "followup",
-  overrides?: Partial<Parameters<typeof createReplyOperation>[0]>,
-) {
-  const operation = overrides
-    ? createOperation("active-session", overrides)
-    : activatePreparedRun();
-  if (overrides) {
-    operation.setPhase("running");
-  }
-  const queueSettings = await import("./queue/settings-runtime.js");
-  const runtime = await embeddedRuntime();
-  vi.mocked(queueSettings.resolveQueueSettings).mockReturnValueOnce({
-    mode,
-    debounceMs: 500,
-    cap: 20,
-    dropPolicy: "summarize",
-  });
-  vi.mocked(sessionQueries.resolveActiveSessionRunId)
-    .mockReturnValueOnce("active-session")
-    .mockReturnValueOnce("active-session");
-  vi.mocked(sessionQueries.isSessionRunActive).mockReturnValueOnce(true);
-  return { runtime, operation };
-}
-
 function runPrepared(overrides: Partial<ReplyRunParams> = {}) {
   return runPreparedReply(baseParams(overrides));
 }
 
 function createConfig(overrides: Partial<ReplyRunParams["cfg"]> = {}): ReplyRunParams["cfg"] {
   return { session: {}, channels: {}, agents: { defaults: {} }, ...overrides };
-}
-
-async function useActualSystemEventDrain() {
-  const actual = await vi.importActual<typeof import("./session-system-events.js")>(
-    "./session-system-events.js",
-  );
-  vi.mocked(drainFormattedSystemEvents).mockImplementation(actual.drainFormattedSystemEvents);
-}
-
-function requireRunReplyAgentCall(index = 0) {
-  return expectDefined(
-    vi.mocked(runReplyAgent).mock.calls.at(index)?.[0],
-    `runReplyAgent call ${index}`,
-  );
-}
-
-function expectTurnText(call: ReturnType<typeof requireRunReplyAgentCall>, text: string) {
-  expect(call).toMatchObject({
-    commandBody: text,
-    transcriptCommandBody: text,
-    followupRun: { prompt: text, transcriptPrompt: text },
-  });
 }
 
 describe("runPreparedReply media-only handling", () => {
@@ -876,6 +819,41 @@ describe("runPreparedReply media-only handling", () => {
     expect(execRun.cliSessionBindingFacts?.extraSystemPromptStatic).toBe(
       `Persistent policy.\n\n${hint}`,
     );
+  });
+
+  it("admits fallback thinking during a primary probe", async () => {
+    const primary = { provider: "openai", model: "chat-latest" };
+    await runPrepared({
+      ...primary,
+      autoFallbackPrimaryProbe: {
+        ...primary,
+        fallbackProvider: "openai",
+        fallbackModel: "gpt-6.3-astra",
+      },
+      modelState: {
+        ...nonReasoningModelState(),
+        resolveThinkingCatalog: async (selection) =>
+          selection?.model === "gpt-6.3-astra"
+            ? [
+                {
+                  provider: "openai",
+                  id: selection.model,
+                  api: "openai-responses",
+                  baseUrl: "https://api.openai.com/v1",
+                  name: "Astra",
+                  reasoning: true,
+                  compat: {
+                    thinkingLevels: ["medium", "persistent"],
+                    supportedReasoningEfforts: ["medium", "persistent"],
+                  },
+                },
+              ]
+            : [],
+      },
+      resolvedThinkLevel: "persistent",
+      opts: { thinkingLevelOverride: "persistent" },
+    });
+    expect(requireRunReplyAgentCall().followupRun.run.thinkLevel).toBe("persistent");
   });
 
   it.each(["explicit", "stored"] as const)(
