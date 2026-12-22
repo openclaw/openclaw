@@ -67,7 +67,7 @@ and the Apple silicon macOS Tauri build (macOS 26.2+), not Windows. Set
 `manifest.json` and runtime files together. `OPENCLAW_DESKTOP_RUNTIME=jit`
 switches back; release builds use JIT. See the
 [Linux app README](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#select-jit-or-experimental-aot)
-and [Bun compatibility](/install/bun-compatibility).
+and [Bun](/install/bun).
 
 ### First-run setup
 
