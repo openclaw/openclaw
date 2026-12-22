@@ -32,12 +32,25 @@ function resolve(options: OpenClawPluginToolOptions) {
   }).context;
 }
 
-it("gives plugin tools the prepared sandbox workspace access", () => {
-  const sandbox = createAgentToolsSandboxContext({
-    workspaceDir: "/workspace",
-    workspaceAccess: "ro",
-  });
-  expect(resolve({ sandboxed: true, sandbox }).sandboxWorkspaceAccess).toBe("ro");
+it("limits plugin writes to the agent workspace even when the checkout is writable", () => {
+  const sandbox = createAgentToolsSandboxContext({ workspaceDir: "/workspace" });
+  const options = {
+    agentSessionKey: "agent:main:workboard",
+    sandboxed: true,
+    config: { agents: { defaults: { sandbox: { workspaceAccess: "rw" } } } },
+  } as const;
+  expect(resolve({ ...options, sandbox }).sandboxWorkspaceWritable).toBe(true);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, required: true } }).sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, config: {}, sandbox: { ...sandbox, placement: true } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, workspaceAccess: "ro" } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
 });
 
 it("forwards one host-minted memory audience and its currency assertion", async () => {

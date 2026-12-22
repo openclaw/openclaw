@@ -191,7 +191,7 @@ function resolveToolWorkboardWorkspaceAccess(
   return {
     unrestricted: false,
     roots: context.workspaceDir ? [context.workspaceDir] : [],
-    writable: !context.sandboxed || context.sandboxWorkspaceAccess === "rw",
+    writable: !context.sandboxed || context.sandboxWorkspaceWritable === true,
   };
 }
 

@@ -781,7 +781,7 @@ describe("workboard tools", () => {
         workspaceDir: "/workspace",
         fsPolicy: { workspaceOnly },
         sandboxed,
-        sandboxWorkspaceAccess: sandboxed ? "rw" : undefined,
+        sandboxWorkspaceWritable: sandboxed,
         sessionKey: "agent:main:subagent:workboard",
         config: {},
       });
@@ -808,14 +808,13 @@ describe("workboard tools", () => {
     },
   );
 
-  it("preserves read-only sandbox authority while allowing manual card movement", async () => {
+  it("keeps missing sandbox write access read-only while allowing manual card movement", async () => {
     const store = createWorkboardSqliteTestStore();
     const context: OpenClawPluginToolContext = {
       agentId: "main",
       sessionKey: "agent:main:subagent:readonly",
       workspaceDir: "/workspace",
       sandboxed: true,
-      sandboxWorkspaceAccess: "ro",
       config: {},
     };
     const tools = workspaceTools(store, context);

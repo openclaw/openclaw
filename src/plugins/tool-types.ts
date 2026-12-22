@@ -1,5 +1,4 @@
 import type { ConversationRecallContext } from "../agents/conversation-recall.types.js";
-import type { SandboxWorkspaceAccess } from "../agents/sandbox/types.js";
 import type { ToolFsPolicy } from "../agents/tool-fs-policy.types.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
@@ -94,7 +93,7 @@ type OpenClawPluginToolContextBase = {
   assertInputCommitAllowed?: () => void;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   sandboxed?: boolean;
-  sandboxWorkspaceAccess?: SandboxWorkspaceAccess;
+  sandboxWorkspaceWritable?: boolean;
   assertCompleteResult?: (text: string) => void;
   sandbox?: OpenClawPluginToolSandbox;
   modelExecution?: OpenClawPluginToolModelExecution;
