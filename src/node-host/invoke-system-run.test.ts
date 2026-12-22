@@ -1674,6 +1674,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { args: ["-ac"], name: "BASH_ENV" },
     { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
     { args: ["-ac"], name: "ZDOTDIR" },
+    { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },
     { args: ["-ac"], name: "GIT_SSH_COMMAND" },
     { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },
     { args: ["-ac"], name: "PYTHONUSERBASE" },
@@ -1698,6 +1699,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "x=${missing:-$(node -e 0)}; true",
       "x=${missing:-ok}; node -e 0",
       'x=local; sh -c "node -e 0"',
+      "x=local; f() { node -e 0; }; f",
+      "RANDOM=2; f() { node -e 0; }; g() { f; }; g",
     ])("keeps wrapped inline programs visible after an assignment (%s)", async (value) => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
     approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));

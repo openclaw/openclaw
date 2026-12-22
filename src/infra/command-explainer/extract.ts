@@ -71,7 +71,8 @@ type WalkState = {
   shellArgv: readonly string[];
   env?: NodeJS.ProcessEnv;
   outerWrapper?: RecordedCommandStep;
-  afterAssignment?: RecordedCommandStep["afterAssignment"];
+  functionBody?: RecordedCommandStep[];
+  assignmentContext?: RecordedCommandStep["assignmentContext"];
   unknownInheritedEnv?: boolean;
   parentCommandId?: string;
 };
@@ -311,7 +312,7 @@ const ZSH_SPECIAL_TARGETS = new Set([
 function assignmentIsExported(name: string, state: WalkState) {
   return (
     state.env?.[name] !== undefined ||
-    (state.unknownInheritedEnv && !isDangerousHostInheritedEnvVarName(name)) ||
+    (state.unknownInheritedEnv && (!state.env || !isDangerousHostInheritedEnvVarName(name))) ||
     hasPosixAutoExportBeforeInlineCommand(state.shellArgv)
   );
 }
@@ -334,7 +335,7 @@ function assignmentEffect(name: string, state: WalkState, shell: string) {
     return "integer";
   }
   if (isHostExecutionEnvVarName(name) && assignmentIsExported(name, state)) {
-    return "external";
+    return name === "ZDOTDIR" ? "home" : "external";
   }
   return undefined;
 }
@@ -364,7 +365,7 @@ function recordStandaloneAssignment(
   const effect = target && assignmentEffect(target, state, shell);
   const zshEquals = shell === "zsh" || !shell;
   if (!target || !effect) {
-    state.afterAssignment ??= { kind: "inert", zshEquals };
+    state.assignmentContext ??= { kind: "inert", zshEquals };
     return;
   }
   if (!state.outerWrapper) {
@@ -390,9 +391,9 @@ function recordStandaloneAssignment(
       effect === "home" ||
       label ||
       (effect === "integer" && /^[0-9]+(?:[+*/%-][0-9]+)*$/u.test(word.value)));
-  const prior = state.afterAssignment;
+  const prior = state.assignmentContext;
   const kind = inert ? (prior?.kind ?? "inert") : bindable ? "effect" : "opaque";
-  state.afterAssignment = {
+  state.assignmentContext = {
     kind,
     path: effect === "path" || Boolean(prior?.path),
     home: prior?.home || (effect === "home" && (!state.env || assignmentIsExported(target, state))),
@@ -702,13 +703,17 @@ function visitNode(
           ...parsed.arguments.map((argument) => argument.span),
         ];
       }
-      if (state.afterAssignment) {
-        step.afterAssignment = state.afterAssignment;
+      if (state.assignmentContext) {
+        step.assignmentContext = state.assignmentContext;
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
       }
       if (step.executable) {
+        if (state.functionBody) {
+          state.functionBody.push(step);
+          step.functionInvoked = false;
+        }
         output.commands.push(step);
         const wrapperPayload = recordCommandRisks(parsed, span, output);
         if (wrapperPayload && state.wrapperPayloadDepth >= MAX_WRAPPER_PAYLOAD_DEPTH) {
@@ -787,6 +792,8 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
+  const firstCommand = output.commands.length;
+  let functions: Map<string, RecordedCommandStep[]> | undefined;
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context } = frame;
@@ -797,11 +804,48 @@ function walk(
       node.type === "function_definition"
         ? { ...frame.state }
         : frame.state;
+    if (node.type === "function_definition") {
+      const name = node.childForFieldName("name")?.text;
+      if (name) {
+        functions ??= new Map();
+        state.functionBody = functions.get(name) ?? [];
+        functions.set(name, state.functionBody);
+      }
+    }
     const childContext = visitNode(source, node, output, context, state);
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
         pending.push({ node: child, context: childContext, state });
+      }
+    }
+  }
+  if (rootState.assignmentContext) {
+    const { zshEquals } = rootState.assignmentContext;
+    for (let i = firstCommand; i < output.commands.length; i++) {
+      const step = output.commands[i];
+      if (step?.context === rootContext && step.parentCommandId === rootState.parentCommandId) {
+        step.assignmentContext ??= { kind: "inert", zshEquals };
+      }
+    }
+  }
+  if (functions) {
+    const calls = output.commands
+      .slice(firstCommand)
+      .filter(
+        (step) =>
+          step.parentCommandId === rootState.parentCommandId && step.functionInvoked === undefined,
+      );
+    for (const call of calls) {
+      const body = functions.get(call.executable);
+      if (body) {
+        functions.delete(call.executable);
+        for (const step of body) {
+          step.functionInvoked = true;
+          if (step.parentCommandId === rootState.parentCommandId) {
+            calls.push(step);
+          }
+        }
       }
     }
   }

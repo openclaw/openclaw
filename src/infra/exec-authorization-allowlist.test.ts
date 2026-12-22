@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { resolveAllowAlwaysPatternEntries } from "./exec-approvals-allowlist.js";
 import {
   makeExecutable,
   makePathEnv,
@@ -120,6 +121,30 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(result.allowlistSatisfied).toBe(false);
   });
 
+  it("uses the exact script operand for a grant and for persistence", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    makeExecutable(cwd, "sh");
+    const script = makeExecutable(cwd, "task.sh");
+    makeExecutable(cwd, "task.sh ");
+    const options = { cwd, env, allowlist: [{ pattern: script }] };
+    for (const command of [
+      'x=local\nsh "task.sh "',
+      'sh "task.sh "; x=local',
+      'sh " " task.sh',
+      'sh "' + script + ' "',
+    ]) {
+      const { allowlistSatisfied, segments } = await evaluate(command, options);
+      expect(allowlistSatisfied, command).toBe(false);
+      const entries = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+      expect(
+        entries.map((entry) => entry.pattern),
+        command,
+      ).not.toContain(script);
+    }
+    expect((await evaluate("x=local\nsh task.sh", options)).allowlistSatisfied).toBe(true);
+  });
+
   it("keeps ordinary locals eligible for the allowlist", async () => {
     const result = await evaluate("random='6+1'; home=$HOME; x=(one two); true");
     expect(result.allowlistSatisfied).toBe(true);
@@ -138,6 +163,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     "bash -xc 'PS4=label; true'",
     "bash -c 'GIT_SSH_COMMAND=local; true'",
     "bash -c 'GIT_CONFIG_GLOBAL=local; true'",
+    "bash -c 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER=local; true'",
     "bash -c 'RANDOM=2; true; true'",
     "dash -xc 'PS4=label; true; true'",
     "bash -ac 'HISTFILE=local; true'",

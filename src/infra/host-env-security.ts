@@ -175,6 +175,7 @@ const EXECUTION_OVERRIDES = new Set([
 export function isHostExecutionEnvVarName(name: string): boolean {
   return (
     isDangerousHostEnvVarName(name) ||
+    CARGO_TARGET_EXECUTABLE_OVERRIDE_ENV_KEY.test(name) ||
     ((EXECUTION_OVERRIDES.has(name) || name.startsWith("GIT_CONFIG_")) &&
       isDangerousHostEnvOverrideVarName(name))
   );

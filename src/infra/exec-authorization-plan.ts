@@ -126,26 +126,35 @@ export async function commandSegmentFromStep(
   if (step.assignment) {
     segment.shellBinding = "unverified";
   }
-  if (step.afterAssignment) {
+  const assignment = step.assignmentContext;
+  if (assignment) {
     const { argv, dispatchChain: chain } = resolveExecWrapperTrustPlan(step.argv);
     const shell = normalizeExecutableToken(argv[0] ?? "");
-    if (step.afterAssignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
+    if (assignment.path && !chain?.every(([executable]) => executable?.startsWith("/"))) {
       segment.shellBinding = "changed-path";
     } else if (
-      step.afterAssignment.kind === "opaque" ||
-      (step.afterAssignment.home &&
+      assignment.kind === "opaque" ||
+      (assignment.home &&
         POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) &&
         (shell === "zsh"
           ? !(argv[1] === "-f" && argv[2] && !/^[+-]/u.test(argv[2]))
           : hasPosixLoginStartupBeforeScript(argv))) ||
+      (!chain && !(assignment.kind === "inert" && isLoginShell(step.argv))) ||
       step.argv.some((arg) => arg !== arg.trim()) ||
-      !chain ||
-      hasUnquotedShellExpansionSource(step.text, step.afterAssignment.zshEquals)
+      hasUnquotedShellExpansionSource(step.text, assignment.zshEquals)
     ) {
       segment.shellBinding = "unverified";
     }
   }
   return segment;
+}
+
+function isLoginShell(argv: string[]): boolean {
+  return (
+    isShellExecutable(argv) &&
+    hasPosixLoginStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS) &&
+    !hasPosixInteractiveStartupBeforeInlineCommand(argv, POSIX_INLINE_COMMAND_FLAGS)
+  );
 }
 
 async function commandSegmentFromArgv(
@@ -230,8 +239,8 @@ function wrapperPrefixForStep(step: CommandStep): string {
 function hasCommandPrelude(step: CommandStep): boolean {
   if (
     step.context === "top-level" &&
-    step.afterAssignment &&
-    step.afterAssignment.kind !== "inert"
+    step.assignmentContext &&
+    step.assignmentContext.kind !== "inert"
   ) {
     return true;
   }
@@ -416,6 +425,7 @@ function shellWrapperRiskForStep(
 async function wrapperPayloadPlan(params: {
   context: PlanningContext;
   allowNestedPayload: boolean;
+  hasPipeline: boolean;
   topLevelSteps: CommandStepWithSegment[];
   nestedSteps: CommandStepWithSegment[];
   operators: readonly CommandOperator[];
@@ -446,26 +456,32 @@ async function wrapperPayloadPlan(params: {
     carriedSteps !== null ||
     (params.topLevelSteps.length === 1 &&
       canUseReusableWrapperPayloadCandidates(nestedStepsForWrapper.map((entry) => entry.segment)));
-  if (wrapper.step.assignment) {
-    const child = nestedStepsForWrapper[0];
-    if (
-      params.topLevelSteps.length !== 1 ||
-      !child ||
-      carriedSteps ||
-      params.nestedSteps.length !== nestedStepsForWrapper.length ||
-      wrapper.segment.inspection?.length !== nestedStepsForWrapper.length ||
-      nestedStepsForWrapper.some(
-        ({ step, segment }) => segment.shellBinding || hasCommandPrelude(step),
-      )
-    ) {
+  const child = nestedStepsForWrapper[0];
+  if (wrapper.step.assignment || (reusable && !carriedSteps && child?.step.assignmentContext)) {
+    const verified =
+      params.topLevelSteps.length === 1 &&
+      !carriedSteps &&
+      params.nestedSteps.length === nestedStepsForWrapper.length &&
+      wrapper.segment.inspection?.length === nestedStepsForWrapper.length &&
+      nestedStepsForWrapper.every(
+        ({ step, segment }) =>
+          step.assignmentContext && !segment.shellBinding && !hasCommandPrelude(step),
+      );
+    if (!child || (wrapper.step.assignment && !verified)) {
       return null;
     }
-    if (!reusable || wrapper.step.assignment !== "inert") {
-      wrapper.segment.shellBinding = "parsed";
+    if (!reusable || wrapper.step.assignment === "effect") {
+      if (!params.hasPipeline) {
+        wrapper.segment.shellBinding = "parsed";
+      }
       return null;
     }
     child.segment.inspection = [
-      { ...wrapper.segment, inspection: undefined, shellBinding: "parsed" },
+      {
+        ...wrapper.segment,
+        inspection: undefined,
+        shellBinding: verified && !params.hasPipeline ? "parsed" : "unverified",
+      },
     ];
   } else if (!reusable) {
     return null;
@@ -531,20 +547,20 @@ async function planFromExplanation(params: {
   const nestedSteps: CommandStepWithSegment[] = [];
   for (const step of params.explanation.nestedCommands) {
     const wrapper = step.parentCommandId && wrappers.get(step.parentCommandId);
-    if (
-      step.context === "function-definition" ||
-      (!wrapper && step.context !== "wrapper-payload")
-    ) {
+    if (step.functionInvoked === false || (!wrapper && step.context !== "wrapper-payload")) {
       continue;
     }
     const segment = await commandSegmentFromStep(step, params.context);
-    if (step.context === "wrapper-payload") {
+    if (!step.functionInvoked && step.context === "wrapper-payload") {
       nestedSteps.push({ step, segment });
     }
     if (wrapper) {
       const { root, parent } = wrapper;
       const inspectSegment =
-        root.shellBinding || step.afterAssignment || step.context !== "wrapper-payload";
+        !step.functionInvoked &&
+        (root.shellBinding ||
+          (step.assignmentContext && (segment.shellBinding || !isLoginShell(root.argv))) ||
+          step.context !== "wrapper-payload");
       if (inspectSegment) {
         (root.inspection ??= []).push(segment);
       }
@@ -578,6 +594,7 @@ async function planFromExplanation(params: {
   const payloadPlan = await wrapperPayloadPlan({
     context: params.context,
     allowNestedPayload: !blockingRisk,
+    hasPipeline: params.explanation.shapes.includes("pipeline"),
     topLevelSteps,
     nestedSteps,
     operators: params.explanation.operators ?? [],

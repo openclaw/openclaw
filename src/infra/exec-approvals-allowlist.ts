@@ -872,11 +872,11 @@ function resolveShellWrapperScriptCandidatePath(params: {
 
   let idx = 1;
   while (idx < argv.length) {
-    const token = normalizeOption(argv[idx]?.trim() ?? "", idx);
-    if (!token) {
-      idx += 1;
-      continue;
+    const raw = argv[idx];
+    if (!raw || raw !== raw.trim()) {
+      return undefined;
     }
+    const token = normalizeOption(raw, idx);
     if (token === "--") {
       idx += 1;
       break;
@@ -917,8 +917,8 @@ function resolveShellWrapperScriptCandidatePath(params: {
     break;
   }
 
-  const scriptToken = argv[idx]?.trim();
-  if (!scriptToken || (params.absoluteOnly && scriptToken !== argv[idx])) {
+  const scriptToken = argv[idx];
+  if (!scriptToken || scriptToken !== scriptToken.trim()) {
     return undefined;
   }
   if (path.isAbsolute(scriptToken)) {

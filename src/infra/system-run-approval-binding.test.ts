@@ -290,6 +290,9 @@ describe("mutable file operand binding", () => {
           "bash -ac 'NODE_OPTIONS=--require=./extra.cjs; " + process.execPath + " main.cjs'",
           "bash -c 'HOME=profile; /bin/sh ~/task.sh'",
           "bash -xc \"PS4='\\$(true) '; /bin/sh task.sh\"",
+          "bash -c 'RANDOM=2; /bin/cat task.sh | /bin/sh'",
+          "bash -c '/bin/cat task.sh | /bin/sh; RANDOM=2'",
+          "bash -c '/bin/sh task.*; RANDOM=2; true'",
           "bash -c 'OPTIND=item[0]; /bin/sh task.sh'",
           "bash -ac 'HOME=profile; /bin/zsh task.sh'",
           "HOME=profile\n/bin/sh ~/task.sh",
@@ -317,16 +320,20 @@ describe("mutable file operand binding", () => {
         const selected = decoy + " ";
         await fsp.writeFile(decoy, "true\n");
         await fsp.writeFile(selected, "true\n");
-        const result = await prepareSystemRunMutableFileBinding({
-          command: { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh \"'" },
-          cwd,
-        });
-        expect(result.ok).toBe(false);
-        const local = await prepareSystemRunMutableFileBinding({
-          command: { kind: "shell", text: "bash -c 'x=local; sh \"task.sh \"'" },
-          cwd,
-        });
-        expect(local.ok).toBe(false);
+        for (const text of [
+          "bash -c 'RANDOM=2; /bin/sh \"task.sh \"'",
+          "bash -c 'x=local; sh \"task.sh \"'",
+          "bash -c '/bin/sh \"task.sh \"; RANDOM=2; true'",
+          "bash -c 'sh \"task.sh \"\nRANDOM=2'",
+          '/bin/sh "task.sh "; x=local',
+          "x=local; /bin/bash -lc '\"./task.sh \"'",
+        ]) {
+          const result = await prepareSystemRunMutableFileBinding({
+            command: { kind: "shell", text },
+            cwd,
+          });
+          expect(result.ok, text).toBe(false);
+        }
         const control = await bind(
           { kind: "shell", text: "bash -c 'RANDOM=2; /bin/sh \"task.sh\"'" },
           cwd,
@@ -335,6 +342,53 @@ describe("mutable file operand binding", () => {
         await expectRevalidation(control, cwd);
         await fsp.writeFile(decoy, "false\n");
         await expectRevalidation(control, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "binds the executable that runs an ordinary assignment wrapper",
+    async () => {
+      await withTempDir("approval-outer-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const bash = path.join(cwd, "bash");
+        const sh = path.join(cwd, "sh");
+        const script = path.join(cwd, "task.sh");
+        for (const file of [bash, sh, script]) {
+          await fsp.writeFile(file, "true\n", { mode: 0o755 });
+        }
+        for (const text of [
+          "bash -c 'x=local; sh task.sh'",
+          "x=local\nbash -c 'sh task.sh'",
+          "bash -c 'sh task.sh; x=local'",
+        ]) {
+          await fsp.writeFile(bash, "true\n");
+          const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
+          expect(binding.operands.map((entry) => entry.snapshot.path).toSorted(), text).toEqual([
+            bash,
+            sh,
+            script,
+          ]);
+          await fsp.writeFile(bash, "false\n");
+          await expectRevalidation(binding, cwd, false);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "distinguishes unknown startup inheritance from absent and suppressed startup",
+    async () => {
+      await withTempDir("approval-inheritance-", async (cwd) => {
+        const zsh = path.join(cwd, "zsh");
+        await fsp.writeFile(zsh, "true\n", { mode: 0o755 });
+        const script = path.join(cwd, "task.sh");
+        await fsp.writeFile(script, "true\n");
+        const command = { kind: "shell" as const, text: `ZDOTDIR=profile\n${zsh} task.sh` };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        expect(scriptPaths(await bind(command, cwd, {}))).toEqual([script]);
+        const suppressed = { ...command, text: `ZDOTDIR=profile\n${zsh} -f task.sh` };
+        expect(scriptPaths(await bind(suppressed, cwd))).toEqual([script]);
       });
     },
   );
@@ -543,11 +597,18 @@ describe("mutable file operand binding", () => {
         const script = path.join(cwd, "report.sh");
         fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
+        const local = await bind(
+          { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },
+          cwd,
+        );
+        expect(scriptPaths(local)).toEqual([script]);
+        await expectRevalidation(local, cwd);
         expect(scriptPaths(binding)).toEqual([script]);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
         await expectRevalidation(binding, cwd, false);
 
+        await expectRevalidation(local, cwd, false);
         for (const payload of ["rg x | head", "cd a && pnpm test", "pnpm test", "git status"]) {
           const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
           expect(scriptPaths(unbound), payload).toEqual([]);
