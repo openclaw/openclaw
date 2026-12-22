@@ -86,7 +86,7 @@ for (const changedIndex of [false, true]) {
       const capturePlan = () => {
         const directory = resolveSessionSqliteMigrationRunsDir(store.env);
         if (snapshots.length === 0 && fs.existsSync(directory)) {
-          for (const name of fs.readdirSync(directory).filter((name) => name.endsWith(".json"))) {
+          for (const name of fs.readdirSync(directory).filter((entry) => entry.endsWith(".json"))) {
             const file = path.join(directory, name);
             const manifest = readSessionSqliteMigrationManifest(file);
             if (
@@ -111,7 +111,7 @@ for (const changedIndex of [false, true]) {
           run: (authority) =>
             runDoctorSessionSqlite(
               {
-                cfg: { agents: { list: [{ id: "main" }] } },
+                cfg: {},
                 env: store.env,
                 allAgents: true,
                 mode: "import",
@@ -123,21 +123,21 @@ for (const changedIndex of [false, true]) {
       const sync = durability.syncDirectorySync;
       const publish = durability.publishFileExclusive;
       {
-        using _sync = vi.spyOn(durability, "syncDirectorySync").mockImplementation((...args) => {
-          if (path.resolve(args[0]) === source && capturePlan()) {
+        using syncSpy = vi.spyOn(durability, "syncDirectorySync");
+        syncSpy.mockImplementation((...args) => {
+          if (typeof args[0] === "string" && path.resolve(args[0]) === source && capturePlan()) {
             throw new Error("interrupted archive publication");
           }
           return sync(...args);
         });
-        using _publish = vi
-          .spyOn(durability, "publishFileExclusive")
-          .mockImplementation(async (...args) => {
-            if (path.dirname(args[0].sourcePath) === source) {
-              capturePlan();
-              throw new Error("interrupted archive publication");
-            }
-            return publish(...args);
-          });
+        using publishSpy = vi.spyOn(durability, "publishFileExclusive");
+        publishSpy.mockImplementation(async (...args) => {
+          if (path.dirname(args[0].sourcePath) === source) {
+            capturePlan();
+            throw new Error("interrupted archive publication");
+          }
+          return publish(...args);
+        });
         try {
           await runImport();
         } catch (error) {
@@ -148,7 +148,7 @@ for (const changedIndex of [false, true]) {
       for (const [name, bytes] of originals) {
         expect(fs.readFileSync(path.join(source, name))).toEqual(bytes);
       }
-      const snapshot = expectDefined(snapshots[0]);
+      const snapshot = expectDefined(snapshots[0], "captured unpublished migration plan");
       fs.writeFileSync(snapshot.file, snapshot.json);
       const oldIndex = readManifest(snapshot.file).targets[0]?.plannedMoves.find(
         (move) => move.kind === "legacy-store",
@@ -158,11 +158,12 @@ for (const changedIndex of [false, true]) {
         originals.set("sessions.json", fs.readFileSync(store.storePath));
       }
       const now = Date.now;
-      using _clock = vi.spyOn(Date, "now").mockImplementation(() => now() + 1000);
+      using clock = vi.spyOn(Date, "now");
+      clock.mockImplementation(() => now() + 1000);
       const retried = await runImport();
       const manifestPath = requireMigrationManifestPath(retried.migrationRun?.manifestPath);
       const manifest = readManifest(manifestPath);
-      const moves = expectDefined(manifest.targets[0]).completedMoves;
+      const moves = expectDefined(manifest.targets[0], "retried migration target").completedMoves;
       expect(moves).toHaveLength(originals.size);
       for (const move of moves) {
         expect(fs.readFileSync(move.archivePath)).toEqual(
@@ -234,14 +235,19 @@ it.runIf(process.platform === "linux")(
       );
       return { agentId, dir, inode: fs.statSync(dir).ino, archive, storePath, sessionKey, entries };
     });
-    const occupied = expectDefined(originals.find(({ agentId }) => agentId === "occupied"));
+    const occupied = expectDefined(
+      originals.find(({ agentId }) => agentId === "occupied"),
+      "occupied archive fixture",
+    );
     fs.mkdirSync(occupied.archive);
     const existing = path.join(occupied.archive, "sessions.json");
     writePrivateFile(existing, "existing archive bytes");
-    const unselected = expectDefined(originals.find(({ agentId }) => agentId === "unselected"));
+    const unselected = expectDefined(
+      originals.find(({ agentId }) => agentId === "unselected"),
+      "unselected source fixture",
+    );
     const unrelated = path.join(unselected.dir, "notes.txt");
     writePrivateFile(unrelated, "unselected source bytes");
-    const cfg = { agents: { list: agents.map((id) => ({ id })) } };
 
     using filePublications = vi.spyOn(durability, "publishFileExclusive");
     using archiveProbes = vi.spyOn(fs, "existsSync");
@@ -250,7 +256,13 @@ it.runIf(process.platform === "linux")(
       operation: "session SQLite import",
       run: (authority) =>
         runDoctorSessionSqlite(
-          { cfg, env: store.env, allAgents: true, mode: "import", invocationPurpose: "startup" },
+          {
+            cfg: {},
+            env: store.env,
+            allAgents: true,
+            mode: "import",
+            invocationPurpose: "startup",
+          },
           authority,
         ),
     });
@@ -270,10 +282,16 @@ it.runIf(process.platform === "linux")(
     expect(fs.readFileSync(unrelated, "utf8")).toBe("unselected source bytes");
 
     const manifestPath = requireMigrationManifestPath(imported.migrationRun?.manifestPath);
-    const manifest = expectDefined(readSessionSqliteMigrationManifest(manifestPath));
+    const manifest = expectDefined(
+      readSessionSqliteMigrationManifest(manifestPath),
+      "completed directory migration manifest",
+    );
     expect(manifest.manifestVersion).toBe(3);
     for (const { agentId, dir, inode, archive, storePath, entries, sessionKey } of originals) {
-      const target = expectDefined(manifest.targets.find((item) => item.agentId === agentId));
+      const target = expectDefined(
+        manifest.targets.find((item) => item.agentId === agentId),
+        "imported agent target",
+      );
       const eligible = agentId === "main" || agentId === "alpha";
       const bulk = directoryMovesSupported && eligible;
       expect(fs.existsSync(dir)).toBe(!bulk);

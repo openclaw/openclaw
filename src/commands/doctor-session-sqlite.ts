@@ -1440,7 +1440,7 @@ async function archiveLegacyArtifacts(
           const current = planned.get(move.sourcePath);
           const owner =
             move.kind === "legacy-store"
-              ? owners.find(({ target }) => target.storePath === move.sourcePath)
+              ? owners.find(({ target: ownerTarget }) => ownerTarget.storePath === move.sourcePath)
               : current?.owners.keys().next().value;
           const identity =
             move.kind === "legacy-store"
