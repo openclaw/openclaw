@@ -97,6 +97,11 @@ type ShellWrapperCommand = {
   command: string | null;
 };
 
+export function unwrapShellCarrierForInspection(argv: string[]): WrapperUnwrapResult {
+  const dispatch = unwrapKnownDispatchWrapperInvocation(argv);
+  return dispatch.kind === "not-wrapper" ? unwrapKnownShellMultiplexerInvocation(argv) : dispatch;
+}
+
 function resolveShellWrapperCandidate(
   inputArgv: string[],
   inspectEnv = false,
@@ -114,16 +119,14 @@ function resolveShellWrapperCandidate(
     if (!token0) {
       return null;
     }
-    const dispatch = unwrapKnownDispatchWrapperInvocation(argv);
-    if (dispatch.kind === "unwrapped" && inspectEnv) {
-      hasEnvManipulation ||= hasDispatchEnvManipulation(argv);
-    }
-    const wrapper =
-      dispatch.kind === "not-wrapper" ? unwrapKnownShellMultiplexerInvocation(argv) : dispatch;
+    const wrapper = unwrapShellCarrierForInspection(argv);
     if (wrapper.kind === "blocked") {
       return null;
     }
     if (wrapper.kind === "unwrapped") {
+      if (inspectEnv && wrapper.wrapper === "env") {
+        hasEnvManipulation ||= hasDispatchEnvManipulation(argv);
+      }
       policyBlocked ||= wrapper.policyBlocked === true;
       argv = wrapper.argv;
       continue;

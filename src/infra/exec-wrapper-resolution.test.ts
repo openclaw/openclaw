@@ -448,6 +448,10 @@ describe("extractEnvAssignmentKeysFromDispatchWrappers", () => {
     [["env", "-SBASH_ENV=/tmp/payload.sh", "bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "-S", "env -SBASH_ENV=/tmp/payload.sh bash", "-c", "echo hi"], ["BASH_ENV"]],
     [["env", "--", "bash", "-lc", "echo hi"], []],
+    [
+      ["env", "--", "mode-name=x", "BASH_ENV=init", "bash"],
+      ["BASH_ENV", "mode-name"],
+    ],
     [["env", "-", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
     [["env", "--", "FOO=bar", "bash", "-lc", "echo hi"], ["FOO"]],
     [["env", "-", "LD_PRELOAD=/tmp/evil.so", "bash", "-c", "echo safe"], ["LD_PRELOAD"]],

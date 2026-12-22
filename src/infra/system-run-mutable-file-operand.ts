@@ -237,11 +237,6 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   optionsWithValue?: ReadonlySet<string>;
   node: boolean;
 }): Promise<number | null> {
-  const exists = (token: string) =>
-    resolvesToExistingFile(
-      params.node ? path.resolve(params.cwd ?? ".", token) : token,
-      params.cwd,
-    );
   let afterDoubleDash = false;
   const hits: number[] = [];
   for (let i = 1; i < params.argv.length; i += 1) {
@@ -268,17 +263,13 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
         i += 1;
         continue;
       }
-      const option = parseInlineOptionToken(token);
-      const flag = option.name;
-      if (params.node && NODE_OPTIONS_WITH_FILE_VALUE.has(normalizeLowercaseStringOrEmpty(flag))) {
-        const value = option.hasInlineValue ? option.inlineValue : params.argv[i + 1];
-        if (value && (await exists(value))) {
-          return null;
-        }
+      if (params.node && hits.length === 0 && isNodeFileLoadingOption(token)) {
+        return null;
       }
       continue;
     }
-    if (await exists(token)) {
+    const file = params.node ? path.resolve(params.cwd ?? ".", token) : token;
+    if (await resolvesToExistingFile(file, params.cwd)) {
       hits.push(i);
     }
   }
@@ -355,16 +346,9 @@ function hasRubyUnsafeApprovalFlag(argv: string[]): boolean {
   return false;
 }
 
-function hasNodeFileLoadingOption(argv: string[]): boolean {
-  return argv.slice(1).some((token) => {
-    const normalized = token.trim().toLowerCase();
-    if (normalized.startsWith("-r")) {
-      return true;
-    }
-    return [...NODE_OPTIONS_WITH_FILE_VALUE].some(
-      (flag) => normalized === flag || normalized.startsWith(`${flag}=`),
-    );
-  });
+function isNodeFileLoadingOption(token: string): boolean {
+  const flag = normalizeLowercaseStringOrEmpty(parseInlineOptionToken(token).name);
+  return flag.startsWith("-r") || NODE_OPTIONS_WITH_FILE_VALUE.has(flag);
 }
 
 export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[]): boolean {
@@ -373,7 +357,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   if (POSIX_SHELL_WRAPPERS.has(executable)) {
     return false;
   }
-  if (isNodeInterpreter(executable) && hasNodeFileLoadingOption(unwrapped.argv)) {
+  if (isNodeInterpreter(executable) && unwrapped.argv.slice(1).some(isNodeFileLoadingOption)) {
     return false;
   }
   if (

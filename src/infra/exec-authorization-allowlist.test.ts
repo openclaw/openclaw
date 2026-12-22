@@ -292,7 +292,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it("checks the physical target of a literal path through a directory link", async () => {
+  it("checks the script selected by each runtime through a directory link", async () => {
     const cwd = makeExecApprovalsTempDir();
     const home = path.join(cwd, "home");
     const literal = path.join(cwd, "~");
@@ -301,18 +301,42 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     fs.symlinkSync("../home/subdir", path.join(literal, "link"));
     const local = makeExecutable(literal, "job");
     const other = makeExecutable(home, "job");
+    const script = makeExecutable(cwd, "job.ps1");
+    const decoy = makeExecutable(home, "job.ps1");
+    fs.symlinkSync("home/subdir", path.join(cwd, "link"));
     const env = { ...makePathEnv(cwd), HOME: home };
     for (const [command, actual, neighbor] of [
       ['"~"/job', local, other],
       ['"~"/link/../job', other, local],
       ["sh '~/link/../job'", other, local],
       ["sh -c '\"$0\"' '~/link/../job'", other, local],
+      ["pwsh -NoProfile -File ./link/../job.ps1", script, decoy],
+      [`pwsh -NoProfile -File '${cwd}/link/../job.ps1'`, script, decoy],
     ] as const) {
       const matches = async (pattern: string) =>
         (await evaluate(command, { cwd, env, allowlist: [{ pattern }] })).allowlistSatisfied;
       expect(await matches(neighbor), command).toBe(false);
       expect(await matches(actual), command).toBe(true);
     }
+    for (const file of ["./link/../job.ps1", `${cwd}/link/../job.ps1`]) {
+      const shellArgv = ["pwsh", "-NoProfile", "-File", file, "tail"];
+      const matches = async (pattern: string, argPattern?: string) =>
+        (await evaluate(file, { cwd, env, shellArgv, allowlist: [{ pattern, argPattern }] }))
+          .allowlistSatisfied;
+      expect(await matches(decoy)).toBe(false);
+      expect(await matches(script, "^tail$")).toBe(true);
+      expect(await matches(script, "^other$")).toBe(false);
+    }
+  });
+
+  it("does not delegate an env invocation to an assignment-shaped path", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const literal = path.join(cwd, "~");
+    fs.mkdirSync(literal);
+    const pattern = makeExecutable(literal, "mode=dev");
+    const options = { cwd, allowlist: [{ pattern }] };
+    expect((await evaluate("'~/mode=dev'", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("env '~/mode=dev' other", options)).allowlistSatisfied).toBe(false);
   });
 
   it("keeps a quoted home prefix relative to the working directory", async () => {

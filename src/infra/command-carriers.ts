@@ -205,11 +205,6 @@ export function inspectEnvInvocation(
     if (!token) {
       return { prelude: null, uncertainCwd: true };
     }
-    if (isEnvAssignmentToken(token)) {
-      usesModifiers = true;
-      assignmentKeys.push(token.slice(0, token.indexOf("=")));
-      continue;
-    }
     if (optionsAllowed && (token === "-" || token === "--")) {
       optionsAllowed = false;
       if (token === "-") {
@@ -251,7 +246,13 @@ export function inspectEnvInvocation(
       }
       continue;
     }
-    return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, uncertainCwd };
+    const equals = token.indexOf("=");
+    if (equals === -1) {
+      return { prelude: { assignmentKeys, commandIndex: index, usesModifiers }, uncertainCwd };
+    }
+    assignmentKeys.push(token.slice(0, equals));
+    usesModifiers = true;
+    optionsAllowed = false;
   }
   return { prelude: null, uncertainCwd };
 }

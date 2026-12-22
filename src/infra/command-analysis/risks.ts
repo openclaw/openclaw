@@ -24,6 +24,7 @@ import {
   extractShellWrapperInlineCommand,
   isShellWrapperExecutable,
   POSIX_PARSEABLE_SHELL_WRAPPERS,
+  unwrapShellCarrierForInspection,
 } from "../shell-wrapper-resolution.js";
 import { detectInterpreterInlineEvalArgv, type InterpreterInlineEvalHit } from "./inline-eval.js";
 
@@ -112,9 +113,9 @@ export function detectInlineEvalArgv(
       argv: words,
     });
     if (!POSIX_PARSEABLE_SHELL_WRAPPERS.has(normalizedExecutable)) {
-      const dispatch = unwrapKnownDispatchWrapperInvocation(words);
+      const wrapper = unwrapShellCarrierForInspection(words);
       const carried =
-        dispatch.kind === "unwrapped" ? dispatch.argv : resolveCarrierCommandArgv(words);
+        wrapper.kind === "unwrapped" ? wrapper.argv : resolveCarrierCommandArgv(words);
       if (!carried) {
         return null;
       }
@@ -162,6 +163,9 @@ export function detectInlineEvalArgv(
       return uncertain("-c");
     }
     const start = inline.valueTokenIndex + 1;
+    const zsh = normalizedExecutable === "zsh";
+    const uncertainSplit =
+      zsh && words.slice(1, inline.valueTokenIndex).some((option) => !/^-[fc]+$/u.test(option));
     const current: string[] = execOptions ? ["exec"] : [];
     shellDepth++;
     for (const slot of slots) {
@@ -176,19 +180,19 @@ export function detectInlineEvalArgv(
         if (remainingChars < 0 || remainingWords < 0) {
           return uncertain("$" + slot.position);
         }
-        if (slot.quoted) {
+        if (!slot.quoted && (/[*?[]/u.test(word) || (uncertainSplit && /[ \t\n]/u.test(word)))) {
+          return uncertain("$" + slot.position);
+        }
+        if (slot.quoted || (zsh && word)) {
           current.push(word);
-        } else {
-          if (/[*?[]/u.test(word)) {
+          continue;
+        }
+        for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
+          remainingWords -= 1;
+          if (remainingWords < 0) {
             return uncertain("$" + slot.position);
           }
-          for (const [part] of word.matchAll(/[^ \t\n]+/gu)) {
-            remainingWords -= 1;
-            if (remainingWords < 0) {
-              return uncertain("$" + slot.position);
-            }
-            current.push(part);
-          }
+          current.push(part);
         }
       }
       if (slot.quoted && slot.position === "*") {

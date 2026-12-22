@@ -1292,9 +1292,13 @@ describe("mutable file operand binding", () => {
         fs.symlinkSync("dir/child", path.join(cwd, "link"));
         fs.writeFileSync(path.join(cwd, "preload.mjs"), "");
         fs.writeFileSync(path.join(cwd, "main.mjs"), "");
-        const preload = "./link/../preload.mjs";
         for (const runtime of ["node", "node24"]) {
-          for (const flags of [[`--import=${preload}`], ["--import", preload]]) {
+          for (const flags of [
+            ["--import=./link/../preload.mjs"],
+            ["--import", "./link/../preload.mjs"],
+            ["--import=./preload.mjs "],
+            ["--import", "./preload.mjs "],
+          ]) {
             const argv = [runtime, ...flags, "./main.mjs"];
             await expect(
               prepareSystemRunMutableFileBinding({ command: { kind: "argv", argv }, cwd }),
