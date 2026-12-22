@@ -116,8 +116,7 @@ async function prepareAttemptAccessPrograms(
 }
 
 /**
- * Programs for one dispatch's Access default, read only for routes that send a program. A saved
- * session choice replaces the default, and a superseded prepared runtime leaves programs unknown.
+ * Programs for defaults and saved host selections. A superseded runtime leaves programs unknown.
  */
 export async function readDispatchAccessPrograms(
   input: {
@@ -145,7 +144,7 @@ export async function readDispatchAccessPrograms(
   const auth = runtime.activePreparedAuthPlan;
   const runtimeId = runtime.agentHarness.id;
   if (
-    program !== undefined ||
+    (program !== undefined && runtimeId !== "openclaw") ||
     !consumesCyberAccessPrograms({ provider, runtimeId, route: auth.modelRoute }) ||
     preparedModelRuntime?.isCurrent() !== true
   ) {

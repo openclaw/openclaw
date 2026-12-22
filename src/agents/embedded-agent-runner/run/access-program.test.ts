@@ -93,6 +93,27 @@ function attemptWith(credential: OAuthCredential) {
   } as unknown as EmbeddedRunAttemptParams;
 }
 
+it("reads the matching host catalog even for a saved selection", async () => {
+  const attempt = attemptWith(discovered);
+  const programs = await readDispatchAccessPrograms(
+    {
+      runInput: { preparedModelRuntime: attempt.preparedModelRuntime },
+      preparedRuntime: {
+        provider: "openai",
+        modelId: "synthetic-model",
+        resolveRunAttemptAuthProfileStore: () => attempt.authProfileStore!,
+      },
+    },
+    {
+      agentHarness: { id: "openclaw" },
+      lastProfileId: profileId,
+      activePreparedAuthPlan: attempt.runtimePlan!.auth,
+    },
+    "daybreak_red",
+  );
+  expect(programs).toEqual(["standard", "daybreak_blue"]);
+});
+
 it("keeps the discovered program across an OAuth refresh of the same account", async () => {
   await expect(prepareEmbeddedAccessProgramGuard(attemptWith(discovered))).resolves.toBeTypeOf(
     "function",
