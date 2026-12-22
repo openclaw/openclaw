@@ -256,6 +256,7 @@ async function resolveProvidersForModelsJson(params: {
   if (cfg.models?.mode === "replace") {
     return { providers: declarations, declarations, sourceModelFields };
   }
+  const unavailable = new Map<string, boolean>();
   const implicitProviders = await resolveImplicitProviders({
     agentDir,
     ...(params.authStore ? { authStore: params.authStore } : {}),
@@ -272,7 +273,16 @@ async function resolveProvidersForModelsJson(params: {
     providerDiscoveryProviderIds: context.providerDiscoveryProviderIds,
     providerDiscoveryTimeoutMs: context.providerDiscoveryTimeoutMs,
     providerDiscoveryEntriesOnly: context.providerDiscoveryEntriesOnly === true,
-    onProviderCatalogOutcome: context.onProviderCatalogOutcome,
+    onProviderCatalogOutcome: (outcome) => {
+      const id = normalizeProviderId(outcome.provider);
+      unavailable.set(
+        id,
+        unavailable.get(id) !== false &&
+          outcome.status === "unavailable" &&
+          outcome.profileId === undefined,
+      );
+      context.onProviderCatalogOutcome?.(outcome);
+    },
     discoveredCatalogs: params.discoveredCatalogs,
   });
   const providers = mergeProviders({
@@ -281,7 +291,7 @@ async function resolveProvidersForModelsJson(params: {
     sourceModelFields,
     owners: context.pluginMetadataSnapshot?.owners,
   });
-  return { providers, declarations, sourceModelFields };
+  return { providers, declarations, sourceModelFields, unavailable };
 }
 
 function stripBlankProviderBaseUrls(
@@ -429,11 +439,12 @@ export async function planOpenClawModelsJson(params: {
   const { context } = params;
   const { cfg, agentDir, env } = context;
   const discoveredCatalogs: DiscoveredCatalogs = new Map();
-  const { providers, declarations, sourceModelFields } = await resolveProvidersForModelsJson({
-    context,
-    ...(params.authStore ? { authStore: params.authStore } : {}),
-    discoveredCatalogs,
-  });
+  const { providers, declarations, sourceModelFields, unavailable } =
+    await resolveProvidersForModelsJson({
+      context,
+      ...(params.authStore ? { authStore: params.authStore } : {}),
+      discoveredCatalogs,
+    });
 
   if (Object.keys(providers).length === 0) {
     if (cfg.models?.mode === "replace") {
@@ -513,8 +524,8 @@ export async function planOpenClawModelsJson(params: {
         configuredModelSources.set(id, new Map(config.models.map((model) => [model.id, null])));
       }
       const fresh = discoveredCatalogs.get(id)?.provider;
-      const saved =
-        fresh ?? (selected && !selected.includes(id) ? generatedCatalogProviders[id] : undefined);
+      const reuseSaved = unavailable?.get(id) || (selected && !selected.includes(id));
+      const saved = fresh ?? (reuseSaved ? generatedCatalogProviders[id] : undefined);
       if (!Array.isArray(saved?.models)) {
         continue;
       }

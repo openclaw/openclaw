@@ -136,20 +136,21 @@ it.each<[ProviderModel, ModelInputContent[]]>([
 });
 
 it.each([
-  ["openai-responses", true],
-  ["openclaw-openai-responses-transport", true],
-  ["azure-openai-responses", true],
-  ["openclaw-azure-openai-responses-transport", true],
-  ["openai-completions", true],
-  ["google-interactions", true],
-  ["google-generative-ai", true],
-  ["openclaw-google-generative-ai-transport", true],
-  ["google-vertex", true],
-  ["mistral-conversations", true],
-  ["anthropic-messages", false],
-  ["bedrock-converse-stream", false],
-  ["openai-chatgpt-responses", false],
-  ["custom", false],
+  ["openai-responses", "responses"],
+  ["openclaw-openai-responses-transport", "responses"],
+  ["openai-chatgpt-responses", "responses"],
+  ["openclaw-openai-chatgpt-responses-transport", "responses"],
+  ["azure-openai-responses", "responses"],
+  ["openclaw-azure-openai-responses-transport", "responses"],
+  ["openai-completions", "blocks"],
+  ["google-interactions", "blocks"],
+  ["google-generative-ai", "blocks"],
+  ["openclaw-google-generative-ai-transport", "blocks"],
+  ["google-vertex", "blocks"],
+  ["mistral-conversations", "blocks"],
+  ["anthropic-messages", undefined],
+  ["bedrock-converse-stream", undefined],
+  ["custom", undefined],
 ] as const)("projects audio only on admitted %s routes", (api, supported) => {
   const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
   const omitted = text("(audio omitted: provider does not support audio input)");
@@ -159,11 +160,7 @@ it.each([
   for (const declared of [true, false]) {
     const target: ProviderModel = { ...model, api, input: declared ? ["text", "audio"] : ["text"] };
     expect(supportsResponsesAudioInput(api, target.input)).toBe(
-      declared &&
-        (api === "openai-responses" ||
-          api === "openclaw-openai-responses-transport" ||
-          api === "azure-openai-responses" ||
-          api === "openclaw-azure-openai-responses-transport"),
+      declared && supported === "responses",
     );
 
     expect(transformProviderMessages(messages, target)[0]?.content).toEqual([
