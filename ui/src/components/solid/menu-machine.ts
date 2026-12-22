@@ -23,7 +23,6 @@ export type MenuControls = {
   ref(this: void): (element: HTMLElement) => void;
 };
 
-/** One tree's controls or items, registered by their rendering owners. */
 export function createMenuControls(): MenuControls {
   const elements = new Set<HTMLElement>();
   return {
@@ -40,7 +39,7 @@ export function createMenuControls(): MenuControls {
 export type MenuBinding = {
   isOpen(): boolean;
   itemRef(): (element: HTMLElement) => void;
-  items(ordered?: boolean): HTMLElement[];
+  items(ordered?: boolean, value?: string): HTMLElement[];
   highlightedValue(): string | null;
   highlightedValueNow(): string | null;
   setHighlightedValue(value: string | null): void;
@@ -58,11 +57,9 @@ export type MenuBinding = {
   keydown(event: KeyboardEvent): void;
   error(): unknown;
   retry(): void;
-  /** Nested menus share the loaded navigation runtime, never its loading state. */
   runtime(): MenuRuntime | undefined;
 };
 
-/** Native admission, DOM identity, and activation remain available before navigation loads. */
 export function useMenuMachine(
   overlay: Overlay,
   direction: () => "ltr" | "rtl",
@@ -71,9 +68,12 @@ export function useMenuMachine(
   options: MenuNavigationOptions = {},
 ): MenuBinding {
   const { elements: itemNodes, ref: itemRef } = createMenuControls();
-  const items = (ordered = true) => {
+  const items = (ordered = true, value?: string) => {
     const connected = [...itemNodes].filter(
-      (item) => item.isConnected && ownsMenuTarget(overlay, item, options.surface),
+      (item) =>
+        (value === undefined || item.getAttribute("data-value") === value) &&
+        item.isConnected &&
+        ownsMenuTarget(overlay, item, options.surface),
     );
     return ordered ? connected.toSorted(compareMenuElements) : connected;
   };
@@ -92,9 +92,7 @@ export function useMenuMachine(
     revision();
     return runtime;
   };
-  // Highlights refresh presentation without resynchronizing unchanged widget inputs.
   const inputRuntime = createMemo(current);
-  // Rows share one rendered snapshot; imperative navigation still reads the live machine.
   const presentation = createMemo(
     () => {
       const loaded = current();
@@ -111,7 +109,6 @@ export function useMenuMachine(
     }
   };
   const load = async (loadedParent?: MenuRuntime) => {
-    // A submenu may already be visible, but its Zag machine must start with its parent.
     if (!mounted || runtime || loading || (parent && !loadedParent)) {
       return;
     }
@@ -172,7 +169,6 @@ export function useMenuMachine(
       stopRuntime?.();
     };
   });
-  // Zag is an imperative widget; retain one live input snapshot once admitted.
   createEffect(
     () =>
       [
@@ -207,7 +203,6 @@ export function useMenuMachine(
     const editing =
       event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
     if (key === "Escape") {
-      // A child can retain focus on its parent trigger before navigation loads, too.
       if (![...overlay.children].some((child) => child.open)) {
         overlay.keydown(event);
       }
@@ -249,7 +244,6 @@ export function useMenuMachine(
       options.surface !== "listbox" &&
       !pending.some((intent) => "event" in intent)
     ) {
-      // Close the visible branch before the next Escape chooses its deepest owner.
       if (parent && key === (direction() === "rtl" ? "ArrowRight" : "ArrowLeft")) {
         overlay.request(false, "return");
         return;
@@ -304,8 +298,6 @@ export function useMenuMachine(
         "data-valuetext": label,
         tabIndex: -1,
         ...rendered?.runtime.item(rendered.api, value, disabled, type, checked, label),
-        // A repeated cold focus must not replay an old highlight after queued keys.
-        // Keep distinct focus changes ordered, including entry focus before returning to the trigger.
         onFocusIn: () => {
           const highlighted = runtime
             ? runtime.service.context.get("highlightedValue")
@@ -354,12 +346,12 @@ export function useMenuMachine(
         onPointerDown: (event: PointerEvent) => {
           if (
             disabled ||
+            event.pointerType === "touch" ||
             event.button === 2 ||
             (event.button === 0 && event.ctrlKey && /^Mac/i.test(navigator.platform))
           ) {
             return;
           }
-          // Match Zag: focus can settle an animated ancestor and move the trigger before pointerup.
           event.preventDefault();
         },
         onClick: (event: MouseEvent) => {

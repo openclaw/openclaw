@@ -347,7 +347,7 @@ describe("QA inbound dispatch settlement", () => {
       try {
         await vi.mocked(runtime.channel.inbound.dispatch).mock.results[0]?.value;
         if (typeof end === "function") {
-          end(); // A retry has no terminal delivery receipt.
+          end();
         }
         end = correlation?.begin();
         const preview = await visibleReplies(params.account.baseUrl);

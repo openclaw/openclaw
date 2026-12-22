@@ -1,5 +1,6 @@
 import { withTempHome } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, expect, it, vi } from "vitest";
+import { callGatewayCli } from "../gateway/call.js";
 import { runTui } from "../tui/tui.js";
 import type { SystemAgentOperation } from "./operations-parse.js";
 import { executeSystemAgentOperation, isPersistentSystemAgentOperation } from "./operations.js";
@@ -9,6 +10,10 @@ import { readLastSystemAgentAuditEntry } from "./system-agent.test-helpers.js";
 
 // mock-isolation: Observe TUI dispatch without opening an interactive terminal or Gateway session.
 vi.mock("../tui/tui.js", () => ({ runTui: vi.fn() }));
+vi.mock("../gateway/call.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway/call.js")>()),
+  callGatewayCli: vi.fn(),
+}));
 beforeEach(() => vi.clearAllMocks());
 
 function createOverview(gatewayReachable: boolean) {
@@ -103,5 +108,27 @@ it("connects a fresh hatch to the reachable Gateway", async () => {
     deliver: false,
     historyLimit: 200,
     message: "Wake up, my friend!",
+  });
+  expect(callGatewayCli).not.toHaveBeenCalled();
+});
+
+it("opens the saved welcome instead of sending a first turn when conversational onboarding hatches", async () => {
+  await withTempHome(async () => {
+    const overview = createOverview(true);
+    overview.agents = [{ id: "main", isDefault: true, model: "fixture/primary" }];
+    vi.mocked(callGatewayCli).mockResolvedValue({ sessionKey: "agent:main:dashboard:welcome" });
+    await executeSystemAgentOperation(
+      { kind: "open-tui", agentId: "main", agentDraft: "hatch" },
+      createSystemAgentTestRuntime().runtime,
+      { onboarding: true, deps: { loadOverview: async () => overview } },
+    );
+    expect(callGatewayCli).toHaveBeenCalledTimes(1);
+    expect(runTui).toHaveBeenCalledWith({
+      local: false,
+      session: "agent:main:dashboard:welcome",
+      boundGateway: { url: overview.gateway.url },
+      deliver: false,
+      historyLimit: 200,
+    });
   });
 });

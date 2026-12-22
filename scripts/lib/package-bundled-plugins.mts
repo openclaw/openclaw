@@ -1,4 +1,3 @@
-// Composes explicitly selected source plugins into a custom core distribution.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -44,7 +43,6 @@ export function resolvePackageBundledPlugins(sourceDir: string, pluginIds: strin
   });
 }
 
-/** Called under the canonical packer's source lifecycle lock, before bundling workspace deps. */
 export async function preparePackageBundledPlugins(
   sourceDir: string,
   pluginIds: string[],
@@ -147,8 +145,6 @@ export async function preparePackageBundledPlugins(
   };
   try {
     await fs.writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
-    // Explicit composition transfers ownership to this distribution. Without
-    // this fact, Doctor retains an older managed npm copy with the same version.
     for (const [relativePath, pluginPackage] of pluginPackages) {
       pluginPackage.openclaw = {
         ...pluginPackage.openclaw,
@@ -159,7 +155,6 @@ export async function preparePackageBundledPlugins(
         `${JSON.stringify(pluginPackage, null, 2)}\n`,
       );
     }
-    // Inventory must see the custom manifest before pack, or postinstall would prune the plugin.
     const { writePackageDistInventoryForPublish } = await import("./package-dist-inventory.ts");
     await writePackageDistInventoryForPublish(sourceDir);
     return { cleanup, bundleOwners };

@@ -296,27 +296,76 @@ describe("Checkout chip state", () => {
     );
   });
 
-  it("lists branch-name and path-segment matches before other matches", async () => {
-    const params = checkoutFixture({
-      baseRef: "release",
-      repository: {
-        kind: "git",
-        repoRoot: "/repo",
-        branches: ["main", "prerelease", "release/next", "docs/release-notes"].map((name) => ({
-          name,
-          kind: "local" as const,
-        })),
+  it.each([12, 200])("stops at eight priority matches among %i branches", async (size) => {
+    let visits = 0;
+    const names = [
+      "prehit-rare",
+      "current",
+      ...Array.from({ length: 8 }, (_, i) => (i % 2 ? "refs/hit-" : "hit-") + i),
+      ...Array.from({ length: size - 11 }, (_, i) => "recent-" + i),
+      "late/rare",
+    ];
+    const held = names.map((name, i) => ({
+      name,
+      kind: i < size / 2 ? ("local" as const) : ("remote" as const),
+    }));
+    const branches = new Proxy(held, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/u.test(key)) {
+          visits++;
+        }
+        return Reflect.get(target, key, receiver);
       },
     });
-    const { container } = mountCheckout(params);
+    const params = checkoutFixture({
+      baseRef: "x",
+      worktreeName: "sample",
+      repository: { kind: "git", repoRoot: "/fixture", branches },
+    });
+    const { container, update } = mountCheckout(params);
+    params.onBaseRefInput.mockImplementation((baseRef) => {
+      params.baseRef = baseRef;
+      update({ ...params });
+    });
     await waitForOpen(container);
-    container.querySelector<HTMLInputElement>("#new-session-worktree-base-ref")!.focus();
-    await waitForSolid(() =>
-      expect(
-        [...container.querySelectorAll("[data-worktree-suggestion]")].map((row) =>
-          row.getAttribute("data-worktree-suggestion"),
-        ),
-      ).toEqual(["release/next", "docs/release-notes", "prerelease"]),
+    const branch = container.querySelector<HTMLInputElement>("#new-session-worktree-base-ref")!;
+    branch.focus();
+    for (const [query, expected, needed] of [
+      ["", names.slice(0, 8), 8],
+      ["HIT", names.slice(2, 10), 10],
+      ["rare", ["late/rare", "prehit-rare"], size],
+    ] as const) {
+      visits = 0;
+      input(branch, query);
+      await waitForSolid(() =>
+        expect(
+          [...container.querySelectorAll<HTMLElement>("[data-worktree-suggestion]")].map(
+            (row) => row.dataset.worktreeSuggestion,
+          ),
+        ).toEqual(expected),
+      );
+      expect.soft(visits).toBe(needed);
+      expect(document.activeElement).toBe(branch);
+    }
+    keydown(branch, "ArrowDown");
+    keydown(branch, "Enter");
+    expect(branch.value).toBe("late/rare");
+    expect(params.onConfirm).not.toHaveBeenCalled();
+    keydown(branch, "Enter");
+    afterHide(container);
+    expect(params.onConfirm).toHaveBeenCalledOnce();
+  });
+
+  it("describes a disabled new worktree without calling the Git checkout invalid", async () => {
+    const { container } = mountCheckout(
+      checkoutFixture({ worktree: false, worktreeAvailable: false }),
+    );
+    await waitForOpen(container);
+
+    const worktree = container.querySelector<HTMLButtonElement>('[data-value="worktree"]');
+    expect(worktree?.disabled).toBe(true);
+    expect(worktree?.getAttribute("aria-description")).toBe(
+      "A new worktree isn’t available for this workspace.",
     );
   });
 
@@ -381,6 +430,43 @@ describe("Checkout chip state", () => {
     );
   });
 
+  it("describes invalid Name without losing its branch preview or focus", async () => {
+    const params = checkoutFixture();
+    const { container, update } = mountCheckout(params);
+    params.onWorktreeNameInput.mockImplementation((worktreeName) =>
+      update({ ...params, worktreeName }),
+    );
+    await waitForOpen(container);
+    const name = container.querySelector<HTMLInputElement>("[data-worktree-name]")!;
+    const descriptions = () =>
+      (name.getAttribute("aria-describedby") ?? "")
+        .split(/\s+/u)
+        .filter(Boolean)
+        .map((id) => document.getElementById(id)?.textContent);
+    name.focus();
+    input(name, "-task");
+
+    expect(name.getAttribute("aria-invalid")).toBe("true");
+    expect(descriptions()).toEqual([
+      "Use 1–64 characters: a–z, 0–9, or hyphens. Start with a letter or number, or leave the name blank.",
+      "Creates branch openclaw/-task in a separate checkout.",
+    ]);
+    const tooltip = name.closest("openclaw-tooltip");
+    expect(tooltip?.content).toBe("Creates branch openclaw/-task in a separate checkout.");
+
+    input(name, "task");
+    expect(name.getAttribute("aria-invalid")).toBeNull();
+    expect(descriptions()).toEqual(["Creates branch openclaw/task in a separate checkout."]);
+    expect(tooltip?.content).toBe("Creates branch openclaw/task in a separate checkout.");
+    expect(document.activeElement).toBe(name);
+    input(name, "");
+    expect(name.getAttribute("aria-invalid")).toBeNull();
+    expect(descriptions()).toEqual([]);
+    expect(tooltip?.content).toBe("");
+    expect(name.placeholder).toBe("From session title");
+    expect(document.activeElement).toBe(name);
+  });
+
   it("keeps suggestion identities current and only confirms valid input", async () => {
     const params = checkoutFixture({ worktreeName: "picker-fixes", baseRef: "" });
     const { onConfirm, onPopoverShow, onPopoverHide, onPopoverAfterHide } = params;
@@ -436,7 +522,9 @@ describe("Checkout chip state", () => {
     onPopoverShow.mockClear();
     onPopoverHide.mockClear();
 
-    expect(name.title).toBe("Creates branch openclaw/picker-fixes in a separate checkout.");
+    expect(name.closest("openclaw-tooltip")?.content).toBe(
+      "Creates branch openclaw/picker-fixes in a separate checkout.",
+    );
     const suggestionPopup = container.querySelector(".new-session-page__branch-popup")!;
     for (const type of ["overlay-show", "overlay-hide", "overlay-after-hide"]) {
       suggestionPopup.dispatchEvent(new CustomEvent(type, { bubbles: true, composed: true }));

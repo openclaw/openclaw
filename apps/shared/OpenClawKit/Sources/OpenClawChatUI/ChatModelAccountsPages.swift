@@ -1,4 +1,5 @@
 #if os(iOS)
+import AuthenticationServices
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
@@ -9,12 +10,6 @@ enum ChatModelPickerRoute: Hashable {
     case accounts
     case account(String)
     case effort
-}
-
-enum ChatModelAccountsPolicy {
-    /// Sign out removes saved provider credentials and is proven only on the fixture, so it stays hidden
-    /// until Victor decides to offer it. The code and its unit tests stay in place.
-    static let offersSignOut = false
 }
 
 /// The sign-in flow of one model sheet. It takes the connection the first time the accounts page opens and
@@ -41,6 +36,7 @@ final class ChatModelAccountsOwner {
             return
         }
         let model = ChatModelSignInModel(context: context) { await viewModel.refreshModelSignIn() }
+        model.onSignedIn = { [weak viewModel] provider in viewModel?.resolveSignInFailure(provider: provider) }
         self.phase = .ready(model)
         await model.refresh()
     }
@@ -133,7 +129,7 @@ private struct ChatModelAccountRow: View {
             HStack(spacing: 12) {
                 ChatProviderMark(providerID: self.account.id)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: self.account.name)
+                    Text(verbatim: self.account.displayTitle)
                         .font(OpenClawChatTypography.settingsBody)
                         .foregroundStyle(Color.primary)
                     if let notice = self.account.notice {
@@ -173,21 +169,54 @@ struct ChatModelAccountPage: View {
             }
         }
         .listStyle(.insetGrouped)
+        .listSectionSpacing(24)
         .contentMargins(.top, ChatModelPickerSheet.listTopMargin, for: .scrollContent)
         .refreshable {
             if case let .ready(model) = self.owner.phase, model.sessionID == nil { await model.reload() }
         }
         .navigationTitle(Text(verbatim: self.title))
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    ChatProviderMark(providerID: self.accountID)
+                        // Compensate for the extra inset in the ClawRouter artwork without moving the title.
+                            .scaleEffect(self.accountID == "clawrouter" ? 1.06 : 1)
+                    Text(verbatim: self.title).font(OpenClawChatTypography.settingsBody.weight(.semibold))
+                }
+                .accessibilityAddTraits(.isHeader)
+            }
+        }
         .accessibilityIdentifier("model-auth-account")
+        .modifier(ChatSafeAreaBar(edge: .bottom) { self.removeBar })
         .task { await self.owner.open(self.viewModel) }
+    }
+
+    @ViewBuilder
+    private var removeBar: some View {
+        if let removal = self.removal {
+            removal
+        }
+    }
+
+    private var removal: ChatRemoveProviderSignIn? {
+        guard case let .ready(model) = self.owner.phase, let status = model.authStatus,
+              let account = ChatModelAccountGroups(
+                  status: status,
+                  failedProviders: chatModelFailedProviders(self.viewModel)).account(self.accountID),
+              chatModelRunningSignInStep(model, account: account) == nil
+        else { return nil }
+        let removable = account.profiles.enumerated()
+            .filter { model.canRemoveSignIn(provider: account.id, profileID: $0.element.profileId) }
+            .map { ChatRemoveProviderSignIn.Removable(index: $0.offset, profile: $0.element) }
+        return removable.isEmpty ? nil : ChatRemoveProviderSignIn(model: model, account: account, removable: removable)
     }
 
     private var title: String {
         if case let .ready(model) = self.owner.phase, let status = model.authStatus,
            let account = ChatModelAccountGroups(status: status).account(self.accountID)
         {
-            return account.name
+            return account.displayTitle
         }
         return self.viewModel.modelPickerCatalog().providers.first { $0.id == self.accountID }?.displayName
             ?? ChatModelPickerStore.providerDisplayName(self.accountID)
@@ -203,7 +232,9 @@ struct ChatModelAccountPage: View {
                 ChatModelAccountsMessageSection(text: problem, retry: { await model.reload() })
             }
             if let account = groups.account(self.accountID) {
-                ChatModelAccountSections(model: model, account: account, onNeedsRoom: self.onNeedsRoom)
+                ChatModelAccountSections(
+                    model: model, account: account, viewModel: self.viewModel, onNeedsRoom: self.onNeedsRoom)
+                    .id(account.id)
             } else {
                 ChatModelAccountsMessageSection(text: ChatModelAccountsCopy.noOptions(self.title))
             }
@@ -217,15 +248,24 @@ struct ChatModelAccountPage: View {
     }
 }
 
+/// The step of the sign-in started on this page, while it runs.
+@MainActor
+private func chatModelRunningSignInStep(_ model: ChatModelSignInModel, account: ChatModelAccount) -> WizardStep? {
+    guard let attempt = model.attempt, account.options.contains(attempt), model.sessionID != nil
+    else { return nil }
+    return model.step ?? WizardStep.starting
+}
+
 private struct ChatModelAccountSections: View {
     let model: ChatModelSignInModel
     let account: ChatModelAccount
+    let viewModel: OpenClawChatViewModel
     let onNeedsRoom: () -> Void
-    @State private var confirmsSignOut = false
 
     var body: some View {
-        if self.account.isSignedIn {
-            self.facts
+        ChatProviderAccountFacts(account: self.account)
+        if self.runningStep == nil {
+            ChatProviderAccountActions(model: self.model, account: self.account, onNeedsRoom: self.onNeedsRoom)
         }
         if let step = self.runningStep {
             ChatModelSignInStepSection(
@@ -236,42 +276,16 @@ private struct ChatModelAccountSections: View {
         } else if !self.account.options.isEmpty {
             // Every way the server offers stays reachable, as in the old sheet's single list.
             self.options
-        } else if !self.account.isSignedIn {
+        } else if !self.account.isSignedIn, !(self.account.supportsAPIKey && self.model.canSetAPIKey) {
             ChatModelAccountsMessageSection(text: ChatModelAccountsCopy.noOptions(self.account.name))
         }
-        if ChatModelAccountsPolicy.offersSignOut, self.account.isSignedIn, !self.account.removableProfileIDs.isEmpty {
-            self.signOut
+        if self.runningStep == nil {
+            ChatProviderCatalogSection(accountID: self.account.id, viewModel: self.viewModel)
         }
     }
 
-    /// The step of the sign-in started on this page, while it runs.
     private var runningStep: WizardStep? {
-        guard let attempt = self.model.attempt, self.account.options.contains(attempt),
-              self.model.sessionID != nil
-        else { return nil }
-        return self.model.step ?? WizardStep.starting
-    }
-
-    @ViewBuilder
-    private var facts: some View {
-        let rows = ChatModelAccountsCopy.facts(self.account)
-        if !rows.isEmpty {
-            Section {
-                ForEach(rows, id: \.self) { row in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(verbatim: row.title).font(OpenClawChatTypography.settingsBody)
-                        if let detail = row.detail {
-                            Text(verbatim: detail)
-                                .font(OpenClawChatTypography.settingsFootnote)
-                                .foregroundStyle(row.isProblem
-                                    ? AnyShapeStyle(OpenClawChatTheme.warning)
-                                    : AnyShapeStyle(.secondary))
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
-                }
-            }
-        }
+        chatModelRunningSignInStep(self.model, account: self.account)
     }
 
     private var options: some View {
@@ -298,11 +312,14 @@ private struct ChatModelAccountSections: View {
                     .overlay(alignment: .trailing) {
                         if self.model.busy, self.model.attempt == option {
                             ProgressView().frame(width: ChatModelSignInMetrics.accessory)
+                        } else {
+                            Image(systemName: "arrow.forward").font(.footnote).foregroundStyle(.secondary)
+                                .accessibilityHidden(true)
                         }
                     }
                     .contentShape(Rectangle())
                 }
-                .disabled(self.model.busy || self.model.sessionID != nil)
+                .disabled(!self.model.canStartSignIn || self.model.busy || self.model.sessionID != nil)
                 .accessibilityIdentifier("model-auth-option-\(option.id)")
             }
         } header: {
@@ -310,6 +327,10 @@ private struct ChatModelAccountSections: View {
                 : self.account.notice == nil ? ChatModelAccountsCopy.signInOptions : ChatModelAccountsCopy.signInAgain)
                 .font(OpenClawChatTypography.settingsSectionHeader)
         } footer: {
+            if !self.model.canStartSignIn {
+                Text("You need administrator access to sign in from here.")
+                    .font(OpenClawChatTypography.settingsFootnote)
+            }
             if let problem, let attempt {
                 ChatModelSignInProblem(text: problem) {
                     if self.model.outcome == .endedStatusUnknown {
@@ -321,47 +342,6 @@ private struct ChatModelAccountSections: View {
             }
         }
     }
-
-    private var signOut: some View {
-        Section {
-            Button(role: .destructive) {
-                self.confirmsSignOut = true
-            } label: {
-                Text(ChatModelAccountsCopy.signOut)
-                    .font(OpenClawChatTypography.settingsBody)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, ChatModelSignInMetrics.accessory)
-                    .overlay(alignment: .trailing) {
-                        if self.model.signingOut == self.account.id {
-                            ProgressView().frame(width: ChatModelSignInMetrics.accessory)
-                        }
-                    }
-            }
-            .disabled(self.model.busy || self.model.sessionID != nil)
-            .accessibilityIdentifier("model-auth-sign-out")
-            .confirmationDialog(
-                Text(verbatim: ChatModelAccountsCopy.signOutTitle(self.account.name)),
-                isPresented: self.$confirmsSignOut,
-                titleVisibility: .visible)
-            {
-                Button(role: .destructive) {
-                    Task { await self.signOutNow() }
-                } label: {
-                    Text(ChatModelAccountsCopy.signOut).font(OpenClawChatTypography.settingsBody)
-                }
-            } message: {
-                Text(verbatim: ChatModelAccountsCopy.signOutMessage(self.account.name))
-            }
-        } footer: {
-            if self.model.outcome == .signOutFailed {
-                ChatModelSignInProblem(text: ChatModelAccountsCopy.signOutFailed) { await self.signOutNow() }
-            }
-        }
-    }
-
-    private func signOutNow() async {
-        await self.model.signOut(provider: self.account.id, profileIDs: self.account.removableProfileIDs)
-    }
 }
 
 /// The step the server is on, in the order it sends them: what it says, a code, the sign-in page, the
@@ -372,12 +352,16 @@ private struct ChatModelSignInStepSection: View {
     let providerName: String
     let onNeedsRoom: () -> Void
     @FocusState private var fieldFocused: Bool
+    @State private var loopback: ChatModelSignInLoopback?
+    @Environment(\.webAuthenticationSession) private var webAuthenticationSession
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         @Bindable var model = self.model
+        let redirect = ChatModelSignInModel.loopbackRedirect(of: self.step, authChoice: self.model.attempt?.id)
         let answers = wizardStepExecutor(self.step) != "gateway" && self.step.id != WizardStep.starting.id
         Section {
-            if let message = self.step.message?.trimmedNonEmpty {
+            if redirect == nil, let message = self.step.message?.trimmedNonEmpty {
                 Text(verbatim: message)
                     .font(OpenClawChatTypography.settingsBody)
                     .textSelection(.enabled)
@@ -396,15 +380,28 @@ private struct ChatModelSignInStepSection: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("model-auth-device-code")
             }
-            if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
-               url.scheme == "https" || url.scheme == "http", url.host != nil
+            if let redirect {
+                Button {
+                    Task { await self.signIn(redirect) }
+                } label: {
+                    self.openSignInPageLabel
+                }
+                .disabled(self.loopback != nil)
+                .accessibilityIdentifier("model-auth-external-url")
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(ChatModelAccountsCopy.pasteFallback)
+                        .font(OpenClawChatTypography.settingsFootnote)
+                        .foregroundStyle(.secondary)
+                    Link(destination: redirect.url) {
+                        Text(ChatModelAccountsCopy.openInBrowser).font(OpenClawChatTypography.settingsFootnote)
+                    }
+                    .accessibilityIdentifier("model-auth-browser-fallback")
+                }
+            } else if let rawURL = self.step.externalurl, let url = URL(string: rawURL),
+                      url.scheme == "https" || url.scheme == "http", url.host != nil
             {
                 Link(destination: url) {
-                    HStack {
-                        Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
-                        Spacer(minLength: 8)
-                        Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
-                    }
+                    self.openSignInPageLabel
                 }
                 .accessibilityIdentifier("model-auth-external-url")
             }
@@ -441,6 +438,42 @@ private struct ChatModelSignInStepSection: View {
         }
         .onChange(of: self.fieldFocused) { _, focused in
             if focused { self.onNeedsRoom() }
+        }
+        .onChange(of: self.step.id) { self.loopback?.stop() }
+        .onDisappear { self.loopback?.stop() }
+    }
+
+    private var openSignInPageLabel: some View {
+        HStack {
+            Text(ChatModelAccountsCopy.openSignInPage).font(OpenClawChatTypography.settingsBody)
+            Spacer(minLength: 8)
+            Image(systemName: "arrow.up.forward").foregroundStyle(.secondary)
+        }
+    }
+
+    private func signIn(_ redirect: ChatModelSignInLoopback.Redirect) async {
+        let stepID = self.step.id
+        guard let loopback = try? ChatModelSignInLoopback(redirect) else {
+            self.openURL(redirect.url)
+            return
+        }
+        self.loopback = loopback
+        defer { self.loopback = nil }
+        do {
+            try await loopback.start()
+        } catch {
+            // Another app holds the port: the page opens as a plain link and its address is pasted.
+            self.openURL(redirect.url)
+            return
+        }
+        // Closing the sign-in sheet throws; the step stays, ready to open the page again or take a paste.
+        _ = try? await self.webAuthenticationSession.authenticate(
+            using: redirect.url,
+            callback: .customScheme(ChatModelSignInLoopback.callbackScheme),
+            additionalHeaderFields: [:])
+        loopback.stop()
+        if let answer = loopback.redirect {
+            await self.model.answerRedirect(answer, stepID: stepID)
         }
     }
 
@@ -484,6 +517,7 @@ private struct ChatModelSignInStepSection: View {
             Toggle(isOn: model.confirmation) {
                 Text(ChatModelAccountsCopy.confirm).font(OpenClawChatTypography.settingsBody)
             }
+            .tint(OpenClawChatTheme.switchOn)
         case "select":
             Picker(selection: model.selection) {
                 ForEach(Array(parseWizardOptions(self.step.options).enumerated()), id: \.offset) { index, option in
@@ -645,6 +679,14 @@ enum ChatModelAccountsCopy {
         String(localized: "Open sign-in page")
     }
 
+    static var openInBrowser: String {
+        String(localized: "Open in browser")
+    }
+
+    static var pasteFallback: String {
+        String(localized: "If sign-in doesn’t finish, paste the address from your browser.")
+    }
+
     static var continueTitle: String {
         String(localized: "Continue")
     }
@@ -708,14 +750,6 @@ enum ChatModelAccountsCopy {
             provider)
     }
 
-    static func signOutTitle(_ provider: String) -> String {
-        String(format: String(localized: "Sign out of %@?"), provider)
-    }
-
-    static func signOutMessage(_ provider: String) -> String {
-        String(format: String(localized: "%@ models won’t work until you sign in again."), provider)
-    }
-
     static func notice(_ notice: ChatModelAccount.Notice) -> String {
         switch notice {
         case let .expiresSoon(date?):
@@ -759,55 +793,6 @@ enum ChatModelAccountsCopy {
         case .stopped: String(localized: "Sign-in stopped. Check the connection.")
         case .cancelUnconfirmed: String(localized: "Couldn’t cancel.")
         default: nil
-        }
-    }
-
-    struct Fact: Hashable {
-        let title: String
-        let detail: String?
-        let isProblem: Bool
-    }
-
-    /// What the server reports about a signed-in account: who, how, and what is wrong with it if anything.
-    static func facts(_ account: ChatModelAccount) -> [Fact] {
-        var facts = account.profiles.map { profile in
-            let title = profile.email?.trimmedNonEmpty ?? profile.displayName?.trimmedNonEmpty
-                ?? Self.profileKind(profile.type)
-            let notice: ChatModelAccount.Notice? = switch profile.status {
-            case "expiring": .expiring(at: profile.expiry.map { Date(timeIntervalSince1970: $0.at / 1000) })
-            case "expired": .expired
-            default: nil
-            }
-            return Fact(title: title, detail: notice.map(Self.notice), isProblem: notice.map(Self.isProblem) ?? false)
-        }
-        // The provider's own notice goes on the first row unless a sign-in below already says it.
-        let notice = facts.contains { $0.detail != nil } ? nil : account.notice
-        if facts.isEmpty {
-            let title: String? = switch account.source {
-            case .settingsKey: String(localized: "API key in OpenClaw settings")
-            case .environmentKey: String(localized: "API key from the environment")
-            case .providerApp: String(localized: "Signed in with the provider’s app")
-            // Nothing to say about an account that works: no row. A plan or a notice needs one to sit on.
-            case nil: account.plan == nil && notice == nil ? nil : String(localized: "Account")
-            }
-            if let title { facts.append(Fact(title: title, detail: account.plan, isProblem: false)) }
-        } else if let plan = account.plan {
-            facts.append(Fact(title: plan, detail: nil, isProblem: false))
-        }
-        if let notice {
-            let first = facts.removeFirst()
-            facts.insert(
-                Fact(title: first.title, detail: Self.notice(notice), isProblem: Self.isProblem(notice)),
-                at: 0)
-        }
-        return facts
-    }
-
-    private static func profileKind(_ type: String?) -> String {
-        switch type {
-        case "api_key": String(localized: "API key")
-        case "token": String(localized: "Access token")
-        default: String(localized: "Account")
         }
     }
 

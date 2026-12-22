@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import OpenClawChatUI
 
@@ -10,7 +11,7 @@ struct ChatWorkingProgressTests {
     #if os(iOS)
     @Test @MainActor func `working row shows the claw alone until something names the step`() {
         func label(status: String?, tool: String? = nil) -> String? {
-            ChatTypingIndicatorBubble(showsAssistantAvatar: false, runIdentity: "run", status: status, toolLabel: tool)
+            ChatTypingIndicatorBubble(showsAssistantAvatar: false, status: status, toolLabel: tool)
                 .label
         }
         #expect(label(status: nil) == nil)
@@ -45,27 +46,42 @@ struct ChatWorkingProgressTests {
     }
     #endif
 
-    @Test func `stance selection is deterministic for a run and salt`() {
-        let salt: UInt32 = 0xA1B2_C3D4
-        let run = "run-4c71b7e8"
-        let first = ChatWorkingClawStance.seeded(run, salt: salt)
-        #expect(first == ChatWorkingClawStance.seeded(run, salt: salt))
-        #expect(first == .southpaw)
-        #expect(ChatWorkingClawStance.seeded("run-a", salt: salt) == .standard)
-        #expect(ChatWorkingClawStance.seeded("run-6", salt: salt) == .spin)
-    }
-
-    @Test func `zen samples the breath and deliberate snip keyframes`() {
-        for (elapsed, scale) in [(0.0, 1.0), (1.8, 1.08), (3.3, 1.0), (6.0, 1.0)] {
-            let pose = ChatWorkingClawMotion.pose(stance: .zen, elapsed: elapsed)
-            self.expectClose(pose.bodyScale, scale)
-            #expect(pose.bodyRotation == 0)
-            #expect(pose.xOffset == 0)
-            #expect(pose.yOffset == 0)
+    #if os(macOS)
+    @Test @MainActor func `working claws face the same way across runs`() throws {
+        func renderedClaw(run: Int) throws -> Data {
+            let row = ChatTypingIndicatorBubble(
+                showsAssistantAvatar: false, runIdentity: "run-\(run)", outputTokens: nil, status: nil)
+                .environment(\.scenePhase, .inactive)
+                .frame(width: 240, height: 40, alignment: .leading)
+                .frame(width: 28, height: 40, alignment: .leading)
+                .clipped()
+            let renderer = ImageRenderer(content: row)
+            renderer.scale = 2
+            return try #require(renderer.cgImage?.dataProvider?.data) as Data
         }
-        for (elapsed, jaw) in [(3.6, -10.0), (4.2, -24.0), (4.56, 2.0), (5.16, -10.0)] {
-            let pose = ChatWorkingClawMotion.pose(stance: .zen, elapsed: elapsed)
-            self.expectClose(pose.jawRotation, jaw)
+        let first = try renderedClaw(run: 0)
+        try #require(first.contains { $0 != 0 })
+        for run in 1...32 {
+            let next = try renderedClaw(run: run)
+            try #require(next == first, "The claw changed orientation in run \(run)")
+        }
+    }
+    #endif
+
+    @Test func `working claw pinches twice then rests on every loop`() {
+        for cycle in [0.0, 2.4, 4.8] {
+            for (progress, body, jaw) in [
+                (0.0, 0.0, -10.0),
+                (0.10, -4, -26),
+                (0.16, 3, 4),
+                (0.26, -4, -24),
+                (0.32, 3, 4),
+                (0.75, 0, -10),
+            ] {
+                let pose = ChatWorkingClawMotion.pose(elapsed: cycle + 2.4 * progress)
+                self.expectClose(pose.bodyRotation, body)
+                self.expectClose(pose.jawRotation, jaw)
+            }
         }
     }
 
@@ -142,86 +158,50 @@ struct ChatWorkingProgressTests {
 
     @Test func `recap resolves on a fresh terminal then sticks`() {
         var resolver = ChatTurnRecapResolver()
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.previousEndedAt)) == nil)
+        #expect(self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.previousEndedAt)) == nil)
         let row = self.doneRow(self.runEndedAt, runtimeMs: 51000, outputTokens: 485)
         let recap = ChatTurnRecap(runtimeMs: 51000, outputTokens: 485)
-        #expect(resolver.resolve(sessionKey: self.session, indicatorVisible: false, row: row) == recap)
-        #expect(resolver.resolve(sessionKey: self.session, indicatorVisible: false, row: row) == recap)
+        #expect(self.resolve(&resolver, visible: false, row: row) == recap)
+        #expect(self.resolve(&resolver, visible: false, row: row) == recap)
     }
 
     @Test func `recap rejects stale and regressed terminal stamps`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.previousEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.previousEndedAt - 5000)) == nil)
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.previousEndedAt)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.previousEndedAt - 5000)) == nil)
     }
 
     @Test func `recap consumes a fresh done row without runtime`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: ChatTurnRecapSessionRow(status: "done", endedAt: self.runEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt + 1000)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt + 1000)) == nil)
     }
 
     @Test func `recap accepts a cleared run-start baseline`() {
         var resolver = ChatTurnRecapResolver()
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: ChatTurnRecapSessionRow(status: "running")) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt, runtimeMs: 2000)) ==
+        #expect(self.resolve(&resolver, visible: true, row: ChatTurnRecapSessionRow(status: "running")) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt, runtimeMs: 2000)) ==
             ChatTurnRecap(runtimeMs: 2000, outputTokens: nil))
     }
 
     @Test func `recap never resolves without watching an indicator`() {
         var resolver = ChatTurnRecapResolver()
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt)) == nil)
     }
 
     @Test func `recap waits for all concurrent runs then uses the latest completion`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.runEndedAt, runtimeMs: 2000)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        #expect(self.resolve(&resolver, visible: true, row: self.doneRow(self.runEndedAt, runtimeMs: 2000)) == nil)
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: self.doneRow(self.runEndedAt + 1000, runtimeMs: 4000, outputTokens: 80)) ==
             ChatTurnRecap(runtimeMs: 4000, outputTokens: 80))
     }
@@ -253,92 +233,70 @@ struct ChatWorkingProgressTests {
 
     @Test func `recap forfeits a failed turn that races the indicator`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: ChatTurnRecapSessionRow(status: "running"))
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
+        _ = self.resolve(&resolver, visible: true, row: ChatTurnRecapSessionRow(status: "running"))
+        _ = self.resolve(
+            &resolver,
+            visible: true,
             row: ChatTurnRecapSessionRow(status: "failed", endedAt: self.runEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: ChatTurnRecapSessionRow(status: "failed", endedAt: self.runEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt + 60000)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt + 60000)) == nil)
     }
 
     @Test func `recap freezes against later unwatched terminals`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        let settled = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        let settled = self.resolve(
+            &resolver,
+            visible: false,
             row: self.doneRow(self.runEndedAt, runtimeMs: 51000, outputTokens: 485))
         #expect(settled == ChatTurnRecap(runtimeMs: 51000, outputTokens: 485))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: self.doneRow(self.runEndedAt + 90000, runtimeMs: 7000, outputTokens: 42)) == settled)
     }
 
     @Test func `recap hides when the next indicator appears`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt)) != nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.runEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt)) == nil)
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt)) != nil)
+        #expect(self.resolve(&resolver, visible: true, row: self.doneRow(self.runEndedAt)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt)) == nil)
     }
 
     @Test func `recap ignores stale failure rows`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
+        _ = self.resolve(
+            &resolver,
+            visible: true,
             row: ChatTurnRecapSessionRow(status: "failed", endedAt: self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: ChatTurnRecapSessionRow(status: "failed", endedAt: self.previousEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt, runtimeMs: 3000)) ==
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt, runtimeMs: 3000)) ==
             ChatTurnRecap(runtimeMs: 3000, outputTokens: nil))
     }
 
     @Test func `recap consumes a fresh failed row`() {
         var resolver = ChatTurnRecapResolver()
-        _ = resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: true,
-            row: self.doneRow(self.previousEndedAt))
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
+        _ = self.resolve(&resolver, visible: true, row: self.doneRow(self.previousEndedAt))
+        #expect(self.resolve(
+            &resolver,
+            visible: false,
             row: ChatTurnRecapSessionRow(status: "failed", endedAt: self.runEndedAt)) == nil)
-        #expect(resolver.resolve(
-            sessionKey: self.session,
-            indicatorVisible: false,
-            row: self.doneRow(self.runEndedAt + 1000)) == nil)
+        #expect(self.resolve(&resolver, visible: false, row: self.doneRow(self.runEndedAt + 1000)) == nil)
+    }
+
+    private func resolve(
+        _ resolver: inout ChatTurnRecapResolver,
+        visible: Bool,
+        row: ChatTurnRecapSessionRow) -> ChatTurnRecap?
+    {
+        resolver.resolve(sessionKey: self.session, indicatorVisible: visible, row: row)
     }
 
     private func doneRow(

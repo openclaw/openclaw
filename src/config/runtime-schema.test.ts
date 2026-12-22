@@ -1,4 +1,3 @@
-// Covers runtime schema defaults and generated runtime config behavior.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { setGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -135,13 +134,13 @@ async function readSchemaNodes(prepared?: Parameters<typeof readBestEffortRuntim
   return { channelProps, entryProps };
 }
 
-function getManifestRegistryLoadArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockLoadPluginManifestRegistry.mock.calls[index]?.[0];
+function getManifestRegistryLoadArg(): Record<string, unknown> | undefined {
+  const arg = mockLoadPluginManifestRegistry.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 
-function getCurrentMetadataSnapshotArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[index]?.[0];
+function getCurrentMetadataSnapshotArg(): Record<string, unknown> | undefined {
+  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 
@@ -540,11 +539,6 @@ describe("loadGatewayRuntimeConfigSchema", () => {
   });
 
   it("does not activate or replace the active plugin registry across repeated schema loads (regression guard for #54816)", () => {
-    // Each MCP connection triggers a config.schema / config.get gateway request which calls
-    // loadGatewayRuntimeConfigSchema. The original bug caused a fresh full plugin registry to
-    // be activated on every call, re-running registerFull for all channel plugins including
-    // Feishu. Verify that repeated calls keep using manifest metadata without replacing the
-    // already-active runtime registry or mutating its activation version.
     const activeRegistry = createEmptyPluginRegistry();
     setActivePluginRegistry(activeRegistry, "startup-registry");
     const versionBefore = getActivePluginRegistryVersion();

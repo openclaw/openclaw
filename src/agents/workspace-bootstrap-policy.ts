@@ -22,11 +22,6 @@ export const GENERATED_WORKSPACE_BOOTSTRAP_FILENAMES = [
   DEFAULT_USER_FILENAME,
 ] as const;
 
-/**
- * Canonical bootstrap filenames in prompt order. Single source for the runtime
- * validation set, the name union, and the Control UI core-files list; a private
- * copy anywhere else silently drifts when a file is retired.
- */
 export const WORKSPACE_BOOTSTRAP_FILENAMES = [
   DEFAULT_AGENTS_FILENAME,
   DEFAULT_SOUL_FILENAME,
@@ -43,7 +38,6 @@ export type WorkspaceBootstrapFile = {
   path: string;
   content?: string;
   missing: boolean;
-  /** Set only by the authenticated personal USER loader, never inferred from a path. */
   personalUser?: true;
   origin?: SessionSystemPromptReport["injectedWorkspaceFiles"][number]["origin"];
 };
@@ -57,7 +51,6 @@ export function resolveWorkspaceBootstrapPath(workspaceRoot: string, filePath: s
 }
 
 export function hasGlobPattern(pattern: string): boolean {
-  // Keep square brackets literal here; workspace paths commonly contain them.
   return /[?*{}]/u.test(pattern);
 }
 
@@ -86,7 +79,6 @@ export function createBootstrapPatternMatcher(pattern: string): Minimatch {
   });
 }
 
-/** Resolve the hook's existing paths, patterns, and files keys in precedence order. */
 export function resolveExtraBootstrapPatterns(cfg: OpenClawConfig | undefined): string[] {
   const hookConfig = resolveHookConfig(cfg, "bootstrap-extra-files");
   if (!hookConfig || hookConfig.enabled === false) {
@@ -101,7 +93,6 @@ export function resolveExtraBootstrapPatterns(cfg: OpenClawConfig | undefined): 
   return [];
 }
 
-/** Restrict a workspace adapter to native bootstrap reads and owner-document writes. */
 export function createWorkspaceBootstrapFilePolicy(params: {
   workspaceDir: string;
   config?: OpenClawConfig;

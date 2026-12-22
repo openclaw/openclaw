@@ -114,7 +114,6 @@ it.each([false, true])(
   },
 );
 
-// Windows SQLite handles do not permit renaming an open database.
 it.skipIf(process.platform === "win32").each(["transaction", "commit"] as const)(
   "refuses physical replacement while awaiting the native %s grant",
   async (replaceAt) => {

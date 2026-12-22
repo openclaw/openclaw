@@ -6,30 +6,42 @@ import type { SessionSuggestionsListResult } from "../../../../packages/gateway-
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
-import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
+import {
+  createConnectionBootstrapCoordinator,
+  pendingReconnectDispatch,
+} from "../../app/connection-bootstrap.ts";
+import { invalidateChatMetadataStore } from "../../lib/chat/chat-metadata-cache.ts";
+import { peekChatMetadata } from "../../lib/chat/chat-metadata-store.ts";
 import * as draftStore from "../../lib/chat/composer-draft-store.runtime.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
-import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
 import { mockDocumentVisibility as trackVisibility } from "../../test-helpers/mock-cleanup.ts";
+import { preserveDocumentStyle } from "../../test-helpers/preserve-document-style.ts";
+import { holdReconnectReply } from "../../test-helpers/reconnect-reply.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { chatHistoryRequests } from "./chat-history-state.ts";
-import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
+import {
+  disposeSelectedSessionMessageSubscription,
+  syncSelectedSessionMessageSubscription,
+} from "./chat-history-subscription.ts";
 import { applyChatAgentsList, loadChatHistory } from "./chat-history.ts";
 import { makeRequestMock, requestCalls } from "./chat-host.test-support.ts";
 import { inlineCommandPresentation } from "./chat-inline-command-presentation.ts";
+import { createChatPaneResourceProps } from "./chat-pane-resource-presentation.ts";
 import {
   createTestChatPane,
   connectPaneTestView,
   getPaneTestRuntime,
+  nativeHistoryMessage,
   type TestChatPane,
 } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { refreshPageChat } from "./chat-state-refresh.ts";
 import { retainSessionWorkspaceArtifacts } from "./components/chat-session-workspace-state.ts";
 import * as chatThread from "./components/chat-thread-interactions.ts";
 import {
@@ -61,16 +73,10 @@ function createReconnectRequest(
   return makeRequestMock({
     "chat.startup": startup,
     "agents.list": makeBootRoster(),
-    "chat.metadata": { commands: [] },
-    "models.list": { models: [] },
-    "models.authStatus": { ts: 1, providers: [] },
-    "sessions.branches.list": { branches: [] },
     "sessions.subscribe": { subscribed: true },
     "sessions.list": sessionsResult([], 0),
     "sessions.messages.subscribe": (params: { key: string }) => ({ key: params.key }),
     "question.list": { questions: [] },
-    "taskSuggestions.list": { suggestions: [] },
-    "sessions.companion.state": { exchanges: [] },
     ...handlers,
   });
 }
@@ -84,15 +90,19 @@ function reconnectPane(
   return { request, client, ...createTestChatPane({ client }) };
 }
 
+function approvalReply(key: string) {
+  return {
+    key,
+    approvalReplay: { sessionKey: key, approvals: [], updatedAtMs: 1, truncated: false },
+  };
+}
+
 function openingPane(approvals = false) {
   let connectSent = createDeferred<boolean>();
   let generation = 0;
   const requested = createDeferred();
   const approvalRequested = createDeferred();
-  const approval = createDeferred<{
-    key: string;
-    approvalReplay: { sessionKey: string; approvals: [] };
-  }>();
+  const approval = createDeferred<ReturnType<typeof approvalReply>>();
   const subscription = createDeferred<{
     key: string;
     initialHistory: { ok: true; payload: ChatHistoryResult };
@@ -101,23 +111,21 @@ function openingPane(approvals = false) {
     messages: [{ role: "assistant", content: [{ type: "text", text: "Pipelined transcript" }] }],
     sessionId: "pipeline-session",
   } satisfies ChatHistoryResult;
-  const request = createReconnectRequest(history, {
+  const requestApproval = vi.fn(() => approval.promise);
+  const fixture = reconnectPane(history, {
     "sessions.messages.subscribe": (params: { includeApprovals?: boolean }) => {
       if (params.includeApprovals) {
         approvalRequested.resolve();
-        return approval.promise;
+        return requestApproval();
       }
       requested.resolve();
       return subscription.promise;
     },
   });
-  const client = createTestGatewayClient(request);
-  Object.defineProperties(client, {
+  Object.defineProperties(fixture.client, {
     connectSent: { configurable: true, get: () => connectSent.promise },
     connectionGeneration: { configurable: true, get: () => generation },
   });
-  const fixture = createTestChatPane({ client });
-  fixture.state.loadAssistantIdentity = vi.fn(async () => undefined);
   fixture.state.chatMessage = "Unsent draft";
   fixture.pane.sessionKey = fixture.state.sessionKey;
   const hello = sessionMutationGatewayHello([
@@ -138,7 +146,7 @@ function openingPane(approvals = false) {
   fixture.pane.applyGatewaySnapshot({ ...connected, phase: "connecting", hello: null });
   return {
     ...fixture,
-    request,
+    requestApproval,
     requested: requested.promise,
     approvalRequested: approvalRequested.promise,
     approval,
@@ -158,10 +166,7 @@ function openingPane(approvals = false) {
 }
 
 function presentationPane() {
-  const fixture = createTestChatPane({
-    client: { request: vi.fn() } as unknown as GatewayBrowserClient,
-    sessions: {} as SessionCapability,
-  });
+  const fixture = createTestChatPane();
   fixture.pane.render = emptyPresentation;
   return fixture;
 }
@@ -185,6 +190,44 @@ const setConnected = (pane: TestChatPane, value: boolean) =>
   Object.defineProperty(pane, "isConnected", { configurable: true, value });
 
 describe("chat pane connection lifecycle", () => {
+  it.each([false, true])(
+    "settles grouped output closed before initial admission (disposed: %s)",
+    async (disposed) => {
+      const pending = createDeferred<{ key: string }>();
+      const messages = [{ role: "assistant", content: "Reply during admission" }];
+      const { pane, state, request } = reconnectPane(
+        { messages, sessionId: "pending-reader" },
+        { "sessions.messages.subscribe": () => pending.promise },
+      );
+      state.settings = { ...state.settings, chatInlineCommands: false };
+      const resource = createChatPaneResourceProps()(state, pane.context);
+      const initial = syncSelectedSessionMessageSubscription(state, { initialHistory: true });
+      const history = loadChatHistory(state, { startup: true, deferBranches: true });
+      await waitForSolid(() =>
+        expect(requestCalls(request, "sessions.messages.subscribe")).toHaveLength(1),
+      );
+      const release = resource.retainGroupedToolOutput?.();
+      await Promise.resolve();
+      expect(chatHistoryRequests(state).subscriptionReady).not.toBe(initial);
+      if (disposed) {
+        disposeSelectedSessionMessageSubscription(state);
+      }
+      release?.();
+      await Promise.resolve();
+      pending.resolve({ key: state.sessionKey });
+      await history;
+      expect(await chatHistoryRequests(state).subscriptionReady).toBe(!disposed);
+      if (disposed) {
+        expect(state.chatSessionMessageSubscription).toBeNull();
+        expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+      } else {
+        expect(state.chatSessionMessageSubscription?.key).toBe(state.sessionKey);
+        expect(state.chatSessionMessageSubscription?.includeLiveToolOutput).not.toBe(true);
+        expect(state.chatMessages).toEqual(messages);
+      }
+    },
+  );
+
   it("reasserts inline-output interest before recovery on reconnect without changing the draft", async () => {
     const { pane, state, request } = reconnectPane({ messages: [], sessionId: "inline-reconnect" });
     state.settings = { ...state.settings, chatInlineCommands: true };
@@ -305,25 +348,12 @@ describe("chat pane connection lifecycle", () => {
           retryable: true,
           message:
             cause === "session change"
-              ? "This session changed before OpenClaw could finish checking for updates. Try again."
-              : "Couldn’t load the conversation in time. Try again.",
+              ? "The session changed while OpenClaw was connecting to live updates. Try again."
+              : "The request didn’t finish in time. Try again.",
         }),
       );
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);
-      const original = h.request.getMockImplementation()!;
-      h.request.mockImplementation((...args) =>
-        args[0] === "sessions.messages.subscribe"
-          ? Promise.resolve({
-              key: h.state.sessionKey,
-              approvalReplay: {
-                sessionKey: h.state.sessionKey,
-                approvals: [],
-                updatedAtMs: 1,
-                truncated: false,
-              },
-            })
-          : original(...args),
-      );
+      h.requestApproval.mockResolvedValue(approvalReply(h.state.sessionKey));
       const before = requestCalls(h.request, "sessions.messages.subscribe").length;
       if (entry === "foreground") {
         h.pane.presented = false;
@@ -331,7 +361,7 @@ describe("chat pane connection lifecycle", () => {
         h.pane.presented = true;
         h.pane.prepareRender();
       } else {
-        h.pane.render().layout!.primary.chat.onRefresh();
+        await h.pane.render().layout!.primary.chat.onRefresh();
       }
       await waitForSolid(() =>
         expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(before + 1),
@@ -345,26 +375,144 @@ describe("chat pane connection lifecycle", () => {
   );
 
   it("does not reuse a live observer from a retired connection", async () => {
-    let available = true;
+    const subscribe = vi.fn(({ key }: { key: string }) => Promise.resolve({ key }));
     const h = reconnectPane(
       { messages: [], sessionId: "reconnected" },
-      {
-        "sessions.messages.subscribe": (params: { key: string }) => {
-          if (!available) {
-            throw new Error("New connection admission failed");
-          }
-          return { key: params.key };
-        },
-      },
+      { "sessions.messages.subscribe": subscribe },
     );
     await expect(syncSelectedSessionMessageSubscription(h.state)).resolves.toBe(true);
-    available = false;
+    const connected = h.pane.context.gateway.snapshot;
+    subscribe.mockRejectedValue(new Error("New connection admission failed"));
     disconnect(h.pane);
     expect(h.state.chatSessionMessageSubscription).toBeNull();
-    h.pane.applyGatewaySnapshot(h.pane.context.gateway.snapshot);
-    await expect(syncSelectedSessionMessageSubscription(h.state)).resolves.toBe(false);
+    h.pane.applyGatewaySnapshot(connected);
+    await expect(chatHistoryRequests(h.state).subscriptionReady).resolves.toBe(false);
     expect(h.state.chatSessionMessageSubscription).toBeNull();
   });
+
+  it("uses bundled history when reconnecting during an ordinary refresh", async () => {
+    const interrupted = createDeferred<ChatHistoryResult>();
+    const acceptedHello = createDeferred();
+    const history = {
+      messages: [{ role: "assistant", content: "Saved reply" }],
+      sessionId: "retained",
+    };
+    const { pane, state, request } = reconnectPane(
+      { messages: [] },
+      {
+        "chat.history": interrupted.promise,
+        "sessions.messages.subscribe": ({
+          key,
+          initialHistory,
+        }: {
+          key: string;
+          initialHistory?: unknown;
+        }) =>
+          initialHistory
+            ? acceptedHello.promise.then(() => ({
+                key,
+                initialHistory: { ok: true, payload: history },
+              }))
+            : { key },
+      },
+    );
+    const connected = pane.context.gateway.snapshot;
+    const reading = loadChatHistory(state);
+    await waitForSolid(() => expect(requestCalls(request, "chat.history")).toHaveLength(1));
+    disconnect(pane);
+    interrupted.resolve({ messages: [] });
+    await reading;
+    pane.applyGatewaySnapshot(connected);
+    acceptedHello.resolve();
+    await waitForSolid(() => expect(state.chatMessages).toEqual(history.messages));
+    expect(requestCalls(request, "chat.history")).toHaveLength(1);
+    expect(requestCalls(request, "chat.startup")).toHaveLength(0);
+    expect(state.chatLoading).toBe(false);
+  });
+
+  it.each([
+    { revision: "commands-1", reply: "unchanged" },
+    { revision: "commands-1", reply: "changed" },
+    { revision: undefined, reply: "legacy" },
+  ])(
+    "offers separately hydrated commands on reconnect and applies the $reply reply",
+    async ({ revision, reply }) => {
+      const commands = [
+        {
+          name: "example",
+          description: "Example",
+          source: "skill",
+          scope: "text",
+          acceptsArgs: true,
+        },
+      ];
+      const replacement = [{ ...commands[0], name: "replacement" }];
+      const deltaCursor = "warm-cursor";
+      const sessionInfo = {
+        key: "agent:main:current",
+        kind: "direct" as const,
+        sessionId: "retained",
+        updatedAt: 1,
+      };
+      const stateRevision = { sessionInfo: "session-1" };
+      const { pane, state, client, request } = reconnectPane(
+        {
+          messages: [{ role: "assistant", content: "Saved reply" }],
+          sessionId: sessionInfo.sessionId,
+          sessionInfo,
+          deltaCursor,
+          stateRevision,
+        },
+        {
+          "chat.metadata": { commands, revision },
+          "sessions.messages.subscribe": ({ key }: { key: string }) => ({
+            key,
+            initialHistory: {
+              ok: true,
+              payload: {
+                kind: "delta",
+                messages: [],
+                deltaCursor,
+                ...(reply === "legacy"
+                  ? { sessionInfo }
+                  : {
+                      sessionInfoSnapshotAt: 2,
+                      stateRevision: {
+                        ...stateRevision,
+                        commands: reply === "unchanged" ? revision : "commands-2",
+                      },
+                    }),
+                metadata: reply === "unchanged" ? {} : { commands: replacement },
+              },
+            },
+          }),
+        },
+      );
+      const scope = { agentId: "main", sessionKey: state.sessionKey };
+      await refreshPageChat(state, { startup: true, awaitHistory: true, scheduleScroll: false });
+      await waitForSolid(() => expect(peekChatMetadata(client, scope)?.commands).toEqual(commands));
+      const connected = pane.context.gateway.snapshot;
+      disconnect(pane);
+      invalidateChatMetadataStore(client);
+      pane.applyGatewaySnapshot(connected);
+      await chatHistoryRequests(state).subscriptionReady;
+      expect(requestCalls(request, "sessions.messages.subscribe")[0]?.[1]).toEqual(
+        expect.objectContaining({
+          initialHistory: expect.objectContaining({
+            cursor: deltaCursor,
+            knownState: revision ? { ...stateRevision, commands: revision } : stateRevision,
+          }),
+        }),
+      );
+      await waitForSolid(() =>
+        expect(peekChatMetadata(client, scope)?.commands).toEqual(
+          reply === "unchanged" ? commands : replacement,
+        ),
+      );
+      expect(requestCalls(request, "chat.metadata")).toHaveLength(1);
+      expect(requestCalls(request, "chat.startup")).toHaveLength(1);
+    },
+  );
 
   it("uses a snapshot hydrated during connect preparation for the pipelined delta", async () => {
     const h = openingPane();
@@ -393,7 +541,12 @@ describe("chat pane connection lifecycle", () => {
     await h.requested;
     expect(h.state.chatMessages).toEqual(snapshot.messages);
     expect(requestCalls(h.request, "sessions.messages.subscribe")[0]?.[1]).toMatchObject({
-      initialHistory: { cursor: "warm-cursor", knownState: { commands: "commands-1" } },
+      initialHistory: {
+        cursor: "warm-cursor",
+        knownState: { commands: "commands-1" },
+        limit: 80,
+        toolResultMaxChars: 2_000,
+      },
     });
     expect(h.state.connected).toBe(false);
     h.pane.applyGatewaySnapshot(h.connected);
@@ -404,46 +557,70 @@ describe("chat pane connection lifecycle", () => {
     await chatHistoryRequests(h.state).subscriptionReady;
   });
 
-  it.each([false, true])(
-    "pipelines history before hello without early writes or duplicate history (approvals: %s)",
-    async (approvals) => {
+  it.each([
+    { helloFirst: false, approvals: false },
+    { helloFirst: false, approvals: true },
+    { helloFirst: true, approvals: false },
+  ])(
+    "opens once with compact history (hello first: $helloFirst, approvals: $approvals)",
+    async ({ helloFirst, approvals }) => {
       const h = openingPane(approvals);
       const ready = chatHistoryRequests(h.state).subscriptionReady;
       expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(0);
       expect(h.state.connected).toBe(false);
       expect(h.sessions.captureConnectionScope()).toBeNull();
 
-      // The first challenge advances generation from zero; the same dispatch receipt survives it.
       h.dispatchConnect();
+      if (helloFirst) {
+        expect(requestCalls(h.request, "sessions.messages.subscribe")).toHaveLength(0);
+        h.pane.applyGatewaySnapshot(h.connected);
+      }
       await h.requested;
       expect(requestCalls(h.request, "sessions.messages.subscribe")).toEqual([
         [
           "sessions.messages.subscribe",
           expect.objectContaining({
             key: h.state.sessionKey,
-            initialHistory: expect.objectContaining({ limit: 24 }),
+            initialHistory: {
+              limit: 8,
+              toolResultMaxChars: 512,
+              maxBytes: 256 * 1024,
+              knownState: {},
+            },
           }),
           expect.anything(),
         ],
       ]);
       expect(requestCalls(h.request, "chat.startup")).toHaveLength(0);
       expect(requestCalls(h.request, "chat.history")).toHaveLength(0);
-      expect(h.state.connected).toBe(false);
+      expect(h.state.connected).toBe(helloFirst);
       expect(h.state.chatSessionMessageSubscription ?? null).toBeNull();
-      expect(
-        readSessionMethodAccess(h.pane.context.gateway.snapshot, {
-          method: "chat.send",
-          requiredScope: "operator.write",
-        }).allowed,
-      ).toBe(false);
-
-      h.pane.applyGatewaySnapshot(h.connected);
+      if (!helloFirst) {
+        expect(
+          readSessionMethodAccess(h.pane.context.gateway.snapshot, {
+            method: "chat.send",
+            requiredScope: "operator.write",
+          }).allowed,
+        ).toBe(false);
+        h.pane.applyGatewaySnapshot(h.connected);
+      }
+      const transcript = Array.from({ length: 160 }, (_, i) => nativeHistoryMessage(i + 1));
+      const tail = transcript.slice(-8);
       h.subscription.resolve({
         key: h.state.sessionKey,
-        initialHistory: { ok: true, payload: h.history },
+        initialHistory: {
+          ok: true,
+          payload: {
+            ...h.history,
+            messages: tail,
+            totalMessages: transcript.length,
+            hasMore: true,
+            olderCursor: "before-153",
+          },
+        },
       });
       await expect(ready).resolves.toBe(true);
-      await waitForSolid(() => expect(h.state.chatMessages).toEqual(h.history.messages));
+      await waitForSolid(() => expect(h.state.chatMessages).toEqual(tail));
       expect(chatHistoryRequests(h.state).historyLoad.phase).toBe("committed");
       expect(h.state).toMatchObject({ connected: true, chatMessage: "Unsent draft" });
       expect(h.state.chatSessionMessageSubscription?.key).toBe(h.state.sessionKey);
@@ -451,10 +628,7 @@ describe("chat pane connection lifecycle", () => {
       if (approvals) {
         await h.approvalRequested;
         expect(h.state.chatSessionMessageSubscription?.includeApprovals).not.toBe(true);
-        h.approval.resolve({
-          key: h.state.sessionKey,
-          approvalReplay: { sessionKey: h.state.sessionKey, approvals: [] },
-        });
+        h.approval.resolve(approvalReply(h.state.sessionKey));
         await waitForSolid(() =>
           expect(h.state.chatSessionMessageSubscription?.includeApprovals).toBe(true),
         );
@@ -477,7 +651,6 @@ describe("chat pane connection lifecycle", () => {
       if (failure === "authentication failure") {
         h.dispatchConnect();
         await h.requested;
-        // A closed transport rejects pending RPCs before publishing its offline snapshot.
         h.subscription.reject(new Error("Connection rejected during authentication"));
       }
       h.retireConnect();
@@ -501,7 +674,7 @@ describe("chat pane connection lifecycle", () => {
 
   it("keeps explicit mobile Outputs available during pending history only while presented", async () => {
     const { pane, state, request } = reconnectPane(new Promise<ChatHistoryResult>(() => {}));
-    getPaneTestRuntime(pane).mergedChrome = true;
+    getPaneTestRuntime(pane).viewport = { mergedChrome: true };
     pane.connectedClient = null;
     pane.presented = false;
     pane.applyGatewaySnapshot(pane.context.gateway.snapshot);
@@ -521,6 +694,27 @@ describe("chat pane connection lifecycle", () => {
     expect(outputsDemand(pane)).toBeUndefined();
     expect(retain!()).toBeUndefined();
     expect(requestCalls(request, "artifacts.list")).toHaveLength(1);
+  });
+
+  it("publishes Details demand when the transcript settles without another pane update", async () => {
+    preserveDocumentStyle();
+    const { pane, state } = reconnectPane({ messages: [], sessionId: "outputs-session" });
+    await loadChatHistory(state, { startup: true });
+    const render = pane.render.bind(pane);
+    let retain: ReturnType<typeof outputsDemand>;
+    pane.render = () => {
+      retain = render().layout?.header?.header.header.detailsControl?.chat?.retainOutputs;
+      return emptyPresentation();
+    };
+    connectPaneTestView(pane);
+    await pane.updateComplete;
+    expect(retain).toBeTypeOf("function");
+    const transcript = createDeferred<boolean>();
+    pane.deferSessionHydrationUntilTranscript(state.sessionKey, transcript.promise);
+    flush();
+    expect(retain).toBeUndefined();
+    transcript.resolve(true);
+    await waitForSolid(() => expect(retain).toBeTypeOf("function"));
   });
 
   it("retires only Details Outputs demand before replacing connected clients", async () => {
@@ -549,19 +743,81 @@ describe("chat pane connection lifecycle", () => {
       const artifactReads = requestCalls(nextRequest, "artifacts.list");
       expect(artifactReads).toHaveLength(1);
       expect(artifactReads[0]![1]).not.toHaveProperty("messageRole");
-      // A retired UI cleanup must not release the still-visible Files consumer.
       releaseDetails?.();
       releaseDetails?.();
     }
   });
 
+  it("gives an announced recovery scope its first dispatch opportunity before replaying prompts", async () => {
+    const startup = createDeferred<ChatHistoryResult>();
+    const { client, pane, state, request } = reconnectPane(startup.promise);
+    const coordinator = createConnectionBootstrapCoordinator();
+    onTestFinished(() => coordinator.reset());
+    Object.defineProperty(client, "recoveryScopeReady", { get: () => false });
+    pane.connectedClient = null;
+    coordinator.setForegroundRoute(state.sessionKey);
+    coordinator.setForegroundPane(getPaneTestRuntime(pane), {
+      client,
+      sessionKey: state.sessionKey,
+      ready: true,
+      replyRunId: () => "first",
+      unattemptedSend: () => true,
+    });
+    coordinator.prioritizeReconnect(client);
+    const replay = vi.fn();
+    void pendingReconnectDispatch(client)?.ready.then(replay);
+    const snapshot = pane.context.gateway.snapshot;
+    pane.applyGatewaySnapshot({
+      ...snapshot,
+      hello: {
+        ...snapshot.hello!,
+        auth: {
+          role: "operator",
+          scopes: ["operator.read", "operator.write"],
+          recoveryScope: "current",
+        },
+      },
+    });
+    await waitForSolid(() => expect(requestCalls(request, "chat.startup")).toHaveLength(1));
+    expect(replay).not.toHaveBeenCalled();
+    startup.resolve({ messages: [] });
+    await waitForSolid(() => expect(replay).toHaveBeenCalledExactlyOnceWith(true));
+    expect(coordinator.foregroundReady).toBe(false);
+  });
+
+  it("releases missed prompt recovery when storage is not ready to start the outbox", async () => {
+    const startup = createDeferred<ChatHistoryResult>();
+    const { client, pane, state, request } = reconnectPane(startup.promise);
+    const owner = getPaneTestRuntime(pane);
+    const coordinator = createConnectionBootstrapCoordinator();
+    onTestFinished(() => coordinator.reset());
+    Object.defineProperty(client, "recoveryScopeReady", { get: () => false });
+    pane.connectedClient = null;
+    coordinator.setForegroundRoute(state.sessionKey);
+    coordinator.setForegroundPane(owner, {
+      client,
+      sessionKey: state.sessionKey,
+      ready: true,
+      replyRunId: () => "first",
+      unattemptedSend: () => true,
+    });
+    coordinator.prioritizeReconnect(client);
+    const release = vi.fn();
+    const dispatch = pendingReconnectDispatch(client);
+    expect(dispatch).toBeDefined();
+    void dispatch?.ready.then(release);
+    pane.applyGatewaySnapshot(pane.context.gateway.snapshot);
+    await waitForSolid(() => expect(release).toHaveBeenCalledExactlyOnceWith(true));
+    expect(requestCalls(request, "chat.send")).toHaveLength(0);
+    expect(coordinator.foregroundReady).toBe(false);
+    startup.resolve({ messages: [] });
+  });
+
   it("adopts a persisted draft when recovery becomes ready without a transcript event", async () => {
     const text = "Saved draft from the previous tab";
-    const request = createReconnectRequest({ messages: [], sessionId: "empty-session" });
-    const client = createTestGatewayClient(request);
+    const { client, pane, state } = reconnectPane({ messages: [], sessionId: "empty-session" });
     let recoveryReady = false;
     Object.defineProperty(client, "recoveryScopeReady", { get: () => recoveryReady });
-    const { pane, state } = createTestChatPane({ client });
     const scope = {
       gatewayOwner: state.settings.gatewayUrl,
       recoveryScope: "test-recovery-scope",
@@ -605,6 +861,36 @@ describe("chat pane connection lifecycle", () => {
     expect(state.chatMessages).toEqual([]);
   });
 
+  it("keeps description reads behind a pending reply and lets the background roster catch up", async () => {
+    const row = {
+      key: "agent:main:active",
+      kind: "direct" as const,
+      sessionId: "active",
+      updatedAt: 1,
+    };
+    const startup = createDeferred<ChatHistoryResult>();
+    const { pane, state, client, request } = reconnectPane(startup.promise, {
+      "sessions.describe": { session: row },
+    });
+    const release = holdReconnectReply(client, pane.context.connectionBootstrap);
+    state.sessionKey = row.key;
+    pane.sessionKey = row.key;
+    pane.connectedClient = null;
+    const hydration = vi.spyOn(pane, "deferSessionHydrationUntilTranscript");
+    pane.applyGatewaySnapshot(pane.context.gateway.snapshot);
+    await waitForSolid(() => expect(requestCalls(request, "chat.startup")).toHaveLength(1));
+    expect(requestCalls(request, "sessions.describe")).toHaveLength(0);
+    startup.resolve({ messages: [], sessionId: row.sessionId, sessionInfo: row });
+    await hydration.mock.calls[0]![1];
+    await vi.dynamicImportSettled();
+    expect(state.currentSessionId).toBe(row.sessionId);
+    expect(requestCalls(request, "sessions.describe")).toHaveLength(0);
+    release();
+    await waitForSolid(() => expect(requestCalls(request, "sessions.describe")).toHaveLength(1));
+    await vi.dynamicImportSettled();
+    expect(requestCalls(request, "sessions.describe")).toHaveLength(1);
+  });
+
   it.each(["main", "research"])(
     "loads %s suggestions once when startup and session projection share a target",
     async (agentId) => {
@@ -628,7 +914,6 @@ describe("chat pane connection lifecycle", () => {
       pane.sessionKey = row.key;
       state.sessionsResult = sessions.state.result;
       state.sessionsResultAgentId = "main";
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       pane.connectedClient = null;
       const snapshot = pane.context.gateway.snapshot;
       const presence = ["owner", "alice"].map((id) => ({ ts: 0, user: { id } }));
@@ -681,7 +966,6 @@ describe("chat pane connection lifecycle", () => {
         messages: [canonical],
         sessionId: "pairing-session",
       });
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       const hello = sessionMutationGatewayHello();
       pane.context.gateway.snapshot.selfUser = { id: "fixture-user-before" };
       const connected = {
@@ -801,7 +1085,6 @@ describe("chat pane connection lifecycle", () => {
     setConnected(lifecycle, true);
     connectPaneTestView(lifecycle);
     await lifecycle.updateComplete;
-    // A disposed Solid root remounts once while hidden; measure the reveal independently.
     flush();
     const remountedReads = performUpdate.mock.calls.length;
     state.assistantName = "Latest remounted hidden update";
@@ -820,10 +1103,8 @@ describe("chat pane connection lifecycle", () => {
   });
 
   it("retires connection-owned work and fully tears down realtime Talk on disconnect", () => {
-    const client = { request: vi.fn() } as unknown as GatewayBrowserClient;
     const retireModelOverride = vi.fn();
     const { pane, state } = createTestChatPane({
-      client,
       sessions: createSessionCapabilityFixture({ retireModelOverride }),
     });
     state.sessionKey = "global";
@@ -844,6 +1125,7 @@ describe("chat pane connection lifecycle", () => {
     scheduleChatScroll(state);
     const stop = vi.fn(() => {
       expect(state.realtimeTalk.snapshot.realtimeTalkSession).toBeNull();
+      return Promise.resolve();
     });
     state.realtimeTalk.update({
       realtimeTalkSession: {
@@ -883,7 +1165,6 @@ describe("chat pane connection lifecycle", () => {
         document.documentElement.setAttribute("data-openclaw-remote-ingress", "true");
       }
       const { request, client, pane, state } = reconnectPane({ messages: [] });
-      state.loadAssistantIdentity = vi.fn(async () => undefined);
       const hello = sessionMutationGatewayHello(
         full ? ["operator.admin"] : ["operator.read", "operator.write"],
       );
@@ -944,7 +1225,6 @@ describe("chat pane connection lifecycle", () => {
         } else {
           stopping = handleAbortChat(state, { preserveDraft: true });
         }
-        // The normal same-client producer publishes current roster defaults after Hello.
         applyChatAgentsList(
           state,
           {
@@ -992,7 +1272,6 @@ describe("chat pane connection lifecycle", () => {
     const { pane, state, request } = reconnectPane(new Promise<ChatHistoryResult>(() => {}), {
       "chat.abort": { aborted: true },
     });
-    state.loadAssistantIdentity = vi.fn(async () => {});
     const snapshot = pane.context.gateway.snapshot;
     disconnect(pane);
     state.sessionKey = "agent:main";

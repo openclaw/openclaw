@@ -4,11 +4,13 @@ No app graph or network needed. Integration cases use only owned temporary Git
 repositories and process groups; the real v3 shell and supervisor are exercised.
 """
 import ctypes
+from contextlib import closing
 import errno
 import importlib.util
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -28,11 +30,12 @@ spec.loader.exec_module(identity)
 BASH = '/bin/bash' if sys.platform == 'darwin' else shutil.which('bash')
 NODE = shutil.which('node')
 GIT = shutil.which('git')
+OPERATION_TIMEOUT = 18
 
 
 def lifetime_fds(env):
-    # Python closes extra descriptors by default; retain the enclosing wrapper's
-    # lifetimes without inheriting FD9's separate anchor-creation authority.
+
+
     return ((7,) if env.get('OPENCLAW_PR_LIFETIME_FILE') else ()) + tuple(
         item['fd'] for item in json.loads(env.get('OPENCLAW_PR_LIFETIME_ANCESTORS', '[]')))
 
@@ -103,8 +106,8 @@ class KernelTests(unittest.TestCase):
             os._exit(0)
         try:
             deadline = time.monotonic() + 5
-            # Darwin may withhold PROC_PIDTBSDINFO once a child is zombie.
-            # Verify the actual zombie externally, then require fail-closed birth.
+
+
             while True:
                 observed = run(['/bin/ps', '-o', 'state=', '-p', str(child)])
                 if observed.returncode == 0 and observed.stdout.strip().startswith('Z'):
@@ -151,7 +154,7 @@ class LockTests(unittest.TestCase):
         for file in (LOCK, RUNNER, RUNNER.with_name('materialized-anchor.mjs'), RUNNER.with_name('cache-lifetime.mjs'), RUNNER.with_name('cache-lifetime-process.py'), RUNNER.with_name('git-invocation.mjs'), PROVIDER, LOCK.with_name('host-tools.sh'), LOCK.with_name('github.sh'), LOCK.with_name('github.mjs'), LOCK.with_name('gh-api-preflight.mjs')):
             shutil.copyfile(file,self.sources/file.name)
         library = self.sources.parent/'lib';library.mkdir()
-        # Preserve the supervisor's eager script imports without copying an app graph.
+
         for name in ('plain-gh.mjs', 'direct-run.mjs', 'managed-child-process.mts',
                      'managed-cleanup-handoff.mts',
                      'vitest-resource-ownership.mts', 'windows-taskkill.mjs'):
@@ -170,18 +173,18 @@ class LockTests(unittest.TestCase):
     def shell(self, code, *args):
         return run([BASH, '-c', 'set -eu; source "$1"; _fixture_root="$2"; repo_root() { printf "%s\\n" "$_fixture_root"; }; '+code, 'test', str(self.sources/'operation-lock.sh'), str(self.repo), *args], env=self.env)
 
-    def supervise(self, body, sandbox=False):
-        script = self.root/'operation.sh'
-        script.write_text('set -eu\nsource "$1"\n_fixture_root="$2"; repo_root() { printf "%s\\n" "$_fixture_root"; }\n'+body+'\n')
-        command = [NODE, str(self.sources/'process-group-runner.mjs'), str(self.repo), BASH, str(script), str(self.sources/'operation-lock.sh'), str(self.repo)]
+    def supervise(self, body, sandbox=False, stdin=None):
+        command = [NODE, str(self.sources/'process-group-runner.mjs'), str(self.repo), BASH, '-c',
+                   'set -eu\nsource "$1"\n_fixture_root="$2"; repo_root() { printf "%s\\n" "$_fixture_root"; }\n'+body,
+                   'operation', str(self.sources/'operation-lock.sh'), str(self.repo)]
         if sandbox:
             profile = self.root / 'fixture.sb'
-            # Same deny-write/network containment; only the isolated fixture is
-            # writable. This is not a new exception for the canonical repository.
+
+
             profile.write_text('(version 1)(allow default)(deny network*)(deny file-write*)'
                                '(allow file-write* (literal "/dev/null") (subpath '+json.dumps(str(self.root.resolve()))+'))')
             command = ['/usr/bin/sandbox-exec', '-f', str(profile), *command]
-        p = subprocess.Popen(command, env=self.env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        p = subprocess.Popen(command, env=self.env, text=True, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                              start_new_session=True, pass_fds=lifetime_fds(self.env))
         self.addCleanup(self.stop, p)
         return p
@@ -227,7 +230,7 @@ class LockTests(unittest.TestCase):
             p.communicate(timeout=3)
 
     def complete(self, p, expected):
-        out,err=p.communicate(timeout=18)
+        out,err=p.communicate(timeout=OPERATION_TIMEOUT)
         self.assertEqual(p.returncode,expected,out+err)
         return out+err
 
@@ -244,8 +247,8 @@ class LockTests(unittest.TestCase):
         self.env['PATH'] = str(tools)+os.pathsep+self.env['PATH']
         for helper in ('pr-identity-preflight', 'operation-lock-release'):
             with self.subTest(helper=helper):
-                # The operation uses absolute BASH. Reject just one supervisor
-                # helper at a time so preflight cannot hide a release regression.
+
+
                 bash.write_text('#!/bin/sh\nif [ "$3" = "'+helper+'" ]; then\n'
                                 '  printf "%s\\n" "$3" > "'+str(intercepted)+'"\n'
                                 '  exit 97\nfi\nexec /bin/bash "$@"\n')
@@ -342,8 +345,8 @@ class LockTests(unittest.TestCase):
         self.assertFalse(self.exists())
 
     def test_snapshot_provider_survives_source_deletion(self):
-        # Delete only this test's copied sources while the real supervisor is
-        # alive. Release sources its own complete snapshot after the child exits.
+
+
         body = 'acquire_pr_operation_lock 42\nrm -rf -- "'+str(self.sources)+'"'
         if sys.platform == 'darwin':
             body += '\nfor provider in "$TMPDIR"/openclaw-pr-lock-release-*/darwin-process-identity.py; do python3 -I -B "$provider" identity "$$"; done'
@@ -366,20 +369,51 @@ class LockTests(unittest.TestCase):
             self.complete(self.supervise(body+'exit 1'), 1)
             self.assertFalse(self.exists())
 
+    def held_operation(self):
+        owner = self.supervise('acquire_pr_operation_lock 42\nprintf "%s\\n" "$$"\nIFS= read -r release',
+                               stdin=subprocess.PIPE)
+        self.assertTrue(select.select([owner.stdout], [], [], OPERATION_TIMEOUT)[0], 'owner did not report acquisition')
+        return owner, int(owner.stdout.readline())
+
     def test_live_owner_blocks_then_clean_drain_releases(self):
-        ready=self.root/'ready'; go=self.root/'go'
-        p=self.supervise('acquire_pr_operation_lock 42\n: > "'+str(ready)+'"\nwhile [ ! -f "'+str(go)+'" ]; do sleep 0.02; done')
-        deadline=time.monotonic()+5
-        while not ready.exists():
-            self.assertIsNone(p.poll()); self.assertLess(time.monotonic(),deadline);time.sleep(.02)
-        q=self.supervise('acquire_pr_operation_lock 42')
-        time.sleep(.25);self.assertIsNone(q.poll())
-        go.touch();self.complete(p,0);self.complete(q,0);self.assertFalse(self.exists())
+        owner, _ = self.held_operation()
+        waiter = self.supervise('acquire_pr_operation_lock 42')
+        self.assertTrue(select.select([waiter.stderr], [], [], OPERATION_TIMEOUT)[0], 'waiter did not report contention')
+        self.assertIn('Waiting for the active scripts/pr operation on PR #42', waiter.stderr.readline())
+        owner.stdin.write('release\n')
+        self.complete(owner, 0)
+        self.complete(waiter, 0)
+        self.assertFalse(self.exists())
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'Darwin process-group drain')
+    def test_waits_for_supervisor_to_reap_its_exited_group(self):
+        owner, leader = self.held_operation()
+        with closing(select.kqueue()) as exits:
+            exits.control([select.kevent(leader, filter=select.KQ_FILTER_PROC,
+                                         flags=select.KQ_EV_ADD, fflags=select.KQ_NOTE_EXIT)], 0)
+
+
+            owner.send_signal(signal.SIGSTOP)
+            try:
+                self.assertTrue(os.WIFSTOPPED(os.waitpid(owner.pid, os.WUNTRACED)[1]))
+                owner.stdin.write('release\n')
+                owner.stdin.flush()
+                self.assertTrue(exits.control([], 1, OPERATION_TIMEOUT), 'operation leader did not exit')
+                contender = self.supervise(
+                    'status=0\n'
+                    'try_acquire_pr_operation_lock 42 || status=$?\n'
+                    'echo "lock probe returned $status"\n'
+                    'test "$status" -eq 1')
+                self.complete(contender, 0)
+            finally:
+                owner.send_signal(signal.SIGCONT)
+        self.complete(owner, 0)
+        self.assertFalse(self.exists())
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin incarnation fixture')
     def test_wrong_birth_or_reused_group_never_auto_recovers(self):
-        # A fixture v3 lock with the real live PGID but a different incarnation
-        # must remain sticky. Identity itself always comes from the kernel.
+
+
         live=subprocess.Popen(['sleep','20'], start_new_session=True, env=self.env, pass_fds=lifetime_fds(self.env))
         self.addCleanup(self.stop,live)
         state,birth,pgid=identity.query_identity(live.pid) if sys.platform=='darwin' else ('S','fixture',live.pid)
@@ -395,7 +429,7 @@ class LockTests(unittest.TestCase):
         r=self.shell('pr_operation_lock_process_group_status 2147483648')
         self.assertEqual(r.stdout,'indeterminate\n')
         preload = self.root/'group-probe.cjs'
-        # Fault only the supervisor's read-only group probes; child/helper behavior stays real.
+
         preload.write_text('''if (process.argv[1]?.endsWith('/process-group-runner.mjs')) {
   const kill = process.kill.bind(process);
   let probes = 0;
@@ -425,7 +459,7 @@ class LockTests(unittest.TestCase):
         self.assertIn('scripts/pr lock-recover 42 '+owner+' --confirmed-no-running-tools', err)
 
     def test_lingering_group_retains_lock_after_drain(self):
-        # The supervisor performs the real unchanged five-second grace/drain.
+
         p=self.supervise('acquire_pr_operation_lock 42\n(trap "" TERM; sleep 3) &\nexit 0')
         out,err=p.communicate(timeout=15)
         self.assertNotEqual(p.returncode,0,out+err)
@@ -440,8 +474,8 @@ class LockTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == 'darwin', 'Darwin interpreter compatibility')
     def test_python_free_operations_require_python_only_when_ps_is_unavailable(self):
-        # Real platform tools, but no Python. The unsandboxed workflow already
-        # works on released versions; adding sandbox support must preserve it.
+
+
         tools = self.root / 'tools'; tools.mkdir()
         for name in ('bash', 'node', 'git', 'ps', 'awk', 'uname', 'sleep'):
             (tools / name).symlink_to(shutil.which(name))

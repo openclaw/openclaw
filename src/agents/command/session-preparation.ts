@@ -1,5 +1,4 @@
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { prepareGoalContinuationContext } from "../../auto-reply/reply/goal-continuation-return.js";
 import {
   buildGroupIntro,
   buildSourceConversationContext,
@@ -9,7 +8,11 @@ import {
 import { buildInboundMetaSystemPrompt } from "../../auto-reply/reply/inbound-meta.js";
 import { prepareReplyConversation } from "../../auto-reply/reply/prompt-session-context.js";
 import { resolveSessionStableReplyMode } from "../../auto-reply/reply/session-stable-reply-mode.js";
-import type { ThinkLevel, VerboseLevel } from "../../auto-reply/thinking.js";
+import {
+  normalizeVerboseLevel,
+  type ThinkLevel,
+  type VerboseLevel,
+} from "../../auto-reply/thinking.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { applySessionEntryOperation } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { InternalSessionEntry, SessionEntry } from "../../config/sessions/types.js";
@@ -85,8 +88,10 @@ export async function prepareEmbeddedSessionState(params: {
 }) {
   const requestedThinkLevel = params.thinkOnce ?? params.thinkOverride ?? params.persistedThinking;
   const resolvedVerboseLevel =
-    params.verboseOverride ?? params.persistedVerbose ?? params.verboseDefault;
-  // Matches Gateway admission so re-registration cannot publish private intake.
+    normalizeVerboseLevel(params.opts.verboseOnce) ??
+    params.verboseOverride ??
+    params.persistedVerbose ??
+    params.verboseDefault;
   const privateConversationWork =
     params.opts.privateCompletion === true ||
     isSubagentCoordinationInputProvenance(params.opts.inputProvenance);
@@ -100,7 +105,6 @@ export async function prepareEmbeddedSessionState(params: {
       verboseLevel: resolvedVerboseLevel,
       isControlUiVisible: !params.suppressVisibleSessionEffects && !privateConversationWork,
       ...(privateConversationWork ? { projectSessionMessages: false } : {}),
-      // Node and local command ingress may not have a separate chat activity owner.
       projectSessionActive: !params.suppressVisibleSessionEffects && !privateConversationWork,
     });
   }
@@ -133,8 +137,6 @@ export async function prepareEmbeddedSessionState(params: {
         advertiseExecNode: nodeSkillsEligibility.canExec,
       }),
     }),
-    // A one-shot caller has no later turn to consume invalidations; persistent
-    // watchers would keep its process alive after the reply has completed.
     watch: params.watchSkills && params.opts.oneShotCliRun !== true,
     ...(params.pluginMetadataSnapshot
       ? { pluginMetadataSnapshot: params.pluginMetadataSnapshot }
@@ -168,7 +170,6 @@ export async function prepareEmbeddedSessionState(params: {
     if (updateSkills) {
       patch.skillsSnapshot = skillsSnapshot;
     }
-    // Persist non-model-dependent state first; thinking waits for runtime validation.
     if (touchSession) {
       patch.lastInteractionAt = now;
       patch.agentStatus = undefined;
@@ -241,7 +242,6 @@ export async function prepareEmbeddedSessionState(params: {
       runContext.currentThreadTs = threadId;
     }
   }
-  // Outbound targets let channel adapters detect same-conversation auto-threading.
   if (!runContext.currentChannelId && opts.to) {
     const trimmedTo = opts.to.trim();
     if (trimmedTo) {
@@ -253,10 +253,6 @@ export async function prepareEmbeddedSessionState(params: {
     !isCronSessionKey(sessionKey) &&
     isSyntheticSourceReplyTurn(opts);
   const delivering = opts.deliver === true || opts.sourceReplyDeliveryMode === "message_tool_only";
-  // sessions_send and subagent completions run on the internal channel, which has no route, or
-  // keep their reply private. Like other lifecycle turns, their prompt describes the session's
-  // own conversation so a resumed session keeps its system prompt; this turn's routing stays in
-  // runContext.
   const storedRoute =
     conversationTurn &&
     (!delivering || isInternalMessageChannel(opts.replyChannel ?? runContext.messageChannel))
@@ -274,9 +270,7 @@ export async function prepareEmbeddedSessionState(params: {
       allowBootstrap: true,
     });
   let conversationPrompt: string | undefined;
-  // Reuse conversation guidance without borrowing the originating sender's authority.
   if (sessionEntry && conversationTurn) {
-    // With no current route, the stored conversation fills every field.
     const currentRoute = storedRoute ? undefined : runContext;
     const conversation = prepareReplyConversation({
       sessionEntry,
@@ -304,7 +298,6 @@ export async function prepareEmbeddedSessionState(params: {
       }),
     });
     if (sourceContext) {
-      // Metadata describes the conversation; delivery preflight owns formatting.
       const metadata = buildInboundMetaSystemPrompt(ctx, cfg, { includeFormattingHints: false });
       conversationPrompt = [
         deliveryFormat ? `${metadata}\n${deliveryFormat}` : metadata,
@@ -321,15 +314,12 @@ export async function prepareEmbeddedSessionState(params: {
         .join("\n\n");
     }
   }
-  // Returned-result intake instructions belong to this turn. Ordinary peer
-  // requests and existing producer-marked policy spans retain their placement.
   const returnedResultPrompt =
     !opts.extraSystemPromptTurnContext &&
     opts.extraSystemPrompt &&
     (opts.replyExpectation === "optional" || opts.privateCompletion === true) &&
     opts.inputProvenance?.kind === "inter_session" &&
-    (opts.inputProvenance.sourceTool === "sessions_send" ||
-      opts.inputProvenance.sourceTool === "subagent_announce");
+    opts.inputProvenance.sourceTool === "subagent_announce";
   let preparedOpts = opts;
   if (conversationPrompt || deliveryFormat || returnedResultPrompt) {
     const extraSystemPrompt = [
@@ -352,7 +342,6 @@ export async function prepareEmbeddedSessionState(params: {
       },
     };
   }
-  prepareGoalContinuationContext({ runId: params.runId, sessionKey, sessionEntry });
   return {
     sessionEntry,
     requestedThinkLevel,

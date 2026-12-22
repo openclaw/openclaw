@@ -84,7 +84,6 @@ async function writePnpmIsolatedPackage(params: {
   installName: string;
   version: string;
   dependencies?: Record<string, string>;
-  /** The project's own virtual store: pnpm 12 nests it in node_modules, pnpm 11 does not. */
   virtualStore?: "node_modules/.pnpm" | ".pnpm";
 }): Promise<string> {
   const installDir = path.join(params.globalRoot, params.installName);
@@ -110,8 +109,6 @@ async function writePnpmIsolatedPackage(params: {
 }
 
 describe("pnpm isolated global install discovery", () => {
-  // OpenClaw's updater installs into the project's own virtual store, so the package's
-  // real path names that store: `node_modules/.pnpm` under pnpm 12, `.pnpm` under pnpm 11.
   it.each(["node_modules/.pnpm", ".pnpm"] as const)(
     "detects a pnpm v11 install by its real path in the %s virtual store",
     async (virtualStore) => {
@@ -199,7 +196,6 @@ describe("pnpm isolated global install discovery", () => {
     const activeInstallRoot = path.join(globalRoot, "active");
     const orphanInstallRoot = path.join(globalRoot, "orphan");
     const orphanPackageRoot = path.join(orphanInstallRoot, "node_modules/openclaw");
-    // `pnpm add -g` links each project to pnpm's shared global virtual store.
     const sharedPackageRoot = path.join(
       base,
       "pnpm-home/store/v11/links/@/openclaw/2026.7.1/0f3c9a/node_modules/openclaw",
@@ -222,7 +218,6 @@ describe("pnpm isolated global install discovery", () => {
     await expect(
       detectGlobalInstallManagerForRoot(runCommand, sharedPackageRoot, 1000),
     ).resolves.toBeNull();
-    // Several projects can link the same store package, so its real path names no owner.
     await expect(resolvePackageInstallSurface(sharedPackageRoot, runCommand)).resolves.toEqual({
       kind: "package-root",
       mode: "unknown",
@@ -325,10 +320,8 @@ describe("pnpm isolated global install discovery", () => {
   });
 
   it.each([
-    // An application image installs its dependencies with a project-local store.
     { layout: "app/.pnpm", project: "app" },
     { layout: "app/node_modules/.pnpm", project: "app" },
-    // A pnpm v11 group that no active global link selects and no lockfile records.
     {
       layout: "pnpm-home/global/v11/stale-group/.pnpm",
       project: "pnpm-home/global/v11/stale-group",

@@ -26,19 +26,19 @@ describe("final text replay after a crash mid-send", () => {
 
   it.each([
     ["no reconciliation", undefined, 1, 1],
+    ["no reconciliation with blind replay disabled", undefined, 1, 0, false],
     ["unresolved reconciliation", { status: "unresolved", error: "lookup failed" }, 1, 1],
     ["reconciled as sent", { status: "sent", messageId: "platform-1" }, 1, 0],
     ["a second crash, during the resend", undefined, 2, 0],
     ["the resend refused before connecting, then recovered again", undefined, 1, 1],
-    // A proven-unsent replay keeps its normal retry budget.
     ["reconciled as not sent, refused before connecting", { status: "not_sent" }, 1, 2],
-  ] as const)("%s", async (label, reconciliation, startedAttempts, expectedSends) => {
+  ] as const)("%s", async (label, reconcile, startedAttempts, expectedSends, replay?: false) => {
     const refused = label.includes("refused before connecting");
-    if (reconciliation) {
+    if (reconcile) {
       resolveAdapter.mockReturnValue({
         durableFinal: {
           capabilities: { reconcileUnknownSend: true },
-          reconcileUnknownSend: vi.fn().mockResolvedValue(reconciliation),
+          reconcileUnknownSend: vi.fn().mockResolvedValue(reconcile),
         },
       });
     }
@@ -47,18 +47,16 @@ describe("final text replay after a crash mid-send", () => {
         channel: "demo-channel-a",
         to: "+1",
         payloads: [{ text: "Saved final answer" }],
-        retryAmbiguousFinalText: true,
+        ...(replay === false ? {} : { retryAmbiguousFinalText: true }),
         requiresProducerClaim: true,
       },
       tmpDir(),
     );
     const claimId = await claimDeliveryPlatformSendAttempt(id, tmpDir());
-    // Two reserved attempts stand for the original send plus a resend that also crashed.
     for (let attempt = 0; attempt < startedAttempts; attempt++) {
       await reserveDeliveryAttempt(id, 5, tmpDir(), claimId);
     }
     await markDeliveryPlatformSendAttemptStarted(id, tmpDir(), undefined, claimId);
-    // The Gateway dies here: no outcome is recorded and the claim lease expires.
     setQueuedEntryState(tmpDir(), id, { retryCount: 0, availableAt: Date.now() - 1 });
     expect((await loadPendingDeliveries(tmpDir()))[0]).toMatchObject({
       attemptCount: startedAttempts,
@@ -81,7 +79,6 @@ describe("final text replay after a crash mid-send", () => {
     const log = createRecoveryLog();
     await recoverPendingDeliveries({ deliver, log, cfg: {}, stateDir: tmpDir() });
     if (refused) {
-      // A proven-unsent failure clears the unconfirmed state; only a blind replay keeps the ceiling.
       const [entry] = await loadPendingDeliveries(tmpDir());
       expect(entry?.recoveryState).toBeUndefined();
       expect(entry?.maxRetries).toBe(expectedSends === 2 ? undefined : 2);

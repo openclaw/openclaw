@@ -121,8 +121,6 @@ export async function handleMatrixAction(
   const { action, params } = ctx;
   const cfg = ctx.cfg as CoreConfig;
 
-  // Keep each branch's validation order around account resolution and gating.
-  // Some reaction checks intentionally run afterward.
   const prepareAction = (gate?: keyof typeof MATRIX_ACTION_DISABLED_MESSAGES) => {
     const accountParams =
       action === "poll-vote" || action === "permissions"
@@ -197,8 +195,6 @@ export async function handleMatrixAction(
     const removeValue = typeof params.remove === "boolean" ? params.remove : undefined;
     const roomId = readRoomId(params);
     const { withReadTarget } = prepareAction("reactions");
-    // Emoji-required and empty-remove errors follow the action gate; only the
-    // public message/room selectors were validated before it.
     const { emoji, remove, isEmpty } = readReactionParams(
       { emoji: emojiValue, remove: removeValue },
       { removeErrorMessage: "Emoji is required to remove a Matrix reaction." },
@@ -249,8 +245,6 @@ export async function handleMatrixAction(
       message: "limit must be a positive integer.",
     });
     const { withReadTarget } = prepareAction("reactions");
-    // The bound conversation bypasses the parameter reader above. Preserve
-    // its late normalization and missing-room error after the action gate.
     const resolvedRoomId = readRoomId({ roomId });
     const emojis = await withReadTarget(resolvedRoomId, (resolvedRoom, actionOpts) =>
       listMatrixEmojis(resolvedRoom, {
@@ -265,11 +259,16 @@ export async function handleMatrixAction(
     const limit = readPositiveIntegerParam(params, "limit", {
       message: "limit must be a positive integer.",
     });
+    const messageId = readStringParam(params, "messageId");
+    if (!messageId && readStringParam(params, "pageToken")) {
+      throw new Error(
+        "Matrix read does not support pageToken. To continue paging, pass the previous read's nextBatch as before if that read went to older messages (the default), or as after if it went to newer messages.",
+      );
+    }
     const roomId = readRoomId(params);
     const before = readStringParam(params, "before");
     const after = readStringParam(params, "after");
     const threadId = readStringParam(params, "threadId");
-    const messageId = readStringParam(params, "messageId");
     const { withReadTarget } = prepareAction("messages");
     const result = await withReadTarget(roomId, async (resolvedRoom, actionOpts) => {
       if (messageId) {
@@ -354,7 +353,6 @@ export async function handleMatrixAction(
       readStringParam(params, "filePath");
     const displayName = readStringParam(params, "displayName") ?? readStringParam(params, "name");
     const avatarUrl = readStringParam(params, "avatarUrl");
-    // Omitted account ids resolve to defaultAccount. Check that account's profile gate.
     const contextAccountId = readStringParam({ accountId: ctx.accountId }, "accountId");
     const accountId = contextAccountId ?? resolveMatrixAuthContext({ cfg }).accountId;
     const profileEnabled = createActionGate(resolveMatrixAccountConfig({ cfg, accountId }).actions);
@@ -530,7 +528,6 @@ export async function handleMatrixAction(
       "verification-mismatch": () => runVerification(mismatchMatrixVerificationSas),
       "verification-confirm-qr": () => runVerification(confirmMatrixVerificationReciprocateQr),
     };
-    // Reject unknown operations before account resolution; inherited keys are not actions.
     const runOperation = Object.hasOwn(operations, operation) ? operations[operation] : undefined;
     if (!runOperation) {
       throw new Error(

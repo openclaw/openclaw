@@ -15,7 +15,10 @@ Matrix saves inbound messages to the shared SQLite ingress spool before advancin
 its sync cursor. Messages remain queued until an agent turn adopts them; a
 Gateway restart resumes any unadopted messages. Matrix event IDs prevent sync
 replay from delivering the same event twice within the retained replay window.
-Messages keep their sync timeline order within each room across restarts.
+Readable messages keep their sync timeline order within each room across restarts.
+An encrypted message waiting for its keys does not block later messages. OpenClaw
+keeps it for retry, including across restarts, and processes it when it can be
+decrypted. That older message can therefore be processed after newer messages.
 Existing accounts migrate their committed replay markers automatically and need
 no configuration changes.
 

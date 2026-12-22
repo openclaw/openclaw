@@ -2,6 +2,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes } from "../../packages/gateway-protocol/src/index.js";
 import { GATEWAY_RESTART_UNAVAILABLE_REASON } from "../../packages/gateway-protocol/src/restart-unavailable.js";
+import { isInsideGatewayShutdownCleanupChain } from "../process/gateway-work-admission.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import type { GatewayRequestOptions } from "./server-methods/types.js";
 
@@ -31,7 +32,6 @@ function isPendingNodeCompletion({ req, client, context }: RequestEntryOptions):
   );
 }
 
-/** One Gateway's preparation leases; handler execution belongs to its existing runtime owner. */
 export class GatewayRequestEntryLifetime {
   private readonly stopping = new AbortController();
   private readonly retained = new AbortController();
@@ -43,11 +43,13 @@ export class GatewayRequestEntryLifetime {
   enter(options: RequestEntryOptions): GatewayRequestEntry {
     let released = false;
     const assertOpen = () => {
-      // Shutdown may still issue node cleanup commands. Only their exact pending
-      // invoke can enter until transports close; pairing and settlement still revalidate.
-      if (released || this.sealed || (this.signal.aborted && !isPendingNodeCompletion(options))) {
-        // Same retryable refusal the transport sends before dispatch, so in-process
-        // waiters keep restart custody instead of recording a terminal failure.
+      if (
+        released ||
+        this.sealed ||
+        (this.signal.aborted &&
+          !isPendingNodeCompletion(options) &&
+          !isInsideGatewayShutdownCleanupChain())
+      ) {
         throw new GatewayClientRequestError({
           code: ErrorCodes.UNAVAILABLE,
           message: "Gateway request entry is closed",
@@ -77,7 +79,6 @@ export class GatewayRequestEntryLifetime {
     this.stopping.abort();
   }
 
-  /** Accepted ingress authority outlives admission until restart custody is recorded. */
   retire(reason?: Error): void {
     this.retained.abort(reason);
   }

@@ -1,7 +1,6 @@
 import { createEffect, createMemo, onCleanup } from "solid-js";
 import { listen } from "./listener.ts";
 
-/** A page-owned timer that pauses while hidden and catches up once on return. */
 export function useVisiblePoll(
   intervalMs: number,
   tick: () => void,

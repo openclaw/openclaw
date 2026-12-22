@@ -1,4 +1,3 @@
-// Loaded with the dispatch suite so released visibility contracts share its mocked module graph.
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createSessionConversationTestRegistry } from "../../test-utils/session-conversation-registry.js";
@@ -6,11 +5,11 @@ import type { ReplyPayload } from "../types.js";
 import { createDispatcher, hookMocks } from "./dispatch-from-config.shared.test-harness.js";
 import {
   automaticGroupReplyConfig,
-  dispatchReplyFromConfig,
   setNoAbort,
   globalBeforeAll0,
   describe0BeforeEach0,
 } from "./dispatch-from-config.test-support.js";
+import { dispatchTestReply } from "./dispatch-from-config.test-utils.js";
 import { createDispatchVerboseSession } from "./dispatch-from-config.verbose-session.test-support.js";
 import { buildTestCtx } from "./test-ctx.js";
 
@@ -43,51 +42,49 @@ describe("reply dispatch live visibility contracts", () => {
         return { text: "done" } satisfies ReplyPayload;
       };
 
-      await dispatchReplyFromConfig({
+      await dispatchTestReply(
         ctx,
         cfg,
         dispatcher,
         replyResolver,
-        replyOptions:
-          mode === "async"
-            ? {
-                onVerboseProgressVisibilityAsync: (getter: () => Promise<boolean>) => {
-                  isActive = getter;
-                },
-              }
-            : {
-                onVerboseProgressVisibility: (getter: () => boolean) => {
-                  isActive = getter;
-                },
+        mode === "async"
+          ? {
+              onVerboseProgressVisibilityAsync: (getter: () => Promise<boolean>) => {
+                isActive = getter;
               },
-      });
+            }
+          : {
+              onVerboseProgressVisibility: (getter: () => boolean) => {
+                isActive = getter;
+              },
+            },
+      );
 
       expect(activeDuringRun).toBe(true);
       expect(activeAfterLevelChange).toBe(false);
 
       let isActiveOff: (() => boolean | Promise<boolean>) | undefined;
       let activeDuringOffRun: boolean | undefined;
-      await dispatchReplyFromConfig({
+      await dispatchTestReply(
         ctx,
         cfg,
-        dispatcher: createDispatcher(),
-        replyResolver: async () => {
+        createDispatcher(),
+        async () => {
           activeDuringOffRun = await isActiveOff?.();
           return { text: "done" } satisfies ReplyPayload;
         },
-        replyOptions:
-          mode === "async"
-            ? {
-                onVerboseProgressVisibilityAsync: (getter: () => Promise<boolean>) => {
-                  isActiveOff = getter;
-                },
-              }
-            : {
-                onVerboseProgressVisibility: (getter: () => boolean) => {
-                  isActiveOff = getter;
-                },
+        mode === "async"
+          ? {
+              onVerboseProgressVisibilityAsync: (getter: () => Promise<boolean>) => {
+                isActiveOff = getter;
               },
-      });
+            }
+          : {
+              onVerboseProgressVisibility: (getter: () => boolean) => {
+                isActiveOff = getter;
+              },
+            },
+      );
 
       expect(activeDuringOffRun).toBe(false);
     },
@@ -96,7 +93,6 @@ describe("reply dispatch live visibility contracts", () => {
   it.each(["sync", "async"] as const)(
     "exposes live %s group tool-summary state to reply_dispatch hooks",
     async (mode) => {
-      // Group policy needs the loaded fixture's conversation grammar.
       setActivePluginRegistry(createSessionConversationTestRegistry());
       setNoAbort();
       const dispatcher = createDispatcher();
@@ -128,13 +124,13 @@ describe("reply dispatch live visibility contracts", () => {
         return undefined;
       });
 
-      await dispatchReplyFromConfig({
+      await dispatchTestReply(
         ctx,
-        cfg: automaticGroupReplyConfig,
+        automaticGroupReplyConfig,
         dispatcher,
-        replyResolver: async () => ({ text: "hi" }) satisfies ReplyPayload,
-        replyOptions: { suppressDefaultToolProgressMessages: true },
-      });
+        async () => ({ text: "hi" }) satisfies ReplyPayload,
+        { suppressDefaultToolProgressMessages: true },
+      );
 
       expect(initialHookState).toBe(false);
       expect(updatedHookState).toBe(true);

@@ -22,17 +22,16 @@ vi.mock("../agents/agent-bundle-mcp-manager-cleanup.js", () => ({
 vi.mock("../agents/thinking-runtime.js", () => ({
   resolveEffectiveAgentRuntime: () => "openclaw",
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({
-  resolveSessionResourceToolPolicy: () => ({}),
-}));
 
 const { createSessionStoreDir } = setupSessionCreateHandlerTestHarness();
 
-test("global App discovery uses a session admitted by sessions.create before any model turn", async () => {
+async function prepareDiscovery(tools?: Record<string, unknown>) {
   await createSessionStoreDir();
+  const base = getRuntimeConfig();
   const cfg = {
-    ...getRuntimeConfig(),
+    ...base,
     mcp: { apps: { enabled: true }, servers: { demo: { command: "fixture" } } },
+    ...(tools ? { agents: { ...base.agents, entries: { main: { tools } } } } : {}),
   };
   const client = identifiedClient(ensureProfileForEmail("app-discovery@example.test").id);
   const runtimeContext = { getRuntimeConfig: () => cfg };
@@ -44,8 +43,14 @@ test("global App discovery uses a session admitted by sessions.create before any
       uiResourceUri: "ui://demo/app",
       appExtensions: { entrypoints: [{ type: "global" }] },
     },
+    {
+      toolName: "panel",
+      uiVisibility: ["app"],
+      uiResourceUri: "ui://demo/panel",
+      appExtensions: { entrypoints: [{ type: "global" }] },
+    },
   ]);
-  mcp.acquire.mockResolvedValue({ runtime: { getCatalog: async () => catalog } });
+  mcp.acquire.mockReset().mockResolvedValue({ runtime: { getCatalog: async () => catalog } });
   const sessionKey = "agent:main:main";
   const discover = async () => {
     const respond = vi.fn();
@@ -66,16 +71,45 @@ test("global App discovery uses a session admitted by sessions.create before any
     });
     return respond.mock.calls;
   };
+  const create = () =>
+    directSessionReq(
+      "sessions.create",
+      { key: sessionKey, agentId: "main" },
+      { client, context: runtimeContext },
+    );
+  return { discover, create };
+}
+
+test("global App discovery uses a session admitted by sessions.create before any model turn", async () => {
+  const { discover, create } = await prepareDiscovery();
   expect(await discover()).toMatchObject([[false, undefined, { code: "FORBIDDEN" }]]);
   expect(mcp.acquire).not.toHaveBeenCalled();
-  const created = await directSessionReq(
-    "sessions.create",
-    { key: sessionKey, agentId: "main" },
-    { client, context: runtimeContext },
-  );
+  const created = await create();
   expect(created.ok, JSON.stringify(created.error)).toBe(true);
   expect(await discover()).toMatchObject([
-    [true, { servers: [{ entrypoints: [{ toolName: "show" }] }] }],
+    [true, { servers: [{ entrypoints: [{ toolName: "show" }, { toolName: "panel" }] }] }],
   ]);
   expect(mcp.acquire).toHaveBeenCalledOnce();
+});
+
+test.each([
+  { policy: "coding profile", tools: { profile: "coding" }, listed: ["show", "panel"] },
+  {
+    policy: "group:plugins allow",
+    tools: { profile: "minimal", alsoAllow: ["group:plugins"] },
+    listed: ["show", "panel"],
+  },
+  { policy: "bundle-mcp deny", tools: { profile: "full", deny: ["bundle-mcp"] }, listed: [] },
+  { policy: "group:plugins deny", tools: { profile: "full", deny: ["group:plugins"] }, listed: [] },
+])("App discovery follows the agent's $policy like chat does", async ({ tools, listed }) => {
+  const { discover, create } = await prepareDiscovery(tools);
+  const created = await create();
+  expect(created.ok, JSON.stringify(created.error)).toBe(true);
+  const [ok, result] = (await discover()).at(0) ?? [];
+  expect(ok).toBe(true);
+  expect(
+    result.servers.flatMap((server: { entrypoints: Array<{ toolName: string }> }) =>
+      server.entrypoints.map((entry) => entry.toolName),
+    ),
+  ).toEqual(listed);
 });

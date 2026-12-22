@@ -126,7 +126,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       const spanAttrs: Record<string, string | number> = {
         ...attrs,
         ...(evt.usageReport ? { "openclaw.usage.state": evt.usageReport.state } : {}),
-        // Missing accounting is not a measured zero, including an aborted auxiliary attempt.
         ...(!unavailable
           ? {
               "openclaw.tokens.input": usage.input ?? 0,
@@ -232,10 +231,6 @@ export function createUsageRecorders(runtime: DiagnosticsRecorderRuntime) {
       if (!traceContext?.spanId || runtime.activeTrustedSpans.has(traceContext.spanId)) {
         return;
       }
-      // Core-logged dispatch events are untrusted and stop at the guard above, so
-      // the ordinary message span is created by the terminal message.processed
-      // event, which stamps session identity there. Never mutate `attrs` here:
-      // the metrics SDK retains the object passed to add().
       runtime.trackInternalOrTrustedSpan(
         evt,
         metadata,

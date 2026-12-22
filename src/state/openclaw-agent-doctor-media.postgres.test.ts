@@ -93,7 +93,6 @@ describe.skipIf(!connection)("PostgreSQL Doctor media inspection", () => {
     withEngineStoreAdmission(() => closeOpenClawAgentDatabaseByPath(pathname));
     await closeOpenClawAgentDatabaseByPathAsync(pathname);
     const anchorBytes = fs.readFileSync(pathname);
-    // Raw Workers borrow their parent's admitted native anchor identity.
     using anchor = openNodeSqliteDatabase(pathname);
     admitSqliteSchema(anchor);
     await expectRows(

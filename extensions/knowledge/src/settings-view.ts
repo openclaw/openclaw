@@ -21,7 +21,6 @@ import {
 } from "./stores-view.js";
 import { icon } from "./ui-icons.js";
 
-/** Settings screen for the current section: stores, vocabulary, status or maintenance. */
 export async function settings(ui: Page, n: number, settingsTarget: HTMLElement) {
   const {
     s: state,
@@ -87,7 +86,6 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
     renderStoreContext();
     shell.slot.append(
       storesSection(state.storesSnapshot, viewedId, displayName, (changing, mode) => {
-        // Keep assignment inputs on rejection and report the observed save outcome.
         const agentId = changing,
           snapshot = state.storesSnapshot!,
           names = displayName;
@@ -111,7 +109,6 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
           dialog.remove();
           previousFocus?.focus();
         };
-        // Escape and backdrop dismissal close the view; an accepted save is never "cancelled".
         dialog.addEventListener("cancel", (event) => {
           event.preventDefault();
           close();
@@ -368,7 +365,6 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
           body.append(summary);
         }
 
-        // Save once; keep the dialog and inputs unless the change was applied.
         async function run() {
           const next = collect();
           if (!next || saving) {
@@ -423,7 +419,6 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
         heading.id = "knowledge-store-dialog-title";
         body.append(effect);
         dialog.append(top, body, feedback, footer);
-        // Inside the page so its styles apply; the modal top layer handles stacking.
         (document.querySelector(".knowledge-page") ?? document.body).append(dialog);
         dialog.showModal();
         refresh();
@@ -602,7 +597,6 @@ export async function settings(ui: Page, n: number, settingsTarget: HTMLElement)
   settingsTarget.replaceChildren(shell.root, announcer);
 }
 
-// After an applied assignment, refresh facts; reset the reading view if the viewed store moved.
 function assignmentApplied(
   ui: Page,
   result: FeatureOutput<FullOutputContract, "stores_change">,
@@ -643,9 +637,8 @@ type SessionListRow = {
   displayName?: string;
   archived?: boolean;
 };
-/** The viewed agent's group and channel conversations, for grant labels and the
- * picker. Listing uses the operator's own session access; Knowledge's grant
- * enforcement never reads session rows. Undefined when the list can't load. */
+const grantSessionRow = (s: SessionListRow) =>
+  (s.chatType === "group" || s.chatType === "channel") && grantKey.test(s.key);
 async function grantSessions(
   host: Page["s"]["context"]["host"],
   agentId: string,
@@ -656,21 +649,15 @@ async function grantSessions(
       { agentId, archived: "all", limit: 500 },
     );
     return {
-      rows: result.sessions
-        .filter((s) => (s.chatType === "group" || s.chatType === "channel") && grantKey.test(s.key))
-        .map((s) => ({
-          key: s.key,
-          title: s.label || s.displayName || s.key,
-          archived: s.archived === true,
-        })),
+      rows: result.sessions.filter(grantSessionRow),
       complete: result.hasMore !== true,
+      roster: () => host.sessions.rows.filter(grantSessionRow),
     };
   } catch {
     return undefined;
   }
 }
 
-// Vault status summary of conversation grants for the viewed agent.
 const grantsText = (count: number) =>
   count
     ? t(count === 1 ? "knowledge.settings.grantsOne" : "knowledge.settings.grants", {
@@ -678,5 +665,4 @@ const grantsText = (count: number) =>
       })
     : t("knowledge.settings.noGrants");
 
-// Store-change dialogs: grants follow the agent, so granted chats reach the new store.
 const groupAccessNote = () => t("knowledge.settings.groupAccessNote");

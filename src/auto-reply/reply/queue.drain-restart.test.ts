@@ -52,7 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.useRealTimers();
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   resetGatewayWorkAdmission();
 });
 const nextTurn = () =>
@@ -64,8 +64,7 @@ function enqueue(prompt: string, settings = defaults) {
   enqueueFollowupRun(key, createRun({ prompt }), settings);
 }
 const queuedState = () => getExistingFollowupQueue(key);
-const waitForRoots = (count = 0) =>
-  vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(count));
+const waitForRoots = () => vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
 
 it.each(
   [
@@ -95,9 +94,8 @@ it.each(
     const delivered = vi.fn();
     let attempts = 0;
     const retry = async (run: FollowupRun) => {
-      // Stop a broken wake consumer before it can starve the fake clock.
       if (attempts > 2) {
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         return;
       }
       if (stillClosed) {
@@ -156,9 +154,8 @@ it("parks queued input when database admission closes until a fresh drain is req
   let closing = true;
   const runFollowup = async (run: FollowupRun) => {
     attempts += 1;
-    // Bound the broken implementation so the regression cannot starve Vitest.
     if (closing && attempts > 1) {
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     try {
       assertAgentDatabaseResourceAdmission(target);
@@ -198,7 +195,7 @@ it("keeps debounce dormant and does not acquire a root after the queue is cleare
   enqueueFollowupRun(key, run, { ...defaults, debounceMs: 60_000 });
   scheduleFollowupDrain(key, execute);
   expect(getActiveGatewayRootWorkCount()).toBe(0);
-  clearFollowupQueue(key);
+  clearFollowupQueue(key, "reset");
   await run.controllerInput!.settlement.promise;
   await vi.advanceTimersByTimeAsync(60_000);
   expect(execute).not.toHaveBeenCalled();
@@ -263,7 +260,7 @@ it("restarts an idle drain across distinct enqueue and drain module instances wh
 
     expect(calls.map((run) => run.prompt)).toEqual(["before-idle", "after-idle"]);
   } finally {
-    clearFollowupQueue(key);
+    clearFollowupQueue(key, "reset");
 
     resetRecentQueuedMessageIdDedupe();
   }
@@ -338,7 +335,7 @@ it.each(["followup", "collect"] as const)(
       expect(getExistingFollowupQueue(queueKey)).toBeUndefined();
     } finally {
       signal.rollback();
-      clearFollowupQueue(queueKey);
+      clearFollowupQueue(queueKey, "reset");
       resetGatewayWorkAdmission();
     }
   },
@@ -381,9 +378,8 @@ it.each(["old", "new"] as const)(
     expect(queue).toMatchObject({
       dropPolicy: "summarize",
       droppedCount: 1,
-      summaryEntries: [{ source: first, line: "first overflowed message" }],
+      summarySources: [first],
     });
-    expect(queue?.summaryEntries.map(({ source }) => source)).toEqual([first]);
     expect(queue?.items).toEqual([second]);
 
     const admitted = enqueueFollowupRun(key, third, {
@@ -395,9 +391,8 @@ it.each(["old", "new"] as const)(
     expect(queue).toMatchObject({
       dropPolicy,
       droppedCount: 1,
-      summaryEntries: [{ source: first, line: "first overflowed message" }],
+      summarySources: [first],
     });
-    expect(queue?.summaryEntries.map(({ source }) => source)).toEqual([first]);
     expect(queue?.items).toEqual([dropPolicy === "old" ? third : second]);
 
     const timer = new Promise<void>((resolve) => {
@@ -415,7 +410,7 @@ it.each(["old", "new"] as const)(
     }
     if (queuedState()) {
       forcedCleanup = true;
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
     await timer;
     await waitForRoots();
@@ -423,8 +418,7 @@ it.each(["old", "new"] as const)(
     expect(forcedCleanup).toBe(false);
     expect(timerFired).toBe(true);
     expect(deliveredPrompts).toHaveLength(2);
-    expect(deliveredPrompts[0]).toContain("[Queue overflow] Dropped 1 message due to cap.");
-    expect(deliveredPrompts[0]).toContain("first overflowed message");
+    expect(deliveredPrompts[0]).toBe("first overflowed message");
     expect(deliveredPrompts[1]).toBe(
       dropPolicy === "old" ? "third queued message" : "second queued message",
     );
@@ -522,7 +516,7 @@ it.each(["outside the turn", "inside the turn"] as const)(
       operation.complete();
       releaseSessionControllerClaim(claim);
       await claim.settlement.promise;
-      clearFollowupQueue(otherKey);
+      clearFollowupQueue(otherKey, "reset");
     }
   },
 );
@@ -570,8 +564,7 @@ it.each([
       if (attempts === 1) {
         firstDelivery.resolve(run);
         if (mode === "followup") {
-          run.controllerClaim!.retryBeforeExecution = true;
-          throw new Error("reply lane busy");
+          rejectQueuePreparation(run, new Error("reply lane busy"));
         }
       } else if (attempts === 2) {
         retried.resolve(run);
@@ -585,12 +578,11 @@ it.each([
       expect((await liveItem.promise).prompt).toBe("second");
     }
     for (const run of deliveries) {
-      expect(run.prompt).toContain(
+      expect(run.prompt).toEqual(
         mode === "collect"
-          ? "[Queued messages while agent was busy]"
-          : "[Queue overflow] Dropped 1 message",
+          ? expect.stringMatching(/^\[Queued messages while agent was busy\][\s\S]*first/)
+          : "first",
       );
-      expect(run.prompt).toContain("first");
       expect(run.run).toMatchObject({ senderIsOwner, inputProvenance });
       for (const message of [
         run.userTurnTranscriptRecorder?.message,

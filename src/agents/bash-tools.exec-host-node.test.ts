@@ -27,6 +27,7 @@ type MockAllowlistSegment = {
   argv: string[];
 };
 type MockAllowlistResult = {
+  uncertainCwd?: boolean;
   allowlistMatches: unknown[];
   analysisOk: boolean;
   allowlistSatisfied: boolean;
@@ -294,8 +295,6 @@ function expectSystemRunInvoke(params: {
   runTimeoutMs: number;
 }) {
   const call = requireGatewayCommand("system.run");
-  // Three ordered budgets: node program runtime < Gateway invocation deadline <
-  // caller wait, so the Gateway deadline answer wins over a caller giving up.
   expect(requireRunParams(call).timeoutMs).toBe(params.runTimeoutMs);
   expect(call.params?.timeoutMs).toBe(params.invokeDeadlineMs);
   expect(call.options.timeoutMs).toBe(params.invokeWaitMs);
@@ -499,6 +498,28 @@ function setHostPolicy(...args: Parameters<typeof createHostPolicy>) {
   hostPolicyMock.mockReturnValue(createHostPolicy(...args));
 }
 
+function useAllowlistedWindowsCommand(ask: ExecAsk = "on-miss") {
+  const executable = "C:\\Windows\\System32\\whoami.exe";
+  const command = `${executable} /user`;
+  const argv = ["cmd.exe", "/d", "/s", "/c", command];
+  const rule = { pattern: executable, argPattern: "^/user$" };
+  listNodesMock.mockResolvedValue([nodeInfo({ platform: "win32" })]);
+  usePlan(nodePlan(argv, `cmd.exe /d /s /c "${command}"`, command), {
+    security: "allowlist",
+    ask,
+  });
+  nodeApprovalsMock.mockReturnValue(createNodeApprovals([rule], { security: "allowlist", ask }));
+  allowlistMock.mockImplementation((params) => {
+    const matched = (params?.allowlist?.length ?? 0) > 0;
+    return analysis([segment([executable, "/user"], command)], {
+      allowlistSatisfied: matched,
+      segmentAllowlistEntries: matched ? [rule] : [null],
+      segmentSatisfiedBy: [matched ? "allowlist" : null],
+    });
+  });
+  return command;
+}
+
 describe("executeNodeHostCommand", () => {
   beforeEach(() => {
     gatewayMock.mockReset();
@@ -535,6 +556,67 @@ describe("executeNodeHostCommand", () => {
     });
     followupMock.mockReset();
     inlineEvalMock.mockReset().mockReturnValue(null);
+  });
+
+  it("inspects Windows node commands after resolving the destination platform", async () => {
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "win32" })]);
+
+    await expect(runNode({ command: "echo ready\r\necho done" })).resolves.toBeDefined();
+    await expect(runNode({ command: "echo ready\r\n/approve abc123 allow-once" })).rejects.toThrow(
+      /exec cannot run \/approve commands/,
+    );
+
+    listNodesMock.mockResolvedValue([nodeInfo({ platform: "linux" })]);
+    await expect(runNode({ command: "echo ready\r\necho done" })).rejects.toThrow(
+      /unsupported control characters/,
+    );
+  });
+
+  it.each(["allow-once", "deny"] as const)(
+    "requests approval for an allowlisted Windows transport command before %s",
+    async (decision) => {
+      const command = useAllowlistedWindowsCommand();
+      approvalDecisionMock.mockResolvedValue(decision);
+
+      const execution = runNode({ command });
+
+      if (decision === "deny") {
+        await expect(execution).rejects.toThrow("exec denied: user-denied");
+        expectNoSystemRun();
+      } else {
+        expect((await execution).details?.status).toBe("completed");
+        expect(getRunParams()).toMatchObject({ approved: true, approvalDecision: "allow-once" });
+      }
+      expect(registerApprovalMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("reuses a durable Windows approval without requesting another decision", async () => {
+    const command = useAllowlistedWindowsCommand();
+    durableApprovalMock.mockReturnValue(true);
+
+    expect((await runNode({ command })).details?.status).toBe("completed");
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+  });
+
+  it("denies a Windows wrapper before dispatch when the node disables prompts", async () => {
+    const command = useAllowlistedWindowsCommand("off");
+
+    await expect(runNode({ command })).rejects.toThrow("allowlist miss (ask=off)");
+    expect(registerApprovalMock).not.toHaveBeenCalled();
+    expectNoSystemRun();
+  });
+
+  it("does not turn a Windows allowlist match into approval after a prompt timeout", async () => {
+    const command = useAllowlistedWindowsCommand();
+    setHostPolicy("allowlist", "on-miss", "allowlist");
+    approvalDecisionMock.mockResolvedValue(null);
+
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "approval-timeout",
+    );
+    expect(registerApprovalMock).toHaveBeenCalledOnce();
+    expectNoSystemRun();
   });
 
   it("denies non-interactive approval requests without creating operator events", async () => {
@@ -864,6 +946,64 @@ describe("executeNodeHostCommand", () => {
     expectNoSystemRun();
   });
 
+  const sshNodes = { Lab: { host: "lab.example", user: "dev", port: 22 } };
+  const lab = { nodeId: "ssh:Lab", displayName: "Lab", commands: ["system.run"], connected: false };
+
+  it.each([
+    ["removed", {}],
+    ["changed", { ssh: { Lab: { ...sshNodes.Lab, port: 2222 } } }],
+    ["blocked", { ssh: sshNodes, commands: { deny: ["system.run"] } }],
+  ] satisfies [string, import("../config/types.gateway.js").GatewayNodesConfig][])(
+    "does not dispatch when an SSH destination is %s during approval",
+    async (_, next) => {
+      const ssh = await import("./bash-tools.exec-ssh.js");
+      using run = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockResolvedValue({ success: false, timedOut: true });
+      using config = vi
+        .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
+        .mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+      const decision = createDeferred<string | null>();
+      setHostPolicy("full", "always");
+      approvalDecisionMock.mockReturnValueOnce(decision.promise);
+      listNodesMock.mockResolvedValueOnce([lab]);
+      const result = await runNode({
+        requestedNode: lab.nodeId,
+        sshNodes,
+        approvalFollowupMode: "agent",
+      });
+      expect(result.details?.status).toBe("approval-pending");
+      config.mockReturnValue({ gateway: { nodes: next } });
+      decision.resolve("allow-once");
+      await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+      expect(run).not.toHaveBeenCalled();
+      expect(followupMock.mock.calls[0]?.[1]).toContain("Exec denied");
+    },
+  );
+
+  it.each([
+    { success: false, timedOut: true },
+    { success: false, hostKeyFailed: true, exitCode: null },
+  ])("keeps SSH outcome uncertain after approval for %j", async (payload) => {
+    const ssh = await import("./bash-tools.exec-ssh.js");
+    using run = vi.spyOn(ssh, "runSshMachineCommand");
+    run.mockResolvedValue(payload);
+    setHostPolicy("full", "always");
+    const observe = vi.fn();
+    using config = vi.spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig");
+    config.mockReturnValue({ gateway: { nodes: { ssh: sshNodes } } });
+    listNodesMock.mockResolvedValueOnce([lab]);
+    await runNode({
+      requestedNode: "ssh:Lab",
+      sshNodes,
+      approvalFollowupMode: "agent",
+      admitShellDispatch: async () => observe,
+    });
+    await vi.waitFor(() => expect(followupMock).toHaveBeenCalled());
+    expect(followupMock.mock.calls[0]?.[1]).toContain("Exec outcome unknown (node=ssh:Lab");
+    expect(observe).not.toHaveBeenCalled();
+  });
+
   it("keeps multiline direct node approval follow-up output intact", async () => {
     const observe = vi.fn();
     setHostPolicy("full", "always");
@@ -884,7 +1024,6 @@ describe("executeNodeHostCommand", () => {
     const message = followupMock.mock.calls[0]?.[1];
     expect(message).toContain(`[stdout]\n${stdout}`);
     expect(message).toContain(`[stderr]\n${stderr}`);
-    // The compact notify formatter would have collapsed every run of whitespace.
     expect(message).not.toContain("first line indented last line");
     expect(message).toContain(`\n\n${pathWarning}`);
   });
@@ -953,6 +1092,7 @@ describe("executeNodeHostCommand", () => {
     const result = reviewNode(autoReviewer, { warnings });
 
     await expect(result).rejects.toThrow("exec denied: user-denied");
+    await expect(result).rejects.toHaveProperty("code", "SYSTEM_RUN_DENIED");
     expectCall(registerApprovalMock, { approvalId: "approval-1", host: "node" });
     expectNoSystemRun();
     expect(warnings).toEqual([
@@ -1108,7 +1248,7 @@ describe("executeNodeHostCommand", () => {
     expect(registerApprovalMock).not.toHaveBeenCalled();
   });
 
-  it.each(["unavailable node policy", "unparseable command"])(
+  it.each(["unavailable node policy", "incomplete allowlist analysis"])(
     "does not use fallback-full with %s",
     async (reason) => {
       if (reason === "unavailable node policy") {
@@ -1127,7 +1267,6 @@ describe("executeNodeHostCommand", () => {
       setHostPolicy("allowlist", "on-miss", "full");
       approvalDecisionMock.mockResolvedValue(null);
       const result = runNode({
-        ...(reason === "unparseable command" ? { command: "echo 'unterminated" } : {}),
         security: "allowlist",
         ask: "on-miss",
         autoReview: true,
@@ -1175,7 +1314,6 @@ describe("executeNodeHostCommand", () => {
     },
   ] as const)("does not use fallback-full when node auto-review $name", async ({ decision }) => {
     const autoReviewer = vi.fn<ExecAutoReviewer>(async () => {
-      // Exercise the runtime boundary against a contradictory custom reviewer response.
       return decision as unknown as ExecAutoReviewDecision;
     });
     setHostPolicy("allowlist", "on-miss", "full");
@@ -1224,12 +1362,41 @@ describe("executeNodeHostCommand", () => {
     });
 
     await expect(result).rejects.toThrow("exec denied: request-failed");
+    await expect(result).rejects.not.toHaveProperty("code");
+    expectNoSystemRun();
     expect(registerApprovalMock).toHaveBeenCalledTimes(1);
     expect(requireRegisteredApprovalRequest().env).toBeUndefined();
     const evalEnvs = allowlistMock.mock.calls.map(([raw]) => (raw as ShellAllowlistMockParams).env);
     expect(evalEnvs.length).toBeGreaterThanOrEqual(2);
     expect(evalEnvs.every((env) => env?.PATH === "" && env?.Path === "")).toBe(true);
     await vi.waitFor(() => expect(approvalDecisionMock).toHaveBeenCalledTimes(1));
+  });
+
+  it("withholds node command markers and reusable coverage after a directory change", async () => {
+    const command = "cd /tmp && /bin/pwd";
+    mockGateway({ approvals: { version: 1, agents: {} } });
+    nodeApprovalsMock.mockReturnValue(
+      createNodeApprovals([
+        { pattern: nodeCommandMarker, source: "allow-always" },
+        { pattern: "/bin/pwd", source: "allow-always" },
+      ]),
+    );
+    allowlistMock.mockReturnValue({
+      ...analysis([segment(["cd", "/tmp"]), segment(["/bin/pwd"])], {
+        segmentAllowlistEntries: [null, null],
+      }),
+      uncertainCwd: true,
+    });
+    patternCoverageMock.mockReturnValue({ complete: true, patterns: [{ pattern: "/bin/pwd" }] });
+    setHostPolicy("allowlist", "on-miss");
+    approvalDecisionMock.mockRejectedValue(new Error("approval request failed"));
+    await expect(runNode({ command, security: "allowlist", ask: "on-miss" })).rejects.toThrow(
+      "exec denied: request-failed",
+    );
+    expect(commandMarkerMock).not.toHaveBeenCalled();
+    expect(persistenceMock).toHaveBeenCalledWith(expect.objectContaining({ uncertainCwd: true }));
+    expect(registerApprovalMock).toHaveBeenCalledTimes(1);
+    expectNoSystemRun();
   });
 
   it("reuses exact node allow-always command entries for prechecks", async () => {
@@ -1409,6 +1576,15 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).not.toHaveBeenCalled();
   });
 
+  it("warns when an older Gateway or node runs a terminal request through pipes", async () => {
+    mockGateway({ stdout: "plain output" });
+    const result = await runNode({ pty: true });
+    expect(result.content).toEqual([
+      { type: "text", text: expect.stringMatching(/no terminal.*plain output/is) },
+    ]);
+    expect(result.details).toMatchObject({ status: "completed", exitCode: 0 });
+  });
+
   it("returns a non-empty placeholder for silent node exec results", async () => {
     mockGateway({ stdout: "" });
 
@@ -1536,4 +1712,3 @@ describe("executeNodeHostCommand", () => {
     expect(gatewayMock).toHaveBeenCalledTimes(1);
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

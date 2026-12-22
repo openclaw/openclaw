@@ -59,7 +59,6 @@ it("updates retained agent creation menu labels when the locale changes", async 
     await i18n.setLocale("en");
     i18n.registerTranslation("de", de);
   });
-  // This new action does not have a foreign catalog translation yet.
   i18n.registerTranslation("de", {
     ...de,
     agentChip: { createAgent: "Neuen Agenten erstellen" },
@@ -67,7 +66,7 @@ it("updates retained agent creation menu labels when the locale changes", async 
   const view = renderAgentMenu();
   flush();
   const menu = view.getByRole("menu", { hidden: true });
-  const row = view.getByRole("menuitem", { name: "Create new agent", hidden: true });
+  const row = view.getByRole("menuitem", { name: "New agent", hidden: true });
   expect(row.getAttribute("data-value")).toBe("command:new-agent");
 
   await i18n.setLocale("de");
@@ -93,11 +92,22 @@ it("keeps menu controls with their agent as the roster changes", () => {
   flush();
   const menu = view.getByRole("menu", { hidden: true });
   expect(menu.querySelector('[data-value^="agent:"]')).toBeNull();
+  const scoutId = vi.fn(() => "scout");
   setAgents([
     { id: "main", name: "Main" },
-    { id: "scout", name: "Scout" },
+    {
+      get id() {
+        return scoutId();
+      },
+      name: "Scout",
+    },
   ]);
   flush();
+  scoutId.mockClear();
+  setAgents((current) => [...current]);
+  flush();
+  expect(scoutId).not.toHaveBeenCalled();
+
   const scout = view.getByRole("menuitem", { name: "Scout", hidden: true });
   const settings = view.getByRole("button", { name: "Scout settings", hidden: true });
   settings.focus();
@@ -223,11 +233,13 @@ it("uses current section actions while retaining the header", () => {
   const view = render(() => (
     <SectionHeader
       sectionId="work"
-      sectionHeaders={new Map()}
+      organizer={{
+        sectionHeaders: new Map(),
+        startSidebarSectionDrag: vi.fn(),
+        finishSidebarSectionDrag: vi.fn(),
+      }}
       content="Work"
       draggable={false}
-      onStartDrag={vi.fn()}
-      onFinishDrag={vi.fn()}
       onContextMenu={current() ? currentContext : initialContext}
       status={{
         content: "Expand",
@@ -273,7 +285,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
     },
     gatewayTimeForSavedPin: () => undefined,
     findSidebarMenuSessionByKey: () => session,
-    selectedVisibleSessions: () => [],
+    selectedSessionKeys: new Set(),
     readSessionMutationAccess: () => ({ allowed: false, reason: "Reconnect" }),
     knownSessionGroups: () => [],
     sessionOrganizer: {
@@ -297,7 +309,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
   expect(action("copy-session-link").disabled).toBe(false);
   expect(action("toggle-pin").disabled).toBe(false);
   action("toggle-pin").click();
-  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key, true));
+  await waitForSolid(() => expect(pin).toHaveBeenCalledExactlyOnceWith(session.key));
 });
 
 it("retires sidebar hover callbacks with the mounted menu", async () => {
@@ -350,12 +362,10 @@ describe("sidebar rail pin menu", () => {
           (element.hasAttribute("data-rail-more") ? "pages" : "separator"),
       );
     await sidebar.updateComplete;
-    // A new rail: Automations, Customize and Usage, then the "more" menu.
     expect(order()).toEqual(["route:cron", "route:plugins", "route:usage", "pages"]);
     sidebar.sidebarEntries = ["person:ada", "route:usage", "route:cron"];
     await sidebar.updateComplete;
     expect(order()).toEqual(["route:usage", "route:cron", "pages", "separator", "person:ada"]);
-    // Search lives with the footer controls, not above the pins.
     expect(sidebar.querySelector(".sidebar-rail__bottom .sidebar-brand__search")).not.toBeNull();
     sidebar.sidebarEntries = ["route:usage"];
     await sidebar.updateComplete;
@@ -415,8 +425,6 @@ describe("sidebar rail pin menu", () => {
     expect(sessions.getAttribute("aria-pressed")).toBe("true");
   });
 
-  // Section pins and person pins sit on either side of the rail separator, so
-  // moves never cross it: route:sessions cannot move down, person:ada cannot move up.
   it.each([
     ["before", 1, "route:usage"],
     ["after", 0, "route:sessions"],

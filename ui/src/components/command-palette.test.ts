@@ -4,10 +4,16 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { ApplicationContext } from "../app/context.ts";
 import {
+  CONTROL_UI_INTERACTIONS_METHOD,
+  startControlUiInteractionTiming,
+} from "../app/interaction-timing.ts";
+import {
   compactCronJobFixture,
   createCronJob,
   cronJobsListResponse,
 } from "../test-helpers/cron.ts";
+import { matchesFilter as contractMatchesFilter } from "./command-palette-contract.ts";
+import { matchesFilter as paletteMatchesFilter } from "./command-palette-matches.ts";
 import {
   openPalette,
   createContext,
@@ -98,7 +104,7 @@ describe("CommandPalette search", () => {
   it("lazily searches compact automation names once per connection", async () => {
     const request = catalogRequest({
       "models.list": { models: [] },
-      "cron.list": automationPage("nightly-invoices", "Nightly invoices"),
+      "cron.list": automationPage("nightly/invoices & receipts", "Nightly invoices"),
     });
     const empty = { ...createSessionResult("agent:main:none", "None"), sessions: [] };
     const { palette, emit, setConnected } = await mountSearch(
@@ -109,8 +115,10 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, "nightly");
     await vi.waitFor(() => expect(palette.textContent).toContain("Nightly invoices"));
     const item = findPaletteOption(palette, "Nightly invoices");
+    const search = "?job=nightly%2Finvoices%20%26%20receipts";
+    expect(item?.getAttribute("href")).toBe(`/automations${search}`);
     item?.click();
-    expect(palette.onNavigate).toHaveBeenCalledWith("cron");
+    expect(palette.onNavigate).toHaveBeenCalledWith("cron", { search });
 
     await vi.advanceTimersByTimeAsync(60_000);
     await searchPalette(palette, "invoices");
@@ -141,7 +149,8 @@ describe("CommandPalette search", () => {
 
     await searchPalette(palette, "CAFÉ");
     await vi.waitFor(() => expect(findPaletteOption(palette, "Cafe\u0301 model")).toBeDefined());
-    expect(palette.textContent).toContain("Searching commands");
+    expect(palette.querySelector('[role="listbox"]')?.getAttribute("aria-busy")).toBe("true");
+    expect(palette.textContent).not.toContain("Searching commands");
     findPaletteOption(palette, "Cafe\u0301 model")?.click();
     expect(palette.onNavigate).toHaveBeenCalledWith("model-providers");
 
@@ -198,7 +207,7 @@ describe("CommandPalette search", () => {
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
     await settlePalette(palette);
     expect(query('.cmd-palette__search [role="status"]')?.textContent).toContain(
-      "Couldn’t search models",
+      "OpenClaw couldn’t load the model list. Edit your search to try again.",
     );
     expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
 
@@ -241,7 +250,9 @@ describe("CommandPalette search", () => {
       await palette.updateComplete;
       if (replacement === "connection") {
         expect(findPaletteOption(palette, "Needle old")).toBeDefined();
-        expect(palette.textContent).toContain("Reconnect to search sessions.");
+        expect(palette.textContent).toContain(
+          "Session search is unavailable without a Gateway connection.",
+        );
       } else if (replacement !== "publication") {
         expect(findPaletteOption(palette, "Needle old")).toBeUndefined();
       }
@@ -356,6 +367,28 @@ describe("CommandPalette search", () => {
     },
   );
 
+  it("links and navigates to the installed skill in the agent whose catalog was searched", async () => {
+    const request = catalogRequest({
+      "skills.status": { skills: [{ skillKey: "field.notes", name: "Field Notes" }] },
+    });
+    const { gateway } = createGateway(true, { methods: ["skills.status"], request });
+    const context = createContext(gateway);
+    context.agentSelection.set("research");
+    const { palette } = await mountPalette({ ...context, basePath: "/operator" });
+
+    await searchPalette(palette, "Field Notes");
+    const item = findPaletteOption(palette, "Field Notes");
+    expect(request).toHaveBeenCalledWith("skills.status", { agentId: "research" });
+    expect(item?.getAttribute("href")).toBe(
+      "/operator/skills/installed/field%2Enotes?agent=research",
+    );
+    pressKey(paletteInput(palette), "Enter");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("skills", {
+      pathname: "/operator/skills/installed/field%2Enotes",
+      search: "?agent=research",
+    });
+  });
+
   it("scrolls the current session result across search groups and stops after closing", async () => {
     const listed = createSessionResult("agent:main:scroll-target", "Needle topic");
     const transcript = transcriptResult(listed, "The payload appears in this conversation.");
@@ -415,7 +448,7 @@ describe("CommandPalette search", () => {
       await searchPalette(palette, "agent");
       const session = findPaletteOption(palette, "Agent QA 9")!;
       const sessionText = session.textContent;
-      session.dispatchEvent(new MouseEvent("mouseenter"));
+      session.dispatchEvent(new PointerEvent("pointermove", { pointerType: "mouse" }));
       await palette.updateComplete;
 
       setConnected(false);
@@ -549,14 +582,18 @@ describe("CommandPalette search", () => {
       }
       expect(findPaletteOption(palette, "Needle conversation")).toBeDefined();
       expectActive(palette, findPaletteOption(palette, "Older conversation")!);
-      expect(palette.textContent).not.toContain("Couldn’t search sessions");
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
       expect(Boolean(findPaletteOption(palette, "Archived needle"))).toBe(outcome === "success");
       pressKey(paletteInput(palette), "Enter");
-      expect(palette.onSelectSession).toHaveBeenCalledWith("agent:main:message");
+      expect(palette.onNavigate).toHaveBeenCalledWith("chat", {
+        pathname: "/chat/main/message",
+        search: "?message=message&transcript=message",
+        hash: "#hit=entry",
+      });
     },
   );
 
-  it("shows a chat search failure and retries after returning from Compose", async () => {
+  it.each([false, true])("shows session search recovery (via Compose: %s)", async (viaCompose) => {
     const query = "plugins";
     const list = vi
       .fn<ApplicationContext["sessions"]["list"]>()
@@ -566,22 +603,31 @@ describe("CommandPalette search", () => {
     await searchPalette(palette, query);
 
     expect(list).toHaveBeenCalledOnce();
-    expect(palette.textContent).toContain("Couldn’t search sessions");
+    expect(palette.textContent).toContain(
+      "OpenClaw couldn’t finish the search. Edit your search to try again.",
+    );
     expect(palette.textContent).not.toContain("No results");
     expect(findPaletteOption(palette, "Plugins")).toBeDefined();
 
     const input = paletteInput(palette);
-    pressKey(input, "Tab", { cancelable: true });
-    setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
-    await settlePalette(palette);
-    expectPalettePromptMode(palette);
-    expect(list).toHaveBeenCalledOnce();
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      setInputValue(input, `${query}\nExplain what needs to be repaired in a new session.`);
+      await settlePalette(palette);
+      expectPalettePromptMode(palette);
+      expect(list).toHaveBeenCalledOnce();
+    }
 
-    setInputValue(input, "zz");
-    pressKey(input, "Tab", { cancelable: true });
-    await palette.updateComplete;
-    expect(palette.textContent).not.toContain("Couldn’t search sessions");
+    setInputValue(input, "zz", true);
+    if (viaCompose) {
+      pressKey(input, "Tab", { cancelable: true });
+      await palette.updateComplete;
+      expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    }
     await settlePalette(palette);
+    expect(palette.textContent).not.toContain("OpenClaw couldn’t finish the search.");
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ search: "zz" }));
     expect(palette.textContent).toContain("Recovered chat");
   });
 
@@ -599,7 +645,7 @@ describe("CommandPalette search", () => {
 
     pressKey(input, "Enter");
     await palette.updateComplete;
-    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("appearance");
+    expect(palette.onNavigate).toHaveBeenCalledExactlyOnceWith("profile");
     expect(palette.isOpen).toBe(false);
   });
 
@@ -621,5 +667,134 @@ describe("CommandPalette search", () => {
     expect(listener).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ detail: { open: true } }),
     );
+  });
+
+  it("finishes search_session timing at the first visible title result even when selected before transcript search settles", async () => {
+    let activeTranscript = createDeferred<unknown>();
+    const list = vi.fn(async () => createSessionResult("agent:main:observatory", "Observatory"));
+    const recorded: Array<{ interaction?: string; outcome?: string; durationMs?: number }> = [];
+    const { palette, gateway } = await mountSearch(
+      {
+        methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD],
+        request: async (method: string, params?: unknown) => {
+          if (method === "sessions.search") {
+            return await activeTranscript.promise;
+          }
+          if (method === CONTROL_UI_INTERACTIONS_METHOD && params && typeof params === "object") {
+            const samples = (params as { samples?: Array<Record<string, unknown>> }).samples;
+            if (Array.isArray(samples)) {
+              recorded.push(...(samples as typeof recorded));
+            }
+            return { accepted: samples?.length ?? 0 };
+          }
+          return undefined;
+        },
+      },
+      list,
+    );
+    const timingGateway = {
+      get snapshot() {
+        return {
+          ...gateway.snapshot,
+          hello: {
+            features: { methods: ["sessions.search", CONTROL_UI_INTERACTIONS_METHOD] },
+            auth: { role: "operator", scopes: ["operator.write"] },
+          },
+        };
+      },
+      get connectionRevision() {
+        return gateway.connectionRevision;
+      },
+      subscribe: (listener: () => void) => gateway.subscribe(listener),
+    } as unknown as Parameters<typeof startControlUiInteractionTiming>[0];
+    const stopTiming = startControlUiInteractionTiming(
+      timingGateway,
+      {
+        getState: () => ({ location: { pathname: "/overview" } }),
+        subscribe: () => () => {},
+      },
+      "",
+      () => true,
+    );
+    try {
+      await openPalette(palette);
+      await enterQuery(palette, "observatory");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const option = findPaletteOption(palette, "Observatory");
+      expect(option).toBeDefined();
+
+      // Selecting the visible title result closes the palette while transcript search is still pending.
+      option!.click();
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Under the Messages filter, chat titles are hidden so closing while transcript search is pending must cancel instead of finishing early.
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      expect(messagesTab).toBeDefined();
+      messagesTab!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      pressKey(paletteInput(palette), "Escape");
+      await palette.updateComplete;
+      expect(palette.isOpen).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(1);
+
+      // Switching from Messages to Sessions mid-search reveals the cached title and settles search_session:ok.
+      expect(contractMatchesFilter).toBe(paletteMatchesFilter);
+      expect(contractMatchesFilter({ category: "archived" }, "sessions")).toBe(true);
+      activeTranscript.resolve({ results: [], sessions: [] });
+      activeTranscript = createDeferred<unknown>();
+      await openPalette(palette);
+      await enterQuery(palette, "o");
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      const messagesTab2 = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Messages"));
+      messagesTab2!.click();
+      await palette.updateComplete;
+      setInputValue(paletteInput(palette), "observatory", true);
+      await vi.advanceTimersByTimeAsync(200);
+      await palette.updateComplete;
+      expect(findPaletteOption(palette, "Observatory")).toBeUndefined();
+      const sessionsTab = [
+        ...document.querySelectorAll<HTMLButtonElement>(".cmd-palette__filter"),
+      ].find((btn) => btn.textContent?.includes("Sessions"));
+      expect(sessionsTab).toBeDefined();
+      sessionsTab!.click();
+      await palette.updateComplete;
+      const revealedOption = findPaletteOption(palette, "Observatory");
+      expect(revealedOption).toBeDefined();
+      revealedOption!.click();
+      await palette.updateComplete;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(
+        recorded.filter((s) => s.interaction === "search_session" && s.outcome === "ok"),
+      ).toHaveLength(2);
+    } finally {
+      activeTranscript.resolve({ results: [], sessions: [] });
+      stopTiming();
+    }
   });
 });

@@ -298,13 +298,13 @@ it.each([
     await waitForSolid(() => expect(f.text()).toContain("Couldn’t continue this session."));
     if (source === "row") {
       expect(f.text()).toContain("Provider authentication failed before acceptance.");
+      expect(f.text()).not.toContain("Try again.");
       expect(f.text()).not.toContain("Waiting for the provider to accept it.");
     } else {
       expect(f.refresh).not.toHaveBeenCalled();
     }
     f.expectPaused(false);
     if (source === "row") {
-      // A later row may omit the terminal receipt; only an explicit retry retires it.
       f.setRow({}, 3);
       f.publishSource();
       expect(f.text()).toContain("Couldn’t continue this session.");

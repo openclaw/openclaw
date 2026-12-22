@@ -3,9 +3,103 @@ import OpenClawChatUI
 import OpenClawProtocol
 
 enum ScreenshotFixtureMode {
+    /// A long answer with every prose block the transcript renders, for judging reading typography.
+    static func readingConversation(at now: Double) -> [OpenClawChatMessage]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-reading-fixture") else { return nil }
+        let answer = """
+        Run it under its own profile. A profile keeps config, state and credentials apart, so the test \
+        Gateway never reads or writes your main one.
+
+        ## Set up the profile
+
+        Stop the test Gateway first, then set four values:
+
+        1. **Mode:** `local`, so it serves this machine only.
+        2. **Port:** any free port, for example `19031`.
+        3. **Auth:** `token`, with a random token.
+        4. **Model:** sign in once so the `main` agent can reply.
+
+        ```bash
+        openclaw --profile ios-sim config set gateway.mode local
+        openclaw --profile ios-sim config set gateway.port 19031
+        openclaw --profile ios-sim config set gateway.auth.mode token
+        openclaw --profile ios-sim gateway --bind loopback
+        ```
+
+        > The profile never touches `~/.openclaw`. Delete its folder and the test Gateway is gone.
+
+        ### What each surface needs
+
+        | Surface | Connects with |
+        | --- | --- |
+        | iOS app | Setup code, once per simulator |
+        | Control UI | Token, on the Gateway port |
+        | CLI | `--profile ios-sim` |
+
+        ## Check that it works
+
+        - `openclaw status` shows the Gateway *running* on the new port.
+        - A chat round trip returns a reply from the `main` agent.
+        - Your main Gateway still lists its own sessions, with nothing new.
+
+        If a step fails, run `openclaw doctor` and read the first error it reports. More in the \
+        [Gateway configuration guide](https://docs.openclaw.ai/gateway/configuration).
+        """
+        let turns: [(role: String, text: String)] = [
+            ("user", "How do I run a second Gateway for testing without touching my main one?"),
+            ("assistant", answer),
+            ("user", "Can both run at the same time?"),
+            (
+                "assistant",
+                "Yes. They use different ports and different state, so they don't see each other. Keep the " +
+                    "test one on loopback and it stays invisible to the rest of your network."),
+        ]
+        return turns.enumerated().map { index, turn in
+            OpenClawChatMessage(
+                role: turn.role,
+                content: [.init(type: "text", text: turn.text)],
+                timestamp: now - Double(turns.count - index) * 60000,
+                transcriptMessageID: "fixture-reading-\(index)",
+                stopReason: turn.role == "assistant" ? "stop" : nil)
+        }
+    }
+
+    static func numberedPrompt(at now: Double) -> [OpenClawChatMessage]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-numbered-prompt-fixture") else { return nil }
+        let items = (1...8).map { index in
+            "\(index). Review item \(index) on the sample screen. Record what a reader sees " +
+                "before and after the change, using the same examples in both captures."
+        }
+        let prompt = (["Review notes."] + items + ["End of review."]).joined(separator: "\n\n")
+        return [
+            OpenClawChatMessage(
+                role: "user",
+                content: [.init(type: "text", text: prompt)],
+                timestamp: now,
+                transcriptMessageID: "fixture-numbered-prompt"),
+            OpenClawChatMessage(
+                role: "assistant",
+                content: [.init(type: "text", text: "The observations are ready for review.")],
+                timestamp: now + 1,
+                transcriptMessageID: "fixture-numbered-reply",
+                stopReason: "stop"),
+        ]
+    }
+
     static func clockMediaHistory() throws -> [AnyCodable]? {
         guard ProcessInfo.processInfo.arguments.contains("--openclaw-clock-media-fixture") else { return nil }
-        let yesterday = Int(Date.now.timeIntervalSince1970 * 1000) - 86_400_000
+        let yesterday = Int(Calendar.current.startOfDay(for: .now).timeIntervalSince1970 * 1000) - 51_540_000
+        if ProcessInfo.processInfo.arguments.contains("--openclaw-clock-long-fixture") {
+            let rows = (0..<24).map { index in
+                OpenClawChatMessage(
+                    role: "user",
+                    content: [.init(type: "text", text: "Field note \(index + 1)")],
+                    // The first note is from the day before, so a day boundary can sit at the top edge.
+                    timestamp: Double(yesterday + index * 60000 - (index == 0 ? 86_400_000 : 0)),
+                    transcriptMessageID: "field-note-\(index)")
+            }
+            return try JSONDecoder().decode([AnyCodable].self, from: JSONEncoder().encode(rows))
+        }
         // Exercise the sent-photo path with a synthetic mountain scene.
         let landscape = "iVBORw0KGgoAAAANSUhEUgAAAEgAAAAwCAIAAAA9/qu8AAAA90lEQVR42u3WTQoCMQwF4HdAjyOMV3Gh"
             + "Z5k7uBW8hyuRgUHoj2mbtkkm8JblkW8RGqzPl8nAYQ5z2NFh78d9ix3YTvqNelhURbc5TIyKaHOYw3zH"
@@ -16,9 +110,9 @@ enum ScreenshotFixtureMode {
         return try JSONDecoder().decode([AnyCodable].self, from: Data(#"""
         [{"role":"user","timestamp":\#(yesterday),"__openclaw":{"id":"earlier"},
           "content":[{"type":"text","text":"From yesterday"}]},
-         {"role":"user","timestamp":\#(yesterday + 1000),"__openclaw":{"id":"view"},
+         {"role":"user","timestamp":\#(yesterday + 60000),"__openclaw":{"id":"view"},
           "content":[{"type":"text","text":"Here’s the view"}]},
-         {"role":"user","timestamp":\#(yesterday + 2000),"__openclaw":{"id":"landscape"},
+         {"role":"user","timestamp":\#(yesterday + 180_000),"__openclaw":{"id":"landscape"},
           "content":[{"type":"image","mimeType":"image/png","fileName":"landscape.png","alt":"Mountain view",
                       "width":72,"height":48,"content":"\#(landscape)"}]}]
         """#.utf8))
@@ -37,6 +131,30 @@ enum ScreenshotFixtureMode {
 
     static var composerModelLayout: Bool {
         ProcessInfo.processInfo.arguments.contains("--openclaw-composer-model-layout-fixture")
+    }
+
+    /// Catalog rows shaped like a real Gateway's: a ClawRouter-routed Gemini, a direct Anthropic model and a
+    /// direct OpenAI model, each with the effort levels the Gateway reports for it.
+    static var providerMarksModels: [OpenClawChatModelChoice]? {
+        guard ProcessInfo.processInfo.arguments.contains("--openclaw-provider-marks-fixture") else { return nil }
+        return try? OpenClawChatGatewayPayloadCodec.decodeModelChoices(Data(#"""
+        {"models":[
+          {"id":"google/gemini-4-neon","name":"Gemini 4 Neon","provider":"clawrouter","available":true,
+           "reasoning":true,"contextWindow":1048576,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"off","label":"off"},{"id":"minimal","label":"minimal"},{"id":"low","label":"low"},
+             {"id":"medium","label":"medium"},{"id":"high","label":"high"},{"id":"ultra","label":"ultra"}]},
+          {"id":"claude-opus-5-5","name":"Claude Opus 5.5","provider":"anthropic","available":true,
+           "reasoning":true,"contextWindow":1000000,"thinkingDefault":"high","thinkingLevels":[
+             {"id":"low","label":"low"},{"id":"medium","label":"medium"},{"id":"high","label":"high"},
+             {"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},{"id":"ultra","label":"ultra"}]},
+          {"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai","available":true,
+           "reasoning":true,"contextWindow":1050000,"supportsFastMode":true,"thinkingDefault":"high",
+           "thinkingLevels":[
+             {"id":"minimal","label":"minimal"},{"id":"low","label":"low"},{"id":"medium","label":"medium"},
+             {"id":"high","label":"high"},{"id":"xhigh","label":"xhigh"},{"id":"max","label":"max"},
+             {"id":"ultra","label":"ultra"}]}
+        ]}
+        """#.utf8))
     }
 
     static let gatewayName = "OpenClaw Gateway"
@@ -71,12 +189,13 @@ enum ScreenshotFixtureMode {
         return read()
     }
 
-    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<[ChatInfoAutomation]> {
+    static func infoAutomations(_ query: CronListParams) -> ChatInfoRead<ChatInfoAutomationPage> {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--openclaw-info-loading") { return .loading }
         if args.contains("--openclaw-info-failed") { return .failed }
         guard args.contains("--openclaw-info-populated"),
-              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey else { return .loaded([]) }
+              query.agentid == "main" || query.sessionkey == self.chatSwitchSecondSessionKey
+        else { return .loaded(.init(jobs: [], total: 0)) }
         let jobs: [ChatInfoAutomation] = [
             .init(
                 id: "sweep",
@@ -92,12 +211,13 @@ enum ScreenshotFixtureMode {
                 lastRunStatus: "ok"),
             .init(
                 id: "brief",
-                name: "Morning brief",
+                name: "Weekly partner update from meeting notes, closed tasks and open decisions",
                 enabled: true,
-                schedule: .init(kind: "cron", expr: "0 17 * * MON-FRI"),
+                schedule: .init(kind: "cron", expr: "30 8 * * 1"),
                 lastRunStatus: "ok"),
         ]
-        return .loaded(Array(jobs.prefix(query.limit ?? 0)))
+        let total = jobs.count + (query.agentid == "main" ? self.longListJobs.count : 0)
+        return .loaded(.init(jobs: Array(jobs.prefix(query.limit ?? 0)), total: total))
     }
 
     static func infoMedia(for key: String) -> ChatInfoRead<[ArtifactSummary]> {

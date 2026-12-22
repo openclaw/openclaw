@@ -1,4 +1,3 @@
-// Restored readers join ledger and sentinel diagnostics using these released keys.
 const RELEASED_STEP_KEYS = new Map<string, string>([
   ["package-install", "global update"],
   ["package-install-omit-optional", "global update (omit optional)"],

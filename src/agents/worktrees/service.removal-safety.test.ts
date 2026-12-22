@@ -25,6 +25,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { acquireWorktreeRunLease } from "./run-lease.js";
 import { ManagedWorktreeService } from "./service.js";
 import {
+  finishRetiredCheckoutForExpiryFixture,
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
@@ -51,8 +52,6 @@ describe("managed removal custody", () => {
     await captureRuntimeConfigAsyncReader()();
     service = new ManagedWorktreeService({ env });
     const withWorktreeGitConfig = checkoutGitOwner.withWorktreeGitConfig;
-    // The native policy captures its functions at module initialization. Route
-    // these synthetic faults through its action boundary, retaining real Git.
     vi.spyOn(checkoutGitOwner, "withWorktreeGitConfig").mockImplementation(
       (cwd, sourceOnly, guard, operation) =>
         withWorktreeGitConfig(cwd, sourceOnly, guard, (policy) =>
@@ -119,12 +118,33 @@ describe("managed removal custody", () => {
     }
   });
 
+  it("preserves a detached checkout whose recorded branch is checked out elsewhere", async () => {
+    const created = await materialize("occupied");
+    await git(created.path, "checkout", "--detach");
+    const other = path.join(path.dirname(created.path), "occupied-elsewhere");
+    await git(repo, "worktree", "add", other, created.branch);
+    await expect(remove(created.id)).rejects.toThrow("is checked out at");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
+  it("preserves a renamed checkout whose recorded branch cannot be re-created", async () => {
+    const created = await materialize("descendant");
+    await git(created.path, "branch", "-m", `${created.branch}/continued`);
+    await expect(remove(created.id)).rejects.toThrow("cannot be re-created");
+    await expect(fs.stat(created.path)).resolves.toBeDefined();
+    expect(registry(created.id)?.removedAt).toBeUndefined();
+  });
+
   it("preserves retired files through a yielded pass while releasing the checkout name", async () => {
     const created = await materialize("background-delete");
+    const queued = await materialize("queued-delete");
     const run = commandRunner.runCommandWithTimeout;
     const pending = createDeferred();
     const started = createDeferred();
     const completed = createDeferred();
+    const finished = new Set<string>();
+    let expectedDeletions = 1;
     let retired = "";
     let passes = 0;
     const pause = timers.setTimeout;
@@ -140,6 +160,7 @@ describe("managed removal custody", () => {
     vi.spyOn(commandRunner, "runCommandWithTimeout").mockImplementation(async (argv, options) => {
       const target = argv.find((arg) => arg.includes(".openclaw-removing-")) ?? argv.at(-1)!;
       if (
+        argv.at(-1) === "preflight" ||
         !target.includes(".openclaw-removing-") ||
         path.dirname(target) !== path.dirname(created.path)
       ) {
@@ -159,12 +180,16 @@ describe("managed removal custody", () => {
       try {
         return await run(argv, options);
       } finally {
-        completed.resolve();
+        finished.add(target);
+        if (finished.size >= expectedDeletions) {
+          completed.resolve();
+        }
       }
     });
     try {
       const removed = await remove(created.id);
       await started.promise;
+      expect(path.basename(retired)).toContain(`.openclaw-removing-${created.id}.`);
       expect(await read(retired)).toBe("base\n");
       expect((await service.gc()).orphansDeleted).toBe(0);
       expect(await read(retired)).toBe("base\n");
@@ -173,6 +198,18 @@ describe("managed removal custody", () => {
       const restored = await service.restore({ id: created.id });
       expect(await read(restored.path)).toBe("base\n");
       expect(await git(repo, "show", `${removed.snapshotRef}:README.md`)).toBe("base");
+      await remove(queued.id);
+      expectedDeletions = 2;
+      const parent = path.dirname(queued.path);
+      const siblings = (await fs.readdir(parent)).filter(
+        (name) => name.startsWith(".openclaw-removing-") && name !== path.basename(retired),
+      );
+      expect(siblings).toHaveLength(1);
+      const queuedRetirement = path.join(parent, siblings[0]!);
+      expect(await read(queuedRetirement)).toBe("base\n");
+      await expect(fs.lstat(path.join(queuedRetirement, ".git"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     } finally {
       pending.resolve();
       await completed.promise;
@@ -196,7 +233,6 @@ describe("managed removal custody", () => {
     async (state) => {
       const source = repo;
       await fs.writeFile(path.join(source, "second.txt"), "second blob\n");
-      // Cross Git's output buffer boundary and verify the final partial buffer too.
       const batchFiles =
         state === "local" ? Array.from({ length: 257 }, (_, i) => `batch-${i}.txt`) : [];
       for (const name of batchFiles) {
@@ -416,6 +452,7 @@ describe("managed removal custody", () => {
     expect(registry(created.id)?.removedAt).toBeLessThanOrEqual(Date.now());
     expect(registry(created.id)?.snapshotRef).toBeUndefined();
     expect(await git(repo, "rev-parse", pendingRef)).toBe(head);
+    await finishRetiredCheckoutForExpiryFixture(created);
 
     await updateRegistryWorktree(env, created.id, {
       removedAt: Date.now() - 31 * 24 * 60 * 60 * 1000 - 1,
@@ -515,7 +552,7 @@ describe("managed exact-state retirement", () => {
     return { created, retired, head };
   }
 
-  it("retains the detached branch through recovery and deletes it at expiry", async () => {
+  it("retains the detached branch through recovery and retires it at expiry when branch cleanup fails", async () => {
     const { created, head } = await retiredFixture("expiry");
     expect(await exactGit(repo, "rev-parse", created.branch)).toBe(head);
     await service.gc();
@@ -526,20 +563,13 @@ describe("managed exact-state retirement", () => {
     const lock = path.join(repo, ".git", `refs/heads/${created.branch}.lock`);
     await fs.writeFile(lock, "", { flag: "wx" });
     try {
-      const failed = await service.gc();
-      expect(failed.snapshotsPruned).toBe(0);
-      expect(failed.issues).toContainEqual(
-        expect.objectContaining({
-          reason: expect.stringContaining("Managed branch cleanup failed"),
-        }),
-      );
-      expect(getRegistryWorktree(env, created.id)).toBeDefined();
+      const pruned = await service.gc();
+      expect(pruned).toMatchObject({ snapshotsPruned: 1, failedCount: 0 });
+      expect(getRegistryWorktree(env, created.id)).toBeUndefined();
     } finally {
       await fs.unlink(lock);
     }
-    expect((await service.gc()).snapshotsPruned).toBe(1);
-    expect(await exactGit(repo, "branch", "--list", created.branch)).toBe("");
-    expect(getRegistryWorktree(env, created.id)).toBeUndefined();
+    expect(await exactGit(repo, "rev-parse", created.branch)).toBe(head);
   });
 
   it("round-trips detached HEAD, separate branch, split index and work bytes from snapshot objects", async () => {
@@ -557,7 +587,6 @@ describe("managed exact-state retirement", () => {
     const branchHead = await exactGit(created.path, "rev-parse", "HEAD");
     await exactGit(created.path, "checkout", "--detach", "HEAD~1");
     const head = await exactGit(created.path, "rev-parse", "HEAD");
-    // Keep native ignore/provisioning policy while HEAD differs from the recorded branch.
     await fs.writeFile(
       path.join(created.path, ".gitignore"),
       "saved.secret\ncache.tmp\nnode_modules/\n",
@@ -605,7 +634,6 @@ describe("managed exact-state retirement", () => {
     expect(await exactGit(repo, "rev-parse", created.branch)).toBe(branchHead);
     expect(removed.recoveryPath).toBeTruthy();
     expect(removed.recoveryRetainedUntil).toBeGreaterThan(Date.now());
-    // The independent snapshot must keep index-only objects alive after losing the retained checkout.
     await discardRecovery(removed.recoveryPath!);
     await exactGit(repo, "prune", "--expire=now");
     expect(await exactGit(repo, "cat-file", "-p", stagedBlob)).toBe("only reachable from index");
@@ -642,6 +670,52 @@ describe("managed exact-state retirement", () => {
       /^[a-f0-9]{40}$/u,
     );
   });
+  it.skipIf(process.platform === "win32").each([
+    ["link", /regular file/],
+    ["bytes", /invalid exact-state index/],
+    ["index", /Invalid split-index dependency/],
+  ] as const)(
+    "keeps a planted split-index dependency (%s) out of Git objects",
+    async (kind, error) => {
+      const created = await fixture("planted-base");
+      const head = await exactGit(created.path, "rev-parse", "HEAD");
+      await exactGit(created.path, "checkout", "--detach", "HEAD");
+      const index = await indexPath(created.path);
+      const original = await fs.readFile(index);
+      const body = Buffer.concat([
+        original.subarray(0, -20),
+        Buffer.from("link\0\0\0\x14"),
+        Buffer.alloc(20),
+      ]);
+      await fs.writeFile(index, Buffer.concat([body, createHash("sha1").update(body).digest()]));
+      const shared = path.resolve(
+        created.path,
+        await exactGit(created.path, "rev-parse", "--shared-index-path"),
+      );
+      expect(path.basename(shared)).toBe(`sharedindex.${"0".repeat(40)}`);
+      const outside = path.join(stateDir, "outside-host-file");
+      await fs.writeFile(
+        outside,
+        kind === "index" ? original : "host bytes outside the checkout\n",
+      );
+      if (kind === "link") {
+        await fs.symlink(outside, shared);
+      } else {
+        await fs.copyFile(outside, shared);
+      }
+      const outcome = await retire(created, head).catch((cause: unknown) => cause);
+      await expect(
+        exactGit(
+          repo,
+          "cat-file",
+          "-e",
+          await exactGit(repo, "hash-object", "--no-filters", outside),
+        ),
+      ).rejects.toThrow();
+      expect(outcome).toMatchObject({ message: expect.stringMatching(error) });
+      expect(await fs.stat(created.path)).toBeTruthy();
+    },
+  );
   it("keeps resolve-undo and cache-tree dependencies after the original index is gone", async () => {
     await exactGit(repo, "commit", "--allow-empty", "-m", "recorded branch tip");
     const record = await fixture("resolve-undo");

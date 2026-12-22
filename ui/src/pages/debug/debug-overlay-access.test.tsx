@@ -48,6 +48,7 @@ it("shows unavailable vitals and pauses the compact tray for session-only connec
   );
   expect(status?.textContent).toContain("Unavailable");
   expect(request.mock.calls.some(([method]) => method === "system.info")).toBe(false);
+  expect(request.mock.calls.some(([method]) => method === "diagnostics.lanes")).toBe(false);
   setMinimized(true);
   flush();
   const count = request.mock.calls.length;

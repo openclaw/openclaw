@@ -49,6 +49,22 @@ surfaces are hidden or show an access message. A dashboard `FORBIDDEN` response
 stops automatic retries; reconnecting replaces the connection's granted scopes.
 The Gateway continues to authorize every request and subscription.
 
+With session-only access, the Control UI loads the plugin catalog and browser
+assets and hides features that need permissions you don't have:
+
+- Reading configuration and opening plugin tabs that use Gateway authentication
+  require `operator.read`. Without general read access, the UI also skips CLI
+  session catalogs, plugin tool artwork, detailed usage, and the command
+  catalog; slash-command menus keep permitted and built-in commands. The context
+  breakdown and Usage page explain how to request access.
+- Side Chat, observer visibility, and remote session-link titles are hidden.
+- MCP Apps discovery requires general write access.
+- When a shared session's composer is disabled for your connection, it shows the
+  Gateway's reason.
+
+Session creation and effective tool access follow their own session scopes. See
+[Operator scopes](/gateway/operator-scopes).
+
 ## Public transcript boundary
 
 Public threads use the same `/chat/...` URL as the authenticated Control UI.
@@ -186,7 +202,7 @@ Tickets remain bound to the issuing reader's current access. Losing session
 visibility or role permissions stops new reads through existing tickets, even
 before they expire.
 
-This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs.
+This keeps media rendering compatible with browser-native media elements without putting reusable gateway credentials in visible media URLs. The assistant-media route does not accept reusable credentials through `?token=`. Clients using legacy query-token URLs must send `Authorization: Bearer <token>` or obtain a scoped `mediaTicket` through an authenticated metadata request.
 
 Local and uploaded SVG previews retain their image bytes, but cannot run scripts
 or load external subresources when opened as documents. This restriction applies
@@ -218,3 +234,10 @@ Operator approval notifications can deep-link to a [standalone approval document
 - Opening an approval document requires the same gateway auth as the rest of the Control UI (token/password, Tailscale Serve identity, or trusted-proxy identity); credentials are never part of the approval URL.
 - When Control UI serving is disabled, requests to the namespace return `404` instead of falling through to plugin handlers.
 - Signing in on an approval document is ephemeral for that page: it does not overwrite the gateway selection or settings saved by the full Control UI in the same browser.
+
+For an OpenClaw configuration change, **Review change** opens the complete
+pending request. The card shows a bounded summary and marks shortened text.
+The review document loads the full reviewer-safe text for that exact approval
+and proposal hash; invisible characters appear as visible escapes. If the
+pending request is no longer available, refresh the page or deny the request.
+Resolved approvals retain their existing summary and outcome.

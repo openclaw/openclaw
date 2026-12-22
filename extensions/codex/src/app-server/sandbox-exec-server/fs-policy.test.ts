@@ -1,5 +1,3 @@
-// Model-controlled globs must not stall the Gateway. The legacy regex oracle
-// only receives size-capped fuzz inputs to avoid catastrophic backtracking.
 import { posix as pathPosix } from "node:path";
 import { expect, it } from "vitest";
 import { assertResolvedFsSandboxAccess, resolveFsSandboxPolicy } from "./fs-policy.js";
@@ -129,7 +127,6 @@ it("agrees with the legacy regex compiler on small fuzz inputs", () => {
   for (let round = 0; round < 3000; round += 1) {
     const pattern = randomText(atoms, 10);
     const target = randomText(targetTokens, 14);
-    // Mirror policy normalization in the oracle.
     expect(
       createGlobReadMatcher(pattern)(target),
       `pattern ${JSON.stringify(pattern)} target ${JSON.stringify(target)}`,

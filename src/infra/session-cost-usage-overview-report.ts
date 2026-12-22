@@ -16,16 +16,10 @@ import {
 } from "./session-cost-usage-overview-batch.js";
 import type { UsageDailyBucket } from "./session-cost-usage.types.js";
 
-/** Packed per-agent fold output; `refreshing` marks stale rows whose refresh is scheduled. */
 export type UsageOverviewPackedUsage = { batch: UsageOverviewBatch; refreshing: boolean };
 
 export type UsageOverviewReportInput = {
   packed: UsageOverviewPackedUsage[];
-  /**
-   * Visible rows after selection, reduced to the fields the overview reads. A row with
-   * `usageRef` reads its usage from `packed[usageRef[0]]` row `usageRef[1]`; other rows
-   * carry their usage inline.
-   */
   rows: Array<SessionUsageEntry & { usageRef?: readonly [number, number] }>;
   options: UsageOverviewOptions;
   dayBucket: UsageDailyBucket;
@@ -45,10 +39,6 @@ export type UsageOverviewTaskResult =
   | { kind: "report"; value: UsageOverviewSlice }
   | { kind: "prepared"; value: UsageModelCohorts };
 
-/**
- * Build the Usage overview slice off the Gateway thread: expand the packed rows the
- * report needs, then run the shared overview owner over the visible rows.
- */
 function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const expanded = input.packed.map(({ batch, refreshing }) =>
     readUsageOverviewBatch(batch, refreshing),
@@ -65,7 +55,6 @@ function expandUsageOverviewRows(input: UsageOverviewReportInput): SessionUsageE
   });
 }
 
-/** Decode only the requested page from the snapshot; never retain another population. */
 export function readUsageOverviewPage(input: UsageOverviewReportInput): SessionUsageEntry[] {
   const rows = input.rows.map(({ usageRef: _usageRef, ...row }) => row);
   input.packed.forEach(({ batch, refreshing }, batchIndex) => {

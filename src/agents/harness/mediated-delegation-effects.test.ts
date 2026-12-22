@@ -1,4 +1,4 @@
-// Real CLI loopback and generic plugin-harness effects; no native CLI/model credentials.
+import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -41,8 +41,6 @@ import { createAgentToolResultMiddlewareRunner } from "./tool-result-middleware.
 const requester = "agent:intake:main";
 const denied = ["exec", "write"];
 type Route = "cli-loopback" | "plugin-harness";
-// A stamped visible spawn (createdVia: "spawn") skips built-in subagent denies; its
-// delegated authority must still be enforced at the final effect.
 let stamped = false;
 type Receipt = { isError: boolean; text: string };
 let state: OpenClawTestState;
@@ -132,7 +130,6 @@ async function createCaller(
     });
     sessionEntry = await readResolvedSessionEntryInWorker(scope);
   }
-  // The fixture must select the classification branch under test.
   expect(isVisibleSpawnedSession(sessionKey, { cfg: currentConfig, entry: sessionEntry })).toBe(
     stamped,
   );
@@ -185,7 +182,9 @@ async function createCaller(
       modelProvider: "fixture",
       modelId: "fixture",
     });
-    context.toolsAllow = policy.runtimeToolsAllowPolicy ?? ["read", "write", "exec"];
+    const toolsAllow = policy.runtimeToolsAllowPolicy ?? ["read", "write", "exec"];
+    assert(Array.isArray(toolsAllow), "delegation fixture uses an ordinary tool policy");
+    context.toolsAllow = toolsAllow;
     const projected = await resolveMcpLoopbackPolicyTools({
       cfg: currentConfig,
       context,
@@ -287,8 +286,6 @@ async function revokeAtGate(
   }
 }
 
-// Promise gates delay real preparation/I/O only. All authority, tool construction,
-// approval policy, command launch, mutation, and caller receipts remain production-owned.
 describe.each([
   { route: "cli-loopback", visibleSpawn: false },
   { route: "plugin-harness", visibleSpawn: false },

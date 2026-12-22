@@ -15,7 +15,7 @@ type PreferenceChange = { profileId: string; keys: readonly string[] };
 type PreferencePublication = {
   sidebarOrders: Map<string, { aliases: ReadonlySet<string>; order: Promise<readonly string[]> }>;
   revision: object;
-  pending: Set<Promise<void>>;
+  pending: Map<Promise<void>, PreferenceChange | undefined>;
   readers: Set<Promise<void>>;
 };
 const publications = resolveGlobalSingleton(
@@ -34,13 +34,24 @@ const publications = resolveGlobalSingleton(
 function publication(key: string): PreferencePublication {
   let current = publications.get(key);
   if (!current) {
-    current = { sidebarOrders: new Map(), revision: {}, pending: new Set(), readers: new Set() };
+    current = { sidebarOrders: new Map(), revision: {}, pending: new Map(), readers: new Set() };
     publications.set(key, current);
   }
   return current;
 }
 
-/** Only the preference owner retains this read-through projection; no read writes user data. */
+function affectsSidebarOrder(
+  change: PreferenceChange | undefined,
+  profileId: string,
+  aliases: ReadonlySet<string>,
+) {
+  return (
+    !change ||
+    (change.keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY) &&
+      (profileId === change.profileId || aliases.has(change.profileId)))
+  );
+}
+
 export function readPublishedSidebarOrder(
   admission: OpenClawStateDatabaseReadAdmission,
   profileId: string,
@@ -48,12 +59,15 @@ export function readPublishedSidebarOrder(
   load: () => Promise<readonly string[]>,
 ) {
   admission.assertCurrent();
-  const entries = publication(admission.identity.key).sidebarOrders;
+  const current = publication(admission.identity.key);
+  const entries = current.sidebarOrders;
   const existing = entries.get(profileId);
   if (existing) {
     return existing.order;
   }
-  const order = load().catch((error: unknown) => {
+  const order = readAfterPreferenceWrites(current, load, (change) =>
+    affectsSidebarOrder(change, profileId, aliases),
+  ).catch((error: unknown) => {
     if (entries.get(profileId)?.order === order) {
       entries.delete(profileId);
     }
@@ -82,7 +96,6 @@ export function publishUserPreferencesChange(
   }
 }
 
-/** Fence readers before worker dispatch and retain the fence through native settlement. */
 export function beginUserPreferenceMutation(
   admission: OpenClawStateDatabaseReadAdmission,
   change?: PreferenceChange,
@@ -93,7 +106,6 @@ export function beginUserPreferenceMutation(
 
 function beginPublication(current: PreferencePublication, change?: PreferenceChange) {
   const invalidateSidebar = () => {
-    // Profile merges can move preferences between owners.
     if (!change) {
       current.sidebarOrders.clear();
       return;
@@ -102,7 +114,7 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
       return;
     }
     for (const [id, snapshot] of current.sidebarOrders) {
-      if (id === change.profileId || snapshot.aliases.has(change.profileId)) {
+      if (affectsSidebarOrder(change, id, snapshot.aliases)) {
         current.sidebarOrders.delete(id);
       }
     }
@@ -110,7 +122,7 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
   invalidateSidebar();
   const settled = createDeferredCore();
   current.revision = {};
-  current.pending.add(settled.promise);
+  current.pending.set(settled.promise, change);
   return () => {
     invalidateSidebar();
     current.revision = {};
@@ -119,27 +131,41 @@ function beginPublication(current: PreferencePublication, change?: PreferenceCha
   };
 }
 
-export async function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAdmission) {
-  const current = publication(admission.identity.key);
+async function readAfterPreferenceWrites<T>(
+  current: PreferencePublication,
+  read: () => T | Promise<T>,
+  affects?: (change: PreferenceChange | undefined) => boolean,
+): Promise<T> {
   while (current.pending.size) {
-    await Promise.all(current.pending);
+    const relevant =
+      affects &&
+      [...current.pending].flatMap(([settled, change]) => (affects(change) ? [settled] : []));
+    if (relevant && !relevant.length) {
+      break;
+    }
+    await Promise.all(relevant || current.pending.keys());
   }
-  admission.assertCurrent();
-  const revision = current.revision;
-  // Profile merges can move preferences through the profile mutation owner.
-  const profileRevision = readUserProfileVersion();
-  return () => {
-    admission.assertCurrent();
-    return (
-      publications.get(admission.identity.key) === current &&
-      current.revision === revision &&
-      current.pending.size === 0 &&
-      readUserProfileVersion() === profileRevision
-    );
-  };
+  return read();
 }
 
-/** Called after a pin writer has published pending intent, before it reserves a worker. */
+export function captureUserPreferenceRead(admission: OpenClawStateDatabaseReadAdmission) {
+  const current = publication(admission.identity.key);
+  return readAfterPreferenceWrites(current, () => {
+    admission.assertCurrent();
+    const revision = current.revision;
+    const profileRevision = readUserProfileVersion();
+    return () => {
+      admission.assertCurrent();
+      return (
+        publications.get(admission.identity.key) === current &&
+        current.revision === revision &&
+        current.pending.size === 0 &&
+        readUserProfileVersion() === profileRevision
+      );
+    };
+  });
+}
+
 export async function waitForUserPreferenceReadPermits(
   admission: OpenClawStateDatabaseReadAdmission,
 ) {
@@ -150,14 +176,12 @@ export async function waitForUserPreferenceReadPermits(
   admission.assertCurrent();
 }
 
-/** Native one-shot writes cannot wait while holding a synchronous transaction. */
 export function assertUserPreferenceWriteNotHeld(db: EngineConnection): void {
   if (publication(requireOpenClawStateDatabaseIdentity({ db }).key).readers.size) {
     throw new Error("Personal session pins are retained by session maintenance; retry the write.");
   }
 }
 
-/** Retain a validated snapshot only while this native cleanup can still commit. */
 export function retainUserPreferenceRead(
   admission: OpenClawStateDatabaseReadAdmission,
   isCurrent: () => boolean,
@@ -176,7 +200,6 @@ export function retainUserPreferenceRead(
   });
 }
 
-/** Result delivery may fail before the native owner is stopped. */
 export function afterUserPreferenceOperationSettled(
   operation: RetainedWorkerTransactionAdmission,
   finish: () => void,

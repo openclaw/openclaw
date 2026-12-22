@@ -13,9 +13,9 @@ type ResolveQuestionParams = Parameters<typeof questionGatewayRuntime.resolveOpt
 export function createDiscordQuestionButton(params: {
   cfg: ResolveQuestionParams["cfg"];
   accountId: string;
-  authContext?: AgentComponentContext;
+  authContext: AgentComponentContext;
 }): BaseMessageInteractiveComponent {
-  const authContext = params.authContext ?? { cfg: params.cfg, accountId: params.accountId };
+  const authContext = params.authContext;
   return {
     type: ComponentType.Button,
     customId: "ocq:id=seed;i=0",
@@ -38,34 +38,36 @@ export function createDiscordQuestionButton(params: {
       }
       try {
         await interaction.acknowledge();
-      } catch {
-        // The Gateway can accept the answer even when Discord cannot acknowledge it.
-      }
+      } catch {}
       let content: string;
       try {
         const result = await questionGatewayRuntime.resolveOption({
           cfg: params.cfg,
           questionId: callback.questionId,
           optionIndex: callback.optionIndex,
-          senderId: interaction.userId,
+          version: 2,
+          caller: {
+            channelId: "discord",
+            accountId: params.accountId,
+            senderId: interaction.userId,
+          },
           clientDisplayName: `Discord question (${params.accountId})`,
         });
         content =
           result.status === "answered"
             ? "Answer submitted."
-            : "This question was already answered.";
+            : result.status === "denied"
+              ? "Only the person who started this turn can answer this question."
+              : "This question was already answered.";
       } catch {
         content = "Could not submit this answer.";
       }
       try {
         const feedback = { content, ephemeral: true };
-        // A rejected acknowledgement leaves the initial callback available, not the webhook.
         await (interaction.responseState === "unacknowledged"
           ? interaction.reply(feedback)
           : interaction.followUp(feedback));
-      } catch {
-        // Gateway state may already be committed; receipt delivery is best-effort.
-      }
+      } catch {}
     },
   };
 }

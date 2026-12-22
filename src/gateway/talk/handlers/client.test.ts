@@ -76,7 +76,6 @@ vi.mock("../../../talk/provider-registry.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/provider-registry.js")>()),
   listRealtimeVoiceProviders: () => [],
 }));
-// Gateway client consults enter the session-runtime consult; observe it while keeping the module real.
 vi.mock("../../../talk/agent-consult-runtime.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../../talk/agent-consult-runtime.js")>()),
   consultRealtimeVoiceAgentInSessionRuntime: voiceMocks.consultRealtimeVoiceAgent,
@@ -97,7 +96,6 @@ vi.mock("../../../shared/lazy-runtime.js", async (importOriginal) => {
       return Object.assign(
         async () => {
           const runtime = await load();
-          // Gate only the Talk consult execution loader, which enters the typed-turn owner.
           if (
             runtime &&
             typeof runtime === "object" &&
@@ -130,7 +128,6 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
     ...(dynamicVoice ? { voice: request.voice ?? "marin", model: request.model } : {}),
   }));
   const fixture = createDelegatedBrowserProviderFixture(createBrowserSession, tempDir);
-  // Public plugins have neither native delegation nor the private cancellation hook.
   const provider = publicOnly
     ? {
         ...fixture.provider,
@@ -158,9 +155,14 @@ function browserFixture(publicOnly = false, dynamicVoice = false) {
   };
 }
 
-async function invokeCreate(options: GatewayRequestHandlerOptions) {
+async function invokeCreate(input: Omit<GatewayRequestHandlerOptions, "req" | "isWebchatConnect">) {
+  const options: GatewayRequestHandlerOptions = {
+    ...input,
+    req: { type: "req", id: "voice-create", method: "talk.client.create", params: input.params },
+    isWebchatConnect: () => false,
+  };
   const admission = await resolveSessionMutationAuthorizationAsync({
-    method: "talk.client.create",
+    method: options.req.method,
     requestParams: options.params,
     context: options.context,
     client: options.client,
@@ -219,6 +221,41 @@ async function createBrowserConsult(publicOnly = false) {
 function expectErrorResponse(respond: ReturnType<typeof vi.fn>, message: unknown) {
   expect(respond).toHaveBeenLastCalledWith(false, undefined, expect.objectContaining({ message }));
 }
+
+it("mints a provider-specific WebRTC session only for clients supporting its signaling", async () => {
+  const fixture = browserFixture(true);
+  const protocol = "fixture-webrtc-signaling";
+  voiceMocks.resolveConfiguredRealtimeVoiceProviderAsync.mockReturnValue({
+    provider: fixture.provider,
+    providerConfig: {},
+    capabilities: { ...fixture.provider.capabilities, browserSessionProtocol: protocol },
+  });
+  const result = { ...browserSession, protocol, providerSessionId: "fixture-interaction" };
+  fixture.createBrowserSession.mockResolvedValue(result);
+  await fixture.create({ transport: "webrtc" });
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expect(fixture.respond).toHaveBeenCalledWith(
+    false,
+    undefined,
+    expect.objectContaining({
+      message: expect.stringContaining("gateway-relay"),
+    }),
+  );
+  Object.assign(fixture.client.connect, { caps: [protocol] });
+  const pinned = {
+    ...fixture.context.getRuntimeConfig(),
+    talk: { realtime: { transport: "gateway-relay" } },
+  };
+  const policy = vi.spyOn(fixture.context, "getRuntimeConfig").mockReturnValue(pinned);
+  await fixture.create();
+  policy.mockRestore();
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+  expectErrorResponse(fixture.respond, expect.stringContaining("talk.session.create"));
+  await fixture.create();
+  expect(fixture.createBrowserSession).toHaveBeenCalledOnce();
+  expectBrowserResponse(fixture.respond, { protocol, providerSessionId: "fixture-interaction" });
+  ownedVoiceSessionId = fixture.respond.mock.calls.at(-1)?.[1].voiceSessionId;
+});
 
 function expectBrowserResponse(
   respond: ReturnType<typeof vi.fn>,
@@ -311,6 +348,30 @@ function toolBrowser(dynamicVoice = false) {
     );
   return { ...fixture, createBrowserSession, create, attempt, control };
 }
+
+it("admits Gateway-owned camera sessions only when the provider supports video", async () => {
+  const fixture = toolBrowser();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: true,
+    supportsVideoFrames: false,
+  });
+  const launch = {
+    model: "gpt-live-1.2",
+    capabilities: ["gateway-control-v1", "camera-frame"],
+  };
+  await fixture.create(undefined, launch);
+  expect(fixture.createBrowserSession).toHaveBeenCalledWith(
+    expect.objectContaining({ model: "gpt-live-1.2", clientControl: { owner: "gateway" } }),
+  );
+  fixture.createBrowserSession.mockClear();
+  Object.assign(fixture.provider.capabilities, {
+    supportsWebRTCVideo: false,
+    supportsVideoFrames: true,
+  });
+  await fixture.attempt(undefined, launch);
+  expectErrorResponse(fixture.respond, expect.stringContaining("does not support browser video"));
+  expect(fixture.createBrowserSession).not.toHaveBeenCalled();
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -650,6 +711,15 @@ it("keeps the active selection when a pending same-id browser candidate fails", 
   expectErrorResponse(respond, expect.stringContaining("Candidate rejected"));
   expect(resolveVoice(client.connId, voiceSessionId)).toBe(original);
   expect(() => control?.bindControl?.({ sendUserMessage: vi.fn() })).not.toThrow();
+});
+
+it("offers a public browser provider the host consult callback without model function tools", async () => {
+  const fixture = browserFixture(true);
+  await fixture.create();
+  expectBrowserResponse(fixture.respond);
+  const request = fixture.createBrowserSession.mock.calls[0]?.[0];
+  expect(request?.tools).toBeUndefined();
+  expect(request?.runAgentConsult).toEqual(expect.any(Function));
 });
 
 it("cancels a public provider that resolves after its browser disconnects without creating a chat", async ({

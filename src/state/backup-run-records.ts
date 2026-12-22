@@ -26,7 +26,6 @@ export type BackupRunFreshness = {
   latestOffsite?: BackupRunRecord;
 };
 
-/** Record one best-effort backup outcome in the shared bounded operational log. */
 export async function recordBackupRunOutcome(
   params: {
     archivePath: string;
@@ -38,9 +37,6 @@ export async function recordBackupRunOutcome(
   options?: { assertCurrent?: () => void; signal?: AbortSignal },
 ): Promise<void> {
   const databasePath = resolveOpenClawStateSqlitePath(params.env ?? process.env);
-  // Best-effort log only: never bootstrap an absent state database to record an
-  // outcome, or a failed backup on a fresh host would create a blank DB that a
-  // retry then treats as real backup input.
   if (!existsSync(databasePath)) {
     return;
   }
@@ -64,7 +60,6 @@ export async function recordBackupRunOutcome(
   );
 }
 
-/** Read ledger rows through the shared SQLite read worker without bootstrapping state. */
 export async function readBackupRuns(env: NodeJS.ProcessEnv): Promise<BackupRunRecord[]> {
   if (isOpenClawStateDatabaseDefinitelyAbsent(env)) {
     return [];
@@ -90,7 +85,6 @@ export function summarizeBackupFreshness(runs: readonly BackupRunRecord[]): Back
   };
 }
 
-/** Read backup freshness without creating or repairing an absent state database. */
 export async function readBackupRunFreshness(env: NodeJS.ProcessEnv): Promise<BackupRunFreshness> {
   return summarizeBackupFreshness(await readBackupRuns(env));
 }
@@ -127,7 +121,6 @@ export function summarizeBackupTargets(runs: readonly BackupRunRecord[]) {
   return [...groups.values()];
 }
 
-/** Archive parents are the fallback scratch roots when TMPDIR overlaps a source. */
 export async function readBackupArchiveDirectories(env: NodeJS.ProcessEnv): Promise<string[]> {
   return [
     ...new Set(

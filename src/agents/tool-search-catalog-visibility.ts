@@ -3,8 +3,7 @@ import { classifyAgentToolSource } from "../plugins/tool-metadata.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 import type { AnyAgentTool } from "./tools/common.js";
 
-/** Core tools the model reads as one capability, so Tool Search shows or defers them together. */
-export const CORE_TOOL_CATALOG_FAMILIES: Readonly<Record<string, readonly string[]>> = {
+const CORE_TOOL_CATALOG_FAMILIES: Readonly<Record<string, readonly string[]>> = {
   delegation: ["sessions_spawn", "subagents", "agents_wait"],
 };
 const CORE_TOOL_CATALOG_FAMILY = new Map(
@@ -13,12 +12,6 @@ const CORE_TOOL_CATALOG_FAMILY = new Map(
   ),
 );
 
-/**
- * A core tool family is shown or deferred as one unit: a visible member reads as the whole
- * capability, so a deferred sibling looks unavailable (`sessions_spawn` beside `subagents`).
- * A member sent directly outside the catalog (selector-kept, for example) shows its family too.
- * A member shown for its family never shadows a same-named tool.
- */
 export function createFamilyVisibility(params: {
   tools: readonly AnyAgentTool[];
   catalogsTool: (tool: AnyAgentTool) => boolean;
@@ -48,12 +41,6 @@ export function createFamilyVisibility(params: {
   };
 }
 
-/**
- * dispatch_action's repeat-guard declaration: each trusted catalog tool's own `repeatable`
- * by catalog id, with its name as an alias when unique, so a poll through the dispatcher is
- * exempt exactly as a direct call would be. The repeat guard treats any other selector as a
- * different target, so a call the dispatcher refuses as ambiguous stays counted.
- */
 export function dispatchRepeatable(
   entries: readonly ToolSearchCatalogEntry[],
 ): AnyAgentTool["repeatable"] {
