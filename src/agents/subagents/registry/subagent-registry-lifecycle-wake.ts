@@ -30,6 +30,7 @@ import { retireSubagentControllerInputs } from "./subagent-controller-inputs.js"
 import {
   cancelLateExecCompletion,
   hasConsumedRequesterInput,
+  isTerminalDiscardedSubagentRun,
   pendingLateExecRunId,
 } from "./subagent-delivery-state.js";
 import { retireSubagentGatewayBinding } from "./subagent-registry-execution-cleanup.js";
@@ -279,7 +280,9 @@ export function scheduleRequesterSettleWake(
   }
   let entry = published ?? observedEntry;
   const pendingSettlement = pendingRequesterSettlements.get(getSubagentRunRuntimeKey(entry));
-  const admittedWake = entry.requesterSettleWake;
+  const admittedWake = isTerminalDiscardedSubagentRun(entry)
+    ? undefined
+    : entry.requesterSettleWake;
   const scope = admittedWake ? requesterSettleWakeScope(entry) : pendingSettlement?.scope;
   if (scope === undefined) {
     return;
@@ -361,6 +364,7 @@ export function scheduleRequesterSettleWake(
     (id) => {
       const member = params.runs.get(id);
       return member?.requesterSettleWake &&
+        !isTerminalDiscardedSubagentRun(member) &&
         member.requesterSettleWake.rearmGeneration === admittedWake?.rearmGeneration &&
         (pauseNotice || isRequesterSettleMemberReady(member))
         ? [member]

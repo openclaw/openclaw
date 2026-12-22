@@ -22,6 +22,7 @@ import {
   getDeliveryLastError,
   hasConsumedRequesterInput,
   isDeliverySuspended,
+  isTerminalDiscardedSubagentRun,
   clearSubagentPendingDelivery,
   loadPendingFinalDeliveryPayload,
   recordRequesterDelivery,
@@ -415,7 +416,7 @@ export const startSubagentAnnounceCleanupFlow = (
                 draft.completion?.required === true &&
                 draft.delivery?.status !== "delivered" &&
                 draft.delivery?.status !== "failed" &&
-                draft.delivery?.status !== "discarded" &&
+                !isTerminalDiscardedSubagentRun(draft) &&
                 draft.delivery?.status !== "not_required"
               ) {
                 const delivery = ensureDeliveryState(draft);

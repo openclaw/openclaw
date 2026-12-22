@@ -576,6 +576,9 @@ it.each(["profile", "unattributed"] as const)(
         endedAt: Date.now(),
         completion: { required: true, resultText: saved },
         delivery: { status: "pending" },
+        pauseReason: "sessions_yield",
+        waitForMessage: true,
+        requesterSettleWake: { status: "pending", attemptCount: 0 },
       });
       subagentRuns.set(child.runId, child);
       subagentRuns.retireCompletionAuthority(child);
@@ -591,6 +594,9 @@ it.each(["profile", "unattributed"] as const)(
         const settled = subagentRuns.get(child.runId);
         expect(subagentRuns.isCompletionAuthorityRetired(settled!)).toBe(true);
         expect(settled?.delivery?.status).toBe("discarded");
+        expect(settled?.pauseReason).toBeUndefined();
+        expect(settled?.waitForMessage).toBeUndefined();
+        expect(settled?.requesterSettleWake).toBeUndefined();
         expect(settled?.suppressCompletionDelivery).toBe(true);
         expect(settled?.completion).toEqual(child.completion);
         const transcriptAfter = await loadSessionTranscriptEvents(target);
