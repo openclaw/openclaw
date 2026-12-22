@@ -46,6 +46,21 @@ function selectSetupModelId(discovery: Extract<LlamaServerDiscoveryResult, { kin
   return selectPreferredLocalModelId(ids) ?? ids[0];
 }
 
+function selectManualSetupModelId(
+  discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>,
+) {
+  const modelId = selectSetupModelId(discovery);
+  if (
+    !modelId &&
+    discovery.models.some(({ config, failed }) => failed && config.inference?.chat !== false)
+  ) {
+    throw new Error(
+      `llama-server reported a model load failure at ${discovery.endpoint.origin}. Check the server logs, then retry setup.`,
+    );
+  }
+  return modelId;
+}
+
 function describeDiscoveryFailure(
   result: Exclude<LlamaServerDiscoveryResult, { kind: "success" }>,
 ): string {
@@ -399,7 +414,7 @@ export async function runLlamaServerSetup(ctx: ProviderAuthContext): Promise<Pro
   if (discovery.kind !== "success") {
     throw new Error(describeDiscoveryFailure(discovery));
   }
-  const modelId = selectSetupModelId(discovery);
+  const modelId = selectManualSetupModelId(discovery);
   if (!modelId) {
     throw new Error(`No llama-server text models were found at ${discovery.endpoint.origin}.`);
   }
@@ -478,7 +493,7 @@ async function validateNonInteractiveDiscovery(
     throw new Error(describeDiscoveryFailure(discovery));
   }
   const requestedModelId = normalizeOptionalSecretInput(ctx.opts.customModelId);
-  const modelId = requestedModelId ?? selectSetupModelId(discovery);
+  const modelId = requestedModelId ?? selectManualSetupModelId(discovery);
   if (
     !modelId ||
     !discovery.models.some(
