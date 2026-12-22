@@ -344,6 +344,7 @@ export function selectLiveCatalogRows(
     prefer?: (model: Record<string, unknown>) => boolean;
   },
 ) {
+  const acceptedRows: OpenAICompatibleModelDiscoveryRow[] = [];
   const selected = new Map<string, LiveCatalogCandidate>();
   for (const source of rows) {
     const { model } = source;
@@ -351,39 +352,30 @@ export function selectLiveCatalogRows(
     if (!id || options?.accept?.(model) === false) {
       continue;
     }
-    const nextChat = readLiveModelChatCapability(model);
-    const nextAudioDenied = nextChat !== false && readLiveModelAudioInputDecision(model) === false;
+    acceptedRows.push(source);
     const next: LiveCatalogCandidate = {
       source,
       id,
-      chat: nextChat,
+      chat: readLiveModelChatCapability(model),
       servingTokens: asPositiveSafeInteger(model.max_model_len),
-      ...(nextAudioDenied ? { audioDenied: true } : {}),
     };
     const previous = selected.get(id);
     if (!previous) {
       selected.set(id, next);
       continue;
     }
-    const combinedAudioDenied =
-      (previous.chat !== false && previous.audioDenied === true) ||
-      (next.chat !== false && next.audioDenied === true);
     // An endpoint can publish a chat and an embedding under one ID. A bare
     // duplicate can't turn an explicit negative into a chat model.
     if (previous.chat !== next.chat) {
-      const winner = next.chat === true || previous.chat === undefined ? next : previous;
-      if (winner.chat !== false && combinedAudioDenied) {
-        winner.audioDenied = true;
+      if (next.chat === true || previous.chat === undefined) {
+        selected.set(id, next);
       }
-      selected.set(id, winner);
       continue;
     }
     if (options?.prefer && options.prefer(model) !== options.prefer(previous.source.model)) {
-      const winner = options.prefer(model) ? next : previous;
-      if (winner.chat !== false && combinedAudioDenied) {
-        winner.audioDenied = true;
+      if (options.prefer(model)) {
+        selected.set(id, next);
       }
-      selected.set(id, winner);
       continue;
     }
     // For equally eligible rows keep the tighter ceiling, and withhold
@@ -392,10 +384,22 @@ export function selectLiveCatalogRows(
     peers.push(model);
     const chosen = preferDeployment(next, previous) ? next : previous;
     chosen.peers = peers;
-    if (chosen.chat !== false && combinedAudioDenied) {
-      chosen.audioDenied = true;
-    }
     selected.set(id, chosen);
+  }
+  const eligibleCapabilities = collectEligibleLiveModelCapabilities(
+    acceptedRows.map(({ model }) => model),
+    (row) => {
+      const record = asOptionalRecord(row);
+      return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+    },
+  );
+  for (const candidate of selected.values()) {
+    if (
+      candidate.chat !== false &&
+      eligibleCapabilities.get(candidate.id)?.audioDecision === false
+    ) {
+      candidate.audioDenied = true;
+    }
   }
   return [...selected.values()];
 }
@@ -806,23 +810,23 @@ export function buildOpenAICompatibleLiveModels(
       ),
     )
     .filter((model): model is ModelDefinitionConfig => Boolean(model));
-  const byId = new Map<string, ModelDefinitionConfig>();
-  for (const model of models) {
-    const previous = byId.get(model.id);
+  const eligibleCapabilities = collectEligibleLiveModelCapabilities(rows, (row) => {
+    const record = asOptionalRecord(row);
+    return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
+  });
+  const byId = new Map(models.map((model) => [model.id, model]));
+  for (const [id, model] of byId) {
     if (
-      previous &&
-      previous.inference?.chat !== false &&
       model.inference?.chat !== false &&
-      previous.inference?.audioInput === false &&
-      model.inference?.audioInput !== false
+      eligibleCapabilities.get(id)?.audioDecision === false &&
+      model.inference?.audioInput !== false &&
+      modelTransportRoutesPhysicallyMatch(fallback, model)
     ) {
-      byId.set(model.id, {
+      byId.set(id, {
         ...model,
         input: applyAudioInputModality(model.input, false, true),
         inference: { ...model.inference, chat: true, audioInput: false },
       });
-    } else {
-      byId.set(model.id, model);
     }
   }
   return [...byId.values()].toSorted((a, b) => a.id.localeCompare(b.id));

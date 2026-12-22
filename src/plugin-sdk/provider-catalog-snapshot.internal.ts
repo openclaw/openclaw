@@ -4,7 +4,6 @@ import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.typ
 import {
   applyAudioInputModality,
   collectEligibleLiveModelCapabilities,
-  readLiveModelChatCapability,
   projectUpstreamProviderCatalogModel,
   readLiveModelCatalogId,
   type ProjectedUpstreamProviderCatalogModel,
@@ -96,13 +95,16 @@ export function projectProviderCatalogSnapshotRows(
     if (!id || seen.has(id)) {
       continue;
     }
+    const eligible = eligibleCapabilities.get(id);
+    if (!eligible) {
+      continue;
+    }
     seen.add(id);
     const entry = snapshot.get(id);
     if (entry && !entry.status) {
-      const eligible = eligibleCapabilities.get(id);
-      const chat = eligible ? eligible.chat : readLiveModelChatCapability(row);
+      const chat = eligible.chat;
       const effectiveChat = chat ?? entry.model.inference?.chat ?? true;
-      const audioDecision = eligible?.audioDecision;
+      const audioDecision = eligible.audioDecision;
       const routeAllowsAudio = entry.model.api !== "anthropic-messages";
       const nextInput =
         !effectiveChat || !routeAllowsAudio

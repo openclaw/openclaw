@@ -235,6 +235,28 @@ describe("live model catalog primitive fields", () => {
       expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
     }
 
+    const interveningEmbedding = {
+      id: "chat-evidence-diff",
+      type: "embedding",
+      capabilities: { completion_chat: false },
+    };
+    for (const policy of [undefined, "account"] as const) {
+      for (const rows of [
+        [unspecifiedChatDenied, interveningEmbedding, explicitChatAudio],
+        [explicitChatAudio, interveningEmbedding, unspecifiedChatDenied],
+      ]) {
+        const [reconciled] = buildOpenAICompatibleLiveModels(
+          rows,
+          { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+          undefined,
+          undefined,
+          policy,
+        );
+        expect(reconciled?.input).toEqual(["text"]);
+        expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
+      }
+    }
+
     const ordinaryDenied = {
       id: "opencode/unknown-dup",
       capabilities: { audio_input: { supported: false } },
