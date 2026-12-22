@@ -244,6 +244,10 @@ It is part of `tools.profile: "coding"`; with a stricter policy, add it to
 Every mutating action accepts `reason`, one short line that appears in the
 change feed and the chat notice. Every change saves the previous version first.
 
+Both `view` actions return the file text. Callers that read the tool result
+`details` instead of its text — Code Mode guest scripts, for example — get the
+same text in `details.content`.
+
 Writes are validated before they land:
 
 - New names use 1-63 lowercase letters, digits, or hyphens and start with a letter
