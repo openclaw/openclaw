@@ -864,6 +864,51 @@ describe("sidebar projection memo", () => {
     expect(row(pins[1]!.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
   });
 
+  it("shows an open hidden automation run, hides it for its open child and shows it again, as a full pass would", async () => {
+    const parent = session("cron:review:run:daily");
+    const child = session("child", { parentSessionKey: parent.key, spawnedBy: parent.key });
+    const other = session("other");
+    const rows = [parent, child, other];
+    const keys = (target: Sidebar) => {
+      const flat = (node: SidebarRecentSession): unknown[] => [node.key, node.children.map(flat)];
+      return target.selectedAgentSessionRows(target.getSessionNavigationState()).map(flat);
+    };
+    const open = (target: Sidebar, selected: GatewaySessionRow) => {
+      const owner = getAppSidebarOwner(target.hostElement)!;
+      owner.sessionData.activeSessionLineageRoot = parent;
+      owner.sessionData.activeSessionLineageSelectedRow = selected;
+      target.activeRouteId = "chat";
+      target.sessionKey = selected.key;
+    };
+    // A fresh sidebar opened on the same chat is the full pass the result must equal.
+    const fullPass = async (selected: GatewaySessionRow) => {
+      const fresh = await mount(rows);
+      await update(fresh.sidebar, () => {
+        open(fresh.sidebar, selected);
+        getAppSidebarOwner(fresh.sidebar.hostElement)!.invalidate();
+      });
+      return { keys: keys(fresh.sidebar), shown: fresh.row(parent.key) !== null };
+    };
+    const { sidebar, row } = await mount(rows);
+    await update(sidebar, () => {
+      open(sidebar, parent);
+      getAppSidebarOwner(sidebar.hostElement)!.invalidate();
+    });
+    expect(row(parent.key)).not.toBeNull();
+
+    // Only the selection changes from here on.
+    for (const [selected, shown] of [
+      [child, false],
+      [parent, true],
+      [child, false],
+    ] as const) {
+      await update(sidebar, () => open(sidebar, selected));
+      expect(row(parent.key) !== null).toBe(shown);
+      expect(row(selected.key)?.querySelector("a")?.getAttribute("aria-current")).toBe("page");
+      expect({ keys: keys(sidebar), shown }).toEqual(await fullPass(selected));
+    }
+  });
+
   it("retires a hidden automation parent when leaving its selected child", async () => {
     const parent = session("cron:job");
     const child = session("child", { parentSessionKey: parent.key, spawnedBy: parent.key });
