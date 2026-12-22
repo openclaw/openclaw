@@ -39,7 +39,14 @@ it("cancels pending transcript target discovery before opening a reader", async 
     .spyOn(preparation, "prepareSessionStoreCandidatesInWorker")
     .mockImplementationOnce(async (_request, _pointRead, signal) => {
       const pending = new Promise<never>((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        signal?.addEventListener(
+          "abort",
+          () =>
+            reject(
+              signal.reason instanceof Error ? signal.reason : new Error("unexpected abort reason"),
+            ),
+          { once: true },
+        );
         queueMicrotask(() => reject(new Error("target discovery outlived the deadline")));
       });
       controller.abort(deadline);

@@ -3,7 +3,10 @@ import type { SessionTranscriptBoundedActiveContext } from "../../config/session
 import type { SessionTranscriptRuntimeTarget } from "../../config/sessions/session-accessor.types.js";
 import { findSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import { withSessionTranscriptReadSource } from "../../config/sessions/session-transcript-read-source.js";
-import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
+import {
+  captureOwnedTranscriptWriteAssertion,
+  type SessionTranscriptWriterFence,
+} from "../../config/sessions/transcript-write-context.js";
 import { captureSessionManagerIncognitoBinding } from "./session-manager-incognito-scope.js";
 import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
 import { prepareSessionManagerMemoryRead } from "./session-manager-memory-read.js";
@@ -114,7 +117,7 @@ export function consumeSessionManagerReload(
 export function readCommittedSessionManagerReload(
   target: SessionTranscriptRuntimeTarget,
   limits: SessionManagerBoundedContextLimits | undefined,
-  signal?: AbortSignal,
+  recovery?: { signal: AbortSignal; fence?: SessionTranscriptWriterFence },
 ): Promise<PreparedSessionTranscriptReload> {
   const memory = captureSessionManagerIncognitoBinding(target);
   if (memory) {
@@ -123,12 +126,22 @@ export function readCommittedSessionManagerReload(
       limits,
     });
   }
+  const { signal, fence } = recovery ?? {};
   return withSessionTranscriptReadSource(
     target,
     ({ scope, resolved, owner, expectedIdentity }) =>
       owner.readTranscript(
         {
           caller: "committed-reload",
+          ...(fence
+            ? {
+                transcript: {
+                  sessionKey: target.sessionKey,
+                  entryIds: [],
+                  replayValidation: { ...fence, allowInitial: false },
+                },
+              }
+            : {}),
           target: { ...scope, sessionId: target.sessionId, sessionKey: target.sessionKey },
           resolvedScope: resolved,
           limits,

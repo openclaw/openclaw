@@ -24,7 +24,10 @@ import { messagesMatchForIdempotentReplay } from "../../config/sessions/transcri
 import { prepareTranscriptPayloadForReuse } from "../../config/sessions/transcript-payload.js";
 import { sameSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { isSessionTranscriptSideAppendEntry } from "../../config/sessions/transcript-tree.js";
-import { SessionTranscriptWriterClaimReboundError } from "../../config/sessions/transcript-write-context.js";
+import {
+  getOwnedSessionTranscriptWriterFence,
+  SessionTranscriptWriterClaimReboundError,
+} from "../../config/sessions/transcript-write-context.js";
 import type { Message } from "../../llm/types.js";
 import { readOwnNestedToolActivity } from "../../sessions/nested-tool-activity.js";
 import { readUserTurnMentionInvitation } from "../../sessions/user-turn-transcript-admission.js";
@@ -201,7 +204,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             const reload = await readCommittedSessionManagerReload(
               target,
               this.boundedContextLimits,
-              signal,
+              { signal, fence: getOwnedSessionTranscriptWriterFence({ sessionTarget: target }) },
             );
             assertRecovery();
             if (

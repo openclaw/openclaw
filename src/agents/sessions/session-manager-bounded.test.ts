@@ -23,6 +23,7 @@ import {
 } from "../../config/sessions/session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "../../config/sessions/session-transcript-read-fence.js";
 import { waitForSessionTranscriptIndexReconcile } from "../../config/sessions/session-transcript-reconcile.js";
+import { buildSessionTranscriptTurnExpectedState } from "../../config/sessions/session-transcript-turn-state.js";
 import {
   closeOpenClawAgentDatabasesAsync,
   closeOpenClawAgentDatabasesForTest,
@@ -887,6 +888,63 @@ it.each(["worker", "actor"] as const)(
     expect(stored.getBranch()).toEqual(manager.getBranch());
     expect(stored.getEntries()).toHaveLength(4);
     expect(stored.getEntry(result.entryId)).toMatchObject({ message: reply, parentId: root });
+  },
+);
+
+it.each(["current", "replaced"])(
+  "checks a %s writer claim during committed recovery",
+  async (claim) => {
+    const { manager, scope } = await prepareBoundedBranch();
+    const authority = { assertCurrent() {}, authorize() {} };
+    const adopt = (runId: string) =>
+      withSelectedTranscriptReader(
+        scope,
+        async (actor) => {
+          const entry = actor?.snapshot(authority)?.entry;
+          if (!actor || !entry) {
+            throw new Error("Expected a durable actor and session");
+          }
+          const result = await actor.adoptRun(
+            {
+              commandId: `adopt-${runId}`,
+              phaseId: "turn",
+              sessionId: scope.sessionId,
+              expectedState: buildSessionTranscriptTurnExpectedState(entry),
+              lifecycle: {},
+              runId,
+            },
+            authority,
+          );
+          expect(result.kind).toBe("committed");
+        },
+        true,
+      );
+    await adopt("first");
+    const read = reloads.readCommittedSessionManagerReload;
+    using reload = vi
+      .spyOn(reloads, "readCommittedSessionManagerReload")
+      .mockImplementationOnce(async (...args) => {
+        if (claim === "replaced") {
+          await adopt("second");
+        }
+        return read(...args);
+      });
+    const target = { ...scope, expectedWriterRunId: "first" };
+    const append = withSelectedTranscriptReader(
+      target,
+      () => manager.appendMessageWithTranscriptAnchorAsync(toolResult("result")),
+      true,
+    );
+    if (claim === "replaced") {
+      await expect(append).rejects.toMatchObject({
+        name: "SessionMessageCommittedError",
+        cause: { name: "SessionTranscriptWriterClaimReboundError" },
+      });
+    } else {
+      await expect(append).resolves.toMatchObject({ appended: true });
+    }
+    expect(reload).toHaveBeenCalledOnce();
+    expect((await SessionManager.openAsync(scope)).getEntries()).toHaveLength(4);
   },
 );
 

@@ -13,7 +13,7 @@ export class SessionTranscriptProjectionUnavailableError extends Error {
 export function isRebuildingSessionTranscript(
   error: unknown,
   target: { sessionId: string },
-): boolean {
+): error is SessionTranscriptProjectionUnavailableError {
   return (
     isSessionTranscriptProjectionUnavailableError(error) &&
     error.reason === "rebuilding" &&
