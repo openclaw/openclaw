@@ -24,8 +24,7 @@ group a batch.
 ## Enable Swarm
 
 Omitting `tools.swarm`, or setting only limits, leaves Swarm enabled. Code Mode is
-separately opt-in, and normal tool policy still applies. Existing Codex sessions can keep
-an older tool catalog; see [other harnesses](/tools/swarm#use-swarm-from-other-harnesses).
+separately opt-in, and normal tool policy still applies.
 
 To opt out, use **Settings → Agent Defaults → Tools** or `openclaw.json`:
 
@@ -57,9 +56,9 @@ To opt out, use **Settings → Agent Defaults → Tools** or `openclaw.json`:
 | Field                   | Default | Range        | Description                                                                                                      |
 | ----------------------- | ------- | ------------ | ---------------------------------------------------------------------------------------------------------------- |
 | `enabled`               | `true`  |              | Collector features, subject to tool policy.                                                                      |
-| `maxConcurrent`         | `32`    | `1`–`1000`   | Collector children running at once in one group. Extra accepted children queue FIFO.                             |
+| `maxConcurrent`         | `32`    | `1`–`1000`   | Collector children running at once in one group. Extra children wait their turn.                                 |
 | `maxChildrenPerGroup`   | `50`    | `1`–`10000`  | Live collector children in one group.                                                                            |
-| `maxTotalPerGroup`      | `200`   | `1`–`100000` | Collector children a group may spawn over its lifetime. This is the runaway-spawn backstop.                      |
+| `maxTotalPerGroup`      | `200`   | `1`–`100000` | Collector children a group may spawn over its lifetime.                                                          |
 | `waitTimeoutSecondsMax` | `600`   | `1`–`86400`  | Maximum timeout for one `agents_wait` call. The call default is 30 seconds.                                      |
 | `defaultAgentId`        | `""`    |              | Target agent when a spawn omits `agentId`. Empty uses the requesting agent. Existing sub-agent allowlists apply. |
 
@@ -82,15 +81,9 @@ leave Swarm enabled:
 }
 ```
 
-The globals and `API.read("agents.d.ts")` appear only when the catalog contains the native
-OpenClaw `sessions_spawn` tool and the run's allowlist permits it. An MCP tool with the same
-name does not qualify. If the Swarm API is absent, check
+The agent must also be allowed to use `sessions_spawn`. If the Swarm API is missing, check
 [Code Mode activation](/tools/code-mode/configuration#activation) and
 [Sub-agents](/tools/subagents).
-
-`agents.run()` does not need the standalone `agents_wait` tool to be allowed. The
-[low-level tool flow](/tools/swarm#use-swarm-from-other-harnesses) needs both
-`sessions_spawn` and `agents_wait`. Enabling Swarm never grants tools or bypasses policy.
 
 `defaultAgentId` and per-run `agentId` values must name a configured target permitted by the
 requester's `subagents.allowAgents` policy. Other targets are rejected without fallback.
@@ -117,8 +110,8 @@ log(message: string): void;
 ```
 
 - Without `schema`, `agents.run()` resolves to the child's final text. With a JSON Schema, it resolves to the value the child submits through its `structured_output` tool.
-- A failed, killed, timed-out, or schema-invalid child rejects with an error whose `name` is `"SwarmAgentError"` and whose `runId`, `status`, and `message` describe the outcome. There is no global `SwarmAgentError` constructor. Spawn or bridge failures can reject with other errors.
-- `label` names the child in session transcripts. The `phase` option publishes a phase just before that child starts; call `phase()` when several children share a stage. `log()` publishes a short note. Progress calls are fire-and-forget.
+- A failed, killed, timed-out, or schema-invalid child rejects with an error whose `name` is `"SwarmAgentError"` and whose `runId`, `status`, and `message` describe the outcome. Spawn failures can reject with other errors.
+- `label` names the child in session transcripts. The `phase` option publishes a phase just before that child starts; call `phase()` when several children share a stage. `log()` publishes a short note.
 
 Read the exact declarations and short idioms from `API.read("agents.d.ts")` inside Code Mode.
 
@@ -183,8 +176,7 @@ try {
 completed work and report failed lanes. Do not respawn the batch automatically.
 
 `tools.codeMode.maxPendingToolCalls` (default `16`, maximum `128`) separately bounds concurrent
-guest bridge calls; Swarm calls queue when the slots are full. Ordinary tool calls and timers have a 128-request waiting quota; exceeding it fails before any
-new calls are dispatched, so await smaller batches. See
+calls from a script; Swarm calls wait when the slots are full. See
 [Code Mode](/tools/code-mode/internals#nested-tool-execution).
 
 ### Loop on a decision gate
@@ -223,20 +215,18 @@ Always bound decision loops. `maxTotalPerGroup` is a backstop, not a stopping co
 
 ### Process the first child that finishes
 
-Use `Promise.race` on `agents.run()` promises. Harnesses that call the lower-level tools use
-`agents_wait`, which returns as soon as one requested run completes or its timeout expires. See
-[Use Swarm from other harnesses](#use-swarm-from-other-harnesses) for the drain loop.
+Use `Promise.race` on `agents.run()` promises. In other harnesses, use `agents_wait`. See
+[Use Swarm from other harnesses](#use-swarm-from-other-harnesses).
 
 ## How collector children behave
 
 Collector children are isolated sub-agent sessions that write a durable result for the parent to
 collect with `agents_wait` or an awaited `agents.run()`. Do not use `sessions_yield` to wait for them.
 
-- **Result size:** the result is the child's complete final answer, bounded at 100 KB. A longer answer keeps its first 100 KB and ends with a `[truncated: frozen completion output exceeded 100KB ...]` notice. If the complete answer is no longer available, you get a 4,096-character preview with a `[truncated: the complete child answer is unavailable ...]` notice. Both set `resultTruncated: true`. For larger reports, have the child write a file and return its path.
+- **Result size:** the result is the child's complete final answer, bounded at 100 KB. A longer answer keeps its first 100 KB and ends with a `[truncated: ...]` notice. `resultTruncated: true` marks a cut result. For larger reports, have the child write a file and return its path.
 - **One-shot:** a `sessions_send` to a collector fails. To continue the work, start a new child with the context it needs, with a larger `runTimeoutSeconds` if the previous one timed out. Omit `collect` if the work needs follow-up turns.
 - **Approvals:** a child never opens an operator approval prompt. An action that needs approval is denied, and the child can report the denial.
-- **Restart:** if OpenClaw cannot recover the requester for a queued collector after a restart, it records a failed launch and asks you to submit the task again.
-- **Structured output:** a valid `structured_output` call is the child's result, so the child needs no closing text. The child's payload is validated against your JSON Schema. A string `result` that fails is decoded once as JSON and accepted if the decoded value matches. An invalid payload gets one corrective nudge. If none validates, the completion keeps the raw text, leaves `structured` unset, and includes `schemaError`; later `structured_output` calls return `reason: "retry_budget_exhausted"`.
+- **Structured output:** the child's `structured_output` payload is validated against your JSON Schema. The child gets one chance to correct an invalid payload. If it still fails, the completion keeps the raw text, leaves `structured` unset, and includes `schemaError`.
 
 The target agent is `agentId` on the call, then `tools.swarm.defaultAgentId`, then the requesting agent.
 
@@ -301,15 +291,10 @@ config key in the error.
 - **iPhone:** tap the group name above the composer to see its latest log and workers by phase. Tap a worker to open its chat.
 - **Android, iPad, and macOS:** the chat shows a grid with up to 256 status markers per phase and an overflow count.
 
-Native clients show killed and timed-out workers as failed, and a group disappears when none of its
-workers are queued or running. Collectors have no session-sidebar rows, but their activity and unread
-failures still affect the parent's sidebar ring.
+In the native apps, a group disappears when none of its workers are queued or running.
 
-Delete-mode collectors can clean up their child sessions right after completion while their results stay
-collectable until the group is archived, after every member reaches its retention deadline.
-
-Resetting a child session fails if its completion is still settling. Collector results keep their normal
-retention.
+Results stay collectable until the group is archived. See
+[Auto-archive](/tools/subagents/thread-bound-sessions#auto-archive).
 
 ## Stop a Swarm
 
@@ -317,8 +302,7 @@ Use **Stop** in the parent chat. Stopping a parent run also cancels its collecto
 descendants, including queued ones, but not work from unrelated parent turns.
 
 If Stop times out or reports incomplete descendant cancellation, inspect the remaining work with
-`subagents` using `action: "list"` and retry cancellation for those children. A stopped parent alone does
-not confirm that every child stopped.
+`subagents` using `action: "list"` and retry cancellation for those children.
 
 Accepted children keep running when the parent completes normally, yields, or times out. Cancel them
 directly if the parent is no longer active. See [Sub-agent stopping](/tools/subagents#stopping).
@@ -328,17 +312,14 @@ directly if the parent is no longer active. See [Sub-agent stopping](/tools/suba
 Without OpenClaw Code Mode, start collectors with `sessions_spawn({ collect: true })` and drain them with
 bounded `agents_wait` calls. The effective tool policy must allow both tools.
 
-Codex Code Mode exposes eligible OpenClaw tools under `tools.*`. It does not need `tools.codeMode`, but
-`tools.swarm` must be enabled. Codex harness `agents_wait` calls support the full 600-second timeout.
+Codex Code Mode exposes OpenClaw tools under `tools.*`. It does not need `tools.codeMode`.
 
-Codex records its tool catalog when a native thread starts, so a thread created without `agents_wait`
-cannot gain it later. In an ordinary chat, use `/new` or `/reset`. For a
-[supervised, model-locked Chat](/plugins/codex-supervision#branch-from-a-local-session), where those and
-parent-linked **New chat** are blocked, open the Control UI's global **New Session** page and select a
-concrete Codex-backed model.
+If `agents_wait` is missing in an existing Codex chat, start a fresh one with `/new` or `/reset`. In a
+[supervised Chat](/plugins/codex-supervision#branch-from-a-local-session), use the Control UI's
+**New Session** page and select a Codex-backed model.
 
-On Codex, parse each tool result from JSON text before reading fields. Codex also serializes dynamic tool
-calls, so launch collectors in a bounded loop instead of `Promise.all`:
+On Codex, tool results arrive as JSON text and tool calls run one at a time. Parse each result, and launch
+collectors in a loop instead of `Promise.all`:
 
 ```javascript
 function parseToolResult(value) {
@@ -381,7 +362,7 @@ while (pending.size > 0) {
     }),
   );
 
-  // Rotate this bounded window behind ids that have not been checked yet.
+  // Check a different set of ids on the next pass.
   for (const runId of ids) {
     if (pending.delete(runId)) pending.add(runId);
   }
@@ -408,12 +389,11 @@ Keep the returned run IDs for recovery. Do not repeat successful launches or aut
 work.
 
 `agents_wait` accepts 1–1000 run ids in `ids`: the `runId` values from the spawn results, not a `groupId`.
-It returns when a requested child is already complete, when one completes, when no valid pending ids remain,
-or when its timeout expires. Passing a completed run id again returns the same saved result. Only the
-spawning session or its authorized parent chain can wait on a collector.
+It returns when one of them has finished or the timeout expires. Asking again for a finished run returns the
+same result. Only the session that started a collector, or its parent sessions, can wait on it.
 
-Use `awaitResults: true` to wait until **all** authorized requested collectors settle. Add `timeoutSeconds`
-to bound that wait; it then returns the completed results and the pending ids.
+Use `awaitResults: true` to wait until **all** requested collectors finish. Add `timeoutSeconds` to limit
+that wait.
 
 ```typescript
 type AgentsWaitResult = {
@@ -438,11 +418,10 @@ type AgentsWaitResult = {
 };
 ```
 
-- `not_found`: no collector run with that ID is visible to the caller. When every requested ID is your own announcing child (started without `collect=true`), the call is rejected as an input error: its result arrives as a completion message, so continue other work or end the turn.
+- `not_found`: no collector run with that ID is visible to the caller. Children started without `collect: true` cannot be waited on; their result arrives as a message.
 - A completed item can carry partial `structured` data and still have `status: "failed"`. Prefer a nonblank `error`, then `schemaError`, then a nonblank `result`.
-- `reason: "yielded_without_result"` marks a collector settled as failed after a yield with no recorded outcome. Branch on it rather than on `error` text.
+- `reason: "yielded_without_result"`: the collector ended without a result.
 - `resultTruncated: true`: do not parse the result as complete structured data.
-- Failed items do not make the call itself a tool error.
 
 Collector mode supports native OpenClaw sub-agents only, not ACP runtime, thread binding, visible sessions,
 or persistent session mode.

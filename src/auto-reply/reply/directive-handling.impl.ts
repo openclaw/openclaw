@@ -18,6 +18,7 @@ import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
+import { shouldClearSessionModelPin } from "../../gateway/session-utils-model-selection.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
@@ -189,6 +190,9 @@ export async function handleDirectiveOnly(
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
 
+  if (modelSelection) {
+    modelSelection.isDefault = shouldClearSessionModelPin(modelSelection, sessionEntry, params);
+  }
   const resolvedProvider = modelSelection?.provider ?? provider;
   const resolvedModel = modelSelection?.model ?? model;
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
