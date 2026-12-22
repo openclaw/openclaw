@@ -320,6 +320,7 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
         {
           ...clocks,
           fixtureOverrides: (_sandbox, base) => ({
+            assistantAvatar: "",
             sessions: base.sessions.map((row, index) =>
               index > count && index <= 200
                 ? { ...row, hasActiveRun: false, activeRunIds: [], status: "done" }
@@ -338,8 +339,9 @@ export function createEngineIdleScenarios(durationMs = 30_000): readonly EngineS
             }
             await page.waitForFunction(
               (expected) =>
-                document.querySelectorAll(".sidebar-recent-session openclaw-elapsed-time")
-                  .length === expected,
+                document.querySelectorAll(
+                  ".sidebar-recent-session :is(.session-glyph__ring, .session-glyph__trace)",
+                ).length === expected,
               count,
             );
             const viewport = page.viewportSize()!;
