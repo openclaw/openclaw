@@ -1604,7 +1604,8 @@ div.shell.shell--onboarding {
 }
 
 [data-session-section^="catalog:"] > .sidebar-recent-sessions__head:hover .session-run-spinner {
-  visibility: hidden;
+  animation: none;
+  opacity: 0;
 }
 
 [data-session-section^="catalog:"]:not(.sidebar-recent-sessions__group--collapsed)
