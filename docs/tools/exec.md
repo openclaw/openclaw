@@ -446,7 +446,7 @@ For text, use `literal`. For exact input bytes, use `hex`. A mixed request sends
 }
 ```
 
-Submit (send CR only):
+Submit the current line.
 
 ```json
 { "tool": "process", "action": "submit", "sessionId": "<id>" }

@@ -451,7 +451,7 @@ Actions:
 | `log`       | Read aggregated output and input-recovery hints. Supports `offset` + `limit`. |
 | `write`     | Send stdin (`data`, optional `eof`).                                          |
 | `send-keys` | Send explicit key tokens or bytes to a PTY-backed session.                    |
-| `submit`    | Send Enter/carriage return to a PTY-backed session.                           |
+| `submit`    | Send a carriage return (CR) to a terminal or a line feed (LF) to a pipe.      |
 | `paste`     | Send literal text, optionally wrapped in bracketed paste mode.                |
 | `kill`      | Request termination, or return retained terminal facts if already finished.   |
 | `clear`     | Remove a finished retained session and schedule its durable log for cleanup.  |
