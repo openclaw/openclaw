@@ -544,6 +544,7 @@ function enqueueSessionEventAttempt(
           operation = owned;
         },
         internalEventExecution: {
+          handoffLane: options.source === "tool_handoff" ? options.handoffLane : undefined,
           // The admitted source authorizes board writes, not a disconnected inline renderer.
           pinnedWidgetAuthoring:
             options.source === "restart" && operatorAuthority ? true : undefined,

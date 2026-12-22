@@ -17,6 +17,7 @@ import {
 } from "../../infra/agent-run-registry.automation.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { useBundledProviderPolicyArtifactsForTest } from "../../plugin-sdk/test-helpers/provider-policy-artifacts.test-support.js";
+import { CommandLane } from "../../process/lanes.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
 import {
   createFollowupRun,
@@ -62,6 +63,13 @@ function createEventExecution(): SessionEventExecution {
   return { onStarted: vi.fn(), onTerminal: vi.fn() };
 }
 
+function handoff(handoffLane: SessionEventExecution["handoffLane"]) {
+  return {
+    inputProvenance: { kind: "internal_system" as const, sourceTool: "tool_handoff" },
+    internalEventExecution: { ...createEventExecution(), handoffLane },
+  };
+}
+
 function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
   followupRun.run.provider = "claude-cli";
   followupRun.run.model = "claude-opus-4-6";
@@ -77,6 +85,36 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
+  it.for([
+    ["user turn", "main", () => ({})],
+    ["internal event", "cron-nested", () => ({ internalEventExecution: createEventExecution() })],
+    ["interactive handoff", "main", () => handoff(CommandLane.Main)],
+    ["scheduled handoff", "cron-nested", () => handoff(CommandLane.CronNested)],
+    ["restart handoff", "restart-recovery", () => handoff(CommandLane.RestartRecovery)],
+    [
+      "restart event",
+      "restart-recovery",
+      () => ({
+        inputProvenance: { kind: "internal_system" as const, sourceTool: "restart" },
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+    [
+      "scheduled event",
+      "cron-nested",
+      () => ({
+        scheduledAutomation: createScheduledAutomation(),
+        internalEventExecution: createEventExecution(),
+      }),
+    ],
+  ] as const)("admits a %s through the %s lane", async ([, lane, overrides]) => {
+    state.runEmbeddedAgentMock.mockResolvedValueOnce({ payloads: [{ text: "done" }], meta: {} });
+    await executeAgentTurn(
+      createMinimalRunAgentTurnParams({ followupRun: createFollowupRun(overrides()) }),
+    );
+    expect(state.runEmbeddedAgentMock).toHaveBeenLastCalledWith(expect.objectContaining({ lane }));
+  });
+
   it.for(["embedded", "cli"] as const)(
     "restores exec guidance after queue overflow in the %s turn without changing the system prefix",
     async (runtime, { signal, onTestFinished }) => {

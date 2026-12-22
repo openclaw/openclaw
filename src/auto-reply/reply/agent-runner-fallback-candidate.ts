@@ -14,6 +14,7 @@ import {
 } from "../../cron/isolated-agent/run-admission.js";
 import { revokeMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
 import { emitAgentEvent } from "../../infra/agent-events.js";
+import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { clearAgentRunTerminalWriteContext } from "../../infra/agent-run-terminal-writes.js";
 import { RUN_STALE_TAKEOVER_MS } from "../../logging/diagnostic-run-activity.js";
 import { CommandLane } from "../../process/lanes.js";
@@ -84,8 +85,12 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
     : turn.followupRun.run.internalEventExecution
       ? turn.followupRun.run.inputProvenance?.sourceTool === "restart"
         ? CommandLane.RestartRecovery
-        : CommandLane.CronNested
+        : (turn.followupRun.run.internalEventExecution.handoffLane ?? CommandLane.CronNested)
       : CommandLane.Main;
+  const runContext = getAgentRunContext(params.runId);
+  if (runContext) {
+    runContext.replyLane = runLane;
+  }
   let queuedUserMessagePersistedAcrossFallback = false;
   const messageToolDeliveryState: MessageToolDeliveryState = {
     toolCallIds: new Set(),
