@@ -79,6 +79,7 @@ export function getSessionControllerMailbox(
     owner,
     nextSequence: 0,
     entries: [],
+    personStreak: 0,
     wake: () => runWithoutOwnedSessionTranscriptWrites(() => pumpSessionControllerMailbox(mailbox)),
     abortController: new AbortController(),
     get items() {

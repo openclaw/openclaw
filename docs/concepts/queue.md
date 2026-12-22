@@ -51,6 +51,13 @@ Same-conversation collaborative steering is enabled by default on other inbound 
 - `collect`: do not steer. Coalesce compatible queued messages into a **single** followup turn after the quiet window. Messages must share routing, authorization, and execution settings and must not have distinct exclusive admission lifecycles.
 - `interrupt`: abort the active run for that session, then run the newest message. This cancellation does not resume the old turn through Gateway restart recovery.
 
+When a turn ends, waiting messages from people run before background results, such as
+subagent and command output. They keep the order they were sent in. After five messages
+from people in a row, the oldest waiting entry that can start gets the next turn.
+
+A `/followup` message keeps its place in the queue and does not move ahead of waiting
+background results, so a normal message you send later can run before it.
+
 Messages from channels using durable ingress admission, including Discord and Telegram, keep separate followup turns: `collect` behaves like `followup` there. Each message owns an exclusive admission lifecycle so one source cannot commit before another rejects a combined turn. Compatible Gateway `chat.send` inputs use non-exclusive lifecycles and can still collect.
 
 Slack’s [inbound debounce](/concepts/messages#inbound-debouncing) still combines compatible messages before they enter the reply queue when enabled. An explicit queue mode overrides the Slack DM default.
