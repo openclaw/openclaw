@@ -220,7 +220,7 @@ patchedDependencies:
   '@novnc/novnc@1.7.0': bfde0e1bda172da3525f9f5014d85ad28073325b74f09609084598a65d2f412d
   '@shinyoshiaki/binary-data@0.6.1': 231e04c1ca6a2f66dda30dfe23c1178d2df9fbc2161d9eac7689e3a751a85a9b
   acorn@8.19.0: 2abf815a7e66bb39548d0a14081a6fde06f22eb1f6b5bd5f242d4c11a66db77a
-  baileys@7.0.0-rc14: efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a
+  baileys@7.0.0-rc14: 4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069
   chrome-devtools-mcp@1.12.0: f9f9c0151fd89225cbb58dea8b62f2b6b9a892ee02ab0115f5479314b84d2d44
   ghostty-web@0.4.0: 69079832f150d9a2d8a1419682027cfbda833cd9c98ef77e80e8d2b5aae68a40
   matrix-js-sdk@44.0.0: 823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48
@@ -545,7 +545,7 @@ importers:
         version: 21.2.0
       baileys:
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a)(audio-decode@3.12.0)(supports-color@10.2.2)
+        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
       entities:
         specifier: 9.0.0
         version: 9.0.0
@@ -655,6 +655,24 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(patch_hash=940c5f800b7a10692ce4d96a6762db9cc9651b37817ed9aa26e8a8f488f9ba64)(@opentelemetry/api@1.9.1)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.2)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(jsdom@30.1.3(@noble/hashes@2.4.0))(vite@8.3.7(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
     optionalDependencies:
+      '@openclaw/beam-clean-darwin-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-darwin-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-x64':
+        specifier: 0.3.2
+        version: 0.3.2
       sqlite-vec:
         specifier: 0.1.9
         version: 0.1.9
@@ -855,6 +873,25 @@ importers:
       '@openclaw/plugin-sdk':
         specifier: workspace:*
         version: link:../../packages/plugin-sdk
+    optionalDependencies:
+      '@openclaw/beam-clean-darwin-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-darwin-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-linux-x64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-arm64':
+        specifier: 0.3.2
+        version: 0.3.2
+      '@openclaw/beam-clean-win32-x64':
+        specifier: 0.3.2
+        version: 0.3.2
 
   extensions/bifrost:
     devDependencies:
@@ -2748,7 +2785,7 @@ importers:
         version: 3.12.0
       baileys:
         specifier: 7.0.0-rc14
-        version: 7.0.0-rc14(patch_hash=efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a)(audio-decode@3.12.0)(supports-color@10.2.2)
+        version: 7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2)
       solid-js:
         specifier: 2.0.5
         version: 2.0.5
@@ -5169,6 +5206,42 @@ packages:
     engines: {node: '>=16'}
     cpu: [x64]
     os: [win32]
+
+  '@openclaw/beam-clean-darwin-arm64@0.3.2':
+    resolution: {integrity: sha512-oCG1ER6ONrIiqhfVBcG9cPB2INzJemhJCZnlkLUMWTVnmKPQoFWW2jsQ6191Rz3BrQ2tkxmsc0eO7OFdo0EMuA==}
+    cpu: [arm64]
+    os: [darwin]
+    hasBin: true
+
+  '@openclaw/beam-clean-darwin-x64@0.3.2':
+    resolution: {integrity: sha512-0u/srmOoGA47YTF9dwVJdxTED2iyUiuPwCdUSj9TjNpXA8GQkUtSWkdT2GOfWiqTnClpajR9WNPJCuv8sxZbLw==}
+    cpu: [x64]
+    os: [darwin]
+    hasBin: true
+
+  '@openclaw/beam-clean-linux-arm64@0.3.2':
+    resolution: {integrity: sha512-V1twBgMCsAj18/aK1ZXDiR4rgCyFF8bwD+psMC065CUlB5qoVbu31O8L4VYn1Y9k+SyRg7V0s2iDD7wuQLTxYA==}
+    cpu: [arm64]
+    os: [linux]
+    hasBin: true
+
+  '@openclaw/beam-clean-linux-x64@0.3.2':
+    resolution: {integrity: sha512-lMhVVjD5QzmUorSl9QEKCw2AVaS+b4jhBqrIuNxG4jNkNA2U4HI3X+n9Js0HH2LOaPKvi4us+qDVW8TwY+tfQw==}
+    cpu: [x64]
+    os: [linux]
+    hasBin: true
+
+  '@openclaw/beam-clean-win32-arm64@0.3.2':
+    resolution: {integrity: sha512-vHvYrQuf003Oxycbue9iPQV3YABSix7l7F1WqtOTQRA5h8pfdf/NUUswc+eFygPooYwjRTLDR4jzTtO6D+agoQ==}
+    cpu: [arm64]
+    os: [win32]
+    hasBin: true
+
+  '@openclaw/beam-clean-win32-x64@0.3.2':
+    resolution: {integrity: sha512-WsfeFMdpoMPNRHEV7QP7GBiXa+4aDm/lKqPywzTKzOU/DugaYfgGwT3+fLDSOSSiNf6YswVdMe5iTdQrjoHv+w==}
+    cpu: [x64]
+    os: [win32]
+    hasBin: true
 
   '@openclaw/crabline@0.2.4':
     resolution: {integrity: sha512-R1bRSoAJA2MD+rtSMbF7ecRPhbjRa+HVB20APqgRjeR/+EPpX64d2jsiH/78PDdOWeQyth4LuCkpO53/e9LcHg==}
@@ -13288,6 +13361,24 @@ snapshots:
   '@openai/codex@0.179.0-win32-x64':
     optional: true
 
+  '@openclaw/beam-clean-darwin-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-darwin-x64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-linux-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-linux-x64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-win32-arm64@0.3.2':
+    optional: true
+
+  '@openclaw/beam-clean-win32-x64@0.3.2':
+    optional: true
+
   '@openclaw/crabline@0.2.4':
     dependencies:
       '@types/node': 22.20.7
@@ -15314,7 +15405,7 @@ snapshots:
 
   bail@2.0.2: {}
 
-  baileys@7.0.0-rc14(patch_hash=efd7d43463b1f7d50a7db35972c44f336e6913cc9373d1420b65cd131bea413a)(audio-decode@3.12.0)(supports-color@10.2.2):
+  baileys@7.0.0-rc14(patch_hash=4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069)(audio-decode@3.12.0)(supports-color@10.2.2):
     dependencies:
       '@cacheable/node-cache': 1.7.6
       '@hapi/boom': 9.1.4

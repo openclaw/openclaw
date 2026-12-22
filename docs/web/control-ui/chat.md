@@ -77,7 +77,7 @@ Select **+** beside the composer for attachments and session capabilities. Chat 
 
 #### Compress to fit
 
-When a video exceeds the attachment limit or remaining batch budget, select **Compress to fit** to prepare a smaller copy on your device. Nothing uploads until you send. The copy keeps the displayed orientation, limits the longest edge to 1920 pixels and the frame rate to 30 fps, and must fit the per-file and batch limits. The original file is never changed. On failure, the card offers **Retry compression**; removing the file cancels preparation. If it still fails, trim the video, choose a smaller file, or try another browser.
+For videos exceeding either limit, choose **Compress to fit**. The local copy preserves orientation, capped at 1920 pixels on the longest edge and 30 fps. File and remaining batch limits apply. Nothing uploads until you send. Remove the file to cancel. If **Retry compression** fails, trim the video, choose a smaller file or switch browsers.
 
 #### Video preparation compatibility
 
@@ -280,7 +280,7 @@ Include a short `accTitle` and a plain-language `accDescr` (one-line `accDescr: 
 
 Click the diagram, or press **Enter** or **Space**, to open the zoomable viewer. **Diagram options** switches to source or **Expand diagram**; the copy button copies the Mermaid source. Diagrams are rendered by Pele, so layout can differ from Mermaid.js. Rendering starts when the fence closes. Invalid or overly complex diagrams keep their source with an error. Diagram source cannot run scripts, load external images, or add CSS.
 
-If the renderer fails to load or times out, reload the dashboard and check proxy authentication. The page fetches `assets/pele.min-*.js` and `assets/frame-*.js` with its normal cookies, including under `gateway.controlUi.basePath`; check the browser Network panel for those requests being blocked or redirected to a login page. With a custom `gateway.controlUi.root` or dev server whose `index.html` does not declare the renderer script hashes, the scripts load from an isolated frame without `SameSite=Lax` or `SameSite=Strict` cookies, so a cookie-authenticated proxy must allow those two static assets without cookies.
+For renderer failures or timeouts, reload and check proxy authentication. Check the Network panel for blocked requests or login redirects on `assets/pele.min-*.js` and `assets/frame-*.js`. Both normally use page cookies, including under `gateway.controlUi.basePath`. If a custom `gateway.controlUi.root` or dev server omits renderer hashes from `index.html`, an isolated frame loads both without `SameSite=Lax` or `SameSite=Strict` cookies. Allow cookie-free access to those two assets.
 
 <a id="source-previews-and-copying-code" />
 

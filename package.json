@@ -2632,6 +2632,12 @@
     "vitest": "5.1.2"
   },
   "optionalDependencies": {
+    "@openclaw/beam-clean-darwin-arm64": "0.3.2",
+    "@openclaw/beam-clean-darwin-x64": "0.3.2",
+    "@openclaw/beam-clean-linux-arm64": "0.3.2",
+    "@openclaw/beam-clean-linux-x64": "0.3.2",
+    "@openclaw/beam-clean-win32-arm64": "0.3.2",
+    "@openclaw/beam-clean-win32-x64": "0.3.2",
     "sqlite-vec": "0.1.9"
   },
   "engines": {
