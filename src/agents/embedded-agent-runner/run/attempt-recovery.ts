@@ -71,6 +71,9 @@ import {
 } from "./superseded-runtime-recovery.js";
 import { isEmbeddedRunTerminalInterrupted, isEmbeddedRunTimeoutFinal } from "./terminal-outcome.js";
 
+const MAX_SILENT_MODEL_RETRIES = 2;
+const MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK = 1;
+
 export type SettledToolContinuation = "same_model" | "model_fallback";
 
 type PreparedRuntime = Awaited<ReturnType<typeof prepareEmbeddedRunRuntime>>;
@@ -252,13 +255,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     !runtime.pluginHarnessOwnsTransport &&
     !promptError &&
     canContinueSettledTranscript(attempt, settledEvidence, allowSettledAsync);
+  const modelWentSilent =
+    idleTimedOut &&
+    !externalAbort &&
+    !terminalState.signalOwnedInterruption &&
+    !timedOutDuringCompaction &&
+    !timedOutDuringToolExecution &&
+    !isEmbeddedRunTimeoutFinal(attempt);
   const canRetryPrompt =
     !attempt.yieldDetected &&
     !attempt.clientToolCalls &&
     (!promptError || promptErrorSource === "prompt");
   const canContinueToolResults =
     !runtime.pluginHarnessOwnsTransport &&
-    !terminalInterrupted &&
+    (!terminalInterrupted || modelWentSilent) &&
     canRetryPrompt &&
     toolsAllowContinuation;
   const canRecoverSettledToolResults =
@@ -569,6 +579,11 @@ export async function recoverEmbeddedRunAttempt(input: {
         ? resolveRetryAfterMs(retryMessage, Date.now(), promptError)
         : assistantSignal?.retryAfterMs,
       maxRetryDelayMs: attempt.providerRetryMaxDelayMs,
+      defaultMaxRetries: !idleTimedOut
+        ? undefined
+        : runInput.fallbackConfigured
+          ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
+          : MAX_SILENT_MODEL_RETRIES,
       failoverEligible: currentAttemptReplaySafe,
       connectionFailureReplaySafe:
         isConnectionFailureCode(retryCode) &&
@@ -686,19 +701,20 @@ export async function recoverEmbeddedRunAttempt(input: {
     runInput.fallbackConfigured &&
     params.isFinalFallbackAttempt === false &&
     runContext !== undefined;
-  const quotaHandoff =
-    canFallback && (failureReason === "rate_limit" || failureReason === "billing");
+  const modelHandoff =
+    canFallback &&
+    (failureReason === "rate_limit" || failureReason === "billing" || modelWentSilent);
   if (
     !currentAttemptReplaySafe ||
     !attempt.replayMetadata.replaySafe ||
-    (quotaHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
+    (modelHandoff && settledRunTools && canContinueTranscript && canContinueToolResults)
   ) {
     const canRepairCurrentStep =
       currentAttemptReplaySafe &&
       failureReason !== "rate_limit" &&
       (Boolean(promptError) || attemptAssistant?.stopReason === "error");
     const canRecoverRejection =
-      quotaHandoff ||
+      modelHandoff ||
       (!promptError &&
         (failureReason === "auth" || failureReason === "billing") &&
         (canFallback || Boolean(runtime.lastProfileId || runtime.runtimeAuthState)));
@@ -738,7 +754,7 @@ export async function recoverEmbeddedRunAttempt(input: {
       });
     }
     recordRecoveryDecision("accepted", "settled_tools_fallback");
-    if (!promptError) {
+    if (!promptError || (modelWentSilent && canFallback)) {
       return {
         action: "proceed",
         settledToolContinuation: canFallback ? "model_fallback" : "same_model",

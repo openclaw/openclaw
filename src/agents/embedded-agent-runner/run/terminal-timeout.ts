@@ -8,6 +8,7 @@ import { formatDurationHuman } from "../../../infra/format-time/format-duration.
 import { ERROR_DETAILS_SEPARATOR } from "../../../shared/provider-run-failure-presentation.js";
 import { projectAgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
 import { hasMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
+import { log } from "../logger.js";
 import type { EmbeddedAgentRunResult } from "../types.js";
 import { copyAttemptDeliveryState } from "./attempt-delivery-state.js";
 import {
@@ -70,13 +71,21 @@ export function resolveEmbeddedRunTerminalTimeout(input: {
         ? "This request timed out. Check what already happened before trying again."
         : "Context compaction timed out before a response was generated. Please try again."
       : idleTimedOut
-        ? "The model did not produce a response before the model idle timeout. " +
-          "Please try again, or increase `models.providers.<id>.timeoutSeconds` for slow local or self-hosted providers. " +
-          "If `agents.defaults.timeoutSeconds` or a run-specific timeout is lower, raise that ceiling too; provider timeouts cannot extend a model attempt budget."
-        : "Request timed out before a response was generated: the run reached its " +
-          `${formatDurationHuman(input.runParams.timeoutMs)} limit. Please try again, or raise the limit ` +
-          "with `--timeout <seconds>` for `openclaw agent`, or `agents.defaults.timeoutSeconds` in your config.";
+        ? "The AI model stopped responding, so this reply was not finished."
+        : "Request timed out before a response was generated.";
   const timeoutText = input.attempt.promptTimeoutOutcome?.message?.trim() || defaultTimeoutText;
+  if (
+    timeoutText === defaultTimeoutText &&
+    !timedOutDuringToolExecution &&
+    !timedOutDuringCompaction
+  ) {
+    const runLimit = formatDurationHuman(input.runParams.timeoutMs);
+    log.warn(
+      idleTimedOut
+        ? `model idle timeout ended the run (run limit ${runLimit}); for slow providers raise models.providers.<id>.timeoutSeconds, within agents.defaults.timeoutSeconds or the run-specific timeout`
+        : `run reached its ${runLimit} limit before a response; raise --timeout <seconds> for openclaw agent, or agents.defaults.timeoutSeconds`,
+    );
+  }
   const payload = { text: timeoutText, isError: true };
   const detail = timeoutText.split(ERROR_DETAILS_SEPARATOR)[1];
   if (detail) {

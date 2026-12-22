@@ -361,6 +361,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       code?: string;
       retryAfterMs?: number;
       maxRetryDelayMs?: number;
+      defaultMaxRetries?: number;
       failoverEligible?: boolean;
       connectionFailureReplaySafe?: boolean;
       onRetry?: (status: {
@@ -466,7 +467,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
         !preparedRuntime.snapshot().pluginHarnessOwnsTransport;
       const retryBudget = Math.min(
         connectionFallback ? CONNECTION_FALLBACK_MAX_RETRIES : Infinity,
-        transientRetryBudget ?? (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
+        transientRetryBudget ??
+          retry.defaultMaxRetries ??
+          (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
         retries.rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,
         retries.sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
         retry.retryDelaysMs?.length ?? Infinity,

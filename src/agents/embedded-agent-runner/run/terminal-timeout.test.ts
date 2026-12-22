@@ -8,6 +8,7 @@ import {
   buildEmbeddedRunnerAssistant,
   makeEmbeddedRunnerAttempt,
 } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { log } from "../logger.js";
 import { buildRunEntryTerminal, resolveRunEntryTerminalOutcome } from "../run-entry-terminal.js";
 import { createUsageAccumulator, type UsageAccumulator } from "../usage-accumulator.js";
 import {
@@ -282,15 +283,21 @@ it("reports the run tool summary in timeout metadata", async () => {
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
 });
 
-it("names the run limit that fired and how to raise it", async () => {
-  const { result } = await resolveTerminal({
-    terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true },
-  });
-  const text = result.payloads?.find((payload) => payload.isError)?.text ?? "";
-  expect(text).toContain("reached its 1s limit");
-  expect(text).toContain("`--timeout <seconds>`");
-  expect(text).toContain("`agents.defaults.timeoutSeconds`");
-});
+it.each([
+  ["idle", "The AI model stopped responding, so this reply was not finished.", "timeoutSeconds"],
+  ["run_budget", "Request timed out before a response was generated.", "reached its 1s limit"],
+] as const)(
+  "keeps %s timeout settings in the log, not the reply",
+  async (source, text, operatorDetail) => {
+    const warn = vi.spyOn(log, "warn");
+    const { result } = await resolveTerminal({
+      terminal: { kind: "timeout", phase: "prompt", source, aborted: true },
+    });
+    expect(result.payloads?.find((payload) => payload.isError)?.text).toBe(text);
+    expect(result.meta.error?.message).toBe(text);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining(operatorDetail));
+  },
+);
 
 it("keeps an external cancellation during compaction distinct from a timeout", async () => {
   const text = "Completed answer must not escape an external cancellation.";

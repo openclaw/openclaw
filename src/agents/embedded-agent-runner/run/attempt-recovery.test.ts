@@ -853,6 +853,71 @@ describe("recoverEmbeddedRunAttempt", () => {
     });
   });
 
+  describe("silent model after settled tool work", () => {
+    const runId = "run:transport-drop";
+    const silent = {
+      terminal: {
+        kind: "timeout",
+        phase: "prompt",
+        source: "idle",
+        aborted: true,
+        failure: {
+          source: "prompt",
+          error: Object.assign(new Error("LLM idle timeout (2s): no response from model"), {
+            name: "AbortError",
+          }),
+        },
+      },
+      content: [],
+      diagnostics: [],
+      fallbackConfigured: true,
+      isFinalFallbackAttempt: false,
+    } satisfies TransportDropScenario;
+    beforeEach(() => registerAgentRunContext(runId, {}));
+    afterEach(() => clearAgentRunContext(runId));
+
+    it("retries once, then hands the settled transcript to the next model", async () => {
+      const fixture = await recoverAfterTransportDrop(silent);
+      expect(fixture.recovery.action).toBe("retry");
+      fixture.recovery = await fixture.recover();
+      expect(fixture.recovery).toEqual({
+        action: "proceed",
+        settledToolContinuation: "model_fallback",
+      });
+      expect(fixture.failoverRetryController.transientRetryCount).toBe(1);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toEqual({ unsettledTail: true });
+      await expect(handleAssistantFailureAfterRecovery(fixture)).rejects.toMatchObject({
+        name: "FailoverError",
+        reason: "timeout",
+      });
+    });
+
+    it.each<[string, Partial<TransportDropScenario>, number]>([
+      ["no fallback", { fallbackConfigured: false, isFinalFallbackAttempt: undefined }, 3],
+      ["the last fallback", { isFinalFallbackAttempt: true }, 2],
+      ["an explicit retry count", { providerRetryMaxRetries: 4 }, 5],
+    ])("bounds requests with %s", async (_name, scenario, requests) => {
+      expect((await countRequests({ ...silent, ...scenario })).requests).toBe(requests);
+    });
+
+    it.each<[string, TransportDropScenario]>([
+      ...unsettledBatches,
+      [
+        "a tool timed out",
+        { terminal: { kind: "timeout", phase: "tool_execution", source: "idle", aborted: true } },
+      ],
+      [
+        "the run budget is spent",
+        { terminal: { kind: "timeout", phase: "prompt", source: "run_budget", aborted: true } },
+      ],
+      ["the user stopped the run", { terminal: { kind: "aborted", source: "external" } }],
+    ])("does not hand off when %s", async (_name, scenario) => {
+      const fixture = await recoverAfterTransportDrop({ ...silent, ...scenario });
+      expectNoContinuation(fixture);
+      expect(getAgentRunContext(runId)?.transcriptContinuation).toBeUndefined();
+    });
+  });
+
   it("surfaces over-cap rate limits after tool work without replay or rotation", async () => {
     const fixture = await recoverAfterTransportDrop({
       errorMessage: "429 rate_limit_exceeded; Retry-After: 9897",
