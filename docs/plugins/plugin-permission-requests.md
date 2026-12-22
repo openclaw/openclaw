@@ -165,9 +165,10 @@ If the hook also returns `params`, OpenClaw applies those overrides only after
 approval. A lower-priority hook can still block the call, but cannot rewrite the
 parameters under approval.
 
-`allowedDecisions` limits the buttons and commands shown to the user. The
-Gateway rejects a decision the request did not offer and lists the valid choices.
-The request stays pending so you can answer it again before it expires.
+`allowedDecisions` limits the buttons and commands shown to the user. If you
+send `allow-always` when the request does not offer it, the Gateway rejects
+that reply and lists the valid choices. You can still answer the same request
+before it expires.
 
 ## Route approval prompts
 

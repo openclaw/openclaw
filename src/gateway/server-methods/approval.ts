@@ -437,7 +437,9 @@ export function createApprovalHandlers(
           requestedDecision,
           record.presentation.allowedDecisions,
         );
-        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, { details: error.details });
+        respondError(respond, ErrorCodes.INVALID_REQUEST, error.message, {
+          details: error.details,
+        });
         return;
       }
       const forceMalformedDeny = !validParams || !kindMatches || !decisionAllowed;
