@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-outcome.types.js";
 import { decodeRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
@@ -22,7 +23,8 @@ import {
   resolveCommittedPendingInputRequestHash,
   resolvePendingInputReplayRequest,
   matchesSessionPendingInputRequest,
-  type PendingInputRequest,
+  sourceTurnMediaRequestHash,
+  type PendingInputStageOptions,
 } from "./session-accessor.pending-input-request.js";
 import {
   prepareCurrentSessionPendingInputDedupeRecovery,
@@ -48,11 +50,7 @@ import {
   runWithSessionActorStorage,
 } from "./session-actor-storage-binding.js";
 import { getSessionInputActor } from "./session-input-actor.js";
-import type { SessionInputLifecycleAdmission } from "./session-input-lifecycle.js";
-import {
-  withCurrentPendingInputAuthority,
-  type SessionPendingInputAuthority,
-} from "./session-pending-input-authority.js";
+import { withCurrentPendingInputAuthority } from "./session-pending-input-authority.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
   bindPendingInputMentionInvitation,
@@ -68,10 +66,7 @@ import {
   parseSessionPendingInputMessage,
 } from "./session-pending-input-value.js";
 import type { PreparedSessionMentionInvitation } from "./session-sharing-authority.types.js";
-import {
-  runWithSessionSourceScope,
-  type SessionSourceAssertion,
-} from "./session-source-authority.js";
+import { runWithSessionSourceScope } from "./session-source-authority.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
@@ -113,7 +108,7 @@ function ownerReceipt(
   owner: SessionPendingInputOwner,
   queuedReplay?: true,
 ): SessionPendingInputReceipt {
-  const message = parseSessionPendingInputMessage(owner.messageJson);
+  const message = parseSessionPendingInputMessage(owner.messageJson, owner.redeliveredMedia);
   owner.requesterOrigin ??= decodeRequesterOrigin(message["__openclaw"]?.requesterOrigin);
   const receipt: SessionPendingInputReceipt = {
     get state() {
@@ -203,6 +198,7 @@ export function bindSessionPendingInputSources(
   const aggregateInputId = randomUUID();
   const aggregateOwner: SessionPendingInputOwner = {
     ...first,
+    redeliveredMedia: undefined,
     // Source owners release their admission closures when settlement completes.
     assertCurrent: assertSessionPendingInputLifetimeCurrent.bind(undefined, first),
     assertMentionInvitationCurrent: undefined,
@@ -227,26 +223,6 @@ export function bindSessionPendingInputSources(
   };
   return aggregate;
 }
-
-type PendingInputStageOptions = PendingInputRequest & {
-  lifecycleAdmission?: SessionInputLifecycleAdmission;
-  onCommitted?: (receipt: SessionPendingInputReceipt) => void;
-  authority?: SessionPendingInputAuthority;
-  recoverySource?: SessionPendingInputOwner["recoverySource"];
-  trackCompletion?: boolean;
-  /** A current explicit operation may retry its cancelled, unconsumed input. */
-  retryCancelled?: boolean;
-  /**
-   * Durable channel redelivery mints a new run for the same source turn. It may
-   * reopen only its own byte-identical attempt that was cancelled before consumption.
-   */
-  reclaimCancelledSourceTurn?: boolean;
-  assertCurrent: () => void;
-  /** Fresh source acceptance only; recorded pending and transcript inputs keep their prior consent. */
-  assertFreshInputCurrent?: SessionSourceAssertion;
-  assertAdmittedCurrent?: () => void;
-  assertCompletionCurrent?: () => void;
-};
 
 /** Accept durable input without changing the active transcript or scheduling execution. */
 export function stageSessionPendingInput(
@@ -384,15 +360,37 @@ async function stagePreparedPendingInput(
         );
       }
     };
-    // A channel retry after a pre-consumption failure carries a fresh run ID. Without
-    // reopening that dead attempt, every redelivery conflicts until ingress gives up.
-    const reclaimsCancelledSourceTurn =
+    const cancelledSourceTurn =
       options.reclaimCancelledSourceTurn === true &&
       !previous &&
       existing?.state === "cancelled" &&
-      existing.consumed_event_id == null &&
-      existing.request_hash === requestHash &&
-      !isSessionPendingInputRetiredByUser(existing.message_json);
+      !isSessionPendingInputRetiredByUser(existing.message_json) &&
+      existing.consumed_event_id == null
+        ? existing
+        : undefined;
+    let redeliveredMedia: SessionPendingInputOwner["redeliveredMedia"];
+    if (
+      options.reclaimCancelledSourceTurn &&
+      options.sourceMedia &&
+      !options.requestFingerprint &&
+      !previous &&
+      (fresh ||
+        cancelledSourceTurn ||
+        (existing?.run_id === options.runId &&
+          isDeepStrictEqual(
+            parseSessionPendingInputMessage(existing.message_json)["__openclaw"]?.media,
+            message["__openclaw"]?.media,
+          )))
+    ) {
+      const sourceHash = sourceTurnMediaRequestHash(message, options.sourceMedia.identities);
+      if (fresh || sourceHash === existing?.request_hash) {
+        requestHash = sourceHash;
+        if (cancelledSourceTurn) {
+          redeliveredMedia = options.sourceMedia.locations;
+        }
+      }
+    }
+    const reclaimsCancelledSourceTurn = cancelledSourceTurn?.request_hash === requestHash;
     const reopensCancelled =
       existing?.state === "cancelled" &&
       (options.retryCancelled === true || reclaimsCancelledSourceTurn);
@@ -660,6 +658,7 @@ async function stagePreparedPendingInput(
               inputId: staged.input_id,
               transcriptInputId: staged.input_id,
               messageJson: staged.message_json,
+              redeliveredMedia,
               assertCurrent: () => {
                 store.assertCurrent();
                 assertAdmittedCurrent();

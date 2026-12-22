@@ -43,9 +43,24 @@ export async function stageUserTurnPendingInput(
     storageTarget ?? (await resolveSessionTranscriptRuntimeTarget(target, config));
   phase.mark("persist.stage.custody");
   try {
+    const media = options.message["__openclaw"]?.media;
+    const sourceMedia =
+      options.reclaimCancelledSourceTurn &&
+      !options.requestFingerprint &&
+      Array.isArray(media) &&
+      media.length
+        ? await (
+            await import("../media/inbound-media-identity.js")
+          ).identifyInboundMedia(media, target.cwd)
+        : undefined;
     return await stageSessionPendingInput(
       { ...target, ...runtimeTarget },
-      { ...stageOptions, assertFreshInputCurrent: recorder.assertOriginalInputCommit, config },
+      {
+        ...stageOptions,
+        sourceMedia,
+        assertFreshInputCurrent: recorder.assertOriginalInputCommit,
+        config,
+      },
     );
   } catch (error) {
     return retainUncertainInputMedia(recorder, error);

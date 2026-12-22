@@ -3,12 +3,40 @@ import type { AgentRunTerminalOutcome } from "../../agents/agent-run-terminal-ou
 import { MAX_PAYLOAD_BYTES } from "../../gateway/payload-limits.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcript.types.js";
 import type { SessionPendingInputReceipt } from "./session-history-read.types.js";
-import type { SessionPendingInput, SessionPendingInputRow } from "./session-pending-input.types.js";
+import type {
+  SessionPendingInput,
+  SessionPendingInputRow,
+  SessionPendingInputWorkerFacts,
+} from "./session-pending-input.types.js";
 
-export function parseSessionPendingInputMessage(messageJson: string): PersistedUserTurnMessage {
+export function parseSessionPendingInputMessage(
+  messageJson: string,
+  locations?: SessionPendingInputWorkerFacts["redeliveredMedia"],
+): PersistedUserTurnMessage {
   const value: unknown = JSON.parse(messageJson);
   if (asOptionalRecord(value)?.role !== "user") {
     throw new Error("Pending input has an invalid persisted user message");
+  }
+  if (locations) {
+    const media = asOptionalRecord(asOptionalRecord(value)?.["__openclaw"])?.media;
+    if (!Array.isArray(media) || media.length !== locations.length) {
+      throw new Error("Pending input media changed before redelivery");
+    }
+    for (const [index, location] of locations.entries()) {
+      if (!location) {
+        continue;
+      }
+      const fact = asOptionalRecord(media[index]);
+      if (!fact || typeof fact.path !== "string") {
+        throw new Error("Pending input media is missing before redelivery");
+      }
+      fact.path = location.path;
+      if (location.url === undefined) {
+        delete fact.url;
+      } else {
+        fact.url = location.url;
+      }
+    }
   }
   // SAFETY: only typed admission writes this JSON; parsing preserves its canonical message shape.
   return value as PersistedUserTurnMessage;

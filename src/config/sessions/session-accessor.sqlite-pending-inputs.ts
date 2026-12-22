@@ -17,6 +17,10 @@ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasSessionPendingInputsSchema } from "../../state/openclaw-agent-pending-inputs-schema.js";
+import {
+  readSessionInputCompletion,
+  type SessionInputCompletionScope,
+} from "./session-accessor.sqlite-input-completion.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { MAX_SESSION_ACTOR_COMPLETIONS } from "./session-actor-hydration.types.js";
 import { runWithSessionActorStorage } from "./session-actor-storage-binding.js";
@@ -43,7 +47,6 @@ import type {
   SessionPendingInputWorkerFacts,
   SessionPendingInputWorkerReceipt,
   SessionPendingInputAppend,
-  SessionInputCompletion,
 } from "./session-pending-input.types.js";
 
 type PendingInputDatabase = Pick<OpenClawAgentDatabase, "db" | "path">;
@@ -291,6 +294,24 @@ export function hasRegisteredSessionPendingInputOwner(
   );
 }
 
+export function projectLivePendingInputMedia(
+  databasePath: string,
+  row: SessionPendingInputRow,
+): SessionPendingInputRow {
+  const owner = owners.live.get(row.input_id);
+  if (
+    row.state !== "queued" ||
+    !owner?.redeliveredMedia ||
+    owner.consumed ||
+    owner.messageJson !== row.message_json ||
+    !hasRegisteredSessionPendingInputOwner(databasePath, row)
+  ) {
+    return row;
+  }
+  const message = parseSessionPendingInputMessage(row.message_json, owner.redeliveredMedia);
+  return { ...row, message_json: JSON.stringify(message) };
+}
+
 /** Durable queued text is visible only while its ordinary input owner is live. */
 export function listLiveSessionPendingInputs(
   databasePath: string,
@@ -324,34 +345,7 @@ export function preserveSessionQueuedInputOwnersForRestart(inputIds: readonly st
   }
 }
 
-type SessionInputCompletionScope = Pick<ResolvedTranscriptScope, "sessionId" | "sessionKey"> & {
-  idempotencyKey: string;
-};
-
-export function readSessionInputCompletion(
-  database: PendingInputDatabase,
-  scope: SessionInputCompletionScope,
-): SessionInputCompletion | undefined {
-  const actor = readSessionActorTransactionState(database, scope);
-  let row = actor?.completions.get(scope.idempotencyKey);
-  if (!row && !actor?.completionsComplete) {
-    row = executeSqliteQueryTakeFirstSync(
-      database.db,
-      getSessionKysely(database.db)
-        .selectFrom("session_input_completions")
-        .selectAll()
-        .where("session_key", "=", scope.sessionKey)
-        .where("session_id", "=", scope.sessionId)
-        .where("idempotency_key", "=", scope.idempotencyKey),
-    );
-  }
-  if (!row) {
-    return undefined;
-  }
-  // SAFETY: only writeSessionInputCompletion writes this feature-owned table with typed terminal outcomes.
-  const outcome = JSON.parse(row.outcome_json) as AgentRunTerminalOutcome;
-  return { ...row, outcome };
-}
+export { readSessionInputCompletion };
 
 /** The caller holds the write transaction and has revalidated the exact live admission owner. */
 export function writeSessionInputCompletion(
@@ -635,7 +629,7 @@ export function resolveSessionPendingInputAppend(
     }
     return {
       inputId: transcriptInputId,
-      message: parseSessionPendingInputMessage(owner.messageJson),
+      message: parseSessionPendingInputMessage(owner.messageJson, owner.redeliveredMedia),
       alreadyPromoted,
       ...(!alreadyPromoted
         ? {
@@ -655,7 +649,10 @@ export function resolveSessionPendingInputAppend(
   }
   return {
     inputId: transcriptInputId,
-    message: parseSessionPendingInputMessage(row?.message_json ?? owner.messageJson),
+    message: parseSessionPendingInputMessage(
+      row?.message_json ?? owner.messageJson,
+      owner.redeliveredMedia,
+    ),
     alreadyPromoted: !row,
     ...(row && owner.mentionInvitation ? { mentionInvitations: [owner.mentionInvitation] } : {}),
     ...(!row && stageRelocation ? { stageRelocation } : {}),

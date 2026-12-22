@@ -1,0 +1,342 @@
+import { readFile, unlink, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createQueueTestRun } from "../../auto-reply/reply/queue.test-helpers.js";
+import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/queue/envelope.js";
+import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
+import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
+import type { MsgContext } from "../../auto-reply/templating.js";
+import { readChatPendingInputs } from "../../gateway/server-methods/chat-pending-inputs.js";
+import type { MediaFact } from "../../media/media-facts.js";
+import { getMediaDir } from "../../media/store-path.js";
+import { saveMediaBuffer } from "../../media/store.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  closeOpenClawAgentDatabasesForTest,
+  openOpenClawAgentDatabase,
+} from "../../state/openclaw-agent-db.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../runtime-snapshot.js";
+import {
+  listSessionPendingInputs,
+  loadTranscriptEvents,
+  upsertSessionEntryCore,
+} from "./session-accessor.js";
+import { resolveSqliteScope, toDatabaseOptions } from "./session-accessor.sqlite-scope.js";
+import { useTempSessionsFixture } from "./test-helpers.js";
+
+const transcriptFault = useSqliteWorkerFault([
+  {
+    match: /^insert into transcript_events\b/u,
+    exitOnMatch: 1,
+  },
+]);
+const fixture = useTempSessionsFixture("pending-input-redelivery-");
+const sessionId = "redelivery-session";
+let provider: string;
+const scope = () => ({
+  agentId: "main",
+  sessionKey: `agent:main:${provider}:direct:111`,
+  sessionId,
+  storePath: fixture.storePath(),
+});
+const storedRow = () =>
+  openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope())))
+    .db.prepare(
+      "SELECT input_id, run_id, state, consumed_event_id, request_hash, message_json FROM session_pending_inputs",
+    )
+    .get();
+const download = async (bytes = "jpeg", stage = true) => {
+  const saved = await saveMediaBuffer(
+    Buffer.from(bytes),
+    "image/jpeg",
+    "inbound",
+    undefined,
+    "holiday.jpg",
+  );
+  const fact = {
+    path: saved.path,
+    url: saved.path,
+    contentType: "image/jpeg",
+    fileName: "holiday.jpg",
+    sizeBytes: 4,
+  };
+  const ctx: MsgContext = { Provider: provider, media: [fact] };
+  if (stage) {
+    await stageSandboxMedia({
+      ctx,
+      sessionCtx: ctx,
+      cfg: {},
+      agentId: "main",
+      sessionKey: scope().sessionKey,
+      workspaceDir: path.resolve(fixture.sessionsDir(), "../../../workspace"),
+    });
+    expect(ctx.media?.[0]?.path).not.toBe(saved.path);
+  }
+  return {
+    fact: ctx.media![0]!,
+    remove: async () => {
+      await unlink(saved.path);
+      if (stage) {
+        await unlink(ctx.media![0]!.path!);
+      }
+    },
+  };
+};
+
+beforeEach(async () => {
+  provider = "telegram";
+  const stateDir = path.resolve(fixture.sessionsDir(), "../../..");
+  vi.stubEnv("OPENCLAW_HOME", stateDir);
+  vi.stubEnv("OPENCLAW_STATE_DIR", undefined);
+  vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(stateDir, "config", "openclaw.json"));
+  expect(getMediaDir()).toBe(path.join(stateDir, "config", "media"));
+  setRuntimeConfigSnapshot({ session: { store: fixture.storePath() } });
+  await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
+});
+afterEach(async () => {
+  await closeOpenClawAgentDatabasesAsync();
+  closeOpenClawAgentDatabasesForTest();
+  clearRuntimeConfigSnapshot();
+  vi.unstubAllEnvs();
+});
+
+// Mirrors get-reply-run-execute for a durable channel turn; each delivery mints a run.
+const attempt = (
+  runId: string,
+  media?: MediaFact[],
+  text = "what is in this photo?",
+  reclaimCancelledSourceTurn = true,
+  messageId = "42",
+) => {
+  const recorder = createUserTurnTranscriptRecorder({
+    reclaimCancelledSourceTurn,
+    target: () => ({
+      ...scope(),
+      cwd: path.resolve(fixture.sessionsDir(), "../../../workspace"),
+      sessionEntry: { sessionId, updatedAt: 1 },
+    }),
+    input: {
+      text,
+      idempotencyKey: buildChannelSourceTurnId({
+        provider,
+        conversationId: "111",
+        messageId,
+      }),
+      media,
+    },
+  });
+  return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
+};
+async function settleUserTurnPendingInput(
+  recorder: ReturnType<typeof createUserTurnTranscriptRecorder>,
+) {
+  recorder.finishPendingInput?.("cancelled");
+  await recorder.waitForPendingInputSettlement?.();
+}
+
+const failFirstAppend = async (media?: MediaFact[], endCause?: "user-stop", reclaim = true) => {
+  const original = attempt("ingress-attempt-1", media, undefined, reclaim);
+  expect(await original.stage()).toBe(true);
+  transcriptFault.enable();
+  const failure = await original.recorder.persistApproved().catch((error: unknown) => error);
+  transcriptFault.disable();
+  expect(String(failure)).toContain(
+    "Session patch has no confirmed native completion and commit receipt",
+  );
+  if (endCause) {
+    original.recorder.finishPendingInput!("cancelled", true);
+    await original.recorder.waitForPendingInputSettlement?.();
+  } else {
+    await settleUserTurnPendingInput(original.recorder);
+  }
+  return storedRow();
+};
+const answer = async (media?: MediaFact[]) => {
+  const redelivery = attempt("ingress-attempt-2", media);
+  expect(await redelivery.stage()).toBe(true);
+  return redelivery;
+};
+
+it.each([
+  ["telegram", true],
+  ["discord", true],
+  ["discord", false],
+] as const)(
+  "reclaims %s after a SQLite restart with accessible media (staged: %s)",
+  async (channel, stage) => {
+    provider = channel;
+    await upsertSessionEntryCore(scope(), { sessionId, updatedAt: 1 });
+    const original = await download("jpeg", stage);
+    const quote = { kind: "image" } as const;
+    const receipt = await failFirstAppend([original.fact, quote]);
+    expect(receipt).toMatchObject({
+      state: "cancelled",
+      request_hash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+    });
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    await original.remove();
+    expect(storedRow()).toEqual(receipt);
+    const retry = await download("jpeg", stage);
+    const media = [retry.fact, quote];
+    const redelivery = await answer(media);
+    expect(storedRow()).toEqual({ ...receipt, run_id: "ingress-attempt-2", state: "queued" });
+    await redelivery.recorder.persistApproved();
+    await settleUserTurnPendingInput(redelivery.recorder);
+    expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+    const duplicate = attempt("ingress-attempt-3", media);
+    await duplicate.stage();
+    await duplicate.recorder.persistApproved();
+    await settleUserTurnPendingInput(duplicate.recorder);
+    const events = (await loadTranscriptEvents(scope())).filter(
+      (event) => isRecord(event) && event.type === "message",
+    );
+    expect(events).toMatchObject([
+      {
+        message: {
+          content: "what is in this photo?",
+          __openclaw: { media: [{ path: retry.fact.path, url: retry.fact.url }, quote] },
+        },
+      },
+    ]);
+    expect(await readFile(retry.fact.path!, "utf8")).toBe("jpeg");
+  },
+);
+
+it("rejects changed bytes, order, metadata, quote or caption without modifying the receipt", async () => {
+  const quote = { kind: "image" } as const;
+  const receipt = await failFirstAppend([
+    (await download()).fact,
+    (await download("abcd")).fact,
+    quote,
+  ]);
+  const a = (await download()).fact;
+  const b = (await download("abcd")).fact;
+  for (const [media, text] of [
+    [[b, b, quote]],
+    [[b, a, quote]],
+    [[a, b, quote], "changed"],
+    [[a, b]],
+    [[a, b, { kind: "video" }]],
+    [[{ ...a, fileName: "other.jpg" }, b, quote]],
+    [[{ ...a, contentType: "image/png" }, b, quote]],
+    [[{ ...a, url: b.url }, b, quote]],
+    [[{ ...a, path: b.path }, b, quote]],
+  ] as const) {
+    await expect(attempt("ingress-attempt-2", [...media], text).stage()).rejects.toThrow(
+      "idempotency key conflicts",
+    );
+    expect(storedRow()).toEqual(receipt);
+  }
+  const retry = await answer([a, b, quote]);
+  await retry.recorder.persistApproved();
+  await settleUserTurnPendingInput(retry.recorder);
+});
+
+it("never reopens a stopped media source turn", async () => {
+  const receipt = await failFirstAppend([(await download()).fact], "user-stop");
+  await expect(attempt("ingress-attempt-2", [(await download()).fact]).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(storedRow()).toEqual(receipt);
+});
+
+it("keeps legacy path-hashed receipts exact-only", async () => {
+  const original = await download();
+  const receipt = await failFirstAppend([original.fact], undefined, false);
+  await expect(attempt("new", [(await download()).fact]).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(storedRow()).toEqual(receipt);
+  const replay = await answer([original.fact]);
+  await replay.recorder.persistApproved();
+  await settleUserTurnPendingInput(replay.recorder);
+});
+
+it("refuses replaced bytes even at the accepted path", async () => {
+  const original = await download("jpeg", false);
+  const receipt = await failFirstAppend([original.fact]);
+  await writeFile(original.fact.path!, "abcd");
+  await expect(attempt("new", [original.fact]).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(storedRow()).toEqual(receipt);
+});
+
+it("does not reclaim media consumed by a collected turn", async () => {
+  const original = await download();
+  const first = attempt("source", [original.fact]);
+  expect(await first.stage()).toBe(true);
+  const aggregate = createUserTurnTranscriptRecorder({
+    target: { ...scope(), sessionEntry: undefined },
+    input: { text: "collected", idempotencyKey: "aggregate:user" },
+    pendingInputSources: [first.recorder],
+  });
+  await aggregate.persistApproved();
+  await settleUserTurnPendingInput(aggregate);
+  const receipt = storedRow();
+  expect(receipt).toMatchObject({ consumed_event_id: expect.any(String) });
+  await expect(attempt("new", [(await download()).fact]).stage()).rejects.toThrow(
+    "idempotency key conflicts",
+  );
+  expect(storedRow()).toEqual(receipt);
+});
+
+it("shows verified fresh locations while the retry is waiting in chat history", async () => {
+  const original = await download();
+  const receipt = await failFirstAppend([original.fact]);
+  await original.remove();
+  const retry = await download();
+  const pending = await answer([retry.fact]);
+  try {
+    const page = await readChatPendingInputs(scope(), { limit: 10, maxChars: 10000 });
+    expect(JSON.stringify(page.items)).not.toContain(retry.fact.path);
+    expect(page.items).toMatchObject([
+      {
+        state: "queued",
+        message: { __openclaw: { media: [{ url: retry.fact.url }] } },
+      },
+    ]);
+    expect(storedRow()).toEqual({ ...receipt, run_id: "ingress-attempt-2", state: "queued" });
+  } finally {
+    await pending.recorder.persistApproved();
+    await settleUserTurnPendingInput(pending.recorder);
+  }
+});
+
+it("collects a reclaimed first photo and a second queued attachment in source order", async () => {
+  const original = await download();
+  await failFirstAppend([original.fact]);
+  await original.remove();
+  const first = await download();
+  const second = await download("abcd");
+  const a = await answer([first.fact]);
+  const b = attempt("second", [second.fact], "next", true, "43");
+  expect(await b.stage()).toBe(true);
+  const aggregate = createCollectUserTurnTranscriptRecorder(
+    [a, b].map(({ recorder }, index) =>
+      createQueueTestRun(
+        { prompt: "photo", messageId: String(42 + index), userTurnTranscriptRecorder: recorder },
+        {
+          agentId: "main",
+          sessionId,
+          sessionKey: scope().sessionKey,
+          config: { session: { store: fixture.storePath() } },
+        },
+      ),
+    ),
+  )!;
+  try {
+    const result = await aggregate.persistApproved();
+    expect(result).toMatchObject({
+      appended: true,
+      message: { __openclaw: { media: [{ path: first.fact.path }, { path: second.fact.path }] } },
+    });
+    expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+  } finally {
+    await settleUserTurnPendingInput(aggregate);
+  }
+});

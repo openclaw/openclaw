@@ -10,6 +10,11 @@ import type { PersistedUserTurnMessage } from "../../sessions/user-turn-transcri
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { SessionPendingInputRow } from "./session-accessor.sqlite-pending-inputs.js";
 import { sanitizeTranscriptMessageForStorage } from "./session-accessor.sqlite-transcript-store.js";
+import type { SessionInputLifecycleAdmission } from "./session-input-lifecycle.js";
+import type { SessionPendingInputAuthority } from "./session-pending-input-authority.js";
+import type { SessionPendingInputOwner } from "./session-pending-input-owner.types.js";
+import type { SessionPendingInputReceipt } from "./session-pending-input-receipt.types.js";
+import type { SessionSourceAssertion } from "./session-source-authority.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 
 function resolvePendingInputRequestHash(
@@ -31,6 +36,16 @@ function preparePendingInputMessage(
     stableMessage,
     requestHash: resolvePendingInputRequestHash(stableMessage, requestFingerprint),
   };
+}
+
+export function sourceTurnMediaRequestHash(
+  message: PersistedUserTurnMessage,
+  identities: readonly unknown[],
+) {
+  return preparePendingInputMessage({
+    ...message,
+    __openclaw: { ...message["__openclaw"], media: identities },
+  }).requestHash;
 }
 
 function matchAcceptedPendingInputMessage(
@@ -254,3 +269,27 @@ export function matchesSessionPendingInputRequest(
   }
   return receipt.request_hash === resolvePendingInputRequestHash(legacyMessage);
 }
+
+export type PendingInputStageOptions = PendingInputRequest & {
+  lifecycleAdmission?: SessionInputLifecycleAdmission;
+  onCommitted?: (receipt: SessionPendingInputReceipt) => void;
+  authority?: SessionPendingInputAuthority;
+  recoverySource?: SessionPendingInputOwner["recoverySource"];
+  trackCompletion?: boolean;
+  /** A current explicit operation may retry its cancelled, unconsumed input. */
+  retryCancelled?: boolean;
+  /**
+   * Durable channel redelivery mints a new run for the same source turn. It may
+   * reopen only its own byte-identical attempt that was cancelled before consumption.
+   */
+  reclaimCancelledSourceTurn?: boolean;
+  sourceMedia?: {
+    identities: unknown[];
+    locations: NonNullable<SessionPendingInputOwner["redeliveredMedia"]>;
+  };
+  assertCurrent: () => void;
+  /** Fresh source acceptance only; recorded pending and transcript inputs keep their prior consent. */
+  assertFreshInputCurrent?: SessionSourceAssertion;
+  assertAdmittedCurrent?: () => void;
+  assertCompletionCurrent?: () => void;
+};

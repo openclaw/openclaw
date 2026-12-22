@@ -34,6 +34,7 @@ export type SessionPendingInputWorkerFacts = {
   idempotencyKey: string;
   lifecycleGeneration: string;
   messageJson: string;
+  redeliveredMedia?: readonly ({ path: string; url?: string } | undefined)[];
   mentionInvitation?: SessionMentionInvitation;
   preparedAuthority?: true;
   sources?: readonly SessionPendingInputWorkerFacts[];

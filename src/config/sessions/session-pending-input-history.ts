@@ -4,6 +4,7 @@ import type { SessionAccessScope } from "./session-accessor.sqlite-contract.js";
 import {
   listLiveSessionPendingInputs,
   preserveSessionQueuedInputOwnersForRestart,
+  projectLivePendingInputMedia,
   type SessionPendingInputPage,
   type SessionPendingInput,
 } from "./session-accessor.sqlite-pending-inputs.js";
@@ -65,10 +66,23 @@ async function readPendingInputRows(
   options: Omit<PendingInputHistoryQuery, "sessionKey" | "sessionId">,
   onRead?: (snapshot: PendingInputHistorySnapshot) => void,
 ): Promise<PendingInputHistorySnapshot> {
-  const currentWindow = (snapshot: PendingInputHistorySnapshot): PendingInputHistorySnapshot =>
-    snapshot.rows.length > 0 && snapshot.currentSessionId !== scope.sessionId
-      ? { rows: [], total: 0 }
-      : snapshot;
+  const currentWindow = (
+    snapshot: PendingInputHistorySnapshot,
+    databasePath: string,
+  ): PendingInputHistorySnapshot => {
+    if (!snapshot.rows.length) {
+      return snapshot;
+    }
+    if (snapshot.currentSessionId !== scope.sessionId) {
+      return { rows: [], total: 0 };
+    }
+    return options.queuedOnly
+      ? snapshot
+      : {
+          ...snapshot,
+          rows: snapshot.rows.map((row) => projectLivePendingInputMedia(databasePath, row)),
+        };
+  };
   const authority = { assertCurrent() {}, authorize() {} };
   const memory = captureSessionActorStorageOwner(scope, authority);
   if (memory) {
@@ -96,6 +110,7 @@ async function readPendingInputRows(
                 { type: "session.pendingInput.history", input: query },
                 binding.authority,
               ),
+              binding.path,
             );
             onRead(snapshot);
             return snapshot;
@@ -105,7 +120,7 @@ async function readPendingInputRows(
               { type: "session.pendingInput.history", input: query },
               binding.authority,
             )
-            .then(currentWindow);
+            .then((snapshot) => currentWindow(snapshot, binding.path));
         },
       )) ?? { rows: [], total: 0 }
     );
@@ -163,6 +178,7 @@ async function readPendingInputRows(
               env: captured.env,
               source: readSource,
             }),
+            identity.canonicalPath,
           );
           assertReadCurrent();
           owner.assertCurrent();
@@ -180,7 +196,7 @@ async function readPendingInputRows(
       source: readSource,
     });
     assertReadCurrent();
-    return currentWindow(snapshot);
+    return currentWindow(snapshot, identity.canonicalPath);
   });
 }
 
