@@ -125,10 +125,12 @@ function collectPatchedMcpErrors(
   { entries, packageRoot, readText }: BundledPackage,
   manifest: Record<string, unknown>,
   declaredVersion: unknown,
+  rootVersion: unknown,
 ): string[] {
   const prefix = `node_modules/${PATCHED_MCP_NAME}/`;
   const errors = collectPatchedMcpArtifactErrors({
     declaredVersion,
+    rootVersion,
     manifest,
     files: new Set(
       [...entries]
@@ -229,7 +231,9 @@ export function collectBundledDependencyErrors({
     }
     const bundled = { ...runtime, name };
     if (name === PATCHED_MCP_NAME) {
-      errors.push(...collectPatchedMcpErrors(bundled, manifest, dependencies[PATCHED_MCP_NAME]));
+      errors.push(
+        ...collectPatchedMcpErrors(bundled, manifest, dependencies[name], packageJson.version),
+      );
     } else if (name === "@openclaw/ai") {
       errors.push(...collectBundledAiRuntimeErrors(bundled, manifest));
     }
