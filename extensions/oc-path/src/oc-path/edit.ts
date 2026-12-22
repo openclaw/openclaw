@@ -1,5 +1,5 @@
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
-import { isAlias, isNode, parseDocument } from "yaml";
+import { isAlias, isMap, isScalar, parseDocument } from "yaml";
 import type { MdAst } from "./ast.js";
 import { OcPathEditError } from "./edit-error.js";
 import { replaceMdSource } from "./emit.js";
@@ -20,14 +20,27 @@ export function setMdOcPath(ast: MdAst, path: OcPath, newValue: string): MdAst {
     const offset = sourceLineOffset(ast.raw, existing.line);
     const source = ast.raw.slice(offset, sourceLineOffset(ast.raw, ast.frontmatterEndLine));
     const prefix = /^[^:\r\n]*:[ \t]*/.exec(source)?.[0];
-    const value = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+    const { contents, errors } = parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
       prettyErrors: false,
       logLevel: "silent",
-    }).get(existing.key, true);
-    if (prefix === undefined || !isNode(value) || !value.range) {
+    });
+    const pair = isMap(contents) ? contents.items[0] : undefined;
+    if (prefix === undefined || !isScalar(pair?.key) || pair.key.source !== existing.key) {
       throw new OcPathEditError("unresolved");
     }
-    const end = value.range[1];
+    const value = pair.value;
+    if (!value?.range) {
+      throw new OcPathEditError("unresolved");
+    }
+    const [start, end, nodeEnd] = value.range;
+    const invalidValue = errors.some(({ pos }) => pos[0] <= end || pos[0] < nodeEnd);
+    const wouldDropComment =
+      typeof pair.key.value !== "string" &&
+      (source.slice(prefix.length, start).includes("#") ||
+        (value.comment != null && end === nodeEnd));
+    if (invalidValue || wouldDropComment) {
+      throw new OcPathEditError("unresolved");
+    }
     const separator =
       source.slice(0, end).match(/(?:\r\n|\r|\n)$/)?.[0] ?? (source[end] === "#" ? " " : "");
     const anchor = !isAlias(value) && value.anchor ? `&${value.anchor} ` : "";

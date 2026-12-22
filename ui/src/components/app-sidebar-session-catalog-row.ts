@@ -7,7 +7,11 @@ import {
   groupCatalogSessionsByPerson,
   groupCatalogSessionsByProject,
 } from "../lib/sessions/catalog-session-groups.ts";
-import { projectSidebarSessionReference } from "./app-sidebar-agent-session-rows.ts";
+import {
+  projectSidebarSessionReference,
+  type SidebarReferenceMemo,
+} from "./app-sidebar-agent-session-rows.ts";
+import { sidebarRouteBelow } from "./app-sidebar-route-selection.ts";
 import type {
   CatalogBackingSessionDisplay,
   SidebarSessionCatalog,
@@ -15,7 +19,7 @@ import type {
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
 import { sidebarCatalogLiveRows } from "./app-sidebar-session-snooze-visibility.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
-import type { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
+import { SidebarProjectionMemo } from "./sidebar-projection-cache.ts";
 import type { SidebarProjectionHost } from "./sidebar-projection-memo.ts";
 
 export function formatSidebarTimestamp(timestampMs: number | null | undefined): string {
@@ -137,6 +141,10 @@ export function memoizedSidebarCatalogRows(
       if (adopted.size === 0) {
         return projected;
       }
+      // Share the current agent's visibility and child index only within this projection.
+      // A later projection can have new filters even when the roster is unchanged.
+      const referenceMemo: SidebarReferenceMemo | undefined =
+        adopted.size > 1 ? new SidebarProjectionMemo() : undefined;
       for (const row of sidebarCatalogLiveRows(host.sessionData)) {
         if (adopted.has(row.key) && !projected.has(row.key)) {
           projected.set(
@@ -146,6 +154,7 @@ export function memoizedSidebarCatalogRows(
               row,
               agentId: host.sessionNavigationAgentId(row),
               navigationState,
+              referenceMemo,
               resolveAttention: host.resolveSessionAttention,
               involvingMe: host.sessionInvolvingMeFilterActive,
               ownerId: host.sessionOwnerFilterId,
@@ -178,7 +187,7 @@ export function revealSidebarCatalogSelection(
 ) {
   const disclosure = host.sessionProjection.children;
   const row = host.catalogSessionRows().get(disclosure.selectedRootKey ?? "");
-  if (!row?.containsActiveDescendant) {
+  if (!row || !sidebarRouteBelow(row, host.sidebarRouteSelection())) {
     return;
   }
   const revealSection = (id: string) => {

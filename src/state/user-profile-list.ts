@@ -147,6 +147,7 @@ export function captureResidentUserProfileAccess(
         emails: [...(bindings.emailsByProfile.get(profile.id) ?? [])].toSorted(),
         ...projectUserProfileGitHubFacts(profile),
         ...(profile.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(profile.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
         ...(profile.openclawIdAccountIds
           ? { openclawIdAccountIds: profile.openclawIdAccountIds }
           : {}),

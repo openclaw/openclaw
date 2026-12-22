@@ -726,3 +726,79 @@ it.each(["acceptInput", "adoptRun", "appendToolResult", "completeTurn"] as const
       }
     }),
 );
+
+it("omits unchanged SQLite hot-state postimage arrays and sends updated arrays when they change", () => {
+  const base = hot(1);
+  const pendingInputs = Array.from({ length: 500 }, (_, i) => ({
+    accepted_at: 1_700_000_000_000 + i,
+    consumed_event_id: null,
+    end_cause: null,
+    idempotency_key: `pending-key-${i}-${"x".repeat(32)}`,
+    input_id: `input-${i}`,
+    lifecycle_generation: "gen-1",
+    request_hash: `hash-${i}-${"y".repeat(32)}`,
+    run_id: `run-${i}`,
+    seq: i + 1,
+    session_id: "session-hot-delta",
+    session_key: "agent:main:session-hot-delta",
+    state: "accepted" as const,
+  }));
+  const before = {
+    ...base,
+    dependencySessionIds: ["dep-1", "dep-2"],
+    pendingInputs,
+  };
+  const afterUnchanged = {
+    ...before,
+    version: { epoch: "epoch-1", sequence: 2 },
+    writeToken: "token-2",
+  };
+  const appendOutcome = createSessionActorCommittedOutcome({
+    phase: "appendTranscriptEvent",
+    command: { commandId: "append-500", phaseId: "turn" },
+    before,
+    after: afterUnchanged,
+    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+  });
+  const fullBytes = serialize(
+    projectSessionActorCommittedOutcome(appendOutcome, before),
+  ).byteLength;
+  const deltaWire = projectSessionActorCommittedOutcome(appendOutcome, before, undefined, true);
+  const deltaBytes = serialize(deltaWire).byteLength;
+  expect(deltaBytes).toBeLessThan(Math.floor(fullBytes * 0.05));
+  expect(deltaWire.receipt.postimage.pendingInputs).toBeUndefined();
+  expect(deltaWire.receipt.postimage.dependencySessionIds).toBeUndefined();
+  expect(deltaWire.receipt.postimage.participants).toBeUndefined();
+  expect(deltaWire.receipt.postimage.members).toBeUndefined();
+  expect(restoreSessionActorCommittedOutcome(structuredClone(deltaWire), before)).toStrictEqual(
+    appendOutcome,
+  );
+  expect(() =>
+    restoreSessionActorCommittedOutcome(structuredClone(deltaWire), {
+      target: before.target,
+      entry: before.entry,
+      writeToken: before.writeToken,
+    }),
+  ).toThrow("Session actor receipt hot state reference is unavailable");
+
+  const updatedPendingInputs = pendingInputs.slice(0, 1);
+  const afterChanged = {
+    ...before,
+    version: { epoch: "epoch-1", sequence: 3 },
+    writeToken: "token-3",
+    pendingInputs: updatedPendingInputs,
+  };
+  const changedOutcome = createSessionActorCommittedOutcome({
+    phase: "appendTranscriptEvent",
+    command: { commandId: "changed-501", phaseId: "turn" },
+    before,
+    after: afterChanged,
+    applied: { value: { projectionNeedsReconcile: false }, reducers: [] },
+  });
+  const changedWire = projectSessionActorCommittedOutcome(changedOutcome, before, undefined, true);
+  expect(changedWire.receipt.postimage.pendingInputs).toEqual(updatedPendingInputs);
+  expect(changedWire.receipt.postimage.dependencySessionIds).toBeUndefined();
+  expect(restoreSessionActorCommittedOutcome(structuredClone(changedWire), before)).toStrictEqual(
+    changedOutcome,
+  );
+});

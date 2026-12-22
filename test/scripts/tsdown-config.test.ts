@@ -1995,11 +1995,23 @@ worker.once("message", value => { assert.equal(value, 42); console.log("relocate
   });
 
   it("builds self-contained worker deploy executables with every dependency bundled", () => {
+    // These build together so the worker archive carries their common code once.
+    const sharedWorkers: Record<string, string> = {
+      "worker/client-credential.worker": "src/worker/worker-deploy-client-credentials.ts",
+      "worker/code-mode-node.worker": "src/agents/code-mode-node.worker.ts",
+      "worker/code-mode-quickjs.worker": "extensions/code-mode-quickjs/src/code-mode.worker.ts",
+      "worker/file-log.worker": "src/worker/worker-deploy-file-log.ts",
+      "worker/file-tool-planning.worker": "src/worker/worker-deploy-file-tool-planning.ts",
+      "worker/file-tool-read.worker": "src/worker/worker-deploy-file-tool-read.ts",
+      "worker/image-processor.worker": "src/worker/worker-deploy-image-processor.ts",
+      "worker/worker-native-lifecycle.worker": "src/infra/worker-native-lifecycle.worker.ts",
+    };
     const workerConfigs = Object.fromEntries(
       workerBuildTargets.map(([target, entry, source]) => {
         const config = findWorkerBuildConfig(target);
         expect(config?.entry).toEqual({
           [entry]: source,
+          ...(Object.hasOwn(sharedWorkers, entry) ? sharedWorkers : {}),
           ...(target === "worker" || target === "sqlite-store"
             ? {
                 "worker/worker": "src/worker/worker-deploy-entry.ts",

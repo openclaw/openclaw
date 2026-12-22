@@ -131,7 +131,7 @@ async function seed(sidebar: Sidebar, rows: Parameters<Sidebar["pinnedSessions"]
   await sidebar.updateComplete;
 }
 function cachedPin(key: string, label = "Saved title") {
-  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] }, "");
+  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] });
 }
 async function pinLookup(key = "agent:other:unloaded", fallback = false) {
   const base = await fixture();
