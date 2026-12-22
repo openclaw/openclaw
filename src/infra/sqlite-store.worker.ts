@@ -18,6 +18,7 @@ import { captureSqliteNativeRuntimeAdmission } from "./node-sqlite.js";
 import { bindPostgresPool, postgresPoolWorkerFailure } from "./postgres-sync/pool-state.js";
 import {
   isSharedWorkerHostIsolate,
+  runInHostedWorkerEndpoint,
   type HostedWorkerEndpoint,
 } from "./shared-worker-host-endpoint.js";
 import {
@@ -711,7 +712,9 @@ export function startHostedWorker(endpoint?: HostedWorkerEndpoint): void {
     const run = () =>
       withSqliteReaderOwner(
         { operation: request.type, ownerKind: "worker", actorId: request.actor },
-        () => receive(request),
+        // MessagePort listeners run outside the scope that registered the endpoint.
+        () =>
+          endpoint ? runInHostedWorkerEndpoint(endpoint, () => receive(request)) : receive(request),
       );
     void (endpoint?.trackActiveWork ? endpoint.trackActiveWork(run) : run());
   });

@@ -437,7 +437,7 @@ function configureSqliteWalMaintenanceInternal(
   let nextPageBudget = 0;
   let completedTickRevision: number | undefined;
   let localTickDeadline = 0;
-  let yielded: { revision: number; checkpoints: bigint } | undefined;
+  let yielded: { revision: number; checkpoints: bigint } | "local" | undefined;
   const deadline = (state: BigInt64Array | undefined) =>
     Math.max(localTickDeadline, state ? Number(Atomics.load(state, NEXT_PASSIVE_TICK_MS)) : 0);
   const maintainPeriodic = (
@@ -486,14 +486,25 @@ function configureSqliteWalMaintenanceInternal(
       if (deadline(scheduledState) > performance.now()) {
         return { reclaimedPages: 0, deferred: true };
       }
-      // A passive checkpoint can still block this worker on I/O during a sibling commit.
-      // Retry at the next tick unless a checkpoint completed and new work arrived.
+      // A slow peer shares the existing one-tick allowance for pending writes.
+      // When admission is suspended, keep that allowance on this handle.
+      if (
+        checkpointOnly &&
+        (!scheduledState || writeRevision === undefined) &&
+        !yielded &&
+        checkpointOwner.hasSlowPeer(SLOW_SQLITE_WAL_CHECKPOINT_MS)
+      ) {
+        yielded = "local";
+        return { reclaimedPages: 0, deferred: true };
+      }
       if (
         checkpointOnly &&
         scheduledState &&
         writeRevision !== undefined &&
+        yielded !== "local" &&
         yielded?.revision !== writeRevision &&
-        readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined
+        (readSqliteDatabaseWriteRevision(db, { requireSettled: true }) === undefined ||
+          checkpointOwner.hasSlowPeer(SLOW_SQLITE_WAL_CHECKPOINT_MS))
       ) {
         const checkpoints = Atomics.load(scheduledState, CHECKPOINT_COUNT);
         if (yielded?.checkpoints !== checkpoints) {

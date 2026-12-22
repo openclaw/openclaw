@@ -46,13 +46,21 @@ vi.mock("./worker-cpu.js", async (importOriginal) => {
     },
   };
 });
-const sharedHost = vi.hoisted(() => ({ claims: false, endpoints: new Set<object>() }));
+const sharedHost = vi.hoisted(() => ({
+  claims: false,
+  endpoints: new Set<object>(),
+  hints: new WeakMap<object, CarrierOptions["workerData"]>(),
+}));
+type CarrierOptions = {
+  workerData?: { sqliteWalCheckpointStart?: BigInt64Array; sqliteWalCheckpointSlot?: number };
+};
 // mock-isolation: A synthetic endpoint stands in for the lean profile's shared host isolate.
 vi.mock("./shared-worker-host.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./shared-worker-host.js")>()),
   claimsSharedHostSlot: () => sharedHost.claims,
-  createHostedWorker: () => {
+  createHostedWorker: (_url: URL, options: CarrierOptions) => {
     const endpoint = makeWorker();
+    sharedHost.hints.set(endpoint, options.workerData);
     sharedHost.endpoints.add(endpoint);
     return endpoint;
   },
@@ -74,8 +82,9 @@ function runtimeFixture(
 ) {
   createCpuTrackedWorker.mockReset();
   const workers: ReturnType<typeof makeWorker>[] = [];
-  createCpuTrackedWorker.mockImplementation(() => {
+  createCpuTrackedWorker.mockImplementation((_url: URL, options: CarrierOptions) => {
     const worker = makeWorker();
+    sharedHost.hints.set(worker, options.workerData);
     workers.push(worker);
     return worker;
   });
@@ -212,6 +221,52 @@ it.each(["messageerror", "exit"] as const)(
     expect(lines[0]).not.toContain("private exception");
   },
 );
+
+it("shares the checkpoint hint only across the broker's internal workers", () => {
+  const { createSlot, options } = runtimeFixture();
+  const agent = createSlot({ ...options, carrierClass: "agent" });
+  const external = createSlot({ ...options, carrierClass: "external" });
+  const hint = sharedHost.hints.get(agent.worker);
+  const activity = hint?.sqliteWalCheckpointStart;
+  expect(activity).toBeInstanceOf(BigInt64Array);
+  assert(activity instanceof BigInt64Array && activity.length > 1);
+  expect(sharedHost.hints.get(external.worker)?.sqliteWalCheckpointStart).toBeUndefined();
+  expect(sharedHost.hints.get(external.worker)?.sqliteWalCheckpointSlot).toBeUndefined();
+  sharedHost.claims = true;
+  try {
+    const { worker } = createSlot({ ...options, carrierClass: "shared-state" });
+    expect(sharedHost.endpoints.has(worker)).toBe(true);
+    const otherHint = sharedHost.hints.get(worker);
+    expect(otherHint?.sqliteWalCheckpointStart).toBe(activity);
+    expect(otherHint?.sqliteWalCheckpointSlot).not.toBe(hint?.sqliteWalCheckpointSlot);
+  } finally {
+    sharedHost.claims = false;
+    sharedHost.endpoints.clear();
+  }
+  const other = runtimeFixture().createSlot({ ...options, carrierClass: "agent" });
+  expect(sharedHost.hints.get(other.worker)?.sqliteWalCheckpointStart).not.toBe(activity);
+});
+
+it("clears a checkpoint only when its carrier exits and reuses that slot", () => {
+  const { createSlot, workers } = runtimeFixture();
+  const first = createSlot();
+  const second = createSlot();
+  const hint = sharedHost.hints.get(first.worker);
+  const peer = sharedHost.hints.get(second.worker);
+  const activity = hint?.sqliteWalCheckpointStart;
+  const own = hint?.sqliteWalCheckpointSlot;
+  const other = peer?.sqliteWalCheckpointSlot;
+  assert(activity && own !== undefined && other !== undefined && own !== other);
+  Atomics.store(activity, own, 1n);
+  Atomics.store(activity, other, 2n);
+  first.custody.retire();
+  expect(Atomics.load(activity, own)).toBe(1n);
+  workers[0]!.emit("exit", 1);
+  expect(Atomics.load(activity, own)).toBe(0n);
+  expect(Atomics.load(activity, other)).toBe(2n);
+  const replacement = createSlot();
+  expect(sharedHost.hints.get(replacement.worker)?.sqliteWalCheckpointSlot).toBe(own);
+});
 
 function hostedSlot(stopping: boolean, executionExitCode?: number) {
   sharedHost.claims = true;

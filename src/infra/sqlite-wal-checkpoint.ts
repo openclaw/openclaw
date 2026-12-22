@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
+import { workerData } from "node:worker_threads";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
+import { currentHostedWorkerEndpoint } from "./shared-worker-host-endpoint.js";
 import { normalizeSqliteNumber, readFiniteSqliteNumber } from "./sqlite-number.js";
 import {
   readSqliteReaderDiagnosticsForPath,
@@ -151,12 +154,45 @@ export function sqliteWalCheckpointOverlapMs(posted: number, received: number): 
   return Math.round(overlap) || undefined;
 }
 
-function checkpoint(database: DatabaseSync, mode: SqliteWalCheckpointMode) {
+function workerCheckpointActivity() {
+  const data: unknown = currentHostedWorkerEndpoint()?.workerData ?? workerData;
+  if (!isRecord(data)) {
+    return undefined;
+  }
+  const starts = data.sqliteWalCheckpointStart;
+  const slot = data.sqliteWalCheckpointSlot;
+  return starts instanceof BigInt64Array &&
+    starts.buffer instanceof SharedArrayBuffer &&
+    typeof slot === "number" &&
+    Number.isInteger(slot) &&
+    slot >= 0 &&
+    slot < starts.length
+    ? { starts, slot }
+    : undefined;
+}
+
+// Bun workers can have different hrtime origins. Project their monotonic clocks onto a shared timeline.
+function checkpointTimeMicros() {
+  return BigInt(Math.trunc((performance.timeOrigin + performance.now()) * 1_000));
+}
+
+function checkpoint(
+  database: DatabaseSync,
+  mode: SqliteWalCheckpointMode,
+  activity?: ReturnType<typeof workerCheckpointActivity>,
+) {
+  if (activity) {
+    Atomics.store(activity.starts, activity.slot, checkpointTimeMicros());
+  }
   const start = performance.now();
   try {
     return database.prepare(`PRAGMA wal_checkpoint(${mode});`).get(); // sqlite-allow-raw -- WAL checkpoint primitive under caller-owned admission.
   } finally {
-    recentCheckpoints.push({ start, end: performance.now() });
+    const end = performance.now();
+    if (activity) {
+      Atomics.store(activity.starts, activity.slot, 0n);
+    }
+    recentCheckpoints.push({ start, end });
     if (recentCheckpoints.length > MAX_RECENT_CHECKPOINTS) {
       recentCheckpoints.shift();
     }
@@ -183,6 +219,7 @@ export function createSqliteWalCheckpoint(
   options: SqliteWalCheckpointOptions,
   journalSizeLimitBytes: number,
 ) {
+  const activity = workerCheckpointActivity();
   let snapshot: SqliteWalCheckpointSnapshot | undefined;
 
   const checkpointObservation = (): SqliteWalHealth => ({
@@ -288,6 +325,22 @@ export function createSqliteWalCheckpoint(
   };
 
   return {
+    hasSlowPeer(this: void, thresholdMs: number): boolean {
+      if (!activity) {
+        return false;
+      }
+      const { starts, slot } = activity;
+      for (let i = 0; i < starts.length; i++) {
+        if (i === slot) {
+          continue;
+        }
+        const start = Atomics.load(starts, i);
+        if (start !== 0n && checkpointTimeMicros() - start >= BigInt(thresholdMs) * 1_000n) {
+          return true;
+        }
+      }
+      return false;
+    },
     adopt(this: void, received: SqliteWalCheckpointSnapshot): void {
       if (
         snapshot &&
@@ -316,7 +369,11 @@ export function createSqliteWalCheckpoint(
       checkpointOptions: { quiet?: boolean } = {},
     ): boolean {
       try {
-        return recordCheckpoint(mode, checkpoint(database, mode), checkpointOptions.quiet === true);
+        return recordCheckpoint(
+          mode,
+          checkpoint(database, mode, activity),
+          checkpointOptions.quiet === true,
+        );
       } catch (error) {
         recordCheckpointError(error);
         return false;
@@ -325,7 +382,7 @@ export function createSqliteWalCheckpoint(
     recordError: recordCheckpointError,
     inspectIdle(this: void): boolean {
       const { busy, logFrames, checkpointedFrames } = readCheckpointResult(
-        checkpoint(database, "PASSIVE"),
+        checkpoint(database, "PASSIVE", activity),
       );
       return (
         busy === 0 && logFrames >= 0 && checkpointedFrames >= 0 && checkpointedFrames <= logFrames

@@ -73,6 +73,12 @@ export function createSqliteWorkerLifecycle({
   ) => Promise<unknown>;
   fail: (slot: Slot, error: unknown) => void;
 }) {
+  // Each internal carrier keeps one slot until exit, even during retirement.
+  const sqliteWalCheckpointStart = new BigInt64Array(
+    new SharedArrayBuffer(64 * BigInt64Array.BYTES_PER_ELEMENT),
+  );
+  const checkpointSlots = new Uint8Array(sqliteWalCheckpointStart.length);
+
   function sealClients(
     waiters: Iterable<Iterable<(error?: unknown) => void>>,
     retainSharedState = false,
@@ -223,17 +229,26 @@ export function createSqliteWorkerLifecycle({
     if (!hosted) {
       captureSqliteDatabaseAdmissions(databaseAdmissionCursor);
     }
+    const checkpointSlot = options.carrierClass === "external" ? -1 : checkpointSlots.indexOf(0);
+    const checkpointData =
+      checkpointSlot === -1
+        ? undefined
+        : { sqliteWalCheckpointStart, sqliteWalCheckpointSlot: checkpointSlot };
     const postgresPool = hosted ? undefined : createPostgresPoolEndpoints();
     const { worker, exited } = runInDetachedAsyncContext(() => ({
       worker: hosted
-        ? createHostedWorker(carrierUrl, {}, { key: hostedKey, ready: false })
+        ? createHostedWorker(
+            carrierUrl,
+            { workerData: checkpointData },
+            { key: hostedKey, ready: false },
+          )
         : createCpuTrackedWorker(
             carrierUrl,
             {
               resourceLimits: { maxOldGenerationSizeMb: 512, maxYoungGenerationSizeMb: 16 },
               env: resolveNodeCompileCacheEnv(),
               execArgv: resolveRuntimeWorkerThreadExecArgv(carrierUrl),
-              workerData: { postgresPool },
+              workerData: { postgresPool, ...checkpointData },
               transferList: postgresPoolTransferList(postgresPool),
             },
             () => slot.current?.observation.requestClass,
@@ -261,6 +276,9 @@ export function createSqliteWorkerLifecycle({
     };
     const replyOwner = createReplyOwner(slot);
     slots.add(slot);
+    if (checkpointSlot !== -1) {
+      checkpointSlots[checkpointSlot] = 1;
+    }
     const events: SqliteWorkerEvents = worker;
     events.on("message", (reply: SqliteWorkerReply) => {
       if (!receiveWorkerMemoryPort(worker, reply)) {
@@ -304,6 +322,11 @@ export function createSqliteWorkerLifecycle({
     events.on("messageerror", (error) => onError("messageerror", error));
     events.once("exit", (code) => {
       slot.exited = true;
+      if (checkpointSlot !== -1) {
+        // A terminated carrier may never reach the checkpoint's finally block.
+        Atomics.store(sqliteWalCheckpointStart, checkpointSlot, 0n);
+        checkpointSlots[checkpointSlot] = 0;
+      }
       reportDeparture(code);
       fail(slot, new Error(`SQLite worker exited with code ${code}`));
       for (const actor of slot.actors) {
