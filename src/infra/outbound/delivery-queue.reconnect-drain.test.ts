@@ -242,7 +242,7 @@ describe("drainPendingDeliveriesCore for reconnect", () => {
       undefined,
       initialProducerClaim.producerClaimId,
     );
-    const correction = await enqueue();
+    const correction = await enqueue({}, { retryCount: 0, enqueuedAt: Date.now() + 1 });
     const before = await pending();
     const leased = before.find((entry) => entry.id === id);
     assert(leased, "Expected the active send lease to remain queued");
