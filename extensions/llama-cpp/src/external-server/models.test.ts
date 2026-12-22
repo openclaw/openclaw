@@ -300,3 +300,48 @@ it("keeps explicit model rows ahead of discovered rows", () => {
   });
   expect(differentRoute.models[0]?.compat?.toolSchemaProfile).toBeUndefined();
 });
+
+it("carries runtime audio=false denials over stale configured audio while keeping absent properties distinct", () => {
+  const staleConfigured = {
+    id: "local-audio",
+    name: "Local Audio",
+    reasoning: false,
+    input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 8192,
+    maxTokens: 2048,
+  };
+  const denied = mapLlamaServerModel(row("local-audio"), { modalities: { audio: false } });
+  const silent = mapLlamaServerModel(row("local-audio"), { modalities: { vision: false } });
+  if (!denied || !silent) {
+    throw new Error("expected llama-server models to map");
+  }
+  expect(denied.config.input).toEqual(["text"]);
+  expect(denied.config.inference).toEqual({ chat: true, audioInput: false });
+  expect(silent.config.input).toEqual(["text"]);
+  expect(silent.config.inference).toBeUndefined();
+
+  const mergedDenied = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [denied],
+  });
+  expect(mergedDenied.models[0]?.input).toEqual(["text"]);
+  expect(mergedDenied.models[0]?.inference).toEqual({ chat: true, audioInput: false });
+
+  const mergedSilent = buildLlamaServerProviderConfig({
+    configured: { baseUrl: "http://localhost:8080/v1", models: [staleConfigured] },
+    discoveredModels: [silent],
+  });
+  expect(mergedSilent.models[0]?.input).toEqual(["text", "audio"]);
+  expect(mergedSilent.models[0]?.inference).toBeUndefined();
+
+  const differentRoute = buildLlamaServerProviderConfig({
+    configured: {
+      baseUrl: "http://localhost:8080/v1",
+      models: [{ ...staleConfigured, baseUrl: "http://localhost:9001/v1" }],
+    },
+    discoveredModels: [denied],
+  });
+  expect(differentRoute.models[0]?.input).toEqual(["text", "audio"]);
+  expect(differentRoute.models[0]?.inference).toBeUndefined();
+});

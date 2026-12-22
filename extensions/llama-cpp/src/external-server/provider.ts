@@ -103,13 +103,17 @@ export async function prepareLlamaServerDynamicModel(
     api: ctx.providerConfig?.api ?? ("openai-completions" as const),
     baseUrl: resolveLlamaServerEndpoint(ctx.providerConfig?.baseUrl, server).inferenceBaseUrl,
   };
+  const modalities =
+    model.config.inference?.chat === false || model.config.inference?.audioInput === false
+      ? model.config.input.filter((entry) => entry !== "audio")
+      : model.config.input;
   return {
     ...model.config,
     ...route,
     provider: server.id,
     [Symbol.for("openclaw.internal.endpoint-input.v1")]: {
       ...route,
-      modalities: model.config.input,
+      modalities,
     },
     input: model.config.input.filter(
       (entry): entry is "text" | "image" => entry === "text" || entry === "image",

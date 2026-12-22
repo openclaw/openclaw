@@ -2,6 +2,7 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { asOptionalRecord as readRecord } from "@openclaw/normalization-core/record-coerce";
 import type { ProviderRouteOverridePresence } from "../plugin-sdk/provider-model-types.js";
+import { copyDefaultedInput, hasDefaultedInput } from "./model-provider-rows.js";
 import type { ModelDefinitionConfig, ModelProviderConfig } from "./types.models.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
 
@@ -34,7 +35,23 @@ export function resolveMergedModelProviderModels<T extends { id: string }>(param
       continue;
     }
     const existing = models.get(modelId);
-    models.set(modelId, existing ? { ...model, ...existing } : model);
+    if (!existing) {
+      models.set(modelId, model);
+      continue;
+    }
+    const existingDefaultedInput = hasDefaultedInput(existing);
+    const incomingInput = readRecord(model)?.input;
+    const useIncomingAuthoredInput =
+      existingDefaultedInput && incomingInput !== undefined && !hasDefaultedInput(model);
+    const merged: T = {
+      ...model,
+      ...existing,
+      ...(useIncomingAuthoredInput ? { input: incomingInput } : {}),
+    };
+    if (existingDefaultedInput && !useIncomingAuthoredInput) {
+      copyDefaultedInput(existing, merged);
+    }
+    models.set(modelId, merged);
   }
   return models;
 }

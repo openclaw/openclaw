@@ -208,7 +208,9 @@ export function recordingDecision(input: {
     const discovered = input.discovered;
     const refreshed = findSelectedCatalogEntry({ catalog: discovered?.entries, provider, model });
     if (
+      entry?.inference?.audioInput === false ||
       !refreshed ||
+      refreshed.inference?.audioInput === false ||
       !acceptsAudioBlocks(refreshed.api) ||
       !discovered?.acceptedDiscoveryOrigins?.some((origin) => origin.provider === provider)
     ) {

@@ -1357,3 +1357,105 @@ it("resolves attempt audio denial from the matching physical route variant even 
     ),
   ).toEqual(["text", "audio"]);
 });
+
+it("distinguishes defaulted text input from explicit text-only choices across picker overrides and attempt input", async () => {
+  const { applyModelDefaults } = await import("../../config/defaults.js");
+  const { createConfiguredModelCatalogOverridesResolver } =
+    await import("../../agents/model-catalog-route.js");
+  const { resolveAttemptProviderInput } = await import("../../agents/model-input.js");
+
+  const baseUrl = "https://bifrost.example.com/v1";
+  const rawCfg = {
+    models: {
+      providers: {
+        bifrost: {
+          api: "openai-completions",
+          baseUrl,
+          models: [
+            { id: "sparse-audio", name: "Sparse Audio" },
+            { id: "explicit-text", name: "Explicit Text", input: ["text"] },
+            { id: "stale-audio", name: "Stale Audio", input: ["text", "audio"] },
+          ],
+        },
+      },
+    },
+  } as unknown as OpenClawConfig;
+  const materializedCfg = applyModelDefaults(rawCfg);
+
+  const resolveOverrides = createConfiguredModelCatalogOverridesResolver({ cfg: materializedCfg });
+  expect(resolveOverrides({ provider: "bifrost", id: "sparse-audio" })?.input).toBeUndefined();
+  expect(resolveOverrides({ provider: "bifrost", id: "explicit-text" })?.input).toEqual(["text"]);
+  expect(resolveOverrides({ provider: "bifrost", id: "stale-audio" })?.input).toEqual([
+    "text",
+    "audio",
+  ]);
+
+  const admittedEntries = [
+    {
+      provider: "bifrost",
+      id: "sparse-audio",
+      name: "Sparse Audio",
+      api: "openai-completions" as const,
+      baseUrl,
+      input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+    },
+    {
+      provider: "bifrost",
+      id: "explicit-text",
+      name: "Explicit Text",
+      api: "openai-completions" as const,
+      baseUrl,
+      input: ["text", "audio"] as Array<"text" | "image" | "audio">,
+    },
+    {
+      provider: "bifrost",
+      id: "stale-audio",
+      name: "Stale Audio",
+      api: "openai-completions" as const,
+      baseUrl,
+      input: ["text"] as Array<"text" | "image" | "audio">,
+      inference: { chat: true, audioInput: false },
+    },
+  ];
+  const admitted = { entries: admittedEntries, routeVariants: admittedEntries };
+
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "bifrost",
+        id: "sparse-audio",
+        api: "openai-completions",
+        baseUrl,
+        input: ["text"],
+      },
+      materializedCfg,
+      admitted,
+    ),
+  ).toEqual(["text", "audio"]);
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "bifrost",
+        id: "explicit-text",
+        api: "openai-completions",
+        baseUrl,
+        input: ["text"],
+      },
+      materializedCfg,
+      admitted,
+    ),
+  ).toBeUndefined();
+  expect(
+    resolveAttemptProviderInput(
+      {
+        provider: "bifrost",
+        id: "stale-audio",
+        api: "openai-completions",
+        baseUrl,
+        input: ["text"],
+      },
+      materializedCfg,
+      admitted,
+    ),
+  ).toBeUndefined();
+});

@@ -5,6 +5,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { mergeModelCost } from "../config/model-cost.js";
 import {
   authoredModelThinking,
+  hasDefaultedInput,
   projectModelThinkingDefaults,
 } from "../config/model-provider-rows.js";
 import type {
@@ -192,7 +193,9 @@ export function mergeProviderModels(
     const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
     const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
     const input =
-      sourceFields?.inputOmitted && (!alias || useListing) && implicitModel.input !== undefined
+      (sourceFields?.inputOmitted || hasDefaultedInput(explicitModel)) &&
+      (!alias || useListing) &&
+      implicitModel.input !== undefined
         ? implicitModel.input
         : "input" in explicitModel
           ? explicitModel.input

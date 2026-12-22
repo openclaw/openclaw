@@ -8,6 +8,7 @@ import {
   findConfiguredProviderModel,
   resolveMergedModelProviderConfig,
 } from "../config/model-provider-config.js";
+import { hasDefaultedInput } from "../config/model-provider-rows.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginManifestRecord } from "../plugins/manifest-registry.js";
 import { createProviderModelCatalogIdNormalizer } from "../plugins/provider-model-routes.js";
@@ -42,7 +43,7 @@ function configuredInput(params: ConfiguredModelRef) {
   return {
     api: model?.api ?? providerConfig?.api,
     baseUrl: model?.baseUrl ?? providerConfig?.baseUrl,
-    modalities: model?.input,
+    modalities: model && !hasDefaultedInput(model) ? model.input : undefined,
   };
 }
 
