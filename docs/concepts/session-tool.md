@@ -110,10 +110,9 @@ Template Add, are accepted.
 openclaw gateway run --dangerously-allow-worker-messages-as-user research
 ```
 
-As an administrator, start from a top-level chat you created with that agent. It
-must have no parent or spawning session, and a chat an agent started on your behalf
-does not qualify. To create a chat without a parent, run this command and open the
-chat identified by the returned `key`:
+As an admin, use a top-level chat you created with that agent. Chats an agent
+created for you don't qualify. Run this command and open the chat with
+the returned `key`.
 
 ```sh
 openclaw gateway call sessions.create --admin --params '{"agentId":"research"}' --json
@@ -134,11 +133,14 @@ the worker chat; read it later with `sessions_history` if permitted, or use a
 positive timeout to wait inline. Resend an opening brief that never started
 after a restart.
 
-Stopping the coordinator cancels an opening message the worker has not accepted
-yet. After the worker accepts it, stop the worker in its own chat.
+Stopping the coordinator cancels opening messages the worker hasn't accepted.
+After acceptance, stop the worker in its own chat.
 
-Sandboxed, steered, and relayed requests default to child delegation. Set
-`asUser: true` to require a top-level chat or `asUser: false` for a child.
+If you steer the coordinator in dashboard chat, existing workers see your
+profile only if OpenClaw verifies you started the turn and sent every correction.
+
+Sandboxed, steered, and relayed requests create children by default.
+Set `asUser: true` to require a top-level chat or `asUser: false` for a child.
 Plugins relying on parent links should track `sessionKey` and `sessionId` before
 enabling this option. Restart without the flag to disable it.
 

@@ -233,7 +233,6 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const prompts = new Map<string, string>();
   let reviewStep = 0;
   const guidance = `${marker}_GUIDANCE`;
-  using steering = await observeProofSteeringAdmission(guidance);
   registerProofModelScript(
     marker,
     async ({ prompt, modelInput, result, output, tools: available, sessionCreateParameters }) => {
@@ -251,6 +250,18 @@ it("limits owner attribution to direct assignments and reviews of the same worke
       if (step === "OPEN" || step === "MANUAL") {
         return { text: "Worker started" };
       }
+      if (step === "CORRECT") {
+        const message = `${marker}_CHANGE`;
+        using correction = await observeProofSteeringAdmission(message);
+        await gateway.client.request("chat.send", {
+          sessionKey: orchestrator,
+          message,
+          queueMode: "steer",
+          idempotencyKey: randomUUID(),
+        });
+        await correction.waitForAdmission(correct, signal);
+        return { text: "Received" };
+      }
       if (step === "BUSY") {
         await gateway.client.request("chat.send", {
           sessionKey: orchestrator,
@@ -266,6 +277,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
       if (
         [
           "CHECK",
+          "CORRECTED",
           "UNRELATED",
           "GUIDANCE",
           "REVISION",
@@ -303,6 +315,9 @@ it("limits owner attribution to direct assignments and reviews of the same worke
         return { text: "Done" };
       }
       issued.add(step);
+      if (step === "CHANGE") {
+        return proofSend(results.get("CREATE")?.sessionKey, `${marker}_CORRECTED`, "followup");
+      }
       if (step === "EMPTY") {
         return { tool: { name: "sessions_create", args: {} } };
       }
@@ -422,6 +437,14 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   expect(prompts.get("REPLAY")).not.toContain("revisionOf=");
   await start(restricted, `${marker}_RESTRICTED`);
   await start(restricted, `${marker}_RELAY`);
+  const correct = start(orchestrator, `${marker}_CORRECT`);
+  await correct;
+  expect(results.get("CHANGE")).toMatchObject({
+    sessionKey,
+    status: "accepted",
+    targetDisposition: "queued",
+  });
+  using steering = await observeProofSteeringAdmission(guidance);
   const busy = start(sessionKey, `${marker}_BUSY`);
   await busy;
   expect(results.get("STEER")).toMatchObject({ status: "accepted", targetDisposition: "steered" });
@@ -435,7 +458,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   await start(orchestrator, `${marker}_OTHER`);
   expect(prompts.get("UNRELATED")).toContain("[Inter-session message]");
   expect(results.get("EMPTY")?.sessionKey).toMatch(/^agent:research:dashboard:/);
-  for (const step of ["OPEN", "CHECK", "BRIEF", "GUIDANCE", "REVISION", "AMEND"]) {
+  for (const step of ["OPEN", "CHECK", "CORRECTED", "BRIEF", "GUIDANCE", "REVISION", "AMEND"]) {
     expect.soft(prompts.get(step), step).toContain(`${marker}_${step}`);
     expect.soft(prompts.get(step), step).not.toContain("[Owner-delegated request]");
     expect.soft(prompts.get(step), step).not.toContain("Handle this request on behalf of");
@@ -447,7 +470,7 @@ it("limits owner attribution to direct assignments and reviews of the same worke
   const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
     sessionKey,
   });
-  for (const step of ["OPEN", "CHECK", "GUIDANCE", "REVISION", "AMEND"]) {
+  for (const step of ["OPEN", "CHECK", "CORRECTED", "GUIDANCE", "REVISION", "AMEND"]) {
     const entry = history.messages.find(
       (message) =>
         isRecord(message) &&
