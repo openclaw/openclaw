@@ -14,6 +14,7 @@ import {
 import { requestSessionCommunicationApproval } from "../../gateway/session-communication-approval.js";
 import { withSessionSendDelivery } from "../../gateway/session-send-delivery.js";
 import { resolveSessionChildController } from "../../gateway/session-utils-core.js";
+import { validateAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
@@ -439,6 +440,12 @@ export async function prepareSessionsSendCommunication(params: {
         assertCurrent: () => {
           assertSource();
           assertTask();
+          if (
+            caller?.approvalAuthority &&
+            !validateAgentRunDelegatedAuthority(caller.approvalAuthority)
+          ) {
+            throw new Error("Session communication requester is no longer active.");
+          }
           if (dirty || changedBindings.size > 0) {
             throw new Error("Session communication state changed before approval.");
           }
