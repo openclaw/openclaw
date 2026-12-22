@@ -20,6 +20,7 @@ import { callGatewayCli } from "../gateway/call.js";
 import { resolveClientCredentialStorePath } from "../infra/client-credential-paths.js";
 import { storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
+import { StateDatabaseOfflineMaintenanceError } from "../infra/gateway-state-owner-errors.js";
 import { tryAcquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as processAncestry from "../infra/restart-stale-pids.js";
 import * as sqliteSnapshotSource from "../infra/sqlite-snapshot-source.js";
@@ -27,6 +28,7 @@ import { migrateDaemonRuntimePins } from "../infra/state-migrations.daemon-runti
 import { resolveManagedUpdateLeaseDatabasePath } from "../infra/update-managed-service-handoff-lease.js";
 import { readUpdateRunDriver } from "../infra/update-run-driver.js";
 import { createUpdateRun } from "../infra/update-run-ledger.js";
+import * as updateRunReader from "../infra/update-run-reader.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import { readSecretStoreValue } from "../secrets/store/secret-store.js";
 import { getOpenClawDatabaseMaintenanceScope } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -40,6 +42,7 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { maybeRepairGatewayServiceConfig } from "./doctor-gateway-services.js";
 import { prepareWriterContext } from "./doctor-gateway-services.writer-order.test-support.js";
 import { doctorMaintenanceTestEnv } from "./doctor-maintenance.admission.test-support.js";
+import type { DoctorInstallationCase } from "./doctor-maintenance.installation.test-support.js";
 import { beginDoctorMaintenance } from "./doctor-maintenance.js";
 import { mockDoctorServicePlatform } from "./doctor-maintenance.state-owner.test-support.js";
 import {
@@ -167,14 +170,6 @@ beforeEach(() => {
   mocks.resident.mockReset();
   mocks.audit.mockResolvedValue({ ok: true, issues: [] });
   mocks.installPlanBuilt = false;
-  for (const native of [mocks.suspend, mocks.resume]) {
-    native.mockImplementation(async (_env, options) => {
-      options?.assertCurrent?.();
-      await options?.beforeMutation?.();
-      options?.assertCurrent?.();
-      return true;
-    });
-  }
 });
 afterEach(() => {
   ttyMock.restore();
@@ -183,37 +178,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-async function runInstallationCase(params: {
-  platform: "linux" | "darwin" | "win32";
-  mode: "maintenance" | "direct";
-  bun?: boolean;
-  launcherOverride?: boolean;
-  installFails?: boolean;
-  stopFailsWithPairedDevice?: boolean;
-  tokenRecovery?: "success" | "writer-unavailable" | "no-consent";
-  revoked?: "unchanged" | "restored" | "unclassified";
-  initiallyStopped?: boolean;
-  nativePolicy?:
-    | "disabled-before"
-    | "disabled-during"
-    | "disabled-before-activation"
-    | "disabled-before-install"
-    | "unavailable-before";
-  releaseStateBeforeFinish?: boolean;
-  pendingRuntimePinMigration?: boolean;
-  inspectionFailure?: "lost-before-install";
-  restorationInspectionFailure?: "unknown-runtime";
-  inspectionScenario?: "slow-admission" | "competing-update";
-  invocationPort?: string;
-  updateInProgress?: boolean;
-  definitionRepair?: "repaired" | "tampered" | "not-needed" | "blocked";
-  consent?: {
-    aggressive: boolean;
-    approved: boolean;
-    interactive: boolean;
-    mixed?: "custom-argv" | "version-managed-runtime";
-  };
-}) {
+async function runInstallationCase(params: DoctorInstallationCase) {
   const { installFails, initiallyStopped } = params;
   if (params.consent) {
     const { auditGatewayServiceConfig } = await vi.importActual<
@@ -320,8 +285,42 @@ async function runInstallationCase(params: {
             : [],
         }));
       }
+      let stopping = false;
+      let callerRevoked = false;
+      if (params.stateBusyDuringStop) {
+        const createReader = updateRunReader.createUpdateRunAdmissionReader;
+        vi.spyOn(updateRunReader, "createUpdateRunAdmissionReader").mockImplementation(
+          (...args) => {
+            const read = createReader(...args);
+            return () => {
+              if (stopping) {
+                throw new StateDatabaseOfflineMaintenanceError(
+                  resolveOpenClawStateSqlitePath(process.env),
+                  "Gateway startup holds offline maintenance during native stop",
+                );
+              }
+              return read();
+            };
+          },
+        );
+      }
       let running = !initiallyStopped;
       let enabled = params.nativePolicy !== "disabled-before";
+      for (const [native, next] of [
+        [mocks.suspend, false],
+        [mocks.resume, true],
+      ] as const) {
+        native.mockImplementation(async (_env, options) => {
+          if (!next && !enabled) {
+            return false;
+          }
+          options?.assertCurrent?.();
+          await options?.beforeMutation?.();
+          options?.assertCurrent?.();
+          enabled = next;
+          return true;
+        });
+      }
       const pid = mocks.gatewayPid;
       mocks.resident.mockImplementation(() => (running ? { pid } : undefined));
       let nativeInspectionReads = 0;
@@ -398,12 +397,20 @@ async function runInstallationCase(params: {
             systemd: { managerUid: 2001 },
           };
         },
-        stop: async () => {
+        stop: async (args) => {
           events.push("stop");
           if (params.stopFailsWithPairedDevice) {
             throw new Error("Synthetic native stop failure");
           }
           running = false;
+          if (params.stateBusyDuringStop || params.callerRevokedDuringStop) {
+            stopping = true;
+            args.onMutation?.({ mode: "schtasks-stop" });
+            callerRevoked = params.callerRevokedDuringStop === true;
+            args.assertCurrent?.();
+            events.push("stop-settled");
+            stopping = false;
+          }
         },
         start: async () => {
           events.push("start");
@@ -460,6 +467,9 @@ async function runInstallationCase(params: {
                 programArguments: plan.programArguments,
                 environment: { HOME: home },
               };
+              if (params.platform === "win32") {
+                enabled = true;
+              }
               running = true;
             },
           );
@@ -577,7 +587,21 @@ async function runInstallationCase(params: {
             (!params.tokenRecovery || params.tokenRecovery === "no-consent"),
         },
         runtime,
+        assertCurrent: params.callerRevokedDuringStop
+          ? () => {
+              if (callerRevoked) {
+                throw new Error("Synthetic caller authority ended");
+              }
+            }
+          : undefined,
       });
+      if (params.callerRevokedDuringStop) {
+        await expect(admission).rejects.toThrow();
+        expect(events).toEqual(["stop"]);
+        expect(enabled).toBe(false);
+        expect(running).toBe(false);
+        return;
+      }
       if (params.updateInProgress) {
         await expect(admission).rejects.toThrow(oldRoot);
         expectOriginal([], true);
@@ -754,6 +778,9 @@ async function runInstallationCase(params: {
             expect(events).toContain("restart");
             expect(finishError).toBeUndefined();
             expect(running).toBe(true);
+            if (params.stateBusyDuringStop) {
+              expect(enabled).toBe(true);
+            }
             if (params.revoked) {
               expect(maintenance?.warnings).toContainEqual(
                 expect.stringContaining("Restoring the previously running service"),
@@ -909,6 +936,22 @@ it.each<InstallationCase>([
 ])("reconciles installation drift under maintenance authority (%j)", async (scenario) =>
   runInstallationCase({ ...scenario, mode: "maintenance" }),
 );
+
+it("retains native stop custody while Gateway startup owns state", async () =>
+  runInstallationCase({
+    platform: "win32",
+    mode: "maintenance",
+    definitionRepair: "not-needed",
+    stateBusyDuringStop: true,
+  }));
+
+it("retains the caller guard after native stop reports its effect", async () =>
+  runInstallationCase({
+    platform: "win32",
+    mode: "maintenance",
+    definitionRepair: "not-needed",
+    callerRevokedDuringStop: true,
+  }));
 
 it.each<InstallationCase>([
   { platform: "win32" },
