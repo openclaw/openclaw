@@ -82,6 +82,40 @@ A plain HTTP portal can be shown inside the Control UI only when both use the sa
 
 To bookmark a portal, use `/portals?portal=<id>` and add `&view=expanded` to expand it. Use the portal ID or its [permanent](#permanent-portals) name. If the name starts with `p` and a digit, put a dot before it (`.p3000`).
 
+## Open a viewer from chat
+
+You need a running portal with a viewer app that has its own file picker.
+**Open viewer** opens the app without sending a file or selecting a chat
+attachment. The recipient chooses a file on their device. Check the app before
+choosing a file. A portal ID can point to a different app later, and the app
+controls what happens to the file.
+
+For **Telegram**, configure [Mini App access](/channels/telegram/mini-app).
+The portal needs a separate HTTPS origin reachable from your device. In a DM
+with the bot, the bot owner can send `/controlui portal p3000` and tap
+**Open Portal**. Replace `p3000` with the running portal's ID. Repeat the
+command for a fresh button. Don't forward the button or copy its link into a
+message.
+
+For **Slack** or **Discord**, use a [URL button](/plugins/message-presentation)
+with a credential-free HTTPS Control UI bookmark. Recipients sign in themselves
+and need write access to view the portal. Only use an address and portal ID
+you can disclose to the channel and its link previews. If buttons aren't
+supported, the URL can appear as text. Never use the app's launch URL, a
+ticket, or a sign-in link.
+
+This [message command](/cli/message) reports the planned send without sending
+anything. Replace the target and example URL with your channel and Control UI
+bookmark. Keep any Control UI base path. For Discord, use
+`--channel discord --target channel:123` with your channel ID. Remove
+`--dry-run` only when you're ready to send.
+
+```bash
+openclaw message send --dry-run --channel slack --target channel:C123 \
+  --message "Open the viewer and choose a file on your device." \
+  --presentation '{"blocks":[{"type":"buttons","buttons":[{"label":"Open viewer","action":{"type":"url","url":"https://control.example.org/portals?portal=p3000&view=expanded"}}]}]}'
+```
+
 ## Permanent portals
 
 To keep an app on the Gateway host available after restarts, without an agent, declare it in config:
