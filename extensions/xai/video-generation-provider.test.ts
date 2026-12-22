@@ -132,6 +132,10 @@ it("advertises 1.5 capabilities and preserves aliases, resolution and source asp
     expect(body.image).toEqual(asset("first.png"));
     expect(body).toMatchObject({ model, duration: 15, resolution: index ? "1080p" : "480p" });
     expect(body).not.toHaveProperty("aspect_ratio");
+    expect(result.metadata).toMatchObject({
+      requestedDurationSeconds: 20,
+      normalizedDurationSeconds: 15,
+    });
     expect(result.model).toBe(model);
   }
 });
@@ -254,7 +258,17 @@ it.each<[string, Partial<VideoGenerationRequest>, Record<string, unknown>, strin
   ],
 ])("sends the %s request", async (mode, input, body, absent, endpoint) => {
   complete();
-  expect((await generate(input)).metadata?.mode).toBe(mode);
+  const { metadata } = await generate(input);
+  expect(metadata?.mode).toBe(mode);
+  if (mode === "extend" || mode === "referenceToVideo") {
+    expect(metadata).toMatchObject({
+      requestedDurationSeconds: input.durationSeconds,
+      normalizedDurationSeconds: 10,
+    });
+  } else {
+    expect(metadata).not.toHaveProperty("requestedDurationSeconds");
+    expect(metadata).not.toHaveProperty("normalizedDurationSeconds");
+  }
   expect(request().url).toBe(`https://api.x.ai/v1/videos/${endpoint}`);
   for (const [key, value] of Object.entries(body)) {
     expect(request().body[key]).toEqual(value);

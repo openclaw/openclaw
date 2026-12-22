@@ -775,6 +775,18 @@ describe("createVideoGenerateTool", () => {
       message: "Generated 1 video",
     },
     {
+      name: "provider duration adjustment",
+      output: { metadata: { requestedDurationSeconds: 12, normalizedDurationSeconds: 10 } },
+      args: { durationSeconds: 12 },
+      details: {
+        durationSeconds: 10,
+        requestedDurationSeconds: 12,
+        attachments: [expect.objectContaining({ durationMs: 10000 })],
+      },
+      absent: ["supportedDurationSeconds"],
+      message: "Duration normalized: requested 12s; used 10s.",
+    },
+    {
       name: "ignored provider overrides",
       output: { provider: "openai", model: "sora-2", ignoredOverrides },
       args: { size: "1280x720", resolution: "720P", audio: false, watermark: false },
