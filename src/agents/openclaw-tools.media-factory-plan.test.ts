@@ -10,6 +10,7 @@ import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { createEmptyPreparedModelRuntimeFixture } from "./embedded-agent-runner/model.fixture.test-support.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
 import { createOpenClawTools } from "./openclaw-tools.js";
 import {
@@ -325,6 +326,114 @@ describe("optional media tool factory planning", () => {
       videoGenerate: true,
       musicGenerate: true,
       pdf: true,
+    });
+  });
+
+  it.each([
+    {
+      label: "selected alias",
+      bound: false,
+      selectedTarget: "selected-auth",
+      credentialProvider: "selected-auth",
+      expected: true,
+    },
+    {
+      label: "foreign alias",
+      bound: false,
+      selectedTarget: "selected-auth",
+      credentialProvider: "ambient-auth",
+      expected: false,
+    },
+    {
+      label: "no selected alias",
+      bound: false,
+      selectedTarget: undefined,
+      credentialProvider: "ambient-auth",
+      expected: false,
+    },
+    {
+      label: "selected alias binding",
+      bound: true,
+      selectedTarget: "selected-auth",
+      credentialProvider: "selected-auth",
+      expected: true,
+    },
+  ])(
+    "keeps generation auth aliases in the prepared metadata snapshot: $label",
+    ({ bound, selectedTarget, credentialProvider, expected }) => {
+      const config: OpenClawConfig = bound
+        ? {
+            models: {
+              providers: {
+                "generation-alias": {
+                  baseUrl: "https://generation.example/v1",
+                  models: [],
+                  apiKey: `${credentialProvider}:default`,
+                },
+              },
+            },
+          }
+        : {};
+      const plugin = (target?: string): PluginManifestRecord => ({
+        ...createPlugin({
+          id: "generation-owner",
+          contracts: { imageGenerationProviders: ["generation-alias"] },
+        }),
+        ...(target ? { providerAuthAliases: { "generation-alias": target } } : {}),
+      });
+      const selected = installSnapshot(config, [plugin(selectedTarget)]);
+      installSnapshot(config, [plugin("ambient-auth")]);
+      const preparedModelRuntime = createEmptyPreparedModelRuntimeFixture({
+        agentDir: "/agent",
+        config,
+        metadataSnapshot: selected,
+        createStores: () => expect.fail("Factory planning must not acquire stores"),
+      });
+      expect(
+        resolveOptionalMediaToolFactoryPlan({
+          config,
+          authStore: createAuthStore([credentialProvider]),
+          preparedModelRuntime,
+        }).imageGenerate,
+      ).toBe(expected);
+    },
+  );
+
+  it("does not plan generation tools from a stored key excluded by auth order", () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("GOOGLE_API_KEY", "");
+    const config: OpenClawConfig = { auth: { order: { google: ["google:plan"] } } };
+    installSnapshot(config, [
+      createPlugin({
+        id: "google",
+        contracts: {
+          imageGenerationProviders: ["google"],
+          videoGenerationProviders: ["google"],
+          musicGenerationProviders: ["google"],
+        },
+        setupProviders: [{ id: "google", envVars: ["GEMINI_API_KEY", "GOOGLE_API_KEY"] }],
+      }),
+    ]);
+    const authStore = createAuthStore(["google"]);
+    authStore.profiles["google:plan"] = {
+      provider: "google",
+      type: "oauth",
+      access: "synthetic-plan",
+      refresh: "synthetic-refresh",
+      expires: Date.now() + 60_000,
+    };
+    const toolNames = createOpenClawTools({
+      config,
+      agentDir: "/tmp/openclaw-agent-main",
+      authProfileStore: authStore,
+    }).map((tool) => tool.name);
+    expect(toolNames).not.toContain("image_generate");
+    expect(toolNames).not.toContain("video_generate");
+    expect(toolNames).not.toContain("music_generate");
+    expect(resolveOptionalMediaToolFactoryPlan({ config, authStore })).toMatchObject({
+      imageGenerate: false,
+      videoGenerate: false,
+      musicGenerate: false,
     });
   });
 

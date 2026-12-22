@@ -1,7 +1,6 @@
 import { resolveDefaultAgentDir } from "../agents/agent-scope-config.js";
 import { externalCliDiscoveryForProviderAuth } from "../agents/auth-profiles/external-cli-discovery.js";
 import { resolveAuthProfileOrder } from "../agents/auth-profiles/order.js";
-import { listProfilesForProvider } from "../agents/auth-profiles/profile-list.js";
 import { resolveStoredCredentialReadOnlyAvailability } from "../agents/auth-profiles/read-only-availability.js";
 import type { createAuthProfileStoreRuntime } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore, AuthProfileCredential } from "../agents/auth-profiles/types.js";
@@ -273,7 +272,12 @@ export function createProviderAuthAvailability(
       ensureAuthProfileStore(agentDir, {
         allowKeychainPrompt: false,
       });
-    const profileIds = listProfilesForProvider(store, params.provider);
+    const profileIds = resolveAuthProfileOrder({
+      cfg: params.cfg,
+      store,
+      provider: params.provider,
+      readinessMode: "read-only",
+    });
     return filterAuthProfileIds(store, profileIds, params).length > 0;
   }
 
