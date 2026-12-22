@@ -256,6 +256,23 @@ it("continues native Other on scroll only with grouping set to none", () => {
   ]);
 });
 
+it("keeps status rows and a later selected chat visible when Other expands", () => {
+  const rows = [
+    ...Array.from({ length: 15 }, (_, i) => sessionRow(`ordinary-${i}`)),
+    runningRow(),
+    sessionRow("selected"),
+    sessionRow("peer", { category: "Planning" }),
+  ];
+  const route = markSidebarRoute("selected", "selected");
+  project(rows, { route, collapsedSections: new Set(["ungrouped"]) });
+  const other = project(rows, { route }).sections.find((section) => section.id === "ungrouped");
+  expect(other?.rows.map((row) => row.key)).toEqual([
+    ...rows.slice(0, 13).map((row) => row.key),
+    "running",
+    "selected",
+  ]);
+});
+
 it("retains unloaded group destinations until the session list establishes their contents", () => {
   const input = { knownGroups: ["Awaiting sessions"], statusFilter: "active" as const };
   expect(sectionIds([], { ...input, listLoaded: false })).toContain("category:Awaiting sessions");

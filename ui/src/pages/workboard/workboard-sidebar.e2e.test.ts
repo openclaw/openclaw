@@ -111,6 +111,11 @@ suite.define(() => {
           expect(ordered[index]!.left).toBeGreaterThanOrEqual(ordered[index - 1]!.right);
         }
         const otherToggle = otherSection.locator(".sidebar-session-group-toggle");
+        await otherToggle.focus();
+        await page.keyboard.press("Enter");
+        await otherSection.locator('[data-session-key="agent:main:sidebar-running"]').waitFor();
+        await otherSection.locator('[data-session-key="agent:main:sidebar-attention"]').waitFor();
+        await otherToggle.click();
         for (const indicator of ["running", "attention"]) {
           await otherStatus.locator(`.sidebar-session-group-${indicator}`).click();
           await expect.poll(() => otherToggle.getAttribute("aria-expanded")).toBe("true");

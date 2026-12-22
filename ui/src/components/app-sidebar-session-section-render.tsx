@@ -133,27 +133,20 @@ function SessionSection(params: {
                   ? "project-category"
                   : "threads";
   });
-  const running = (row: SidebarRecentSession) =>
-    row.isRunVisuallyActive || rowDemandsVisibility(row, RowVisibilityReason.ActiveRun);
-  const attention = (row: SidebarRecentSession) =>
-    rowDemandsVisibility(row, RowVisibilityReason.Attention);
   const collapsedRunningDot = createMemo(
     () =>
       collapsed() &&
       (section().work || section().id === "ungrouped") &&
-      section().rows.some(running),
+      section().rows.some(
+        (row) =>
+          row.isRunVisuallyActive || rowDemandsVisibility(row, RowVisibilityReason.ActiveRun),
+      ),
   );
-  const collapsedAttentionDot = createMemo(() => collapsed() && section().rows.some(attention));
-  const revealStatus = () => {
-    const current = section();
-    if (current.id === "ungrouped" && !host().sidebarSnapshot) {
-      const limit = current.rows.findLastIndex((row) => running(row) || attention(row)) + 1;
-      if (limit > current.visibleLimit) {
-        host().setVisibleSessionLimit(current.id, limit);
-      }
-    }
-    toggle();
-  };
+  const collapsedAttentionDot = createMemo(
+    () =>
+      collapsed() &&
+      section().rows.some((row) => rowDemandsVisibility(row, RowVisibilityReason.Attention)),
+  );
   const newSessionAccess = createMemo(() => host().readNewSessionAccess());
   const canWriteGroups = createMemo(() => canWriteSidebarGroups(host()));
   const pinned = createMemo(() => section().id === "pinned");
@@ -278,7 +271,7 @@ function SessionSection(params: {
                   content: headerStatus(),
                   label: label(),
                   expanded: !collapsed(),
-                  onToggle: revealStatus,
+                  onToggle: toggle,
                 }
               : undefined
           }

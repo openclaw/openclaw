@@ -26,6 +26,8 @@ import {
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import {
+  rowDemandsVisibility,
+  RowVisibilityReason,
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
@@ -652,8 +654,6 @@ export class SidebarSessionProjection {
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
     const { route } = input;
-    const required = (row: SidebarRecentSession) =>
-      row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
     this.#stickySections = new Map();
     const soloOwnerSectionId =
       input.grouping === "person" && input.ownerFilter === "owner"
@@ -670,6 +670,15 @@ export class SidebarSessionProjection {
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const limit = input.visibleSessionLimits.get(key) ?? initialLimit;
       const visibleLimit = grouped ? Math.max(initialLimit, limit) : limit;
+      const showStatus = section.id === "ungrouped" && ungroupedHasPeerHeader;
+      const alwaysVisible = (row: SidebarRecentSession) =>
+        row.pinned ||
+        (showStatus &&
+          (row.isRunVisuallyActive ||
+            rowDemandsVisibility(row, RowVisibilityReason.ActiveRun) ||
+            rowDemandsVisibility(row, RowVisibilityReason.Attention)));
+      const required = (row: SidebarRecentSession) =>
+        alwaysVisible(row) || row.key === route.activeKey || sidebarRouteBelow(row, route);
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
       const renderHeader =
@@ -686,13 +695,13 @@ export class SidebarSessionProjection {
         let optionalSlots = visibleLimit - requiredRowCount;
         let retainedSlots = visibleLimit;
         // The same window without the route, to tell whether the route changed it.
-        let ordinarySlots = visibleLimit - section.rows.filter((row) => row.pinned).length;
+        let ordinarySlots = visibleLimit - section.rows.filter(alwaysVisible).length;
         let ordinaryRetainedSlots = visibleLimit;
         section.rows = section.rows.filter((row) => {
           const shown =
             required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
           const ordinary =
-            row.pinned ||
+            alwaysVisible(row) ||
             ordinarySlots-- > 0 ||
             (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
           routeShapedWindow ||= shown !== ordinary;
