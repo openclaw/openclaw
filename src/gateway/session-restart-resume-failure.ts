@@ -25,7 +25,7 @@ export async function recordUnreachableYieldFailure(params: {
     return;
   }
   const error = params.resultSaved
-    ? "A background command finished, but its result could not be delivered. The run has ended. The result is saved and arrives after the next Gateway restart. Send a message to continue before that."
+    ? "A background command finished, but its result couldn't be delivered yet. It's saved and will arrive after the next Gateway restart. You can keep chatting, but the agent won't have the result until then."
     : "This turn yielded, but no registered continuation can resume it. The run has ended. Inspect its saved work, then send a message to continue.";
   await persistGatewaySessionLifecycleEvent({
     sessionKey: params.sessionKey,

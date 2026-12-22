@@ -25,6 +25,9 @@ const PROMPT = "EXEC_COMPLETION_CAPACITY_PROOF";
 // Any outcome counts: a finished command must never also be reported as stopped.
 const NOTICE = /Exec (?:completed|failed) \(/;
 
+const KEPT_NOTICE =
+  "A background command finished, but its result couldn't be delivered yet. It's saved and will arrive after the next Gateway restart. You can keep chatting, but the agent won't have the result until then.";
+
 function readNotice(body: string) {
   if (!body.includes("Exec failed (")) {
     return body.includes("answer 42") ? "result" : "empty result";
@@ -42,6 +45,7 @@ it.for([
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full until shutdown",
   "wakes a waiting agent once, after a restart that began before it ended, with the writer full past its limit",
   "wakes a waiting agent once, after the next start, when its wake is refused for over three hours",
+  "wakes a waiting agent with both results, after the next start, when their wakes are refused for over three hours",
   "is withdrawn when the chat is reset after it ended",
   "is withdrawn when the chat is reset after it ended, with room in the queue",
   "is stopped when the chat is reset while it runs",
@@ -56,7 +60,9 @@ it.for([
         const release = path.join(fixture.state.workspaceDir, "release");
         const finished = path.join(fixture.state.workspaceDir, "finished");
         const waiting = createDeferred();
-        let launched = false;
+        const commands = scenario.includes("both results") ? 2 : 1;
+        let launched = 0;
+        let lastTurn = "";
         let yielded = false;
         const notices: string[] = [];
         fixture.providerReplies.reply = (body, response) => {
@@ -64,14 +70,15 @@ it.for([
             notices.push(readNotice(body) + (body.includes(PROMPT) ? "" : " in a new chat"));
           }
           if (body.includes(PROMPT) && body.includes('"tools"')) {
-            if (!launched) {
-              launched = true;
+            lastTurn = body;
+            if (launched < commands) {
+              launched++;
               writeToolCall(response, "exec", {
                 command: nodeCommand(`const fs = require("node:fs");
                 const timer = setInterval(() => {
                   if (fs.existsSync(${JSON.stringify(release)})) {
                     clearInterval(timer);
-                    console.log("answer " + 6 * 7);
+                    console.log("answer " + (6 * 7 + ${launched - 1}));
                     fs.writeFileSync(${JSON.stringify(finished)}, "");
                   }
                 }, 50);`),
@@ -130,6 +137,20 @@ it.for([
             enqueueRequiredSystemEventEntry(`Waiting event ${index}`, events);
           }
         }
+        const keptNotices = async () => {
+          const { messages } = await fixture.sender.request<{ messages: unknown[] }>(
+            "chat.history",
+            { sessionKey: key },
+            { signal },
+          );
+          return messages.filter((message) => JSON.stringify(message).includes(KEPT_NOTICE)).length;
+        };
+        const ask = (message: string) =>
+          fixture.sender.request(
+            "chat.send",
+            { agentId: "main", sessionKey: key, message, idempotencyKey: message },
+            { signal },
+          );
         const enqueue = sessionEventBatch.enqueueBatchedSessionEventForHost;
         using wakes = vi.spyOn(sessionEventBatch, "enqueueBatchedSessionEventForHost");
         using warn = vi.spyOn(logger, "logWarn");
@@ -187,31 +208,14 @@ it.for([
               const ended = wakes.mock.calls.length;
               await delay(5_000);
               expect(wakes.mock.calls).toHaveLength(ended);
+              // The chat must not wait in silence for that start. This makes the minute sweep due.
+              hours = 3.2;
+              await vi.waitFor(async () => expect(await keptNotices()).toBe(1), 60_000);
             }
             const kept = warn.mock.calls.filter(([line]) => line.includes("at the next start"));
-            expect(kept).toHaveLength(1);
-            // The chat must not wait in silence for that start.
-            await vi.waitFor(async () => {
-              const history = await fixture.sender.request<{ messages: unknown[] }>(
-                "chat.history",
-                { sessionKey: key },
-                { signal },
-              );
-              expect(JSON.stringify(history.messages)).toContain(
-                "The result is saved and arrives after the next Gateway restart.",
-              );
-            }, 90_000);
+            expect(kept).toHaveLength(commands);
             wakes.mockRestore();
-            await fixture.sender.request(
-              "chat.send",
-              {
-                agentId: "main",
-                sessionKey: key,
-                message: "Still there?",
-                idempotencyKey: "later",
-              },
-              { signal },
-            );
+            await ask("Still there?");
             await delay(3_000);
             await fixture.restart();
           } else if (restarts) {
@@ -251,6 +255,22 @@ it.for([
         } finally {
           writer?.release();
           await reads?.release();
+        }
+        if (refused) {
+          const answers = commands === 2 ? ["answer 42", "answer 43"] : ["answer 42"];
+          await vi.waitFor(() => {
+            for (const answer of answers) {
+              expect(lastTurn).toContain(answer);
+            }
+          }, 30_000);
+          await fixture.restart();
+          await delay(3_000);
+          // The next turn carries the whole chat, so a repeated result would show up here.
+          await ask("Anything else?");
+          await vi.waitFor(() => expect(lastTurn).toContain("Anything else?"), 30_000);
+          expect(lastTurn.match(/answer \d+/g)?.toSorted()).toEqual(answers);
+          expect(await keptNotices()).toBe(1);
+          return;
         }
         await vi.waitFor(() => expect(notices).toEqual(expected), 30_000);
         if (!restarts) {
