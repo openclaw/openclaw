@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SessionGoal as PublicSessionGoal } from "../../../packages/gateway-protocol/src/schema/sessions-goal.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agents/agent-runtime-id.js";
 import type { NormalizedUsage } from "../../agents/usage.js";
 import { resolveFreshSessionTotalTokens } from "./types.js";
 import type { SessionEntry, SessionGoal, SessionGoalStatus } from "./types.js";
@@ -32,6 +33,15 @@ function resolveEntryFreshTotalTokens(
 function normalizeTokenBudget(value: number | undefined): number | undefined {
   const normalized = normalizeTokenCount(value);
   return normalized && normalized > 0 ? normalized : undefined;
+}
+
+export function isSessionGoalPursuitRuntime(
+  entry: Pick<SessionEntry, "agentHarnessId"> | undefined,
+): boolean {
+  const harnessId = entry?.agentHarnessId;
+  return (
+    harnessId === undefined || harnessId === OPENCLAW_AGENT_RUNTIME_ID || harnessId === "codex"
+  );
 }
 
 export function accountSessionGoalUsage(
