@@ -358,9 +358,9 @@ describe("createSmsWebhookHandler", () => {
   it("shares one quota for invalid signed senders without throttling a valid sender", async () => {
     const f = fixture();
     for (let i = 0; i < 30; i++) {
-      await f.sms({ MessageSid: "SM-" + i, From: "not-a-phone" });
+      await f.sms({ MessageSid: "SM-" + i, From: "12345" });
     }
-    await f.sms({ MessageSid: "SM-over", From: "still-not-a-phone" }, 429);
+    await f.sms({ MessageSid: "SM-over", From: "+1555" }, 429);
     await f.sms();
     expect(enqueueSmsIngress).toHaveBeenCalledTimes(31);
   });
