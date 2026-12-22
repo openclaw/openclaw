@@ -34,6 +34,7 @@ import {
 } from "./package-manager-exec-wrapper.js";
 import {
   extractShellWrapperInlineCommand,
+  hasPosixShellStartupBeforeInlineCommand,
   isLiteralShellWrapperExecutable,
   isShellWrapperInvocation,
 } from "./shell-wrapper-resolution.js";
@@ -235,7 +236,7 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
   argv: string[];
   cwd: string | undefined;
   optionsWithValue?: ReadonlySet<string>;
-  optionsWithFileValue?: ReadonlySet<string>;
+  node: boolean;
 }): Promise<number | null> {
   let afterDoubleDash = false;
   const hits: number[] = [];
@@ -266,7 +267,7 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       const option = parseInlineOptionToken(token);
       const flag = option.name;
       const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
-      if (params.optionsWithFileValue?.has(normalizeLowercaseStringOrEmpty(flag))) {
+      if (params.node && NODE_OPTIONS_WITH_FILE_VALUE.has(normalizeLowercaseStringOrEmpty(flag))) {
         if (inlineValue && (await resolvesToExistingFile(inlineValue, params.cwd))) {
           return null;
         }
@@ -277,7 +278,8 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       }
       continue;
     }
-    if (await resolvesToExistingFile(token, params.cwd)) {
+    const file = params.node ? path.resolve(params.cwd ?? ".", token) : token;
+    if (await resolvesToExistingFile(file, params.cwd)) {
       hits.push(i);
     }
   }
@@ -488,7 +490,9 @@ async function resolveMutableFileOperand(
     if (script.argvIndex === null) {
       return executableOperand;
     }
-    return mutable ? "unsupported-forwarding" : { argvIndex: argvIndex + script.argvIndex };
+    return mutable
+      ? "unsupported-forwarding"
+      : { argvIndex: argvIndex + script.argvIndex, filePath: script.filePath };
   }
   if (MUTABLE_ARGV1_INTERPRETER_PATTERNS.some((pattern) => pattern.test(executable))) {
     const operand = unwrapped.argv[1];
@@ -528,8 +532,7 @@ async function resolveMutableFileOperand(
     argv: unwrapped.argv,
     cwd,
     optionsWithValue: PYTHON_EXECUTABLE.test(executable) ? PYTHON_VALUE_OPTIONS : undefined,
-    optionsWithFileValue:
-      executable === "node" || executable === "nodejs" ? NODE_OPTIONS_WITH_FILE_VALUE : undefined,
+    node: executable === "node" || executable === "nodejs",
   });
   return genericIndex === null ? null : { argvIndex: unwrapped.baseIndex + genericIndex };
 }
@@ -633,13 +636,14 @@ async function shellPayloadNeedsStableBinding(
     }
     argv = plan.argv;
   }
-  return await shellStepNeedsStableBinding(argv, cwd);
+  return await shellStepNeedsStableBinding(argv, cwd, undefined, env);
 }
 
 async function shellStepNeedsStableBinding(
   argv: string[],
   cwd: string | undefined,
   unwrapped = unwrapArgvForMutableOperand(argv),
+  env?: NodeJS.ProcessEnv,
 ): Promise<boolean> {
   const firstToken = readTrimmedArgToken(argv, 0);
   const raw = unwrapped.argv[0] ?? "";
@@ -648,7 +652,7 @@ async function shellStepNeedsStableBinding(
     firstToken === "source" ||
     (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
     (await requiresStableInterpreterBinding(argv, cwd, unwrapped)) ||
-    (await resolveMutableFileOperand(argv, cwd, undefined, unwrapped)) !== null
+    (await resolveMutableFileOperand(argv, cwd, env, unwrapped)) !== null
   ) {
     return true;
   }
@@ -682,7 +686,6 @@ async function requiresStableInterpreterBinding(
   ) {
     return true;
   }
-  const executable = normalizeExecutableToken(unwrapped.argv[0] ?? "");
   return (
     Boolean(executable) &&
     !POSIX_SHELL_WRAPPERS.has(executable) &&
@@ -868,7 +871,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: false, message: UNSTABLE_SHELL_TARGET };
   }
   if (operand === null) {
-    const shellCommand = params.shellCommand ?? (isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") ? null : extractShellWrapperInlineCommand(unwrapped.argv));
+    const shellCommand = params.shellCommand ?? (!isLiteralShellWrapperExecutable(unwrapped.argv[0] ?? "") || (POSIX_PARSEABLE_SHELL_WRAPPERS.has(executable) && !hasPosixShellStartupBeforeInlineCommand(unwrapped.argv)) ? extractShellWrapperInlineCommand(unwrapped.argv) : null);
     const unbound =
       shellCommand === null
         ? await requiresStableInterpreterBinding(params.argv, params.cwd, unwrapped)
@@ -885,9 +888,9 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     return { ok: true, argvIndex: null };
   }
   const { argvIndex } = operand;
-  const rawOperand = readTrimmedArgToken(params.argv, argvIndex);
+  const rawOperand = params.argv[argvIndex];
   if (
-    !rawOperand ||
+    !rawOperand?.trim() ||
     (params.firstExpansion !== undefined && params.firstExpansion <= argvIndex) ||
     (POSIX_SHELL_WRAPPERS.has(executable) &&
       (await isAmbiguousShellScriptPath(params.argv[argvIndex] ?? "", params.cwd)))
@@ -896,6 +899,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
     };
+  }
+  if (executable === "node" || executable === "nodejs") {
+    const filePath = path.resolve(params.cwd ?? ".", rawOperand);
+    return { ok: true, argvIndex, filePath };
   }
   return { ok: true, ...operand };
 }

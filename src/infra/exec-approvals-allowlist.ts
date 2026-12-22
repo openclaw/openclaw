@@ -9,7 +9,10 @@ import {
   resolveProgramFile,
 } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv, detectInlineEvalInSegments } from "./command-analysis/risks.js";
-import { explainShellCommand } from "./command-explainer/extract.js";
+import {
+  explainShellCommand,
+  isCommandExplanationLimitError,
+} from "./command-explainer/extract.js";
 import type { CommandStep } from "./command-explainer/types.js";
 import {
   isDispatchWrapperExecutable,
@@ -129,7 +132,22 @@ async function explainShellPolicySegments(params: {
       segments.push(await commandStepToPolicySegment(step, params));
     }
     return segments;
-  } catch {
+  } catch (error) {
+    if (isCommandExplanationLimitError(error)) {
+      return [
+        {
+          raw: params.command,
+          argv: [],
+          resolution: null,
+          nestedInlineEval: {
+            executable: "shell",
+            normalizedExecutable: "shell",
+            flag: "<command>",
+            argv: [],
+          },
+        },
+      ];
+    }
     return [];
   }
 }

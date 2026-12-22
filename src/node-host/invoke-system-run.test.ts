@@ -2559,6 +2559,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       { command: ["/tmp/BASH", "-c", "python3 -c pass"] },
       { command: ["/usr/bin/env", "-i", "/tmp/BASH", "-c", "python3 -c pass"] },
       { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "python3 -c pass"] },
+      { command: ["/bin/sh", "-c", '"$0" "$@"', "/bin/sh", "-c", "X=1 python3 -c pass"] },
+      { command: ["/bin/bash", "-c", 'exec "$0" "$@"', "--", "python3", "-c", "pass"] },
+      { command: ["/bin/sh", "-c", `python3 -c pass && bash -c -e 'sh -c "sh -c true"'`] },
     ])(
     "checks nested commands in strict mode even under full/off: $command",
     async ({ command }) => {
@@ -2570,6 +2573,23 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: false } } });
       const ordinary = await runLocal({ command });
       expect(ordinary.runCommand).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "keeps an argument grant separate from Bash keyword mode",
+    async () => {
+      const cwd = fs.realpathSync(fixtureDir("openclaw-keyword-"));
+      const pattern = executable(cwd, "fixture");
+      const agents = { main: { allowlist: [{ pattern, argPattern: "^MODE=one tail$" }] } };
+      approvalsStore.saveExecApprovals(allowlistPolicy({ agents }));
+      const run = (...flags: string[]) =>
+        runLocal({ cwd, command: ["/bin/bash", ...flags, `"${pattern}" MODE=one tail`] });
+      for (const flags of [["-c", "-k"], ["-kc"], ["-o", "keyword", "-c"]]) {
+        const result = await run(...flags);
+        expect(result.runCommand).not.toHaveBeenCalled();
+      }
+      expectOk((await run("-c", "-e")).sendInvokeResult);
     },
   );
 

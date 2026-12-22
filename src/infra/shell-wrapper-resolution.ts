@@ -137,6 +137,7 @@ function resolveShellWrapperPayload(
   wrapper: ShellWrapperKind;
   payload: string;
   startup: PosixStartup;
+  keywordMode: boolean;
   baseExecutable: string;
   hasEnvManipulation: boolean;
 } | null {
@@ -156,6 +157,7 @@ function resolveShellWrapperPayload(
   }
   let payload: string | null;
   let startup: PosixStartup = null;
+  let keywordMode = false;
   if (wrapper === "cmd") {
     payload = extractCmdInlineCommand(candidate.argv);
   } else if (wrapper === "powershell") {
@@ -166,12 +168,13 @@ function resolveShellWrapperPayload(
     const inline = resolvePosixInlineCommand(candidate.argv);
     payload = inline.command;
     startup = inline.startup;
+    keywordMode = inline.keywordMode === true;
   }
   if (!payload) {
     return null;
   }
 
-  return { ...candidate, wrapper, payload, startup, baseExecutable };
+  return { ...candidate, wrapper, payload, startup, keywordMode, baseExecutable };
 }
 
 export function isLiteralShellWrapperExecutable(
@@ -420,6 +423,7 @@ export function extractShellWrapperCommand(
     (baseExecutable === "fish" &&
       (hasFishAttachedCommandOption(candidate.argv) || hasFishInitCommandOption(candidate.argv))) ||
     (baseExecutable === "nu" && hasNushellStartupBeforeInlineCommand(candidate.argv)) ||
+    candidate.keywordMode ||
     startup === "interactive" ||
     (startup === "login" && !allowLegacyShLoginPayloadBinding)
   ) {

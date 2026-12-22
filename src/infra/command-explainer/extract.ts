@@ -39,6 +39,8 @@ import {
 } from "./topology.js";
 import {
   assertExplainableShellSource,
+  CommandExplanationParseTimeoutError,
+  CommandExplanationSourceSizeLimitError,
   CommandExplanationUnsupportedControlCharacterError,
   MAX_COMMAND_EXPLANATION_NODES,
   SHELL_CONTROL_CHARACTERS,
@@ -164,6 +166,14 @@ type WalkFrame = {
 const MAX_WRAPPER_PAYLOAD_DEPTH = 2;
 
 export class CommandExplanationWorkLimitError extends Error {}
+
+export function isCommandExplanationLimitError(error: unknown): boolean {
+  return (
+    error instanceof CommandExplanationWorkLimitError ||
+    error instanceof CommandExplanationParseTimeoutError ||
+    error instanceof CommandExplanationSourceSizeLimitError
+  );
+}
 
 type SpanBase = {
   mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };

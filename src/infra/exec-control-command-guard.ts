@@ -7,14 +7,10 @@ import {
 import { splitShellArgs } from "../utils/shell-argv.js";
 import { buildCommandPayloadArgvCandidates } from "./command-analysis/risks.js";
 import {
-  CommandExplanationWorkLimitError,
   explainShellCommand,
+  isCommandExplanationLimitError,
 } from "./command-explainer/extract.js";
-import {
-  CommandExplanationParseTimeoutError,
-  CommandExplanationSourceSizeLimitError,
-  CommandExplanationUnsupportedControlCharacterError,
-} from "./command-explainer/tree-sitter-runtime.js";
+import { CommandExplanationUnsupportedControlCharacterError } from "./command-explainer/tree-sitter-runtime.js";
 import type { CommandExplanation } from "./command-explainer/types.js";
 import { trimShellBoundaryWhitespace } from "./shell-inline-command.js";
 
@@ -108,11 +104,7 @@ export async function detectUnsafeExecControlShellCommand(
   try {
     explanation = await explainShellCommand(rawCommand, { allowLiteralControlArguments: !windows });
   } catch (error) {
-    if (
-      error instanceof CommandExplanationWorkLimitError ||
-      error instanceof CommandExplanationParseTimeoutError ||
-      error instanceof CommandExplanationSourceSizeLimitError
-    ) {
+    if (isCommandExplanationLimitError(error)) {
       return "incomplete-analysis";
     }
     if (error instanceof CommandExplanationUnsupportedControlCharacterError) {

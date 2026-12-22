@@ -1093,16 +1093,16 @@ describe("mutable file operand binding", () => {
     });
   });
 
-  it.runIf(process.platform !== "win32")(
-    "refuses to hide an interpreter file behind a shell alias",
-    async () => {
+  it.skipIf(process.platform === "win32").each(["python3 ./job.py", 'sh -c "python3 ./job.py"'])(
+    "refuses to hide an interpreter file behind a shell alias for %s",
+    async (payload) => {
       await withTempDir("shell-alias-", async (cwd) => {
         const alias = path.join(cwd, "BASH");
         await fsp.symlink("/bin/bash", alias);
         await fsp.writeFile(path.join(cwd, "job.py"), "first");
         await expect(
           prepareSystemRunMutableFileBinding({
-            command: { kind: "shell", text: `'${alias}' -c 'python3 ./job.py'` },
+            command: { kind: "shell", text: `'${alias}' -c '${payload}'` },
             cwd,
           }),
         ).resolves.toMatchObject({ ok: false, reason: "unsupported-command-shape" });
@@ -1250,30 +1250,34 @@ describe("mutable file operand binding", () => {
 
   it
     .skipIf(process.platform === "win32")
-    .each(["sh ./link/../job", "sh -c '\"$0\"' ./link/../job", "sh -c '\"$0\"' job"])(
-    "rechecks the physical target of %s",
-    async (text) => {
-      await withTempDir("openclaw-system-run-binding-", async (raw) => {
-        const cwd = fs.realpathSync(raw);
-        fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
-        fs.symlinkSync("dir/child", path.join(cwd, "link"));
-        const script = path.join(cwd, "dir", "job");
-        const neighbor = path.join(cwd, "job");
-        fs.writeFileSync(script, "true\n", { mode: 0o755 });
-        fs.writeFileSync(neighbor, "true\n");
-        const binding = await bind({ kind: "shell", text }, cwd, {
-          PATH: path.dirname(script) + ":/bin",
-        });
-        expect(scriptPaths(binding)).toEqual([script]);
-        fs.writeFileSync(neighbor, "false\n");
-        await expectRevalidation(binding, cwd);
-        fs.writeFileSync(script, "false\n");
-        await expectRevalidation(binding, cwd, false);
-        fs.writeFileSync(script, "true\n");
-        await expectRevalidation(binding, cwd);
-      });
-    },
-  );
+    .each([
+      "node ./link/../job",
+      "node --no-warnings ./link/../job",
+      "sh ./link/../job",
+      "sh -c '\"$0\"' ./link/../job",
+      "sh -c '\"$0\"' job",
+    ])("rechecks the selected file for %s", async (text) => {
+    await withTempDir("openclaw-system-run-binding-", async (raw) => {
+      const cwd = fs.realpathSync(raw);
+      fs.mkdirSync(path.join(cwd, "dir", "child"), { recursive: true });
+      fs.symlinkSync("dir/child", path.join(cwd, "link"));
+      const local = path.join(cwd, "job");
+      const physical = path.join(cwd, "dir", "job");
+      const [script, neighbor] = text.startsWith("node ") ? [local, physical] : [physical, local];
+      fs.writeFileSync(script, "true\n", { mode: 0o755 });
+      fs.writeFileSync(neighbor, "true\n");
+      const binding = text.startsWith("node ")
+        ? await bind({ kind: "argv", argv: text.split(" ") }, cwd)
+        : await bind({ kind: "shell", text }, cwd, { PATH: path.dirname(script) + ":/bin" });
+      expect(scriptPaths(binding)).toEqual([script]);
+      fs.writeFileSync(neighbor, "false\n");
+      await expectRevalidation(binding, cwd);
+      fs.writeFileSync(script, "false\n");
+      await expectRevalidation(binding, cwd, false);
+      fs.writeFileSync(script, "true\n");
+      await expectRevalidation(binding, cwd);
+    });
+  });
 
   it.skipIf(process.platform === "win32")(
     "pins a literal dollar script before later shell flags",

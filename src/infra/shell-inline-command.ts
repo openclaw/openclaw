@@ -275,9 +275,21 @@ function scanInlineCommand(
   valueTokenIndex: number | null;
   startup: PosixStartup;
   postCommandOptions?: boolean;
+  keywordMode?: boolean;
 } {
   let startup: PosixStartup = null;
-  const noteStartup = (token: string) => {
+  let keywordMode = false;
+  const noteOption = (token: string, index: number) => {
+    if (
+      (shell === "bash" || shell === "sh") &&
+      (isPosixShortOption(token, "k") ||
+        (isPosixShortOption(token, "o") &&
+          argv
+            .slice(index + 1, index + advancePosixInlineOptionScan(token, shell))
+            .includes("keyword")))
+    ) {
+      keywordMode = true;
+    }
     if (token === "--interactive" || isPosixShortOption(token, "i")) {
       startup = "interactive";
     } else if (!startup && (token === "--login" || isPosixShortOption(token, "l"))) {
@@ -302,7 +314,7 @@ function scanInlineCommand(
       break;
     }
     if (options.allowCombinedC) {
-      noteStartup(token);
+      noteOption(token, i);
     }
     const exact = flags.has(comparableToken);
     const combined =
@@ -312,6 +324,7 @@ function scanInlineCommand(
         return {
           command: trimShellBoundaryWhitespace(combined.attachedCommand) || null,
           valueTokenIndex: i,
+          keywordMode,
           startup,
         };
       }
@@ -323,11 +336,11 @@ function scanInlineCommand(
           if (!next.token.startsWith("-") && !next.token.startsWith("+")) {
             break;
           }
+          noteOption(next.token, commandIndex);
           commandIndex += advancePosixInlineOptionScan(next.token, shell);
           if (next.terminator) {
             break;
           }
-          noteStartup(next.token);
         }
       }
       const valueTokenIndex = !combined && commandIndex >= argv.length ? null : commandIndex;
@@ -346,6 +359,7 @@ function scanInlineCommand(
         valueTokenIndex,
         startup,
         postCommandOptions: commandIndex !== firstValue,
+        keywordMode,
       };
     }
     if (terminator) {
@@ -389,20 +403,25 @@ export function parseShellPositionalCarrier(command: string) {
     }
     slots.push({ position, quoted: Boolean(match?.[1]) });
   }
-  return slots.length ? slots : null;
+  return slots.length ? { slots, execOptions: start === 1 } : null;
 }
 
 export function resolveShellPositionalTarget(
   argv: readonly string[],
   inline: { command: string | null; valueTokenIndex: number | null },
-  slots = inline.command ? parseShellPositionalCarrier(inline.command) : null,
+  carrier = inline.command ? parseShellPositionalCarrier(inline.command) : null,
 ): { argvIndex: number; exactTail: boolean } | "unstable" | null {
-  if (!slots || inline.valueTokenIndex === null) {
+  if (!carrier || inline.valueTokenIndex === null) {
     return null;
   }
+  const { slots, execOptions } = carrier;
   const index = inline.valueTokenIndex + 1;
   const token = argv[index];
-  if (!token || (!slots[0]?.quoted && /[\s*?[]/u.test(token))) {
+  if (
+    !token ||
+    (execOptions && token.startsWith("-")) ||
+    (!slots[0]?.quoted && /[\s*?[]/u.test(token))
+  ) {
     return "unstable";
   }
   const exactTail =

@@ -34,7 +34,6 @@ import {
   hasPosixInteractiveStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeInlineCommand,
   hasPosixLoginStartupBeforeScript,
-  resolvePosixInlineCommand,
   parseShellPositionalCarrier,
   POSIX_INLINE_COMMAND_FLAGS,
 } from "./shell-inline-command.js";
@@ -405,7 +404,8 @@ function canUseWrapperShellInvocation(
     return false;
   }
   return (
-    POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") && !resolvePosixInlineCommand(argv).startup
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(argv[0] ?? "") &&
+    extractBindableShellWrapperInlineCommand(argv) !== null
   );
 }
 

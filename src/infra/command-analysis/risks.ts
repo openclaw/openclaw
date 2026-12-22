@@ -99,11 +99,11 @@ export function detectInlineEvalArgv(
   let remainingWords = MAX_COMMAND_EXPLANATION_NODES;
   let shellDepth = 0;
   while (current.length > 0) {
-    const hit = detectInterpreterInlineEvalArgv(current);
+    const words = stripLeadingEnvAssignments(current);
+    const hit = detectInterpreterInlineEvalArgv(words);
     if (hit) {
       return hit;
     }
-    const words = stripLeadingEnvAssignments(current);
     const executable = words[0] ?? "";
     const normalizedExecutable = normalizeExecutableToken(executable);
     const uncertain = (flag: string): InterpreterInlineEvalHit => ({
@@ -138,8 +138,8 @@ export function detectInlineEvalArgv(
     ) {
       return uncertain("-c");
     }
-    const slots = parseShellPositionalCarrier(inline.command);
-    if (!slots) {
+    const carrier = parseShellPositionalCarrier(inline.command);
+    if (!carrier) {
       if (shellDepth === 0) {
         return null;
       }
@@ -152,11 +152,12 @@ export function detectInlineEvalArgv(
       shellDepth++;
       continue;
     }
+    const { slots, execOptions } = carrier;
     if (slots.length > remainingWords) {
       return uncertain("-c");
     }
     const start = inline.valueTokenIndex + 1;
-    current = [];
+    current = execOptions ? ["exec"] : [];
     shellDepth++;
     for (const slot of slots) {
       const all = slot.position === "*" || slot.position === "@";
