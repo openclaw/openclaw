@@ -12,6 +12,7 @@ import { probeTelegram } from "./probe.js";
 import { telegramSetupContract } from "./setup-core.js";
 import { telegramSetupDmPolicy } from "./setup-surface.helpers.js";
 import { telegramSetupWizard } from "./setup-surface.js";
+import { resolveTelegramToken } from "./token.js";
 
 vi.mock("./probe.js", () => ({ probeTelegram: vi.fn() }));
 
@@ -19,10 +20,11 @@ async function setupBot(...textValues: string[]) {
   const { prompter } = createQueuedWizardPrompter({ textValues });
   const { cfg } = await runSetupWizardConfigure({
     configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+    cfg: { channels: { telegram: { accounts: { default: { botToken: "previous" } } } } },
     prompter,
     options: { secretInputMode: "plaintext" as const },
   });
-  return { telegram: cfg.channels?.telegram, prompter };
+  return { token: resolveTelegramToken(cfg).token, prompter };
 }
 
 describe("Telegram setup", () => {
@@ -32,8 +34,8 @@ describe("Telegram setup", () => {
       .mockResolvedValueOnce({ ok: false, status: 401, elapsedMs: 1 })
       .mockResolvedValueOnce({ ok: false, status: 404, elapsedMs: 1 })
       .mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
-    const { telegram, prompter } = await setupBot("mistyped", "revoked", "corrected");
-    expect(telegram?.botToken).toBe("corrected");
+    const { token, prompter } = await setupBot("mistyped", "revoked", "corrected");
+    expect(token).toBe("corrected");
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringMatching(/Telegram rejected.*@BotFather/),
       "Telegram connection",
@@ -41,8 +43,8 @@ describe("Telegram setup", () => {
   });
   it("allows offline setup with a connection warning", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: false, status: null, elapsedMs: 1 });
-    const { telegram, prompter } = await setupBot("bot-secret");
-    expect(telegram?.botToken).toBe("bot-secret");
+    const { token, prompter } = await setupBot("bot-secret");
+    expect(token).toBe("bot-secret");
     expect(prompter.note).toHaveBeenCalledWith(
       expect.stringContaining("offline"),
       "Telegram connection",

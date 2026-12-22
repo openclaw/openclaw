@@ -10,7 +10,7 @@ import {
   splitSetupEntries,
   createSetupTranslator,
 } from "openclaw/plugin-sdk/setup";
-import type { ChannelSetupWizard } from "openclaw/plugin-sdk/setup";
+import type { ChannelSetupWizard, OpenClawConfig } from "openclaw/plugin-sdk/setup";
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
@@ -44,6 +44,21 @@ const botTokenPrompt = {
   inputPrompt: t("wizard.telegram.tokenInputPrompt"),
 };
 
+function patchBotToken(params: {
+  cfg: OpenClawConfig;
+  accountId: string;
+  patch: Record<string, unknown>;
+}) {
+  return patchScopedAccountConfig({
+    cfg: params.cfg,
+    channelKey: channel,
+    accountId: params.accountId,
+    scopeDefaultToAccounts: params.cfg.channels?.telegram?.accounts !== undefined,
+    patch: params.patch,
+    clearFields: ["tokenFile"],
+  });
+}
+
 export const telegramSetupWizard: ChannelSetupWizard = {
   channel,
   status: createStandardChannelSetupStatus({
@@ -74,6 +89,8 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       helpLines: getTelegramTokenHelpLines(),
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
       resolveAccount: ({ cfg, accountId }) => resolveTelegramAccount({ cfg, accountId }),
+      patchAccount: patchBotToken,
+      set: {},
       hasConfiguredValue: (account) =>
         hasConfiguredSecretInput(account.config.botToken) ||
         Boolean(account.config.tokenFile?.trim()),
@@ -136,13 +153,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
         continue;
       }
       token = replacement.resolvedValue;
-      next = patchScopedAccountConfig({
-        cfg,
-        channelKey: channel,
-        accountId,
-        patch: { botToken: replacement.value },
-        clearFields: ["tokenFile"],
-      });
+      next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
     }
     if (shouldShowTelegramDmAccessWarning(account)) {
       await prompter.note(
