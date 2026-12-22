@@ -241,7 +241,7 @@ export class StorageJournal extends StorageBase {
             const records = plan.records ?? [plan.record];
             observeWithdrawals(db, records, this.retrievalBinding(access));
             releaseSupersessionGuards(db, plan.restored ?? [], this.retrievalBinding(access));
-            const verified = new Set(
+            const verifiedClaims = new Set(
               records
                 .filter(
                   (r) =>
@@ -257,7 +257,7 @@ export class StorageJournal extends StorageBase {
               db,
               plan.scope,
               records,
-              (id) => (verified.has(id) ? VERIFIED_OWNER_MESSAGE : plan.actor),
+              (id) => (verifiedClaims.has(id) ? VERIFIED_OWNER_MESSAGE : plan.actor),
               plan.agentId,
             );
             if (plan.activity && plan.agentId) {

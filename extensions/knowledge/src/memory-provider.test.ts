@@ -724,6 +724,7 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
     },
   };
   const sessionKey = f.conversation.sessionKey;
+  const permitted = "The release coordinator is Robin.";
   const quote = "Keep the deploy window at 2am.";
   const snap1 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
   await f.service.stores_grant(
@@ -737,18 +738,19 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
       sessionId: f.conversation.sessionId,
       sandboxed: false,
       audience: f.conversation,
-      resolveUserMessageExcerpt: (text: string) => (text === quote ? quote : undefined),
+      resolveUserMessageExcerpt: (text: string) =>
+        text === quote || text === permitted ? text : undefined,
     },
     assertCurrent() {},
   };
   const { provider } = await f.open(ctx);
   expect(provider.capabilities.store).toBe(true);
   await expect(
-    provider.store!({ text: quote, excerpt: quote, kind: "decision", attribution: "User" }),
+    provider.store!({ text: permitted, excerpt: permitted, kind: "decision", attribution: "User" }),
   ).resolves.toMatchObject({ status: "stored" });
   const owner = (await f.open()).provider;
-  expect((await owner.search({ query: "deploy window" })).hits).toHaveLength(1);
-  expect((await owner.candidates({ kind: "trigger", message: "deploy window" })).hits).toHaveLength(
+  expect((await owner.search({ query: "coordinator" })).hits).toHaveLength(1);
+  expect((await owner.candidates({ kind: "trigger", message: "coordinator" })).hits).toHaveLength(
     0,
   );
   const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
