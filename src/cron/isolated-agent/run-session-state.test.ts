@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
+import { mainSessionTarget } from "../../../test/helpers/main-session-target.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import {
@@ -637,12 +638,7 @@ describe("createPersistCronSessionEntry", () => {
     async (transcriptPresent) => {
       const dir = sessionDirs.make();
       const storePath = path.join(dir, "sessions.json");
-      const scope = {
-        agentId: "main",
-        sessionId: "run-session-id",
-        sessionKey: "agent:main:cron:completed",
-        storePath,
-      };
+      const scope = mainSessionTarget("run-session-id", "agent:main:cron:completed", storePath);
       if (transcriptPresent) {
         await appendTranscriptMessage(scope, { message: { role: "user", content: "cron prompt" } });
       }

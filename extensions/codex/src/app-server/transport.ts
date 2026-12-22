@@ -1,5 +1,6 @@
 import { finished } from "node:stream/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import type { StdioBrokerGeneration } from "openclaw/plugin-sdk/process-runtime";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
 
@@ -33,6 +34,7 @@ export function hasCodexAppServerNaturalExit(child: CodexAppServerTransport): bo
 }
 
 export type CodexAppServerTransport = {
+  brokerGeneration?: StdioBrokerGeneration;
   closed?: boolean;
   exitError?: Error;
   startupFailure?: { error?: Error; complete(): void };
@@ -285,6 +287,9 @@ async function waitForCodexAppServerTransportExit(
       settled = true;
       clearTimeout(timeout);
       child.off?.("exit", onExit);
+      if (child.brokerGeneration) {
+        child.off?.("close", onExit);
+      }
       resolve(exited);
     };
     const onExit = () => {
@@ -296,6 +301,9 @@ async function waitForCodexAppServerTransportExit(
     };
     const timeout = setTimeout(() => finish(false), Math.max(1, timeoutMs));
     child.once("exit", onExit);
+    if (child.brokerGeneration) {
+      child.once("close", onExit);
+    }
     if (hasCodexAppServerTransportExited(child)) {
       onExit();
     }

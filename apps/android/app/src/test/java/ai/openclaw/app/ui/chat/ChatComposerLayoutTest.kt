@@ -5,6 +5,7 @@ import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionHandoff
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
@@ -30,6 +31,8 @@ import ai.openclaw.app.chat.ChatOutboxAttachment
 import ai.openclaw.app.chat.ChatOutboxEnqueueResult
 import ai.openclaw.app.chat.ChatOutboxItem
 import ai.openclaw.app.chat.ChatOutboxStatus
+import ai.openclaw.app.chat.ChatQuestionPrompt
+import ai.openclaw.app.chat.ChatQuestionStatus
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.OUTBOX_RENAME_CHANGED_ERROR
 import ai.openclaw.app.chat.OUTBOX_RENAME_UNVERIFIED_ERROR
@@ -41,10 +44,12 @@ import ai.openclaw.app.gateway.GatewayRegistryEntry
 import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.gateway.GatewayRequestRejected
 import ai.openclaw.app.gateway.GatewaySession
+import ai.openclaw.app.gateway.QuestionRecord
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.i18n.verbatimText
 import ai.openclaw.app.providerQualifiedRef
+import ai.openclaw.app.ui.BrowserNavigationRequest
 import ai.openclaw.app.ui.FoldAwareContent
 import ai.openclaw.app.ui.TabletopPaneBounds
 import ai.openclaw.app.ui.UnifiedChatShellScreen
@@ -75,6 +80,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inspector.WindowInspector
+import android.webkit.WebView
 import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.compose.LocalActivity
@@ -5122,8 +5128,13 @@ class ChatComposerLayoutTest {
       )
     }
     composeRule.onNodeWithContentDescription(nativeString("Chat actions")).performClick()
-    val newChat = composeRule.onNodeWithText(app.getString(R.string.new_chat_in_worktree))
+    val label = app.getString(R.string.new_chat_in_worktree)
+    val newChat = composeRule.onNodeWithText(label)
     newChat.assertIsDisplayed().assertIsEnabled()
+    assertEquals(
+      composeRule.onNodeWithText(nativeString("Dashboard"), useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+      composeRule.onNodeWithText(label, useUnmergedTree = true).getUnclippedBoundsInRoot().left,
+    )
 
     for (locked in listOf(true, false)) {
       composeRule.runOnIdle {
@@ -6551,6 +6562,127 @@ class ChatComposerLayoutTest {
     )
   }
 
+  @Test
+  @Config(sdk = [31])
+  fun pendingDesktopHandoffReopensWithFreshAuthenticationWithoutResolving() {
+    showChat(viewportHeight = { 760.dp })
+    val prompt = desktopHandoffPrompt()
+    // Seed Gateway-owned state at the native presentation boundary. Parser and settlement
+    // behavior are covered through ChatController in ChatDesktopHandoffTest.
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
+    composeRule.onNode(isDialog()).assertExists()
+    composeRule.runOnIdle {
+      @Suppress("UNCHECKED_CAST")
+      val pages =
+        NodeRuntime::class.java
+          .getDeclaredField("_gatewayControlPage")
+          .apply { isAccessible = true }
+          .get(runtime) as MutableStateFlow<GatewayControlPage?>
+      pages.value = checkNotNull(pages.value).copy(connectAuth = { _, _ -> JsonObject(emptyMap()) })
+    }
+    composeRule.onNode(isDialog()).assertExists()
+    val firstViewer =
+      composeRule.runOnIdle {
+        val viewer = mountedDesktopViewer()
+        val root = checkNotNull(runtime.gatewayControlPage.value).baseUrl
+        assertTrue(viewer.webViewClient.shouldOverrideUrlLoading(viewer, BrowserNavigationRequest(root)))
+        viewer
+      }
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.onNode(hasText(nativeString("Open desktop"))).performClick()
+    composeRule.onNode(isDialog()).assertExists()
+    composeRule.runOnIdle {
+      val reopened = mountedDesktopViewer()
+      assertNotSame(firstViewer, reopened)
+      assertTrue(reopened.url.orEmpty().contains("/focus/desktop/source/desktop-proof"))
+    }
+    composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).performClick()
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.runOnIdle {
+      val retained = controller.questions.value.single()
+      assertEquals(ChatQuestionStatus.Pending, retained.status())
+      assertTrue(retained.promptOwner === prompt.promptOwner)
+    }
+  }
+
+  @Test
+  @Config(sdk = [31], qualifiers = "w900dp-h180dp-land")
+  fun pendingDesktopHandoffKeepsDesktopAndSubmitReachableInShortWindow() {
+    showChat()
+    val prompt = desktopHandoffPrompt()
+    composeRule.runOnIdle { controllerFlow<List<ChatQuestionPrompt>>("_questions").value = listOf(prompt) }
+    composeRule.onNode(isDialog()).assertExists()
+
+    composeRule.runOnIdle {
+      val viewer = mountedDesktopViewer()
+      // Robolectric reports this WebView child as 0x0; its interop host owns the
+      // allocated native viewport. Actual WebView pixels are checked on the emulator.
+      val nativeHost = checkNotNull(viewer.parent as? View)
+      val minimumViewerHeight = with(composeRule.density) { 80.dp.toPx() }
+      assertTrue(
+        "The desktop host needs room for its 54dp controls and visible remote pixels: " +
+          "host=${nativeHost.width}x${nativeHost.height}, root=${viewer.rootView.width}x${viewer.rootView.height}",
+        nativeHost.height >= minimumViewerHeight,
+      )
+    }
+    composeRule.onNode(hasText(nativeString("Ready to recheck")) and hasAnyAncestor(isDialog())).performScrollTo().assertIsDisplayed()
+    val submit = composeRule.onNode(hasText(nativeString("Submit")) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+    val button = submit.getUnclippedBoundsInRoot()
+    val dialog = composeRule.onNode(isDialog()).getUnclippedBoundsInRoot()
+    assertTrue("Submit stays fully inside the short desktop dialog", button.top >= dialog.top && button.bottom <= dialog.bottom)
+    composeRule.onNode(hasContentDescription(nativeString("Back")) and hasAnyAncestor(isDialog())).assertIsDisplayed().performClick()
+    composeRule.onNode(isDialog()).assertDoesNotExist()
+    composeRule.runOnIdle {
+      assertEquals(
+        ChatQuestionStatus.Pending,
+        controller.questions.value
+          .single()
+          .status(),
+      )
+      assertTrue(
+        controller.questions.value
+          .single()
+          .promptOwner === prompt.promptOwner,
+      )
+    }
+  }
+
+  private fun mountedDesktopViewer(): WebView {
+    fun findViewer(view: View): WebView? {
+      if (view is WebView) return view
+      if (view is ViewGroup) {
+        for (index in 0 until view.childCount) {
+          findViewer(view.getChildAt(index))?.let { return it }
+        }
+      }
+      return null
+    }
+    return checkNotNull(WindowInspector.getGlobalWindowViews().asReversed().firstNotNullOfOrNull(::findViewer))
+  }
+
+  private fun desktopHandoffPrompt(): ChatQuestionPrompt =
+    ChatQuestionPrompt(
+      Json.decodeFromString<QuestionRecord>(
+        """{
+          "id":"desktop-auth-recovery",
+          "sessionKey":"${controller.sessionKey.value}",
+          "agentId":"main",
+          "runId":"original-desktop-run",
+          "createdAtMs":1,
+          "expiresAtMs":9223372036854775807,
+          "status":"pending",
+          "questions":[{
+            "questionId":"required_action",
+            "header":"Manual step",
+            "question":"Complete the visible manual step, then return for a fresh check.",
+            "desktop":{"source":{"kind":"environment","environmentId":"desktop-proof"}},
+            "options":[{"label":"Ready to recheck"},{"label":"Stop this task"}],
+            "isOther":false
+          }]
+        }""",
+      ),
+    )
+
   private fun showChat(
     viewportWidth: Dp = 360.dp,
     viewportHeight: () -> Dp = { 400.dp },
@@ -6627,6 +6759,7 @@ class ChatComposerLayoutTest {
                       onOpenDashboard = {},
                       onOpenGatewaySettings = {},
                       onOpenProvidersModels = onOpenProvidersModels,
+                      allowDesktopHandoffPresentation = true,
                       tabletopPanes = panes,
                       features = features,
                     )

@@ -1,7 +1,7 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 const EXEC_APPROVAL_INVISIBLE_CHAR_REGEX =
   /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000\u115F\u1160\u3164\uFFA0]/gu;
-const EXEC_APPROVAL_MAX_INPUT = 256 * 1024;
+export const EXEC_APPROVAL_MAX_INPUT = 256 * 1024;
 const EXEC_APPROVAL_MAX_OUTPUT = 16 * 1024;
 const EXEC_APPROVAL_TRUNCATION_MARKER = "…[truncated]";
 const EXEC_APPROVAL_OVERSIZED_MARKER =

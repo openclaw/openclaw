@@ -253,7 +253,7 @@ suite.define(() => {
       },
     );
   });
-  it("keeps app-handled keys out of terminal input without suppressing terminal controls", async () => {
+  it("forwards committed text once while preserving app-handled keys and terminal controls", async () => {
     await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
       await loadRuntime(page);
       const result = await page.evaluate(async () => {
@@ -267,37 +267,120 @@ suite.define(() => {
           size: { columns: 80, rows: 24 },
           onData: (bytes) => input.push(new TextDecoder().decode(bytes)),
         });
-        const key = (value: string, ctrlKey = false) =>
+        const key = (value: string, ctrlKey = false, keyCode = 0, code?: string) =>
           host.dispatchEvent(
             new KeyboardEvent("keydown", {
               key: value,
-              code: value === "`" ? "Backquote" : `Key${value.toUpperCase()}`,
+              code:
+                code ??
+                (value === "Unidentified"
+                  ? ""
+                  : value === "Enter"
+                    ? "Enter"
+                    : value === "`"
+                      ? "Backquote"
+                      : `Key${value.toUpperCase()}`),
+              keyCode,
               ctrlKey,
               bubbles: true,
               cancelable: true,
             }),
           );
+        const beforeInput = (data: string | null, inputType = "insertText", isComposing = false) =>
+          host.dispatchEvent(
+            new InputEvent("beforeinput", {
+              data,
+              inputType,
+              isComposing,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        const committedText = (data: string) => {
+          key("Unidentified", false, 229);
+          beforeInput(data);
+        };
         const handleShortcut = (event: KeyboardEvent) => event.preventDefault();
         document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
         key("`", true);
+        document.addEventListener("keydown", handleShortcut, { capture: true, once: true });
+        committedText("x");
         const handled = input.splice(0);
         key("a");
+        beforeInput("a");
         key("c", true);
         key("v", true);
         const controls = input.splice(0);
         key("`", true);
         const unhandled = input.splice(0);
+        key("Enter", false, 13);
+        const hardwareEnter = input.splice(0);
+        for (const character of "ls abc123") {
+          committedText(character);
+        }
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const committed = input.splice(0);
+        host.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+        key("Unidentified", false, 229);
+        beforeInput("あ", "insertCompositionText", true);
+        host.dispatchEvent(new CompositionEvent("compositionend", { data: "あ", bubbles: true }));
+        beforeInput("あ");
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "paste");
+        host.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+        beforeInput("paste", "insertFromPaste");
+        const compositionAndPaste = input.splice(0);
+        const multiline = "first\nsecond\r\nthird\r";
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
+        controller.terminal.paste(multiline);
+        const bracketedPaste = input.splice(0);
+        committedText(multiline);
+        beforeInput(multiline);
+        const bracketedCommit = input.splice(0);
+        committedText("z");
+        key("Enter", false, 13, "");
+        beforeInput(null, "insertParagraph");
+        const bracketedTyping = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004l"));
+        committedText(multiline);
+        const unbracketedCommit = input.splice(0);
+        controller.write(new TextEncoder().encode("\x1b[?2004h"));
         controller.setReadOnly(true);
         key("b");
+        committedText(multiline);
         const readOnly = input.splice(0);
         controller.dispose();
         key("d");
+        committedText(multiline);
         host.remove();
-        return { handled, controls, unhandled, readOnly, disposed: input };
+        return {
+          handled,
+          controls,
+          unhandled,
+          hardwareEnter,
+          committed,
+          compositionAndPaste,
+          bracketedPaste,
+          bracketedCommit,
+          bracketedTyping,
+          unbracketedCommit,
+          readOnly,
+          disposed: input,
+        };
       });
       expect(result.handled).toEqual([]);
       expect(result.controls).toEqual(["a", "\u0003"]);
       expect(result.unhandled.join("")).not.toBe("");
+      expect(result.hardwareEnter).toEqual(["\r"]);
+      expect(result.committed.join("")).toBe("ls abc123\r");
+      expect(result.compositionAndPaste).toEqual(["あ", "paste"]);
+      expect(result.bracketedPaste).toEqual(["\x1b[200~first\nsecond\r\nthird\r\x1b[201~"]);
+      expect(result.unbracketedCommit).toEqual(["first\nsecond\r\nthird\r"]);
+      expect(result.bracketedTyping).toEqual(["z", "\r"]);
+      expect(result.bracketedCommit).toEqual(result.bracketedPaste);
       expect(result.readOnly).toEqual([]);
       expect(result.disposed).toEqual([]);
     });

@@ -45,6 +45,7 @@ import {
   type ProviderPromptCachePrefix,
   type ProviderPromptTask,
 } from "./provider-prompt-serialization.js";
+import { replayData } from "./session-fork-data.js";
 
 type ProviderPromptSnapshot = {
   scopeDigest: string;
@@ -84,12 +85,14 @@ export function getProviderPromptState(runId: string): ProviderPromptState {
 const preparedRequests = new WeakMap<ProviderPromptState, PreparedProviderRequest>();
 
 export function readSessionForkContext(attempt: {
+  modelId: string;
   model: Model;
   promptCacheKey?: string;
   runId: string;
 }): SessionForkContextSnapshot {
   const state = providerPromptStates.get(attempt.runId);
   return {
+    modelId: attempt.modelId,
     model: attempt.model,
     promptCacheKey: attempt.promptCacheKey,
     preparedRequest: state && preparedRequests.get(state),
@@ -104,7 +107,6 @@ export function readSettledTurnRequest(attempt: {
   const prepared = state && preparedRequests.get(state);
   return prepared &&
     isToolChoiceCacheNeutral(attempt.model.api) &&
-    !(state.lastRejected && state.lastRejected === state.lastAttempt) &&
     prepared.model.provider === attempt.model.provider &&
     prepared.model.id === attempt.model.id
     ? prepared.body
@@ -300,6 +302,7 @@ async function recordProviderPrompt(params: {
   signal?: AbortSignal;
   effectiveContextTokenBudget: number;
   encode?: boolean;
+  preparedRequest?: PreparedProviderRequest;
 }) {
   const scope = stableStringify({
     provider: params.model.provider,
@@ -342,6 +345,11 @@ async function recordProviderPrompt(params: {
     );
   }
   params.state.lastAttempt = snapshot;
+  // Publish only admitted input. A policy refusal, failed encoding or rejected
+  // digest must never become a live fork's replay source.
+  if (params.preparedRequest) {
+    preparedRequests.set(params.state, params.preparedRequest);
+  }
   return payload.encoded;
 }
 
@@ -351,6 +359,7 @@ export function markLastProviderPromptContextRejected(
   const attempted = state.lastAttempt;
   if (attempted) {
     state.lastRejected = attempted;
+    preparedRequests.delete(state);
   }
   return attempted;
 }
@@ -374,6 +383,8 @@ export function wrapStreamFnWithProviderPromptState(params: {
     const summary = params.persistent && checkpointSummaryRequest.getStore();
     const state: ProviderPromptState = summary ? {} : params.state;
     state.lastAttempt = undefined;
+    preparedRequests.delete(state);
+    let preparedRequest: PreparedProviderRequest | undefined;
     let attempts = 0;
     let promptObservation: ResponsesPromptObservation | undefined;
     const readBranch = params.readBranch;
@@ -385,6 +396,8 @@ export function wrapStreamFnWithProviderPromptState(params: {
     const observedOptions: NonNullable<Parameters<StreamFn>[2]> = {
       ...options,
       onPayload: async (payload, payloadModel) => {
+        preparedRequests.delete(state);
+        preparedRequest = undefined;
         const replacement = await originalOnPayload?.(payload, payloadModel);
         const preparedPayload = replacement === undefined ? payload : replacement;
         if (
@@ -394,19 +407,25 @@ export function wrapStreamFnWithProviderPromptState(params: {
         ) {
           // SAFETY: the guard admits a non-array request object. Replay before final policy.
           params.finalizePayload?.(preparedPayload as Record<string, unknown>);
-          preparedRequests.set(state, { model: payloadModel, body: { ...preparedPayload } });
+          preparedRequest = { model: payloadModel, body: { ...preparedPayload } };
         }
         if (modelRequestBodyState(observedOptions).enabled) {
           return preparedPayload;
         }
         const finalPayload = params.transformPayload
-          ? await params.transformPayload(preparedPayload, payloadModel, context, options)
+          ? await params.transformPayload(
+              replayData(preparedPayload, preparedPayload),
+              payloadModel,
+              context,
+              options,
+            )
           : preparedPayload;
         options?.signal?.throwIfAborted();
         await recordProviderPrompt({
           state,
           model: payloadModel,
           payload: finalPayload,
+          preparedRequest,
           signal: options?.signal,
           effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         });
@@ -448,10 +467,18 @@ export function wrapStreamFnWithProviderPromptState(params: {
       originalOnPayload,
       () => !params.transformPayload,
     );
-    modelRequestBodyState(observedOptions).hasFinalPolicy = Boolean(params.transformPayload);
-    modelRequestBodyState(observedOptions).encode = async (payload, finalizePayload) => {
+    const bodyState = modelRequestBodyState(observedOptions);
+    bodyState.hasFinalPolicy = Boolean(params.transformPayload);
+    bodyState.onReplayOverride = (fields) => {
+      if (preparedRequest && preparedRequests.get(state) === preparedRequest) {
+        preparedRequest = { ...preparedRequest, body: { ...preparedRequest.body, ...fields } };
+        preparedRequests.set(state, preparedRequest);
+      }
+    };
+    bodyState.encode = async (payload, finalizePayload) => {
+      preparedRequests.delete(state);
       const finalPayload = params.transformPayload
-        ? await params.transformPayload(payload, model, context, options)
+        ? await params.transformPayload(replayData(payload, payload), model, context, options)
         : payload;
       options?.signal?.throwIfAborted();
       const wirePayload = finalizePayload ? finalizePayload(finalPayload) : finalPayload;
@@ -460,6 +487,7 @@ export function wrapStreamFnWithProviderPromptState(params: {
         state,
         model,
         payload: wirePayload,
+        preparedRequest,
         signal: options?.signal,
         effectiveContextTokenBudget: params.effectiveContextTokenBudget,
         encode: true,

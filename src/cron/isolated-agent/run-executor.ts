@@ -1,4 +1,4 @@
-import { openExecYieldResume } from "../../agents/bash-tools.exec-notify.js";
+import { openExecYieldResume } from "../../agents/bash-process-registry.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,

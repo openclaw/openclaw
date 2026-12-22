@@ -8,7 +8,7 @@ export function cardinalityEvents(sessions = 10_800): DiagnosticEventPayload[] {
       `subagent:swarm:run-${index}`,
       `cron:agent-${index}`,
       `background:plugin-${index}`,
-      `dreaming-narrative:session-${index}`,
+      `active-memory:session-${index}`,
       `custom-run-${index}`,
     ]) {
       events.push(

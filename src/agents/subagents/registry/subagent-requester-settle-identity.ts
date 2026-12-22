@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
 import { buildAnnounceIdempotencyKey } from "../../announce-idempotency.js";
 import { isSubagentCompletionCancelled } from "./subagent-control-kill-intent.js";
+import { isTerminalDiscardedSubagentRun } from "./subagent-delivery-state.js";
 import {
   SUBAGENT_ENDED_REASON_KILLED,
   subagentWorkerOutcomeStatus,
@@ -102,7 +103,11 @@ export function isSubagentObligationRetired(entry: SubagentRunRecord): boolean {
 }
 
 export function owesRequesterCompletion(entry: SubagentRunRecord): boolean {
-  return entry.expectsCompletionMessage === true && !isSubagentObligationRetired(entry);
+  return (
+    entry.expectsCompletionMessage === true &&
+    !isTerminalDiscardedSubagentRun(entry) &&
+    !isSubagentObligationRetired(entry)
+  );
 }
 
 export function captureRequesterSettleRunIdentity(entry: SubagentRunRecord) {
@@ -276,20 +281,6 @@ export function resolveCurrentRequesterSettleWakeBatch(params: {
     batch.push(entry);
   }
   return batch;
-}
-
-export function isRequesterYieldCohortMember(
-  entry: SubagentRunRecord,
-  batchRunIds: readonly string[],
-  rearmGeneration: number | undefined,
-): boolean {
-  const wake = entry.requesterSettleWake;
-  return (
-    wake?.requesterYieldBatch === true &&
-    wake.rearmGeneration === rearmGeneration &&
-    wake.batchRunIds?.length === batchRunIds.length &&
-    wake.batchRunIds.every((runId, index) => runId === batchRunIds[index])
-  );
 }
 
 export function settledCompletions(rows: readonly SubagentRunRecord[]) {

@@ -3,54 +3,49 @@ summary: "How OpenClaw replaces older conversation history with one checkpoint s
 read_when:
   - You want to understand auto-compaction and /compact
   - You are debugging long sessions hitting context limits
-  - You saw a degraded compaction warning
+  - You saw a degraded compaction warning or log line
 title: "Compaction"
 ---
 
-When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is called **compaction**. Your agent still sees recent messages in full.
+When a chat gets too long for the model to read at once, OpenClaw replaces older messages with a summary called a **checkpoint**. This is **compaction**. Your agent still sees recent messages in full.
 
-The full conversation stays saved in the session. Compaction only changes what the model sees on later requests.
+The full conversation stays saved in the session. Compaction only changes what the model sees.
 
 ## Automatic summaries
 
-Keep using the same chat when you return. You don’t need to ask for a summary or open a separate recap. In eligible chats, OpenClaw can prepare a summary for your agent while you’re away.
+You can keep using the same chat for a long time. In long chats, OpenClaw can prepare a summary while you are away. When you come back, your agent uses it if the model can no longer reuse the conversation cheaply.
 
-For example, after a long planning session, ask “What did we decide about the launch date?” Your agent can use the summary and recent messages. If an exact date matters, check the original message. A summary can leave details out.
+A summary can leave details out. If an exact date or number matters, check the original message.
 
-**Check the setting.** Search Settings for **Idle compaction**. It’s on by default. Turn it off to stop idle summaries. You can still [compact a chat manually](#auto-compaction).
+This applies when the last request had at least 150,000 tokens and the model supports [keep-warm](/reference/prompt-caching#idle-keep-warm). Local models do not. It can add model charges even if you never return.
 
-**When it runs.** The last request must have included at least 150,000 tokens. That’s the amount the model saw at once, not everything you’ve ever sent. The chat also needs built-in compaction and [keep-warm support](/reference/prompt-caching#idle-keep-warm). For example, local models don’t use this keep-warm feature.
+To turn it off, search the Control UI settings for **Idle compaction**, or set:
 
-**When you return.** If the model can still reuse the conversation, OpenClaw discards the prepared summary. Otherwise it can use the summary in place of older messages. Your saved chat stays intact. OpenClaw can also ask the agent to [save lasting notes](#memory-flush). This background work can incur model charges even if you never return.
+```json5
+{ agents: { defaults: { compaction: { idle: false } } } }
+```
 
-See [Idle summary](/reference/prompt-caching#idle-summary) for the full eligibility rules and configuration.
+See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 
 <a id="auto-compaction" />
 
 ## When compaction runs
 
-Compaction runs in four situations:
+- **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues.
+- **When the history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries.
+- **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
+- **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
+- **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
 
-- **Before a model request.** Before each request, OpenClaw estimates how much of the context window the request will fill. When it reaches the smaller of 85% of the window and the window minus the output reserve, OpenClaw compacts first. For a 1,000,000-token window that is 850,000 tokens. The remaining headroom holds new tool results and the summary request itself. If instructions and tools alone reach that threshold, shortening the chat cannot remove their cost. OpenClaw skips the summary only when no matching measurement applies, the request is not a tool continuation, and the entire request fits with a verified reply allowance. This exception does not change the threshold, the reserve, the one chance to answer after tools, or the budget for a warm summary. This check runs at request boundaries, including between completed tool rounds, and it waits for running tools to finish. At most one compaction runs per turn.
-- **On `/compact`.** You can compact at any time. Text after the command guides the checkpoint, for example `/compact Focus on the API design decisions`. The focus text is limited to 800 characters.
-- **When the provider rejects a request as too large.** OpenClaw compacts once and retries the request once. If the provider rejects the retry too, you get an error instead of another attempt.
-- **On the first request after an idle cache expires.** A session of at least 150,000 tokens that sat idle gets its checkpoint written while its prompt cache is still warm, followed by its [memory flush](#memory-flush). If you come back after the cache expired, OpenClaw applies that checkpoint before the request, so the request does not pay to rewrite the whole history. The checkpoint is stored on the session, so a Gateway restart or update keeps it. If no checkpoint is ready when you come back cold, the request gets a bounded [context handoff view](/concepts/model-failover#history-after-a-switch) of recent history instead of the whole transcript, without compacting anything. If you come back while the cache is warm, nothing is compacted. See [Idle summary](/reference/prompt-caching#idle-summary). To turn it off, set `agents.defaults.compaction.idle: false` (Control UI: **Settings → Agents → Advanced settings → Defaults → Compaction → Idle compaction**).
+If instructions and tools alone nearly fill the window, compaction cannot help. Use fewer tools or a model with a larger window.
 
-  ```json5
-  { agents: { defaults: { compaction: { idle: false } } } }
-  ```
-
-Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests and after idle. `/compact` and overflow recovery still work. Sessions whose compaction belongs to a [context engine](/concepts/context-engine) use that engine's compaction instead.
-
-<Info>
-Before compacting, OpenClaw can remind the agent to save important notes to [memory](/concepts/memory) files. See [Memory flush](#memory-flush).
-</Info>
+Set `agents.defaults.compaction.enabled: false` to turn off compaction before requests and after idle. `/compact` and recovery from rejected requests still work. A [context engine](/concepts/context-engine) plugin can replace this behavior with its own.
 
 <a id="how-it-works" />
 
 ## What the checkpoint holds
 
-The model writes the checkpoint under these headings, always in this order:
+The checkpoint has these headings:
 
 | Section               | Contents                                                                                            |
 | --------------------- | --------------------------------------------------------------------------------------------------- |
@@ -64,65 +59,55 @@ The model writes the checkpoint under these headings, always in this order:
 | **Exact identifiers** | File paths, commands, URLs, IDs, names, numbers and error messages, copied character for character. |
 | **Unverified**        | Claims, guesses and results nobody checked.                                                         |
 
-A heading with nothing to record says `(none)`; no heading is dropped. When a later message finishes, changes or cancels something, only the latest state is recorded.
+The checkpoint is about 6,000 tokens. Later compactions update it. If it gets too long, the oldest **Done** items are removed first.
 
-The request states a budget of 6,000 tokens for the checkpoint. A reply more than half again over that budget is sent back for a rewrite.
+**Your own messages are kept word for word.** Only a very long message, over about 2,000 tokens, is shortened, with a pointer to the full text.
 
-When the session has been compacted before, the previous checkpoint is **updated in place**: unchanged items are kept word for word, finished items move to Done, new items are added, and when the result would exceed the budget the oldest Done items are removed first.
-
-**Your own messages are kept word for word.** The checkpoint cites messages by number instead of paraphrasing them, and OpenClaw places the exact text of each cited message after the line that cites it. Every other message you sent in the compacted part of the conversation follows under **Recent messages (verbatim)**, newest first. Messages from other sessions are cited the same way. A very long message (over about 2,000 tokens, such as a pasted document) keeps its opening and a pointer to the full text in the session history, so one paste cannot fill the compacted context again.
-
-The most recent part of the conversation is not summarized at all. It stays after the checkpoint as it was, at least `keepRecentTokens` worth (20,000 tokens by default). Tool calls stay together with their results.
-
-Built-in compaction keeps messages appended to its active branch while the checkpoint is being generated, without another summary request. If earlier history is edited or the active branch changes, compaction stops rather than applying a stale checkpoint.
+The most recent part of the conversation is not summarized. `keepRecentTokens` sets how much stays as it was.
 
 ## Recovering older detail
 
-When the agent has the `sessions_search` and `sessions_history` tools, the checkpoint ends with a note telling it how to recover exact details from the saved conversation: search the current session with `sessions_search`, then read around the hit with `sessions_history`, including tool output. The agent is told not to guess.
+Ask the agent to look the detail up in this session. It needs the `sessions_search` and `sessions_history` tools. With them, it can search the saved conversation, including tool output.
 
 ## When the checkpoint fails
 
-1. If a reply is missing a heading, cites a message that does not exist, or is far over budget, OpenClaw asks for the checkpoint **once more**, stating what was wrong.
-2. If the original request is too large or does not produce a usable checkpoint, OpenClaw makes a separate summary request with images replaced by text placeholders. To fit the request, it shortens the oldest tool results first, then omits older messages if needed. This request also gets one rewrite.
-3. If that also fails, **no checkpoint is written**: the history stays as it was. Each summary request that reported usage still adds a usage receipt to the transcript (never sent to the model), so session usage and cost totals include it. Before a model request, the turn continues when it still fits in the context window. When it does not, the turn reports the compaction failure, including provider request errors such as insufficient balance. Resolve that error and retry in the same conversation; resetting the session does not fix a provider error. If nothing can be compacted, the turn reports the context limit instead. `/compact` reports the failure.
+OpenClaw tries to repair or shorten the summary request first. If that fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
+
+Fix that error, such as an insufficient balance, and try again in the same chat. Resetting the session does not fix a provider error.
+
+A failed summary request still counts toward session usage and cost.
 
 ## Degraded checkpoints
 
-A checkpoint is marked `qualityDegraded` when:
+A degraded checkpoint may be missing older details, exact identifiers, or pending requests. You can see when this happens:
 
-- the rewritten checkpoint fits and has every heading but still cites an unknown message;
-- the summary request had to omit older messages to fit, even if the checkpoint passed validation; or
-- older history was already outside the active context with no earlier checkpoint to cover it.
-
-You see it in three places:
-
-- The chat gets a warning: "⚠️ Compaction completed with a degraded summary. Older details, exact identifiers, or pending requests may be missing. Resend important context; /new or a larger model can help." This warning appears even when compaction notices are off.
-- The reply to `/compact` and `openclaw sessions compact` includes the same warning.
+- The Gateway log gets a `Compaction checkpoint degraded` warning with the session ID and the reason.
+- The replies to `/compact` and `openclaw sessions compact` show a warning.
+- The chat shows a warning after automatic compaction only when [`notifyUser`](#compaction-notices) is `true`.
 - `/status` shows `🧹 Compactions: <count> · degraded history (details may be lost)` until you start a new session.
 
-If a detail matters, ask the agent to [look it up in this session](#recovering-older-detail) or resend it. The warning does not mean the saved transcript was deleted.
+Your saved history is not deleted. If a detail matters, ask the agent to [look it up](#recovering-older-detail), or send it again.
 
 ## Configuration
 
-Configure compaction under `agents.defaults.compaction` in `openclaw.json`:
+These keys go under `agents.defaults.compaction` in `openclaw.json`. Compaction uses the session's own model and account.
 
-| Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                                                                                                      |
-| --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `enabled`                               | `true`    | Compact automatically before a request that would not fit. `false` keeps `/compact` and overflow recovery.                                                                                                                                                                                                                                                   |
-| `keepRecentTokens`                      | `20000`   | How much recent conversation stays verbatim after the checkpoint.                                                                                                                                                                                                                                                                                            |
-| `timeoutSeconds`                        | `180`     | How long one compaction model request may go without progress. Streamed output resets the timer; a whole compaction stops after ten windows.                                                                                                                                                                                                                 |
-| `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"` or `"await"`.                                                                                                                                                                                                                                                                                    |
-| `notifyUser`                            | `false`   | Send short notices when compaction starts and completes, and when a memory flush fails but the reply continues.                                                                                                                                                                                                                                              |
-| `maxActiveTranscriptBytes`              | unset     | History bound for runtimes that start a fresh thread from OpenClaw history, such as [Codex app-server](/plugins/codex-harness-runtime/compaction#compaction-and-transcript-mirror), and for the history a direct API model receives after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset disables it. |
-| `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                                                                                                      |
-| `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction threshold.                                                                                                                                                                                                                                                                            |
-| `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Also run the flush when the model-visible history reaches this size. `0` disables it.                                                                                                                                                                                                                                                                        |
-
-Compaction uses the session's own model and account.
+| Key                                     | Default   | Meaning                                                                                                                                                                                                                                                                        |
+| --------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `enabled`                               | `true`    | Compact automatically. `false` keeps `/compact` and recovery from rejected requests.                                                                                                                                                                                           |
+| `idle`                                  | `true`    | Prepare a summary while a long chat is idle.                                                                                                                                                                                                                                   |
+| `keepRecentTokens`                      | `20000`   | How much recent conversation stays word for word.                                                                                                                                                                                                                              |
+| `timeoutSeconds`                        | `180`     | How long a compaction request may go without progress. The whole compaction stops after ten times this.                                                                                                                                                                        |
+| `postIndexSync`                         | `"async"` | Session memory reindex after compaction: `"off"`, `"async"`, or `"await"`.                                                                                                                                                                                                     |
+| `notifyUser`                            | `false`   | Send a notice when compaction starts and finishes, when a checkpoint is degraded, and when a memory flush fails.                                                                                                                                                               |
+| `maxActiveTranscriptBytes`              | unset     | Limits the history sent when a runtime such as [Codex](/plugins/codex-harness/compaction#compaction-and-transcript-mirror) starts a fresh thread, or after a [model switch or fallback](/concepts/model-failover). Bytes or a string like `"20mb"`; `0` or unset turns it off. |
+| `memoryFlush.enabled`                   | `true`    | Run the memory flush before compaction.                                                                                                                                                                                                                                        |
+| `memoryFlush.softThresholdTokens`       | `4000`    | Run the flush when the context is this many tokens from the compaction limit.                                                                                                                                                                                                  |
+| `memoryFlush.forceFlushTranscriptBytes` | `"2mb"`   | Also run the flush when the history reaches this size. `0` turns this off.                                                                                                                                                                                                     |
 
 ### Compaction notices
 
-Routine compaction is silent by default. A degraded checkpoint always produces a warning. Set `notifyUser: true` to also see when compaction starts and completes:
+Automatic compaction is silent by default. To see when it starts and finishes, and when a checkpoint is degraded:
 
 ```json5
 {
@@ -138,7 +123,7 @@ Routine compaction is silent by default. A degraded checkpoint always produces a
 
 ### Memory flush
 
-Before compaction, OpenClaw can run a silent turn that saves durable context to memory. It uses the session's model and its normal fallback chain. A failed flush does not discard history; the reply continues. See [Memory](/concepts/memory).
+Before compaction, OpenClaw can run a silent turn in which the agent saves lasting notes to memory. It uses the session's model and fallbacks. If it fails, you lose no history and the reply continues. See [Memory](/concepts/memory).
 
 ## Compaction vs pruning
 
@@ -148,7 +133,7 @@ Before compaction, OpenClaw can run a silent turn that saves durable context to 
 | **Saved?**       | Yes (in session transcript)              | No (in-memory only, per request) |
 | **Scope**        | Entire conversation                      | Tool results only                |
 
-[Session pruning](/concepts/session-pruning) is a lighter complement that trims tool output without summarizing.
+See [Session pruning](/concepts/session-pruning).
 
 ## Troubleshooting
 

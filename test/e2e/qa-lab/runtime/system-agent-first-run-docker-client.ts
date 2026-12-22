@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs/promises";
+import { registerHooks } from "node:module";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { runGuidedOnboarding } from "../../../../dist/commands/onboard-guided.js";
@@ -22,6 +23,8 @@ import {
 } from "../../../../dist/system-agent/setup-inference.js";
 import { runSystemAgent } from "../../../../dist/system-agent/system-agent.js";
 import { createE2eStateDir } from "../../../../scripts/e2e/lib/temp-state-dir.ts";
+import type { GuidedOrchestrationFixture } from "../../../../src/commands/onboard-guided-runtime.test-support.js";
+import type { GuidedOnboardingDeps } from "../../../../src/commands/onboard-guided.js";
 import type { OpenClawConfigWithLegacyRoster } from "../../../../src/config/legacy.roster.js";
 
 type SystemAgentFirstRunCommand = {
@@ -83,7 +86,7 @@ function renderCommandTemplate(template: string, vars: Record<string, string>): 
 const FAKE_PLANNER_REPLY = "Fake Claude planner selected an inference-backed typed setup.";
 const PACKAGED_CLI_TIMEOUT_MS = 60_000;
 const INFERENCE_PROBE_PROMPT = "Reply with the single word OK";
-const EXPECTED_PERSISTED_MODEL = "anthropic/claude-opus-5";
+const EXPECTED_PERSISTED_MODEL = "anthropic/claude-opus-5-5";
 const GUIDED_SETUP_INTERRUPTION = "first-run fixture interrupted before setup apply";
 const DISCORD_CREDENTIAL_ENV = ["DISCORD", "BOT", "TOKEN"].join("_");
 const DISCORD_CREDENTIAL_FIXTURE = ["openclaw", "discord", "fixture"].join("-");
@@ -136,7 +139,7 @@ async function installFakeClaudeCli(
       `#!${process.execPath}`,
       'const fs = require("node:fs");',
       'if (process.argv[2] === "--version") {',
-      '  console.log("claude 99.0.0");',
+      '  console.log("99.0.0 (Claude Code)");',
       "  process.exit(0);",
       "}",
       `const promptLogPath = ${JSON.stringify(promptLogPath)};`,
@@ -220,22 +223,22 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
   setEnvValue("OPENCLAW_STATE_DIR", state.stateDir);
   setEnvValue("OPENCLAW_CONFIG_PATH", configPath);
   clearConfigCache();
-  const defaults = { ...inferenceConfig.agents?.defaults };
+  const releasedModel = "anthropic/claude-opus-5";
+  const defaults = { ...inferenceConfig.agents?.defaults, model: { primary: releasedModel } };
   delete defaults.models;
   const mainEntry = {
-    default: true,
-    models: { [EXPECTED_PERSISTED_MODEL]: { agentRuntime: { id: "claude-cli" } } },
+    models: { [releasedModel]: { agentRuntime: { id: "claude-cli" } } },
   };
   const releasedConfig: OpenClawConfigWithLegacyRoster = {
     ...structuredClone(inferenceConfig),
-    agents: { defaults, entries: { main: mainEntry } },
+    agents: { defaults, entries: { main: { default: true, ...mainEntry } } },
   };
   const securityAcknowledgedAt = releasedConfig.wizard?.securityAcknowledgedAt;
   assert(
     securityAcknowledgedAt &&
       releasedConfig.agents?.defaults?.workspace === undefined &&
       releasedConfig.gateway === undefined &&
-      resolveDefaultModel(releasedConfig) === EXPECTED_PERSISTED_MODEL,
+      resolveDefaultModel(releasedConfig) === releasedModel,
     "released pending fixture does not match the interrupted inference state",
   );
   await fs.writeFile(configPath, `${JSON.stringify({ wizard: releasedConfig.wizard })}\n`);
@@ -257,6 +260,21 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
   );
   console.log("OpenClaw released pending recovery preconditions passed");
 
+  const doctor = await runPackagedCli(["doctor", "--fix", "--non-interactive"]);
+  assert(doctor.code === 0, "packaged Doctor failed to migrate the released roster");
+  clearConfigCache();
+  const migrated: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
+  const pending = readLocalOnboardingStateForConfig(configPath, migrated);
+  assert(
+    pending?.status === "pending" &&
+      pending.runId === claimed.runId &&
+      pending.workspace === workspace &&
+      pending.securityAcknowledgedAt === securityAcknowledgedAt &&
+      isDeepStrictEqual(migrated.agents?.entries, { main: mainEntry }) &&
+      resolveDefaultModel(migrated) === releasedModel &&
+      migrated.agents?.defaults?.workspace === undefined,
+    "Doctor did not preserve the released runtime and approved pending setup",
+  );
   const result = await runPackagedCli([
     "setup",
     "--message",
@@ -264,7 +282,7 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
     "--yes",
   ]);
   clearConfigCache();
-  const after: OpenClawConfigWithLegacyRoster = JSON.parse(await fs.readFile(configPath, "utf8"));
+  const after: OpenClawConfig = JSON.parse(await fs.readFile(configPath, "utf8"));
   const owner = readLocalOnboardingStateForConfig(configPath, after);
   const mainPreserved = isDeepStrictEqual(after.agents?.entries, { main: mainEntry });
   console.log(
@@ -276,7 +294,7 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
       defaultWorkspace: after.agents?.defaults?.workspace ?? null,
       mainPreserved,
       model: resolveDefaultModel(after),
-      runtime: after.agents?.entries?.main?.models?.[EXPECTED_PERSISTED_MODEL]?.agentRuntime?.id,
+      runtime: after.agents?.entries?.main?.models?.[releasedModel]?.agentRuntime?.id,
     })}`,
   );
   const output = `${result.stdout}\n${result.stderr}`;
@@ -291,11 +309,48 @@ async function runReleasedPendingRecovery(inferenceConfig: OpenClawConfig) {
       owner.securityAcknowledgedAt === securityAcknowledgedAt &&
       after.agents?.defaults?.workspace === workspace &&
       mainPreserved &&
-      resolveDefaultModel(after) === EXPECTED_PERSISTED_MODEL,
+      resolveDefaultModel(after) === releasedModel,
     "released pending recovery did not preserve runtime identity and complete its approved root",
   );
   assert((await fs.stat(workspace)).isDirectory(), "released pending workspace was not created");
   console.log("OpenClaw released pending recovery passed");
+}
+
+type GuidedFixtures = Pick<GuidedOrchestrationFixture, "createPrompter" | "applySetup">;
+export let createClackPrompter: GuidedFixtures["createPrompter"];
+export let applySystemAgentSetup: GuidedFixtures["applySetup"];
+
+async function runGuidedFixture(
+  opts: Parameters<typeof runGuidedOnboarding>[0],
+  runtime: RuntimeEnv,
+  { createPrompter, applySetup, ...deps }: Required<GuidedFixtures> & GuidedOnboardingDeps,
+) {
+  const owner = new URL("../../../../dist/commands/onboard-guided.js", import.meta.url);
+  const source = await fs.readFile(owner, "utf8");
+  const imports = new Set(source.match(/\.\.\/(?:clack-prompter|setup-apply)-[\w-]+\.mjs/gu));
+  for (const name of ["clack-prompter", "setup-apply"]) {
+    assert(
+      [...imports].some((id) => id.startsWith(`../${name}-`)),
+      `packaged onboarding is missing the ${name} fixture boundary`,
+    );
+  }
+  createClackPrompter = createPrompter;
+  applySystemAgentSetup = applySetup;
+  const hooks = registerHooks({
+    resolve(specifier, context, next) {
+      if (context.parentURL === owner.href && imports.has(specifier)) {
+        return { shortCircuit: true, url: import.meta.url };
+      }
+      return next(specifier, context);
+    },
+  });
+  try {
+    await runGuidedOnboarding(opts, runtime, deps);
+  } finally {
+    hooks.deregister();
+    createClackPrompter = undefined;
+    applySystemAgentSetup = undefined;
+  }
 }
 
 async function main() {
@@ -337,7 +392,7 @@ async function main() {
     choices: string[];
     runId?: string;
   } = { interruptions: 0, handoffs: 0, choices: [] };
-  await runGuidedOnboarding({ workspace: spec.dockerDefaultWorkspace }, activationRuntime.runtime, {
+  await runGuidedFixture({ workspace: spec.dockerDefaultWorkspace }, activationRuntime.runtime, {
     createPrompter: () => ({
       intro: async () => {},
       outro: async () => {},
@@ -369,6 +424,9 @@ async function main() {
       assert(!guided.activation, "guided onboarding repeated inference activation");
       assert(params.kind === "claude-cli", "guided onboarding selected a different runtime");
       guided.activation = await activateSetupInference(params);
+      if (!guided.activation.ok) {
+        throw new Error(`fake Claude inference activation failed: ${guided.activation.status}`);
+      }
       return guided.activation;
     },
     applySetup: async (params, hooks) => {
@@ -400,7 +458,7 @@ async function main() {
           workspace === spec.dockerDefaultWorkspace &&
           runtime === activationRuntime.runtime &&
           acceptRisk &&
-          agentName === "main",
+          agentName === undefined,
         "guided onboarding did not hand its interrupted setup to recovery chat",
       );
       guided.handoffs += 1;
@@ -417,8 +475,7 @@ async function main() {
     "guided onboarding did not reach the identified pre-apply interruption",
   );
   const activation = guided.activation;
-  assert(activation, "guided onboarding did not activate inference");
-  assert(activation.ok, `fake Claude inference activation failed: ${JSON.stringify(activation)}`);
+  assert(activation?.ok, "guided onboarding did not activate inference");
   assert(
     activation.modelRef === EXPECTED_PERSISTED_MODEL,
     `activation selected the wrong model: ${activation.modelRef}`,

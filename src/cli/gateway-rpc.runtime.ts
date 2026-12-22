@@ -1,4 +1,5 @@
 import {
+  GATEWAY_CLIENT_CAPS,
   GATEWAY_CLIENT_MODES,
   GATEWAY_CLIENT_NAMES,
 } from "../../packages/gateway-protocol/src/client-info.js";
@@ -14,6 +15,7 @@ import { withProgress } from "./progress.js";
 export type GatewayRpcExtraOptions = {
   clientName?: Parameters<typeof callGateway>[0]["clientName"];
   mode?: Parameters<typeof callGateway>[0]["mode"];
+  caps?: Parameters<typeof callGateway>[0]["caps"];
   deviceIdentity?: Parameters<typeof callGateway>[0]["deviceIdentity"];
   signal?: Parameters<typeof callGateway>[0]["signal"];
   expectFinal?: boolean;
@@ -112,6 +114,7 @@ export async function callGatewayFromCliRuntime<T = Record<string, unknown>>(
         localPortOverride,
         clientName: extra?.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
         mode: extra?.mode ?? GATEWAY_CLIENT_MODES.CLI,
+        caps: extra?.caps ?? [GATEWAY_CLIENT_CAPS.PERSONAL_SESSION_PINS],
       }),
   );
 }

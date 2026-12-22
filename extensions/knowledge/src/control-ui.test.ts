@@ -4,11 +4,19 @@ import type * as UI from "openclaw/plugin-sdk/control-ui";
 import { expect, it, onTestFinished, vi } from "vitest";
 import plugin from "./control-ui.js";
 import type { MaintenanceStatus } from "./maintenance-contract.js";
+import type { ScribeJob } from "./scribes-state.js";
 import type { StoresSnapshot } from "./stores-contract.js";
 
 const answers: Record<string, unknown> = {
   stores_snapshot: { defaultAgent: "main", agents: [], stores: [] },
-  status: { agent: "main", vault: "vault-1", scope: "private", store: "ready", snapshot: "s1" },
+  status: {
+    agent: "main",
+    vault: "vault-1",
+    scope: "private",
+    store: "ready",
+    snapshot: "s1",
+    records: 614,
+  },
   ontology: {
     view: "catalog",
     nextOffset: null,
@@ -27,7 +35,16 @@ function mount(
     page?: { sessions: unknown[]; hasMore: boolean };
     roster?: unknown[];
     admin?: boolean;
-    jobs?: { id: string; effectiveAgentId: string; declarationKey: string; enabled: boolean }[];
+    jobs?: Pick<
+      ScribeJob,
+      | "id"
+      | "effectiveAgentId"
+      | "declarationKey"
+      | "enabled"
+      | "sessionKey"
+      | "sessionTarget"
+      | "state"
+    >[];
   },
 ) {
   const calls: string[] = [];
@@ -40,6 +57,7 @@ function mount(
       params?: {
         actionId?: string;
         payload?: unknown;
+        key?: string;
         search?: string;
         agentId?: string;
         includeDisabled?: boolean;
@@ -52,6 +70,14 @@ function mount(
       if (method !== "plugins.sessionAction") {
         if (method === "sessions.create") {
           return { key: "agent:main:dock:review" };
+        }
+        if (method === "sessions.describe") {
+          return {
+            session: fixture?.page?.sessions.find(
+              (row) =>
+                typeof row === "object" && row !== null && "key" in row && row.key === params?.key,
+            ),
+          };
         }
         return method === "cron.list"
           ? {
@@ -101,20 +127,23 @@ function mount(
     },
   } as unknown as UI.ControlUiHost;
   void plugin.activate(host);
-  const view = registerPage.mock.calls[0]![0].mount(document.body, {
+  const context: UI.ControlUiViewContext = {
     host,
     props,
     signal: controller.signal,
     presented: true,
     mountDefault: () => () => {},
-  });
+  };
+  const view = registerPage.mock.calls[0]![0].mount(document.body, context);
   onTestFinished(() => {
     controller.abort();
     view?.dispose?.();
     document.body.replaceChildren();
   });
   const release = (name: string) => gates.get(name)?.resolve();
-  return { calls, release, gates, request, roster, host, registerAction };
+  const update = (nextProps: Record<string, string>) =>
+    view?.update?.({ ...context, props: nextProps });
+  return { calls, release, gates, request, roster, host, registerAction, update };
 }
 
 const mountView = (props: Record<string, string>, actions: Record<string, unknown> = {}) =>
@@ -174,10 +203,10 @@ it.each([
   { owner: "main", enabled: false },
   { owner: "research", enabled: true },
 ])(
-  "keeps the shared store's consolidation under $owner on reconnect",
+  "keeps the shared store's consolidation under $owner and an explicit Browse kind across agents",
   async ({ owner, enabled }) => {
     const members = ["main", "research"];
-    const { calls } = mount(
+    const { calls, request, host } = mount(
       [],
       [],
       {},
@@ -191,7 +220,13 @@ it.each([
               { binding: "named:team", kind: "named", label: "Team", members, state: "ready" },
             ],
           },
-          status: { agent: "main", writesEnabled: true, store: "ready", vault: "vault-1" },
+          status: {
+            agent: "main",
+            writesEnabled: true,
+            store: "ready",
+            vault: "vault-1",
+            records: 614,
+          },
           scribe_preflight: { missing: [] },
         },
         jobs: [
@@ -200,6 +235,7 @@ it.each([
             effectiveAgentId: owner,
             declarationKey: "knowledge:scribe:claim-consolidation",
             enabled,
+            state: {},
           },
         ],
       },
@@ -207,10 +243,42 @@ it.each([
     await shows("No recent activity");
     expect(calls.filter((name) => name.startsWith("cron."))).toEqual([]);
     expect(calls).not.toContain("sessions.create");
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (method === "plugins.sessionAction" && params?.actionId === "agent_query") {
+        const { operation } = params.payload as { operation: string };
+        return operation === "status"
+          ? { ok: true, result: { ...(answers.status as object), agent: "research" } }
+          : original(method, { ...params, actionId: operation });
+      }
+      return original(method, params);
+    });
+    tab("Browse").click();
+    await shows("Nothing here yet");
+    [...document.querySelectorAll<HTMLButtonElement>(".knowledge-kind-switch button")]
+      .find((button) => button.textContent === "Connections")!
+      .click();
+    await vi.waitFor(() => expect($(".knowledge-browse")!.dataset.kind).toBe("relationship"));
+    const agent = document.querySelector<HTMLSelectElement>(".knowledge-agent-select select")!;
+    agent.value = "research";
+    agent.dispatchEvent(new Event("change"));
+    await shows("No recent activity");
+    tab("Browse").click();
+    await shows("Nothing here yet");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("relationship");
+    expect(vi.mocked(host.navigation.openPage).mock.lastCall?.[0].params).toMatchObject({
+      agent: "research",
+      kind: "relationship",
+    });
   },
 );
 
-it("imports into every agent’s own session and refuses a partial upgrade", async () => {
+it.each([
+  { name: "Birch Grove", identityName: "birch", snapshotName: "birch", label: "Birch Grove" },
+  { name: " ", identityName: undefined, snapshotName: "birch", label: "An agent" },
+  { name: undefined, identityName: undefined, snapshotName: "Birch Grove", label: "Birch Grove" },
+])("describes partial import failures ($name)", async (scenario) => {
+  const { name, identityName, snapshotName, label } = scenario;
   const { host, registerAction } = mountView({});
   const action = registerAction.mock.calls.find(([entry]) => entry.id === "import-memory")![0];
   const create = vi.fn(async ({ agentId }: { agentId: string }) => `agent:${agentId}:dock:new`);
@@ -222,7 +290,13 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
         ok: true,
         result:
           params.actionId === "stores_snapshot"
-            ? { agents: ["ember", "birch"].map((id) => ({ id, name: id, binding: `agent:${id}` })) }
+            ? {
+                agents: ["ember", "birch"].map((id) => ({
+                  id,
+                  name: id === "birch" ? snapshotName : id,
+                  binding: `agent:${id}`,
+                })),
+              }
             : { missing: [] },
       };
     }
@@ -254,12 +328,15 @@ it("imports into every agent’s own session and refuses a partial upgrade", asy
   const target = Object.assign({}, host, {
     request,
     connection: { ...host.connection, canWrite: true },
-    agents: { ...host.agents, rows: [{ id: "birch", name: "Birch Grove" }] },
+    agents: {
+      ...host.agents,
+      rows: name === undefined ? [] : [{ id: "birch", name, identity: { name: identityName } }],
+    },
     sessions: { ...host.sessions, create },
   });
   await expect(
     action.run({ agentId: "ember", sessionKey: "main", host: target, signal: host.signal }),
-  ).rejects.toThrow("Birch Grove couldn’t finish copying memories");
+  ).rejects.toThrow(`${label} couldn’t finish copying memories`);
   expect(sends).toMatchObject(
     ["ember", "birch"].map((agentId) => ({
       agentId,
@@ -487,7 +564,26 @@ it.each([true, false])(
 );
 
 it("checks status beside store facts and shows both tab counts at once", async () => {
-  const { calls, release, request } = mount(["stores_snapshot", "status", "scribes"]);
+  const { calls, release, request } = mount(
+    ["stores_snapshot", "status", "scribes"],
+    [],
+    {},
+    {
+      actions: {},
+      page: { sessions: [{ key: "agent:main:review" }], hasMore: false },
+      jobs: [
+        {
+          id: "review",
+          effectiveAgentId: "main",
+          declarationKey: "knowledge:scribe:claim-consolidation",
+          enabled: true,
+          sessionKey: "agent:main:review",
+          sessionTarget: "current",
+          state: {},
+        },
+      ],
+    },
+  );
   await vi.waitFor(() => expect(calls.toSorted()).toEqual(["status", "stores_snapshot"]));
   expect(
     request.mock.calls.find(([, params]) => params?.actionId === "stores_snapshot")?.[1]?.payload,
@@ -501,9 +597,84 @@ it("checks status beside store facts and shows both tab counts at once", async (
   expect($(".knowledge-copy-pending")).toBeNull();
   expect(tab("Browse").querySelector(".knowledge-tab-count-pending")).not.toBeNull();
   release("scribes");
-  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse410"));
+  await vi.waitFor(() => expect(tab("Browse").textContent).toBe("Browse614"));
+  expect(tab("Scribes").querySelector(".knowledge-tab-count")?.textContent).toBe("1");
   expect($(".knowledge-tab-count-pending")).toBeNull();
 });
+
+it.each([false, true])(
+  "opens saved claims and preserves Pages (direct Browse outage: %s)",
+  async (unavailable) => {
+    const failing = unavailable ? ["ontology"] : [];
+    const { request, host, release, update } = mount(
+      ["ontology"],
+      failing,
+      unavailable ? { view: "browse" } : {},
+      {
+        actions: {
+          status: { ...(answers.status as object), records: 204 },
+          ontology: { view: "catalog", nextOffset: null, definitions: [] },
+        },
+      },
+    );
+    const original = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (
+        method !== "plugins.sessionAction" ||
+        params?.actionId !== "records_detail" ||
+        (params.payload as { kind?: string }).kind !== "claim"
+      ) {
+        return original(method, params);
+      }
+      return {
+        ok: true,
+        result: {
+          records: [
+            {
+              id: "saved_claim",
+              kind: "claim",
+              type: "fact",
+              title: "Deliveries go to Example Garden.",
+              lifecycle: "active",
+            },
+          ],
+          total: 204,
+          offset: 0,
+          nextOffset: 1,
+        },
+      };
+    });
+    if (!unavailable) {
+      await shows("No recent activity");
+      tab("Browse").click();
+      update({ agent: "main", vault: "vault-1" });
+      update({ agent: "main", vault: "vault-1", view: "browse" });
+    }
+    release("ontology");
+    await shows("Deliveries go to Example Garden.");
+    expect(tab("Browse").textContent).toBe("Browse204");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("claim");
+    expect(vi.mocked(host.navigation.openPage).mock.lastCall?.[0].params).not.toHaveProperty(
+      "kind",
+    );
+    const pages = [
+      ...document.querySelectorAll<HTMLButtonElement>(".knowledge-kind-switch button"),
+    ].find((button) => button.textContent === "Pages")!;
+    pages.click();
+    await shows("Nothing here yet");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("page");
+    expect(host.navigation.openPage).toHaveBeenLastCalledWith(
+      expect.objectContaining({ params: expect.objectContaining({ kind: "page" }) }),
+      expect.anything(),
+    );
+    tab("Recent").click();
+    await shows("No recent activity");
+    tab("Browse").click();
+    await shows("Nothing here yet");
+    expect($(".knowledge-browse")!.dataset.kind).toBe("page");
+    expect(tab("Browse").textContent).toBe("Browse204");
+  },
+);
 
 it.each([
   ["filter", "Project Orion"],
@@ -557,7 +728,7 @@ it("explains unavailable store vocabulary and points to Review issues", async ()
   ]);
 });
 
-it("keeps a failed page total out of the view's outcome", async () => {
+it("keeps failed vocabulary out of the view's outcome", async () => {
   mount([], ["ontology"]);
   await shows("No recent activity");
   await vi.waitFor(() => expect($(".knowledge-tab-count-pending")).toBeNull());
@@ -566,7 +737,7 @@ it("keeps a failed page total out of the view's outcome", async () => {
 });
 
 it("gives Browse its page types before the Scribes count arrives", async () => {
-  mount(["scribes"]);
+  mount(["scribes"], [], { kind: "page" });
   await shows("No recent activity");
   tab("Browse").click();
   await shows("Nothing here yet");

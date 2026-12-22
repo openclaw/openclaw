@@ -91,6 +91,24 @@ describe("embedded lifecycle", () => {
     });
   });
 
+  it("reports a lost Persistent response chain to the live chat and history", async () => {
+    const failure = Object.assign(
+      new Error(
+        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+      ),
+      { code: "persistent_chain_lost" },
+    );
+    const agent = new Agent({ streamFn: () => Promise.reject(failure) });
+    await agent.prompt("Verify the completed action.");
+    const onAgentEvent = vi.fn();
+    await handleAgentEnd(createContext(agent.state.messages.at(-1), { onAgentEvent }));
+    expectEvent(onAgentEvent, {
+      phase: "error",
+      error: expect.stringContaining("Persistent lost the response chain"),
+      errorObservation: expect.objectContaining({ providerErrorCode: "persistent_chain_lost" }),
+    });
+  });
+
   it("omits raw HTML auth bodies from console diagnostics", async () => {
     const { ctx, onAgentEvent } = errorContext(
       "403 <!DOCTYPE html><html><body>Access denied</body></html>",
@@ -368,7 +386,7 @@ describe("embedded lifecycle", () => {
         phase: "error",
         error:
           "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "timeout" }),
+        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "connection" }),
         livenessState: "blocked",
       });
     },

@@ -664,3 +664,72 @@ it("carries registered HF chat size through provider merges and profile selectio
     undefined,
   ]);
 });
+
+it("keeps HF policy suffixes on the wire while using the router's base size", async () => {
+  const fixture = await createCatalogFixture(makeTempDir, 0, {
+    OPENCLAW_DISABLE_BUNDLED_PLUGINS: undefined,
+  });
+  const provider = "huggingface";
+  const id = "test/chat";
+  await withEnvAsync(fixture.env, async () => {
+    const admitted: ReturnType<typeof prepareCandidateModelProfile>[] = [];
+    for (const parameterCount of [4_000_000_000, 70_000_000_000, undefined]) {
+      const config: OpenClawConfig = {
+        plugins: {
+          allow: [provider],
+          entries: { huggingface: { enabled: true, config: { discovery: { enabled: false } } } },
+        },
+        models: {
+          providers: {
+            huggingface: {
+              auth: "none",
+              api: "openai-completions",
+              baseUrl: "https://router.huggingface.co/v1",
+              models: [modelDefinition(id, { contextWindow: 65536, parameterCount })],
+            },
+          },
+        },
+      };
+      const input = catalogInput({ ...fixture, config });
+      await publishPreparedModelRuntimeSnapshot(input, {
+        provenance: "configured",
+        catalogMode: "static",
+      });
+      await using lease = await acquireAgentRunPreparedModelRuntime(input);
+      await lease.run(async () => {
+        for (const suffix of ["fastest", "cheapest"]) {
+          const modelId = id + ":" + suffix;
+          const { resolution } = await resolveTieredModel({
+            provider,
+            modelId,
+            config,
+            agentDir: input.agentDir,
+            workspaceDir: fixture.workspaceDir,
+            preparedModelRuntime: lease.snapshot,
+          });
+          expect(resolution.modelRegistry.find(provider, id)?.parameterCount).toBe(parameterCount);
+          expect(resolution.model?.id).toBe(modelId);
+          expect(resolution.model?.parameterCount).toBe(parameterCount);
+          admitted.push(
+            prepareCandidateModelProfile({
+              provider,
+              modelId,
+              config,
+              runtime: "openclaw",
+              wireModelId: resolution.model?.id,
+              selectedModel: resolution.model,
+            }),
+          );
+        }
+      });
+    }
+    expect(admitted.map((value) => value.modelProfile.resolved.context.modelSizeClass)).toEqual([
+      "small",
+      "small",
+      "large",
+      "large",
+      undefined,
+      undefined,
+    ]);
+  });
+});

@@ -38,13 +38,10 @@ extension DashboardManager {
             return try await testPrimaryEndpointProvider(mode)
         }
         #endif
-        if let endpoint = Self.immediateDashboardEndpoint(mode: mode) {
+        if mode == .local, let endpoint = try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false) {
             return endpoint
         }
-        return try await Task.detached(priority: .userInitiated) {
-            await GatewayEndpointStore.shared.refresh()
-            return try await GatewayEndpointStore.shared.requireEndpoint()
-        }.value
+        return try await GatewayEndpointStore.shared.requireEndpoint()
     }
 
     func profileEndpoint(profileID: String) async throws -> GatewayConnection.EndpointSnapshot {
@@ -71,36 +68,6 @@ extension DashboardManager {
         }
         #endif
         return try await DashboardGatewayCatalog.loadEntries()
-    }
-
-    static func immediateDashboardEndpoint(
-        mode: AppState.ConnectionMode) -> GatewayConnection.EndpointSnapshot?
-    {
-        let root = OpenClawConfigFile.loadDict()
-        let resolution = GatewayRemoteConfig.resolveTransportResolution(root: root)
-        // An OpenClaw ID claw resolves through the endpoint store, which owns its tunnel route.
-        if mode == .remote,
-           resolution.transport == .direct,
-           let url = resolution.directURL,
-           !MacOpenClawIDOperatorRoute.shared.serves(url)
-        {
-            return GatewayConnection.EndpointSnapshot(
-                config: (
-                    url,
-                    GatewayRemoteConfig.resolveTokenString(root: root),
-                    GatewayRemoteConfig.resolvePasswordString(root: root)),
-                tls: GatewayTLSRoute.resolve(
-                    url: url,
-                    connectionMode: mode,
-                    configuredFingerprint: GatewayRemoteConfig.resolveTLSFingerprint(root: root)),
-                routeAuthority: nil)
-        }
-
-        if mode == .local {
-            return try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
-        }
-
-        return nil
     }
 
     /// The card's native update path only makes sense when the app owns the
@@ -170,7 +137,7 @@ extension DashboardManager {
     {
         let mode = AppStateStore.shared.connectionMode
         guard mode == .local,
-              let endpoint = Self.immediateDashboardEndpoint(mode: mode),
+              let endpoint = try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false),
               let url = try? GatewayEndpointStore.dashboardURL(
                   for: (url: endpoint.config.url, token: nil, password: nil),
                   mode: mode)

@@ -52,6 +52,7 @@ export async function throwIfBatchTerminalFailure(params: {
 }
 
 export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus>(params: {
+  signal?: AbortSignal;
   provider: string;
   batchId: string;
   wait: boolean;
@@ -83,6 +84,7 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
   };
   let current: TStatus | undefined = params.initial;
   while (true) {
+    params.signal?.throwIfAborted();
     let status: TStatus;
     let statusSignal: AbortSignal | undefined;
     try {
@@ -90,9 +92,13 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
         status = current;
       } else {
         statusSignal = AbortSignal.timeout(params.resolveTimeoutMs());
-        status = await params.fetchStatus(statusSignal);
+        status = await params.fetchStatus(
+          params.signal ? AbortSignal.any([statusSignal, params.signal]) : statusSignal,
+        );
+        params.signal?.throwIfAborted();
       }
     } catch (error) {
+      params.signal?.throwIfAborted();
       if (statusSignal?.aborted) {
         throw new Error(`${label} timed out after ${params.timeoutMs}ms`, { cause: error });
       }
@@ -107,6 +113,7 @@ export async function waitForEmbeddingBatch<TStatus extends EmbeddingBatchStatus
         await params.waitForPoll(delayMs);
         params.resolveTimeoutMs();
       } catch {
+        params.signal?.throwIfAborted();
         throw new Error(`${label} timed out after ${params.timeoutMs}ms`, { cause: error });
       }
       continue;

@@ -11,6 +11,7 @@ import {
 } from "./client-runtime.js";
 import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import {
+  cancelRetainedCodexNativeThreadCommands,
   CodexNativeProcessAuthority,
   readCodexRetainedBackgroundCommands,
 } from "./native-process-authority.js";
@@ -298,7 +299,9 @@ describe.skipIf(process.platform === "win32")("native Codex warm cleanup", () =>
         publicationClaimed = isCodexAppServerLiveThreadClaimed(client, first.threadId);
       } else {
         pluginFingerprint = "changed-policy";
-        await expect(startOrResumeThread(common)).rejects.toThrow(
+        const refused = startOrResumeThread(common);
+        await expect(refused).rejects.not.toHaveProperty("code", "NATIVE_THREAD_BUSY");
+        await expect(refused).rejects.toThrow(
           `Codex thread ${first.threadId} is claimed by active work; stop it first.`,
         );
         expect(readBinding()).toEqual(saved);
@@ -362,18 +365,37 @@ describe.skipIf(process.platform === "win32")("native Codex warm cleanup", () =>
         }
         expect(commands.has(background.itemId)).toBe(true);
         expect(isCodexAppServerLiveThreadProtected(client, first.threadId)).toBe(true);
-        await fs.writeFile(path.join(native.cwd, "finish-background"), "finish\n");
-        await expect(commandFinished.promise).resolves.toMatchObject({
-          status: "completed",
-          exitCode: 0,
-          aggregatedOutput: expect.stringContaining("BACKGROUND_DONE"),
-        });
+        if (scenario === "protected rotation") {
+          await expect(
+            cancelRetainedCodexNativeThreadCommands(
+              client,
+              first.threadId,
+              (custody) => custody === authority.requestCustody,
+              () => {},
+            ),
+          ).resolves.toEqual({ killed: 1, errors: [] });
+          await expect(commandFinished.promise).resolves.toMatchObject({ status: "failed" });
+        } else {
+          await fs.writeFile(path.join(native.cwd, "finish-background"), "finish\n");
+          await expect(commandFinished.promise).resolves.toMatchObject({
+            status: "completed",
+            exitCode: 0,
+            aggregatedOutput: expect.stringContaining("BACKGROUND_DONE"),
+          });
+        }
         expect(isCodexAppServerLiveThreadProtected(client, first.threadId)).toBe(false);
         expect(authority.commands.size).toBe(0);
       }
       expect(client.getCloseError()).toBeUndefined();
       expect(providerFailures).toEqual([]);
       await resumed.liveThreadOwnership?.release(resumed.threadId);
+      if (scenario === "protected rotation") {
+        pluginFingerprint = "changed-policy";
+        const recovered = await startOrResumeThread(common);
+        await runTurn(recovered.threadId);
+        await recovered.liveThreadOwnership?.release(recovered.threadId);
+        sibling!.assertCurrent();
+      }
     },
   );
 });

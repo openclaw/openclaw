@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import {
   createGatewaySchedulerClock,
@@ -22,7 +24,7 @@ const { sweep, inventory, warnings, pressure } = vi.hoisted(() => ({
 }));
 vi.mock(import("../infra/host-io-pressure.js"), async (importOriginal) => ({
   ...(await importOriginal()),
-  createHostIoPressureProbe: () => pressure,
+  createHostIoPressureProbe: vi.fn(() => pressure),
 }));
 vi.mock("../config/sessions/session-cold-storage.js", () => ({
   runSessionColdStorageMaintenance: sweep,
@@ -100,6 +102,7 @@ function expectProgress(respond: ReturnType<typeof vi.fn>, progress: Record<stri
 }
 
 it("defers only scheduled idle reclamation while the host reports I/O pressure", async () => {
+  expect(createHostIoPressureProbe).toHaveBeenLastCalledWith({ reservationRoot: resolveStateDir });
   pressure.mockResolvedValueOnce(true);
   await clock.wake();
   expect(sweep).toHaveBeenLastCalledWith(
