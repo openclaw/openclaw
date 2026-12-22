@@ -177,6 +177,7 @@ function literalSearchMatcher(value: string, whole = false): RegExp {
 
 function scoreFallbackKeywordResult(params: {
   queryMatchers: Array<{ word: RegExp; substring: RegExp }>;
+  prioritizeCoverage: boolean;
   path: string;
   text: string;
   ftsScore: number;
@@ -201,7 +202,8 @@ function scoreFallbackKeywordResult(params: {
   const textLengthBoost = Math.min(params.text.length / 160, 0.18);
 
   const lexicalBoost = uniqueQueryOverlap * 0.45 + density * 0.2 + pathBoost + textLengthBoost;
-  return (params.ftsScore + lexicalBoost) / (1 + lexicalBoost);
+  const relevance = (params.ftsScore + lexicalBoost) / (1 + lexicalBoost);
+  return params.prioritizeCoverage ? (overlap + relevance) / (queryMatchers.length + 1) : relevance;
 }
 
 function escapeLikePattern(term: string): string {
@@ -424,6 +426,11 @@ export async function searchKeyword(
   const queryTokens = params.boostFallbackRanking
     ? uniqueStrings(normalizeSearchTokens(params.query))
     : [];
+  const prioritizeCoverage =
+    params.matchAny === true &&
+    params.boostFallbackRanking === true &&
+    plan.matchQuery !== null &&
+    plan.substringTerms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
   const liveChunkClause = ` AND EXISTS (SELECT 1 FROM memory_index_chunks c WHERE c.id = ${params.ftsTable}.id)`;
   const loadRows = (
     matchQuery: TextQuery | null,
@@ -440,9 +447,6 @@ export async function searchKeyword(
       params.boostFallbackRanking && useWordMatchers
         ? `${WHOLE_WORDS_SQL_FUNCTION}(text) DESC`
         : "";
-    // Indexed matches must not crowd out notes that hold more of the query in short words.
-    const loadShortWordsSeparately =
-      mixedOr && wholeWordOrder && terms.some((term) => UNSPACED_SCRIPT_WORD.test(term));
     const [term] = terms;
     const asciiTerm = !mixedOr && terms.length === 1 && term && isAscii(term) ? term : undefined;
     if (asciiTerm) {
@@ -476,7 +480,7 @@ export async function searchKeyword(
       ${wholeWordOrder ? `ORDER BY ${wholeWordOrder}` : ""}`;
     const sql = mixedOr
       ? /* pg-sqlite-only: manager-search.worker.ts:130 returns the PostgreSQL reader first. */ `WITH matches AS MATERIALIZED (${ranked}), substrings AS (
-           ${substrings} LIMIT ${loadShortWordsSeparately ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
+           ${substrings} LIMIT ${prioritizeCoverage ? "?" : "max(0, ? - (SELECT count(*) FROM matches))"}
          )
          SELECT * FROM matches UNION ALL SELECT * FROM substrings
          ORDER BY rank ${rankOrder} NULLS LAST`
@@ -516,6 +520,7 @@ export async function searchKeyword(
     const score = params.boostFallbackRanking
       ? scoreFallbackKeywordResult({
           queryMatchers,
+          prioritizeCoverage: usedMatch && prioritizeCoverage,
           path: row.path,
           text: row.text,
           ftsScore: textScore,
