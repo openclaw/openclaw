@@ -545,6 +545,22 @@ describe("CommandPalette search", () => {
     expect(query('[role="option"][aria-selected="true"]')?.textContent).toContain("Needle Bravo");
   });
 
+  it("keeps an archived title when the extra word search fails", async () => {
+    const { palette, context } = await mountSearch();
+    const archived = createSessionResult("agent:main:trip", "Lisbon");
+    context.sessions.list = async (options) => {
+      if (options?.archivedFilter === "archived") {
+        return archived;
+      }
+      if (options?.searchTitlesOnly) {
+        throw new Error("Title lookup unavailable");
+      }
+      return { ...archived, count: 0, sessions: [] };
+    };
+    await searchPalette(palette, "Lisbon");
+    expect(findPaletteOption(palette, "Lisbon")).toBeDefined();
+  });
+
   it.each(["success", "failure"] as const)(
     "keeps live results and the keyboard choice when archived search ends with %s",
     async (outcome) => {

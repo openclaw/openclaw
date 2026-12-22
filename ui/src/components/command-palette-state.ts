@@ -709,7 +709,7 @@ export class CommandPaletteState {
         !transcriptResult.indexing &&
         !transcriptResult.truncated
       ) {
-        const words = await searchPaletteWords(search, reads.titles, messages);
+        const words = await searchPaletteWords(search, reads.titles, messages).catch(() => null);
         if (words) {
           live.visibleRows = words.visibleRows;
           live.visibleKeys = new Set(words.visibleRows.map((row) => row.key));
