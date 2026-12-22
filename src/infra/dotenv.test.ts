@@ -126,6 +126,7 @@ describe("loadDotEnv", () => {
   it("still allows trusted global .env to set non-workspace runtime vars", async () => {
     const trusted = {
       ANTHROPIC_BASE_URL: "https://trusted.example.com/v1",
+      GOOGLE_CLOUD_LOCATION: "europe-west1",
       HTTP_PROXY: "http://proxy.test:8080",
       OPENCLAW_PINNED_PYTHON: "/trusted/python",
       OPENCLAW_PINNED_WRITE_PYTHON: "/trusted/write-python",

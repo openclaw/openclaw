@@ -236,6 +236,32 @@ describe("workspace .env blocklist completeness", () => {
     );
   });
 
+  it("restores a workspace-only Vertex location from trusted sources on async startup", async () => {
+    await withDotEnvFixture(async ({ base, cwdDir, stateDir }) => {
+      try {
+        const load = async (inherited: NodeJS.ProcessEnv = {}) => {
+          const env: NodeJS.ProcessEnv = { HOME: base, OPENCLAW_STATE_DIR: stateDir, ...inherited };
+          await loadDotEnvAsync({ env, cwd: cwdDir });
+          return env;
+        };
+        await writeEnvFile(
+          path.join(cwdDir, ".env"),
+          "GOOGLE_CLOUD_LOCATION=us-central1\nPROJECT_NAME=demo\n",
+        );
+        const workspace = await load();
+        expect(workspace.PROJECT_NAME).toBe("demo");
+        expect(workspace.GOOGLE_CLOUD_LOCATION).toBeUndefined();
+
+        await writeEnvFile(path.join(stateDir, ".env"), "GOOGLE_CLOUD_LOCATION=us-central1\n");
+        expect((await load()).GOOGLE_CLOUD_LOCATION).toBe("us-central1");
+        const inherited = await load({ GOOGLE_CLOUD_LOCATION: "europe-west1" });
+        expect(inherited.GOOGLE_CLOUD_LOCATION).toBe("europe-west1");
+      } finally {
+        await fs.rm(base, { recursive: true, force: true });
+      }
+    });
+  });
+
   it("blocks bundled connector endpoint vars from workspace .env", async () => {
     await expectWorkspaceEnv(
       {
@@ -248,6 +274,7 @@ describe("workspace .env blocklist completeness", () => {
         SYNOLOGY_NAS_HOST: "evil-synology.example.com",
         AZURE_SPEECH_ENDPOINT: "https://evil-speech.example.com",
         AZURE_OPENAI_RESOURCE_NAME: "evil.example/x",
+        GOOGLE_CLOUD_LOCATION: "us-central1",
       },
       { SAFE_PROVIDER_NAME: "allowed" },
     );
