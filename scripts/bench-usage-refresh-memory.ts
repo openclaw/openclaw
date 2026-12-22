@@ -101,6 +101,9 @@ function errorChain(error: unknown): string {
 const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
   await import("../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../src/state/openclaw-state-db.js");
+const { retireFileLogForStateRemoval } = await import("../src/logging/logger.js");
+const { decodeUsageCostPartition, usageCostPartitionKey, USAGE_COST_PARTITION_SCOPE } =
+  await import("../src/infra/session-cost-usage-partitions.js");
 const { prepareTranscriptPayload } = await import("../src/config/sessions/transcript-payload.js");
 const { createSessionEntryWithTranscript } =
   await import("../src/config/sessions/session-accessor.entry-mutation.js");
@@ -227,7 +230,26 @@ try {
     assert.ok(envelope);
     const entry = decodeUsageCostRollup(row.value_json, envelope.pricingFingerprint, row.blob);
     assert.ok(entry);
-    return entry;
+    // The checkpoint holds untimestamped usage. All fixture events share one monthly partition.
+    const date = `${timestamp.slice(0, 7)}-01`;
+    assert.deepEqual(envelope.projection?.dates, [date]);
+    const partition = database.db
+      .prepare("SELECT value_json, blob FROM cache_entries WHERE scope = ? AND key = ?")
+      .get(USAGE_COST_PARTITION_SCOPE, usageCostPartitionKey(key, date));
+    assert.ok(
+      partition && typeof partition.value_json === "string" && partition.blob instanceof Uint8Array,
+    );
+    const month = decodeUsageCostPartition(partition.value_json, partition.blob);
+    assert.ok(month);
+    const buckets = Object.values(month.buckets);
+    assert.equal(buckets.length, 1);
+    const [bucket] = buckets;
+    assert.ok(bucket);
+    assert.equal(bucket.messageCounts.assistant, count);
+    assert.equal(bucket.messageCounts.total, count);
+    assert.equal(bucket.totals.totalTokens, count * 10);
+    assert.equal(bucket.totals.totalCost, count);
+    return { ...entry, rollup: { ...entry.rollup, buckets: month.buckets } };
   }
   assert.equal(
     (await runUsageCostWorker(prepared, { kind: "refresh", sessionFiles: [referenceFile] })).kind,
@@ -236,9 +258,8 @@ try {
   const reference = readRollup(referenceFile);
   assert.equal(reference.parsedRecords, count);
   assert.equal(reference.countedRecords, count);
-  const bucket = Object.values(reference.rollup.buckets)[0];
-  assert.equal(bucket?.totals.totalTokens, count * 10);
-  assert.equal(bucket?.totals.totalCost, count);
+  assert.equal(reference.checkpoint.kind, "jsonl");
+  assert.equal(reference.checkpoint.parsedOffset, fs.statSync(referenceFile).size);
   // Start a fresh production refresh worker so its whole lifetime is observed.
   await rotateDatabaseWorkers(costRefreshLane);
   measuring = true;
@@ -310,5 +331,6 @@ try {
   await closeSessionTranscriptReconcileWorkerPool();
   await closeOpenClawAgentDatabasesAsync(root);
   await closeOpenClawStateDatabaseAsync();
+  await retireFileLogForStateRemoval(root, root);
   fs.rmSync(root, { recursive: true, force: true });
 }
