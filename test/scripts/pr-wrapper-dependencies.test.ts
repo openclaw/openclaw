@@ -70,7 +70,14 @@ describe("scripts/pr wrappers", () => {
     const result = runWrapper(f, ["ls"]);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toContain("running wrapper code materialized from");
+    expect(result.stderr).toContain("scripts/pr dependency-cache-recover");
     expect(matchingEntries(f.root, ANCHOR_PREFIX), result.stderr).toEqual([]);
+
+    const lock = join(cache, ".metadata-lock");
+    mkdirSync(lock, { mode: 0o700 });
+    const busy = runWrapper(f, ["ls"]);
+    expect(busy.status).not.toBe(0);
+    expect(busy.stderr).toContain("metadata is busy");
   });
 
   itPosix("authenticates dependency-cache recovery without packages or developer authority", () => {
@@ -247,6 +254,10 @@ process.kill(process.pid, "SIGKILL");
     expect(readFileSync(database)).toEqual(databaseBytes);
     expect(readFileSync(journal)).toEqual(journalBytes);
     expect(existsSync(join(cache, ".metadata-lock"))).toBe(false);
+    const ordinary = runWrapper(fixture, ["ls"]);
+    expect(ordinary.status, ordinary.stderr).toBe(0);
+    expect(existsSync(journal)).toBe(false);
+    expect(readFileSync(database)).toEqual(readFileSync(probe));
   });
 
   function makeToolingRootFixture({ dispatchBody }: { dispatchBody?: string } = {}) {

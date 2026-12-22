@@ -20,7 +20,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
 import { DatabaseSync } from "node:sqlite";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 const deferCacheCollection = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION;
@@ -200,44 +200,27 @@ function localLease(anchor) {
   return join(anchor.path, ".pr-bootstrap", "lifetime");
 }
 
-function cacheDeviceChanged(cache) {
-  const path = join(cache, ledgerName);
-  if (!existsSync(path)) {
-    return false;
-  }
-  const root = directory(cache);
-  const file = physicalFile(path);
-  let db;
+class CacheDeviceChanged extends Error {}
+
+function createDependencyLifetime(anchor, creatorPid) {
   try {
-    db = new DatabaseSync(`${pathToFileURL(path)}?immutable=1`, {
-      readOnly: true,
-      allowExtension: false,
-    });
-    const owner = db.prepare("SELECT * FROM owner WHERE id = 1").get();
-    return (
-      owner &&
-      /^[0-9]+$/.test(owner.cache_dev) &&
-      owner.cache_dev === owner.db_dev &&
-      root.dev === file.dev &&
-      owner.cache_dev !== String(root.dev) &&
-      rowMatches(owner, "cache_", { ...root, dev: owner.cache_dev }) &&
-      rowMatches(owner, "db_", { ...file, dev: owner.db_dev })
+    return createLedgerLifetime(anchor, creatorPid);
+  } catch (error) {
+    if (!(error instanceof CacheDeviceChanged)) {
+      throw error;
+    }
+    assertAnchor(anchor);
+    const path = localLease(anchor);
+    closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
+    console.error(
+      "PR dependency cache device changed; using installed dependencies only. To restore the cache, see scripts/pr dependency-cache-recover.",
     );
-  } catch {
-    return false;
-  } finally {
-    db?.close();
+    return path;
   }
 }
 
-function createDependencyLifetime(anchor, creatorPid) {
+function createLedgerLifetime(anchor, creatorPid) {
   const cache = dependencyCacheRoot();
-  if (cacheDeviceChanged(cache)) {
-    const path = localLease(anchor);
-    closeSync(openSync(path, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600));
-    console.error("PR dependency cache device changed; using installed dependencies only.");
-    return path;
-  }
   return withDependencyCacheLock(cache, (lock) => {
     assertAnchor(anchor);
     const context = ledger(lock);
@@ -517,14 +500,27 @@ function assertLedgerOwner(context) {
     throw new Error("PR dependency hold ledger layout differs; retain installations");
   }
   const owner = context.db.prepare("SELECT * FROM owner WHERE id = 1").get();
+  const { cacheIdentity, file } = context;
+  const mismatch = "PR dependency ledger owner differs; retain installations";
   if (
     !owner ||
-    !rowMatches(owner, "cache_", context.cacheIdentity) ||
-    !rowMatches(owner, "db_", context.file) ||
     context.db.prepare("PRAGMA user_version").get().user_version !== 0 ||
     context.db.prepare("PRAGMA foreign_keys").get().foreign_keys !== 1
   ) {
-    throw new Error("PR dependency ledger owner differs; retain installations");
+    throw new Error(mismatch);
+  }
+  if (!rowMatches(owner, "cache_", cacheIdentity) || !rowMatches(owner, "db_", file)) {
+    const dev = owner.cache_dev;
+    if (
+      /^[0-9]+$/.test(dev) &&
+      dev === owner.db_dev &&
+      cacheIdentity.dev === file.dev &&
+      rowMatches(owner, "cache_", { ...cacheIdentity, dev }) &&
+      rowMatches(owner, "db_", { ...file, dev })
+    ) {
+      throw new CacheDeviceChanged(mismatch);
+    }
+    throw new Error(mismatch);
   }
 }
 

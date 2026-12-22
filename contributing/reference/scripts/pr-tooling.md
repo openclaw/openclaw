@@ -646,8 +646,9 @@ commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
 
 If only the cache and database device numbers changed together, a new
-materialized wrapper can use matching installed dependencies without opening
-the cache for writes. Its shared lifetime lock lives inside the temporary
+materialized wrapper can use matching installed dependencies without adopting
+the cache. The normal metadata lock and SQLite journal handling run before
+this decision. Its shared lifetime lock lives inside the temporary
 wrapper. A surviving child keeps the wrapper in place; after interruption,
 the shared cache collector does not own that temporary directory. If the
 installed versions differ, select a matching `OPENCLAW_PR_TOOLING_ROOT` or

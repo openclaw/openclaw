@@ -1269,7 +1269,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const privateDonor = preflight(root);
   if (!privateDonor && materialize(root, destination)) return;
   if (process.env.OPENCLAW_PR_LIFETIME_FILE === join(dirname(destination), ".pr-bootstrap", "lifetime")) {
-    throw new Error("PR dependency cache device changed; select a matching installed OPENCLAW_PR_TOOLING_ROOT.");
+    throw new Error("PR dependency cache device changed; select a matching installed OPENCLAW_PR_TOOLING_ROOT or recover the cache with scripts/pr dependency-cache-recover.");
   }
 
   // The wrapper has already authenticated this source and verified its extracted
