@@ -493,13 +493,12 @@ describe("image tool implicit imageModel config", () => {
                   : readMockRuntimeAuthProfileStore(agentDir),
               }
             : {}),
-          ...(prepared
-            ? {
-                preparedModelRuntime: {
-                  mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
-                } as never,
-              }
-            : {}),
+          preparedModelRuntime: prepared
+            ? ({
+                modelCatalog: { entries: [], routeVariants: [] },
+                mediaCapabilityProviders: { mediaUnderstandingProviders: [] },
+              } as never)
+            : undefined,
         });
         if (cli) {
           expect((await execution).requests).toEqual(["codex/gpt-5.5"]);
