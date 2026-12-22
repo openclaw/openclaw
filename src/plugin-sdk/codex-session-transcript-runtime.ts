@@ -286,7 +286,10 @@ async function withMirrorWrite<T>(
           ...(params.config !== undefined ? { config: params.config } : {}),
         }),
       readMessageFacts: async (factParams) => {
-        const facts = await locked.readMessageFacts(factParams);
+        const facts = await locked.readMessageFacts({
+          ...factParams,
+          maxMessageBytes: 64 * 1024 * 1024,
+        });
         const messagesByIdempotencyKey = new Map<string, AgentMessage>();
         for (const [idempotencyKey, message] of facts.messagesByIdempotencyKey) {
           if (isAgentMessageRecord(message)) {

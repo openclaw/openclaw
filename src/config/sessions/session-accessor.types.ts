@@ -393,6 +393,7 @@ export type SessionTranscriptWriteLockAccessorContext = {
   /** Reads bounded indexed facts for supplied transcript mirror identities. */
   readMessageFacts: (params: {
     idempotencyKeys: readonly string[];
+    maxMessageBytes?: number;
     /** Limit identities to the current active branch; default includes abandoned branches. */
     activeBranchOnly?: boolean;
     sourceRunId?: string;

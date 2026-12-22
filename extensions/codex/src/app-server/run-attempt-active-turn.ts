@@ -203,6 +203,7 @@ export function activateCodexAttemptTurn(
           cwd: effectiveCwd,
           threadId: resourceState.thread.threadId,
           turnId: activeTurnId,
+          omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
           ...delivery,
         });
       },

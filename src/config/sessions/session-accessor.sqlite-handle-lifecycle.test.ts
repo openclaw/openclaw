@@ -229,7 +229,7 @@ describe("SQLite session handle lifecycle", () => {
         {
           eventId: "abandoned",
           parentId: "root",
-          message: { role: "assistant", content: "old", idempotencyKey: "abandoned" },
+          message: { role: "assistant", content: "old".repeat(1024), idempotencyKey: "abandoned" },
         },
         {
           eventId: "active",
@@ -247,9 +247,44 @@ describe("SQLite session handle lifecycle", () => {
         const visible = await transcript.readMessageFacts({ ...query, activeBranchOnly: true });
         expect([...visible.existingIdempotencyKeys]).toEqual(["root", "active"]);
         expect([...visible.messagesByIdempotencyKey.keys()]).toEqual(["root", "active"]);
+        const bounded = await transcript.readMessageFacts({
+          idempotencyKeys: ["root", "active"],
+          maxMessageBytes: 1024,
+        });
+        expect([...bounded.messagesByIdempotencyKey.keys()]).toEqual(["root", "active"]);
+        const oversized = await transcript.readMessageFacts({
+          idempotencyKeys: ["abandoned"],
+          maxMessageBytes: 1024,
+        });
+        expect([...oversized.existingIdempotencyKeys]).toEqual(["abandoned"]);
+        expect(oversized.messagesByIdempotencyKey.size).toBe(0);
       });
     },
   );
+
+  it("classifies unrelated rows before budgeting stale-projection mirror matches", async () => {
+    const message = { role: "user", content: "x".repeat(1200), idempotencyKey: "wanted" };
+    await persist([
+      { eventId: "wanted", message },
+      runMessage("other", "assistant", "unrelated", { idempotencyKey: "other" }),
+    ]);
+    const nested = `${"[".repeat(1100)}0${"]".repeat(1100)}`;
+    const event = `{"type":"message","id":"other","message":{"role":"assistant","idempotencyKey":"other","content":${nested}}}`;
+    await withTranscriptWriteLock(scope, async (transcript) => {
+      const database = openDatabase();
+      database.db.exec("DELETE FROM session_transcript_index_state");
+      database.db
+        .prepare(
+          "UPDATE transcript_events SET event_json = ?, event_utf8_bytes = ? WHERE session_id = ? AND seq = 2",
+        )
+        .run(event, Buffer.byteLength(event), scope.sessionId);
+      const facts = await transcript.readMessageFacts({
+        idempotencyKeys: [message.idempotencyKey],
+        maxMessageBytes: 2500,
+      });
+      expect([...facts.messagesByIdempotencyKey]).toEqual([[message.idempotencyKey, message]]);
+    });
+  });
 
   it("reads assistant run candidates alongside older idempotency keys", async () => {
     const messages = [

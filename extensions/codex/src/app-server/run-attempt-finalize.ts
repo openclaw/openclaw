@@ -376,6 +376,7 @@ export async function finalizeCodexAttempt(
         cwd: effectiveCwd,
         threadId: resourceState.thread.threadId,
         turnId: activeTurnId,
+        omittedMirrorIdentities: activeProjector.transcriptCheckpoint.omittedMirrorIdentities,
       });
     };
     // Canceling retired media can drain the queue; that cannot reopen ordinary settlement.
