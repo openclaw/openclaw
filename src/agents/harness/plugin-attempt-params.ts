@@ -8,6 +8,7 @@ import {
   unwrapModelHeaderSentinelsForProviderEgress,
   unwrapSecretSentinelsForProviderEgress,
 } from "../provider-secret-egress.js";
+import { describeSpawnWorkspaceForTurn } from "../spawn-requester-policy.js";
 import { isRuntimeToolAllowed, isToolAllowedByPolicies } from "../tool-policy-match.js";
 import {
   isSystemAgentOnlyAllowlist,
@@ -79,18 +80,33 @@ export async function preparePluginHarnessParams<
       effectiveParams.toolsAllow === policyParams.toolsAllow &&
       policies.sessionEventSteerEligible,
   );
-  setInputAttachmentReadAllowed(
+  const allowsTool = (name: string) =>
     (effectiveParams.exactToolGrant
-      ? createExactToolMatcher(effectiveParams.exactToolGrant)("read")
-      : isRuntimeToolAllowed("read", effectiveParams.toolsAllow)) &&
-      isRuntimeToolAllowed("read", effectiveParams.toolExecutionAllow) &&
-      isToolAllowedByPolicies("read", [
-        policies.senderPolicy,
-        policies.groupPolicy,
-        ...policies.runtimePolicies,
-      ]),
+      ? createExactToolMatcher(effectiveParams.exactToolGrant)(name)
+      : isRuntimeToolAllowed(name, effectiveParams.toolsAllow)) &&
+    isRuntimeToolAllowed(name, effectiveParams.toolExecutionAllow) &&
+    isToolAllowedByPolicies(name, [
+      policies.senderPolicy,
+      policies.groupPolicy,
+      ...policies.runtimePolicies,
+    ]);
+  setInputAttachmentReadAllowed(allowsTool("read"));
+  const workspaceContext = describeSpawnWorkspaceForTurn(
+    policies.spawnWorkspacePolicy,
+    !effectiveParams.disableTools &&
+      effectiveParams.delegationCapability !== "report_only" &&
+      allowsTool("sessions_spawn"),
   );
-  return effectiveParams;
+  return workspaceContext.length
+    ? {
+        ...effectiveParams,
+        currentInboundContext: appendCurrentInboundContext(
+          effectiveParams.currentInboundContext,
+          workspaceContext,
+          projectRuntimeContextFragments(workspaceContext),
+        ),
+      }
+    : effectiveParams;
 }
 
 function foldRuntimeEventContext(

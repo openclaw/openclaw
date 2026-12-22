@@ -197,6 +197,18 @@ it.each([false, true])("inherits sender tools/root (sandboxed=%s)", async (sandb
   expect(request("agent")?.params.sessionKey).toBe(result.childSessionKey);
 });
 
+it("accepts the current root for a sender-restricted helper", async () => {
+  const result = await spawn(
+    { cwd: context.workspaceDir },
+    { ...context, inheritedToolPolicySource: "sender" },
+  );
+  expect(result.status).toBe("accepted");
+  expect(store[result.childSessionKey!]).toMatchObject({
+    spawnedCwd: context.workspaceDir,
+    spawnedWorkspaceDir: context.workspaceDir,
+  });
+});
+
 it.each([{ agentId: "ops" }, { cwd: "/tmp" }, { worktree: true }])(
   "refuses sender-restricted selection: %j",
   async (selection) => {
@@ -205,6 +217,9 @@ it.each([{ agentId: "ops" }, { cwd: "/tmp" }, { worktree: true }])(
       status: "forbidden",
       error: expect.stringContaining("This sender"),
     });
+    if ("cwd" in selection || "worktree" in selection) {
+      expect(result).toHaveProperty("workspacePolicy", "inherit-only");
+    }
     uncalled(updateStore, gateway);
   },
 );
