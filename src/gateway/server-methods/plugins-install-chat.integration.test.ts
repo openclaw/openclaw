@@ -9,6 +9,7 @@ import {
 import { ManagedPluginLifecycleError } from "../../plugins/management-lifecycle-error.js";
 import type { installManagedPlugin } from "../../plugins/management-mutations.js";
 import type { readPluginMcpAuthStatus } from "../../plugins/mcp-auth-status.js";
+import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
 import { getPluginRegistryForContext, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   claimSessionControllerTask,
@@ -31,6 +32,16 @@ import { useBrowserFollowupFixture } from "./chat-send-pending-inputs.test-suppo
 import { pluginMutationHandlers } from "./plugins-mutations.js";
 import type { RespondFn } from "./types.js";
 
+const installedMetadata = vi.hoisted(() => vi.fn());
+vi.mock("../../plugins/management-service.js", async (original) => {
+  const actual = await original<typeof import("../../plugins/management-service.js")>();
+  return {
+    ...actual,
+    resolveManagedPluginMetadata: (
+      ...args: Parameters<typeof actual.resolveManagedPluginMetadata>
+    ) => installedMetadata() ?? actual.resolveManagedPluginMetadata(...args),
+  };
+});
 const install = vi.hoisted(() => vi.fn<typeof installManagedPlugin>());
 const readMcpStatus = vi.hoisted(() => vi.fn<typeof readPluginMcpAuthStatus>());
 vi.mock("../../plugins/mcp-auth-status.js", async (importOriginal) => ({
@@ -65,7 +76,7 @@ const plugin = {
   state: "enabled" as const,
 };
 const note =
-  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled. Its tools and skills are available on this turn. Continue the user's most recent request with it. If the plugin offers a tool for what the user asked, call it now. Do not ask the user to repeat the request.";
+  "The plugin Workboard (workboard) was just installed from the card in this chat and is now enabled.";
 beforeEach(async () => {
   await prepareProfiles();
   readMcpStatus.mockReset().mockResolvedValue(undefined);
@@ -74,26 +85,16 @@ beforeEach(async () => {
     application: await applyRuntime!(firstInstall),
   }));
 });
-async function requestInstall(
+async function requestCard(
   f: Fixture,
-  sessionKey?: string,
-  agentId?: string,
+  method: "plugins.install" | "mcp.authLogin",
+  params: Record<string, string>,
   client = f.client,
 ) {
   const respond = vi.fn<RespondFn>();
   f.context.applyPluginLifecycleChange ??= async () => application;
   await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "install-click",
-      method: "plugins.install",
-      params: {
-        source: "clawhub",
-        packageName: "@fixture/workboard",
-        ...(sessionKey ? { sessionKey } : {}),
-        ...(agentId ? { agentId } : {}),
-      },
-    },
+    req: { type: "req", id: "card-click", method, params },
     context: f.context,
     client,
     respond,
@@ -101,6 +102,20 @@ async function requestInstall(
     extraHandlers: pluginMutationHandlers,
   });
   return respond.mock.calls[0];
+}
+
+function requestInstall(f: Fixture, sessionKey?: string, agentId?: string, client = f.client) {
+  return requestCard(
+    f,
+    "plugins.install",
+    {
+      source: "clawhub",
+      packageName: "@fixture/workboard",
+      ...(sessionKey ? { sessionKey } : {}),
+      ...(agentId ? { agentId } : {}),
+    },
+    client,
+  );
 }
 
 async function seedGlobalConversations(f: Fixture) {
@@ -170,10 +185,22 @@ describe("plugin install from a chat card", () => {
         { plugin },
         undefined,
       ]);
-      expect(await withinTest(received.promise, signal)).toContain(note);
+      const instructions = await withinTest(received.promise, signal);
+      expect(instructions).toContain(note);
+      expect(instructions).toContain(
+        "If the user only picked the plugin, suggest two or three concise actions",
+      );
+      expect(instructions).toContain(
+        "tool descriptions available for this plugin in the current connection",
+      );
+      expect(instructions).toContain(
+        "Do not access private data or perform an action just to suggest it",
+      );
+      expect(instructions).toContain(
+        "If the user asked for a specific task that needs this plugin",
+      );
       expect(receivedInput).toMatchObject({ role: "user", display: false });
       expect(seenTools).toContain("workboard_connect");
-      // Replay the exact request (even an installer which re-confirms success must not repeat the turn).
       expect(await requestInstall(f, f.scope.sessionKey)).toMatchObject([
         true,
         { plugin },
@@ -288,12 +315,39 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("does not continue without a new, enabled, loaded install and an existing target", async () => {
+  it("continues after an enabled provider stays unloaded to preserve an existing default", async () => {
+    await using f = await createFixture({ active: false });
+    installedMetadata.mockReturnValueOnce(
+      createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: plugin.id, origin: "global", contracts: { videoGenerationProviders: ["film"] } },
+        ],
+      }),
+    );
+    const config = {
+      ...f.context.getRuntimeConfig(),
+      plugins: { entries: { [plugin.id]: { enabled: true } } },
+      agents: { defaults: { mediaModels: { video: "studio/current" } } },
+    };
+    f.context.getRuntimeConfig = () => config;
+    f.context.applyPluginLifecycleChange = async () => ({ ...application, selectedEntries: {} });
+    expect((await requestInstall(f, f.scope.sessionKey))?.[0]).toBe(true);
+    await f.finishDispatch();
+    const text = (
+      dispatchInboundMessageMock.mock.calls[0]?.[0] as
+        | Parameters<typeof dispatchInboundMessage>[0]
+        | undefined
+    )?.ctx.Body;
+    expect(text).toContain("studio/current");
+    expect(text).toContain("film");
+    expect(text).toContain("Offer to switch");
+  });
+
+  it("does not continue an ordinary plugin without a new, enabled, loaded install and an existing target", async () => {
     await using f = await createFixture({ active: false });
     const key = f.scope.sessionKey;
     expect((await requestInstall(f))?.[0]).toBe(true);
     expect((await requestInstall(f, "agent:main:missing"))?.[0]).toBe(true);
-    // Already installed: no runtime change took place in this request.
     install.mockResolvedValueOnce({ plugin, application });
     expect((await requestInstall(f, key))?.[0]).toBe(true);
     for (const state of ["already-installed", "disabled", "unloaded", "restart"]) {
@@ -329,7 +383,7 @@ describe("plugin install from a chat card", () => {
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
   });
 
-  it("refuses an install targeting an agent outside the admin's named role", async () => {
+  it("refuses card actions targeting an agent outside the admin's named role", async () => {
     await using f = await createFixture({ active: false });
     await seedGlobalConversations(f);
     const admin = roleClient("write", "card-installer");
@@ -350,6 +404,24 @@ describe("plugin install from a chat card", () => {
       false,
       undefined,
       { code: "FORBIDDEN", message: expect.stringContaining("agent") },
+    ]);
+    // November does not accept chat targets on MCP sign-in. Reject them at validation.
+    expect(
+      await requestCard(
+        f,
+        "mcp.authLogin",
+        {
+          serverName: "docs",
+          sessionId: "card-sign-in",
+          sessionKey: "global",
+          agentId: "research",
+        },
+        admin,
+      ),
+    ).toMatchObject([
+      false,
+      undefined,
+      { code: "INVALID_REQUEST", message: expect.stringContaining("invalid mcp.authLogin params") },
     ]);
     expect(install).not.toHaveBeenCalled();
     expect(dispatchInboundMessageMock).not.toHaveBeenCalled();

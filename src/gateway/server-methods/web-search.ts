@@ -87,7 +87,61 @@ function credentialSource(
     : "missing";
 }
 
-async function prepareWebSearchStatus(
+export function planInstalledWebSearch(
+  status: WebSearchStatusResult,
+  pluginId: string,
+): { select?: string; guidance: string } | undefined {
+  const entries = status.providers.filter(
+    (entry) => entry.pluginId === pluginId && entry.available,
+  );
+  if (!entries.length) {
+    return undefined;
+  }
+  const { route, provider } = status;
+  if (!status.enabled) {
+    return {
+      guidance: "Web search is disabled. Leave it off and ask before enabling it with this plugin.",
+    };
+  }
+  if (route.kind === "disabled") {
+    return { guidance: "The agent's policy disallows web search. Do not offer to switch it." };
+  }
+  const ready = entries.filter((entry) => entry.configured);
+  const next = ready[0];
+  if (!next) {
+    return { guidance: "The plugin's web search requires setup. Do not claim that it is ready." };
+  }
+  if (route.kind === "managed" && ready.some((entry) => entry.id === route.provider)) {
+    return { guidance: `Web search already uses ${route.label}. No switch is needed.` };
+  }
+  const current =
+    provider ||
+    (route.kind === "native"
+      ? `${route.provider} native search`
+      : route.kind !== "unavailable"
+        ? route.label
+        : undefined);
+  const unchanged = current ? `Web search is still set to ${current}. ` : "";
+  if (ready.length > 1) {
+    return {
+      guidance: `${unchanged}Ask the user to choose a web search provider: ${ready.map((entry) => entry.id).join(", ")}.`,
+    };
+  }
+  if (current) {
+    return {
+      guidance: `${unchanged}Ask whether to switch the default to ${next.label} (${next.id}). Do not change it without confirmation.`,
+    };
+  }
+  if (status.model.runtime === "unknown" || route.kind !== "unavailable") {
+    return {
+      guidance:
+        "The current web search route is not ready to inspect. Do not claim the default changed.",
+    };
+  }
+  return { select: next.id, guidance: `Web search now defaults to ${next.label} (${next.id}).` };
+}
+
+export async function prepareWebSearchStatus(
   context: GatewayRequestContext,
   request: WebSearchStatusParams,
   requesterProfileId?: string,

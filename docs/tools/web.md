@@ -65,6 +65,8 @@ xAI Responses.
 
 ## Search settings
 
+When you install a plugin from a chat card, OpenClaw can select its only ready search provider as the Gateway default if search is enabled and your agent and model have no search route. Existing selections, native search, and disabled settings stay unchanged. Check **Settings → Search** to see what changed. Installing from a card does not change media or fetch defaults.
+
 **Settings → Search** separates whether search is enabled from whether a provider
 is configured and working. Choose an agent and model to see the effective search
 route: native search, a managed provider, disabled, or unavailable. For an external
