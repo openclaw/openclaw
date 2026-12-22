@@ -577,7 +577,8 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
     job.configRevision = String(job.updatedAtMs);
     return job;
   });
-  const { gateway, publishEvent } = automationGateway(request, ["operator.admin"]);
+  const { gateway, publish, publishEvent } = automationGateway(request, ["operator.admin"]);
+  publish({ ...gateway.snapshot, selfUser: { id: "operator-one", name: "Operator" } });
   const view = mountDetails({ pullRequestsGateway: gateway });
   await advance();
   const click = async (name: RegExp) => {
@@ -607,11 +608,14 @@ it("keeps undo scoped across sessions and retries only outstanding changes in bo
   await click(/Pause all/);
   view.update({ pullRequestsGateway: undefined });
   await advance();
+  const connected = gateway.snapshot;
+  publish({ ...connected, phase: "reconnecting", selfUser: null });
   publishEvent({
     type: "event",
     event: "sessions.changed",
     payload: { reason: "reset", sessionKey: view.initial.sessionKey },
   });
+  publish(connected);
   view.update({ pullRequestsGateway: gateway });
   await advance();
   expect(view.getByRole("link", { name: /First/ })).toBeDefined();

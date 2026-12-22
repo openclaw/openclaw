@@ -6,12 +6,12 @@ import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key
 
 type PauseReceipt = { configRevision: string; updatedAtMs: number };
 type Session = ReturnType<typeof resolveUiConversationIdentity>;
-type Group = Map<string, PauseReceipt>;
+type Group = { userId: string | undefined; jobs: Map<string, PauseReceipt> };
 const histories = new WeakMap<ReturnType<typeof gatewayPresentationScope>, Map<string, Group>>();
 const observed = new WeakSet<ApplicationGateway>();
 
-function sessionKey(source: ApplicationGateway, identity: Session) {
-  return JSON.stringify([source.snapshot.selfUser?.id, identity.agentId, identity.sessionKey]);
+function sessionKey(identity: Session) {
+  return JSON.stringify([identity.agentId, identity.sessionKey]);
 }
 
 function clearsSessionPauses(reason: unknown) {
@@ -44,16 +44,20 @@ function observeResets(source: ApplicationGateway) {
       payload.sessionKey,
       typeof payload.agentId === "string" ? payload.agentId : undefined,
     );
-    sessions.delete(sessionKey(source, identity));
+    sessions.delete(sessionKey(identity));
   });
 }
 
 export function sessionPauses(source: ApplicationGateway, identity: Session) {
   const scope = gatewayPresentationScope(source);
-  const key = sessionKey(source, identity);
+  const key = sessionKey(identity);
+  const userId = source.snapshot.selfUser?.id;
   const sessions = histories.get(scope) ?? new Map<string, Group>();
   histories.set(scope, sessions);
-  const jobs = () => sessions.get(key);
+  const jobs = () => {
+    const group = sessions.get(key);
+    return group?.userId === userId ? group?.jobs : undefined;
+  };
   const forget = (id: string) => {
     const group = jobs();
     if (group?.delete(id) && group.size === 0) {
@@ -66,7 +70,7 @@ export function sessionPauses(source: ApplicationGateway, identity: Session) {
     begin() {
       observeResets(source);
       const group = jobs() ?? new Map<string, PauseReceipt>();
-      sessions.set(key, group);
+      sessions.set(key, { userId, jobs: group });
       return {
         remember(id: string, paused: PauseReceipt) {
           group.set(id, paused);
