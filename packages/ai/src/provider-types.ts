@@ -26,14 +26,25 @@ export function isMediaUserMessage(message: {
   );
 }
 
+type TransportMedia = {
+  readonly audio: "responses" | "blocks";
+  readonly video?: "configured" | "declared";
+};
+
+const mediaByApi = new Map<string, TransportMedia>([
+  ["openai-responses", { audio: "responses" }],
+  ["openclaw-openai-responses-transport", { audio: "responses" }],
+  ["openai-completions", { audio: "blocks", video: "configured" }],
+  ["google-generative-ai", { audio: "blocks" }],
+  ["google-interactions", { audio: "blocks", video: "declared" }],
+]);
+
+export function transportMedia(api: string | undefined): TransportMedia | undefined {
+  return api ? mediaByApi.get(api) : undefined;
+}
+
 export function acceptsAudioBlocks(api: string | undefined): boolean {
-  return (
-    api === "openai-responses" ||
-    api === "openclaw-openai-responses-transport" ||
-    api === "openai-completions" ||
-    api === "google-generative-ai" ||
-    api === "google-interactions"
-  );
+  return transportMedia(api)?.audio !== undefined;
 }
 
 export type AudioContent = Omit<Llm.ImageContent, "type"> & { type: "audio" };

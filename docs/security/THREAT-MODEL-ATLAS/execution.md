@@ -6,9 +6,7 @@ read_when:
   - Working on mitigations for T-EXEC-001, T-EXEC-002, T-EXEC-003, T-EXEC-004
 ---
 
-Threats in the execution tactic (AML.TA0005) of the [MITRE ATLAS](https://atlas.mitre.org/) framework. Each entry lists the ATLAS technique, attack vector, affected components, current mitigations, residual risk, and recommendations.
-
-The trust boundaries and data flows these threats cross are defined in the [threat model index](/security/THREAT-MODEL-ATLAS), which also holds the risk matrix, the recommendations summary, and the ATLAS technique mapping.
+Threats in the execution tactic (AML.TA0005) of [MITRE ATLAS](https://atlas.mitre.org/). The [threat model index](/security/THREAT-MODEL-ATLAS) has the trust boundaries, risk matrix, and recommendations.
 
 ## T-EXEC-001: Direct prompt injection
 
@@ -53,7 +51,7 @@ The trust boundaries and data flows these threats cross are defined in the [thre
 | **ATLAS ID**            | AML.T0043 - Craft Adversarial Data                                                                                                                                                |
 | **Description**         | Attacker crafts commands that bypass the approval allowlist                                                                                                                       |
 | **Attack vector**       | Command obfuscation, alias exploitation, path manipulation                                                                                                                        |
-| **Affected components** | `src/infra/exec-approvals*.ts`, command allowlist                                                                                                                                 |
+| **Affected components** | Exec approvals, command allowlist                                                                                                                                                 |
 | **Current mitigations** | Allowlist + ask mode, plus command normalization (dispatch-wrapper unwrapping, inline-eval detection, shell-chain analysis)                                                       |
 | **Residual risk**       | High - normalization narrows but does not eliminate obfuscation bypass; parity-only findings between exec paths are treated as hardening, not vulnerabilities (see `SECURITY.md`) |
 | **Recommendations**     | Continue expanding command-normalization coverage against new obfuscation techniques                                                                                              |

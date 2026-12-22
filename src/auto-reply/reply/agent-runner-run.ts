@@ -592,6 +592,12 @@ export async function runReplyAgent(
       const executePrepared = () =>
         executePreparedReplyAgentRun({
           ...params,
+          ...(turn.queued.restoredVoicePrompt
+            ? {
+                commandBody: turn.queued.prompt,
+                transcriptCommandBody: turn.queued.transcriptPrompt,
+              }
+            : {}),
           activeSessionStore,
           admitUserTurn,
           recordPendingDelivery,
