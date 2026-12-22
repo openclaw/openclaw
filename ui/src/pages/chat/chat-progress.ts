@@ -68,6 +68,9 @@ export function buildGuardianNoticeItem(
   if (notice.permissionMissing) {
     return { ...item, text: "", permissionMissing: notice.permissionMissing };
   }
+  if (notice.source === "webchat") {
+    return { ...item, icon: "brain", text: notice.message ?? "" };
+  }
   if (notice.source === "system") {
     return {
       kind: "notice",

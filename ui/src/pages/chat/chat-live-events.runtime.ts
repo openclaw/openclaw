@@ -2,6 +2,7 @@ import { readSessionProjectionFinalMessageIdentity } from "@openclaw/gateway-cli
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionObserverDigest } from "../../../../packages/gateway-protocol/src/schema/sessions.js";
 import { resolveAgentRunLifecycleTerminalFacts } from "../../../../packages/normalization-core/src/agent-run-terminal-outcome.js";
+import { BOUNDED_CONTEXT_NOTICE } from "../../../../src/context-engine/transcript-byte-limit.js";
 import { pruneMapToMaxSize } from "../../../../src/infra/map-size.ts";
 import { projectAssistantDisplayContent } from "../../../../src/shared/assistant-display-content.js";
 import { getOrCreateWeakOwnerMap } from "../../../../src/shared/weak-owner-map.js";
@@ -50,7 +51,7 @@ import { captureOutboxPayloadOwner } from "./outbox-payloads.ts";
 import { isSidebarSlotVisible } from "./sidebar-layout.ts";
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 import { handleSessionOperationEvent } from "./tool-stream-status.ts";
-import { handleAgentEvent } from "./tool-stream.ts";
+import { handleAgentEvent, upsertChatNotice } from "./tool-stream.ts";
 
 type ChatPanePresentation = () => boolean;
 type ChatFailureFeedback = Pick<ChatEventPayload, "errorKind" | "errorDetail" | "stopReason">;
@@ -160,6 +161,46 @@ export function handleChatLiveEvent(
   );
 }
 
+function separateBoundedNotice(
+  state: ChatPageHost | undefined,
+  payload: ChatEventPayload,
+): ChatEventPayload {
+  const raw = asNullableRecord(payload.message);
+  const message = raw && projectAssistantDisplayContent(raw);
+  if (!payload.runId || message?.role !== "assistant" || !Array.isArray(message.content)) {
+    return payload;
+  }
+  const isBoundedNotice = (part: unknown) => {
+    const block = asNullableRecord(part);
+    return (
+      block?.openclawStatusNotice === true &&
+      block.type === "text" &&
+      block.text === BOUNDED_CONTEXT_NOTICE
+    );
+  };
+  if (!message.content.some(isBoundedNotice)) {
+    return payload;
+  }
+  const content = message.content.filter((part: unknown) => !isBoundedNotice(part));
+  if (state) {
+    upsertChatNotice(state, {
+      key: `system:${payload.runId}:context_bounded`,
+      runId: payload.runId,
+      timestamp: typeof message.timestamp === "number" ? message.timestamp : Date.now(),
+      kind: "warning",
+      source: "webchat",
+      message: BOUNDED_CONTEXT_NOTICE,
+    });
+    if (state.chatRunId === payload.runId && state.chatStream === BOUNDED_CONTEXT_NOTICE) {
+      state.chatStream = null;
+    }
+  }
+  return {
+    ...payload,
+    message: content.length ? { ...message, content, text: undefined } : undefined,
+  };
+}
+
 function applyPageGatewayEvent(
   state: ChatPageHost,
   event: GatewayEventFrame,
@@ -167,19 +208,23 @@ function applyPageGatewayEvent(
 ): void {
   if (event.event === "chat") {
     // SAFETY: Gateway chat payload; its reducer checks run/session identity and normalizes content.
-    const payload = event.payload as ChatEventPayload | undefined;
+    const incoming = event.payload as ChatEventPayload | undefined;
     const terminalPayload =
-      payload &&
-      (payload.state === "final" || payload.state === "aborted" || payload.state === "error")
-        ? payload
+      incoming &&
+      (incoming.state === "final" || incoming.state === "aborted" || incoming.state === "error")
+        ? incoming
         : undefined;
     const apply = (resumeOutbox = true) =>
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
-            payload &&
-            uiConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
+            incoming &&
+            uiConversationMatches(state, state.sessionKey, incoming.sessionKey, incoming.agentId),
           );
+          const payload =
+            incoming?.state === "final"
+              ? separateBoundedNotice(sessionMatches ? state : undefined, incoming)
+              : incoming;
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
             sessionMatches &&
@@ -229,8 +274,9 @@ function applyPageGatewayEvent(
               const display = message && projectAssistantDisplayContent(message);
               const accepted =
                 display === run.message && run.acceptedFinalMessageIdentities?.length;
-              shouldRecoverMissingTerminal =
-                !display || (!accepted && !readSessionProjectionFinalMessageIdentity(display));
+              shouldRecoverMissingTerminal = !display
+                ? payload === incoming || !run.acceptedFinalMessageIdentities?.length
+                : !accepted && !readSessionProjectionFinalMessageIdentity(display);
             }
           }
           if (
@@ -271,7 +317,7 @@ function applyPageGatewayEvent(
             }
           }
         },
-        payload?.state === "delta" ? "animation-frame" : "immediate",
+        incoming?.state === "delta" ? "animation-frame" : "immediate",
       );
     if (readInjectedChatMessageId(terminalPayload)) {
       apply(false);

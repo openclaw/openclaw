@@ -377,12 +377,23 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       notice[field] = value;
     }
   }
+  upsertChatNotice(host, notice);
+  return true;
+}
+
+export function upsertChatNotice(
+  host: Pick<ToolStreamHost, "guardianNotices">,
+  notice: ChatGuardianNotice,
+) {
+  const current = host.guardianNotices ?? [];
   const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
+  if (current[existingIndex]?.source === "webchat") {
+    return;
+  }
   host.guardianNotices =
     existingIndex === -1
       ? [...current.slice(-49), notice]
       : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
-  return true;
 }
 
 export function handleAgentEvent(

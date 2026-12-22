@@ -157,7 +157,7 @@ export type ChatGuardianNotice = {
   runId: string;
   timestamp: number;
   kind: "approved" | "denied" | "reviewing" | "strict-review-required" | "warning";
-  source?: "system";
+  source?: "system" | "webchat";
   command?: string;
   riskLevel?: string;
   rationale?: string;
