@@ -322,7 +322,7 @@ function enqueue(
   };
   expect(
     enqueueFollowupRun(
-      sessionKey,
+      queued.run.sessionKey ?? sessionKey,
       queued,
       { mode: "followup", debounceMs: 0 },
       undefined,
@@ -532,7 +532,7 @@ it("keeps a parent request on its pinned model and restores backups for the next
 it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
   "pins a named agent default over the mapping for %s until a null patch",
   (key) =>
-    withState(async () => {
+    withState(async (state) => {
       const config = {
         ...cfg,
         channels: {
@@ -546,10 +546,20 @@ it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
         modelOverride: "configured",
         modelOverrideSource: "user",
       });
-      const [ok, result] = await patchSession({ key, model: null }, config);
-      expect(ok).toBe(true);
-      expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
-      expect(result).toMatchObject({ resolved: { modelProvider: "fixture", model: "y" } });
+      const queued = enqueue(state, "follow-up", { config, sessionKey: key });
+      try {
+        const [ok, result] = await patchSession({ key, model: null }, config);
+        expect(ok).toBe(true);
+        expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+        expect(result).toMatchObject({ resolved: { modelProvider: "fixture", model: "y" } });
+        expect(queued.run).toMatchObject({
+          provider: "fixture",
+          model: "y",
+          hasSessionModelOverride: false,
+        });
+      } finally {
+        clearFollowupQueue(key, "reset");
+      }
     }),
 );
 

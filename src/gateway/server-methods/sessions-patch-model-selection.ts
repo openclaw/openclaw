@@ -47,6 +47,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import type { SessionTarget } from "../../sessions/session-controller.target.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolvePatchedSessionModelRef } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
@@ -131,7 +132,7 @@ export function refreshSessionPatchQueuedSelection(params: {
   }
   const { cfg, entry, target, agentId } = params;
   const { sessionKey } = target;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey);
   if (!model) {
     return;
   }

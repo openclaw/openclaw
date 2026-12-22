@@ -65,7 +65,7 @@ import {
   type GatewayModelThinkingProfile,
   type SessionListRowContext,
 } from "./session-utils-contracts.js";
-import { resolveSessionSelectedModelRef } from "./session-utils-model-selection.js";
+import { resolvePatchedSessionModelRef } from "./session-utils-model-selection.js";
 import {
   resolveGatewaySessionRuntimeProjection,
   resolveGatewaySessionRuntimeSelectionLocked,
@@ -735,13 +735,12 @@ export function projectSessionPatchResult(params: {
     sessionKey: params.canonicalKey,
     agentId: params.targetAgentId,
   });
-  const resolved = resolveSessionSelectedModelRef({
-    cfg: params.cfg,
+  const resolved = resolvePatchedSessionModelRef(
+    params.cfg,
+    params.entry,
     agentId,
-    sessionKey: params.canonicalKey,
-    source: { entry: params.entry, readSourceEntry: () => undefined },
-    preparedRuntimeOwnership: null,
-  });
+    params.canonicalKey,
+  );
   const entry = projectPublicSessionEntry(params.entry);
   delete entry.skillsSnapshot;
   delete entry.systemPromptReport;

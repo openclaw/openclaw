@@ -189,13 +189,15 @@ export async function handleDirectiveOnly(
     return rejectModelTransaction(modelResolution.errorText);
   }
   const { modelSelection: requested, profileOverride } = modelResolution;
-  const channel = requested?.resetToDefault
-    ? resolveSessionChannelModelRef({ ...params, entry: sessionEntry })
-    : undefined;
-  const modelSelection =
-    channel && requested && (params.operatorAuthority?.modelPolicy?.allows(channel) ?? true)
-      ? { ...requested, ...channel }
-      : requested;
+  const modelSelection = requested?.resetToDefault
+    ? {
+        ...requested,
+        ...resolveSessionChannelModelRef(
+          { ...params, entry: sessionEntry },
+          params.operatorAuthority?.modelPolicy,
+        ),
+      }
+    : requested;
   if (modelSelection && isModelSelectionLocked(sessionEntry)) {
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
