@@ -96,6 +96,22 @@ describe("renderAssistantRequestFailureCopy", () => {
       }
     },
   );
+  it.each([true, false])(
+    "keeps provider precedence before clipping (code in body: %s)",
+    (inBody) => {
+      const detail = { details: "provider diagnostic ".repeat(240), code: "invalid_api_key" };
+      const summary = { error: "no_service" };
+      const projection = projectProviderError({
+        status: 401,
+        message: "401 " + JSON.stringify(inBody ? summary : detail),
+        errorBody: inBody ? detail : summary,
+      });
+      expect(projection.errorCode).toBe("invalid_api_key");
+      for (const copy of copies(makeAssistant(projection))) {
+        expect(copy).not.toContain("credential gateway");
+      }
+    },
+  );
   it.each(["invalid_api_key", "api_key_expired"])(
     "preserves specific provider code %s over a gateway-like body and raw message",
     (code) => {

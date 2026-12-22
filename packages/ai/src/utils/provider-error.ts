@@ -53,7 +53,20 @@ function isGenericTransportCode(code: string | undefined): boolean {
   );
 }
 
-function readMessageOnlyGatewayBody(message?: string) {
+function specificDiagnosticCode(record?: Record<string, unknown>) {
+  if (!record) {
+    return undefined;
+  }
+  const code = readProviderErrorField(record, "code");
+  const nested = readProviderErrorField(asOptionalRecord(record.error), "code");
+  return !isGenericTransportCode(code)
+    ? code
+    : !isGenericTransportCode(nested)
+      ? nested
+      : undefined;
+}
+
+function readGatewayMessage(message?: string) {
   if (!message?.endsWith("}")) {
     return undefined;
   }
@@ -150,20 +163,24 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     isGenericTransportCode(explicitCode)
   ) {
     const record =
-      bodyValue === undefined
-        ? readMessageOnlyGatewayBody(originalMessage)
-        : typeof bodyValue === "string" && body
-          ? safeParseJsonRecord(body)
-          : asOptionalRecord(bodyValue);
-    const label = record?.error;
-    if (
-      (label === "not_in_session" || label === "credential_not_found" || label === "no_service") &&
-      isGenericTransportCode(readProviderErrorField(record, "code"))
-    ) {
-      errorCode =
-        label === "not_in_session"
-          ? "gateway_provider_not_in_session"
-          : "gateway_credential_missing";
+      typeof bodyValue === "string" && body
+        ? safeParseJsonRecord(body)
+        : asOptionalRecord(bodyValue);
+    const message = readGatewayMessage(originalMessage);
+    const label = record?.error ?? message?.error;
+    if (label === "not_in_session" || label === "credential_not_found" || label === "no_service") {
+      const conflict = specificDiagnosticCode(record) ?? specificDiagnosticCode(message);
+      if (!conflict) {
+        errorCode =
+          label === "not_in_session"
+            ? "gateway_provider_not_in_session"
+            : "gateway_credential_missing";
+      } else if (record && message) {
+        errorCode =
+          conflict === "invalid_api_key" || conflict === "api_key_expired"
+            ? conflict
+            : "provider_error";
+      }
     }
   }
   const errorType =
