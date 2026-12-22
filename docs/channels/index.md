@@ -56,10 +56,10 @@ Full walkthrough: [Telegram](/channels/telegram). Command reference:
 - [Raft](/channels/raft) - Raft External Agent support through the Raft CLI wake bridge (official plugin).
 - [Reef](/channels/reef) - Reef channel setup: guarded, end-to-end-encrypted messaging between OpenClaw agents of different people (bundled plugin).
 - [Signal](/channels/signal) - Signal support via signal-cli (native daemon or bbernhard container), setup paths, and number model (official plugin).
-- [Slack](/channels/slack) - Slack setup and runtime behavior (Socket Mode, HTTP Request URLs, and relay mode) (official plugin).
+- [Slack](/channels/slack) - Slack overview: where to find setup, transports, access control, and message behavior (official plugin).
 - [SMS](/channels/sms) - Twilio SMS/MMS setup, access controls, webhooks, and delivery status (official plugin).
 - [Synology Chat](/channels/synology-chat) - Synology Chat webhook setup and OpenClaw config (official plugin).
-- [Telegram](/channels/telegram) - Telegram bot support status, capabilities, and configuration (bundled plugin).
+- [Telegram](/channels/telegram) - Telegram overview: where to find setup, access control, and message behavior (bundled plugin).
 - [Tlon](/channels/tlon) - Tlon/Urbit support status, capabilities, and configuration (official plugin).
 - [Twitch](/channels/twitch) - Twitch chat bot: install, credentials, access control, token refresh (official plugin).
 - [WebChat](/web/webchat) - Native and Control UI WebChat usage over the Gateway WebSocket (included in core).
@@ -70,7 +70,7 @@ Full walkthrough: [Telegram](/channels/telegram). Command reference:
 - [Yuanbao](/channels/yuanbao) - Yuanbao bot overview, features, and configuration (external plugin).
 - [Zalo](/channels/zalo) - Zalo bot support status, capabilities, and configuration (official plugin).
 - [Zalo ClawBot](/channels/zaloclawbot) - Zalo ClawBot channel setup through the external openclaw-zaloclawbot plugin (external plugin).
-- [Zalo personal](/channels/zalouser) - Zalo personal account support via native zca-js (QR login), capabilities, and configuration (official plugin).
+- [Zalo personal](/channels/zalouser) - Connect a personal Zalo account with QR login: setup, access control, and configuration (official plugin).
 
 <!-- END GENERATED: official channel catalog -->
 

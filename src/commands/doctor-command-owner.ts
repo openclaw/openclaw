@@ -7,7 +7,7 @@ import {
   getChannelPlugin,
   resolveChannelPluginRegistration,
 } from "../channels/plugins/registry.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PairingChannel } from "../pairing/pairing-store.types.js";
 import { PluginSetupPreparationRequiredError } from "../plugins/plugin-setup-module.js";
@@ -134,11 +134,9 @@ export function formatCommandOwnerHint(params: {
 }
 
 export function formatCommandOwnerExample(): string {
-  // PowerShell 5.1 and cmd alter quotes in single-quoted arguments.
-  // Bash, including Git Bash (identified by MSYSTEM), needs single quotes to protect ! in IDs.
   const useWindowsQuoting = process.platform === "win32" && !process.env.MSYSTEM;
   const value = useWindowsQuoting ? `"['telegram:123456789']"` : `'["telegram:123456789"]'`;
-  return formatCliCommand(`openclaw config set commands.ownerAllowFrom ${value}`);
+  return formatRecoveryCommand(`openclaw config set commands.ownerAllowFrom ${value}`);
 }
 
 export function noteCommandOwnerHealth(cfg: OpenClawConfig): void {

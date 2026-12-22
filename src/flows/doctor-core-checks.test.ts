@@ -94,15 +94,15 @@ describe("CORE_HEALTH_CHECKS", () => {
     tmp = undefined;
   });
 
-  it("suggests the owner configuration command for the active profile on Windows", async () => {
+  it.each(["work", "default"])("keeps --profile %s in the Windows owner hint", async (profile) => {
     const check = getCheck(CORE_HEALTH_CHECKS, "core/doctor/command-owner");
     const findings = await withEnvAsync(
-      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined, MSYSTEM: undefined },
+      { OPENCLAW_PROFILE: profile, OPENCLAW_CONTAINER_HINT: undefined, MSYSTEM: undefined },
       () => withMockedPlatform("win32", () => check.detect(context({}))),
     );
     expectFinding(findings, {
       fixHint: expect.stringContaining(
-        `openclaw --profile work config set commands.ownerAllowFrom "['telegram:123456789']"`,
+        `openclaw --profile ${profile} config set commands.ownerAllowFrom "['telegram:123456789']"`,
       ),
     });
   });

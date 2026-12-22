@@ -406,6 +406,37 @@ it("does not save a deferred title across a reset that preserves the session id"
   });
 });
 
+it("names a confirmed audio-only opening from the visible reply", async () => {
+  await withTitle({}, async ({ cfg, context, scope, append, reply, finish }) => {
+    const anchor = await append("");
+    await append("Unrelated later question");
+    const turn = createDeferredCore<readonly DeliveredChatSendReply[] | void>();
+    scheduleChatDashboardSessionTitle(
+      {
+        ...scope,
+        admittedSessionId: scope.sessionId,
+        cfg,
+        context,
+        confirmedRecording: true,
+        request: { rawMessage: "", normalizedAttachments: [] },
+      },
+      turn.promise,
+      anchor,
+    );
+    expect(generate).not.toHaveBeenCalled();
+    const pending = sessionTitleRequests.get(scope);
+    turn.resolve(await reply("Local audio playback tools are available."));
+    await finish("Local audio playback");
+    await pending;
+    expect(generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Assistant: Local audio playback tools are available.",
+      }),
+    );
+    expect(loadSessionEntry(scope)?.displayName).toBe("Local audio playback");
+  });
+});
+
 it("uses the start of a streamed answer when there is no final delivery", async () => {
   await withTitle({}, async ({ append, start, finish }) => {
     await append("Review this");

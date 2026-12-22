@@ -33,6 +33,7 @@ import { bindTextBeforeRootTool, handlePreambleProgress } from "./tool-stream-pr
 import {
   cancelToolStreamSync,
   closeWidgetInput,
+  publishGuardianNotice,
   refreshToolStreamMessage,
   syncToolStreamMessages,
 } from "./tool-stream-state.ts";
@@ -251,10 +252,7 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
   if (!systemNotice && payload.stream !== "codex_app_server.guardian") {
     return false;
   }
-  if (
-    !acceptsToolStreamSession(host, payload) ||
-    (boundedContext && ownsChatRun(host, payload.runId))
-  ) {
+  if (!acceptsToolStreamSession(host, payload)) {
     return true;
   }
   const data = payload.data ?? {};
@@ -327,9 +325,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       : payload.seq);
   const noticeKey =
     `${systemNotice ? "system" : "guardian"}:${payload.runId}:` +
-    (phase === "warning"
-      ? `warning:${payload.seq}`
-      : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
+    (boundedContext
+      ? "context_bounded"
+      : phase === "warning"
+        ? `warning:${payload.seq}`
+        : `${threadId ?? "thread"}:${turnId ?? "turn"}:${correlationId}`);
   const current = host.guardianNotices ?? [];
   const kind =
     phase === "strict_review_required"
@@ -375,11 +375,11 @@ function handleNoticeEvent(host: ToolStreamHost, payload: AgentEventPayload): bo
       notice[field] = value;
     }
   }
-  const existingIndex = current.findIndex((candidate) => candidate.key === notice.key);
-  host.guardianNotices =
-    existingIndex === -1
-      ? [...current.slice(-49), notice]
-      : current.map((candidate, index) => (index === existingIndex ? notice : candidate));
+  if (boundedContext && data.webchatNotice === true) {
+    host.pendingHistoryNotice = notice;
+    return true;
+  }
+  publishGuardianNotice(host, notice);
   return true;
 }
 
