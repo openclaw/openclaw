@@ -10,12 +10,17 @@ import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-ent
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { registerInternalHook, unregisterInternalHook } from "../hooks/internal-hooks.js";
-import { linkOpenClawIdUserProfile } from "../state/user-profile-openclaw-id.worker.js";
+import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import {
+  ensureOpenClawIdUserProfile,
+  linkOpenClawIdUserProfile,
+} from "../state/user-profile-openclaw-id.worker.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { captureAgentTurnPrincipal } from "./agent-turn/principal.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { setOpenClawIdOwnerAccountResolver } from "./openclaw-id/owner-account.js";
 import {
   guardBrowserChannel,
   setOpenClawIdMemberAccountLookup,
@@ -381,6 +386,61 @@ it.each([
       }
     }),
 );
+
+it("stops role-only session turns once a person's only sign-in has ended", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
+    const config: OpenClawConfig = {
+      gateway: {
+        openclawId: { enabled: true },
+        roles: {
+          default: "worker",
+          definitions: {
+            worker: { agents: "*", scopes: ["operator.write"], sessions: { others: "none" } },
+          },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    const { id: profileId } = ensureOpenClawIdUserProfile(
+      { accountId: "acct", email: "person@id.example.test" },
+      {},
+    );
+    setUserProfileRole(profileId, "worker");
+    const fixture = await recoveryFixture(stateDir, profileId, {
+      config,
+      scopes: ["operator.write"],
+    });
+    const admit = () =>
+      prepareSessionPrincipalRunAuthority({
+        context: fixture.context,
+        profileId,
+        ...fixture.target,
+        sessionPrincipal: true,
+      });
+    try {
+      setOpenClawIdMemberAccountLookup((id) => id === "acct");
+      (await admit()).release();
+
+      setOpenClawIdMemberAccountLookup(() => false);
+      await expect(admit()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+
+      setOpenClawIdOwnerAccountResolver(() => "acct");
+      (await admit()).release();
+      setOpenClawIdOwnerAccountResolver(undefined);
+      await expect(admit()).rejects.toMatchObject({ refusal: "sign-in-ended" });
+
+      // The person can still reach this Gateway through a linked channel account.
+      linkUserChannelIdentity(profileId, {
+        channelId: "telegram",
+        accountId: "default",
+        senderId: "42",
+      });
+      (await admit()).release();
+    } finally {
+      setOpenClawIdMemberAccountLookup(undefined);
+      setOpenClawIdOwnerAccountResolver(undefined);
+    }
+  }));
 
 it("saves a v2 member's automation source without scopes and keeps their own", () =>
   withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
