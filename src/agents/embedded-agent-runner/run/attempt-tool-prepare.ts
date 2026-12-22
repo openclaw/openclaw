@@ -154,13 +154,13 @@ export async function prepareEmbeddedAttemptToolBase(params: {
   const toolsAllowWithForcedRuntimeTools = exact?.allow ?? toolRunContext.runtimeToolAllowlist;
   const toolsEnabled = supportsModelTools(attempt.model);
   const isRawModelRun = attempt.modelRun === true || attempt.promptMode === "none";
-  const fixedListing =
+  const usesSessionListing =
     attempt.trigger !== "memory" &&
     !attempt.disableToolSearch &&
     listsFixedToolSet(attempt.sessionKey);
-  const toolsAllowGated = grant !== undefined && fixedListing;
   const emptyFixedGrant =
-    fixedListing &&
+    usesSessionListing &&
+    !exact &&
     toolsAllowWithForcedRuntimeTools?.length === 0 &&
     !readToolAllowlistIntersection(toolsAllowWithForcedRuntimeTools)?.every(
       (allow) => allow.length > 0,
@@ -207,6 +207,8 @@ export async function prepareEmbeddedAttemptToolBase(params: {
     toolSearchControlsEnabled: toolSearchControlsEnabledForRun,
     toolSearchRuntimeConfig,
   } = toolSurfaceRuntime.plan;
+  const fixedListing = usesSessionListing && !toolSurfaceRuntime.plan.exactGrantDisabledControls;
+  const toolsAllowGated = grant !== undefined && fixedListing;
   const toolConstructionPlan = resolveHostToolConstructionPlan({
     disableTools: attempt.disableTools,
     isRawModelRun,

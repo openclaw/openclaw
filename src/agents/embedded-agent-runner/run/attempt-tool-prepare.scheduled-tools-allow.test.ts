@@ -746,12 +746,31 @@ it("refuses Code Mode execution for an empty scheduled tool allowance", async ()
   expect(summary.cell).toMatchObject({ gated: true });
 });
 
-it("keeps exact names on the direct catalog when Code Mode is configured", async () => {
+it.each([
+  ["Code Mode", { codeMode: true }],
+  ["Tool Search", { codeMode: false }],
+] as const)("lists only an exact grant when it turns off %s", async (_name, tools) => {
   const run = await prepareTools(
-    { ...scheduled, toolsAllow: ["write"], exactToolGrant: { mode: "exact", allow: ["write"] } },
-    { ...baseConfig, tools: { ...baseConfig.tools, codeMode: true } },
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    { ...baseConfig, tools: { ...baseConfig.tools, ...tools } },
   );
   expect(run.codeMode).toBe(false);
+  expect(run.listed).toEqual(["web_fetch"]);
+  expect(run.callable).toEqual(["web_fetch"]);
+});
+
+it("keeps the session's tools listed for an exact grant when the session lists tools directly", async () => {
+  const config: OpenClawConfig = {
+    ...baseConfig,
+    tools: { ...baseConfig.tools, toolSearch: false },
+  };
+  const run = await prepareTools(
+    { ...scheduled, exactToolGrant: { mode: "exact", allow: ["web_fetch"] } },
+    config,
+  );
+  const user = await prepareTools({ runId: "user", trigger: "user", senderIsOwner: true }, config);
+  expect(run.listed).toEqual(user.listed);
+  expect(run.callable).toEqual(["web_fetch"]);
 });
 
 describe("embedded current-session status fallback chain", () => {
