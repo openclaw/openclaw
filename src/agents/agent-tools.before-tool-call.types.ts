@@ -36,6 +36,11 @@ export type HookContext = {
   runId?: string;
   /** What initiated this run, used to reject approvals on unattended surfaces. */
   trigger?: string;
+  /** Host-owned single-phase request only, never a caller approval grant. */
+  requestOperatorHookApproval?: (
+    request: Record<string, unknown>,
+    timeoutMs: number,
+  ) => Promise<PluginApprovalResponse>;
   /** Device-scoped operator session allowed to review approvals initiated by this run. */
   approvalReviewerDeviceId?: string;
   trace?: DiagnosticTraceContext;
@@ -65,6 +70,13 @@ export type HookContext = {
 };
 
 export type BeforeToolCallFailureDisposition = "blocked" | DiagnosticToolTerminalReason;
+
+export type PluginApprovalResponse = {
+  id?: string;
+  decision?: unknown;
+  deliveryRoute?: string;
+  expiresAtMs?: number;
+};
 
 type PluginApprovalRequest = NonNullable<PluginHookBeforeToolCallResult["requireApproval"]>;
 

@@ -1,10 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 // Gateway tool invocation engine.
 // Shared implementation behind HTTP and RPC tool invocation adapters.
-import {
-  normalizeOptionalLowercaseString,
-  normalizeOptionalString,
-} from "@openclaw/normalization-core/string-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/index.js";
 import { runWithSessionMcpToolCallAuthority } from "../agents/agent-bundle-mcp-request-context.js";
@@ -34,7 +31,6 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
-import { isTestDefaultMemorySlotDisabled } from "../plugins/config-state.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { defaultSlotIdForKey } from "../plugins/slots.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
@@ -51,6 +47,7 @@ import {
   authorizeGatewaySessionCreation,
   resolveOperatorRolePolicy,
 } from "./operator-role-policy.js";
+import { APPROVALS_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { withOperatorToolGatewayAuthority } from "./server-plugin-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -76,14 +73,13 @@ import { resolveStoredSessionKeyForAgentStore } from "./session-store-key.js";
 import { loadGatewaySessionEntryReadOnlyInWorker } from "./session-utils-store-worker.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
 import { resolveToolsWithInvocationMcp } from "./tools-invoke-mcp.js";
+import { MEMORY_TOOL_NAMES, resolveMemoryToolDisableReasons } from "./tools-invoke-memory.js";
 import { isToolUploadRequest } from "./tools-invoke-upload.js";
 import {
   areGatewayUploadsEnabled,
   assertGatewayUploadsEnabled,
   GATEWAY_UPLOADS_DISABLED_MESSAGE,
 } from "./upload-policy.js";
-
-const MEMORY_TOOL_NAMES = new Set(["memory_search", "memory_get"]);
 
 /** Protocol input shape accepted by gateway tool invocation surfaces. */
 export type ToolsInvokeInput = {
@@ -137,29 +133,6 @@ function resolveSessionTarget(params: { cfg: OpenClawConfig; input: ToolsInvokeI
       sessionKey: rawSessionKey,
     }),
   };
-}
-
-function resolveMemoryToolDisableReasons(cfg: OpenClawConfig): string[] {
-  if (!process.env.VITEST) {
-    return [];
-  }
-  const reasons: string[] = [];
-  const plugins = cfg.plugins;
-  const slotRaw = plugins?.slots?.memory;
-  const slotDisabled = slotRaw === null || normalizeOptionalLowercaseString(slotRaw) === "none";
-  const pluginsDisabled = plugins?.enabled === false;
-  const defaultDisabled = isTestDefaultMemorySlotDisabled(cfg);
-
-  if (pluginsDisabled) {
-    reasons.push("plugins.enabled=false");
-  }
-  if (slotDisabled) {
-    reasons.push(slotRaw === null ? "plugins.slots.memory=null" : 'plugins.slots.memory="none"');
-  }
-  if (!pluginsDisabled && !slotDisabled && defaultDisabled) {
-    reasons.push("memory plugin disabled by test default");
-  }
-  return reasons;
 }
 
 function resolveToolInputErrorStatus(err: unknown): number | null {
@@ -582,6 +555,20 @@ async function invokeGatewayToolWithSignal(
         config: params.cfg,
         sessionKey,
         approvalReviewerDeviceId: params.approvalReviewerDeviceId,
+        requestOperatorHookApproval:
+          params.toolCallIdPrefix === "rpc" &&
+          !internalRpc &&
+          sourceClient?.connect.role === "operator"
+            ? async (request, timeoutMs) => {
+                const { dispatchTrustedPluginGatewayMethod } = await import("./server-plugins.js");
+                assertInvocationCurrent();
+                return dispatchTrustedPluginGatewayMethod("plugin.approval.request", request, {
+                  scopes: [APPROVALS_SCOPE],
+                  timeoutMs,
+                  signal: params.signal,
+                });
+              }
+            : undefined,
         workspaceDir,
       },
       signal: params.signal,

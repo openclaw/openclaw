@@ -20,6 +20,7 @@ import {
 } from "../infra/plugin-approvals.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { cloneHookIsolationValue } from "../plugins/hook-isolation.js";
+import { getPluginValueInstance } from "../plugins/plugin-instance-scope.js";
 import {
   PluginApprovalResolutions,
   type PluginApprovalResolution,
@@ -34,6 +35,7 @@ import type {
   HookBlockedReason,
   HookContext,
   HookOutcome,
+  PluginApprovalResponse,
 } from "./agent-tools.before-tool-call.types.js";
 import { registerActiveEmbeddedRunHumanInputWaitForRun } from "./embedded-agent-runner/run-state.js";
 import { hasInProcessGatewayToolCaller } from "./tools/gateway-caller-availability.js";
@@ -363,35 +365,40 @@ async function requestPluginToolApprovalDecision(
     // A hosted in-process request can await its own decision without a second approval-scoped RPC.
     const singlePhase = hasInProcessGatewayToolCaller();
     gatewayApprovalPhase = "request";
-    const requestResult: {
-      id?: string;
-      decision?: unknown;
-      deliveryRoute?: string;
-      expiresAtMs?: number;
-    } = await withGatewayToolApprovalOwner(
-      approval.pluginId,
-      async () =>
-        await callGatewayTool(
-          "plugin.approval.request",
-          // Buffer beyond the approval timeout so the gateway can clean up
-          // and respond before the client-side RPC timeout fires.
-          { timeoutMs: gatewayTimeoutMs },
-          {
-            title: approval.title,
-            description: approval.description,
-            ...(approval.scope ? { scope: approval.scope } : {}),
-            severity: approval.severity,
-            allowedDecisions: approval.allowedDecisions,
-            ...requestIdentity,
-            ...(params.ctx?.approvalReviewerDeviceId
-              ? { approvalReviewerDeviceIds: [params.ctx.approvalReviewerDeviceId] }
-              : {}),
-            timeoutMs,
-            twoPhase: !singlePhase,
-          },
-          { expectFinal: singlePhase, signal: params.signal },
-        ),
-    );
+    const request = {
+      title: approval.title,
+      description: approval.description,
+      ...(approval.scope ? { scope: approval.scope } : {}),
+      severity: approval.severity,
+      allowedDecisions: approval.allowedDecisions,
+      ...requestIdentity,
+      ...(params.ctx?.approvalReviewerDeviceId
+        ? { approvalReviewerDeviceIds: [params.ctx.approvalReviewerDeviceId] }
+        : {}),
+      timeoutMs,
+      twoPhase: !singlePhase,
+    };
+    const caller = getGatewayToolCallerIdentity();
+    const requestOperatorApproval = params.ctx?.requestOperatorHookApproval;
+    const owner =
+      requestOperatorApproval &&
+      singlePhase &&
+      caller &&
+      !caller.operationalRunInstance &&
+      !caller.signedAgentRuntimeIdentityToken
+        ? getPluginValueInstance(approval)
+        : undefined;
+    const requestResult: PluginApprovalResponse =
+      owner && owner.pluginId === approval.pluginId && requestOperatorApproval
+        ? await owner.runConsumer(() => requestOperatorApproval(request, gatewayTimeoutMs))
+        : await withGatewayToolApprovalOwner(approval.pluginId, () =>
+            callGatewayTool<PluginApprovalResponse>(
+              "plugin.approval.request",
+              { timeoutMs: gatewayTimeoutMs },
+              request,
+              { expectFinal: singlePhase, signal: params.signal },
+            ),
+          );
     gatewayApprovalPhase = "none";
     const id = requestResult?.id;
     if (!id) {
