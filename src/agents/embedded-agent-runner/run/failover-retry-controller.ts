@@ -300,6 +300,7 @@ export function createEmbeddedRunFailoverRetryController(input: {
       );
       if (attempt.hasSuccessfulModelResponse) {
         retries.transientRetryCount = 0;
+        retries.idleRetryCount = 0;
         retries.rateLimitSeen = false;
         retries.sharedTpmFallback = false;
         retries.transientRetryWindowStartMs = null;
@@ -469,20 +470,20 @@ export function createEmbeddedRunFailoverRetryController(input: {
         !preparedRuntime.snapshot().pluginHarnessOwnsTransport;
       const retryBudget = Math.min(
         connectionFallback ? CONNECTION_FALLBACK_MAX_RETRIES : Infinity,
-        transientRetryBudget ??
-          (retry.idleTimedOut
-            ? hasFallback
-              ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
-              : MAX_SILENT_MODEL_RETRIES
-            : rateLimit
-              ? MAX_RATE_LIMIT_ATTEMPTS - 1
-              : MAX_TRANSIENT_RETRIES),
+        transientRetryBudget ?? (rateLimit ? MAX_RATE_LIMIT_ATTEMPTS - 1 : MAX_TRANSIENT_RETRIES),
         retries.rateLimitSeen ? MAX_RATE_LIMIT_ATTEMPTS - 1 : Infinity,
         retries.sharedTpmFallback ? SHARED_TPM_FALLBACK_MAX_RETRIES : Infinity,
         retry.retryDelaysMs?.length ?? Infinity,
       );
+      const idleRetryLimit =
+        !retry.idleTimedOut || transientRetryBudget !== undefined
+          ? undefined
+          : hasFallback
+            ? MAX_SILENT_MODEL_RETRIES_WITH_FALLBACK
+            : MAX_SILENT_MODEL_RETRIES;
       if (
         retryCount >= retryBudget ||
+        (idleRetryLimit !== undefined && retries.idleRetryCount >= idleRetryLimit) ||
         (retry.reason === "output_limit" &&
           retries.outputLimitRetryCount >= MAX_OUTPUT_LIMIT_RETRIES)
       ) {
@@ -593,10 +594,16 @@ export function createEmbeddedRunFailoverRetryController(input: {
       }
       params.abortSignal?.throwIfAborted();
       const outputLimit = retry.reason === "output_limit";
-      const attempt = (outputLimit ? retries.outputLimitRetryCount : retryCount) + 1;
-      const maxRetries = outputLimit
-        ? Math.min(retryBudget, MAX_OUTPUT_LIMIT_RETRIES)
-        : retryBudget;
+      const attempt =
+        (outputLimit
+          ? retries.outputLimitRetryCount
+          : idleRetryLimit !== undefined
+            ? retries.idleRetryCount
+            : retryCount) + 1;
+      const maxRetries = Math.min(
+        retryBudget,
+        outputLimit ? MAX_OUTPUT_LIMIT_RETRIES : (idleRetryLimit ?? Infinity),
+      );
       if (outputLimit || log.isEnabled("debug")) {
         log[outputLimit ? "warn" : "debug"](
           `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}`,
@@ -649,6 +656,9 @@ export function createEmbeddedRunFailoverRetryController(input: {
       retries.transientRetryCount += 1;
       if (retry.reason === "output_limit") {
         retries.outputLimitRetryCount += 1;
+      }
+      if (retry.idleTimedOut) {
+        retries.idleRetryCount += 1;
       }
       return true;
     },
