@@ -26,6 +26,7 @@ import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
 import { isRejectedApiKeyMessage } from "../agents/failover/message-patterns.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
+import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import {
   SetupInferenceOwnerDriftError,
   throwIfSetupInferenceCancelled,
@@ -33,6 +34,11 @@ import {
   type StageContext,
   type StagedCandidate,
 } from "./setup-inference-core.js";
+
+const rejectedKeyMessage = renderClassifiedAssistantRequestFailureCopy({
+  code: "api_key_rejected",
+});
+
 export type SetupCredentialActivationReceipt = {
   rollback: () => Promise<void>;
   assertCurrent: () => void;
@@ -55,13 +61,16 @@ export async function withPreparedSetupCredentialAccess(
     const credential = store.profiles[profileId];
     const check = async (runtimeCredential?: SetupRuntimeCredential) => {
       const result = await verify(runtimeCredential);
-      if (
-        !result.ok &&
-        result.status === "auth" &&
-        isRejectedApiKeyMessage(
-          result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
-        )
-      ) {
+      if (result.ok || credential?.type !== "api_key") {
+        return result;
+      }
+      const rejected =
+        (rejectedKeyMessage && result.error.includes(rejectedKeyMessage)) ||
+        (result.status === "auth" &&
+          isRejectedApiKeyMessage(
+            result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
+          ));
+      if (rejected) {
         await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
       }
       return result;

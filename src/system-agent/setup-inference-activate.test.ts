@@ -24,6 +24,7 @@ import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { mergePluginDeclaredSurfaces } from "../plugins/capability-summary.js";
 import { computeDeclaredSurfaceHash } from "../plugins/declared-surface-hash.js";
 import { persistProviderAuthProfilesAfterLogin } from "../plugins/provider-auth-persistence.js";
+import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
 import { WizardCancelledError } from "../wizard/prompts.js";
 import { listSystemAgentAuditEntriesForTests } from "./audit.test-support.js";
 import { resolveSystemAgentConfiguredRouteFromConfig as resolveConfiguredRoute } from "./inference-route.js";
@@ -627,7 +628,7 @@ describe("setup activation credentials and configuration", () => {
         throw new Error(
           codex
             ? "fixture provider unavailable"
-            : "401 invalid_api_key: fixture provider rejected the request",
+            : renderClassifiedAssistantRequestFailureCopy({ code: "api_key_rejected" }),
         );
       });
       expect(await setup.activate(codex ? "codex-cli" : "provider-auth")).toMatchObject({

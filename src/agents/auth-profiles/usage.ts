@@ -126,7 +126,7 @@ export async function recordSetupKeyCheck(params: {
     return;
   }
   const credential = serializeAuthProfileCredential(profile);
-  await updateOwnedAuthProfileUsage(store, profileId, {
+  const updated = await updateOwnedAuthProfileUsage(store, profileId, {
     agentDir: params.agentDir,
     updater(current) {
       if (!isDeepStrictEqual(current.profiles[profileId], credential)) {
@@ -140,6 +140,9 @@ export async function recordSetupKeyCheck(params: {
       return true;
     },
   });
+  if (!rejected && (!updated || store.usageStats?.[profileId]?.signInRejected)) {
+    throw new Error("Could not save the checked account's recovery.");
+  }
 }
 
 export function prepareAuthProfileModelProbe(params: {
