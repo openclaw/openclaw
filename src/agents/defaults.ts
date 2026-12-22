@@ -11,6 +11,13 @@ export const DEFAULT_MODEL_MAX_TOKENS = 32_768;
 // The former fixed fallback. Small windows never resolve below it unless the window is smaller.
 const DEFAULT_MODEL_MAX_TOKENS_FLOOR = 8_192;
 
+export function resolveRuntimeContextWindow(model: {
+  contextWindow?: number;
+  contextTokens?: number;
+}): number {
+  return model.contextWindow ?? Math.max(model.contextTokens ?? 0, DEFAULT_CONTEXT_TOKENS);
+}
+
 /**
  * Resolves the invented output cap for a model whose real limit is unknown.
  * A known window keeps half its tokens for input, between the former 8192

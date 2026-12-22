@@ -1,4 +1,5 @@
 import { realpathSync } from "node:fs";
+import { resolveRuntimeContextWindow } from "../agents/defaults.js";
 import { resolveConfiguredProviderDefaultApi } from "../agents/embedded-agent-runner/model.configured-overrides.js";
 import { resolveUsableCustomProviderApiKey } from "../agents/model-auth-provider-config.js";
 import { resolveManagedSecretRefRuntimeProviderAuth } from "../agents/model-auth-runtime-config.js";
@@ -54,7 +55,7 @@ export function snapshotNodeWorkerNativeInference(
         api: configured.api ?? providerApi,
         baseUrl: configured.baseUrl ?? provider.baseUrl,
         name: configured.name,
-        contextWindow: configured.contextWindow,
+        contextWindow: resolveRuntimeContextWindow(configured),
         maxTokens: configured.maxTokens,
         reasoning: configured.reasoning,
         thinkingLevelMap: configured.thinkingLevelMap,
