@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
+import appSidebarStyles from "./app-sidebar.css?inline";
 import baseStyles from "./base.css?inline";
 import layoutStyles from "./layout.css?inline";
+import mobileStyles from "./layout.mobile.css?inline";
 import sidebarRailStyles from "./sidebar-rail.css?inline";
 
 const sessionsView = `
@@ -39,19 +41,25 @@ const automationsView = `
     </a>
   </div>`;
 
-it("starts every sidebar view's list at the Sessions row geometry", () => {
+it.each([1280, 820, 400])("aligns sidebar views with Sessions at %i px", (width) => {
   const frame = document.createElement("iframe");
-  frame.width = "1200";
+  frame.width = String(width);
   frame.height = "600";
   document.body.append(frame);
   try {
     const doc = frame.contentDocument!;
     const style = doc.createElement("style");
-    style.textContent = [baseStyles, layoutStyles, sidebarRailStyles].join("\n");
+    style.textContent = [
+      baseStyles,
+      layoutStyles,
+      mobileStyles,
+      appSidebarStyles,
+      sidebarRailStyles,
+    ].join("\n");
     doc.head.append(style);
     const measure = (view: string, row: string, lead: string, text: string) => {
       doc.body.innerHTML = `
-        <div class="shell"><aside class="sidebar sidebar--rail" style="width: 260px">
+        <div class="shell${width <= 820 ? " shell--mobile-nav" : ""}"><aside class="sidebar sidebar--rail" style="width: 260px">
           <div class="sidebar-shell"><div class="sidebar-shell__content">
             <div class="sidebar-shell__body">${view}</div>
           </div></div>
@@ -59,27 +67,33 @@ it("starts every sidebar view's list at the Sessions row geometry", () => {
       const body = doc.querySelector(".sidebar-shell__body")!.getBoundingClientRect();
       const offset = (selector: string) => {
         const box = doc.querySelector(selector)!.getBoundingClientRect();
-        return { left: box.left - body.left, top: box.top - body.top };
+        return {
+          start: doc.documentElement.dir === "rtl" ? body.right - box.right : box.left - body.left,
+          top: box.top - body.top,
+        };
       };
       return {
         rowTop: offset(row).top,
-        leadLeft: offset(lead).left,
-        textLeft: offset(text).left,
+        leadStart: offset(lead).start,
+        textStart: offset(text).start,
       };
     };
-    const sessions = measure(
-      sessionsView,
-      ".sidebar-recent-session",
-      ".sidebar-session-indicator",
-      ".sidebar-recent-session__name",
-    );
-    expect(sessions.rowTop).toBeGreaterThan(0);
-    expect(measure(peopleView, ".nav-item", ".nav-item__icon", ".nav-item__text")).toEqual(
-      sessions,
-    );
-    expect(measure(automationsView, ".nav-item", ".nav-item__icon", ".nav-item__text")).toEqual(
-      sessions,
-    );
+    for (const direction of ["ltr", "rtl"]) {
+      doc.documentElement.dir = direction;
+      const sessions = measure(
+        sessionsView,
+        ".sidebar-recent-session",
+        ".sidebar-session-indicator",
+        ".sidebar-recent-session__name",
+      );
+      expect(sessions.rowTop).toBeGreaterThan(0);
+      expect(measure(peopleView, ".nav-item", ".nav-item__icon", ".nav-item__text")).toEqual(
+        sessions,
+      );
+      expect(measure(automationsView, ".nav-item", ".nav-item__icon", ".nav-item__text")).toEqual(
+        sessions,
+      );
+    }
   } finally {
     frame.remove();
   }

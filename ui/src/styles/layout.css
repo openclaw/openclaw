@@ -719,10 +719,6 @@ div.shell.shell--onboarding {
   gap: 2px;
 }
 
-.sidebar-shell__body .nav-item:where(:not(.nav-item--child)) {
-  padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);
-}
-
 .settings-sidebar__item,
 .nav-item {
   position: relative;
@@ -1929,7 +1925,7 @@ div.shell.shell--onboarding {
   align-items: center;
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height);
-  padding: 0 4px 0 var(--sidebar-session-row-inset);
+  padding-inline: var(--sidebar-session-row-inset) 4px;
   border-radius: var(--radius-md);
   color: var(--muted);
   cursor: var(--cursor-action);
@@ -2009,8 +2005,8 @@ div.shell.shell--onboarding {
   flex: 1 1 auto;
   min-width: 0;
   min-height: var(--sidebar-session-row-min-height);
-  padding: var(--sidebar-session-link-padding-block) 2px var(--sidebar-session-link-padding-block)
-    var(--sidebar-inset);
+  padding-block: var(--sidebar-session-link-padding-block);
+  padding-inline: var(--sidebar-inset) 2px;
   color: inherit;
 }
 
@@ -2897,6 +2893,10 @@ a:is(
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.sidebar-shell__body .nav-item:not(.nav-item--child) {
+  padding-inline-start: calc(var(--sidebar-inset) + var(--sidebar-session-row-inset) - 1px);
 }
 
 .nav-item--child {
