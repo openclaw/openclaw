@@ -9,6 +9,7 @@ import { type SelectedAgentSource, watchSelectedAgent } from "../agents/watch-se
 import { createGatewayConnectionLifecycle } from "../gateway-connection-lifecycle.ts";
 import { isSessionRunStateActive } from "../session-run-state.ts";
 import type { SessionCreateOutcome } from "./create.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { captureBootRoster } from "./session-boot-roster.ts";
 import { createSessionBootSnapshot } from "./session-boot-snapshot.ts";
 import {
@@ -155,7 +156,7 @@ export function createSessionCapability(
   const notifySubscribers = () => {
     publicationRevision += 1;
     for (const listener of listeners) {
-      listener(state);
+      deliverToSessionListener(() => listener(state));
     }
   };
 

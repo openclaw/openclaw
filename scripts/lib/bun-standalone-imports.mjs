@@ -231,11 +231,14 @@ export function rewriteStandaloneImports({
           node.source.type === "Identifier"
             ? (bindings ??= createStandaloneLexicalBindings(ast)).constantString(node.source)
             : undefined;
+        const source = contents.slice(node.source.start, node.source.end);
         const witness =
           contents.slice(node.start, node.source.start) +
-          (specifier === undefined
-            ? `(${contents.slice(node.source.start, node.source.end)}) as string`
-            : JSON.stringify(specifier)) +
+          (typeof importSpecifier === "string"
+            ? source
+            : specifier === undefined
+              ? `(${source}) as string`
+              : JSON.stringify(specifier)) +
           contents.slice(node.source.end, node.end);
         edits.push([
           node.end - 1,
