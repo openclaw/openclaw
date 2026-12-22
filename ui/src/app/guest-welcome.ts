@@ -1,13 +1,14 @@
 import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
+import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
 import {
   GUEST_WELCOME_ENSURE_METHOD,
-  guestWelcomeApplies,
   type GuestWelcomeOptions,
   type GuestWelcomePresentation,
 } from "./guest-welcome-handle.ts";
+import { isRestrictedSessionGuest } from "./operator-access.ts";
 
 type GuestWelcomeEnsureResult =
   | { status: "not_applicable" }
@@ -143,7 +144,10 @@ export class GuestWelcome {
       return;
     }
     this.client = snapshot.client;
-    if (!guestWelcomeApplies(snapshot)) {
+    if (
+      isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) !== true ||
+      !isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
+    ) {
       this.publish({ kind: "hidden" });
       return;
     }

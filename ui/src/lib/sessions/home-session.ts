@@ -3,14 +3,11 @@ import { GatewayRequestError } from "../../api/gateway.ts";
 import type { ApplicationGatewaySnapshot } from "../../app/gateway.ts";
 import { isUiGlobalSessionKey, parseAgentSessionKey } from "./session-key.ts";
 
-export function sessionCapRequiresHomeConfirmation(cap: string | undefined): boolean {
-  return cap === "none" || cap === "invited" || cap === "view";
-}
-
 export function homeSessionRequiresConfirmation(
   snapshot: Pick<ApplicationGatewaySnapshot, "hello">,
 ): boolean {
-  return sessionCapRequiresHomeConfirmation(snapshot.hello?.auth?.sessionCap);
+  const cap = snapshot.hello?.auth?.sessionCap;
+  return cap === "none" || cap === "view";
 }
 
 export async function resolveHomeSession(

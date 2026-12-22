@@ -1,5 +1,4 @@
 import { gatewayCredentialScope } from "@openclaw/gateway-client/browser";
-import { sessionCapRequiresHomeConfirmation } from "../lib/sessions/home-session.ts";
 import {
   clearBootRecords,
   retirePendingBootRecord,
@@ -125,7 +124,6 @@ export function subscribeBootRecordPersistence(
     ? {
         gatewayScope: initialRecord.scope,
         recoveryScope: initialRecord.recoveryScope,
-        sessionCap: initialRecord.sessionCap,
         agents: initialRecord.agents,
       }
     : null;
@@ -145,7 +143,6 @@ export function subscribeBootRecordPersistence(
       routingDefaults = {
         gatewayScope: scope,
         recoveryScope: gateway.snapshot.hello?.auth?.recoveryScope,
-        sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
       };
     }
@@ -162,7 +159,6 @@ export function subscribeBootRecordPersistence(
         ...auth,
         scope,
         profileId: gateway.snapshot.selfUser?.id ?? null,
-        sessionCap: gateway.snapshot.hello?.auth?.sessionCap,
         agents: agentsList,
         groups: sessions.state.groupSettings,
         sectionOrder: sessions.state.sectionOrder,
@@ -173,7 +169,6 @@ export function subscribeBootRecordPersistence(
         lastInputs.authMethod === inputs.authMethod &&
         lastInputs.credential === inputs.credential &&
         lastInputs.profileId === inputs.profileId &&
-        lastInputs.sessionCap === inputs.sessionCap &&
         lastInputs.agents === inputs.agents &&
         lastInputs.groups === inputs.groups &&
         lastInputs.sectionOrder === inputs.sectionOrder
@@ -207,15 +202,7 @@ export function subscribeBootRecordPersistence(
   return {
     readSessionDefaults: () => {
       const roster = readOfflineAgents();
-      return roster
-        ? {
-            mainKey: roster.mainKey,
-            scope: roster.scope,
-            homeRequiresConfirmation: sessionCapRequiresHomeConfirmation(
-              routingDefaults?.sessionCap,
-            ),
-          }
-        : null;
+      return roster ? { mainKey: roster.mainKey, scope: roster.scope } : null;
     },
     readAgentIdentity: (agentId: string) => {
       const agent = readOfflineAgents()?.agents.find((entry) => entry.id === agentId);

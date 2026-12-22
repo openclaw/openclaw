@@ -295,11 +295,7 @@ export async function loadChatRoute(
   }
 
   if (target.kind === "main") {
-    if (
-      preferenceDerived ||
-      !defaultsUsable ||
-      context.offlineSessionDefaults?.homeRequiresConfirmation
-    ) {
+    if (preferenceDerived || !defaultsUsable) {
       await waitForGatewayClient(context.gateway, signal);
     }
     const sessionKey = mainSessionKey(context, target);

@@ -1,16 +1,7 @@
 import { isGatewayMethodAdvertised } from "../lib/gateway-methods.ts";
-import type { ApplicationGateway, ApplicationGatewaySnapshot } from "./gateway.ts";
-import { isRestrictedSessionGuest } from "./operator-access.ts";
+import type { ApplicationGateway } from "./gateway.ts";
 
 export const GUEST_WELCOME_ENSURE_METHOD = "visitor-access.welcome.ensure";
-
-/** Guest welcome owns the landing for restricted guests on Gateways that offer it. */
-export function guestWelcomeApplies(snapshot: Pick<ApplicationGatewaySnapshot, "hello">): boolean {
-  return (
-    isGatewayMethodAdvertised(snapshot, GUEST_WELCOME_ENSURE_METHOD) === true &&
-    isRestrictedSessionGuest(snapshot.hello?.auth ?? null)
-  );
-}
 
 export type GuestWelcomePresentation =
   | { kind: "hidden" }

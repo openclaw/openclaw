@@ -30,8 +30,6 @@ export type BootRecord = {
   savedAt: number;
   scope: string;
   profileId: string | null;
-  /** Session cap from the hello that saved this record; restricted caps confirm Home before mounting it. */
-  sessionCap?: string;
   agents: AgentsListResult;
   groups: SessionGroupSettings[];
   sectionOrder: string[];
@@ -112,7 +110,6 @@ function isBootRecord(value: unknown): value is BootRecord {
     value.savedAt >= 0 &&
     typeof value.scope === "string" &&
     (value.profileId === null || typeof value.profileId === "string") &&
-    (value.sessionCap === undefined || typeof value.sessionCap === "string") &&
     typeof agents.defaultId === "string" &&
     agents.defaultId.trim().length > 0 &&
     typeof agents.mainKey === "string" &&
