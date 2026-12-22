@@ -80,6 +80,10 @@ function selectRuntimeEntry(
       id: params.entry.id,
       name: params.entry.name,
       provider: params.entry.provider,
+      ...(!params.entry.nativeRuntime && {
+        contextWindows: params.entry.contextWindows,
+        contextWindowDefault: params.entry.contextWindowDefault,
+      }),
     },
   };
 }

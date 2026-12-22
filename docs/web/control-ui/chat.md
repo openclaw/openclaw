@@ -132,6 +132,7 @@ Changes apply to this session from the next run. Everything else follows agent o
 The model and thinking pickers change this session only. A change during a reply applies to the next message.
 
 - Hover a row to star it. Drag to reorder, or use **Alt+Arrow**. **/** focuses search, and **1–9** selects an option.
+- Each model shows its context size. `200k active · 1M max` means a lower limit is in effect, such as [`contextTokens`](/gateway/config-agents/models). If the selected model offers several sizes, select its size to change it.
 - Provider headings show **API**, a plan name, or **Subscription**. Expand **Account** to choose a saved account for the provider. See [Per-person model accounts](/concepts/multi-user#per-person-model-accounts).
 - To limit the picker, set `agents.defaults.modelPolicy.allow` (entries can be `provider/*`). Without it, the picker shows your configured models and providers with working credentials. `agents.defaults.models` does not limit it.
 - When a model can run in several runtimes, **Runs on** chooses one.

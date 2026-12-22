@@ -34,6 +34,7 @@ import {
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
 import { gatewayConnect } from "./server/client-fixtures.test-support.js";
+import { resolveSessionForkAdmission } from "./session-create-model-selection.js";
 import type { GatewaySessionCommitResult } from "./session-create-service.types.js";
 import { agentDiscoveryMock, testState, writeSessionStore } from "./test-helpers.js";
 import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
@@ -315,6 +316,43 @@ test.each<{
     }
   },
 );
+
+test.each([
+  { reported: false, maxTokens: 1_000_000 },
+  { reported: true, maxTokens: 200_000 },
+])("limits a Claude CLI fork by a size the runtime reported: $reported", async (testCase) => {
+  const model = {
+    id: "claude-opus-5-5",
+    name: "Claude Opus 5.5",
+    provider: "anthropic",
+    contextWindows: [
+      { id: "200k", label: "200K", contextWindow: 200_000 },
+      { id: "1m", label: "1M", contextWindow: 1_000_000 },
+    ],
+    contextWindowDefault: "1m",
+  };
+  const ref = `${model.provider}/${model.id}`;
+  const admission = await resolveSessionForkAdmission({
+    explicitChatFork: true,
+    cfg: {
+      agents: {
+        defaults: {
+          model: { primary: ref },
+          models: { [ref]: { agentRuntime: { id: "claude-cli" } } },
+        },
+      },
+    },
+    agentId: "main",
+    sessionKey: "agent:main:fork",
+    entry: { sessionId: "fork", updatedAt: 1, contextWindow: "200k" },
+    loadGatewayModelCatalogSnapshot: async () => ({
+      entries: [model],
+      routeVariants: testCase.reported ? [{ ...model, nativeRuntime: "claude-cli" }] : [model],
+    }),
+  });
+
+  expect(admission).toEqual({ enforceTokenLimit: true, maxTokens: testCase.maxTokens });
+});
 
 test.each([undefined, "last-completed"] as const)(
   "sessions.create forks an active parent only from a completed prefix: %s",
