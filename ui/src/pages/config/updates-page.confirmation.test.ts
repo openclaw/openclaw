@@ -8,6 +8,7 @@ import { createApplicationOverlays } from "../../app/overlays.ts";
 import { updateRunHarness } from "../../app/update-run.test-support.ts";
 import { createModalDialogTestFixture } from "../../test-helpers/modal-dialog.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
+import { createSolidApplicationContextProvider } from "../../test-helpers/solid-application-context.tsx";
 import { flush } from "../../test-helpers/solid-settle.ts";
 import { createUpdateRunFixture } from "../../test-helpers/update-run.ts";
 import { completeConfigContext } from "./config-page.test-support.ts";
@@ -32,13 +33,15 @@ function mountUpdates(request: RequestFn, version: string, overrides: { nowMs?: 
     overlays,
     nativeDeviceSettings: null,
   };
-  const mounted = mountSolid(() =>
-    createComponent(UpdatesPage, {
-      ...createUpdatesViewProps({ configObject: {} }),
-      context,
-      ...overrides,
-      onCheckStatus: () => overlays.refreshUpdateStatus(),
-    }),
+  const mounted = mountSolid(
+    () =>
+      createComponent(UpdatesPage, {
+        ...createUpdatesViewProps({ configObject: {} }),
+        context,
+        ...overrides,
+        onCheckStatus: () => overlays.refreshUpdateStatus(),
+      }),
+    { wrapper: createSolidApplicationContextProvider(context).wrapper },
   );
   return { harness, mounted, overlays };
 }
