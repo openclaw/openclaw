@@ -855,11 +855,9 @@ describe("research recovery fault injection", () => {
     );
     expect(complete).toHaveBeenCalledTimes(3);
     expect(resumed.result?.route).toEqual(first.result?.route);
-    expect(
-      complete.mock.calls.every(
-        ([request]) => request.execution?.mode === "isolated-agent-runtime",
-      ),
-    ).toBe(true);
+    for (const [request] of complete.mock.calls) {
+      expect(request.execution).toEqual({ mode: "isolated-agent-runtime", timeoutMs: 180_000 });
+    }
   });
 
   it("starts a queued portable budget on admission and returns a report even with no old receipts", async () => {
