@@ -274,6 +274,8 @@ describe("agents set-identity command", () => {
   it.each([
     ["work", "work", undefined, "openclaw --profile work agents add"],
     ["bad/id", "work", undefined, "openclaw --profile work agents add"],
+    ["research", "default", undefined, "openclaw --profile default agents add"],
+    ["bad/id", "default", undefined, "openclaw --profile default agents add"],
     ["work", "dev", undefined, "openclaw --profile dev agents add"],
     ["work", undefined, "demo", "openclaw --container demo agents add"],
   ] as const)(
