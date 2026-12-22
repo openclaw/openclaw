@@ -265,9 +265,7 @@ export function renderClaim(
       t("knowledge.claim.source"),
       record.source
         ? button(record.source.title, () => open(record.source!.id), "knowledge-inline-link")
-        : record.assertionOrigin === "user_belief"
-          ? t("knowledge.claim.sessionUnknown")
-          : t("knowledge.claim.sourceUnknown"),
+        : t("knowledge.claim.sourceUnknown"),
     );
     const about = el("span", undefined, "knowledge-claim-about");
     for (const id of m?.entities ?? []) {

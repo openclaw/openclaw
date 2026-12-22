@@ -428,9 +428,8 @@ export async function recordPanels(ui: Page, view: RecordPanels) {
         if (!live(n) || session?.sessionId !== sessionId) {
           return;
         }
-        const name =
-          session.label || session.autoLabel || session.displayName || session.derivedTitle;
-        if (name) {
+        const name = session.label?.trim() || session.displayName?.trim();
+        if (name && name !== session.key) {
           const learned = el("section");
           learned.append(
             el("h3", t("knowledge.record.learnedIn")),

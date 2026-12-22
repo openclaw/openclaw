@@ -837,7 +837,12 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
     excerpt: "",
     excerptTruncated: false,
   };
-  const session = { key: "agent:main:garden", sessionId: "spring", label: "Garden planning" };
+  const session = {
+    key: "agent:main:garden",
+    sessionId: "spring",
+    displayName: "Garden planning",
+    autoLabel: "Phone",
+  };
   mountView(
     { record: "synthetic_citation" },
     {
@@ -854,6 +859,7 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
           kind,
           type: kind === "page" ? "meeting" : "decision",
           title: "Fictional garden notes",
+          assertionOrigin: "user_belief",
           path: "fictional-garden.md",
           hash: "b".repeat(64),
           revision: 1,
@@ -874,6 +880,8 @@ it.each(["claim", "page"] as const)("labels unverified sources on a %s", async (
   const aside = $(".knowledge-entity-aside")!;
   if (kind === "page") {
     await shows("Garden planning");
+  } else {
+    await shows("Source page not recorded");
   }
   expect(aside.textContent?.includes("Learned in")).toBe(kind === "page");
   const badge = kind === "claim" ? ".knowledge-claim-meta" : ".knowledge-source-file";

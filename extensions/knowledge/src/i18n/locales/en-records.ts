@@ -60,7 +60,6 @@ export default {
     deadline: "Deadline",
     noDeadline: "No deadline recorded",
     source: "Source",
-    sessionUnknown: "Session not recorded",
     sourceUnknown: "Source page not recorded",
     origin: "Origin",
     saved: "Saved",
