@@ -74,14 +74,7 @@ import {
   loggedConfigWarningFingerprints,
   restoreLoggedConfigWarningFingerprint,
 } from "./io.state.js";
-import {
-  configWriteCommittedSnapshot,
-  configWritePostCommitRollback,
-  type ConfigWriteInputBasis,
-  type ConfigWriteOptions,
-  type InternalConfigWriteResult,
-  type ReadConfigFileSnapshotInternalResult,
-} from "./io.types.js";
+import * as writeTypes from "./io.types.js";
 import { logConfigWarningsOnce } from "./io.warnings.js";
 import {
   ConfigWritePostCommitError,
@@ -121,9 +114,9 @@ import { captureConfigWriteLockGuard } from "./write-lock.js";
 export async function writeConfigFileFromContext(
   context: ConfigIoContext,
   cfg: OpenClawConfig,
-  writeOptions: ConfigWriteOptions,
-  readSnapshot: () => Promise<ReadConfigFileSnapshotInternalResult>,
-): Promise<InternalConfigWriteResult> {
+  writeOptions: writeTypes.ConfigWriteOptions,
+  readSnapshot: () => Promise<writeTypes.ReadConfigFileSnapshotInternalResult>,
+): Promise<writeTypes.InternalConfigWriteResult> {
   const { deps, configPath, options: ioOptions } = context;
   const stateContext = { env: deps.env, homedir: deps.homedir };
   const sourceGuard = captureConfigWriteLockGuard(configPath);
@@ -181,7 +174,7 @@ export async function writeConfigFileFromContext(
     lowerPrecedenceEnv: deps.lowerPrecedenceEnv,
     homedir: deps.homedir,
   });
-  const inputBasis: ConfigWriteInputBasis = {
+  const inputBasis: writeTypes.ConfigWriteInputBasis = {
     kind: options.inputBase ?? "runtime",
     config: options.inputBase === "source" ? authoredSourceConfig : authoredRuntimeConfig,
   };
@@ -522,7 +515,7 @@ export async function writeConfigFileFromContext(
       configPath: publicationPath,
       dirMode: stateRootDirectoryMode(path.dirname(publicationPath), stateDirectory.path),
       content: json,
-      previousRaw: snapshot.raw,
+      previousRaw: writeTypes.configWriteSecretMigration in options ? null : snapshot.raw,
       warn: (message) => (options.skipOutputLogs ? undefined : deps.logger.warn(message)),
       fsModule: writeGuard.fileSystem,
       assertCurrent: writeGuard.assertCurrent,
@@ -636,11 +629,11 @@ export async function writeConfigFileFromContext(
       persistedHash: nextHash,
       persistedConfig: stampedOutputConfig,
       persistedSourceConfig: sourceConfigForPreflight,
-      [configWriteCommittedSnapshot]: {
+      [writeTypes.configWriteCommittedSnapshot]: {
         hash: committedRevision,
         sourceConfig: sourceConfigForPreflight,
       },
-      [configWritePostCommitRollback]: {
+      [writeTypes.configWritePostCommitRollback]: {
         restoreFile,
         restoreEffects: async (assertCurrent) => {
           assertCurrent();
