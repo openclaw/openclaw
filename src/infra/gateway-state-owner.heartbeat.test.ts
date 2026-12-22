@@ -214,6 +214,11 @@ async function startRuntime(
   };
   return {
     lastBeat,
+    async verify(lockPath: string) {
+      const response = once(events.port1, "message");
+      parent.port1.postMessage({ type: "verify", id: 1, paths: [lockPath] });
+      return (await response)[0];
+    },
     readEvents() {
       const messages: unknown[] = [];
       let message;
@@ -720,6 +725,31 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
     },
   ]);
 });
+
+it.each([
+  ["root-owner", true],
+  ["next-owner", false],
+] as const)(
+  "rechecks the owner after a timestamp change during lookup (%s)",
+  async (value, valid) => {
+    const { locks, rootPath } = lockFixture("openclaw-owner-verify-edit-");
+    await using runtime = await startRuntime(locks);
+    expect(runtime.readEvents()).toEqual([null]);
+    const inspect = fs.lstatSync;
+    vi.spyOn(fs, "lstatSync").mockImplementationOnce((...args) => {
+      if (value !== locks[rootPath]) {
+        fs.writeFileSync(rootPath, value);
+      }
+      fs.utimesSync(rootPath, 10, 10);
+      return Reflect.apply(inspect, fs, args);
+    });
+    await expect(runtime.verify(rootPath)).resolves.toEqual({
+      type: "verified",
+      id: 1,
+      current: valid,
+    });
+  },
+);
 
 it.skipIf(process.platform !== "darwin" && process.platform !== "linux")(
   "closes deleted heartbeat locks before stop completes",
