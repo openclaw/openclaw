@@ -2,6 +2,7 @@ import { normalizeOptionalString as normalizeLifecycleRunId } from "@openclaw/no
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { applySessionEntryTargetOperation } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { runSessionReadWithCapacityWait } from "../config/sessions/session-read-capacity-wait.js";
 import {
   matchesProviderReviewWriter,
   resolveLifecyclePhase,
@@ -45,6 +46,8 @@ type GatewaySessionLifecycleEventParams = {
   };
 };
 
+const TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS = 30_000;
+
 export async function persistGatewaySessionLifecycleEvent(
   params: GatewaySessionLifecycleEventParams,
 ): Promise<void> {
@@ -67,12 +70,18 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
     )
       ? true
       : undefined;
-  const prepared = loadGatewaySessionEntryReadOnlyInWorker({
-    cfg: getRuntimeConfig(),
-    key: params.sessionKey,
-    excludeInternalEffects: true,
-    ...(params.agentId ? { agentId: params.agentId } : {}),
-  });
+  const config = getRuntimeConfig();
+  const load = () =>
+    loadGatewaySessionEntryReadOnlyInWorker({
+      cfg: config,
+      key: params.sessionKey,
+      excludeInternalEffects: true,
+      ...(params.agentId ? { agentId: params.agentId } : {}),
+    });
+  const prepared =
+    phase === "start"
+      ? load()
+      : runSessionReadWithCapacityWait(load, TERMINAL_LIFECYCLE_READ_CAPACITY_WAIT_MS);
   // Queue waits must not leave an early read rejection unobserved.
   void prepared.catch(() => undefined);
   return async () => {
