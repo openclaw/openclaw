@@ -1,6 +1,7 @@
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveRuntimeScriptEnv } from "../../cli-invocation.mjs";
 import {
   MAX_WORKSPACE_HASH_MEMO_BYTES,
   parseRemoteWorkspaceManifestEnvelope,
@@ -171,14 +172,14 @@ export function nodeWorkerGitExecutable(env: NodeJS.ProcessEnv): string {
   return executable;
 }
 
-function workspaceInternalCommandArgv(argv: string[], env: NodeJS.ProcessEnv): string[] {
+function workspaceInternalCommand(argv: string[], env: NodeJS.ProcessEnv) {
   if (argv[0] === "node") {
-    return [process.execPath, ...argv.slice(1)];
+    return { argv: [process.execPath, ...argv.slice(1)], env: resolveRuntimeScriptEnv(env) };
   }
   if (argv[0] === "git") {
-    return [nodeWorkerGitExecutable(env), ...argv.slice(1)];
+    return { argv: [nodeWorkerGitExecutable(env), ...argv.slice(1)], env };
   }
-  return argv;
+  return { argv, env };
 }
 
 export async function runWorkspaceCommand(params: {
@@ -192,8 +193,10 @@ export async function runWorkspaceCommand(params: {
   outputDirectories?: readonly string[];
 }): Promise<string> {
   const maxOutputBytes = params.maxOutputBytes ?? 128 * 1024;
-  const baseEnv = workspaceInternalCommandEnv(params.homeDir);
-  const argv = workspaceInternalCommandArgv(params.argv, baseEnv);
+  const { argv, env: baseEnv } = workspaceInternalCommand(
+    params.argv,
+    workspaceInternalCommandEnv(params.homeDir),
+  );
   const result = await withNodeWorkerFilesystemCommands({ ...params, env: baseEnv }, () =>
     runCommandWithTimeout(argv, {
       executionIntent: "gateway-internal",
@@ -425,14 +428,15 @@ export async function executeNodeWorkerWorkspaceCommand(params: {
     });
     return projectWorkspaceOperationResult(workspaceDir, stdout, input.argv);
   }
+  const command = internal
+    ? workspaceInternalCommand(trustedArgv ?? input.argv, commandEnv)
+    : undefined;
   const output = await params.processes.execute({
-    input: internal
-      ? { ...input, argv: workspaceInternalCommandArgv(trustedArgv ?? input.argv, commandEnv) }
-      : input,
+    input: command ? { ...input, argv: command.argv } : input,
     ...(trustedArgv ? { temporaryHome: true as const } : {}),
     assertCurrent: params.assertCurrent,
     workspaceDir,
-    env: commandEnv,
+    env: command?.env ?? commandEnv,
     homeDir,
     isolation,
     signal,

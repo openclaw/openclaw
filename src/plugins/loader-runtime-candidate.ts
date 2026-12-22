@@ -52,6 +52,7 @@ import { resolvePluginModuleExport } from "./module-export.js";
 import { resolveExternalPluginRuntimeDependencyRepairHint } from "./official-external-plugin-repair-hints.js";
 import { resolveConfiguredRuntimePluginInstallCandidate } from "./official-runtime-plugins.js";
 import { openPluginRootFileSync } from "./path-safety.js";
+import { pluginCacheExistsSync } from "./plugin-cache-files.js";
 import { getPluginInstance } from "./plugin-instance-scope.js";
 import { PluginInstance } from "./plugin-instance.js";
 import { withProfile } from "./plugin-load-profile.js";
@@ -719,7 +720,7 @@ function resolveCliMetadataEntrySource(rootDir: string, source: string): string 
   for (const directory of new Set([rootDir, path.dirname(source)])) {
     for (const extension of [".ts", ".js", ".mjs", ".cjs"]) {
       const candidate = path.join(directory, `cli-metadata${extension}`);
-      if (fs.existsSync(candidate)) {
+      if (pluginCacheExistsSync(candidate)) {
         return candidate;
       }
     }

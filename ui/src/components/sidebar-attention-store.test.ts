@@ -18,6 +18,7 @@ import {
   admitStoredChatComposerQueueItemResult,
   updateStoredChatComposerQueueItems,
 } from "../pages/chat/composer-queue-persistence.ts";
+import { gatewayRequestError } from "../test-helpers/gateway-errors.test-support.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createUpdateRunFixture } from "../test-helpers/update-run.ts";
 import { waitForFast } from "../test-helpers/wait-for.ts";
@@ -149,7 +150,10 @@ describe("sidebar attention source publication", () => {
       "models.authStatus": () => emptyAuth(),
     });
     const harness = gateway(request, true);
-    const connect = (scope = role, methods = ["system.info", "health", "openclaw.chat"]) =>
+    const connect = (
+      scope = role,
+      methods = ["system.info", "health", "sessions.create", "chat.send"],
+    ) =>
       harness.update({
         phase: "connected",
         hello: {
@@ -172,7 +176,7 @@ describe("sidebar attention source publication", () => {
       requiresAction: true,
       dismissal: null,
       detail: "Running v26.15.0 · Recommended 26.15.1+",
-      action: { facts: [expect.stringContaining("26.15.1")] },
+      action: { canOpenChat: true, facts: [expect.stringContaining("26.15.1")] },
     });
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     harness.update({ sessionKey: "other" });
@@ -207,7 +211,7 @@ describe("sidebar attention source publication", () => {
     repeatEvent(() => harness.emitEvent("health", { ok: true }));
     expect(read).toHaveBeenCalledTimes(2);
     expect(harness.attention.entries[0]).toMatchObject({
-      action: { canAsk: false },
+      action: { canOpenChat: false },
       detail: expect.stringContaining("24.24.0"),
     });
     await vi.advanceTimersByTimeAsync(60_000);
@@ -865,9 +869,7 @@ describe("sidebar attention source publication", () => {
           retry();
           throw new GatewayRequestError({ code: "UNAVAILABLE", message: "Try again" });
         }
-        throw new GatewayRequestError({
-          code: "INVALID_REQUEST",
-          message: "Automation not found",
+        throw gatewayRequestError("INVALID_REQUEST", "Automation not found", {
           details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
         });
       },
@@ -921,9 +923,7 @@ describe("sidebar attention source publication", () => {
       localStorage.setItem(deferredKey, newerTimestamp);
     }
     acknowledgement.reject(
-      new GatewayRequestError({
-        code: "INVALID_REQUEST",
-        message: "Automation not found",
+      gatewayRequestError("INVALID_REQUEST", "Automation not found", {
         details: { code: "CRON_JOB_NOT_FOUND", jobId: id },
       }),
     );

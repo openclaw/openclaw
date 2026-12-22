@@ -2,18 +2,42 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import { createParticipationTestAuthority } from "../../agents/participation-ceiling.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { cronTestDeps } from "../../cron/service.fixture-builders.test-support.js";
 import { CronService } from "../../cron/service.js";
 import { createNoopLogger } from "../../cron/service.test-harness.js";
+import { resolveCronOperatorExecutionRevision } from "../../cron/service/jobs-tool-policy.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
-import { captureCronCreatorSession } from "./cron-input-validation.js";
+import { assertValidCronUpdatePatch, captureCronCreatorSession } from "./cron-input-validation.js";
 import { createHistoryJob } from "./cron-read.test-support.js";
 import { cronHandlers } from "./cron.js";
 import { createCronCallerClient } from "./cron.validation.test-support.js";
 import type { RespondFn } from "./types.js";
 
 describe("cron request validation", () => {
+  it("authorizes the same failure topic that a cross-chat edit saves", async () => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cron = new CronService(cronTestDeps({ storePath: state.path("cron", "jobs.json") }));
+      try {
+        const job = await cron.add({
+          ...createHistoryJob("main", "agent:main:owner"),
+          delivery: { mode: "announce", channel: "telegram", to: "-1001111111111", threadId: 33 },
+          failureAlert: { after: 1, threadId: 41 },
+        });
+        const patch = { delivery: { to: "-1002222222222", threadId: 77 } };
+        const preview = await assertValidCronUpdatePatch({ cfg: {}, currentJob: job, patch });
+        const saved = await cron.update(job.id, patch);
+        expect(saved.failureAlert).toMatchObject({ threadId: 77 });
+        expect(resolveCronOperatorExecutionRevision(preview)).toBe(
+          resolveCronOperatorExecutionRevision(saved),
+        );
+      } finally {
+        cron.stop();
+      }
+    });
+  });
+
   it.each(["cron.add", "cron.update"] as const)(
     "%s reports the requested stream shape before any mutation",
     async (method) => {

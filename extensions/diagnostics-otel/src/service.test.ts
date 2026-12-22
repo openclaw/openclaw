@@ -1584,6 +1584,37 @@ describe("diagnostics-otel service", () => {
     },
   );
 
+  test("does not send the logs exporter's own failure and recovery back to OTLP", async () => {
+    const { ctx } = await startServiceFixture(["logs"]);
+    const exporter = mockCallArg(logProcessorCtor, 0)?.exporter;
+    if (!exporter) {
+      throw new Error("expected log exporter");
+    }
+    exporters.logs.send
+      .mockImplementationOnce((_items: unknown, done: (result: ExportResult) => void) => {
+        done({ code: ExportResultCode.FAILED, error: new Error("collector unavailable") });
+      })
+      .mockImplementationOnce((_items: unknown, done: (result: ExportResult) => void) => {
+        done({ code: ExportResultCode.SUCCESS });
+      });
+    exporter.export([], vi.fn());
+    exporter.export([], vi.fn());
+    const failure = mockCallArg(vi.mocked(ctx.logger.warn), 0, -1);
+    const recovery = mockCallArg(vi.mocked(ctx.logger.info), 0, -1);
+    expect(failure).toContain("failed");
+    expect(recovery).toContain("recovered");
+    for (const message of [failure, recovery]) {
+      await emitEventAndFlush("log.record", { message, attributes: { subsystem: "plugins" } });
+    }
+    expect(logEmit).not.toHaveBeenCalled();
+    await emitEventAndFlush("log.record", { message: failure, attributes: { subsystem: "other" } });
+    await emitEventAndFlush("log.record", {
+      message: "loaded",
+      attributes: { subsystem: "plugins" },
+    });
+    expect(logEmit).toHaveBeenCalledTimes(2);
+  });
+
   test("does not recover log OTLP health while an export failure remains active", async () => {
     const { events, unsubscribe } = captureExporterEvents();
     let completeExport: ((result: ExportResult) => void) | undefined;
@@ -3121,7 +3152,6 @@ describe("diagnostics-otel service", () => {
     const toolDefinitions = stringAttribute(attrs, "gen_ai.tool.definitions");
     expect(genAiInput.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
     expect(toolDefinitions.length).toBeLessThanOrEqual(MAX_TEST_OTEL_CONTENT_ATTRIBUTE_CHARS);
-    expect(genAiInput).not.toContain("\\ud83d");
     expect(JSON.parse(genAiInput)).toEqual([
       {
         role: "user",

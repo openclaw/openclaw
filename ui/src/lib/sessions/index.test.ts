@@ -3,13 +3,13 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type {
   GatewaySessionRow,
   SessionsListResult,
   SessionsPatchResult,
 } from "../../api/types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { gatewayEventFrame } from "../../test-helpers/gateway-frames.test-support.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { sessionRequest } from "./hydration-family.test-support.ts";
@@ -109,9 +109,7 @@ it("automatically retries an explicitly retryable group catalog failure", async 
     {
       "sessions.groups.list": () => {
         if (++calls === 1) {
-          throw new GatewayRequestError({
-            code: "UNAVAILABLE",
-            message: "temporary catalog failure",
+          throw gatewayRequestError("UNAVAILABLE", "temporary catalog failure", {
             retryable: true,
             retryAfterMs: 100,
           });
@@ -185,10 +183,10 @@ it("excludes lifecycle no-ops from batch deletion results", async () => {
   const rejectedKey = "agent:main:rejected";
   const keptKey = "agent:main:kept";
   const deletedKey = "agent:main:deleted";
-  const error = new GatewayRequestError({
-    code: "INVALID_REQUEST",
-    message: `Session ${rejectedKey} changed before deletion. Retry.`,
-  });
+  const error = gatewayRequestError(
+    "INVALID_REQUEST",
+    `Session ${rejectedKey} changed before deletion. Retry.`,
+  );
   const { sessions, request } = sessionHarness({
     "sessions.delete": (params) => {
       const key = asOptionalRecord(params)?.key;

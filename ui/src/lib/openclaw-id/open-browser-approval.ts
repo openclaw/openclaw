@@ -15,7 +15,22 @@ export async function openOwnerInboxAction(
     return;
   }
   if (action.kind === "openClawIdBrowserApproval") {
-    await openBrowserRequestApproval(context.gateway.snapshot.client, action.remote, current);
+    if (action.enrollment) {
+      const gateway = context.gateway;
+      const client = gateway.snapshot.client;
+      const revision = gateway.connectionRevision;
+      const { showEnrollmentDialog } = await retryControlUiImport(
+        () => import("../../components/openclaw-id/enrollment-dialog.tsx"),
+      );
+      if (client && current() && revision === gateway.connectionRevision) {
+        await showEnrollmentDialog({ client, gateway, revision });
+        if (current()) {
+          context.sidebarAttention.refreshOpenClawId();
+        }
+      }
+    } else {
+      await openBrowserRequestApproval(context.gateway.snapshot.client, action.remote, current);
+    }
     return;
   }
   const { openSidebarKeyRecovery } = await retryControlUiImport(

@@ -27,6 +27,7 @@ import {
 } from "../../../../packages/gateway-protocol/src/startup-unavailable.js";
 import { getRuntimeConfig } from "../../../config/io.js";
 import type { GatewayOperatorRoleDefinition } from "../../../config/types.gateway.js";
+import { gatewaySubsystems } from "../../../infra/gateway-subsystems.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../../../shared/operator-scope-compat.js";
 import {
   isBrowserCopilotClient,
@@ -305,6 +306,12 @@ export async function admitGatewayConnect(context: GatewayConnectPhaseContext) {
     markHandshakeFailure("invalid-role", { role: roleRaw });
     sendHandshakeErrorResponse(ErrorCodes.INVALID_REQUEST, "invalid role");
     close(1008, "invalid role");
+    return undefined;
+  }
+  if (role === "node" && !gatewaySubsystems.nodes) {
+    markHandshakeFailure("nodes-disabled");
+    sendHandshakeErrorResponse(ErrorCodes.UNAVAILABLE, "Paired nodes disabled by gateway operator");
+    close(1008, "nodes disabled");
     return undefined;
   }
   const scopes = Array.isArray(connectParams.scopes) ? connectParams.scopes : [];

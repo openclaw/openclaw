@@ -453,8 +453,11 @@ retains its clone-first transfer and byte-copy space admission.
 
 Generic scoped SQLite reads share at most four process slots, matched by captured
 runtime generation, environment, working directory, and spawn-broker owner.
-Compatible requests serialize on their slot and pass their database identity,
-command, and artifact-preserving scope on every request. Closing a caller scope
+Each request runs on a free compatible slot, launches another slot within the
+limit, or waits for the next released slot; a busy slot never queues a read while
+another is free. Under host memory pressure, requests queue on a compatible slot
+instead of launching more processes. Requests carry no slot affinity: each passes
+its database identity, command, and artifact-preserving scope. Closing a caller scope
 cancels and joins its reads; it does not close an idle pooled process. Each read
 releases its native readers before its reply. These independent processes do not
 receive the Gateway's shared-memory writer invalidations, so their local admission
@@ -5954,11 +5957,14 @@ Physical page reclamation releases the session writer permit between vacuum unit
 so queued foreground writers receive their FIFO turn before the next unit. Each
 connection starts with eight-page units and adjusts toward a 25 ms hold target,
 capped at 512 pages. Periodic and cold reclamation retain their existing total
-page budgets. Archive selection, file
-removal, and row deletion retain their existing shared permit, with disk pressure
-rechecked after admission. Page limits do not bound checkpoint copying or storage
-latency. Slow transaction diagnostics include commit and rollback time on both
-the main thread and workers, naming the database and operation when supplied.
+page budgets. Cold maintenance counts time in the writer queue against its
+one-second budget. When the writer becomes available, an expired request skips
+the checkpoint and vacuum. A later pass can reclaim the remaining pages.
+Archive selection, file removal, and row deletion keep their shared permit.
+Disk pressure is rechecked after admission. Page limits do not bound checkpoint
+copying or storage latency. Slow transaction diagnostics include commit and
+rollback time on both the main thread and workers, naming the database and
+operation when supplied.
 
 Session upstream-link adoption and native initialization writes use the existing
 shared-state writer. Callers capture the physical store and input before yielding;

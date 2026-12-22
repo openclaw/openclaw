@@ -165,7 +165,6 @@ it("draws while hidden and retains the same canvas when motion first starts and 
   expect(canvas).not.toBeNull();
   expect(mascot.style.getPropertyValue("--openclaw-mascot-size")).toBe("48px");
   expect(requestFrame).not.toHaveBeenCalled();
-  expect(draw).toHaveBeenCalled();
   expect(draw.mock.lastCall?.[3]).toBe(48);
   const setVisible = (isIntersecting: boolean) => {
     // SAFETY: The callback reads only the target and its intersection state.

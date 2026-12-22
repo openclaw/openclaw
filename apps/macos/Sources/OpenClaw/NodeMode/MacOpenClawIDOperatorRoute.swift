@@ -20,6 +20,7 @@ struct MacOpenClawIDOperatorCredential: Sendable {
     /// Releases enrollment-owned resources (such as a trust store) after the route retires.
     let close: @Sendable () async -> Void
     var verifiedChannel: (@Sendable () async throws -> OpenClawIDV2Channel)?
+    var signMembership: DashboardMembershipSigner?
 }
 
 /// One live operator route: the tunnel the primary Gateway connection uses directly, and the
@@ -70,6 +71,7 @@ final class MacOpenClawIDOperatorRoute {
     private var route: (
         enrollmentID: UUID,
         authority: Authority,
+        signMembership: DashboardMembershipSigner?,
         task: Task<(MacOpenClawIDOperatorLive, Resources), Error>)?
     /// Read synchronously by dashboard URL derivation, which runs off the main actor.
     private nonisolated static let published = Mutex<(host: String, live: MacOpenClawIDOperatorLive)?>(nil)
@@ -107,17 +109,37 @@ final class MacOpenClawIDOperatorRoute {
                 try await Self.prepare(
                     enrollment: enrollment, generation: generation, authority: authority, onInvalidated: invalidate)
             }
-            self.route = (enrollment.id, authority, task)
+            self.route = (enrollment.id, authority, nil, task)
         }
         guard let route = self.route else { throw CancellationError() }
         do {
-            let (live, _) = try await route.task.value
+            let (live, resources) = try await route.task.value
             try route.authority.check()
+            self.route?.signMembership = resources.credential.signMembership
             Self.published.withLock { $0 = (enrollment.hostname.lowercased(), live) }
             return live
         } catch {
             if self.route?.authority === route.authority { self.stop() }
             throw error
+        }
+    }
+
+    func requireOwnerToolsRoute(enrollmentID: UUID, generation: UInt64, tunnel: OpenClawIDNodeTunnel) throws {
+        guard let route = self.route, route.enrollmentID == enrollmentID, self.generation == generation,
+              let live = Self.published.withLock({ $0?.live }), live.generation == generation,
+              live.usesBrowserChannel, live.tunnel === tunnel else { throw CancellationError() }
+        try route.authority.check()
+    }
+
+    func membershipSigner(for dashboardURL: URL) -> DashboardMembershipSigner? {
+        guard let authority = self.route?.authority, let live = Self.published.withLock({ $0?.live }),
+              live.usesBrowserChannel, live.dashboardURL == dashboardURL else { return nil }
+        return { [weak self, weak tunnel = live.tunnel] statement in
+            try authority.check()
+            guard let self, let route = self.route, route.authority === authority,
+                  self.enrollment()?.id == route.enrollmentID, tunnel?.isConnected == true,
+                  let sign = route.signMembership else { throw CancellationError() }
+            return try sign(statement)
         }
     }
 
