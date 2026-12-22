@@ -12,6 +12,8 @@ import {
   InvalidDeliveryReceiptError,
   parseHandleEpoch,
   PipelineError,
+  ProtocolError,
+  signReceipt,
   type AuditStore,
   type GuardAdapter,
   type ReplayStore,
@@ -548,7 +550,30 @@ export class ReefMessageFlow {
           "Reef replay state is at capacity; entry parked for retry",
         );
       }
-      throw error;
+      if (!isUndeliverable(error, envelope.ts)) {
+        throw error;
+      }
+      // Bounce mail that can never open so the sender learns and later mail keeps flowing.
+      const envelopeHash = sha256Hex(canonicalBytes(envelope));
+      const entry = await this.options.audit.appendEvent("inbox_undeliverable", {
+        id: envelope.id,
+        peer: relayPeer,
+        code: error.code,
+        envelopeHash,
+      });
+      const receipt = signReceipt(
+        {
+          id: envelope.id,
+          bodyHash: envelopeHash,
+          auditHead: entry.entryHash,
+          status: "rejected",
+          category: "undeliverable",
+        },
+        recipientSigningSecretKey,
+      );
+      await this.options.audit.appendEvent("receipt", { id: envelope.id, receipt });
+      await this.options.transport.acknowledge(relayPeer, envelope.id, receipt);
+      return;
     }
     if (!result.body || (await this.options.delivered.status(envelope.id)) === "delivered") {
       await this.options.transport.acknowledge(relayPeer, envelope.id, result.receipt);
@@ -614,6 +639,24 @@ function isParkedInboundPipelineError(error: PipelineError): boolean {
     error.verdict?.decision === "deny" &&
     error.verdict.category === "guard_failure"
   );
+}
+
+// Retrying cannot open these. Future-dated mail (clock skew) and replay races stay retryable.
+function isUndeliverable(error: unknown, ts: number): error is ProtocolError {
+  if (!(error instanceof ProtocolError)) {
+    return false;
+  }
+  switch (error.code) {
+    case "bad_signature":
+    case "wrong_recipient":
+    case "too_large":
+    case "malformed":
+      return true;
+    case "expired":
+      return ts * 1000 < Date.now();
+    default:
+      return false;
+  }
 }
 
 // PluginStateStoreError is not part of the plugin SDK import surface; its

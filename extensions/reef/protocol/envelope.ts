@@ -33,7 +33,7 @@ export interface MessageBody {
 }
 
 export interface UnsignedEnvelope {
-  v: 1;
+  v: 1 | 2;
   id: string;
   from: string;
   to: string;
@@ -112,6 +112,8 @@ export interface SealOptions {
   recipientEncryptionPublicKey: string;
   ts?: number;
   rng?: (length: number) => Uint8Array;
+  /** Version 2 binds the signed header into AES-GCM; receivers accept both versions. */
+  version?: UnsignedEnvelope["v"];
 }
 
 export interface OpenOptions {
@@ -133,7 +135,6 @@ export const REEF_MAX_PLAINTEXT_BYTES = 32 * 1024;
 const MAX_CIPHERTEXT_BASE64 = 44_752;
 const MAX_ENVELOPE_BYTES = 48 * 1024;
 export const REEF_ENVELOPE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60;
-const HKDF_INFO = utf8("reef-v1");
 const ULID_PATTERN = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 
 export function seal(options: SealOptions): Envelope {
@@ -149,20 +150,22 @@ export function seal(options: SealOptions): Envelope {
     ephemeral.secretKey,
     decodeKey(options.recipientEncryptionPublicKey),
   );
-  const key = hkdf(sha256, shared, undefined, HKDF_INFO, 32);
   const nonce = (options.rng ?? randomBytes)(12);
   if (nonce.length !== 12) {
     throw new MalformedError("rng returned invalid nonce");
   }
-  const unsigned: UnsignedEnvelope = {
-    v: 1,
+  const header = {
+    v: options.version ?? 1,
     id: options.id,
     from: options.from,
     to: options.to,
     ts,
+  };
+  const unsigned: UnsignedEnvelope = {
+    ...header,
     epk: base64(ephemeral.publicKey),
     n: base64(nonce),
-    ct: base64(gcm(key, nonce).encrypt(plaintext)),
+    ct: base64(envelopeCipher(shared, nonce, header).encrypt(plaintext)),
   };
   return {
     ...unsigned,
@@ -189,7 +192,8 @@ export async function openClaimed(options: OpenOptions): Promise<ClaimedOpenResu
   if (!validSignature) {
     throw new BadSignatureError();
   }
-  if (envelope.v !== 1) {
+  const { v, id, from, to, ts } = envelope;
+  if (v !== 1 && v !== 2) {
     throw new MalformedError();
   }
   validateEnvelopeMetadata(envelope.id, envelope.from, envelope.to, envelope.ts);
@@ -225,8 +229,13 @@ export async function openClaimed(options: OpenOptions): Promise<ClaimedOpenResu
       decodeKey(options.recipientEncryptionSecretKey),
       fromBase64(envelope.epk),
     );
-    const key = hkdf(sha256, shared, undefined, HKDF_INFO, 32);
-    const plaintext = gcm(key, fromBase64(envelope.n)).decrypt(fromBase64(envelope.ct));
+    const plaintext = envelopeCipher(shared, fromBase64(envelope.n), {
+      v,
+      id,
+      from,
+      to,
+      ts,
+    }).decrypt(fromBase64(envelope.ct));
     if (plaintext.length > REEF_MAX_PLAINTEXT_BYTES) {
       throw new TooLargeError();
     }
@@ -240,6 +249,16 @@ export async function openClaimed(options: OpenOptions): Promise<ClaimedOpenResu
     }
     throw new MalformedError();
   }
+}
+
+// v1 has no associated data, so its ciphertext is not bound to the signed header.
+function envelopeCipher(
+  shared: Uint8Array,
+  nonce: Uint8Array,
+  header: Pick<UnsignedEnvelope, "v" | "id" | "from" | "to" | "ts">,
+) {
+  const key = hkdf(sha256, shared, undefined, utf8(`reef-v${header.v}`), 32);
+  return header.v === 2 ? gcm(key, nonce, canonicalBytes(header)) : gcm(key, nonce);
 }
 
 export function bodyHash(body: MessageBody): string {
