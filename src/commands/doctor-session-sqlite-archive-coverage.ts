@@ -16,16 +16,21 @@ import type { RecoveryCleanupArtifact } from "./update-cleanup-types.js";
 type Target = SessionSqliteMigrationTargetManifest;
 type ArchiveReference = { target: Target; move: SessionSqliteMigrationMove };
 
-const messageKey = (sessionId: string, messageId = "") => `${sessionId}\0${messageId}`;
+const ARCHIVED = Symbol("archived");
+type StoredChat = string | null | typeof ARCHIVED;
 
-function readFirstMessageId(file: string): string | undefined {
+function containsMessage(file: string, messageId: string | null): boolean {
+  let empty = true;
   for (const line of iterateJsonlLinesSync(file)) {
     const event: unknown = JSON.parse(line);
     if (event && !(isRecord(event) && event.type === "session")) {
-      return readTranscriptEventIdentity(event)?.eventId ?? "";
+      empty = false;
+      if (messageId && readTranscriptEventIdentity(event)?.eventId === messageId) {
+        return true;
+      }
     }
   }
-  return undefined;
+  return empty;
 }
 
 export function protectChatsMissingFromDatabase(
@@ -33,7 +38,7 @@ export function protectChatsMissingFromDatabase(
   references: ReadonlyMap<string, readonly ArchiveReference[]>,
   env: NodeJS.ProcessEnv,
 ): void {
-  const databases = new Map<string, Set<string>>();
+  const databases = new Map<string, Map<string, StoredChat>>();
   const indexes = new Map<string, Record<string, unknown>>();
   const databaseChats = (target: Target) => {
     let chats = databases.get(target.sqlitePath);
@@ -58,21 +63,18 @@ export function protectChatsMissingFromDatabase(
             .selectFrom("session_transcript_archives")
             .select("session_id")
             .union(query.selectFrom("session_transcript_cold_archives").select("session_id"));
-          return [
-            ...executeSqliteQuerySync(db, windows).rows.flatMap((row) =>
-              row.message_id
-                ? [row.session_id, messageKey(row.session_id, row.message_id)]
-                : [row.session_id],
+          return new Map<string, StoredChat>([
+            ...executeSqliteQuerySync(db, windows).rows.map(
+              (row) => [row.session_id, row.message_id] as const,
             ),
-            ...executeSqliteQuerySync(db, archives).rows.flatMap((row) => [
-              row.session_id,
-              messageKey(row.session_id),
-            ]),
-          ];
+            ...executeSqliteQuerySync(db, archives).rows.map(
+              (row) => [row.session_id, ARCHIVED] as const,
+            ),
+          ]);
         },
         { agentId: target.agentId, path: target.sqlitePath, env },
       );
-      chats = new Set(read.found ? read.value : []);
+      chats = read.found ? read.value : new Map();
       databases.set(target.sqlitePath, chats);
     }
     return chats;
@@ -89,18 +91,19 @@ export function protectChatsMissingFromDatabase(
     }
     return index;
   };
-  const isStored = (refs: readonly ArchiveReference[], sessionId: unknown, messageId?: string) =>
+  const isStored = (refs: readonly ArchiveReference[], sessionId: unknown, file?: string) =>
     typeof sessionId === "string" &&
     refs.some(({ target }) => {
-      const chats = databaseChats(target);
-      return messageId === undefined
-        ? chats.has(sessionId)
-        : chats.has(messageKey(sessionId, messageId)) || chats.has(messageKey(sessionId));
+      const chat = databaseChats(target).get(sessionId);
+      return (
+        chat !== undefined &&
+        (file === undefined || chat === ARCHIVED || containsMessage(file, chat))
+      );
     });
   const isIndexedTranscriptStored = (
     refs: readonly ArchiveReference[],
     { target, move }: ArchiveReference,
-    messageId?: string,
+    file: string,
   ) => {
     const index = target.completedMoves.find((item) => item.kind === "legacy-store");
     const entry = index && move.sessionKey && readIndex(index.archivePath)[move.sessionKey];
@@ -108,7 +111,7 @@ export function protectChatsMissingFromDatabase(
       isRecord(entry) &&
       typeof entry.sessionFile === "string" &&
       path.basename(entry.sessionFile) === path.basename(move.sourcePath) &&
-      isStored(refs, entry.sessionId, messageId)
+      isStored(refs, entry.sessionId, file)
     );
   };
   for (const item of artifacts) {
@@ -134,9 +137,8 @@ export function protectChatsMissingFromDatabase(
         const sessionId = parseUsageCountedSessionIdFromFileName(
           path.basename(ref.move.sourcePath),
         );
-        const messageId = readFirstMessageId(item.path);
         problem =
-          isStored(refs, sessionId, messageId) || isIndexedTranscriptStored(refs, ref, messageId)
+          isStored(refs, sessionId, item.path) || isIndexedTranscriptStored(refs, ref, item.path)
             ? undefined
             : `Messages of this chat are not in the database of agent ${ref.target.agentId}.`;
       }
@@ -146,7 +148,7 @@ export function protectChatsMissingFromDatabase(
     if (problem) {
       item.outcome = "protected";
       item.reason = "chats-not-in-database";
-      item.detail = `${problem} Chats you deleted are counted too. To bring them back, stop the Gateway and run: openclaw doctor --session-sqlite restore --session-sqlite-agent ${ref.target.agentId}`;
+      item.detail = `${problem} Chats you deleted are counted too.`;
     }
   }
 }

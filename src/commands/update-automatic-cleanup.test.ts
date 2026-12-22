@@ -999,7 +999,7 @@ it.each(cleanupCases)(
     } else {
       const item = (await cleanUp())(fixture.archivePath);
       expect(item).toMatchObject({ outcome: "protected", reason: "chats-not-in-database" });
-      expect(item?.detail).toContain("openclaw doctor --session-sqlite restore");
+      expect(item?.detail).toContain("Chats you deleted are counted too.");
     }
 
     expectOriginals(originals);
