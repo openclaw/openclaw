@@ -11,6 +11,7 @@ import {
 } from "../gateway-availability.ts";
 import { isRetryableGatewayReadError } from "../gateway-errors.ts";
 import { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
+import { deliverToSessionListener } from "./listener-delivery.ts";
 import { appendSessionResults } from "./reconcile.ts";
 import {
   coalesceSessionRefresh,
@@ -93,7 +94,7 @@ export function publishManagedList(
     if (!isCurrent() || entry.snapshot !== snapshot) {
       return;
     }
-    listener(snapshot);
+    deliverToSessionListener(() => listener(snapshot));
   }
 }
 

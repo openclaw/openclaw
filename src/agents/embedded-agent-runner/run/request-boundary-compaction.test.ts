@@ -65,6 +65,7 @@ import { checkpointText } from "../../sessions/compaction/checkpoint.test-suppor
 import { prepareAgentCompactionWork } from "../../sessions/compaction/preparation.js";
 import { createFreshLlmBoundaryTokenEstimator } from "../../sessions/context-token-pressure.js";
 import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-core.js";
+import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
@@ -886,6 +887,26 @@ describe("history guard compaction at the request boundary", () => {
             entry.message.idempotencyKey === message.idempotencyKey,
         ),
     ).toHaveLength(1);
+  });
+
+  it("checks for a trailing boundary error without copying loaded history", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 1);
+    await appendTurn(writer, 2);
+    const manager = await open(scope);
+    const messages = () =>
+      manager[sessionManagerReadTranscriptBranch]().flatMap((entry) =>
+        entry.type === "message" ? [entry.message] : [],
+      );
+    const loaded = messages();
+    expect(loaded).toHaveLength(4);
+    await removeTrailingRequestBoundaryCompactedMessage({
+      activeSession: { agent: { state: { messages: [] } } },
+      sessionManager: guardSessionManager(manager),
+    });
+    const checked = messages();
+    expect(checked).toHaveLength(4);
+    expect(checked.filter((message, index) => message !== loaded[index])).toEqual([]);
   });
 
   it("refreshes pressure after a same-leaf rewrite and an intentional reset", async () => {

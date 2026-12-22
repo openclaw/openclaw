@@ -13,6 +13,7 @@ import {
 import type { StreamFn } from "../../src/llm/types.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 import { registerSingleProviderPlugin } from "../../src/test-utils/plugin-registration.js";
+import { expectedThinking } from "../helpers/expected-thinking-selection.js";
 import { loadBundledProviderPlugin } from "../helpers/media-generation/bundled-provider-builders.js";
 
 const model: ProviderRuntimeModel = makeProviderModelFixture<"openai-completions">({
@@ -146,11 +147,7 @@ describe("vLLM Nemotron Super thinking", () => {
     for (const level of ["off", "low", "high"] as const) {
       expect(select(model, prepare(), level)).toStrictEqual(select(model, undefined, level));
     }
-    expect(select(model, prepare(), "high")).toStrictEqual({
-      requestedLevel: "high",
-      level: "low",
-      supported: false,
-    });
+    expect(select(model, prepare(), "high")).toStrictEqual(expectedThinking("high", "low", false));
     const offDisabled = { ...model, thinkingLevelMap: { off: null } };
     expect(select(offDisabled)).toStrictEqual(low);
     expect(select(offDisabled, prepare(offDisabled))).toStrictEqual(low);

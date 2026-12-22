@@ -39,6 +39,10 @@ import {
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 import type { ProviderPlugin } from "../../src/plugins/types.js";
 import { loadBundledPluginFacade } from "../../src/test-utils/bundled-plugin-public-surface.js";
+import {
+  expectedThinking,
+  expectedProfileThinking,
+} from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const catalogFetch = vi.hoisted(() => vi.fn<LiveModelCatalogFetchGuard>());
@@ -216,28 +220,15 @@ async function verifySelection(
     }
   }
   const fallback = resolveThinkingSelectionForModel({ ...params, preparedModelProfile: undefined });
-  expect(fallback).toStrictEqual({
-    requestedLevel: "high",
-    level: "high",
-    supported: true,
-  });
+  expect(fallback).toStrictEqual(expectedThinking("high", "high", true));
   const disabled = resolveThinkingSelectionForModel({ ...params, configuredReasoning: false });
-  expect(disabled).toStrictEqual({
-    requestedLevel: "off",
-    level: "off",
-    supported: true,
-  });
+  expect(disabled).toStrictEqual(expectedThinking("off", "off", true));
   expect(
     resolveThinkingSelectionForModel({
       ...params,
       catalog: [{ ...model, thinkingLevelMap: { ...model.thinkingLevelMap, high: null } }],
     }),
-  ).toStrictEqual({
-    requestedLevel: "high",
-    level: "medium",
-    supported: false,
-    requestedProfileDefault: true,
-  });
+  ).toStrictEqual(expectedProfileThinking("high", "medium", false));
   expect(model.compat?.defaultThinkingLevel).toBe("high");
   expect(hasProfileDefaultOrigin(model.compat)).toBe(true);
 }

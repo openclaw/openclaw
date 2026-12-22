@@ -232,7 +232,13 @@ curl -fsSL --proto '=https' --tlsv1.2 https://openclaw.ai/install.sh | bash -s -
 ## Verify the install
 
 ```bash
-openclaw --version      # confirm the CLI is available
+openclaw --version
+```
+
+If you skipped onboarding, run `openclaw onboard` first. Once the Gateway is
+running, check your setup. Doctor may offer to repair your configuration.
+
+```bash
 openclaw doctor         # check for config issues
 openclaw gateway status # verify the Gateway is running
 ```

@@ -9,7 +9,11 @@ import type { UpdateRunStepInput } from "../infra/update-run-mutation.types.js";
 import { createPluginMaintenanceRetry } from "../infra/update-run-notice.js";
 import { getUpdateRunAsync, getUpdateRunStatusAsync } from "../infra/update-run-reader.js";
 import { settleTrialHistory } from "../infra/update-run-trial.js";
-import { finishUpdateRunAsync, recordUpdateRunStepAsync } from "../infra/update-run-write.async.js";
+import {
+  finishUpdateRunAsync,
+  recordUpdateRunStepAsync,
+  reportReleaseCleanup,
+} from "../infra/update-run-write.async.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
@@ -173,8 +177,8 @@ async function attachInstallerGitWrapper(previous: string, prefix: string): Prom
 
 async function settleRunFromTrial(trial: Trial | null, prefix = resolvePrefix()): Promise<void> {
   void collectReleases(prefix)
-    .then(({ warnings }) => warnings.forEach((warning) => log.warn(warning)))
-    .catch((error: unknown) => log.warn(`Release collection failed: ${String(error)}`));
+    .catch((e: unknown) => ({ warnings: [`Release collection failed: ${String(e)}`] }))
+    .then(({ warnings }) => reportReleaseCleanup(warnings, trial?.outcome && trial.runId));
   const run = trial?.outcome && trial.runId ? await getUpdateRunAsync(trial.runId) : undefined;
   if (
     trial?.outcome &&
@@ -236,10 +240,10 @@ export async function observeLegacyTrialReadiness(
   const { captureLegacyTrial, disarmLegacyTrial, recoverLegacyTrialRun } =
     await import("./legacy-trial.js");
   const trial = captured ?? (await captureLegacyTrial(runningRoot, buildId));
-  if (!trial) {
+  if (!trial || !runningRoot) {
     return undefined;
   }
-  const receipt = await disarmLegacyTrial(runningRoot, buildId, trial);
+  const receipt = await disarmLegacyTrial(runningRoot, trial);
   if (receipt) {
     const prefix = resolvePrefix();
     await attachInstallerGitWrapper(

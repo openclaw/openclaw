@@ -428,7 +428,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       resetReplySegment();
     }
 
-    const result = parseClaudeCliJsonlResult({ backend, providerId, parsed, sessionId, usage });
+    const result = parseClaudeCliJsonlResult({
+      backend,
+      providerId,
+      parsed,
+      sessionId,
+      usage,
+      preserveTerminalFailure: params.captureWebSearch,
+    });
     if (result) {
       pendingNativeText &&= "";
       const stoppedTurn = result.terminalFailure?.reason === "turn_stopped";
@@ -491,7 +498,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       };
       if (!stoppedTurn || nextText) {
         settled.text = text;
-        if (stoppedTurn) {
+        if (stoppedTurn && !params.captureWebSearch) {
           delete settled.errorText;
           delete settled.terminalFailure;
         }
@@ -638,6 +645,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         params.onToolUseStart?.(followsText ? { ...tool, followsAssistantText: true } : tool);
       };
       dispatchClaudeCliStreamingToolEvent({
+        captureWebSearch: params.captureWebSearch,
         backend,
         providerId,
         parsed,

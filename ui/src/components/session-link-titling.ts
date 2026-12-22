@@ -7,6 +7,7 @@ import type { ControlUiSessionPreview } from "../../../src/gateway/control-ui-co
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import { pathForSession } from "../app-session-path-builder.ts";
 import type { SessionPathTarget } from "../app-session-route-paths.ts";
+import { pendingReconnectReply } from "../app/connection-bootstrap.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { gatewayPresentationScope } from "../app/gateway-presentation-scope.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -69,6 +70,7 @@ export class SessionLinkTitler {
   private presentationScope: number | undefined;
   private readonly registered = new Map<HTMLElement, RegisteredTitle>();
   private refreshQueued = false;
+  private waitingForReply?: Promise<boolean>;
   private readonly titledAnchors = new WeakMap<
     HTMLElement,
     { scope: object; key: string; title: string }
@@ -97,6 +99,7 @@ export class SessionLinkTitler {
   }
 
   private retireTitles(): void {
+    this.waitingForReply = undefined;
     this.cache.clear();
     this.references.clear();
     for (const resume of this.waiting.values()) {
@@ -213,6 +216,18 @@ export class SessionLinkTitler {
     }
     if (target && !("sessionKey" in target)) {
       if (!this.canRead("sessions.resolve")) {
+        return;
+      }
+      const reply = targets && this.client && pendingReconnectReply(this.client);
+      if (reply) {
+        if (reply !== this.waitingForReply) {
+          this.waitingForReply = reply;
+          void reply.then((resume) => {
+            if (resume && this.currentScope() === scope) {
+              this.refresh();
+            }
+          });
+        }
         return;
       }
       if (!admitted) {

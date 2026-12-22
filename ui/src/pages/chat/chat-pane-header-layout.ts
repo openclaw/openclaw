@@ -382,7 +382,7 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
             progressCardError: this.detailsProgressCardError ?? undefined,
             showTaskProgress: this.showTaskProgress,
             desktopPresentation: {
-              peopleLabel: t("chat.mobileDetails.people"),
+              peopleLabel: t("chat.sessionHeader.participants"),
               outputsLabel: t("chat.mobileDetails.outputs"),
               subagentsWorkingLabel: t("chat.subagentsPanel.desktopWorking"),
             },
@@ -435,6 +435,8 @@ export abstract class ChatPaneHeaderLayout extends ChatPaneBrowserAnnotationRend
           mobile: this.viewport?.mergedChrome === true && !this.subagentReader,
           nativePresentation: this.sessionPresentation,
           mobileHost,
+          onRequestDetails: this.requestSessionDetails,
+          deferDiscovery: this.sessionDetailsDeferred,
           contentPending:
             this.transcriptHydrationPending ||
             chatHistoryRequests(state).initialSnapshotHydration?.titlePending === true,

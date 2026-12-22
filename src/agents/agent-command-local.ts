@@ -60,7 +60,7 @@ export async function runLocalAgentCommand<TResult>(params: {
         params.opts.lifecycleGeneration ??
         captureAgentRunLifecycleGeneration(params.opts.runId ?? "");
       return await withAgentRunLifecycleGeneration(lifecycleGeneration, () =>
-        withLocalGatewayRequestScope({ deps: resolvedDeps, getRuntimeConfig }, async () => {
+        withLocalGatewayRequestScope({ deps: resolvedDeps, getRuntimeConfig }, async (local) => {
           const opts = {
             ...params.opts,
             lifecycleGeneration,
@@ -72,6 +72,9 @@ export async function runLocalAgentCommand<TResult>(params: {
             prepareAgentCommandExecution(opts, params.runtime),
           );
           try {
+            if (local && opts.oneShotCliRun) {
+              local.oneShotCliSessionKey = prepared.sessionKey;
+            }
             const capability = params.operatorAuthority
               ? createCronCreatorAuthorityCapability(prepared.runId, { kind: "local" })
               : undefined;
