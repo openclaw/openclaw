@@ -299,6 +299,25 @@ describe("runBeforeToolCallHook — embedded mode approvals", () => {
     expect(runBeforeToolCallMock).not.toHaveBeenCalled();
   });
 
+  it("keeps arguments removed by a trusted policy out of the approved call", async () => {
+    trustedPolicy(approvalResult({}, { text: "Hello" }));
+    mockCallGatewayTool.mockResolvedValueOnce({
+      id: "approval-policy",
+      decision: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+
+    const result = await runBeforeToolCallHook({
+      toolName: "display",
+      params: { text: "Hello", color: "blue" },
+    });
+
+    expect(result).toEqual({
+      blocked: false,
+      params: { text: "Hello" },
+      approvalResolution: PluginApprovalResolutions.ALLOW_ONCE,
+    });
+  });
+
   it("rejects an ordinary hook rewrite after trusted policy approval", async () => {
     trustedPolicy(approvalResult({ pluginId: "trusted-policy" }));
     runBeforeToolCallMock.mockResolvedValue({
