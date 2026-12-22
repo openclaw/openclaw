@@ -439,3 +439,18 @@ it("restores a full page of cached work chats at the missing Other position", ()
   expect(reordered?.sections.map(({ id }) => id)).toEqual(["groups", "ungrouped"]);
   expect(reordered?.sections[1]?.visibleRowCount).toBe(20);
 });
+
+it("retains the live total for a partially saved legacy list after reconnect", () => {
+  const keys = Array.from({ length: 20 }, (_, i) => `agent:main:saved-${i}`);
+  const restored = parse({
+    sections: [
+      { ...legacySection("ungrouped", keys.slice(0, 15)), totalRowCount: 20 },
+      legacySection("work", keys.slice(15)),
+    ],
+  });
+  if (!restored) {
+    throw new Error("Missing saved sessions");
+  }
+  expect(restoreSnapshotNavigation(restored).sections[0]?.totalRowCount).toBe(20);
+  expect(restoreSnapshotNavigation(restored, true).sections[0]?.totalRowCount).toBe(25);
+});

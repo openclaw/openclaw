@@ -289,7 +289,7 @@ export function parseSidebarSnapshot(value: unknown): SidebarSnapshotModel | nul
     id: "ungrouped",
     rows,
     renderHeader,
-    totalRowCount: rows.length,
+    totalRowCount: work.totalRowCount + (other?.totalRowCount ?? 0),
     visibleLimit,
     visibleRowCount: collapsed ? 0 : Math.min(rows.length, visibleLimit),
     collapsedVisibleRowCount: Math.min(rows.length, initialLimit),
