@@ -26,26 +26,13 @@ import {
   defineInstallerNpmFreshnessContract,
   defineInstallerNpmRetryContract,
   defineInstallerPnpmContract,
+  runInstallerFixtureShell as runShell,
   defineInstallerShellIsolationContract,
 } from "./install-test-contract.js";
 
 const SCRIPT_PATH = "scripts/install-cli.sh";
 const nodeExecutable = requireNodeTool("node");
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-
-function runShell(script: string, env: NodeJS.ProcessEnv = {}) {
-  return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      ZDOTDIR: undefined,
-      OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
-      ...env,
-      BASH_ENV: "",
-      ENV: "",
-    },
-  });
-}
 
 function runInstallCliShell(script: string, env: NodeJS.ProcessEnv = {}) {
   return runShell(`source "${join(process.cwd(), SCRIPT_PATH)}"\n${script}`, env);
