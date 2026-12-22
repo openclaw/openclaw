@@ -11,6 +11,7 @@ import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
+import { interactiveMediaBudget } from "../../media/body-budget.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
 import {
   classifyMediaReferenceSource,
@@ -464,7 +465,10 @@ export function createImageTool(options?: {
                       inboundRoots: mediaInboundRoots,
                       ssrfPolicy: remoteMediaSsrfPolicy,
                       ...(isHttpUrl
-                        ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
+                        ? {
+                            readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                            ...interactiveMediaBudget,
+                          }
                         : {}),
                       // Forward the run abort signal into the fetch layer so an abort
                       // mid-download disconnects the in-flight socket.

@@ -13,6 +13,7 @@ import { parseGenerationModelRef } from "../../../packages/media-generation-core
 import type { AgentModelConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SsrFPolicy } from "../../infra/net/ssrf.js";
+import { interactiveMediaBudget } from "../../media/body-budget.js";
 import { resolveChannelInboundAttachmentRootsForChannel } from "../../media/channel-inbound-roots.js";
 import type { decodeDataUrl } from "../../media/image-data-url.js";
 import { getDefaultLocalRootsCore } from "../../media/local-media-access.js";
@@ -595,6 +596,7 @@ export async function loadMediaToolReferences<T>(params: {
             ...(params.toolName === "image_generate" && reference.isHttpUrl
               ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS }
               : {}),
+            ...(reference.isHttpUrl ? { ...interactiveMediaBudget } : {}),
             ...(timeout?.signal || params.signal
               ? { requestInit: { signal: timeout?.signal ?? params.signal } }
               : {}),

@@ -8,6 +8,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
 import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
+import { interactiveMediaBudget } from "../../media/body-budget.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -249,7 +250,12 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS } : {}),
+              ...(isHttpUrl
+                ? {
+                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    ...interactiveMediaBudget,
+                  }
+                : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
               // An aborted run must disconnect its in-flight download.
               ...(signal ? { requestInit: { signal } } : {}),

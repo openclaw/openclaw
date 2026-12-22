@@ -9,6 +9,7 @@ import type {
   ProviderContext,
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
+import { interactiveMediaBudget } from "../../../media/body-budget.js";
 import {
   applyRunHydrationSuppression,
   isImageMediaFact,
@@ -239,7 +240,13 @@ async function loadMediaFromRef(
         })
       : await loadWebMediaRaw(
           targetPath,
-          localRoots ? { maxBytes: options.maxBytes, localRoots } : options.maxBytes,
+          localRoots
+            ? {
+                maxBytes: options.maxBytes,
+                localRoots,
+                ...interactiveMediaBudget,
+              }
+            : { maxBytes: options.maxBytes, ...interactiveMediaBudget },
         );
 
     options.signal?.throwIfAborted();

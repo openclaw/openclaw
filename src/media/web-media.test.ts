@@ -13,6 +13,7 @@ import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { resetPluginRuntimeStateForTest } from "../plugins/runtime.js";
 import type { DB } from "../state/openclaw-state-db.generated.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { interactiveMediaBudget } from "./body-budget.js";
 import {
   createImageProcessor,
   getImageMetadata,
@@ -645,5 +646,105 @@ describe("loadWebMedia", () => {
         ),
       ),
     ).rejects.toThrow(/exceeds maxBytes/);
+  });
+
+  const tricklingRemoteFetch = (onCancel: () => void) =>
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            if (signal?.aborted) {
+              controller.error(signal.reason);
+              return;
+            }
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                controller.error(signal.reason);
+              },
+              { once: true },
+            );
+            const drip = () => {
+              controller.enqueue(new Uint8Array([1]));
+              timer = setTimeout(drip, 5_000);
+            };
+            timer = setTimeout(drip, 5_000);
+          },
+          cancel() {
+            clearTimeout(timer);
+            onCancel();
+          },
+        }),
+        { status: 200, headers: { "content-type": "application/octet-stream" } },
+      );
+    });
+  const tricklingRemoteOptions = (
+    fetchImpl: ReturnType<typeof tricklingRemoteFetch>,
+    overrides: MediaOptions = {},
+  ): MediaOptions => ({
+    fetchImpl,
+    ssrfPolicy: { allowedHostnames: ["example.test"] },
+    maxBytes: 5 * 1024 * 1024,
+    readIdleTimeoutMs: 10_000,
+    ...overrides,
+  });
+
+  it("bounds a trickling remote load when the caller passes bodyTimeoutMs", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const result = media
+        .loadWebMediaRaw("https://example.test/slow.jpg", {
+          ...tricklingRemoteOptions(fetchImpl),
+          ...interactiveMediaBudget,
+        })
+        .catch((error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 5_000);
+
+      await expect(result).resolves.toBeInstanceOf(Error);
+      expect(canceled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a trickling remote load unbounded when the caller passes no budget", async () => {
+    vi.useFakeTimers();
+    try {
+      let canceled = false;
+      const fetchImpl = tricklingRemoteFetch(() => {
+        canceled = true;
+      });
+      const controller = new AbortController();
+      const result = media
+        .loadWebMediaRaw(
+          "https://example.test/slow.jpg",
+          tricklingRemoteOptions(fetchImpl, { requestInit: { signal: controller.signal } }),
+        )
+        .catch((error: unknown) => error);
+
+      // Well past the 15-minute interactive-tool default: the loader adds no cap of its
+      // own, so channel sends and SDK plugins keep their idle-only transfer contract.
+      await vi.advanceTimersByTimeAsync(60 * 60_000);
+      let settled = false;
+      void result.then(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      expect(canceled).toBe(false);
+
+      controller.abort(new Error("caller stopped"));
+      await expect(result).resolves.toBeInstanceOf(Error);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -24,6 +24,7 @@ import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.types.js";
 import { resolveUserPath } from "../utils.js";
+import { mediaReadOptions } from "./body-budget.js";
 import { readOutboundMediaFile } from "./bounded-read-file.js";
 import { readRemoteMediaBuffer } from "./fetch.js";
 import {
@@ -540,7 +541,6 @@ async function loadWebMediaInternal(
     proxyUrl,
     fetchImpl,
     requestInit,
-    readIdleTimeoutMs,
     trustExplicitProxyDns,
     workspaceDir,
     localRoots,
@@ -625,7 +625,7 @@ async function loadWebMediaInternal(
       url: mediaUrl,
       fetchImpl,
       requestInit,
-      readIdleTimeoutMs,
+      ...mediaReadOptions(options),
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,
