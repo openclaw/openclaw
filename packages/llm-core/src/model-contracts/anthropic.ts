@@ -70,13 +70,20 @@ export const CLAUDE_HAIKU_55_THINKING_PROFILE = {
   defaultLevel: "medium",
 } as const;
 
+function resolveClaude55Identity(
+  normalized: string,
+  family: "haiku" | "sonnet" | "opus",
+): string | undefined {
+  if (normalized === family || normalized === `${family}-5-5`) {
+    return `claude-${family}-5-5`;
+  }
+  const match = /^claude-(haiku|sonnet|opus)-5-5(?=$|[^a-z0-9])/.exec(normalized);
+  return match?.[1] === family ? normalized : undefined;
+}
+
 /** Resolve Haiku 5.5 through direct ids, cloud ids, aliases, or deployment metadata. */
 export function resolveClaudeHaiku55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "haiku" || normalized === "haiku-5-5") {
-    return "claude-haiku-5-5";
-  }
-  return /^claude-haiku-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "haiku");
 }
 
 /** Resolve the canonical normalized Claude model id for one runtime model ref. */
@@ -254,7 +261,7 @@ export function resolveClaudeOpusSonnet56ModelIdentity(ref: ClaudeModelRef) {
 /** Resolve Claude Sonnet 5 through aliases, direct ids, cloud ids, or deployment metadata. */
 export function resolveClaudeSonnet5ModelIdentity(ref: ClaudeModelRef): string | undefined {
   const normalized = resolveClaudeModelIdentity(ref);
-  const sonnet55Identity = resolveClaudeSonnet55ModelIdentity(ref);
+  const sonnet55Identity = resolveClaude55Identity(normalized, "sonnet");
   if (sonnet55Identity) {
     return sonnet55Identity;
   }
@@ -266,11 +273,7 @@ export function resolveClaudeSonnet5ModelIdentity(ref: ClaudeModelRef): string |
 
 /** Resolve the Sonnet 5.5 contract without matching other Sonnet 5 generations. */
 export function resolveClaudeSonnet55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "sonnet" || normalized === "sonnet-5-5") {
-    return "claude-sonnet-5-5";
-  }
-  return /^claude-sonnet-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "sonnet");
 }
 
 /** Sonnet 5.5 replaces disabled thinking with between-tool progress updates. */
@@ -281,7 +284,7 @@ export function requiresClaudeBetweenToolsThinking(ref: ClaudeModelRef): boolean
 /** Resolve Claude Opus 5 through aliases, direct ids, cloud ids, or deployment metadata. */
 export function resolveClaudeOpus5ModelIdentity(ref: ClaudeModelRef): string | undefined {
   const normalized = resolveClaudeModelIdentity(ref);
-  const opus55Identity = resolveClaudeOpus55ModelIdentity(ref);
+  const opus55Identity = resolveClaude55Identity(normalized, "opus");
   if (opus55Identity) {
     return opus55Identity;
   }
@@ -293,11 +296,7 @@ export function resolveClaudeOpus5ModelIdentity(ref: ClaudeModelRef): string | u
 
 /** Resolve the Opus 5.5 contract without matching other Opus 5 generations. */
 export function resolveClaudeOpus55ModelIdentity(ref: ClaudeModelRef): string | undefined {
-  const normalized = resolveClaudeModelIdentity(ref);
-  if (normalized === "opus" || normalized === "opus-5-5") {
-    return "claude-opus-5-5";
-  }
-  return /^claude-opus-5-5(?=$|[^a-z0-9])/.test(normalized) ? normalized : undefined;
+  return resolveClaude55Identity(resolveClaudeModelIdentity(ref), "opus");
 }
 
 /**
