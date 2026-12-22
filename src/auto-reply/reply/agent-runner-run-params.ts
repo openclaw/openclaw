@@ -7,6 +7,7 @@ import {
   modelFallbackOverrideFromAvailability,
   resolveModelFallbackAvailability,
 } from "../../agents/model-selection-config.js";
+import { resolveConfiguredModelFallbacks } from "../../agents/model-selection-resolve.js";
 import { resolveScheduledToolPolicyContext } from "../../agents/scheduled-tool-policy.js";
 import {
   findConfiguredProviderModel,
@@ -45,14 +46,14 @@ export function resolveReplyScheduledToolPolicy(
   });
 }
 
-export function resolveModelFallbackOptions(
+export function resolveModelSelectionFallbackPolicy(
   run: FollowupRun["run"],
   config: FollowupRun["run"]["config"] = run.config,
 ) {
   // Only agent-turn jobs pick a model; system-event turns keep the session's fallback policy.
   const automation =
     run.scheduledAutomation?.job.payload.kind === "agentTurn" ? run.scheduledAutomation : undefined;
-  const modelFallbackAvailability = resolveModelFallbackAvailability({
+  return resolveModelFallbackAvailability({
     cfg: config,
     agentId: run.agentId,
     sessionKey: run.sessionKey,
@@ -76,6 +77,23 @@ export function resolveModelFallbackOptions(
           subagentSpawnLineage: run.subagentSpawnLineage,
         }),
   });
+}
+
+export function resolveModelFallbackOptions(
+  run: FollowupRun["run"],
+  config: FollowupRun["run"]["config"] = run.config,
+) {
+  let modelFallbackAvailability = resolveModelSelectionFallbackPolicy(run, config);
+  if (
+    modelFallbackAvailability.kind === "disabled_by_model_override" &&
+    run.modelOverrideSource === "user" &&
+    resolveReplyRunTrigger({ followupRun: { run } }) === "user"
+  ) {
+    const models = resolveConfiguredModelFallbacks({ cfg: config, agentId: run.agentId });
+    if (models.length > 0) {
+      modelFallbackAvailability = { kind: "active", models, source: "explicit" };
+    }
+  }
   return {
     cfg: config,
     provider: run.provider,

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as runtimeConfig from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
 import { runEmbeddedAgentEntry, setupRunEntryTestState } from "./run-entry.test-harness.js";
@@ -237,6 +238,38 @@ describe("runEmbeddedAgentEntry", () => {
       ["fallback-provider", "fallback-model", undefined],
     ]);
     expect(state.selectAgentHarness).not.toHaveBeenCalled();
+  });
+
+  it("restarts a live CLI selection before it can inherit a paid backup", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    const change = new LiveSessionModelSwitchError(fallbackRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(change)
+      .mockRejectedValueOnce(new Error("CLI offline"))
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        behavior: channelDelivery,
+        harness: {
+          ...createDirectHarness(),
+          resolveContextEngineHost: (provider) =>
+            provider === fallbackRoute.provider
+              ? { id: `cli:${provider}`, label: "CLI backend", capabilities: [] }
+              : undefined,
+        },
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledOnce();
   });
 
   it("registers lazy harness plugins before selecting preflight hosts", async () => {

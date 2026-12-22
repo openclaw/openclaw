@@ -21,6 +21,7 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import type {
   FallbackAttempt,
@@ -49,7 +50,10 @@ import {
   classifyEmbeddedAgentRunResultForModelFallback,
   mergeEmbeddedAgentRunResultForModelFallbackExhaustion,
 } from "./result-fallback-classifier.js";
-import { resolveRunEntryModelSelection } from "./run-entry-model-selection.js";
+import {
+  resolveRunEntryModelSelection,
+  resolveRunEntryFallbackSelection,
+} from "./run-entry-model-selection.js";
 import {
   buildRunEntryTerminal,
   canAdvanceContextEngineTurn,
@@ -126,22 +130,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
     workspaceDir: params.harness.workspaceDir,
     assertCurrent,
   });
-  const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
-  const runSelection = params.modelResolve?.modelSelectionLocked
-    ? { ...params.selection, fallbacksOverride: [] }
-    : hookOwnsFallbacks && hookSelection
-      ? {
-          ...params.selection,
-          provider: hookSelection.provider,
-          model: hookSelection.modelId,
-          fallbacksOverride: hookSelection.fallbacksOverride,
-          requestedRouteResolution:
-            hookSelection.provider !== params.selection.provider ||
-            hookSelection.modelId !== params.selection.model
-              ? ("raw" as const)
-              : params.selection.requestedRouteResolution,
-        }
-      : params.selection;
+  const { runSelection, hookOwnsFallbacks } = resolveRunEntryFallbackSelection(
+    params,
+    hookSelection,
+  );
   const harnessContext = (provider: string, modelId: string) => ({
     config: params.selection.cfg,
     provider,
@@ -228,7 +220,17 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
-      ? () => {
+      ? ({ error }: { error?: unknown } = {}) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            params.harness.resolveContextEngineHost?.(
+              error.provider,
+              error.model,
+              error.agentRuntimeOverride,
+            ) !== undefined
+          ) {
+            return false;
+          }
           const evidence = readChannelDeliveryEvidence();
           return (
             !evidence.hasDirectlySentBlockReply &&

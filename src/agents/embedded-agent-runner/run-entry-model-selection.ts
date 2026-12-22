@@ -70,3 +70,26 @@ export async function resolveRunEntryModelSelection(
   };
   return snapshot ? withPluginRuntimeGenerationScope(snapshot, resolve) : resolve();
 }
+
+export function resolveRunEntryFallbackSelection(
+  params: Pick<EmbeddedAgentRunEntryParams<EmbeddedAgentRunResult>, "modelResolve" | "selection">,
+  hookSelection: ResolvedRunEntryModelSelection | undefined,
+) {
+  const hookOwnsFallbacks = hookSelection?.fallbacksOverride !== undefined;
+  const runSelection = params.modelResolve?.modelSelectionLocked
+    ? { ...params.selection, fallbacksOverride: [] }
+    : hookOwnsFallbacks && hookSelection
+      ? {
+          ...params.selection,
+          provider: hookSelection.provider,
+          model: hookSelection.modelId,
+          fallbacksOverride: hookSelection.fallbacksOverride,
+          requestedRouteResolution:
+            hookSelection.provider !== params.selection.provider ||
+            hookSelection.modelId !== params.selection.model
+              ? ("raw" as const)
+              : params.selection.requestedRouteResolution,
+        }
+      : params.selection;
+  return { runSelection, hookOwnsFallbacks };
+}

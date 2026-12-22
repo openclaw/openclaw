@@ -4,7 +4,7 @@ import {
   type ReplyToolAuthorityContinuation,
 } from "../agents/harness/host-private-capabilities.js";
 import { resolveRequesterPrincipalKey } from "../agents/requester-origin.js";
-import { resolveModelFallbackOptions } from "../auto-reply/reply/agent-runner-run-params.js";
+import { resolveModelSelectionFallbackPolicy } from "../auto-reply/reply/agent-runner-run-params.js";
 import {
   MessageInjectionPolicyMismatchError,
   MessageInjectionTargetUnavailableError,
@@ -282,7 +282,7 @@ async function prepareLegacyReplySteeringAuthority(
     const fallbackRoute = operation?.automaticFallbackRoute;
     const fallbackSelection =
       routeOnlyMismatch || (collaborativeCaller && activeRouteDiffers)
-        ? resolveModelFallbackOptions(followupRun.run).modelFallbackAvailability
+        ? resolveModelSelectionFallbackPolicy(followupRun.run)
         : undefined;
     const compatibleFallbackRoute =
       selectedRoute !== undefined &&

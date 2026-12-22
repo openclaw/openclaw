@@ -149,6 +149,23 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       }),
     };
   };
+  const queuedRun = turn.followupRun.run;
+  const trigger = resolveReplyRunTrigger(turn);
+  const { effectiveRun } = params;
+  const explicitCli =
+    trigger === "user" &&
+    (effectiveRun.modelOverrideSource === "user" ||
+      Boolean(runtimeSessionEntry(effectiveRun.provider)?.agentRuntimeOverride) ||
+      params.liveModelSwitchRuntimeEntry !== undefined) &&
+    resolveCandidateRuntime(
+      effectiveRun.provider,
+      effectiveRun.model,
+      resolveSessionRuntimeOverrideForProvider({
+        provider: effectiveRun.provider,
+        entry: runtimeSessionEntry(effectiveRun.provider),
+        cfg: params.runtimeConfig,
+      }),
+    ).useCliExecution;
   return params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
@@ -158,16 +175,19 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         awaitSessionDiffBaseline: turn.opts?.awaitSessionDiffBaseline,
         images: params.currentTurnImages.images,
         cwd: turn.followupRun.run.cwd,
-        modelSelectionLocked: turn.followupRun.run.modelSelectionLocked,
+        modelSelectionLocked: explicitCli || queuedRun.modelSelectionLocked,
         context: buildModelResolveContext({
           run: turn.followupRun.run,
           replyRoute: turn.followupRun,
           sessionCtx: turn.sessionCtx,
           hasRepliedRef: turn.opts?.hasRepliedRef,
-          trigger: resolveReplyRunTrigger(turn),
+          trigger,
         }),
       },
-      selection: buildRunEntrySelection(selection, turn.followupRun.run),
+      selection: buildRunEntrySelection(
+        explicitCli ? { ...selection, fallbacksOverride: [] } : selection,
+        turn.followupRun.run,
+      ),
       identity: {
         runId: params.runId,
         agentId: turn.followupRun.run.agentId,
