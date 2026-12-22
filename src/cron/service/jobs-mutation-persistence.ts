@@ -10,7 +10,7 @@ import {
   requestActiveCronJobCancellation,
   type WatcherMatch,
 } from "../active-jobs.js";
-import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronJobMutation, CronJobMutationSnapshot } from "../store/job-mutations.types.js";
@@ -218,8 +218,17 @@ export async function persistUpdatedJob(params: {
   const defaultAgentId = state.deps.resolveDefaultAgentId
     ? state.deps.resolveDefaultAgentId()
     : state.deps.defaultAgentId;
-  resolveCronJobEffectiveAgentId(previousJob, defaultAgentId);
-  resolveCronJobEffectiveAgentId(nextJob, defaultAgentId);
+  const repairsUnresolvedAgent =
+    jobMutation.kind === "update" &&
+    typeof jobMutation.patch.agentId === "string" &&
+    !tryResolveCronJobEffectiveAgentId(previousJob, defaultAgentId);
+  const assertAgents = (currentDefaultAgentId: string | undefined) => {
+    if (!repairsUnresolvedAgent) {
+      resolveCronJobEffectiveAgentId(previousJob, currentDefaultAgentId);
+    }
+    resolveCronJobEffectiveAgentId(nextJob, currentDefaultAgentId);
+  };
+  assertAgents(defaultAgentId);
   const edit = jobMutation.kind === "update" ? jobMutation.patch : jobMutation.input;
 
   const triggerStateChanged =
@@ -373,8 +382,7 @@ export async function persistUpdatedJob(params: {
       const currentDefaultAgentId = state.deps.resolveDefaultAgentId
         ? state.deps.resolveDefaultAgentId()
         : state.deps.defaultAgentId;
-      resolveCronJobEffectiveAgentId(previousJob, currentDefaultAgentId);
-      resolveCronJobEffectiveAgentId(nextJob, currentDefaultAgentId);
+      assertAgents(currentDefaultAgentId);
     },
     streamAuthority: params.streamAuthority,
     agentId: params.agentId,

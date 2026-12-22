@@ -22,10 +22,11 @@ it("repairs a legacy agentless job with an explicit agent", async () => {
   };
   await saveCronStore(storePath, { version: 1, jobs: [job] });
   const { cron } = createCronServiceWithStateForTest(
-    cronTestDeps({ storePath, cronEnabled: false }),
+    cronTestDeps({ storePath, cronEnabled: false, resolveDefaultAgentId: () => undefined }),
   );
   try {
     await cron.start();
+    expect(cron.getDefaultAgentId()).toBeUndefined();
     const repaired = await cron.update(job.id, { agentId: "ops" });
     expect(repaired.agentId).toBe("ops");
     expect(repaired.inferenceBinding).toBeUndefined();
