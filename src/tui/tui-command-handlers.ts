@@ -327,7 +327,11 @@ export function createCommandHandlers(context: CommandHandlerContext) {
       models = next;
       const { modelProvider, model } = state.sessionInfo;
       const currentRef = modelProvider && model ? modelKey(modelProvider, model) : undefined;
-      selector.setItems(modelSelectItems(models, currentRef), emptyMessage, currentRef);
+      selector.setItems(
+        modelSelectItems(models, currentRef, context.screenReader),
+        emptyMessage,
+        currentRef,
+      );
       tui.requestRender();
     };
     picker.request.refreshModels = (scope) => {

@@ -53,7 +53,7 @@ type EventHandlerContext = Omit<
 > & {
   chatLog: ChatLogOperations;
   btw: {
-    showResult: (params: { question: string; text: string; isError?: boolean }) => void;
+    showResult: (params: Pick<BtwEvent, "question" | "text" | "isError" | "runId">) => void;
     clear: () => void;
   };
   updateFooter: () => void;
@@ -61,7 +61,7 @@ type EventHandlerContext = Omit<
   applySessionEventRow?: (row: TuiSessionRow) => boolean;
   noteLocalRunId?: (runId: string) => void;
   isLocalBtwRunId?: (runId: string) => boolean;
-  forgetLocalBtwRunId?: (runId: string) => void;
+  forgetLocalBtwRunId?: (runId: string, outcome?: "empty") => void;
   pauseMessageQueue?: (scope?: TuiQueuedSessionScope) => void;
 };
 
@@ -255,7 +255,7 @@ export function createEventHandlers(context: EventHandlerContext) {
         const wasActiveRun = state.activeChatRunId === evt.runId;
         const failed = state.sessionProjection.runs[evt.runId]?.stopReason === "error";
         if (!evt.message && isLocalBtwRun) {
-          forgetLocalBtwRunId?.(evt.runId);
+          forgetLocalBtwRunId?.(evt.runId, "empty");
           runCoordinator.noteFinalizedRun(evt.runId);
           clearStaleStreamingIfNoTrackedRunRemains();
           tui.requestRender(true);
@@ -629,7 +629,7 @@ export function createEventHandlers(context: EventHandlerContext) {
     if (!question || !text) {
       return;
     }
-    btw.showResult({ question, text, isError: evt.isError });
+    btw.showResult({ question, text, isError: evt.isError, runId: evt.runId });
     tui.requestRender();
   });
 

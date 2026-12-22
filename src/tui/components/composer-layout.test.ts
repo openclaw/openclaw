@@ -1,16 +1,17 @@
 import { type Component, CURSOR_MARKER, Text, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it, vi } from "vitest";
 import { getSlashCommands } from "../commands.js";
-import { editorTheme } from "../theme/theme.js";
+import { editorTheme, withScreenReaderTheme } from "../theme/theme.js";
 import { createTuiAutocompleteProvider } from "../tui-autocomplete.js";
 import { ComposerLayout } from "./composer-layout.js";
 import { CustomEditor } from "./custom-editor.js";
 
-function setup(history: string[], terminalRows = 24, attachment = "") {
+function setup(history: string[], terminalRows = 24, attachment = "", screenReader = false) {
   const terminal = { rows: terminalRows };
   const editor = new CustomEditor(
     { requestRender: vi.fn(), terminal } as unknown as TUI,
     editorTheme,
+    screenReader,
   );
   editor.focused = true;
   editor.setAutocompleteProvider(
@@ -85,6 +86,21 @@ describe("ComposerLayout", () => {
       expect(row("→ ")).toBeGreaterThanOrEqual(0);
       expect(row("→ ")).toBeLessThan(3);
     }
+  });
+
+  it("keeps the screen reader cursor visible when the selected emoji moves past the cropped window", async () => {
+    await withScreenReaderTheme(async () => {
+      const { editor, layout, open } = setup(messages(3), 24, "", true);
+      await open(":he");
+      layout.render(80);
+      for (let i = 0; i < 4; i++) {
+        editor.handleInput("\u001b[B");
+        const rows = layout.render(80);
+        const focused = rows.findIndex((line) => line.includes(CURSOR_MARKER));
+        expect(focused).toBeGreaterThanOrEqual(0);
+        expect(focused).toBeLessThan(3);
+      }
+    });
   });
 
   it("stays inside a short viewport and falls back below when no row is free", async () => {
