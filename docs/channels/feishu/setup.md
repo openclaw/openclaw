@@ -10,7 +10,7 @@ sidebarTitle: "Setup"
 ## Quick start
 
 <Note>
-Requires OpenClaw 2026.5.29 or above. Run `openclaw --version` to check. Upgrade with `openclaw update`.
+The Feishu plugin needs an OpenClaw version at least as new as its own. Run `openclaw update` before you install the current plugin.
 </Note>
 
 <Steps>
