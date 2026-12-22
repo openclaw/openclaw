@@ -443,8 +443,7 @@ export function readSessionActorEmptyPendingInputHistory(
     { path: admitted.canonicalPath, sessionKey },
     admitted,
   )?.cell.snapshot;
-  return snapshot?.entry?.sessionId === sessionId &&
-    snapshot.pendingInputs.every((row) => row.consumed_event_id !== null)
+  return snapshot?.entry?.sessionId === sessionId && snapshot.hasUnconsumedInputs === false
     ? { status: snapshot.entry.status, lastRunId: snapshot.entry.lastRunId }
     : undefined;
 }

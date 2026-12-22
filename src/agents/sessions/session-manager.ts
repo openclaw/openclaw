@@ -617,7 +617,8 @@ export class SessionManager extends SessionManagerBranching {
           readScopedWriteToken(reader.database.path, [
             sqliteSessionIdWriteScope(captured.sessionId),
           ]);
-        if (writeToken && !manager.migrated && branch.length === context.totalEvents) {
+        const skipped = context.skippedPromptCheckpoints?.length ?? 0;
+        if (writeToken && !manager.migrated && branch.length + skipped === context.totalEvents) {
           const projectedBranch = projectSessionModelContextEntries(
             branch,
             manager.pendingWritableTranscriptEntries,

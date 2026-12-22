@@ -6,8 +6,12 @@ import { isMemoryScribeSelection } from "../../agents/knowledge-scribe-scope.js"
 import { captureRequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
 import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
+import { stripInboundMetadata } from "../../auto-reply/reply/strip-inbound-meta.js";
 import { normalizeMessageClientSources } from "../../chat/message-client-source.js";
-import { projectChatWorkContextForDisplay } from "../../chat/work-context.js";
+import {
+  projectChatWorkContextForDisplay,
+  readMessageWorkContext,
+} from "../../chat/work-context.js";
 import { hasSessionActiveAutoModelFallback } from "../../config/sessions/model-override-provenance.js";
 import { bindUserTurnInputActor } from "../../config/sessions/session-input-actor.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -19,6 +23,7 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
+import { isVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type {
   UserTurnInput,
   PersistedUserTurnMessage,
@@ -33,6 +38,7 @@ import { readSuggestedBy } from "../../sessions/user-turn-transcript.metadata.js
 import type { UserTurnOriginalInputCommit } from "../../sessions/user-turn-transcript.types.js";
 import { extractTextFromChatContent } from "../../shared/chat-content.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { isThinTitleOpening } from "../../shared/session-title-opening.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { deriveTaskSessionTitle } from "../derive-goal-session-title.js";
 import type { MentionInbox } from "../mention-inbox.types.js";
@@ -61,7 +67,7 @@ type GatewayChatUserTurnController = {
   persist: GatewayChatUserTurnPersist;
   persistBestEffort: GatewayChatUserTurnPersist;
   recorder: UserTurnTranscriptRecorder;
-  titleInput?: Promise<UserTurnOriginalInputCommit>;
+  titleInput?: Promise<UserTurnOriginalInputCommit> | null;
   replyContextFieldsPromise?: Promise<ChatSendReplyContextFields>;
   getSessionInitializationOptions: () => Pick<
     InternalGetReplyOptions,
@@ -231,14 +237,11 @@ export function createGatewayChatUserTurnController(params: {
   const requiresRuntimeApproval = requiresRuntimeApprovedChatInput(params.client);
   const deferTranscript =
     requiresRuntimeApproval && !isChatSendTextCommand(request) && !request.humanAddressed;
-  const committedInput =
-    requiresRuntimeApproval || !admission.admittedSessionEntry
-      ? createDeferredCore<UserTurnOriginalInputCommit>()
-      : undefined;
+  const committedInput = createDeferredCore<UserTurnOriginalInputCommit>();
   const submittedInput =
     requiresRuntimeApproval && !deferTranscript ? createDeferredCore() : undefined;
   const onOriginalInputCommitted = (commit: UserTurnOriginalInputCommit) => {
-    committedInput?.resolve(commit);
+    committedInput.resolve(commit);
     if (humanInput && request.turnKind === "main") {
       admission.sourceRef.adapter.backgroundInput = {
         messageId: commit.anchor.entryId,
@@ -488,10 +491,49 @@ export function createGatewayChatUserTurnController(params: {
       return await persist(options).catch(() => undefined);
     },
     recorder,
-    titleInput:
-      committedInput && submittedInput
-        ? submittedInput.promise.then(() => committedInput.promise)
-        : committedInput?.promise,
+    get titleInput() {
+      if (submittedInput) {
+        return submittedInput.promise.then(() => committedInput.promise);
+      }
+      if (requiresRuntimeApproval) {
+        return committedInput.promise;
+      }
+      const anchor = recorder.getAdmissionReceipt();
+      const message = recorder.getPersistedMessage?.();
+      const pending = recorder.getPendingInputMessage?.();
+      const input = message ?? pending;
+      if (input) {
+        if (!isVisibleUserInput(input)) {
+          return null;
+        }
+        const origin = input.provenance;
+        if (origin && origin.kind !== "external_user") {
+          return origin.kind === "inter_session" &&
+            (origin.sourceTool === "sessions_spawn" || origin.sourceTool === "sessions_create")
+            ? undefined
+            : null;
+        }
+      }
+      if (anchor && message) {
+        return Promise.resolve({ anchor: { ...anchor, storePath: session.storePath }, message });
+      }
+      if (!admission.admittedSessionEntry) {
+        return committedInput.promise;
+      }
+      if (pending && !admission.admittedSessionEntry.titleFallbackReady) {
+        const text =
+          readMessageWorkContext(pending)?.text ??
+          extractTextFromChatContent(pending.content, {
+            joinWith: "\n",
+            normalizeText: (value) => value,
+          }) ??
+          "";
+        if (isThinTitleOpening(stripInboundMetadata(text))) {
+          return committedInput.promise;
+        }
+      }
+      return undefined;
+    },
     replyContextFieldsPromise,
     getSessionInitializationOptions: () => ({
       requestedSessionId: session.requestedSessionId,

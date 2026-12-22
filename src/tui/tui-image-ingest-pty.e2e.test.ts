@@ -429,7 +429,7 @@ it("waits for an in-flight Ctrl+V clipboard image read before submitting Enter",
   });
 }, 30_000);
 
-it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion", async (context) => {
+it("restores unsent text and ignores the late image path when Esc cancels a paste", async (context) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), "openclaw-tui-pty-osc-cancel-"));
   context.onTestFinished(async () => {
     await rm(dir, { recursive: true, force: true });
@@ -453,6 +453,8 @@ it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion
     onTimeout: () => new Error("timed out waiting for OSC 5522 cancelable text read request"),
   });
 
+  await fixture.write("Describe this\rMore detail\rfresh draft");
+  await fixture.row((row) => row.includes("fresh draft"));
   await fixture.write("\u001b");
   await fixture.row((row) => row.includes("canceled pending image attachment"));
 
@@ -462,10 +464,10 @@ it("drops canceled OSC 5522 text pastes before they trigger image-path ingestion
   );
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
-  await fixture.write("fresh draft\r");
+  await fixture.write("\r");
   const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
   const payload = entry.payload as { message?: unknown; attachments?: unknown };
-  expect(payload.message).toBe("fresh draft");
+  expect(payload.message).toBe("Describe this\nMore detail\nfresh draft");
   expect(payload.attachments).toBeUndefined();
 }, 30_000);
 

@@ -88,7 +88,10 @@ export async function admitSessionShellCall(params: {
   let observationKey: string | undefined;
   return {
     ...receipt,
-    recordDeferredOutcome: async (outcome: DeferredShellOutcome) => {
+    recordDeferredOutcome: async (
+      outcome: DeferredShellOutcome,
+      options?: { requireAdmittingWriter: true },
+    ) => {
       try {
         const { persistSessionTranscriptTurn } = await import("./session-accessor.js");
         observationKey ??= `${receipt.key}/${randomUUID()}`;
@@ -96,6 +99,7 @@ export async function admitSessionShellCall(params: {
           runId,
           expectedSessionId: target.sessionId,
           expectedLifecycleRevision: expected.lifecycleRevision ?? null,
+          expectedWriterRunId: options?.requireAdmittingWriter ? writer : undefined,
           expectedSessionState: { pendingShellCall: { runId, key: receipt.key } },
           touchSessionEntry: false,
           updateMode: "none",

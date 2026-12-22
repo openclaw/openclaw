@@ -628,7 +628,6 @@ async function requestGatewayUpdate(
           );
         }
       },
-      timeoutMs: requireUpdateBudget(requestDeadline),
     });
     if (!response.runId) {
       if (restoreChannel && !consentRetry) {

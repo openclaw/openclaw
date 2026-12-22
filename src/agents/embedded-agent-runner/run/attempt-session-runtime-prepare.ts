@@ -171,7 +171,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
       ? "code-mode"
       : toolBase.toolSearchControlsEnabledForRun
         ? toolSearchConfig.mode
-        : "direct";
+        : toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls
+          ? // Older versions saved every tool under "direct" for these runs.
+            "exact-grant"
+          : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   // A saved coordinator chat may still list sessions_send without revisionOf.
   const offersWorkerRevision = uncompactedEffectiveTools.some(
@@ -429,6 +432,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     ? (tools: AnyAgentTool[]) => {
         if (forkPin) {
           return listSessionForkTools(forkPin, tools, attempt.sessionForkRequest);
+        }
+        if (attempt.disableTools) {
+          return tools;
         }
         const pending = sessionPromptState.pendingToolSurface;
         const pinned = prepareSessionToolSurface({
