@@ -276,6 +276,7 @@ export function reconcileCronOperatorSource(params: {
       ? params.captured
       : undefined;
   let acceptedCapture = captured !== undefined;
+  let retainsPreviousSource = false;
   const previous = previousJob?.operatorSource;
   const executionChanged =
     previousJob !== undefined && resolveCronExecutionChanges(previousJob, job).executionChanged;
@@ -314,6 +315,7 @@ export function reconcileCronOperatorSource(params: {
       ownerDeviceAction: params.ownerDeviceAction,
     });
     acceptedCapture = retained.retention !== "original" && retained.operatorSource !== undefined;
+    retainsPreviousSource = retained.retention !== "fresh";
     captured = retained.operatorSource;
     source = captured ?? previous.source;
   }
@@ -347,7 +349,7 @@ export function reconcileCronOperatorSource(params: {
     const directGatewayCapture =
       acceptedCapture && params.directGatewayCapture !== undefined
         ? params.directGatewayCapture
-        : previous && isDeepStrictEqual(source, previous.source)
+        : previous && (retainsPreviousSource || isDeepStrictEqual(source, previous.source))
           ? previous.directGatewayCapture
           : undefined;
     job.operatorSource = {

@@ -834,31 +834,45 @@ describe("cron trigger evaluation", () => {
     snapshot: operatorRecoverySnapshotFixture("owner", "device", { scopes: ["operator.write"] }),
   } as const;
 
-  it("keeps an active once watcher disarmed after an identical direct redeclaration", async () => {
-    const input = watcher({
-      declarationKey: "once-watcher",
-      trigger: { script: "fire", once: true },
-      delivery: { mode: "none" },
-    });
-    const pending = await pendingWatcher(input, {
-      operatorSource: writeSource,
-      directGatewayCapture: true,
-    });
-    const repeated = await pending.h.cron.add(input, {
-      operatorSource: { ...writeSource, sourceRunId: "redeclaration" },
-      directGatewayCapture: true,
-    });
-    expect(repeated).toMatchObject({ id: pending.jobId, created: false, updated: false });
-    expect(pending.h.cron.getJob(pending.jobId)?.operatorSource?.directGatewayCapture).toBe(true);
-    await finishWatcherRun({ ...pending, recover: false });
-    const saved = await readStoredJob(pending.h.storePath, pending.jobId);
-    expect(saved).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
-    expect(saved?.state.nextRunAtMs).toBeUndefined();
-    expect(await pending.h.cron.run(pending.jobId, "due")).toMatchObject({ ran: false });
-    expect(readHistory(pending.h.storePath, pending.jobId)).toEqual([
-      expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
-    ]);
-  });
+  it.each([false, true])(
+    "keeps an active once watcher disarmed after redeclaration (timing edit=%s)",
+    async (timingEdit) => {
+      const input = watcher({
+        declarationKey: "once-watcher",
+        trigger: { script: "fire", once: true },
+        delivery: { mode: "none" },
+      });
+      const pending = await pendingWatcher(input, {
+        operatorSource: writeSource,
+        directGatewayCapture: true,
+      });
+      const repeated = await pending.h.cron.add(
+        {
+          ...input,
+          ...(timingEdit ? { schedule: { kind: "every" as const, everyMs: 7_200_000 } } : {}),
+        },
+        {
+          operatorSource: { ...writeSource, sourceRunId: "redeclaration" },
+          ...(timingEdit ? {} : { directGatewayCapture: true }),
+        },
+      );
+      expect(repeated).toMatchObject({ id: pending.jobId, created: false, updated: timingEdit });
+      expect(pending.h.cron.getJob(pending.jobId)?.operatorSource?.directGatewayCapture).toBe(true);
+      if (timingEdit) {
+        expect(pending.h.cron.getJob(pending.jobId)?.operatorSource?.source.sourceRunId).toBe(
+          "redeclaration",
+        );
+      }
+      await finishWatcherRun({ ...pending, recover: false });
+      const saved = await readStoredJob(pending.h.storePath, pending.jobId);
+      expect(saved).toMatchObject({ enabled: false, state: { lastRunStatus: "ok" } });
+      expect(saved?.state.nextRunAtMs).toBeUndefined();
+      expect(await pending.h.cron.run(pending.jobId, "due")).toMatchObject({ ran: false });
+      expect(readHistory(pending.h.storePath, pending.jobId)).toEqual([
+        expect.objectContaining({ status: "ok", completionStatus: "succeeded" }),
+      ]);
+    },
+  );
 
   async function finishAfterEdit(
     pending: Awaited<ReturnType<typeof pendingWatcher>>,
