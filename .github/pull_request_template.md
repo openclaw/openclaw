@@ -19,54 +19,48 @@ Bad: fix(auth): add a null check to the token refresh handler
 
 For internal-only work, name the actual developer or operator workflow affected.
 
-**MUST:** Keep **Allow edits from maintainers** enabled for this PR so maintainers
-can help update the branch when needed.
+For fork branch edits, follow CONTRIBUTING.md.
 -->
 
 ## What Problem This Solves
 
 <!--
 Describe the concrete user, product, or operational problem.
-In 1–3 plain sentences, say who is affected, what happens today, and why it
-matters to them. For a bug, name the trigger if known. For a feature or internal
-work, describe the need in the actual workflow without inventing harm.
-Could a reader understand the problem without knowing your proposed fix?
+For a reported problem, start in the person's own words:
+what were they trying to do, what did they notice, and how did it affect them?
+Only describe thoughts or feelings they shared. Save technical explanations
+and measurements for the sections below.
 
-Good: "Background checks can use up a new user's model allowance before they've
-asked the assistant to monitor anything."
-Bad: "Turn off periodic checks on fresh installs."
+Good: "I scrolled back to catch up on the chat, but it kept jumping. I lost
+my place and couldn't follow the conversation."
+Symptom alone: "Messages briefly disappear when scrolling back."
+
+For features, preventive changes, or internal work, name the task or risk
+that prompted the change without inventing an incident.
 -->
 
 ## User Impact
 
 <!--
-"User impact: <what users, operators, or developers can now do or expect>."
-Lead with the concrete outcome in plain language, usually one sentence.
-For internal-only changes, say there is no user-visible change; do not invent a benefit.
-Keep important risks, breaking changes, migrations, and required user actions visible here.
+What can the affected person do or expect after this change? Name any required
+action and material risk, including breaking changes or migrations. For internal
+work, describe the workflow outcome and say when there is no user-visible change.
 -->
 
 ## Why This Change Was Made
 
 <!--
-Briefly explain how the change addresses the problem without repeating the impact.
-Keep the body short. Leave file lists, internal acronyms, and root-cause walkthroughs
-in the diff or optional <details>; include technical detail only when it explains
-behavior or a material tradeoff. Do not hide risks or required actions in <details>.
+Why address the problem this way? Explain the decision the diff can't show.
+For example, why remove the instructions from an error but keep the check that
+refused the call? Mention an alternative only if it helps explain that choice.
 -->
 
 ## Evidence
 
 <!--
-Show the most useful proof that this change works. Screenshots, screencasts,
-terminal output, focused tests, CI results, live observations, redacted logs,
-and artifact links are all useful. For visual web/macOS/iOS/Android changes, follow
-the PR visual-proof standard and its screenshot delivery gate:
+Say what you checked, what you observed, and what remains unknown. If you did
+not exercise the affected behavior, say so. Report inspection, focused tests,
+and CI only for what they showed; a planned check is not a result. Keep gaps
+visible and link long output. For visual changes, follow the PR visual-proof standard:
 https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/media.md#pr-visual-proof
-Keep the clean before/after pair visible first, then the annotated pair.
-
-Start with the behavior checked and the result in plain language. Reviewers will
-inspect the code, tests, and CI; do not make them decode command lists to learn
-what was verified. Put exact commands, commit hashes, and long output in links
-or optional <details>. Keep the useful evidence summary and meaningful gaps visible.
 -->

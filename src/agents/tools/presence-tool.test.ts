@@ -3,7 +3,6 @@ import type { GatewayMethodDescriptorInput } from "../../gateway/methods/descrip
 import { createGatewayMethodRegistry } from "../../gateway/methods/registry.js";
 import { NodeRegistry } from "../../gateway/node-registry.js";
 import { presenceHandlers } from "../../gateway/server-methods/presence.js";
-import type { GatewayRequestHandler } from "../../gateway/server-methods/types.js";
 import { createContext } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -31,7 +30,7 @@ function readerAuthority(scopes: string[]) {
   });
 }
 
-function fixture(locationHandler?: GatewayRequestHandler) {
+function fixture() {
   const context = createContext();
   const snapshot = vi.fn(() => [
     {
@@ -52,14 +51,6 @@ function fixture(locationHandler?: GatewayRequestHandler) {
       handler: presenceHandlers["presence.query"]!,
     },
   ];
-  if (locationHandler) {
-    methods.push({
-      name: "geolocation.lookup",
-      scope: "operator.read",
-      owner: { kind: "plugin", pluginId: "geolocation" },
-      handler: locationHandler,
-    });
-  }
   const registry = createGatewayMethodRegistry(methods);
   context.getGatewayMethodRegistry = () => registry;
 
@@ -112,9 +103,7 @@ describe("presence tool source authority", () => {
       const capability = createCronCreatorAuthorityCapability(
         "presence-channel-run",
         origin,
-        origin.kind === "external"
-          ? { source: "channel-owner", isCurrent: () => current }
-          : undefined,
+        origin.kind === "external" ? { source: "channel-owner" } : undefined,
         () => current,
       )!;
       await run(undefined, () =>

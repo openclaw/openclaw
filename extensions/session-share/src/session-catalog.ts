@@ -76,7 +76,6 @@ class SnapshotLimitError extends Error {
 }
 
 function namespaceIdentity(identity: CatalogIdentity, hostId: string): CatalogIdentity {
-  // The receiver owns this namespace; the wire domain is untrusted and must not alias another node.
   return identity.type === "remote" && identity.pluginId === "session-share"
     ? { ...identity, domain: hostId }
     : identity;
@@ -146,6 +145,7 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
     const linkParticipant = binding.linkGitHubIdentities ? linker?.linkParticipant : undefined;
     return sessions.map(({ originalPath, ...session }) =>
       Object.assign(bindSession(session, hostId, owner, linkParticipant), {
+        exportPolicy: { origin: "federated" as const, automatic: false },
         originalUrl: sessionShareOriginalUrl(
           binding.controlUiOrigin,
           session.threadId,
@@ -174,7 +174,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
     if (entry.pending) {
       return;
     }
-    // Metadata from a previous source authorization is not a disclosure grant.
     entry.sessions = undefined;
     const completion = Promise.withResolvers<void>();
     entry.pending = completion.promise;
@@ -203,7 +202,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
               let bytes = 0;
               let relation = entry.profileRelation;
               let retry: boolean;
-              // Start over without the relation and let the receiver match rows client-side.
               const fallBackToClientFilter = () => {
                 relation = undefined;
                 cursor = undefined;
@@ -244,8 +242,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
                   if (!relation || details?.reason !== "command not allowlisted") {
                     throw error;
                   }
-                  // Only refreshed advertisement can select the legacy pair; a rejected
-                  // catalog command is not permission to bypass the pair selection.
                   const latest = (await api.runtime.nodes.list()).nodes.find(
                     (node) => node.nodeId === entry.node.nodeId,
                   );
@@ -360,8 +356,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
     const config = api.runtime.config.current();
     const snapshotKey = (node: CatalogNode) =>
       JSON.stringify([node.nodeId, profileRelation ?? null]);
-    // Protect only the snapshots this request needs. Other relations of the same node stay
-    // evictable, or 32 relations on one node would block every new filter for good.
     const requested = new Set(nodes.map(snapshotKey));
     for (const node of nodes.filter((candidate) => candidate.connected)) {
       const key = snapshotKey(node);
@@ -369,8 +363,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
       if (existing) {
         snapshots.delete(key);
         snapshots.set(key, existing);
-        // An explicit request always starts a fresh read, so source revocations show at once;
-        // refresh() joins one already in flight instead of starting another.
         refresh(existing, owner);
         continue;
       }
@@ -401,7 +393,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
     id: "session-share-catalog",
     apiVersion: 2,
     start(ctx) {
-      // The host joins the previous scheduler before starting a new service generation.
       context = ctx;
       ctx.scheduler.schedule({
         id: "nodes",
@@ -503,7 +494,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
           ? { nextCursor: sessionCatalogPaging.encodeCursor(offset + limit, entry.appliedRelation) }
           : {}),
       };
-      // Other hosts and identity linking may yield before aggregate publication.
       publicationGuards.set(host, () => {
         if (!current(entry) || entry.sessions !== publication || signal?.aborted) {
           throw new Error("Session Share is unavailable. Refresh the catalog.");
@@ -573,7 +563,6 @@ export function createSessionShareCatalog(api: OpenClawPluginApi): SessionCatalo
         if (api.runtime.config.current() !== config) {
           return [];
         }
-        // Preserve a retryable discovery failure without exposing node-runtime details.
         throw new Error("Cannot discover OpenClaw session sources. Refresh the catalog to retry.");
       }
       query.signal?.throwIfAborted();

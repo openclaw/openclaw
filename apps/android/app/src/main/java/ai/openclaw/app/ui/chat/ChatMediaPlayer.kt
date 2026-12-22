@@ -48,6 +48,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -60,7 +62,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.FileDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -106,35 +110,6 @@ internal class ChatMediaPlaybackClaims<T>(
   }
 }
 
-internal class ChatMediaSessionLifecycle<T : Any, S : Any>(
-  private val release: (S) -> Unit,
-) {
-  private var activeOwner: T? = null
-  private var activeSession: S? = null
-
-  fun activate(
-    owner: T,
-    create: (T) -> S,
-  ): S {
-    if (activeOwner === owner) return checkNotNull(activeSession)
-    releaseActive()
-    return create(owner).also { session ->
-      activeOwner = owner
-      activeSession = session
-    }
-  }
-
-  fun release(owner: T) {
-    if (activeOwner === owner) releaseActive()
-  }
-
-  private fun releaseActive() {
-    activeSession?.let(release)
-    activeSession = null
-    activeOwner = null
-  }
-}
-
 @OptIn(UnstableApi::class)
 internal fun inlineMediaSessionPlayerCommands(availableCommands: Player.Commands): Player.Commands =
   availableCommands
@@ -169,11 +144,11 @@ private object ChatMediaPlaybackArbiter {
     val onReleased: () -> Unit,
   ) {
     var audioFocus: AudioFocusHandle? = null
+    var mediaSession: MediaSession? = null
   }
 
   private val mainHandler = Handler(Looper.getMainLooper())
   private val claims = ChatMediaPlaybackClaims<ActivePlayback>(::pauseAndAbandon, ::stopAndRelease)
-  private val sessions = ChatMediaSessionLifecycle<ExoPlayer, MediaSession>(MediaSession::release)
   private var playbackIntentGeneration = 0L
 
   @Synchronized
@@ -242,12 +217,11 @@ private object ChatMediaPlaybackArbiter {
     val playback = existing ?: ActivePlayback(player = player, onReleased = onReleased).also(claims::claim)
     playback.audioFocus = AudioFocusHandle(manager = audioManager, request = focusRequest)
     try {
-      sessions.activate(player) { activePlayer ->
+      playback.mediaSession =
         MediaSession
-          .Builder(context, activePlayer)
+          .Builder(context, player)
           .setCallback(ChatInlineMediaSessionCallback)
           .build()
-      }
     } catch (_: Throwable) {
       pauseAndAbandon(playback)
       return false
@@ -263,7 +237,8 @@ private object ChatMediaPlaybackArbiter {
 
   private fun pauseAndAbandon(playback: ActivePlayback) {
     playback.player.pause()
-    sessions.release(playback.player)
+    playback.mediaSession?.release()
+    playback.mediaSession = null
     playback.audioFocus?.let { focus -> focus.manager.abandonAudioFocusRequest(focus.request) }
     playback.audioFocus = null
   }
@@ -557,6 +532,7 @@ private fun MediaPlaybackPresentation.AudioPlayerSurface(
         }
       }
       Slider(
+        modifier = Modifier.semantics { contentDescription = nativeString("Audio position") },
         value = positionMs.coerceIn(0L, durationMs.coerceAtLeast(0L)).toFloat(),
         onValueChange = onSeek,
         valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
@@ -648,21 +624,27 @@ private suspend fun prepareMediaSource(
       PreparedMediaSource(
         uri = file.toURI().toString(),
         mimeType = loaded.mimeType,
-        headers = loaded.headers,
-        client = loaded.client,
+        dataSourceFactory = FileDataSource.Factory(),
         tempFile = file,
-        retryPreparingPlayback = false,
       )
     }
 
     is GatewayLoadedMedia.Streaming -> {
+      val client =
+        if (loaded.retryPreparingPlayback) {
+          loaded.client
+            .newBuilder()
+            .addInterceptor(GatewayPreparingPlaybackInterceptor())
+            .build()
+        } else {
+          loaded.client
+        }
+      val httpFactory = OkHttpDataSource.Factory(client).setDefaultRequestProperties(loaded.headers)
       PreparedMediaSource(
         uri = loaded.url,
         mimeType = loaded.mimeType,
-        headers = loaded.headers,
-        client = loaded.client,
+        dataSourceFactory = DefaultDataSource.Factory(context, httpFactory),
         tempFile = null,
-        retryPreparingPlayback = loaded.retryPreparingPlayback,
       )
     }
   }
@@ -692,21 +674,10 @@ private fun buildMediaPlayer(
   context: Context,
   source: PreparedMediaSource,
 ): ExoPlayer {
-  val client =
-    if (source.retryPreparingPlayback) {
-      source.client
-        .newBuilder()
-        .addInterceptor(GatewayPreparingPlaybackInterceptor())
-        .build()
-    } else {
-      source.client
-    }
-  val httpFactory = OkHttpDataSource.Factory(client).setDefaultRequestProperties(source.headers)
-  val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
   val player =
     ExoPlayer
       .Builder(context)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+      .setMediaSourceFactory(DefaultMediaSourceFactory(source.dataSourceFactory))
       .build()
   player.setAudioAttributes(
     AudioAttributes
@@ -730,10 +701,8 @@ private fun buildMediaPlayer(
 private data class PreparedMediaSource(
   val uri: String,
   val mimeType: String?,
-  val headers: Map<String, String>,
-  val client: okhttp3.OkHttpClient,
+  val dataSourceFactory: DataSource.Factory,
   val tempFile: File?,
-  val retryPreparingPlayback: Boolean,
 )
 
 internal fun ChatMessageContent.isVideoAttachment(): Boolean = type == "video" || mimeType?.startsWith("video/") == true

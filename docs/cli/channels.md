@@ -9,12 +9,7 @@ title: "Channels"
 
 # `openclaw channels`
 
-Manage chat channel accounts and their runtime status on the Gateway.
-
-Related docs:
-
-- Channel guides: [Channels](/channels)
-- Gateway configuration: [Configuration](/gateway/configuration)
+Manage chat channel accounts and check their status. For setup steps per channel, see the [channel guides](/channels).
 
 ## Common commands
 
@@ -30,122 +25,98 @@ openclaw channels logs --channel all
 openclaw channels dead-letters list --channel telegram --account default
 ```
 
-`channels status` keeps configured channels visible when their plugin fails to load or register. Affected accounts report `running: false`, `lifecycle: "blocked"`, and the plugin error instead of a stale successful check. Run `openclaw doctor`, repair or update the plugin, and restart the Gateway before checking again.
+### Choose the account and agent
 
-`channels list` shows chat channels only: configured accounts by default, with `installed`, `configured`, and `enabled` status tags per account (`--json` for machine output). Pass `--all` to also surface bundled channels that have no configured account yet and installable catalog channels that are not yet on disk. Provider auth and model usage live elsewhere: `openclaw models auth list` for provider auth profiles, `openclaw status` or `openclaw models list` for usage/quota.
+| Flag             | Commands                                                      | Description                                                                                                                 |
+| ---------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `--account <id>` | `add`, `login`, `logout`, `remove`, `capabilities`, `resolve` | Channel account. Leave it out for the default account; `capabilities` then checks all accounts. An empty value is an error. |
+| `--agent <id>`   | the same                                                      | Agent whose workspace provides the channel plugin. Needed with several agents and no default.                               |
 
-Human-readable catalog labels neutralize terminal control sequences and display
-embedded tabs and line breaks as visible escapes. JSON preserves the original labels.
+`--agent` does not route messages to that agent. For routing, use [`openclaw agents bind`](/cli/agents#routing-bindings).
 
-`--json` returns a local account inventory from plugin metadata without contacting the Gateway or executing channel setup/runtime code. Configured accounts remain visible even when their plugin has a setup entry. Use `channels status --probe` for live checks.
+## List
 
-Disabling a plugin does not uninstall it. Its channels remain `installed: true` in the inventory; with `--all`, an installed channel without configured accounts has `origin: "available"` even when its plugin is disabled.
+`channels list` shows configured accounts with `installed`, `configured`, and `enabled` tags. `--all` also shows channels you can add. It does not contact the Gateway; use `channels status --probe` for a live check.
 
-In an explicit multi-agent setup, workspace-scoped channel plugins come from
-`agents.defaults.systemAgent.agentId`. Without that owner, `channels list`
-returns the shared bundled, managed, and global inventory with a diagnostic;
-it does not guess one agent workspace.
+`--json` includes `label`, `origin`, accounts, and install state for each channel, and `docsPath` for official channels.
 
-For `add`, `login`, `logout`, `remove`, and `resolve`, or `capabilities --channel`,
-use `--agent <id>` to select the workspace used for channel plugin discovery.
-The option works before or after the subcommand; a subcommand value takes precedence.
-Without it, discovery uses the configured System Agent or the existing sole/legacy owner.
-In an interactive guided `channels add`, an explicit fleet with no such owner
-prompts for the setup owner before workspace-scoped discovery; flag-driven or
-non-interactive setup still requires `--agent`. Selecting a workspace does not
-create account routing bindings; guided setup asks about routing separately.
+If you set `channels.<id>.enabled` to `false`, the channel stays in the list, but its plugin is not started and the agent does not see its tools.
 
-`add`, `login`, `logout`, and `remove` also take `--account <id>`. Omitting it selects the
-default account. A blank value is rejected instead of falling back to the default, as with
-the dead-letter commands, so an unset shell variable cannot silently select an account you
-did not name.
+## Status and logs
 
-With `--json`, every channel entry includes `label` alongside its accounts, install state, and origin. Entries also include `docsPath` when verified official channel metadata provides a validated root-relative docs path. Automation can join this path with `https://docs.openclaw.ai` without trusting plugin-supplied URLs. Untracked or inconsistent installed-plugin provenance omits `docsPath`; repair verified legacy provenance with `openclaw doctor --fix` or reinstall the official package.
+| Command           | Flags                                                                            |
+| ----------------- | -------------------------------------------------------------------------------- |
+| `channels status` | `--channel <name>`, `--probe`, `--timeout <ms>` (default `60000`), `--json`      |
+| `channels logs`   | `--channel <name\|all>` (default `all`), `--lines <n>` (default `200`), `--json` |
 
-## Status / capabilities / resolve / logs
+- `channels status` shows what the Gateway last recorded. Add `--probe` to test each account now.
+- If the Gateway is unreachable, it shows only what is configured.
+- During startup, `--json` returns `{ "status": "starting", "startupPhase": "…" }`. Run it again later.
+- `lifecycle: "blocked"` means the channel plugin failed to load. Run `openclaw doctor`, repair or update the plugin, and restart the Gateway.
+- If a credential comes from a SecretRef that this command cannot read, the account shows as configured with a note.
 
-Human-readable capability probe and diagnostic lines neutralize terminal control
-sequences. `--json` preserves the original values.
-
-`capabilities` and `resolve` reject explicitly empty or whitespace-only `--account`
-values. Omit the option to keep each command's default or broader account scope;
-do not pass an empty shell variable to request that scope.
-
-- `channels status`: `--channel <name>`, `--probe`, `--timeout <ms>` (default `60000`), `--json`
-- `channels capabilities`: `--channel <name>`, `--agent <id>`, `--account <id>` (requires `--channel`), `--target <dest>` (requires `--channel`), `--timeout <ms>` (default `10000`, capped at `30000`), `--json`
-- `channels resolve <entries...>`: `--channel <name>`, `--account <id>`, `--agent <id>`, `--kind <auto|user|group|channel>` (default `auto`), `--json`
-- `channels logs`: `--channel <name|all>` (default `all`), `--lines <n>` (default `200`), `--json`
-
-`channels logs --lines` requires a positive integer. Omit `--lines` to use the default of `200`; explicitly empty values are rejected.
-
-`channels logs --channel <name>` matches subsystem or module names rooted at `<name>`,
-`channels/<name>`, or `gateway/channels/<name>`, including slash-separated descendants. Similar names
-such as `discord-archive` do not match `discord`.
-
-`channels status` reads the Gateway's recorded channel lifecycle and health facts,
-plus secret-free account metadata. It does not resolve operational credentials or
-run live status hooks. Unknown configuration and stale connections remain visible;
-provider details not recorded by the channel may require an explicit probe.
-WhatsApp's recorded authentication age refreshes with the channel heartbeat.
-
-`channels status --probe` is the live path: on a reachable gateway it runs per-account
-`probeAccount` and optional `auditAccount` checks, so output can include transport
-state plus successful or failed account checks and audits. Channels are checked
-concurrently with a bounded deadline per channel, including account resolution and
-status hooks. A timed-out channel returns its recorded state with a warning instead
-of preventing healthy channels from returning their results.
-If the gateway is unreachable, `channels status` falls back to config-only summaries
-instead of live check output.
-
-If the Gateway answers with an error, such as an unknown `--channel`, the command
-reports that error and exits nonzero instead of showing an unreachable fallback.
-
-Before checking channels, the command waits for local Gateway startup using the shared readiness budget and reports its observed phase. Startup still in progress at the deadline is a non-failing result, not an unreachable Gateway. In that case `--json` returns `{ "status": "starting", "startupPhase": "…" }`; rerun after startup to collect channel results.
-
-The command reads existing local device authentication without creating an identity or persisting tokens returned by the Gateway, including when `--probe` is enabled.
-
-`channels status` does not support `--deep`; use `openclaw channels status --probe` for channel checks. The separate top-level `openclaw status --deep` command provides a broader status check.
+A quiet account can be healthy even if `openclaw sessions` shows no conversation for it. Use `channels status` to check connections.
 
 ## Inbound dead letters
 
-Inbound events that exhaust their retry policy remain in the shared state database for the queue's existing failed-entry retention period. Inspect one channel account with:
+A dead letter is an incoming message that OpenClaw could not process after several tries. `openclaw health` and `openclaw doctor` report them. Run these commands on the Gateway host:
 
 ```bash
 openclaw channels dead-letters list --channel telegram --account default
 openclaw channels dead-letters list --channel telegram --account default --json
 ```
 
-The text view shows event ids, failure reasons, attempt counts, and failure ages. JSON output also includes the retained payload, metadata, lane, and attempt timestamps for diagnostics.
+The list shows event IDs, failure reasons, attempts, and ages. `--json` also prints the message content. Without `--account`, the `default` account is used.
 
-Omitting `--account` inspects the `default` account. Both dead-letter commands reject a blank value instead of falling back to `default`, so an unset shell variable cannot silently select an account you did not name. You can place `--account` before or after `list` or `resubmit`; a value after the leaf command takes precedence.
-
-After correcting the underlying problem, re-enqueue one event with its original event id:
+Fix the cause, then queue the event again:
 
 ```bash
 openclaw channels dead-letters resubmit <event-id> --channel telegram --account default
 ```
 
-Run these commands on the Gateway host so they access the same shared state database as the channel runtime. Resubmission preserves the payload, metadata, and lane, but resets the attempt counter and queue age. It atomically replaces that event's failed marker, so repeating the command while the event is pending or claimed refuses instead of creating a second dispatch. The running channel picks it up on its next ingress drain. Completed events remain terminal and cannot be resubmitted. Failed rows created before payload retention was added can still appear in the list, but resubmission refuses them because their payload is unavailable.
-
-`openclaw health` reports dead-letter counts and oldest failure age per channel account. `openclaw doctor` names affected accounts and points back to the inspection command.
-
-Resubmission writes directly to the queue without waking the channel. A running channel picks it up on its next recovery sweep, within five minutes by default plus scheduling and execution time (longer if its plugin configures a larger interval). A stopped channel sweeps immediately when it starts.
-
-Do not use `openclaw sessions`, Gateway `sessions.list`, or the agent
-`sessions_list` tool as a channel socket-health signal. Those surfaces report
-stored conversation rows, not provider runtime state. After a Discord provider
-restart, a connected but quiet account may be healthy while no Discord session
-row appears until the next inbound or outbound conversation event.
+A running channel picks it up within about five minutes. A stopped channel does so when it starts. The command refuses events that are already waiting or completed, and old events saved without their content.
 
 ## Add / remove accounts
 
 ```bash
+openclaw channels add --channel telegram
 openclaw channels add --channel telegram --token <bot-token>
 openclaw channels add --channel nostr --private-key "$NOSTR_PRIVATE_KEY"
+openclaw channels remove --channel telegram
 openclaw channels remove --channel telegram --delete
 ```
 
-For a headless host, complete non-interactive onboarding first, then add each channel with explicit credential flags or its environment-backed setup option:
+`remove` turns the account off and keeps its settings. `--delete` removes the settings without asking. A running Gateway stops the account first.
+
+### Guided setup
+
+Without credential flags, `channels add` starts guided setup. It needs an interactive terminal. It asks for account IDs, optional names, and whether to route the accounts to agents. You can [change routing](/cli/agents#routing-bindings) later.
+
+### Setup with flags
+
+Each channel has its own flags. List them with:
+
+```bash
+openclaw channels add --channel telegram --help
+```
+
+All channels accept `--agent`, `--channel`, `--account`, and `--name`. Examples of channel flags:
+
+| Channel     | Flags                                                                                                |
+| ----------- | ---------------------------------------------------------------------------------------------------- |
+| Google Chat | `--webhook-path`, `--webhook-url`, `--audience-type`, `--audience`                                   |
+| iMessage    | `--cli-path`, `--db-path`, `--service`, `--region`                                                   |
+| Matrix      | `--homeserver`, `--user-id`, `--access-token`, `--password`, `--device-name`, `--initial-sync-limit` |
+| Nostr       | `--private-key`, `--relay-urls`                                                                      |
+| Signal      | `--signal-number`, `--signal-transport`, `--cli-path`, `--http-url`, `--http-host`, `--http-port`    |
+| Tlon        | `--ship`, `--url`, `--code`, `--group-channels`, `--dm-allowlist`, `--auto-discover-channels`        |
+| WhatsApp    | `--auth-dir`                                                                                         |
+
+A missing channel plugin is installed for you. If that fails, the command exits nonzero and your config does not change.
+
+### Headless hosts
+
+Onboard first, then add each channel from environment variables:
 
 ```bash
 export OPENAI_API_KEY="<provider-key>"
@@ -160,189 +131,102 @@ openclaw onboard --non-interactive --accept-risk --skip-health \
 openclaw channels add --channel telegram --use-env
 ```
 
-`--use-env` validates the environment variables declared by the selected channel plugin before writing config. For Telegram, the command requires `TELEGRAM_BOT_TOKEN`; other plugins name their missing variables in the error. The Gateway service must receive the same environment variables as the bootstrap shell. If the Gateway is already running with config reload enabled, it watches the config write and restarts the affected channel automatically.
+`--use-env` fails and names the variable if one is missing. The Gateway service needs the same variables. A running Gateway with config reload enabled restarts the channel by itself.
 
-See [CLI automation](/start/wizard-cli-automation) for additional non-interactive provider and Gateway options. Container deployments should also follow the [Docker headless bootstrap](/install/docker#headless-bootstrap) environment guidance.
+See [CLI automation](/start/wizard-cli-automation) and, for containers, [Docker headless bootstrap](/install/docker#headless-bootstrap).
 
-If non-interactive `channels add` cannot install a required channel plugin, it
-reports the installation problem, exits nonzero, and leaves channel configuration
-unchanged. Verify the install source or install the plugin manually before retrying.
+### Where credentials are saved
 
-<Tip>
-`openclaw channels add telegram --help` or `openclaw channels add --channel telegram --help` shows only Telegram's setup flags. `openclaw channels add --help` shows only the shared command envelope.
-</Tip>
+New credentials go to the [secret store](/gateway/secrets/secret-store-and-egress), and `openclaw.json` keeps only a reference. Existing references, environment variables, and token files stay as they are. When you move or restore the config, move the state directory with it.
 
-`channels remove` only operates on installed/configured channel plugins. Use `channels add` first for installable catalog channels. Without `--delete` it asks to disable the account and keeps its config; `--delete` removes the config entries without prompting.
-For runtime-backed channel plugins, `channels remove` also asks the running Gateway to stop the selected account before it updates config, so disabling or deleting an account does not leave the old listener active until restart.
+If the CLI cannot save to the store while the Gateway runs, use an existing secret reference or stop the Gateway first. Existing plaintext credentials are not moved; use Doctor or the secrets migration.
 
-The shared control envelope contains `--agent`, `--channel`, `--account`, and the optional account display `--name`. Each modern channel plugin owns its credential, transport, and provider-specific semantics. Once a channel is selected by positional id or `--channel <id>`, the CLI builds only that channel's options from bundled or installed plugin package metadata without loading channel runtime code.
+### Second accounts
 
-Common-looking flags such as `--token`, `--url`, or `--use-env` are still channel-owned when a modern contract handles them. When a selected third-party plugin still uses the legacy shared setup adapter, core registers the released compatibility flag set for that channel only, alongside its legacy `cliAddOptions`. Unrelated legacy fields do not leak into other channels, and a modern selected channel rejects compatibility flags it did not declare.
+When you add a second account, OpenClaw moves the channel's existing settings into `channels.<channel>.accounts`, usually as `default`. If your config has both named accounts and top-level account settings, run `openclaw doctor --fix`.
 
-Examples of channel-owned flags include:
-
-| Channel     | Flags                                                                                                |
-| ----------- | ---------------------------------------------------------------------------------------------------- |
-| Google Chat | `--webhook-path`, `--webhook-url`, `--audience-type`, `--audience`                                   |
-| iMessage    | `--cli-path`, `--db-path`, `--service`, `--region`                                                   |
-| Matrix      | `--homeserver`, `--user-id`, `--access-token`, `--password`, `--device-name`, `--initial-sync-limit` |
-| Nostr       | `--private-key`, `--relay-urls`                                                                      |
-| Signal      | `--signal-number`, `--signal-transport`, `--cli-path`, `--http-url`, `--http-host`, `--http-port`    |
-| Tlon        | `--ship`, `--url`, `--code`, `--group-channels`, `--dm-allowlist`, `--auto-discover-channels`        |
-| WhatsApp    | `--auth-dir`                                                                                         |
-
-If a channel plugin needs to be installed during a flag-driven add command, OpenClaw uses the channel's default install source without opening the interactive plugin install prompt.
-
-Both guided setup and flag-driven setup pass through the selected channel's parser, validation, account resolution, config writer, and post-write hooks. Unsupported flags fail with the owning channel's setup error instead of being accepted through a global input bag.
-
-New or changed SecretRef-supported channel credentials entered in `channels add`,
-`configure`, onboarding, `agents add` or chat channel setup are saved as protected
-entries in the [shared secret store](/gateway/secrets/secret-store-and-egress).
-`openclaw.json` keeps a `store` SecretRef instead of the credential. Existing
-references, environment-backed setup, and token-file choices are preserved.
-CLI store writes require local Gateway administrator access while the Gateway
-is running, or take exclusive offline ownership when it is stopped. If your
-CLI cannot authenticate locally (for example, on a proxy-only deployment),
-use an existing secret reference where the channel supports it, or stop the
-Gateway before entering a new credential.
-
-If config publication fails after a store write, the entry is retained.
-`channels add` also reports retained entry names so you can inspect the config
-before cleanup.
-
-Unchanged plaintext credentials at the same config path are not migrated by setup.
-Moving a credential into a named account can store it at the new path. An
-upgrade alone does not rewrite credentials; use Doctor or the secrets migration
-workflow for existing plaintext. To move or restore a store-backed credential,
-keep the corresponding shared state store with the config.
-
-When you run `openclaw channels add` with no direct account, credential, or channel-config flags, the interactive wizard can prompt. A positional channel id and `--channel <id>` both open that channel's guided setup immediately. Back returns to the full channel picker:
-
-```bash
-openclaw channels add telegram
-openclaw channels add --channel telegram
-```
-
-Guided setup requires an interactive terminal. In a non-TTY shell, OpenClaw exits immediately instead of waiting for input. Run `openclaw channels add --channel <id> --help` to list the setup flags that channel declares, then pass them for non-interactive setup. `--use-env` appears there only where it is registered: a modern channel declares the matching field in its setup contract, and a plugin still on the legacy shared setup adapter gets it from the compatibility set described above. When the selected channel leaves `--use-env` out, the exit message points at that channel's `--help` instead of at `--use-env`.
-
-The wizard can prompt for:
-
-- account ids per selected channel
-- optional display names for those accounts
-- `Route these channel accounts to agents now?`
-
-If you confirm bind now, the wizard asks which agent should own each configured channel account and writes account-scoped routing bindings.
-
-You can also manage the same routing rules later with `openclaw agents bindings`, `openclaw agents bind`, and `openclaw agents unbind` (see [agents](/cli/agents)).
-
-When you add a non-default account to a channel that is still using single-account top-level settings, OpenClaw promotes those top-level values into the channel's account map before writing the new account. Promotion reuses an existing named account when the channel has exactly one, or when `defaultAccount` points at one; otherwise the values land in `channels.<channel>.accounts.default`.
-
-Routing behavior stays consistent:
-
-- Existing channel-only bindings (no `accountId`) continue to match the default account.
-- `channels add` does not auto-create or rewrite bindings in non-interactive mode.
-- Interactive setup can optionally add account-scoped bindings.
-
-If your config was already in a mixed state (named accounts present and top-level single-account values still set), run `openclaw doctor --fix` to move account-scoped values into the promoted account chosen for that channel.
+Bindings without an account ID still match the default account. Setup with flags does not add bindings.
 
 ## Login and logout (interactive)
-
-Before `channels add` or `channels login` writes local credentials or configuration, OpenClaw compares the selected CLI state/config paths with the local Gateway or its installed service. A proven mismatch stops before the write. A remote Gateway or an authenticated path that cannot be verified produces a warning instead.
 
 ```bash
 openclaw channels login --channel whatsapp
 openclaw channels logout --channel whatsapp
 ```
 
-- `channels login` supports `--agent <id>`, `--account <id>`, and `--verbose`; `channels logout` supports `--agent <id>` and `--account <id>`.
-- `channels login` and `logout` can infer the channel when only one configured channel supports that action; with several, pass `--channel`. Only omitting `--channel` triggers inference: a blank value is rejected, so an unset shell variable cannot log out a channel you did not name.
-- `channels logout` prefers the live Gateway path when reachable, so logout stops any active listener before clearing channel auth state. If a local Gateway is not reachable, it falls back to local auth cleanup; with `gateway.mode: "remote"` the gateway error fails the command instead.
-- Logout reports whether the plugin cleared saved auth. If the plugin reports that the account is not logged out, the CLI warns that other credentials may still be active; this is not a claim that provider-side tokens were revoked.
-- Login and logout base config changes on the authored source, not runtime defaults. A logout with no credentials to clear does not rewrite config merely because runtime defaults were materialized; intentional plugin enablement or installation changes can still be saved.
-- After a successful login, the CLI asks a reachable local Gateway to start the account. If that start is skipped or another lifecycle operation owns the account, it reports the reason and a status command; saved auth is retained. In remote mode it saves auth locally and notes that the remote runtime was not restarted.
-- Run `channels login` from a terminal on the gateway host. Agent `exec` blocks this interactive login flow; channel-native agent login tools, such as `whatsapp_login`, should be used from chat when available.
+Run `login` in a terminal on the Gateway host. Agents cannot run it through `exec`; in chat, use the channel's own login tool, such as `whatsapp_login`. You can leave out `--channel` when only one configured channel supports the action. `login` also accepts `--verbose`.
+
+- After login, a local Gateway starts the account. If it does not, the CLI gives the reason; your sign-in is still saved. In remote mode, restart the account on the remote Gateway yourself.
+- Logout stops the account and deletes its saved sign-in. It does not prove that the provider revoked the token. If it warns that other credentials can still be active, remove those too.
+- `add` and `login` stop if the CLI and the local Gateway use different state or config paths. Run them with the Gateway's paths.
 
 ## Per-account recovery (non-destructive)
 
-When one account needs to reconnect while keeping its pairing and credentials, call the `channels.stop` and `channels.start` Gateway RPCs. Both require `operator.admin`. Invoke them through `openclaw gateway call`:
+To reconnect one account without losing its pairing, stop and start it. Both calls need `operator.admin`.
 
 ```bash
-# Stop one WhatsApp account without clearing its pairing.
 openclaw gateway call channels.stop --params '{"channel":"whatsapp","accountId":"<accountId>"}'
-# Start the same account again.
 openclaw gateway call channels.start --params '{"channel":"whatsapp","accountId":"<accountId>"}'
 openclaw channels status --channel whatsapp --probe
 ```
 
-Use the same `accountId` in both calls. Omit it from both to select the default account.
+Leave out `accountId` in both calls for the default account. `channels.stop` returns `{ channel, accountId, stopped }`. `channels.start` returns `{ channel, accountId, started, outcome }`:
 
-`channels.stop` returns `{ channel, accountId, stopped }`; `channels.start` returns `{ channel, accountId, started, outcome }`. These booleans reflect the account's runtime snapshot after the operation: `started` is true only when `running` is true, and `stopped` is true when `running` is not true. A `started: false` response does not by itself establish that the account is stopped, and `started: true` does not establish that the provider connection is healthy. Check channel status and logs after recovery.
+| `outcome.status` | Meaning and next step                                                                                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `handed-off`     | The account is starting. Check its status for the connection.                                                                                                                          |
+| `retry`          | Another start or stop is in progress, or the account already runs. Reasons: `task-owned`, `start-in-flight`, `stop-in-flight`. Wait, then check status.                                |
+| `skipped`        | The account cannot start. Fix the reason: `disabled`, `unconfigured`, `unlinked`, `unsupported`, `autostart-suppressed`, `ambient-suppressed`, `secret-unavailable`, or `manual-stop`. |
 
-An explicitly started account appears in runtime status while the Gateway owns its lifecycle, even if the plugin's static account list does not yet include it. After a successful stop, that unlisted account disappears from status. Default-account selection and automatic health-monitor and host-thaw recovery continue to use the plugin's static account list.
+`started: true` does not prove that the provider connection works. An unavailable secret can also return an RPC error.
 
-Host-thaw recovery detects maintenance gaps at least 45 seconds beyond the normal cadence. If process CPU time consumed at least half of the gap, the Gateway logs event-loop load and skips thaw recovery, preserving event-loop health measurements. Otherwise, it refreshes health and presence and attempts channel recovery when tracked work is idle. Busy checks leave work admission open. Channel restart retries expire ten minutes after thaw detection, including time spent waiting for admission to reopen; deferral and abandonment are each logged once per thaw. Ordinary channel health monitoring continues after this window expires.
-
-`outcome` explains the lifecycle owner's decision for the requested account:
-
-- `{ status: "handed-off" }`: startup was handed to the account runtime. Check status for provider connectivity.
-- `{ status: "retry", reason }`: an existing task, start, or stop still owns the account (`task-owned`, `start-in-flight`, or `stop-in-flight`). A running account can return `task-owned` with `started: true`; another start was unnecessary. Wait for an in-flight stop to finish before starting again.
-- `{ status: "skipped", reason }`: startup was skipped, for example because the account is `disabled`, `unconfigured`, or `unlinked`. Repair the named account condition before retrying. Other manager reasons are `unsupported`, `autostart-suppressed`, `ambient-suppressed`, `secret-unavailable`, and `manual-stop`; the manual RPC bypasses automatic-start suppression but does not bypass account configuration or secret checks.
-
-If a manual stop times out because an account task ignores cancellation,
-`channels.start` can recover that timed-out slot after cleanup succeeds.
-Automatic restarts remain suppressed until the manual start; failed cleanup
-still reports an error.
-
-Accounts explicitly disabled in channel or account configuration are skipped without resolving inactive credentials. An unavailable configured secret on an enabled account still returns an RPC error instead of starting with another credential.
-
-Unlike this recovery path, `openclaw channels logout` clears the account's credentials and requires login again; `openclaw gateway restart` restarts the whole Gateway. See [Restart recovery](/gateway/restart-recovery) for the crash-loop breaker and its manual `channels.start` override.
-
-## Troubleshooting
-
-- Run `openclaw status --deep` for a broad check.
-- Use `openclaw doctor` for guided fixes.
-- `openclaw channels status` falls back to config-only summaries when the gateway is unreachable. If a supported channel credential is configured via SecretRef but unavailable in the current command path, it reports that account as configured with degraded notes instead of showing it as not configured.
+To restart everything, use `openclaw gateway restart`. If channels stay off after repeated crashes, see [Restart recovery](/gateway/restart-recovery).
 
 <a id="capabilities-probe" />
 
 ## Capabilities check
 
-Fetch provider capability hints (intents/scopes where available) plus static feature support:
+Check what a channel supports and which permissions its account has:
 
 ```bash
 openclaw channels capabilities
 openclaw channels capabilities --channel discord --target channel:123
 ```
 
-Notes:
+| Flag               | Description                                                         |
+| ------------------ | ------------------------------------------------------------------- |
+| `--channel <name>` | Check one channel. Default: all.                                    |
+| `--account <id>`   | Check one account. Requires `--channel`.                            |
+| `--agent <id>`     | Agent workspace. Requires `--channel`.                              |
+| `--target <dest>`  | Discord only. `channel:<id>` or a channel ID. Requires `--channel`. |
+| `--timeout <ms>`   | Timeout per check. Default: `10000`, maximum: `30000`.              |
+| `--json`           | Output JSON.                                                        |
 
-- `--channel` is optional; omit it to list every channel (including plugin-provided channels).
-- `--account` is only valid with `--channel`.
-- Each account check and diagnostics step has its own timeout. A stalled step is reported in both text and JSON output, and the command continues with the remaining accounts.
-- `--target` accepts `channel:<id>` or a raw numeric channel id and only applies to Discord. For Discord voice channels, the permission check flags missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory`.
-- Checks are provider-specific: Discord bot identity + intents plus optional channel permissions; Slack bot + user scopes; Telegram bot flags + webhook; Signal daemon version; Microsoft Teams app token + Graph roles/scopes (annotated where known). Channels without checks report that the live check is unavailable.
+It reports bot identity, intents, scopes, or webhook state, depending on the channel. For a Discord voice channel, it lists missing `ViewChannel`, `Connect`, `Speak`, `SendMessages`, and `ReadMessageHistory` permissions.
+
+For a Discord server channel, it also explains which setting allows or blocks the channel and whether a mention is required. Use numeric server and channel IDs. It does not check whether a specific sender is allowed. To test, mention the bot from an allowed account.
 
 ## Resolve names to IDs
-
-Resolve channel/user names to IDs using the provider directory:
 
 ```bash
 openclaw channels resolve --channel slack "#general" "@jane"
 openclaw channels resolve --channel discord "My Server/#support" "@someone"
 openclaw channels resolve --channel matrix "Project Room"
-openclaw channels --agent ops resolve --channel slack "#general"
 openclaw channels resolve --agent ops --channel slack "#general"
 ```
 
-Notes:
+| Flag               | Description                                      |
+| ------------------ | ------------------------------------------------ |
+| `--channel <name>` | Channel. It must be installed.                   |
+| `--account <id>`   | Channel account.                                 |
+| `--agent <id>`     | Agent workspace.                                 |
+| `--kind <kind>`    | `auto` (default), `user`, `group`, or `channel`. |
+| `--json`           | Output JSON.                                     |
 
-- In multi-agent configurations, use `--agent <id>` in either parent or leaf position to select the agent-owned workspace and channel plugin context.
-- Use `--kind user|group|channel|auto` to force the target type.
-- Resolution prefers active matches when multiple entries share the same name.
-- `channels resolve` is read-only. If a selected account is configured via SecretRef but that credential is unavailable in the current command path, the command returns degraded unresolved results with notes instead of aborting the entire run.
-- `channels resolve` does not install channel plugins. Use `channels add --channel <name>` before resolving names for an installable catalog channel.
+Active entries win when several have the same name. If the account's secret is not available, names stay unresolved and the output says why.
 
 ## Related
 
 - [CLI reference](/cli)
 - [Channels overview](/channels)
+- [Configuration](/gateway/configuration)

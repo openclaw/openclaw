@@ -15,7 +15,6 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../agents/tools/gateway-caller-context.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
-import { isConfiguredCommandOwner } from "../../auto-reply/command-auth.js";
 import { getCommandOwnerAuthority } from "../../auto-reply/command-owner-authority.js";
 import { resolveReplyCronChannelRequester } from "../../auto-reply/reply/get-reply-run.cron-requester.js";
 import { buildSessionEventContext } from "../../auto-reply/reply/session-event-context.js";
@@ -62,6 +61,14 @@ import { callCron, createHistoryJob, createReadService } from "./cron-read.test-
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
 import type { GatewayClient } from "./types.js";
 
+// Keep Vitest's cold tool and executor transforms outside the trigger deadline.
+// The real tool construction, policy checks and script still run inside it.
+await Promise.all([
+  import("../../agents/core-coding-tools.js"),
+  import("../../agents/openclaw-tools.js"),
+  import("../../agents/code-mode-node.js"),
+]);
+
 const sessionKey = "agent:main:discord:group:policy-adoption";
 const sessionId = "scheduled-policy-session";
 const accountId = "work";
@@ -107,7 +114,6 @@ async function withAgentManagement<T>(
     channel?: string;
     sessionKey?: string;
     channelRequester?: CronAuthenticatedChannelRequester;
-    ownerAuthority?: ReturnType<typeof getCommandOwnerAuthority>;
   } = {},
 ): Promise<T> {
   const callerSessionKey = options.sessionKey ?? sessionKey;
@@ -130,16 +136,7 @@ async function withAgentManagement<T>(
       createCronCreatorAuthorityCapability(
         runId,
         options.origin ?? { kind: "unknown" },
-        {
-          source: "channel-owner",
-          isCurrent:
-            options.ownerAuthority?.isCurrent ??
-            (() =>
-              isConfiguredCommandOwner(getRuntimeConfig(), {
-                channel,
-                senderId: "owner-1",
-              })),
-        },
+        { source: "channel-owner" },
         undefined,
         options.channelRequester,
       ),
@@ -311,6 +308,9 @@ it.each([
 it.each(["telegram", "discord", "slack"] as const)(
   "records a %s owner's origin when creating a job within the visible tool cap",
   async (channel) => {
+    // Use the fixture's channel registry without scanning unrelated bundled
+    // providers during tool construction inside the trigger deadline.
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     await persistAuthProfileBatch({
       stateDir: expectDefined(stateDir, "test state"),
       profiles: [
@@ -333,7 +333,6 @@ it.each(["telegram", "discord", "slack"] as const)(
       ingressInput(message, { identity: { authentication: "verified" } }),
     );
     const ingressContext = host.buildContext({ ...message, channelIngress });
-    const ownerAuthority = expectDefined(getCommandOwnerAuthority(ingressContext), "host owner");
     const channelRequester = expectDefined(
       resolveReplyCronChannelRequester(ingressContext, {
         channel,
@@ -383,7 +382,6 @@ it.each(["telegram", "discord", "slack"] as const)(
         channel,
         sessionKey: parentSessionKey,
         channelRequester,
-        ownerAuthority,
       },
     );
     host.retire();
@@ -407,6 +405,7 @@ it.each(["telegram", "discord", "slack"] as const)(
         agentId: "main",
         sessionKey: parentSessionKey,
         context,
+        purpose: "notice",
       });
       const prepared = await prepareSessionEventTargetForHost(target);
       const event = buildSessionEventContext({
@@ -477,7 +476,6 @@ it.each(["telegram", "discord", "slack"] as const)(
           abortSignal: new AbortController().signal,
           deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent: () => {} },
         });
-      // Execute from the reloaded job, with no manual provenance reconstruction.
       try {
         const result = await evaluate();
         expect(result, JSON.stringify(result)).toMatchObject({ kind: "evaluated", fire: false });
@@ -611,7 +609,6 @@ it.each([
         scheduledToolPolicy: accountPolicy,
       });
       if (definition === "erased policy") {
-        // Canonical legacy state retained the tool cap without a scheduled policy.
         delete dormant.scheduledToolPolicy;
         await saveCronStore(storePath, store);
         expect((await readJob()).scheduledToolPolicy).toBeUndefined();

@@ -1,5 +1,5 @@
 import { readAcpSessionCommand } from "../acp/runtime/session-meta-read.worker.js";
-import { getRegistryWorktreeInDatabase } from "../agents/worktrees/registry-read.kernel.js";
+import { getRegistryWorktreesInDatabase } from "../agents/worktrees/registry-read.kernel.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
 import type { OpenClawStateReadCommand } from "./openclaw-state-read.types.js";
@@ -17,6 +17,11 @@ export function readSessionRowsSharedFacts(
     if (acp.type !== "acpSessions.metadata") {
       throw new Error("Unexpected ACP session metadata cohort");
     }
+    const worktrees = getRegistryWorktreesInDatabase(
+      db,
+      command.entries.flatMap((entry) => (entry.worktreeId ? [entry.worktreeId] : [])),
+    );
+    let worktreeIndex = 0;
     let acpIndex = 0;
     return {
       type: command.type,
@@ -25,9 +30,7 @@ export function readSessionRowsSharedFacts(
           ? findSessionRepositoryWorkspaceInDatabase(db, entry.repositoryWorkspace)
           : undefined;
         return {
-          ...(entry.worktreeId
-            ? { worktree: getRegistryWorktreeInDatabase(db, entry.worktreeId) ?? null }
-            : {}),
+          ...(entry.worktreeId ? { worktree: worktrees[worktreeIndex++] ?? null } : {}),
           ...(entry.acp ? { acp: acp.rows[acpIndex++] ?? null } : {}),
           ...(entry.repositoryWorkspace
             ? {

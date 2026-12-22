@@ -105,7 +105,6 @@ function stringListIssue(
   return index < 0 ? undefined : { kind: "entry", index };
 }
 
-/** Executes primitive checks; callers retain their explicit first/all diagnostic schedule. */
 export function createOrderedPolicyShape(value: unknown, context: PolicyShapeContext) {
   const paths = (path: string) => {
     const parts = path === "" ? [] : path.split(".");

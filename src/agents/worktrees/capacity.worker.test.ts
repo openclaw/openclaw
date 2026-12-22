@@ -121,7 +121,6 @@ it.for(["parent", "child"] as const)(
         const capacity = createWorktreeDiskAdmission({
           env: f.env,
           workerAuthority: guard.workerAuthority,
-          // Exercise the worker commit grant; native filesystem admission is covered separately.
           assertCurrent: () => {},
         });
         try {
@@ -192,9 +191,14 @@ it.for(["pending bytes", "stronger reserve"] as const)(
       createWorktreeCapacityStatfs(stats, available),
     );
     await withWorktreeMutationLease({ env: f.env, id: "planning" }, async (planning) => {
+      // Zero-byte admission records a debt row only for an owner that already reserved.
+      await reserve(planning, f.root, 1);
       await reserve(planning, f.root, 0);
       const [empty] = f.debts();
       await withWorktreeMutationLease({ env: f.env, id: "blocking" }, async (writer) => {
+        if (blocking === "stronger reserve") {
+          await reserve(writer, f.root, 1, false);
+        }
         await reserve(writer, f.root, blocking === "pending bytes" ? 1024 ** 2 : 0, false);
         const held = f.debts().find((row) => row.lease_key !== empty?.lease_key);
         available = blocking === "pending bytes" ? 4 * GiB : 2 * GiB;
@@ -219,7 +223,6 @@ it.each([true, false])(
     await withWorktreeMutationLease({ env: f.env, id: "abandoned" }, async (guard) => {
       await reserve(guard, f.root);
       const [held] = f.debts();
-      // Keep the production owner's recorded namespace; only its PID has exited.
       runOpenClawStateWriteTransaction(
         ({ db }) => {
           executeSqliteQuerySync(

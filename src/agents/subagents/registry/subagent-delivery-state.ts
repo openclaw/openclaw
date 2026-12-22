@@ -13,6 +13,11 @@ import type {
   SubagentRunMaintenanceRecord,
   SubagentRunRecord,
 } from "./subagent-registry.types.js";
+import {
+  hasPendingRequesterTurnResult,
+  isSubagentPausedByYield,
+} from "./subagent-requester-turn-custody.js";
+import { getSubagentRunRuntimeKey } from "./subagent-run-generation.js";
 
 export function resetRequesterSettleWakeRetry(
   wake?: RequesterSettleWakeState,
@@ -27,10 +32,9 @@ export function resetRequesterSettleWakeRetry(
   };
 }
 
-/** A pause uses the existing retry owner, but never consumes the completion cohort. */
 export function consumeSubagentPauseNotice(entry: SubagentRunRecord): boolean {
   const wake = entry.requesterSettleWake;
-  if (entry.pauseReason !== "sessions_yield" || !wake?.pauseNotice) {
+  if (!isSubagentPausedByYield(entry) || !wake?.pauseNotice) {
     return false;
   }
   const { pauseNotice: _notice, ...completionWake } = wake;
@@ -81,9 +85,12 @@ export function projectSubagentRunForSessionList(entry: SubagentRunRecord): Suba
 }
 
 export function shouldPreserveSubagentForMaintenance(entry: SubagentRunMaintenanceRecord): boolean {
-  if (entry.killReconciliation || entry.killIntent || entry.requesterSettleWake) {
-    // Requester settlement still reads child policy after child cleanup has completed.
-    // Reconciliation tombstones own provider results until completion or cancellation settles.
+  if (
+    entry.killReconciliation ||
+    entry.killIntent ||
+    entry.requesterSettleWake ||
+    (entry.lateExecCompletion && !entry.lateExecCompletion.settled)
+  ) {
     return true;
   }
   if (typeof entry.cleanupCompletedAt === "number") {
@@ -97,7 +104,6 @@ export function shouldPreserveSubagentForMaintenance(entry: SubagentRunMaintenan
   );
 }
 
-/** Copy only protection facts; live memory retains its existing, unnormalized semantics. */
 export function projectSubagentRunForMaintenance(
   entry: SubagentRunRecord,
 ): SubagentRunMaintenanceRecord {
@@ -111,6 +117,7 @@ export function projectSubagentRunForMaintenance(
     requesterSettleWake: entry.requesterSettleWake
       ? { status: entry.requesterSettleWake.status }
       : undefined,
+    lateExecCompletion: entry.lateExecCompletion && { settled: entry.lateExecCompletion.settled },
     expectsCompletionMessage: entry.expectsCompletionMessage,
     killIntent: entry.killIntent ? { ...entry.killIntent } : entry.killIntent,
     killReconciliation: entry.killReconciliation
@@ -129,8 +136,19 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
   entry.requesterTurnRunId = requesterTurnRunId;
   entry.requesterTurnYielded =
     requesterTurnRunId && entry.requesterTurnYielded === true ? true : undefined;
-  entry.retireAfterRequesterTurn =
-    requesterTurnRunId && entry.retireAfterRequesterTurn === true ? true : undefined;
+  // SAFETY: both fields are optional, read only with `=== true`, and deleted here.
+  const legacy = entry as {
+    retireAfterRequesterTurn?: boolean;
+    requesterSettleWake?: { retireAfterSettle?: boolean };
+  };
+  entry.retireAfterSettle =
+    entry.retireAfterSettle === true ||
+    legacy.retireAfterRequesterTurn === true ||
+    legacy.requesterSettleWake?.retireAfterSettle === true
+      ? true
+      : undefined;
+  delete legacy.retireAfterRequesterTurn;
+  delete legacy.requesterSettleWake?.retireAfterSettle;
   entry.generation = asPositiveSafeInteger(entry.generation);
   entry.deleteCleanupDispatchedAt = Number.isFinite(entry.deleteCleanupDispatchedAt)
     ? entry.deleteCleanupDispatchedAt
@@ -178,17 +196,12 @@ export function normalizeSubagentRunState(entry: SubagentRunRecord): SubagentRun
       suppressTaskDelivery: killIntent.suppressTaskDelivery === true ? true : undefined,
     };
   }
-  // Only the durable session queue can retain in-progress delivery across restart.
   if (entry.delivery?.status === "in_progress" && !entry.delivery.queueId) {
     entry.delivery = { ...entry.delivery, status: "pending" };
   }
-  // cleanupHandled is an in-process lock; after restart, unfinished cleanup must
-  // retry unless durable cleanup completion was recorded.
-  if (
-    entry.cleanupHandled === true &&
-    typeof entry.cleanupCompletedAt !== "number" &&
-    entry.delivery?.status !== "discarded"
-  ) {
+  if (isTerminalDiscardedSubagentRun(entry)) {
+    disarmDiscardedRun(entry);
+  } else if (entry.cleanupHandled === true && typeof entry.cleanupCompletedAt !== "number") {
     entry.cleanupHandled = false;
   }
   return entry;
@@ -228,12 +241,51 @@ export function recordRequesterDelivery(
   }
 }
 
-/** A result committed to the requester transcript is never replayed. */
+type WatchdogWork = {
+  marker?: Promise<SubagentRunRecord | undefined>;
+  links: Set<string>;
+};
+
+const pendingWatchdogWork = new WeakMap<object, WatchdogWork>();
+
+export function watchdogWorkFor(entry: SubagentRunRecord): WatchdogWork {
+  const owner = getSubagentRunRuntimeKey(entry);
+  let work = pendingWatchdogWork.get(owner);
+  if (!work) {
+    work = { links: new Set() };
+    pendingWatchdogWork.set(owner, work);
+  }
+  return work;
+}
+
+export function pendingLateExecRunId(entry: SubagentRunRecord): string | undefined {
+  const correction = entry.lateExecCompletion;
+  if (correction) {
+    return correction.settled ? undefined : correction.runId;
+  }
+  return pendingWatchdogWork.get(getSubagentRunRuntimeKey(entry))?.links.values().next().value;
+}
+
+export function cancelLateExecCompletion(
+  entry: SubagentRunRecord,
+  owner: SubagentRunRecord,
+): boolean {
+  const runId = pendingLateExecRunId(owner);
+  if (!runId) {
+    return false;
+  }
+  if (entry.lateExecCompletion?.pendingMessage && hasConsumedRequesterInput(entry)) {
+    entry.suppressCompletionDelivery = true;
+  } else {
+    entry.lateExecCompletion = { runId, settled: true };
+  }
+  return true;
+}
+
 export function hasConsumedRequesterInput(entry: SubagentRunRecord): boolean {
   return entry.delivery?.requesterDelivery?.state === "consumed";
 }
 
-/** A result committed to the requester transcript is delivered, whatever the turn did next. */
 export function resolveRequesterDeliveryOutcome(
   entries: readonly SubagentRunRecord[],
   outcome: SubagentAnnounceDeliveryResult,
@@ -251,21 +303,24 @@ export function recordRequesterHandoff(entry: SubagentRunRecord, blockingRunId?:
   });
 }
 
+export function isTerminalDiscardedSubagentRun(
+  entry: Pick<SubagentRunRecord, "execution" | "delivery">,
+) {
+  return entry.execution?.status === "terminal" && entry.delivery?.status === "discarded";
+}
+
 export function isDeliveryTerminalForRequesterSettle(
-  entry: Pick<SubagentRunRecord, "delivery" | "pauseReason">,
+  entry: Pick<SubagentRunRecord, "execution" | "delivery" | "pauseReason" | "requesterSettleWake">,
 ): boolean {
   return (
     entry.delivery?.status === "delivered" ||
-    (entry.delivery?.status === "not_required" && entry.pauseReason !== "sessions_yield") ||
-    entry.delivery?.status === "discarded" ||
-    entry.delivery?.disposition === "delivered"
+    (entry.delivery?.status === "not_required" && !isSubagentPausedByYield(entry)) ||
+    isTerminalDiscardedSubagentRun(entry) ||
+    entry.delivery?.disposition === "delivered" ||
+    entry.requesterSettleWake?.afterRequesterYield === true
   );
 }
 
-/**
- * Older builds parked undelivered results as suspended or failed; nothing writes either now.
- * The sweeper settles each one into requester history once.
- */
 export function isDeliverySuspended(
   entry: Pick<SubagentRunRecord, "delivery" | "expectsCompletionMessage">,
 ): boolean {
@@ -275,25 +330,45 @@ export function isDeliverySuspended(
   );
 }
 
+type SubagentDeliverySuppressionFacts = Pick<
+  SubagentRunRecord,
+  "suppressCompletionDelivery" | "killIntent" | "killReconciliation"
+>;
+
+export function isSubagentDeliveryClosed(
+  entry: SubagentDeliverySuppressionFacts | null | undefined,
+) {
+  return (
+    entry?.suppressCompletionDelivery === true ||
+    entry?.killReconciliation?.suppressTaskDelivery === true
+  );
+}
+
+export function hasPendingRequesterDelivery(entry: SubagentRunRecord): boolean {
+  return (
+    entry.expectsCompletionMessage !== false &&
+    !isSubagentDeliveryClosed(entry) &&
+    !hasConsumedRequesterInput(entry) &&
+    entry.delivery?.queueId === undefined &&
+    entry.delivery?.disposition !== "delivered" &&
+    ["pending", "in_progress", "failed", "suspended"].includes(entry.delivery?.status ?? "pending")
+  );
+}
+
+export function isSubagentDeliveryWithheld(entry: SubagentDeliverySuppressionFacts) {
+  return isSubagentDeliveryClosed(entry) || entry.killIntent?.suppressTaskDelivery === true;
+}
+
 export function getDeliveryLastError(entry: SubagentRunRecord): string | undefined {
   const error = entry.delivery?.lastError;
   return typeof error === "string" && error.trim() ? error : undefined;
 }
 
-export const markRequesterSettleWakePending = (
-  entry: SubagentRunRecord,
-  options?: { retireAfterSettle?: boolean },
-) => {
-  const existing = entry.requesterSettleWake;
-  entry.requesterSettleWake = {
-    ...existing,
-    status: existing?.status ?? "pending",
-    attemptCount: existing?.attemptCount ?? 0,
-    ...(existing?.retireAfterSettle === true || options?.retireAfterSettle === true
-      ? { retireAfterSettle: true }
-      : {}),
-  } satisfies RequesterSettleWakeState;
-};
+export function disarmDiscardedRun(entry: SubagentRunRecord): void {
+  entry.pauseReason = undefined;
+  entry.waitForMessage = undefined;
+  completeRequesterSettleWakeState(entry);
+}
 
 export const clearSubagentPendingDelivery = (entry: SubagentRunRecord) => {
   const delivery = ensureDeliveryState(entry);
@@ -334,37 +409,31 @@ export const loadPendingFinalDeliveryPayload = (
     spawnMode: entry.delivery?.payload?.spawnMode ?? entry.spawnMode,
     wakeOnDescendantSettle:
       entry.delivery?.payload?.wakeOnDescendantSettle ?? entry.wakeOnDescendantSettle,
-    // Completion is the terminal-reply owner; a retry payload can predate its final receipt.
     terminalReply: entry.completion?.terminalReply ?? entry.delivery?.payload?.terminalReply,
   };
 };
 
 export function transitionRequesterSettleWakeState(
   entry: SubagentRunRecord,
-  state: Omit<RequesterSettleWakeState, "retireAfterSettle">,
+  state: RequesterSettleWakeState,
 ): void {
   entry.requesterSettleWake = {
     ...state,
     ...(entry.requesterSettleWake?.progressOperationId
       ? { progressOperationId: entry.requesterSettleWake.progressOperationId }
       : {}),
-    ...(entry.requesterSettleWake?.retireAfterSettle === true ? { retireAfterSettle: true } : {}),
   };
 }
 
+export function isSubagentRetirementSettled(entry: SubagentRunRecord): boolean {
+  return (
+    entry.retireAfterSettle === true &&
+    entry.requesterSettleWake === undefined &&
+    !hasPendingRequesterTurnResult(entry)
+  );
+}
+
 export function completeRequesterSettleWakeState(entry: SubagentRunRecord): boolean {
-  let retire = false;
-  if (entry.pauseReason !== "sessions_yield") {
-    if (entry.requesterTurnRunId && entry.expectsCompletionMessage === true) {
-      entry.retireAfterRequesterTurn =
-        entry.retireAfterRequesterTurn === true ||
-        entry.requesterSettleWake?.retireAfterSettle === true
-          ? true
-          : undefined;
-    } else {
-      retire = entry.requesterSettleWake?.retireAfterSettle === true;
-    }
-  }
   entry.requesterSettleWake = undefined;
-  return retire;
+  return !isSubagentPausedByYield(entry) && isSubagentRetirementSettled(entry);
 }

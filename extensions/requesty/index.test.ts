@@ -1,11 +1,15 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Context, Model } from "openclaw/plugin-sdk/llm";
-import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
+import {
+  registerSingleProviderPlugin,
+  resolveProviderPluginChoice,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expectPassthroughReplayPolicy } from "openclaw/plugin-sdk/provider-test-contracts";
 import { buildOpenAICompletionsParams } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { getStaticRequestyModelCatalog, projectRequestyModels } from "./api.js";
 import plugin from "./index.js";
+import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 function toRequestyModel(
   definition: ReturnType<typeof getStaticRequestyModelCatalog>[number],
@@ -27,6 +31,38 @@ function buildRequestyPayload(model: Model<"openai-completions">, reasoning: str
 }
 
 describe("requesty provider plugin", () => {
+  it("offers browser sign-in next to the API key and keeps the key as the default", async () => {
+    const provider = await registerSingleProviderPlugin(plugin);
+    const authFields = [
+      "provider",
+      "method",
+      "choiceId",
+      "choiceLabel",
+      "choiceHint",
+      "groupId",
+      "groupLabel",
+      "groupHint",
+    ] as const;
+    const selectChoice = (choice: Partial<Record<(typeof authFields)[number], unknown>>) =>
+      Object.fromEntries(authFields.map((key) => [key, choice[key]]));
+
+    expect(
+      provider.auth.map((method) =>
+        selectChoice({ ...method.wizard, provider: provider.id, method: method.id }),
+      ),
+    ).toEqual(manifest.providerAuthChoices.map(selectChoice));
+    expect(provider.auth.map((method) => [method.id, method.kind])).toEqual([
+      ["api-key", "api_key"],
+      ["oauth", "oauth"],
+    ]);
+    expect(
+      resolveProviderPluginChoice({ providers: [provider], choice: "requesty" })?.method.id,
+    ).toBe("api-key");
+    expect(
+      resolveProviderPluginChoice({ providers: [provider], choice: "requesty-oauth" })?.method.id,
+    ).toBe("oauth");
+  });
+
   it("sends thinking levels as reasoning_effort despite the router's custom base URL", () => {
     const staticModel = toRequestyModel(getStaticRequestyModelCatalog()[0]!);
     expect(buildRequestyPayload(staticModel, "high")).toHaveProperty("reasoning_effort", "high");

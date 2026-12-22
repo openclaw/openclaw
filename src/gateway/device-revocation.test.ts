@@ -14,7 +14,7 @@ import {
 
 const device = { deviceId: "device", role: "operator" };
 const live = () => true;
-const makeSource = (isCurrent = live, release = () => {}) => ({
+const makeSource = (isCurrent: () => boolean, release: () => void) => ({
   isCurrent,
   subscribe: () => release,
 });

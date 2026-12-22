@@ -11,7 +11,6 @@ import { MODEL_SELECTION_LOCKED_MESSAGE } from "../sessions/model-overrides.js";
 import { readSessionStore, writeSessionStoreSeed } from "./agent-session.test-support.js";
 import { agentCommand } from "./agent.js";
 
-/** Registers agent-command cases for model overrides already saved on a session. */
 export function registerAgentStoredOverrideTests({
   withTempHome,
   mockConfig,
@@ -259,7 +258,6 @@ export function registerAgentStoredOverrideTests({
       await writeSessionStoreSeed(store, {
         [sessionKey]: { sessionId: "replace-mode-override", ...userPick },
       });
-      // Replace mode supplies no plugin catalog; both routes exist only as configured models.
       const cfg = mockConfig(home, store, {
         model: { primary: "clawrouter/anthropic/claude-opus-5-5" },
       });
@@ -282,6 +280,41 @@ export function registerAgentStoredOverrideTests({
     });
   });
 
+  it("runs a subagent-settle turn on the model the session inherits from its parent", async () => {
+    await withTempHome(async (home) => {
+      const store = path.join(home, "sessions.json");
+      const parentKey = "agent:main:dashboard:inherit-parent";
+      const sessionKey = "agent:main:dashboard:inherit-child";
+      await writeSessionStoreSeed(store, {
+        [parentKey]: {
+          sessionId: "inherit-parent",
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-5-5",
+          modelOverrideSource: "user",
+          modelOverrideRouteResolution: "resolved",
+        },
+        [sessionKey]: { sessionId: "inherit-child", parentSessionKey: parentKey },
+      });
+      mockConfig(home, store, {
+        model: { primary: "clawrouter/anthropic/claude-opus-5-5" },
+      });
+      mockModelCatalogOnce([
+        { provider: "clawrouter", id: "anthropic/claude-opus-5-5", name: "Opus" },
+        { provider: "anthropic", id: "claude-opus-5-5", name: "Opus" },
+      ]);
+
+      await runCommand({
+        sessionKey,
+        inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      });
+
+      expectLastRunProviderModel("anthropic", "claude-opus-5-5");
+      const entry = readSessionStore<SessionEntry>(store)[sessionKey];
+      expect(entry?.providerOverride).toBeUndefined();
+      expect(entry?.modelOverride).toBeUndefined();
+    });
+  });
+
   it.each([
     {
       name: "keeps a cataloged direct pick",
@@ -301,7 +334,6 @@ export function registerAgentStoredOverrideTests({
     await withTempHome(async (home) => {
       const store = path.join(home, "sessions.json");
       const sessionKey = "agent:main:subagent:pre-upgrade-override";
-      // Entry shape written by v2026.10.6 for a user pick next to a wrapped default.
       await writeSessionStoreSeed(store, {
         [sessionKey]: {
           sessionId: "pre-upgrade-override",

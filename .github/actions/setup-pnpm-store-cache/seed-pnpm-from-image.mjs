@@ -53,6 +53,7 @@ if (
     if (seedNative) {
       archives.push([`exe.linux-${process.arch}-${version}.tgz`, nativeHash]);
     }
+    const storeHits = new Set();
     let valid = true;
     for (const [name, hash] of archives) {
       const destination = join(staging, name);
@@ -73,6 +74,9 @@ if (
         }
         if (await authentic()) {
           console.error(`Restored pinned pnpm archive ${name} from ${root}`);
+          if (root === cachedArchives) {
+            storeHits.add(name);
+          }
           restored = true;
           break;
         }
@@ -156,11 +160,13 @@ if (
           hash: `sha512.${wrapperHash}`,
         }),
       );
-      if (cachedArchives) {
+      if (cachedArchives && storeHits.size < archives.length) {
         try {
           await mkdir(cachedArchives, { recursive: true });
           for (const [name] of archives) {
-            await copyFile(join(staging, name), join(cachedArchives, name));
+            if (!storeHits.has(name)) {
+              await copyFile(join(staging, name), join(cachedArchives, name));
+            }
           }
         } catch (error) {
           console.error(`::warning::Cannot cache authenticated pnpm archives: ${error.code}`);

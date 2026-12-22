@@ -1,8 +1,3 @@
-/** Synthetic fixture only; run with --expose-gc --import ./scripts/tsx.mjs.
- * Five alternating pairs after warmup. --control uses baseline in both arms.
- * --allocation samples host allocations separately from uninstrumented timing.
- * The baseline generic sweep is absent work, not a competing implementation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -17,13 +12,17 @@ const { values } = parseArgs({
   options: {
     root: { type: "string" },
     baseline: { type: "string" },
+    "baseline-rows": { type: "string" },
+    "baseline-sweep": { type: "string" },
     output: { type: "string" },
     control: { type: "boolean" },
     allocation: { type: "boolean" },
     operations: { type: "string", default: "100" },
   },
 });
-assert(values.root && values.baseline && values.output && global.gc);
+const baselineRows = values["baseline-rows"];
+assert(values.root && (values.baseline || baselineRows) && values.output && global.gc);
+assert(!baselineRows || (!values.baseline && !values["baseline-sweep"]));
 assert(!existsSync(values.output), "Refusing to overwrite evidence");
 const root = path.resolve(values.root);
 const fixture = JSON.parse(readFileSync(path.join(root, "fixture.json"), "utf8"));
@@ -43,23 +42,57 @@ const cfg = JSON.parse(readFileSync(path.join(root, "openclaw.json"), "utf8"));
 const { setRuntimeConfigSnapshot } = await import(sourceUrl("src/config/runtime-snapshot.ts"));
 setRuntimeConfigSnapshot(cfg);
 const canonical = sourceUrl("src/agents/tools/sessions-yield-tool.ts");
-const sources = [readFileSync(values.baseline, "utf8"), readFileSync(new URL(canonical), "utf8")];
+const sources = [
+  readFileSync(values.baseline ?? new URL(canonical), "utf8"),
+  readFileSync(new URL(canonical), "utf8"),
+];
 if (values.control) {
   sources[1] = sources[0];
 }
+const sweepUrl = sourceUrl("src/gateway/session-yield-sweep.ts");
+const baselineSweepUrl = `${sweepUrl}?yield-measure=baseline`;
+const baselineSweepSource =
+  values["baseline-sweep"] && readFileSync(values["baseline-sweep"], "utf8");
 const urls = sources.map((_, arm) => `${canonical}?yield-measure=${arm}`);
+const rowScope = sourceUrl("src/gateway/session-row-scope.ts");
+const arms = [`${rowScope}?original`, `${rowScope}?candidate`];
+const rowSources = baselineRows && [
+  readFileSync(baselineRows, "utf8"),
+  readFileSync(new URL(rowScope), "utf8"),
+];
+if (rowSources && values.control) {
+  rowSources[1] = rowSources[0];
+}
 registerHooks({
   load(url, context, next) {
-    const arm = urls.indexOf(url);
-    return arm < 0
+    if (rowSources && url === rowScope) {
+      return {
+        format: "module",
+        shortCircuit: true,
+        source: `
+          export * from "${arms[1]}";
+          import { selectMatchingSessionRows as before } from "${arms[0]}";
+          import { selectMatchingSessionRows as after } from "${arms[1]}";
+          export let selectMatchingSessionRows = before;
+          export function selectArm(arm) { selectMatchingSessionRows = arm ? after : before; }
+        `,
+      };
+    }
+    const source =
+      url === baselineSweepUrl
+        ? baselineSweepSource
+        : (rowSources?.[arms.indexOf(url)] ?? sources[urls.indexOf(url)]);
+    return typeof source !== "string"
       ? next(url, context)
       : {
           format: "module",
           shortCircuit: true,
-          source: stripTypeScriptTypes(sources[arm], { sourceUrl: url }),
+          source: stripTypeScriptTypes(source, { sourceUrl: url }),
         };
   },
 });
+const selectArm = rowSources && (await import(rowScope)).selectArm;
+assert(!rowSources || typeof selectArm === "function");
 const { createRequesterYieldCallback } = await import(
   sourceUrl("src/agents/openclaw-tools.requester-yield.ts")
 );
@@ -69,9 +102,14 @@ const { createSessionRowProjection } = await import(
 const { bindSessionRowProjection } = await import(
   sourceUrl("src/gateway/session-row-projection-access.ts")
 );
-const { sweepUnreachableSessionYields } = await import(
-  sourceUrl("src/gateway/session-yield-sweep.ts")
-);
+const baselineSweep =
+  baselineSweepSource === undefined
+    ? undefined
+    : (await import(baselineSweepUrl)).sweepUnreachableSessionYields;
+const sweeps = [
+  baselineSweep,
+  values.control ? baselineSweep : (await import(sweepUrl)).sweepUnreachableSessionYields,
+];
 const { closeOpenClawAgentDatabasesAsync } = await import(
   sourceUrl("src/state/openclaw-agent-db.ts")
 );
@@ -113,13 +151,16 @@ const sum = (node) => node.selfSize + node.children.reduce((n, child) => n + sum
 try {
   await projection.prepareSelection({ metadataOnly: true, includeCatalog: false });
   assert.equal(projection.selectEntries({ sortBy: null }, true).length, fixture.sessionCount);
-  for (const mode of ["admission", "idle-sweep"]) {
+  for (const mode of selectArm ? ["broad-selection"] : ["admission", "idle-sweep"]) {
     const run = async (arm) => {
-      if (mode === "admission") {
+      if (selectArm) {
+        selectArm(arm);
+        projection.selectEntries({ sortBy: null }, true);
+      } else if (mode === "admission") {
         const result = await tools[arm].execute("synthetic-yield", {});
         assert.equal(result.details.status, "nothing_pending");
-      } else if (arm === 1 && !values.control) {
-        await sweepUnreachableSessionYields(resolveGatewayContext, signal);
+      } else {
+        await sweeps[arm]?.(resolveGatewayContext, signal);
       }
     };
     for (let warm = 0; warm < 20; warm++) {
@@ -148,6 +189,9 @@ try {
         const sampledBytes = values.allocation
           ? sum((await inspector.post("HeapProfiler.stopSampling")).profile.head)
           : undefined;
+        if (selectArm) {
+          assert.equal(selectedRows, operations * fixture.sessionCount);
+        }
         results.push({
           mode,
           pair,
@@ -170,7 +214,9 @@ try {
         node: process.version,
         control: Boolean(values.control),
         allocation: Boolean(values.allocation),
-        sources: sources.map((source) => createHash("sha256").update(source).digest("hex")),
+        sources: (rowSources ?? sources).map((source) =>
+          createHash("sha256").update(source).digest("hex"),
+        ),
         results,
       },
       null,

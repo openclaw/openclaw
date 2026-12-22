@@ -1,6 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { observeCandidateGoalUsage } from "../../agents/embedded-agent-runner/run-entry-goal-usage.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
+import { withSystemEventOwner } from "../../infra/system-event-ownership.js";
+import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { markReplyOperationExecutionStarted } from "../../sessions/session-controller.state.js";
 import { expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import type { GetReplyOptions, ReplyPayload } from "../types.js";
@@ -8,16 +11,21 @@ import type { AgentTurnExecutionResult, AgentTurnParams } from "./agent-runner-e
 import {
   createFollowupTurnTestTurn as createTurn,
   executeFollowupTurnForTest as executeFollowupTurn,
+  executeQueuedFollowupTurnForTest,
   getFollowupTurnTestState,
   resetFollowupTurnTestState,
 } from "./followup-turn-execution.test-support.js";
-import type { AdmittedFollowupTurn } from "./reply-agent-turn-preparation.js";
+import { buildInboundUserContext, formatThreadStarterNote } from "./inbound-meta.js";
+import { createQueueCase } from "./queue.case.test-support.js";
+import { clearFollowupQueue } from "./queue/state.js";
+import { bindQueuedGroupHistory } from "./queue/types.js";
 import {
   REPLY_OPERATION_RUN_STATE,
   type ReplyOperationRunState,
 } from "./reply-operation-run-state.js";
-import { resolveReplyOperationAgentTurn } from "./reply-operation-run-state.test-support.js";
+import type { AdmittedFollowupTurn } from "./reply-turn-admission.types.js";
 import { createMockReplyOperation, createMockTypingController } from "./test-helpers.js";
+import { buildTranscriptFollowupRun } from "./transcript-followup-run.js";
 
 const state = getFollowupTurnTestState();
 function mockExecution(run: (params: AgentTurnParams) => void | Promise<void>) {
@@ -56,8 +64,204 @@ function executeTestTurn(
   });
 }
 
+describe("executeFollowupTurn queue overflow notice", () => {
+  it.each([
+    [
+      "old",
+      [
+        'Dropped 2 queued messages because the session queue was full (drop: old). Latest sender: "Grace".',
+      ],
+    ],
+    ["summarize", []],
+    ["new", []],
+  ] as const)("tells the next queued turn about drop:%s evictions", async (dropPolicy, notices) => {
+    const q = createQueueCase({ mode: "followup", cap: 2, dropPolicy });
+    const sessionKey = `agent:agent:${q.key}`;
+    for (const sender of ["Ada", "Grace", "Linus", "Ana"]) {
+      q.enqueue({ prompt: `private note from ${sender}` }, { sessionKey, senderName: sender });
+    }
+    const session: AdmittedFollowupTurn["session"] = {
+      kind: "session",
+      key: sessionKey,
+      current: () => ({ sessionId: "session", updatedAt: 1 }),
+      publish: () => {},
+    };
+    await executeTestTurn({ turn: createTurn({ session }) });
+    await executeTestTurn({ turn: createTurn({ session }) });
+    const modelContexts = state.execute.mock.calls.map(
+      ([params]) =>
+        (params as AgentTurnParams).followupRun.currentInboundContext?.fragments?.map((fragment) =>
+          fragment.text.replace(/^System: \[[^\]]+\] /, ""),
+        ) ?? [],
+    );
+    expect(modelContexts).toEqual([notices, []]);
+    clearFollowupQueue(q.key, "reset");
+  });
+});
+
 describe("executeFollowupTurn", () => {
-  it("records preflight failure on source receipts without changing newer runner state", async () => {
+  it.each(["edit", "failure", "delete"])("keeps history on queued opener %s", async (action) => {
+    const q = createQueueCase({ mode: "followup", debounceMs: 0 });
+    let body = "Thursday";
+    let rowsAtClose: number | undefined;
+    const entries = [
+      { sender: "Ada", body: "Thursday" },
+      { sender: "Lin", body: "Dock 3" },
+    ];
+    const readBody = vi.fn((entry: (typeof entries)[number]) => {
+      if (entry === entries[1]) {
+        throw new Error("reader unavailable");
+      }
+      return body;
+    });
+    const source = createTurn().queued;
+    source.run.sessionKey = q.key;
+    source.run.sessionId = q.key;
+    const ownBlock = "Thursday\nDock 3";
+    const info = buildInboundUserContext({ ChatType: "group", ThreadLabel: "Port 3000" }).text;
+    const opener = formatThreadStarterNote("Port 3000");
+    source.turnAdoptionLifecycle = {
+      admission: "exclusive",
+      onAdopted: () => {},
+      queuedThreadStarter: {
+        body: "Port 3000",
+        label: "Port 3000",
+        read: async () => {
+          if (action === "delete") {
+            return { body: null, label: "Slack thread #room" };
+          }
+          if (action === "failure") {
+            throw new Error("opener unavailable");
+          }
+          return { body: "Port 4000", label: "Port 4000" };
+        },
+      },
+    };
+    source.currentInboundContext = {
+      text: [info, ownBlock, opener, "Retired goal"].join("\n\n"),
+      fragments: [info, ownBlock, opener].map((text) => ({ kind: "conversation-data", text })),
+      injectedGoalContexts: ["Retired goal"],
+    };
+    bindQueuedGroupHistory(source, {
+      owner: Symbol("history"),
+      key: "history",
+      includesSender: () => true,
+      own: entries.map((entry) => ({
+        senderIds: [entry.sender],
+        line: entry.body,
+        editable: { entry, format: (value: string) => value },
+      })),
+      carried: [{ senderIds: ["Jo"], line: "Earlier note" }],
+      spare: 0,
+      ownBlock,
+      retainQueuedRows: (pending, until) => {
+        until.addEventListener("abort", () => {
+          rowsAtClose = pending().length;
+        });
+        return readBody;
+      },
+    });
+    const execution = createDeferred();
+    try {
+      expect(q.add(source)).toBe(true);
+      q.start((queued) =>
+        executeQueuedFollowupTurnForTest(queued, {
+          runId: "history-followup",
+          admit: true,
+          opts: {
+            onQueuedFollowupAdmitted: async () => {
+              body = "Friday";
+              expect(readBody).not.toHaveBeenCalled();
+              enqueueSystemEvent(
+                "Late notice",
+                withSystemEventOwner({ sessionKey: q.key }, source.run.agentId),
+              );
+            },
+          },
+        }).then(() => execution.resolve(), execution.reject),
+      );
+      await execution.promise;
+      await source.controllerInput!.settlement.promise;
+      expect(state.execute).toHaveBeenCalledOnce();
+      const input = (state.execute.mock.calls[0]![0] as AgentTurnParams).followupRun;
+      expect(readBody.mock.calls.map(([entry]) => entry)).toEqual(entries);
+      expect(rowsAtClose).toBe(0);
+      const context = input.currentInboundContext;
+      expect(context?.text).toMatch(/Earlier note[\s\S]+Friday\nDock 3[\s\S]+Late notice/);
+      const failed = action === "failure";
+      const expected = failed ? "Port 3000" : "Port 4000";
+      for (const view of [context?.text, context?.fragments?.map((f) => f.text).join("\n")]) {
+        expect(view).toContain("Earlier note");
+        if (action === "delete") {
+          expect(view).not.toContain("[Thread starter");
+          expect(view).toContain('"thread_label":"Slack thread #room"');
+        } else {
+          expect(view).toContain(formatThreadStarterNote(expected));
+          expect(view).toContain(`"thread_label":"${expected}"`);
+        }
+        expect(view).not.toContain(failed ? "Port 4000" : "Port 3000");
+      }
+      expect(context?.text).not.toContain("Retired goal");
+    } finally {
+      clearFollowupQueue(q.key, "reset");
+    }
+  });
+
+  it.each([
+    { typingMode: "instant", speaking: false },
+    { typingMode: "instant", speaking: true },
+    { typingMode: "message", speaking: false },
+    { typingMode: "never", speaking: true },
+  ] as const)(
+    "keeps automatic Goal typing text-driven (mode=$typingMode speaking=$speaking)",
+    async ({ typingMode, speaking }) => {
+      const turn = sessionTurn(() => ({
+        sessionId: "session",
+        updatedAt: 1,
+        verboseLevel: "off",
+      }));
+      turn.queued = buildTranscriptFollowupRun(turn.queued, {
+        prompt: "Continue the active goal",
+        sourceTool: "session_goal_continue",
+        expiredSkillAuthoringMessage: "Automatic continuation",
+      });
+      let active = false;
+      const typing = createMockTypingController({
+        startTypingOnText: vi.fn(async () => {
+          active = true;
+        }),
+        isActive: vi.fn(() => active),
+      });
+      mockExecution(async (params) => {
+        await params.typingSignals.signalRunStart();
+        await params.typingSignals.signalExecutionActivity?.();
+        await params.typingSignals.signalToolStart();
+        if (speaking) {
+          await params.typingSignals.signalTextDelta("Visible reply");
+          await params.typingSignals.signalExecutionActivity?.();
+        }
+      });
+      const result = await executeTestTurn({ turn, defaults: { typing, typingMode } });
+      await result.progress.drain();
+      expect(typing.startTypingLoop).not.toHaveBeenCalled();
+      const typed = speaking && typingMode !== "never";
+      expect(typing.startTypingOnText).toHaveBeenCalledTimes(typed ? 1 : 0);
+      expect(typing.refreshTypingTtl).toHaveBeenCalledTimes(typed ? 1 : 0);
+    },
+  );
+
+  it("starts message-mode typing on execution activity for a person's queued turn", async () => {
+    const turn = sessionTurn(() => ({ sessionId: "session", updatedAt: 1, verboseLevel: "off" }));
+    const typing = createMockTypingController();
+    mockExecution(async (params) => {
+      await params.typingSignals.signalExecutionActivity?.();
+    });
+    const result = await executeTestTurn({ turn, defaults: { typing, typingMode: "message" } });
+    await result.progress.drain();
+    expect(typing.startTypingLoop).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps preflight ownership on source receipts without changing newer runner state", async () => {
     const receipts: ReplyOperationRunState[] = [{}, {}];
     const newerReceipt: ReplyOperationRunState = {};
     const turn = createTurn();
@@ -71,8 +275,10 @@ describe("executeFollowupTurn", () => {
       },
     });
 
-    expect(receipts.map(resolveReplyOperationAgentTurn)).toEqual(["failed", "failed"]);
-    expect(resolveReplyOperationAgentTurn(newerReceipt)).toBeUndefined();
+    for (const receipt of receipts) {
+      expect(receipt.agentTurnOwner).toBe(turn.operation);
+    }
+    expect(newerReceipt).toEqual({});
     expect(state.execute).not.toHaveBeenCalled();
   });
 
@@ -348,9 +554,7 @@ describe("executeFollowupTurn", () => {
         await params.opts?.onApprovalEvent?.({ phase: "requested" }),
         await params.opts?.onPatchSummary?.({ phase: "end", modified: ["file.ts"] }),
       ]).toEqual([false, false, true, false, false, false, false]);
-      if (params.shouldEmitToolResult()) {
-        await params.opts?.onToolResult?.({ text: "Generic summary" });
-      }
+      await params.opts?.onToolResult?.({ text: "Generic summary" });
     });
 
     const result = await executeTestTurn({
@@ -534,7 +738,34 @@ describe("executeFollowupTurn lifecycle", () => {
             : { text: "" },
       });
       expect(fail).toHaveBeenCalledWith("run_failed", failure);
-      expect(resolveReplyOperationAgentTurn(receipt)).toBe("failed");
+      expect(receipt.agentTurnOwner).toBe(operation);
+    },
+  );
+
+  it.each([true, false])(
+    "preserves only observed work across the generic followup rejection: %s",
+    async (meteredWorkStarted) => {
+      const failure = new Error("execution failed");
+      const { replyOperation: operation, failMock } = createMockReplyOperation();
+      mockExecution((params) => {
+        if (!params.goalUsage) {
+          throw new Error("missing private settlement target");
+        }
+        observeCandidateGoalUsage(params.goalUsage, {
+          cli: true,
+          runtime: "cli",
+          meteredWorkStarted,
+        });
+        throw failure;
+      });
+      const { execution } = await executeTestTurn({ turn: createTurn({ operation }) });
+      expect(execution.outcome.kind).toBe("rejected");
+      expect(
+        "goalUsageUnavailable" in execution.outcome
+          ? execution.outcome.goalUsageUnavailable
+          : undefined,
+      ).toBe(meteredWorkStarted ? true : undefined);
+      expect(failMock).toHaveBeenCalledWith("run_failed", failure);
     },
   );
 

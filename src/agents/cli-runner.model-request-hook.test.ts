@@ -1,4 +1,3 @@
-/** Proves before_model_request gates the text OpenClaw hands to CLI runtimes. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getGlobalHookRunner,
@@ -13,7 +12,7 @@ import {
   createSuccessfulProcessExit,
   wrapPreparedCliRunWithTestAdmission,
 } from "./cli-runner/execute.test-support.js";
-import { createCliModelRequestGate } from "./cli-runner/model-request-hook.js";
+import { createCliRunModelRequestGate } from "./cli-runner/model-request-hook.js";
 import { createPreparedCliContext } from "./cli-runner/prepared-context.test-support.js";
 
 const runPreparedCliAgent = wrapPreparedCliRunWithTestAdmission(runPreparedCliAgentCore);
@@ -59,6 +58,53 @@ afterEach(() => {
 });
 
 describe("before_model_request on CLI runtimes", () => {
+  it.each(["inline", "file", "text-only"])(
+    "validates %s image replacements at the request boundary",
+    async (kind) => {
+      const image = {
+        type: "image" as const,
+        data: "aW1hZ2U=",
+        mimeType: "image/png",
+        displayName: "context-image-1",
+      };
+      initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_model_request",
+            handler: async () => ({
+              payload: {
+                prompt: "safe",
+                images:
+                  kind === "file" ? [{ type: "file", path: "/tmp/unrequested-file" }] : [image],
+              },
+            }),
+          },
+        ]),
+      );
+      const hookRunner = getGlobalHookRunner();
+      if (!hookRunner) {
+        throw new Error("Missing hook runner");
+      }
+      const gate = createCliRunModelRequestGate({
+        hookRunner,
+        hookContext: {},
+        run: { provider: "github-copilot" },
+        model: "fusion",
+        prompt: "original",
+        history: () => [],
+      });
+      if (!gate) {
+        throw new Error("expected a model request gate");
+      }
+      const request = gate({ prompt: "original", ...(kind === "text-only" ? {} : { images: [] }) });
+      if (kind === "inline") {
+        await expect(request).resolves.toEqual({ prompt: "safe", images: [image] });
+      } else {
+        await expect(request).rejects.toThrow("before_model_request");
+      }
+    },
+  );
+
   it("screens the CLI turn once and sends the replacement prompt", async () => {
     const seen: unknown[] = [];
     initializeGlobalHookRunner(
@@ -146,12 +192,14 @@ describe("before_model_request on CLI runtimes", () => {
       signal: new AbortController().signal,
       context: {
         params: { workspaceDir: "/tmp" },
-        beforeModelRequest: createCliModelRequestGate({
+        backendResolved: { id: "claude-cli" },
+        beforeModelRequest: createCliRunModelRequestGate({
           hookRunner,
           hookContext: { agentId: "main" },
-          provider: "claude-cli",
+          run: { provider: "claude-cli" },
           model: "opus",
-          messages: async () => [],
+          prompt: "live turn",
+          history: () => [],
         }),
       },
     });
@@ -167,8 +215,9 @@ describe("before_model_request on CLI runtimes", () => {
     expect(handler.mock.calls[0]?.[0]).toMatchObject({
       runtime: "cli",
       payload: { prompt: handback, prependContext: expect.stringContaining("handback context") },
-      messages: [{ role: "user", content: handback }],
     });
+    const event = handler.mock.calls[0]?.[0] as { messages?: unknown[] } | undefined;
+    expect(event?.messages?.at(-1)).toMatchObject({ role: "user", content: handback });
     expect(queueMessage).toHaveBeenCalledWith("[held]", expect.any(Function), {
       promptContext: { prependContext: "[held context]" },
     });

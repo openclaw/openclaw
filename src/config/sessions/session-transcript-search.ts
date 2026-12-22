@@ -1,7 +1,5 @@
-// Full-text search over per-agent transcript rows. Appends index themselves
-// inside the accessor's write transactions (session-transcript-index.ts);
-// this module owns the query path and schedules the shared reconcile owner
-// when doctor imports or out-of-band writes leave derived rows behind.
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import {
@@ -15,12 +13,18 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   startSessionTranscriptIndexReconcile,
+  waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
 import { validateSessionTranscriptSearchQuery } from "./session-transcript-search-policy.js";
+import {
+  sessionSearchTiming,
+  startSessionSearchPhase,
+} from "./session-transcript-search-timing.js";
 import type {
   SessionTranscriptSearchParams,
   SessionTranscriptSearchResult,
@@ -29,7 +33,8 @@ import type {
 import { transcriptSearchLane } from "./session-transcript-worker-resources.js";
 import { withSessionHistoryWorkerDatabase } from "./session-transcript-worker-runtime.js";
 
-/** Search committed memory facts or the durable worker; reconciliation remains host-owned. */
+const INDEX_STATUS_BUDGET_MS = 150;
+
 export async function searchSessionTranscripts(
   params: SessionTranscriptSearchParams,
   preparedDatabase?: { agentId: string; path: string },
@@ -85,49 +90,84 @@ export async function searchSessionTranscripts(
     sessionKeys: params.sessionKeys?.slice(),
     ...(filterCandidates ? { filterCandidates: true } : {}),
   };
-  let statusOwnerFailure: { error: unknown } | undefined;
+  let statusOwnerUnavailable = false;
   const readIndexStatus = async (
-    assertCurrent?: () => void,
-    signal?: AbortSignal,
-  ): Promise<boolean> => {
-    signal?.throwIfAborted();
-    assertCurrent?.();
-    let indexing: boolean;
-    try {
-      if (statusOwnerFailure) {
-        throw statusOwnerFailure.error;
-      }
-      indexing = await readSessionTranscriptIndexStatus(options, assertCurrent, signal);
-    } catch {
-      // Writable maintenance failure must not discard an authorized read-only result.
-      signal?.throwIfAborted();
-      assertCurrent?.();
+    assertCurrent: () => void,
+    signal: AbortSignal,
+    searchToken: string | undefined,
+  ) => {
+    if (statusOwnerUnavailable || isSessionTranscriptIndexReconcileRunning(options)) {
       return true;
     }
-    signal?.throwIfAborted();
-    assertCurrent?.();
-    if (indexing) {
+    const finish = startSessionSearchPhase("indexStatusMs");
+    const deadline = AbortSignal.timeout(INDEX_STATUS_BUDGET_MS);
+    const statusSignal = AbortSignal.any([signal, deadline]);
+    let indexing = true;
+    let traversalLimited = false;
+    let reconcileStarted = false;
+    try {
+      indexing = await racePromiseWithAbortSignal(
+        () =>
+          readSessionTranscriptIndexStatus(options, assertCurrent, statusSignal, () => {
+            traversalLimited = true;
+          }),
+        statusSignal,
+      );
+      if (indexing && traversalLimited && searchToken !== undefined) {
+        statusSignal.throwIfAborted();
+        assertCurrent();
+        startSessionTranscriptIndexReconcile(options);
+        reconcileStarted = true;
+        await racePromiseWithAbortSignal(
+          () => waitForSessionTranscriptIndexReconcile(options),
+          statusSignal,
+        );
+        // Hits predate this check. A repair or a concurrent write cannot certify the earlier result.
+        indexing =
+          !isSessionTranscriptIndexReady(scope.path) ||
+          searchToken !== readSqliteDatabaseWriteTokenForPath(scope.path);
+      }
+    } catch {
+      if (!deadline.aborted) {
+        signal.throwIfAborted();
+        assertCurrent();
+        return true;
+      }
+    } finally {
+      finish();
+    }
+    signal.throwIfAborted();
+    assertCurrent();
+    if (indexing && !reconcileStarted) {
       startSessionTranscriptIndexReconcile(options);
     }
     return indexing;
   };
   let execution: OpenClawAgentDatabaseExecution | undefined;
+  const timing = sessionSearchTiming.getStore();
+  const queuedAt = timing ? performance.now() : 0;
+  let dispatchedAt: number | undefined;
   try {
     try {
-      // Retain writer admission while the search checks projection readiness.
       if (supportsOpenClawAgentDatabaseExecution(options)) {
         execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
       }
-    } catch (error) {
-      statusOwnerFailure = { error };
+    } catch {
+      statusOwnerUnavailable = true;
     }
     return await withSessionHistoryWorkerDatabase(
       options,
       async (owner) => {
+        const searchToken = readSqliteDatabaseWriteTokenForPath(scope.path);
         const result = await owner.searchTranscripts(
           request,
-          (signal) => readIndexStatus(owner.assertCurrent, signal),
+          (signal) => readIndexStatus(owner.assertCurrent, signal, searchToken),
           filterCandidates,
+          timing
+            ? () => {
+                dispatchedAt ??= performance.now();
+              }
+            : undefined,
         );
         owner.assertCurrent();
         return {
@@ -147,6 +187,12 @@ export async function searchSessionTranscripts(
     }
     throw error;
   } finally {
+    if (timing) {
+      const finishedAt = performance.now();
+      const admittedAt = dispatchedAt ?? finishedAt;
+      timing.admissionMs = (timing.admissionMs ?? 0) + admittedAt - queuedAt;
+      timing.workerMs = (timing.workerMs ?? 0) + finishedAt - admittedAt;
+    }
     await execution?.release();
   }
 }

@@ -15,6 +15,7 @@ import { isGatewaySecretRefUnavailableError } from "../../gateway/credentials.js
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../../runtime.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
+import { withLiveStateReads } from "../../state/artifact-preserving-state-reads.js";
 import { waitForGatewayDiagnostic } from "../gateway-diagnostic-readiness.js";
 
 export type ChannelsStatusOptions = {
@@ -30,7 +31,6 @@ function redactGatewayUrlSecretsInText(text: string): string {
   });
 }
 
-/** Query gateway channel status, falling back to config-only output when unavailable. */
 export async function channelsStatusCommand(
   opts: ChannelsStatusOptions,
   runtime: RuntimeEnv = defaultRuntime,
@@ -102,13 +102,15 @@ export async function channelsStatusCommand(
       ? formatCliFailureLines({ title: "", error: err }).join("\n")
       : undefined;
     const { renderChannelsStatusFallback } = await import("./status.runtime.js");
-    await renderChannelsStatusFallback({
-      opts: args,
-      runtime,
-      safeError,
-      gatewayAuthUnavailable,
-      expectedErrorOutput,
-      signal,
-    });
+    await withLiveStateReads(() =>
+      renderChannelsStatusFallback({
+        opts: args,
+        runtime,
+        safeError,
+        gatewayAuthUnavailable,
+        expectedErrorOutput,
+        signal,
+      }),
+    );
   }
 }

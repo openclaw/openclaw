@@ -1,5 +1,4 @@
 import { createEffect, createSignal, onSettled } from "solid-js";
-import type { PluginsUninstallResult } from "../../../../packages/gateway-protocol/src/schema/plugins.js";
 import {
   pathForRoute,
   pluginCatalogIdFromPath,
@@ -7,23 +6,28 @@ import {
 } from "../../app-route-paths.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { hasOperatorAdminAccess, hasOperatorReadAccess } from "../../app/operator-access.ts";
-import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import { hasModalSurface, registryFor } from "../../components/overlay-registry.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { GatewayPageBinding, type GatewayPageChange } from "../../lib/gateway-page-binding.ts";
 import { isComposingKeyboardEvent } from "../../lib/ime.ts";
 import type { PluginListResult, PluginMutationResult } from "../../lib/plugins/index.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import { listen } from "../../lib/reactive/listener.ts";
+import { projectOwner } from "../../lib/reactive/projection.ts";
 import { createCredentialPresentation } from "./credential-presentation.ts";
 import { installedPluginDetailTabFromHash } from "./detail-tabs.ts";
+import {
+  pluginDiscoverySearch,
+  pluginDiscoverySelectionFromSearch,
+  type PluginDiscoverySelection,
+} from "./discovery-selection.ts";
 import { createPluginDiscovery } from "./plugin-discovery.ts";
 import { createPluginHelp } from "./plugin-help.ts";
 import { createPluginMcpLogin } from "./plugin-mcp-login.ts";
 import { createPluginPromptLaunch } from "./plugin-prompt-launch.ts";
-import { createPluginPageTargets } from "./plugin-removal-focus.ts";
+import { createPluginPageTargets, takeRemovalFeedback } from "./plugin-removal-focus.ts";
+import { createPluginRemoval } from "./plugin-removal.ts";
 import { pluginRowKey, type PluginRowMessage } from "./plugin-row-message.tsx";
-import { pluginMutationWarnings, createPluginsConsent } from "./plugins-consent.ts";
+import { createPluginsConsent } from "./plugins-consent.ts";
 import { createPluginDetailReads } from "./plugins-detail-reads.ts";
 import {
   createPluginsInventoryRequest,
@@ -37,7 +41,11 @@ import {
   pluginMutationBlockedReason,
   type PluginMutationAction,
 } from "./plugins-page-model.ts";
-import type { PluginsInventoryRead, PluginsRouteData } from "./route-data.ts";
+import {
+  isPluginPromptLink,
+  type PluginsInventoryRead,
+  type PluginsRouteData,
+} from "./route-data.ts";
 import type { PluginSettingsEditorProps } from "./settings-editor.tsx";
 import type { PluginSettingsTab } from "./settings-view.tsx";
 import { createPluginPreview } from "./skill-preview.tsx";
@@ -107,6 +115,7 @@ export function createPluginsPage(options: {
     pathname: () => routeData?.location.pathname,
     accessBlockedReason,
     setMessage,
+    setPageNotice: (pageNotice) => setState({ pageNotice }),
     publish,
   });
   const help = createPluginHelp(context);
@@ -142,6 +151,11 @@ export function createPluginsPage(options: {
   const skillPreview = createPluginPreview(gateway);
   const mcpLogin = createPluginMcpLogin(gateway, {
     getDetail: () => state.detail,
+    list: {
+      accounts: (pluginId) =>
+        state.result?.plugins.find((plugin) => plugin.id === pluginId)?.mcpAuth,
+      refresh: () => refreshCatalog(),
+    },
     getName: (pluginId) => state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name,
     refresh: showDetails,
     setMessage,
@@ -155,6 +169,7 @@ export function createPluginsPage(options: {
     publish,
   );
   let write: Promise<boolean> | undefined;
+  let credentialFeedback: Parameters<typeof runtime.flushFormChanges>[0];
   const patch = (path: Array<string | number>, value: unknown): boolean => {
     if (!canEditConfig()) {
       return false;
@@ -166,7 +181,7 @@ export function createPluginsPage(options: {
       runtime.patchForm(path, value);
     }
     if (state.detail && state.installedDetailTab === "configuration") {
-      write = runtime.flushFormChanges();
+      write = runtime.flushFormChanges(credentialFeedback);
     }
     return true;
   };
@@ -191,16 +206,16 @@ export function createPluginsPage(options: {
         gateway,
         canInspect: hasOperatorAdminAccess(context.gateway.snapshot.hello?.auth ?? null),
         getPresentationLifetime: () => credentialPresentation.lifetime,
-        // Awaited writes and discards can settle before the presentation catches up.
-        get saveError() {
-          return runtime.state.lastError;
-        },
-        onDiscard: () => runtime.discardFormValue(field.path),
-        onCommit: async (path, value) => {
+        onDiscard: (reportFailure) => runtime.discardFormValue(field.path, reportFailure),
+        onCommit: async (path, value, reportFailure) => {
           const previous = write;
-          const accepted = field.onPatch(path, value);
-          // Nested drafts may accept an edit without publishing a complete value.
-          // Only the flush captured by this edit can acknowledge its persistence.
+          credentialFeedback = reportFailure;
+          let accepted: ReturnType<typeof field.onPatch>;
+          try {
+            accepted = field.onPatch(path, value);
+          } finally {
+            credentialFeedback = undefined;
+          }
           return accepted !== false && write && write !== previous ? write : false;
         },
       },
@@ -242,13 +257,13 @@ export function createPluginsPage(options: {
   const catalogTask = createPluginsInventoryRequest(gateway, publish, {
     onComplete: (result, refreshInspection) => {
       replaceResult(result);
-      // Same-plugin tab navigation adopts inventory without replacing its current inspection.
       if (surface === "settings" && (refreshInspection || !details.inspection.receipt())) {
         void showDetails(activeRoutePluginId());
       }
     },
     onError: (error) => {
       setState({ error: formatUiError(error) });
+      consumePromptLink();
       if (surface === "settings" && !details.inspection.receipt()) {
         void showDetails(activeRoutePluginId());
       }
@@ -256,7 +271,6 @@ export function createPluginsPage(options: {
   });
   onSettled(() => {
     let configAutoSaveStatus = runtime.state.configAutoSaveStatus;
-    // Preserve saving-to-saved receipts so plugin edits refresh the catalog even within one render turn.
     return runtime.subscribe(() => {
       const nextStatus = runtime.state.configAutoSaveStatus;
       const completedSave = configAutoSaveStatus === "saving" && nextStatus === "saved";
@@ -269,12 +283,21 @@ export function createPluginsPage(options: {
     });
   });
 
-  // Route changes synchronize the Gateway binding and retire page requests.
+  const routedDiscoverySelection = projectOwner(
+    context.router,
+    (router) => {
+      const location = router.getState().location;
+      return location.pathname === pathForRoute("plugins", context.basePath)
+        ? pluginDiscoverySearch("", pluginDiscoverySelectionFromSearch(location.search))
+        : null;
+    },
+    Object.is,
+  ).read;
+
   createEffect(
-    () => [options.routeData(), options.surface()] as const,
-    ([nextRouteData, nextSurface]) => {
+    () => [options.routeData(), options.surface(), routedDiscoverySelection()] as const,
+    ([nextRouteData, nextSurface, discoverySearch]) => {
       const previous = routeData;
-      // A pending loader has no newly admitted location; keep the accepted page.
       routeData = nextRouteData ?? routeData;
       surface = nextRouteData ? nextSurface : surface;
       gateway.refresh();
@@ -287,12 +310,13 @@ export function createPluginsPage(options: {
           mcpLogin.reset();
         }
         applyRouteData(routeData, previous?.location.pathname !== routeData.location.pathname);
+      } else if (discoverySearch !== null && surface === "discovery" && routeDataConsumed) {
+        void discovery.select(pluginDiscoverySelectionFromSearch(discoverySearch));
       }
       publish();
     },
   );
 
-  // Track live tile identities before synchronizing the shared fetch/cache owners.
   createEffect(
     () => {
       revision();
@@ -323,7 +347,6 @@ export function createPluginsPage(options: {
   });
 
   const handleDocumentKeydown = (event: Event) => {
-    // Overlay owners handle Escape after document capture and restore focus.
     if (
       !(event instanceof KeyboardEvent) ||
       event.key !== "Escape" ||
@@ -355,7 +378,6 @@ export function createPluginsPage(options: {
     if (skillPreview.state) {
       return;
     }
-    // Firefox does not emit blur when a focused input is removed from the document.
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && options.element().contains(focused)) {
       focused.blur();
@@ -365,7 +387,6 @@ export function createPluginsPage(options: {
       event.stopPropagation();
       return;
     }
-    // Settings details bubble to the shell's shared, location-aware parent navigation.
     if (state.detail && surface === "discovery") {
       setState({ detail: null });
       event.stopPropagation();
@@ -421,20 +442,33 @@ export function createPluginsPage(options: {
     }
     if (shouldRefreshAfterChange) {
       const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
-      if (catalogId && !state.detail && !details.catalog.receipt()) {
+      if (catalogId && !isHandoff() && !state.detail && !details.catalog.receipt()) {
         void showCatalogDetail(catalogId);
       }
       void refreshCatalog();
     }
     ensureInitialData();
+    consumePromptLink();
   }
 
   function applyRouteData(data: PluginsRouteData, refreshInventory: boolean) {
+    const feedback = takeRemovalFeedback(context, data.location.pathname);
+    targets.focusNextRemovalHeading(feedback?.trigger ?? null);
+    if (feedback) {
+      setState({ pageNotice: feedback.notice });
+    }
     const inventory = takePluginsInventoryRead(data, gateway);
     routeDataConsumed = true;
     const detailPluginId = surface === "settings" ? activeRoutePluginId() : null;
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
-    // Navigation stays usable before Gateway reads settle, including deep links.
+    if (surface === "discovery" && !catalogId) {
+      const current = context.router.getState().location;
+      discovery.setSelection(
+        pluginDiscoverySelectionFromSearch(
+          current.pathname === data.location.pathname ? current.search : data.location.search,
+        ),
+      );
+    }
     if (surface === "settings" && !detailPluginId) {
       setSettingsTab(
         new URLSearchParams(data.location.search).get("tab") === "advanced"
@@ -450,20 +484,61 @@ export function createPluginsPage(options: {
             : installedPluginDetailTabFromHash(data.location.hash),
       });
     }
+    consumePromptLink();
     if (readAccess === false) {
       return;
     }
     if (surface === "settings" && detailPluginId !== state.detail?.pluginId) {
-      // The inventory completion starts inspection once; selection still retires the old detail now.
       void showDetails(detailPluginId, !refreshInventory);
     }
-    if (catalogId !== state.catalogDetail?.id) {
+    if (!isHandoff() && catalogId !== state.catalogDetail?.id) {
       void showCatalogDetail(catalogId);
     }
     if (inventory) {
       void refreshCatalog(gateway.client, inventory);
     }
     ensureInitialData(refreshInventory && !inventory);
+  }
+
+  function isHandoff() {
+    return surface === "discovery" && isPluginPromptLink(routeData?.location, context.basePath);
+  }
+
+  // A desktop example is a one-shot chat launch. Only load the detail page if
+  // verification, activation or session creation needs the user's attention.
+  let consumedLink: PluginsRouteData["location"] | undefined;
+  function consumePromptLink() {
+    const location = routeData?.location;
+    if (
+      !location ||
+      !isHandoff() ||
+      consumedLink === location ||
+      !(state.result || state.error || readAccess === false) ||
+      !gateway.connected
+    ) {
+      return;
+    }
+    const url = new URL(window.location.href);
+    if (url.pathname !== location.pathname || url.search !== location.search) {
+      return;
+    }
+    consumedLink = location;
+    // Keep the loading route in memory, but never let reload or Back replay
+    // an activation or session creation while its response is pending.
+    url.searchParams.delete("tryPrompt");
+    window.history.replaceState(window.history.state, "", url);
+    void promptLaunch.consumePublishedLink(location, activeRoutePluginId()).finally(() => {
+      const current = context.router.getState().location;
+      if (
+        !active ||
+        consumedLink !== location ||
+        current.pathname !== location.pathname ||
+        current.search !== location.search
+      ) {
+        return;
+      }
+      context.replace("plugins", { ...location, search: url.search });
+    });
   }
 
   function invalidateRequests(invalidateCatalog: boolean, retirePresentation = true) {
@@ -485,8 +560,6 @@ export function createPluginsPage(options: {
   }
 
   function replaceResult(result: PluginListResult | null) {
-    // Uninstall publishes generations before its final result. Keep the selected
-    // view intact until settlement refreshes inventory and retires its detail.
     if (uninstallingSelection()) {
       return;
     }
@@ -495,24 +568,23 @@ export function createPluginsPage(options: {
       result &&
       !result.plugins.some((plugin) => plugin.id === state.detail?.pluginId && plugin.installed)
     ) {
-      // A late removal failure must survive the disappearance of its row.
       setState({
         pageNotice: state.messages[pluginRowKey(state.detail.pluginId)] ?? state.pageNotice,
       });
     }
-    // Route changes reuse artwork; a new Gateway plugin generation retires it.
     if (state.result?.generation === result?.generation) {
       icons.installed.reconcile(result);
     } else {
       icons.installed.reset();
     }
     setState({ result, messages: consent.reconcileInstallMessages(result) });
+    consumePromptLink();
     discovery.inventoryChanged();
-    // Installed identity needs reconciliation; an uninstalled catalog read stays independent.
     const catalogId = surface === "discovery" ? activeRoutePluginId() : null;
     if (
       result &&
       catalogId &&
+      !isHandoff() &&
       (state.detail ||
         state.catalogDetail?.result?.plugin.local.installed ||
         (!state.catalogDetail?.result && !details.catalog.receipt()) ||
@@ -544,13 +616,9 @@ export function createPluginsPage(options: {
     if (readAccess === false) {
       return;
     }
-    // Category navigation needs neither installed inventory nor catalog cards.
-    // Start it as soon as this discovery page has a connection, even while the
-    // installed inventory request is pending.
     if (surface === "discovery" && !activeRoutePluginId()) {
       void discovery.ensureCategories();
     }
-    // The route admits location before the page starts its reads.
     if (!routeDataConsumed || !gateway.connected || !gateway.client) {
       return;
     }
@@ -561,7 +629,6 @@ export function createPluginsPage(options: {
         ? params.get("view") === "settings" || hash === "#configuration"
         : surface === "settings" && params.get("tab") === "advanced";
       if (needsSchema) {
-        // Inventory and overview need no editor; configuration owns these independent reads.
         void context.runtimeConfig.ensureLoaded();
         void context.runtimeConfig.ensureSchemaLoaded();
       }
@@ -579,7 +646,6 @@ export function createPluginsPage(options: {
       return;
     }
     setState({ error: null });
-    // Browsing carries its own local facts; inventory authority only gates mutations.
     if (surface === "discovery" && !activeRoutePluginId()) {
       void discovery.refresh();
     }
@@ -622,8 +688,6 @@ export function createPluginsPage(options: {
     }
     setState({ busy: next });
     if (uninstallChanged && state.detail && key === pluginRowKey(state.detail.pluginId)) {
-      // Retire reads admitted before removal. A failed uninstall refreshes the
-      // surviving plugin; success clears its detail before refreshing inventory.
       if (value === "uninstall") {
         setState({
           catalogDetail: state.catalogDetail ? { ...state.catalogDetail } : null,
@@ -654,55 +718,45 @@ export function createPluginsPage(options: {
     }
   }
 
-  function closeCatalogDetail() {
-    setState({ catalogDetail: null, detail: null });
-    context.navigate("plugins", { pathname: pathForRoute("plugins", context.basePath) });
+  function discoveryListLocation(selection: PluginDiscoverySelection = discovery.read()) {
+    const current = context.router.getState().location;
+    const pathname = pathForRoute("plugins", context.basePath);
+    return {
+      pathname,
+      search: pluginDiscoverySearch(current.pathname === pathname ? current.search : "", selection),
+    };
   }
 
-  async function uninstall(pluginId: string, rowKey: string): Promise<void> {
-    const name = state.result?.plugins.find((plugin) => plugin.id === pluginId)?.name ?? pluginId;
-    const trigger = options.element().contains(document.activeElement)
-      ? document.activeElement
-      : null;
-    await consent.runMutation(
-      rowKey,
-      (client) => client.request<PluginsUninstallResult>("plugins.uninstall", { pluginId }),
-      async (result, refreshError, client, isLatest) => {
-        if (state.detail?.pluginId === pluginId) {
-          setState({ detail: null });
-        }
-        // Removal hides its row; any remaining warning belongs to the page.
-        if (isLatest()) {
-          setState({ pageNotice: pluginMutationWarnings(result, refreshError) });
-          const routePluginId = activeRoutePluginId();
-          if (routePluginId === pluginId) {
-            context.replace("plugin-settings", {
-              pathname: pathForRoute("plugin-settings", context.basePath),
-            });
-          }
-        }
-        await refreshCatalog(client);
-        const detailRead = surface === "discovery" && details.catalog.receipt();
-        if (detailRead) {
-          // The inventory refresh starts a separate catalog read. Its heading must exist first.
-          await detailRead.result.catch(() => {});
-        }
-        if (isLatest() && (!detailRead || details.catalog.receipt() === detailRead)) {
-          onSettled(() => targets.focusAfterRemoval(trigger));
-        }
-      },
-      {
-        action: "uninstall",
-        confirm: () =>
-          showConfirmDialog({
-            title: t("pluginsPage.removeConfirmTitle", { name }),
-            message: t("pluginsPage.removeConfirmMessage"),
-            confirmLabel: t("pluginsPage.remove"),
-            danger: true,
-          }),
-      },
-    );
+  function selectDiscovery(selection: PluginDiscoverySelection) {
+    context.navigate("plugins", discoveryListLocation(selection));
   }
+
+  function updateDiscoveryQuery(query: string) {
+    discovery.updateQuery(query);
+    const location = discoveryListLocation();
+    if (location.search !== context.router.getState().location.search) {
+      context.replace("plugins", location);
+    }
+  }
+
+  function closeCatalogDetail() {
+    setState({ catalogDetail: null, detail: null });
+    context.navigate("plugins", discoveryListLocation());
+  }
+
+  const uninstall = createPluginRemoval({
+    context,
+    state,
+    setState,
+    gateway,
+    consent,
+    details,
+    targets,
+    refreshCatalog,
+    activeRoutePluginId,
+    surface: () => surface,
+    element: options.element,
+  });
   return {
     read,
     presentedEnabled: mutationPresentation.enabled,
@@ -747,6 +801,9 @@ export function createPluginsPage(options: {
     installCatalogEntry: consent.installCatalogEntry,
     recommendedPrompts: promptLaunch,
     closeCatalogDetail,
+    discoveryListLocation,
+    selectDiscovery,
+    updateDiscoveryQuery,
     uninstall,
     reloadConfig(this: void) {
       pluginConfigEditPending = false;

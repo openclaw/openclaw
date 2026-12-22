@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import { SESSION_VISIBILITY_VALUES } from "../../../../../packages/gateway-protocol/src/schema/sessions-sharing-constants.js";
 import type { SessionMemberPermissionLevel } from "../../../../../packages/gateway-protocol/src/schema/sessions-sharing.js";
+import { foldSearchCase } from "../../../../../src/shared/search-case.js";
 import type { SessionVisibility } from "../../../api/types.ts";
 import { PersonName, PersonAvatarLink } from "../../../components/person-activity-link-solid.tsx";
 import {
@@ -27,19 +28,19 @@ import { SettingsToggleRow } from "../../../components/solid/settings-ui.tsx";
 import { registerChatSessionSharingEnglish } from "../../../i18n/locales/en-chat-session-sharing.ts";
 import { registerSessionPeopleEnglish } from "../../../i18n/locales/en-session-people.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import "../../../styles/settings.css";
-import "../../../styles/chat/sharing-mobile.css";
+import { ChatSessionSharingError } from "./chat-session-sharing-error.tsx";
 import {
-  ChatSessionSharingError,
   chatSessionPermissionLabel,
   type ChatSessionSharingRosterRow,
-} from "./chat-session-sharing-shared.tsx";
+} from "./chat-session-sharing-presentation.ts";
+import "../../../styles/settings.css";
+import "../../../styles/chat/sharing-mobile.css";
+import { ChatSessionToolGrants } from "./chat-session-tool-grants.tsx";
 
 registerEnglishCatalog(registerChatSessionSharingEnglish);
 
 registerEnglishCatalog(registerSessionPeopleEnglish);
 
-// Loaded only once a public link is shown, so the encoder stays out of the sharing chunk.
 const ChatSessionPublicQr = lazy(() => import("./chat-session-public-qr.tsx"), {
   export: "ChatSessionPublicQr",
 });
@@ -53,7 +54,7 @@ export type ChatSessionSharingMobileLabels = {
   hideSearch: string;
 };
 
-export type ChatSessionSharingModePresentation = Record<
+type ChatSessionSharingModePresentation = Record<
   SessionVisibility,
   { description: string; icon: () => JSX.Element }
 >;
@@ -73,11 +74,9 @@ export type ChatSessionSharingMobileProps = {
     url?: string;
     disabledReason?: string;
     copyDisabledReason?: string;
-    /** The native action owns confirmation, current authority and error reporting. */
     onChange: (enabled: boolean) => void;
     onCopy: () => void;
   };
-  /** Omitted when the authoritative projection does not expose this section. */
   permissions?: {
     rows: readonly ChatSessionSharingRosterRow[];
     loading: boolean;
@@ -85,6 +84,9 @@ export type ChatSessionSharingMobileProps = {
     scope: () => unknown;
     personActivity?: PersonActivityRouting;
     onPermissionChange: (identityId: string, level: SessionMemberPermissionLevel) => void;
+    toolGrantRevokeDisabledReason?: string;
+    onToolGrantRevoke?: (identityId: string, tool: string) => void;
+    onToolGrantsClear?: (identityId: string, tools: readonly string[]) => Promise<boolean>;
   };
 };
 
@@ -97,7 +99,6 @@ export type ChatSessionAccessMobileProps = {
   disabledReason?: string;
   error?: string;
   completion?: Promise<void>;
-  /** True only after an applied mutation still belonging to this current destination. */
   onVisibilityChange: (visibility: SessionVisibility) => Promise<boolean>;
   onApplied: () => void;
 };
@@ -166,7 +167,6 @@ export function ChatSessionSharingMobile(props: ChatSessionSharingMobileProps) {
                 disabled={Boolean(link().disabledReason)}
                 onChange={(enabled) => {
                   link().onChange(enabled);
-                  // Keep the native input at the confirmed value while its owner asks for consent.
                   return false;
                 }}
               />
@@ -191,7 +191,6 @@ export function ChatSessionSharingMobile(props: ChatSessionSharingMobileProps) {
                 </Show>
                 <Show when={link().enabled && link().url}>
                   {(url) => (
-                    // A failed load or an unencodable URL drops the code; copy still works.
                     <Errored fallback={null}>
                       <Loading>
                         <ChatSessionPublicQr url={url()} />
@@ -228,10 +227,12 @@ function SharingPermissions(props: {
   let input: HTMLInputElement | undefined;
   let trigger: HTMLButtonElement | undefined;
   const matches = () => {
-    const terms = query().trim().toLocaleLowerCase().normalize("NFC").split(/\s+/u);
+    const terms = foldSearchCase(query().trim().toLocaleLowerCase()).normalize("NFC").split(/\s+/u);
     return props.data.rows.filter(({ identity }) =>
       terms.every((term) =>
-        [identity.label, identity.id].join(" ").toLocaleLowerCase().normalize("NFC").includes(term),
+        foldSearchCase([identity.label, identity.id].join(" ").toLocaleLowerCase())
+          .normalize("NFC")
+          .includes(term),
       ),
     );
   };
@@ -375,6 +376,32 @@ function SharingPermissionRow(props: {
             }
           }}
         />
+      </Show>
+      <Show when={props.row.toolGrants?.length ? props.row.toolGrants : undefined}>
+        {(grants) => (
+          <div class="chat-sharing-mobile__tool-grants">
+            <ChatSessionToolGrants
+              person={props.row.identity.id}
+              name={name()}
+              grants={grants()}
+              disabledReason={
+                props.data.loading ? t("common.loading") : props.data.toolGrantRevokeDisabledReason
+              }
+              onRevoke={
+                props.data.onToolGrantRevoke
+                  ? (tool) => props.data.onToolGrantRevoke?.(props.row.identity.id, tool)
+                  : undefined
+              }
+              onClearGrants={
+                props.data.onToolGrantsClear
+                  ? (tools) =>
+                      props.data.onToolGrantsClear?.(props.row.identity.id, tools) ??
+                      Promise.resolve(false)
+                  : undefined
+              }
+            />
+          </div>
+        )}
       </Show>
     </div>
   );

@@ -43,7 +43,6 @@ export function openUpdateRunWriter(options: UpdateRunLedgerOptions): ExistingOp
   });
 }
 
-/** Retry only a rolled-back attempt, without giving later worker commands its FIFO slot. */
 export function withUpdateRunWriteAdmission<T>(
   operation: (assertCurrent: (stage: "transaction" | "commit") => void) => T,
 ): T {
@@ -53,8 +52,6 @@ export function withUpdateRunWriteAdmission<T>(
       facts: undefined,
       ...(stage === "commit" ? { deadlineMs: SQLITE_WORKER_ADMISSION_DEADLINE_MS } : {}),
     });
-  // A slow host policy snapshot can exceed every commit grant. Repeating it
-  // forever rewrites the same database without ever recording progress.
   return retrySqliteWorkerAdmission(() => operation(assertCurrent), { maxAttempts: 3 });
 }
 
@@ -65,7 +62,6 @@ export function recordUpdateRunMutationInWorker(
   writer: () => ExistingOpenClawStateWriter,
 ): UpdateRunWriteOperations["updateRuns.recordStep"]["output"] {
   const { input } = command;
-  // Recovery exclusion must serialize behind the competing writer too.
   const bookkeeping =
     command.type === "updateRuns.recordStep" &&
     !input.requireNoRecovery &&
@@ -94,7 +90,6 @@ export function recordUpdateRunMutationInWorker(
     assertCurrent("transaction");
     return writer().run(({ db }) => {
       entered = true;
-      // The longer wait is for BEGIN only; mutation and commit keep the normal lock budget.
       if (!isPostgresSqlConnection(db) && busyTimeoutMs > OPENCLAW_SQLITE_BUSY_TIMEOUT_MS) {
         setSqliteBusyTimeout(db, OPENCLAW_SQLITE_BUSY_TIMEOUT_MS);
       }
@@ -105,7 +100,6 @@ export function recordUpdateRunMutationInWorker(
           (command.type === "updateRuns.recordPhase" ||
             command.type === "updateRuns.recordStep" ||
             command.type === "updateRuns.recordDiagnostics");
-        // Check even when the reservation disappeared: an orphan companion is never admission.
         const pair = eligible ? readPluginCohortRecoveryInDatabase(db, input.runId) : undefined;
         const recovery = readRecovery(db, input.runId);
         if (recovery) {
@@ -120,8 +114,6 @@ export function recordUpdateRunMutationInWorker(
             assertCurrent("commit");
             return { kind: "recovery-required", recovery };
           }
-          // The attachment belongs to this request's retained admission callback,
-          // which rechecks the live executor/source before BEGIN and COMMIT.
           const admitted = PluginCohortRecoveryWriteBindingSchema.parse(
             takeSqliteWorkerOperationAdmissionAttachment(),
           );
@@ -163,7 +155,6 @@ export function recordUpdateRunMutationInWorker(
         },
         codecOptions,
       );
-      // The host owner dispatches a claimed outcome only after this commit.
       const updateResult =
         command.type === "updateRuns.finish"
           ? claimUpdateResultInTransaction(db, record)

@@ -1,4 +1,5 @@
 import process from "node:process";
+import type { Readable } from "node:stream";
 import { expectDefined } from "@openclaw/normalization-core";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import {
@@ -8,7 +9,7 @@ import {
   resolveTimerTimeoutMs,
 } from "@openclaw/normalization-core/number-coercion";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, isErrno } from "../infra/errno.js";
 import {
   decodeWindowsOutputBuffer,
   resolveWindowsConsoleEncoding,
@@ -16,10 +17,11 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import { copyOwnedBuffer } from "../shared/owned-buffer.js";
 import {
+  createChildProcessOutputRelease,
   EXIT_STDIO_GRACE_MS,
   hasChildProcessExited,
-  releaseChildProcessOutputAfterExit,
 } from "./child-process.js";
+import type { CommandInputOptions } from "./command-stdin-file.js";
 import {
   appendCapturedOutput,
   appendPreservedOutputLines,
@@ -41,6 +43,7 @@ import {
 import {
   createInterruptedCommandOutcome,
   createSanitizedCommandError,
+  hasCommandProcessCleanupError,
   isPlainCommandExitFailure,
   isPlainCommandSignalFailure,
   recordCommandProcessCleanup,
@@ -54,8 +57,10 @@ import {
   resolveCommandProcessSignal,
   retainCommandProcessCleanup,
   spawnCommandWithInvocation,
+  type HostBoundTree,
   waitForCommandSpawn,
 } from "./exec-spawn.js";
+import type { SpawnCommandOptions } from "./exec-spawn.types.js";
 import { createCommandTerminationController } from "./exec-termination.js";
 import type { ProcessExecutionIntent } from "./linux-exec-cgroup.js";
 import { setProcessTimeout } from "./process-deadline.js";
@@ -63,21 +68,18 @@ import { BrokerChild } from "./spawn-broker/child.js";
 
 type CommandTerminationReason = SpawnResult["termination"] | "output-limit";
 
-export type CommandOptions = {
+export type CommandOptions = CommandInputOptions & {
+  hostBoundTree?: HostBoundTree;
   executionIntent?: ProcessExecutionIntent;
   executionScopeKey?: string;
   timeoutMs?: number;
   cwd?: string;
-  input?: string | Uint8Array;
-  /** Borrow a caller-owned descriptor as stdin without buffering or piping its bytes. */
-  stdinFileDescriptor?: number;
-  /** Synchronous admission with the spawned PID and argv, before input is released. */
   beforeInput?: (pid: number, argv?: readonly string[]) => void;
-  /** Prepare physical source facts after startup, before the final synchronous input grant. */
   prepareInput?: (pid: number, argv?: readonly string[]) => Promise<void>;
+  stdinSocket?: string;
+  joinBrokerCleanup?: true;
   baseEnv?: NodeJS.ProcessEnv;
   env?: NodeJS.ProcessEnv;
-  /** Operation-owned output of resolveCommandEnv. */
   preparedEnv?: NodeJS.ProcessEnv;
   windowsVerbatimArguments?: boolean;
   noOutputTimeoutMs?: number;
@@ -85,21 +87,16 @@ export type CommandOptions = {
   maxOutputBytes?: number | { stdout?: number; stderr?: number };
   maxCombinedOutputBytes?: number;
   outputCapture?: CommandOutputCaptureOption;
-  /** Observe raw output without owning child lifecycle. Return false to stop the command. */
   onOutputChunk?: (chunk: Buffer, stream: CommandOutputStream) => boolean | void;
-  /** Accept a successful exit when only the selected diagnostic output stream failed. */
+  writeStdoutChunk?: (chunk: Buffer) => Promise<void>;
   tolerateOutputError?: { stdout?: boolean; stderr?: boolean };
-  /** Terminate when the selected output stream emits an error. */
   terminateOnOutputError?: CommandOutputErrorOption;
   terminateOnOutputLimit?: CommandOutputLimitOption;
   maxPreservedOutputLines?: number;
   preserveOutputLine?: PreserveOutputLine;
   killProcessTree?: boolean;
-  /** Join owned descendants even after a successful root exits. */
   requireProcessTreeExtinction?: boolean;
-  /** Initial signal for direct-child and graceful process-group cancellation. */
   killSignal?: NodeJS.Signals | number;
-  /** Grace between graceful termination and the force-kill fallback. */
   killGraceMs?: number;
 };
 
@@ -110,7 +107,6 @@ export async function runCommandWithTimeout(
   return await runCommandWithOutputEncoding(argv, optionsOrTimeout, false);
 }
 
-/** Run a command whose stdout and stderr are defined to be UTF-8 on every platform. */
 export async function runUtf8CommandWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -124,7 +120,6 @@ export type BufferSpawnResult = Omit<SpawnResult, "stdout" | "stderr"> & {
   windowsEncoding: string | null;
 };
 
-/** Preserve the ordinary process lifecycle while deferring decoding to its consumer. */
 export async function runCommandBuffersWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -132,7 +127,6 @@ export async function runCommandBuffersWithTimeout(
   return await runCommandWithOutputEncoding(argv, optionsOrTimeout, false, true);
 }
 
-/** Retain raw bytes with UTF-8 capture boundaries, independent of the Windows console page. */
 export async function runUtf8CommandBuffersWithTimeout(
   argv: string[],
   optionsOrTimeout: number | CommandOptions,
@@ -163,6 +157,7 @@ async function runCommandWithOutputEncoding(
     timeoutMs,
     cwd,
     input,
+    stdinFile,
     stdinFileDescriptor,
     baseEnv,
     env,
@@ -189,6 +184,9 @@ async function runCommandWithOutputEncoding(
   }
   if (guardedInput && !hasInput) {
     throw new Error("Child input admission requires explicit input");
+  }
+  if (stdinFile && hasInput) {
+    throw new Error("Command stdin file cannot be combined with input");
   }
   const resolvedKillGraceMs = resolveTimerTimeoutMs(
     killGraceMs,
@@ -223,10 +221,9 @@ async function runCommandWithOutputEncoding(
   if (maxCombinedOutputBytes !== undefined && stdoutCaptureMode !== stderrCaptureMode) {
     throw new Error("maxCombinedOutputBytes requires matching stdout and stderr capture modes");
   }
+  const combinedLimit = maxCombinedOutputBytes ?? Infinity;
   const usesCombinedTailCapture =
-    maxCombinedOutputBytes !== undefined &&
-    stdoutCaptureMode === "tail" &&
-    stderrCaptureMode === "tail";
+    maxCombinedOutputBytes !== undefined && stdoutCaptureMode === "tail";
   const maxPreservedPendingLineBytes = Math.min(
     Math.max(maxStdoutBytes, maxStderrBytes),
     MAX_PRESERVED_PENDING_LINE_BYTES,
@@ -237,144 +234,172 @@ async function runCommandWithOutputEncoding(
   let termination: CommandTerminationReason | undefined;
   let childExitState: { code: number | null; signal: NodeJS.Signals | null } | undefined;
   let commandSettled = false;
-  let combinedOutputBytes = 0;
-  let combinedCapturedBytes = 0;
-  const outputBytesByStream = { stdout: 0, stderr: 0 };
-  const combinedCapturedBytesByStream = { stdout: 0, stderr: 0 };
-  const combinedTailChunks: Array<{ stream: CommandOutputStream; buffer: Buffer }> = [];
+  const combinedTailChunks: Array<{ capture: CapturedOutputBuffers; buffer: Buffer }> = [];
   let noOutputTimer: ReturnType<typeof setProcessTimeout> | undefined;
   let eofGraceTimer: ReturnType<typeof setProcessTimeout> | undefined;
-  let outputObserverError: unknown;
+  let outputObserverFailure: { cause: unknown } | undefined;
   let outputErrorStream: CommandOutputStream | undefined;
   let terminatingOutputError: Error | undefined;
 
-  const { child, invocation } = spawnCommandWithInvocation(argv, {
+  const ownsExitedProcessTree = Boolean(killProcessTree && process.platform !== "win32");
+  const spawnOptions = {
     executionIntent: options.executionIntent,
     executionScopeKey: options.executionScopeKey,
     buffer: false,
     cancelSignal: cancelController.signal,
     inheritScopeCancellation: false,
     cwd,
-    detached: Boolean(killProcessTree && process.platform !== "win32"),
+    detached: ownsExitedProcessTree,
     encoding: "buffer",
     executionTimeoutMs: resolvedTimeoutMs,
     baseEnv,
     env,
     preparedEnv: options.preparedEnv,
     forceKillAfterDelay: resolvedKillGraceMs,
+    joinBrokerCleanup: options.joinBrokerCleanup,
     killSignal,
     ...(hasInput && !guardedInput ? { input } : {}),
     reject: false,
-    stdio: [
-      // SAFETY: Execa forwards arbitrary numeric descriptors to Node; its stdin type narrows them to fd 0.
-      (options.stdinFileDescriptor as 0 | undefined) ?? (hasInput ? "pipe" : "inherit"),
-      "pipe",
-      "pipe",
-    ],
+    stdinFile,
+    stdinSocket: options.stdinSocket,
+    stdin:
+      // SAFETY: Execa passes numeric descriptors through to Node despite its fd-0 type.
+      (stdinFileDescriptor as 0 | undefined) ??
+      (stdinFile || options.stdinSocket ? undefined : hasInput ? "pipe" : "inherit"),
     stripFinalNewline: false,
     windowsVerbatimArguments: options.windowsVerbatimArguments,
-  });
+  } satisfies SpawnCommandOptions;
+  const launch = spawnCommandWithInvocation(argv, spawnOptions, options.hostBoundTree);
+  const { invocation } = launch;
+  const child = "child" in launch ? launch.child : undefined;
+  const supervised = "supervised" in launch ? launch.supervised : undefined;
+  const nodeChild = child?.nodeChildProcess;
+  let supervisor: Awaited<NonNullable<typeof supervised>["startup"]> | undefined;
+  const pid = () => supervisor?.adapter.pid ?? nodeChild?.pid;
+  const killed = () => supervisor?.killed ?? nodeChild?.killed ?? false;
+  const readsProcessStartTimeAsync = process.platform === "linux" || process.platform === "android";
   const startupReady =
-    child.pid === undefined || process.platform === "linux" || process.platform === "android"
+    supervised?.ready ??
+    (child && (child.pid === undefined || readsProcessStartTimeAsync)
       ? waitForCommandSpawn(child, Boolean(killProcessTree))
-      : undefined;
+      : undefined);
+  const directChild = nodeChild !== undefined && !(nodeChild instanceof BrokerChild);
   let waitingForSpawn = startupReady !== undefined;
+  let sawDirectChildOutput = false;
   const startupCanceled = createDeferredCore<Exclude<CommandTerminationReason, "exit">>();
-  const nodeChild = child.nodeChildProcess;
   let inputReleased = guardedInput ? false : undefined;
-  const failedProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain") => {
-    const failure = recordCommandProcessFailure(error, {
-      pid: nodeChild.pid,
-      code: childExitState?.code ?? nodeChild.exitCode ?? null,
+  const failProcess = (error: unknown, cleanup: SpawnResult["cleanup"] = "uncertain"): never => {
+    let failure = recordCommandProcessFailure(error, {
+      pid: pid(),
+      code: childExitState?.code ?? nodeChild?.exitCode ?? null,
       cleanup,
       inputReleased,
       termination:
         termination === "output-limit"
           ? "signal"
-          : (termination ?? (nodeChild.signalCode ? "signal" : "exit")),
+          : (termination ?? (nodeChild?.signalCode ? "signal" : "exit")),
     });
-    return Object.assign(failure, { cleanup });
+    try {
+      Object.assign(failure, { cleanup });
+    } catch {
+      failure = Object.assign(new Error(failure.message, { cause: failure }), { cleanup });
+    }
+    throw failure;
   };
-  const ownsExitedProcessTree = Boolean(killProcessTree && process.platform !== "win32");
   const resolvedNoOutputTimeoutMs = clampPositiveTimerTimeoutMs(noOutputTimeoutMs);
   const ownsOutputDeadline =
     ownsExitedProcessTree &&
     (resolvedTimeoutMs !== undefined || resolvedNoOutputTimeoutMs !== undefined);
-  let releaseOutput: (() => void) | undefined;
-  const terminationController = createCommandTerminationController({
-    child: nodeChild,
-    spawned: startupReady,
-    cancelController,
-    baseEnv,
-    env,
-    processTree: killProcessTree ? { mode: "graceful" } : undefined,
-    isChildExited: () => childExitState !== undefined,
-    isCommandSettled: () => commandSettled,
-    killGraceMs: resolvedKillGraceMs,
-    killSignal,
-  });
-  const processCleanup = (async () => {
-    await child.catch(() => undefined);
-    commandSettled = true;
-    await startupReady?.catch(() => {});
-    return await terminationController.settle();
-  })();
+
+  const nativeTermination =
+    nodeChild &&
+    createCommandTerminationController({
+      child: nodeChild,
+      spawned: startupReady,
+      cancelController,
+      baseEnv,
+      env,
+      processTree: killProcessTree ? { mode: "graceful" } : undefined,
+      isChildExited: () => childExitState !== undefined,
+      isCommandSettled: () => commandSettled,
+      killGraceMs: resolvedKillGraceMs,
+      killSignal,
+    });
+  const abort = () => cancelController.abort();
+  const terminationController = nativeTermination ?? { terminate: abort, cancel: abort };
+  const completion = child ?? supervised!.startup.then((owner) => owner.result);
+  const processCleanup =
+    supervised?.cleanup ??
+    (async () => {
+      await completion.catch(() => undefined);
+      commandSettled = true;
+      await startupReady?.catch(() => {});
+      return await nativeTermination!.settle();
+    })();
   retainCommandProcessCleanup(processCleanup);
   void processCleanup.catch(() => {});
-  nodeChild.once("exit", (code, signalValue) => {
-    childExitState = { code, signal: signalValue };
-    // Successful tree output belongs to its command deadline, not the diagnostic
-    // idle cutoff. Failed, terminated, and unowned output still gets a bounded drain.
-    if (!ownsOutputDeadline || code !== 0 || termination) {
-      releaseOutput = releaseChildProcessOutputAfterExit(nodeChild);
+  void completion.catch(() => {});
+  let acceptingOutput = true;
+  let release: ReturnType<typeof createChildProcessOutputRelease> | undefined;
+  const boundOutput = () => {
+    if (release) {
+      return;
     }
-    // An inner timeout can become an ordinary failed exit while its descendants survive.
-    // Retain the existing tree owner through its drain without changing that exit result.
+    release = createChildProcessOutputRelease(() => {
+      acceptingOutput = false;
+      if (nodeChild) {
+        nodeChild.stdout?.destroy();
+        nodeChild.stderr?.destroy();
+      } else if (!supervisor?.stdout?.readableEnded || !supervisor?.stderr?.readableEnded) {
+        cancelController.abort();
+      }
+    });
+    release.onExit();
+  };
+  const onExit = (code: number | null, signalValue: NodeJS.Signals | null) => {
+    childExitState = { code, signal: signalValue };
+    if (!ownsOutputDeadline || code !== 0 || termination) {
+      boundOutput();
+    }
     if (killProcessTree && !termination && (code !== 0 || options.requireProcessTreeExtinction)) {
       terminationController.terminate();
     }
-  });
+  };
 
   const cancel = (reason: Exclude<CommandTerminationReason, "exit">, eofGraceElapsed = false) => {
-    // Failed roots already own a drain; later deadlines must preserve their exit result.
-    // Successful POSIX roots retain deadline ownership of inherited descendants.
-    // Output caps remain meaningful for bytes drained after either exit.
-    if (
-      termination ||
-      commandSettled ||
-      (childExitState &&
-        reason !== "output-limit" &&
-        (!ownsExitedProcessTree || childExitState.code !== 0))
-    ) {
+    if (termination || commandSettled) {
       return;
     }
-    if (
-      (reason === "timeout" || reason === "no-output-timeout") &&
-      (childExitState || hasChildProcessExited(nodeChild))
-    ) {
-      if (!ownsOutputDeadline || (childExitState?.code ?? nodeChild.exitCode) !== 0) {
+    const deadline = reason === "timeout" || reason === "no-output-timeout";
+    const exited =
+      childExitState !== undefined || (deadline && nodeChild && hasChildProcessExited(nodeChild));
+    if (exited) {
+      const code = childExitState ? childExitState.code : nodeChild?.exitCode;
+      if (reason !== "output-limit" && (!ownsExitedProcessTree || code !== 0)) {
         return;
       }
-      if (
-        (!nodeChild.stdout || nodeChild.stdout.readableEnded) &&
-        (!nodeChild.stderr || nodeChild.stderr.readableEnded)
-      ) {
-        return;
-      }
-      if (!eofGraceElapsed) {
-        // EOF can follow root exit by a poll turn; bound that grace without renewing the command deadline.
-        eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
-        return;
+      if (deadline) {
+        const streams = supervisor ?? nodeChild;
+        if (
+          (!streams?.stdout || streams.stdout.readableEnded) &&
+          (!streams?.stderr || streams.stderr.readableEnded)
+        ) {
+          return;
+        }
+        if (!eofGraceElapsed) {
+          eofGraceTimer ??= setProcessTimeout(() => cancel(reason, true), EXIT_STDIO_GRACE_MS);
+          return;
+        }
       }
     }
     eofGraceTimer?.clear();
     termination = reason;
-    if (waitingForSpawn) {
+    const joinRunningChild = reason === "signal" && sawDirectChildOutput && !guardedInput;
+    if (waitingForSpawn && !stdinFile && !joinRunningChild && !options.joinBrokerCleanup) {
       startupCanceled.resolve(reason);
     }
     if (childExitState) {
-      // An escaped pipe holder can survive group termination; bound its final drain.
-      releaseOutput ??= releaseChildProcessOutputAfterExit(nodeChild);
+      boundOutput();
     }
     terminationController.cancel();
   };
@@ -411,6 +436,7 @@ async function runCommandWithOutputEncoding(
     noOutputTimer = undefined;
     signal?.removeEventListener("abort", onAbort);
   };
+  const receivedBytes = (capture: CapturedOutputBuffers) => capture.bytes + capture.truncatedBytes;
   const captureOutput = (
     capture: CapturedOutputBuffers,
     buffer: Buffer,
@@ -418,23 +444,10 @@ async function runCommandWithOutputEncoding(
     stream: CommandOutputStream,
     captureMode: CommandOutputCaptureMode,
   ) => {
-    outputBytesByStream[stream] += buffer.byteLength;
-    const streamLimitExceeded = outputBytesByStream[stream] > maxBytes;
-    if (maxCombinedOutputBytes === undefined) {
-      appendCapturedOutput(capture, buffer, maxBytes, captureMode);
-      if (streamLimitExceeded && shouldTerminateOnOutput(options.terminateOnOutputLimit, stream)) {
-        cancel("output-limit");
-      }
-      return;
-    }
-
-    const combinedBytesBeforeChunk = combinedOutputBytes;
-    combinedOutputBytes += buffer.byteLength;
-    const combinedLimitExceeded = combinedOutputBytes > maxCombinedOutputBytes;
+    const combinedBytesBeforeChunk = receivedBytes(stdoutCapture) + receivedBytes(stderrCapture);
     if (usesCombinedTailCapture) {
-      combinedTailChunks.push({ stream, buffer });
-      combinedCapturedBytes += buffer.byteLength;
-      combinedCapturedBytesByStream[stream] += buffer.byteLength;
+      combinedTailChunks.push({ capture, buffer });
+      capture.bytes += buffer.byteLength;
 
       const removeCapturedBytes = (index: number, requestedBytes: number) => {
         const entry = expectDefined(combinedTailChunks[index], "combined tail chunk");
@@ -444,51 +457,32 @@ async function runCommandWithOutputEncoding(
         } else {
           entry.buffer = copyOwnedBuffer(entry.buffer.subarray(removedBytes));
         }
-        combinedCapturedBytes -= removedBytes;
-        combinedCapturedBytesByStream[entry.stream] -= removedBytes;
-        (entry.stream === "stdout" ? stdoutCapture : stderrCapture).truncatedBytes += removedBytes;
+        entry.capture.bytes -= removedBytes;
+        entry.capture.truncatedBytes += removedBytes;
+        return removedBytes;
       };
 
-      while (combinedCapturedBytesByStream[stream] > maxBytes) {
-        const index = combinedTailChunks.findIndex((entry) => entry.stream === stream);
-        if (index < 0) {
-          break;
-        }
-        removeCapturedBytes(index, combinedCapturedBytesByStream[stream] - maxBytes);
+      while (capture.bytes > maxBytes) {
+        const index = combinedTailChunks.findIndex((entry) => entry.capture === capture);
+        removeCapturedBytes(index, capture.bytes - maxBytes);
       }
-      let combinedOverflow = combinedCapturedBytes - maxCombinedOutputBytes;
+      let combinedOverflow = stdoutCapture.bytes + stderrCapture.bytes - combinedLimit;
       while (combinedOverflow > 0) {
-        removeCapturedBytes(0, combinedOverflow);
-        combinedOverflow = combinedCapturedBytes - maxCombinedOutputBytes;
+        combinedOverflow -= removeCapturedBytes(0, combinedOverflow);
       }
     } else {
-      const remaining = Math.max(0, maxCombinedOutputBytes - combinedBytesBeforeChunk);
+      const remaining = Math.max(0, combinedLimit - combinedBytesBeforeChunk);
       const maxCaptureBytes = Math.min(maxBytes, capture.bytes + remaining);
       appendCapturedOutput(capture, buffer, maxCaptureBytes, captureMode);
     }
     if (
-      (combinedLimitExceeded &&
+      (combinedBytesBeforeChunk + buffer.byteLength > combinedLimit &&
         shouldTerminateOnOutput(options.terminateOnOutputLimit, "combined")) ||
-      (streamLimitExceeded && shouldTerminateOnOutput(options.terminateOnOutputLimit, stream))
+      (receivedBytes(capture) > maxBytes &&
+        shouldTerminateOnOutput(options.terminateOnOutputLimit, stream))
     ) {
       cancel("output-limit");
     }
-  };
-
-  const observeOutputChunk = (chunk: Buffer | string, stream: CommandOutputStream): Buffer => {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    if (termination || !options.onOutputChunk) {
-      return buffer;
-    }
-    try {
-      if (options.onOutputChunk(buffer, stream) === false) {
-        cancel("output-limit");
-      }
-    } catch (error) {
-      outputObserverError = error;
-      cancel("output-limit");
-    }
-    return buffer;
   };
 
   const onOutputError = (error: unknown, stream: CommandOutputStream) => {
@@ -508,23 +502,22 @@ async function runCommandWithOutputEncoding(
     { stream: "stdout", capture: stdoutCapture, maxBytes: maxStdoutBytes, mode: stdoutCaptureMode },
     { stream: "stderr", capture: stderrCapture, maxBytes: maxStderrBytes, mode: stderrCaptureMode },
   ] as const;
-  const finalizeOutput = () => {
-    for (const { stream, capture } of outputStreams) {
-      flushPreservedOutputLine({
-        capture,
-        stream,
-        preserveOutputLine: options.preserveOutputLine,
-        maxPreservedOutputLines,
-        maxPendingLineBytes: maxPreservedPendingLineBytes,
-      });
+  const lineOptions = {
+    preserveOutputLine: options.preserveOutputLine,
+    maxPreservedOutputLines,
+    maxPendingLineBytes: maxPreservedPendingLineBytes,
+  };
+  const finalizeOutput = (cleanup: SpawnResult["cleanup"]) => {
+    try {
+      for (const { stream, capture } of outputStreams) {
+        flushPreservedOutputLine({ capture, stream, ...lineOptions });
+      }
+    } catch (cause) {
+      failProcess(toErrorObject(cause, "Command output observer failed"), cleanup);
     }
 
-    if (usesCombinedTailCapture) {
-      for (const entry of combinedTailChunks) {
-        const capture = entry.stream === "stdout" ? stdoutCapture : stderrCapture;
-        capture.chunks.push(entry.buffer);
-        capture.bytes += entry.buffer.byteLength;
-      }
+    for (const { capture, buffer } of combinedTailChunks) {
+      capture.chunks.push(buffer);
     }
 
     const stdout = finalizeCapturedOutput(stdoutCapture, stdoutCaptureMode, forceUtf8);
@@ -537,48 +530,89 @@ async function runCommandWithOutputEncoding(
       preservedStderrLines:
         stderrCapture.preservedLines.length > 0 ? stderrCapture.preservedLines : undefined,
     };
+    const decodeOutput = (buffer: Buffer) =>
+      forceUtf8 ? buffer.toString("utf8") : decodeWindowsOutputBuffer({ buffer, windowsEncoding });
     return raw
       ? { ...captured, stdout, stderr, windowsEncoding }
       : {
           ...captured,
-          stdout: forceUtf8
-            ? stdout.toString("utf8")
-            : decodeWindowsOutputBuffer({ buffer: stdout, windowsEncoding }),
-          stderr: forceUtf8
-            ? stderr.toString("utf8")
-            : decodeWindowsOutputBuffer({ buffer: stderr, windowsEncoding }),
+          stdout: decodeOutput(stdout),
+          stderr: decodeOutput(stderr),
         };
   };
-  const subscribeOutput = () => {
-    child.stdout?.once("error", (error) => onOutputError(error, "stdout"));
-    child.stderr?.once("error", (error) => onOutputError(error, "stderr"));
+  let stdoutWrite: Promise<void> | undefined;
+  const subscribeOutput = (streams: { stdout: Readable | null; stderr: Readable | null }) => {
+    streams.stdout?.once("error", (error) => onOutputError(error, "stdout"));
+    streams.stderr?.once("error", (error) => onOutputError(error, "stderr"));
     for (const { stream, capture, maxBytes, mode } of outputStreams) {
-      child[stream]?.on("data", (chunk) => {
-        const buffer = observeOutputChunk(chunk, stream);
-        appendPreservedOutputLines({
-          capture,
-          chunk: buffer,
-          stream,
-          preserveOutputLine: options.preserveOutputLine,
-          maxPreservedOutputLines,
-          maxPendingLineBytes: maxPreservedPendingLineBytes,
-        });
+      const source = streams[stream];
+      if (!source) {
+        continue;
+      }
+      source.on("data", (chunk: Buffer | string) => {
+        if (!acceptingOutput) {
+          return;
+        }
+        if (directChild) {
+          sawDirectChildOutput = true;
+        }
+        release?.onData();
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        if (!outputObserverFailure) {
+          try {
+            if (!termination) {
+              if (options.onOutputChunk?.(buffer, stream) === false) {
+                cancel("output-limit");
+              } else if (stream === "stdout" && options.writeStdoutChunk) {
+                const write = options.writeStdoutChunk;
+                source.pause();
+                const pending = (stdoutWrite ?? Promise.resolve())
+                  .then(() => (outputObserverFailure ? undefined : write(buffer)))
+                  .catch((cause: unknown) => {
+                    outputObserverFailure = { cause };
+                    cancel("output-limit");
+                  })
+                  .finally(() => {
+                    if (stdoutWrite === pending) {
+                      source.resume();
+                    }
+                  });
+                stdoutWrite = pending;
+              }
+            }
+            appendPreservedOutputLines({ capture, chunk: buffer, stream, ...lineOptions });
+          } catch (cause) {
+            outputObserverFailure = { cause };
+            cancel("output-limit");
+          }
+        }
         captureOutput(capture, buffer, maxBytes, stream, mode);
         armNoOutputTimer();
       });
     }
   };
-  if (nodeChild instanceof BrokerChild && nodeChild.pid === undefined) {
-    nodeChild.once("spawn", subscribeOutput);
-  } else {
-    subscribeOutput();
+  if (nodeChild) {
+    nodeChild.once("exit", onExit);
+    if (nodeChild instanceof BrokerChild && nodeChild.pid === undefined) {
+      nodeChild.once("spawn", () => subscribeOutput(nodeChild));
+    } else {
+      subscribeOutput(nodeChild);
+    }
+  } else if (supervised) {
+    void supervised.startup.then(
+      (owner) => {
+        supervisor = owner;
+        subscribeOutput(owner);
+        owner.adapter.onExit(onExit);
+      },
+      () => {},
+    );
   }
-
   const throwOutputError = (cleanup: SpawnResult["cleanup"]) => {
-    if (terminatingOutputError || outputObserverError !== undefined) {
-      throw failedProcess(
+    if (terminatingOutputError || outputObserverFailure) {
+      failProcess(
         terminatingOutputError ??
-          toErrorObject(outputObserverError, "Command output observer failed"),
+          toErrorObject(outputObserverFailure?.cause, "Command output observer failed"),
         cleanup,
       );
     }
@@ -592,27 +626,31 @@ async function runCommandWithOutputEncoding(
       ]);
     } catch (error) {
       clearTimers();
-      throw failedProcess(
-        error,
-        nodeChild instanceof BrokerChild && nodeChild.notStarted ? "normal" : "uncertain",
+      release?.dispose();
+      failProcess(
+        supervised && isErrno(error) && /^(?:spawn|posix_spawn)(?: |$)/u.test(error.syscall ?? "")
+          ? createSanitizedCommandError(error)
+          : error,
+        supervised || options.joinBrokerCleanup
+          ? await processCleanup
+          : nodeChild instanceof BrokerChild && nodeChild.notStarted
+            ? "normal"
+            : "uncertain",
       );
     }
     if (interrupted) {
       clearTimers();
-      // The result cannot claim extinction before admission settles. Keep the same
-      // termination owner through late readiness and final output drainage.
-      void processCleanup.finally(() => releaseOutput?.()).catch(() => {});
+      void processCleanup.finally(() => release?.dispose()).catch(() => {});
       const stopped = createInterruptedCommandOutcome({
         reason: interrupted,
-        pid: nodeChild.pid,
-        killed: nodeChild.killed,
+        pid: pid(),
+        killed: killed(),
       });
       throwOutputError("uncertain");
       return recordCommandProcessCleanup(
-        { ...stopped, ...finalizeOutput() },
-        killProcessTree &&
-          nodeChild.pid !== undefined &&
-          (process.platform === "linux" || process.platform === "android")
+        { ...stopped, ...finalizeOutput(stopped.cleanup) },
+        supervised ||
+          (killProcessTree && nodeChild?.pid !== undefined && readsProcessStartTimeAsync)
           ? processCleanup
           : undefined,
       );
@@ -621,9 +659,8 @@ async function runCommandWithOutputEncoding(
   }
 
   let inputAdmissionError: Error | undefined;
-  if (guardedInput) {
+  if (guardedInput && nodeChild) {
     nodeChild.stdin?.once("error", (cause) => {
-      // Execa preserves the child's result when it closes input early; other faults still cancel.
       if (hasErrnoCode(cause, "EPIPE")) {
         return;
       }
@@ -635,7 +672,6 @@ async function runCommandWithOutputEncoding(
         throw new Error("Child input admission has no spawned process");
       }
       if (options.prepareInput) {
-        // Preparation retains caller resources even when the child exits first.
         await options.prepareInput(nodeChild.pid, nodeChild.spawnargs);
       }
       signal?.throwIfAborted();
@@ -649,58 +685,64 @@ async function runCommandWithOutputEncoding(
         }
         throw new TypeError("Child input admission must complete synchronously");
       }
-      // A partial write or synchronous stream failure cannot claim withheld input.
       inputReleased = true;
       nodeChild.stdin.end(input);
     } catch (cause) {
       inputAdmissionError = toErrorObject(cause, "Child input admission failed");
-      // EOF releases children blocked on input; keep it withheld until process exit.
       cancel("signal");
     }
   }
 
-  const result = await child
-    .finally(() => {
+  const complete = async () => {
+    try {
+      return await completion;
+    } finally {
+      if (stdoutWrite) {
+        await stdoutWrite;
+      }
       commandSettled = true;
       clearTimers();
-      releaseOutput?.();
-    })
-    .catch((error: unknown) => {
-      throw failedProcess(error);
-    });
-  if (result.timedOut) {
+      release?.dispose();
+    }
+  };
+  const completed = await complete().catch(async (error: unknown) => {
+    const cleanup =
+      options.joinBrokerCleanup && !hasCommandProcessCleanupError(error)
+        ? await processCleanup
+        : "uncertain";
+    return failProcess(error, cleanup);
+  });
+  const result = "failed" in completed ? completed : undefined;
+  const exitCode = "failed" in completed ? completed.exitCode : completed.code;
+  if (result?.timedOut) {
     termination ??= "timeout";
   }
-  let cleanup = await processCleanup.catch((error: unknown) => {
-    throw failedProcess(error);
-  });
-  const resolvedSignal = result.signal ?? childExitState?.signal ?? nodeChild.signalCode ?? null;
-  // An explicit POSIX tree join already confirmed extinction in the exit handler.
+  let cleanup = await processCleanup.catch(failProcess);
+  const resolvedSignal =
+    completed.signal ?? childExitState?.signal ?? nodeChild?.signalCode ?? null;
   if (
     cleanup === "normal" &&
     resolvedSignal &&
+    !options.joinBrokerCleanup &&
     !(ownsExitedProcessTree && options.requireProcessTreeExtinction)
   ) {
     cleanup = "uncertain";
   }
   if (inputAdmissionError) {
-    throw failedProcess(inputAdmissionError, cleanup);
+    failProcess(inputAdmissionError, cleanup);
   }
   throwOutputError(cleanup);
-  // Patched Node can report null/null after a cmd.exe shim exits. Execa turns
-  // that into a cause-less failure; preserve the shim fallback only post-spawn.
   const isCauseLessWindowsShimResult =
-    !termination &&
+    result &&
     invocation.usesWindowsExitCodeShim &&
-    typeof nodeChild.pid === "number" &&
+    typeof pid() === "number" &&
     result.code === undefined &&
     result.cause === undefined &&
-    !result.timedOut &&
     !result.isCanceled &&
     !result.isMaxBuffer &&
     !result.isTerminated;
   if (
-    result.failed &&
+    result?.failed &&
     !termination &&
     !isPlainCommandExitFailure(result) &&
     !isPlainCommandSignalFailure(result) &&
@@ -713,43 +755,44 @@ async function runCommandWithOutputEncoding(
   ) {
     const error = createSanitizedCommandError(result);
     const failedCleanup =
-      typeof nodeChild.pid === "number" ? (cleanup === "normal" ? "uncertain" : cleanup) : "normal";
+      typeof pid() === "number" ? (cleanup === "normal" ? "uncertain" : cleanup) : "normal";
     if (outputErrorStream) {
       Object.assign(error, { outputErrorStream });
     }
-    throw failedProcess(error, failedCleanup);
+    failProcess(error, failedCleanup);
   }
 
   const killIssuedByAbort = termination === "signal" || termination === "output-limit";
+  const timedOut = termination === "timeout";
+  const noOutputTimedOut = termination === "no-output-timeout";
+  const killIssuedByTimeout = timedOut || noOutputTimedOut;
   const resolvedCode = resolveProcessExitCode({
-    explicitCode: result.exitCode ?? childExitState?.code,
-    childExitCode: nodeChild.exitCode,
+    explicitCode: exitCode ?? childExitState?.code,
+    childExitCode: nodeChild?.exitCode ?? null,
     resolvedSignal,
     usesWindowsExitCodeShim: invocation.usesWindowsExitCodeShim,
-    timedOut: termination === "timeout",
-    noOutputTimedOut: termination === "no-output-timeout",
-    killIssuedByTimeout: termination === "timeout" || termination === "no-output-timeout",
+    timedOut,
+    noOutputTimedOut,
+    killIssuedByTimeout,
     killIssuedByAbort,
   });
-  termination ??= resolvedSignal != null || result.isTerminated ? "signal" : "exit";
+  termination ??= resolvedSignal != null || result?.isTerminated ? "signal" : "exit";
   const normalizedCode =
-    termination === "timeout" || termination === "no-output-timeout"
-      ? resolvedCode == null || resolvedCode === 0
-        ? TIMEOUT_EXIT_CODE
-        : resolvedCode
+    killIssuedByTimeout && (resolvedCode == null || resolvedCode === 0)
+      ? TIMEOUT_EXIT_CODE
       : resolvedCode;
 
   const settled = {
-    pid: nodeChild.pid,
+    pid: pid(),
     code: normalizedCode,
     signal: resolvedSignal,
-    killed: nodeChild.killed,
+    killed: killed(),
     killIssuedByAbort: killIssuedByAbort || undefined,
     cleanup,
     termination: termination === "output-limit" ? ("signal" as const) : termination,
-    noOutputTimedOut: termination === "no-output-timeout",
+    noOutputTimedOut,
     outputLimitExceeded: termination === "output-limit" || undefined,
     ...(outputErrorStream ? { outputErrorStream } : {}),
   };
-  return { ...settled, ...finalizeOutput() };
+  return { ...settled, ...finalizeOutput(cleanup) };
 }

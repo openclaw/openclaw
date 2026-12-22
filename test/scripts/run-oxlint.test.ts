@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  compactExtensionOxlintShards,
   createOxlintShards,
   filterOxlintShards,
   parseShardRunnerArgs,
@@ -16,6 +17,7 @@ import {
   resolveWindowsExtensionChunkSize,
   runShard,
   selectCoreOxlintStripe,
+  selectScopedOxlintShards,
   selectExtensionOxlintStripe,
   shouldPrepareExtensionPackageBoundaryArtifactsForShards,
   shouldRunOxlintShardsSerial,
@@ -24,31 +26,20 @@ import {
   filterSparseMissingOxlintTargets,
   shouldPrepareExtensionPackageBoundaryArtifacts,
 } from "../../scripts/run-oxlint.mts";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { isProcessAlive, waitForDead } from "../helpers/process-wait.js";
 import { startProcessWatchdogFixture } from "../helpers/process-watchdog.js";
 import { withinTest } from "../helpers/promise.js";
 import { createScriptTestHarness } from "./test-helpers.js";
 
 const { createTempDir } = createScriptTestHarness();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 async function fixtureEventBeforeSettlement(
   file: string,
   operation: PromiseLike<unknown>,
   message = `timeout waiting for ${file}`,
 ) {
-  // Record writes precede notification; the independent receipt pipe may drain after completion.
   const recorded = () => existsSync(file) && readFileSync(file, "utf8").length > 0;
   const settled = Promise.resolve(operation).then(
     () => {
@@ -62,7 +53,7 @@ async function fixtureEventBeforeSettlement(
       }
     },
   );
-  await Promise.race([receipts.waitFor(file, "ready"), settled]);
+  await Promise.race([getReceipts().waitFor(file, "ready"), settled]);
 }
 const CONSTRAINED_HOST = { totalMemoryBytes: 8 * 1024 ** 3, logicalCpuCount: 4 };
 const ROOMY_HOST = { totalMemoryBytes: 64 * 1024 ** 3, logicalCpuCount: 16 };
@@ -107,13 +98,12 @@ async function runParentTerminationScenario(signal: AbortSignal) {
   const readyFile = join(tempDir, "ready");
   writeModule(runner, [
     "import { writeFileSync } from 'node:fs';",
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     "setInterval(() => {}, 1000);",
     "writeFileSync(process.env.READY_FILE, String(process.pid));",
     "sendReceipt(process.env.READY_FILE, 'ready');",
   ]);
 
-  // Execute cancellation in a subprocess because runShard installs process-level signal handlers.
   writeModule(harness, [
     `import { runShard } from ${JSON.stringify(RUN_OXLINT_SHARDS_URL)};`,
     "const shardEnv = { ...process.env, OPENCLAW_OXLINT_SHARD_HEARTBEAT_MS: '0', OPENCLAW_OXLINT_SHARD_TIMEOUT_MS: '0' };",
@@ -274,14 +264,13 @@ describe("run-oxlint", () => {
       const childPidPath = join(tempDir, "child.pid");
       writeModule(runner, [
         "import fs from 'node:fs';",
-        fixtureReceiptClientSource(receipts.endpoint),
+        fixtureReceiptClientSource(getReceipts().endpoint),
         "setInterval(() => {}, 1000);",
         "fs.writeFileSync(process.env.CHILD_PID_PATH + '.tmp', String(process.pid));",
         "fs.renameSync(process.env.CHILD_PID_PATH + '.tmp', process.env.CHILD_PID_PATH);",
         "sendReceipt(process.env.CHILD_PID_PATH, 'ready');",
       ]);
 
-      // The watchdog must test teardown, not win a race against child startup.
       let completion!: Promise<number>;
       const releaseAndWait = startProcessWatchdogFixture(() =>
         expect(
@@ -398,8 +387,47 @@ describe("run-oxlint", () => {
     expect(reads).toEqual(["/repo/src"]);
   });
 
-  it("preserves the published updater's automatic full-lint plan on constrained Linux CI", () => {
-    const env = { CI: "true" };
+  it.each([
+    {
+      name: "the published updater",
+      env: { CI: "true" },
+      targets: [
+        ["src/agents", "src/zeta"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["src/gateway", "ui", "packages"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Testbox full gates",
+      env: { CI: "1", OPENCLAW_TESTBOX_REMOTE_RUN: "1" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+    {
+      name: "Crabbox full gates",
+      env: { CI: "1", CRABBOX_LEASE_ID: "cbx_fixture" },
+      targets: [
+        ["src/zeta"],
+        ["src/agents"],
+        ["src/alpha", "src/root.ts"],
+        ["src/beta"],
+        ["packages"],
+        ["src/gateway"],
+        ["ui"],
+        ["src/infra"],
+      ],
+    },
+  ])("bounds the automatic full-lint plan for $name on constrained Linux", ({ env, targets }) => {
     const platform = "linux";
     const hostResources = CONSTRAINED_HOST;
     const directories = ["agents", "alpha", "beta", "gateway", "infra", "zeta"];
@@ -411,13 +439,7 @@ describe("run-oxlint", () => {
       hostResources,
     });
 
-    expect(shards.map((shard) => shard.args.slice(2))).toEqual([
-      ["src/agents", "src/zeta"],
-      ["src/alpha", "src/root.ts"],
-      ["src/beta", "ui"],
-      ["src/gateway", "packages"],
-      ["src/infra"],
-    ]);
+    expect(shards.map((shard) => shard.args.slice(2))).toEqual(targets);
     expect(shards.every((shard) => shard.args[1] === "config/tsconfig/oxlint.core.json")).toBe(
       true,
     );
@@ -430,16 +452,27 @@ describe("run-oxlint", () => {
       expected: {
         only: new Set(["core"]),
         coreStripe: { index: 2, total: 3 },
-        extensionStripe: undefined,
+        extensionStripes: [],
         splitCore: true,
         oxlintArgs: ["--max-warnings", "0"],
+      },
+    },
+    {
+      args: ["--only=extensions", "--extension-stripe=2/6", "--extension-stripe=6/6"],
+      expected: {
+        only: new Set(["extensions"]),
+        extensionStripes: [
+          { index: 2, total: 6 },
+          { index: 6, total: 6 },
+        ],
+        oxlintArgs: [],
       },
     },
     {
       args: ["--only", "extensions", "--extension-stripe", "4/6"],
       expected: {
         only: new Set(["extensions"]),
-        extensionStripe: { index: 4, total: 6 },
+        extensionStripes: [{ index: 4, total: 6 }],
         oxlintArgs: [],
       },
     },
@@ -447,14 +480,14 @@ describe("run-oxlint", () => {
     expect(parseShardRunnerArgs(args)).toMatchObject(expected);
   });
 
-  it("isolates large core targets while preserving disjoint stripe coverage", () => {
+  it.each([3, 5])("isolates large core targets while preserving %s-stripe coverage", (total) => {
     const shards = createOxlintShards({
       cwd: "/repo",
       splitCore: true,
       readDir: () => directoryEntries(["agents", "gateway", "infra", "misc"]),
     }).filter((shard) => shard.name.startsWith("core:"));
-    const stripes = [1, 2, 3].map((index) =>
-      selectCoreOxlintStripe(shards, { index, total: 3 }, { isolateLargeTargets: true }),
+    const stripes = Array.from({ length: total }, (_, index) =>
+      selectCoreOxlintStripe(shards, { index: index + 1, total }, { isolateLargeTargets: true }),
     );
 
     const programs = stripes.flat();
@@ -470,6 +503,62 @@ describe("run-oxlint", () => {
     expect(() =>
       selectCoreOxlintStripe(createOxlintShards({ cwd: "/repo" }), { index: 1, total: 2 }),
     ).toThrow("--core-stripe requires a non-empty core-only shard selection");
+  });
+
+  it("keeps native Gateway file coverage disjoint when splitting the full owner", () => {
+    const gateway = {
+      name: "core:gateway",
+      args: ["--tsconfig", "config/tsconfig/oxlint.core.json", "src/gateway"],
+    };
+    const inventory = (args: string[]) => {
+      const result = spawnSync(
+        process.execPath,
+        [join(process.cwd(), "node_modules/oxlint/bin/oxlint"), "--debug", "files", ...args],
+        { encoding: "utf8", maxBuffer: 4 * 1024 ** 2 },
+      );
+      expect(result.status, result.stderr).toBe(0);
+      return result.stdout.trim().split(/\r?\n/u);
+    };
+    const files = inventory(gateway.args);
+    const parts = selectCoreOxlintStripe(
+      [gateway],
+      { index: 1, total: 1 },
+      { isolateLargeTargets: true, splitGateway: true },
+    ).map(({ args }) => inventory(args));
+    expect(parts.every((part) => part.length > 0 && part.length < files.length)).toBe(true);
+    expect(parts.flat().toSorted()).toEqual(files.toSorted());
+  });
+
+  it("keeps UI off the Gateway row without moving other five-stripe targets", () => {
+    const shards = [
+      "alpha",
+      "agents",
+      "infra",
+      "small",
+      "gateway",
+      "beta",
+      "gamma",
+      "delta",
+      "epsilon",
+      "ui",
+      "packages",
+    ].map((name) => ({
+      name: name === "ui" || name === "packages" ? `core:${name}` : `core:src:${name}`,
+      args: [
+        "--tsconfig",
+        "config/tsconfig/oxlint.core.json",
+        name === "ui" || name === "packages" ? name : `src/${name}`,
+      ],
+    }));
+    const targets = (index: number, total: number) =>
+      selectCoreOxlintStripe(shards, { index, total }, { isolateLargeTargets: true }).flatMap(
+        (shard) => shard.args.slice(2),
+      );
+    expect(targets(4, 5)).toEqual(["src/small", "src/epsilon", "ui"]);
+    expect(targets(5, 5)).toEqual(["src/gateway"]);
+    expect(targets(1, 5)).toEqual(["src/alpha", "src/beta", "packages"]);
+    expect(targets(1, 3)).toEqual(["src/alpha", "src/small", "src/gamma", "ui"]);
+    expect(targets(3, 7)).toEqual(["src/infra", "ui"]);
   });
 
   it("partitions explicit extension stripes on explicit parallel", () => {
@@ -502,63 +591,300 @@ describe("run-oxlint", () => {
     ).toThrow("--extension-stripe requires an extension-only shard selection");
   });
 
-  it.runIf(process.platform !== "win32")(
-    "partitions explicit extension stripes through the CLI on nonserial hosts",
-    () => {
-      const cwd = createSourceTree("extensions", PLUGIN_FIXTURE_DIRECTORIES, ["root.test.ts"]);
-      mkdirSync(join(cwd, ".git"));
-      const receivedArgsPath = join(cwd, "received-args.jsonl");
-      mkdirSync(join(cwd, "scripts"));
-      writeModule(join(cwd, "scripts", "run-oxlint.mts"), [
-        "import { appendFileSync } from 'node:fs';",
-        `appendFileSync(${JSON.stringify(receivedArgsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
-      ]);
+  it("fills eight-target root-stripe Programs without changing target order", () => {
+    const first = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`);
+    const second = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 48}`);
+    const third = Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index + 96}`);
+    const last = Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 144}`);
+    const roots = [
+      "extensions/first.test.ts",
+      "extensions/second.test.ts",
+      "extensions/third.test.ts",
+    ];
+    const shards = [
+      oxlintShard("extensions:root", "extensions", ...roots),
+      oxlintShard("extensions:06", "extensions", ...first),
+      oxlintShard("extensions:12", "extensions", ...second),
+      oxlintShard("extensions:18", "extensions", ...third),
+      oxlintShard("extensions:24", "extensions", ...last),
+    ];
+    const combined = compactExtensionOxlintShards(shards, {
+      env: { CI: "true" },
+      platform: "linux",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 4,
+      },
+    });
+    expect(combined.map(({ args }) => args.length - 2)).toEqual([8, 8, 8, 7]);
+    expect(combined.flatMap(({ args }) => args.slice(2))).toEqual([
+      ...roots,
+      ...first,
+      ...second,
+      ...third,
+      ...last,
+    ]);
+  });
 
-      for (let stripe = 1; stripe <= 6; stripe += 1) {
-        const result = spawnSync(
-          process.execPath,
-          [
-            fileURLToPath(RUN_OXLINT_SHARDS_URL),
-            "--only=extensions",
-            `--extension-stripe=${stripe}/6`,
-            "--threads=1",
-            "--help",
-          ],
-          {
-            cwd,
-            encoding: "utf8",
-            env: {
-              ...process.env,
-              OPENCLAW_LOCAL_CHECK: "0",
-              OPENCLAW_OXLINT_SHARDS_SERIAL: "0",
-            },
-            timeout: 5_000,
+  it("keeps full Linux stripe child boundaries when batching preparation", () => {
+    const shards = [
+      oxlintShard(
+        "extensions:root",
+        "extensions",
+        "extensions/a.test.ts",
+        "extensions/b.test.ts",
+        "extensions/c.test.ts",
+      ),
+      ...Array.from({ length: 24 }, (_, index) =>
+        oxlintShard(
+          `extensions:${index + 1}`,
+          "extensions",
+          ...Array.from(
+            { length: index === 23 ? 4 : 8 },
+            (_entry, offset) => `extensions/plugin-${index}-${offset}`,
+          ),
+        ),
+      ),
+    ];
+    const options = {
+      env: { CI: "true" },
+      platform: "linux" as const,
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 4,
+      },
+    };
+    const stripe = (index: number) =>
+      compactExtensionOxlintShards(
+        selectExtensionOxlintStripe(shards, { index, total: 6 }),
+        options,
+      );
+    const expected = [...stripe(1), ...stripe(6)];
+    const actual = selectScopedOxlintShards(
+      shards,
+      parseShardRunnerArgs([
+        "--only=extensions",
+        "--extension-stripe=1/6",
+        "--extension-stripe=6/6",
+      ]),
+      options,
+    );
+    expect(expected.map(({ args }) => args.length - 2)).toEqual([8, 8, 8, 7, 8, 8, 8, 8]);
+    expect(actual).toEqual(expected);
+  });
+
+  it.each([
+    {
+      name: "unknown capacity",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: null,
+        logicalCpuCount: 4,
+      },
+    },
+    { name: "small host", hostResources: CONSTRAINED_HOST },
+    {
+      name: "two CPUs",
+      hostResources: {
+        totalMemoryBytes: 16 * 1024 ** 3,
+        memoryCapacityBytes: 16 * 1024 ** 3,
+        logicalCpuCount: 2,
+      },
+    },
+    { name: "Windows", platform: "win32" as const },
+    { name: "local", env: {} },
+    { name: "explicit serial", env: { CI: "true", OPENCLAW_OXLINT_SHARDS_SERIAL: "1" } },
+    { name: "file projection", projected: true },
+  ])(
+    "keeps existing extension Programs for $name",
+    ({
+      name: _name,
+      projected,
+      ...overrides
+    }: { name: string; projected?: boolean } & NonNullable<
+      Parameters<typeof compactExtensionOxlintShards>[1]
+    >) => {
+      const shards = [
+        oxlintShard("extensions:root", "extensions", "extensions/root.test.ts"),
+        oxlintShard(
+          "extensions:01",
+          "extensions",
+          ...Array.from({ length: 8 }, (_, index) => `extensions/plugin-${index}`),
+        ),
+        oxlintShard(
+          "extensions:07",
+          "extensions",
+          ...Array.from({ length: 4 }, (_, index) => `extensions/plugin-${index + 48}`),
+        ),
+      ].map((shard) => {
+        return projected ? Object.assign(shard, { canonicalTargets: shard.args.slice(2) }) : shard;
+      });
+      expect(
+        compactExtensionOxlintShards(shards, {
+          env: { CI: "true" },
+          platform: "linux",
+          hostResources: {
+            totalMemoryBytes: 16 * 1024 ** 3,
+            memoryCapacityBytes: 16 * 1024 ** 3,
+            logicalCpuCount: 4,
           },
-        );
-        expect(result.status, result.stderr).toBe(0);
-      }
+          ...overrides,
+        }),
+      ).toBe(shards);
+    },
+  );
 
-      const receivedArgs = readFileSync(receivedArgsPath, "utf8")
+  it.runIf(process.platform !== "win32").each([
+    { name: "separate", batches: [[1], [2], [3], [4], [5], [6]] },
+    {
+      name: "combined",
+      batches: [
+        [2, 6],
+        [1, 3, 4, 5],
+      ],
+    },
+  ])("partitions $name extension stripes through the CLI on nonserial hosts", ({ batches }) => {
+    const cwd = createSourceTree("extensions", PLUGIN_FIXTURE_DIRECTORIES, ["root.test.ts"]);
+    mkdirSync(join(cwd, ".git"));
+    const receivedArgsPath = join(cwd, "received-args.jsonl");
+    mkdirSync(join(cwd, "scripts"));
+    writeModule(join(cwd, "scripts", "run-oxlint.mts"), [
+      "import { appendFileSync } from 'node:fs';",
+      `appendFileSync(${JSON.stringify(receivedArgsPath)}, JSON.stringify(process.argv.slice(2)) + '\\n');`,
+    ]);
+
+    for (const batch of batches) {
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(RUN_OXLINT_SHARDS_URL),
+          "--only=extensions",
+          ...batch.map((stripe) => `--extension-stripe=${stripe}/6`),
+          "--threads=1",
+          "--help",
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            OPENCLAW_LOCAL_CHECK: "0",
+            OPENCLAW_OXLINT_SHARDS_SERIAL: "0",
+          },
+          timeout: 5_000,
+        },
+      );
+      expect(result.status, result.stderr).toBe(0);
+    }
+
+    const receivedArgs = readFileSync(receivedArgsPath, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    const targets = receivedArgs.flatMap((args) => {
+      expect(args.slice(0, 2)).toEqual(["--tsconfig", "extensions/tsconfig.json"]);
+      expect(args.slice(-2)).toEqual(["--threads=1", "--help"]);
+      return args.slice(2, -2);
+    });
+    expect(targets.toSorted()).toEqual(
+      [
+        "extensions/root.test.ts",
+        ...PLUGIN_FIXTURE_DIRECTORIES.map((directory) => `extensions/${directory}`),
+      ].toSorted(),
+    );
+  });
+
+  it.runIf(process.platform !== "win32").each([
+    { first: 0, terminal: 124 },
+    { first: 1, terminal: 124 },
+    { first: 1, terminal: 143 },
+  ])("stops combined stripes after exit $terminal following exit $first", ({ first, terminal }) => {
+    const cwd = createSourceTree(
+      "extensions",
+      Array.from({ length: 24 }, (_, index) => `plugin-${String(index).padStart(2, "0")}`),
+      [],
+    );
+    mkdirSync(join(cwd, ".git"));
+    mkdirSync(join(cwd, "scripts"));
+    const calls = join(cwd, "calls.jsonl");
+    writeModule(join(cwd, "scripts/run-oxlint.mts"), [
+      "import { appendFileSync } from 'node:fs';",
+      `const args = process.argv.slice(2);`,
+      `appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');`,
+      `process.exitCode = args.includes('extensions/plugin-00') ? ${first} : ${terminal};`,
+    ]);
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(RUN_OXLINT_SHARDS_URL),
+        "--only=extensions",
+        "--extension-stripe=1/6",
+        "--extension-stripe=2/6",
+        "--extension-stripe=3/6",
+        "--threads=1",
+        "--help",
+      ],
+      { cwd, encoding: "utf8", env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" }, timeout: 5000 },
+    );
+    expect(result.status, result.stdout + result.stderr).toBe(terminal);
+    const seen = readFileSync(calls, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as string[]);
+    expect(seen).toHaveLength(2);
+    expect(seen[0]).toContain("extensions/plugin-00");
+    expect(seen[1]).toContain("extensions/plugin-08");
+  });
+
+  it.runIf(process.platform !== "win32").each([1, 2])(
+    "keeps single-stripe timeout behavior with %s copies of its flag",
+    (copies) => {
+      const cwd = createSourceTree(
+        "extensions",
+        Array.from({ length: 24 }, (_, index) => `plugin-${String(index).padStart(2, "0")}`),
+        [],
+      );
+      mkdirSync(join(cwd, ".git"));
+      mkdirSync(join(cwd, "scripts"));
+      const calls = join(cwd, "calls.jsonl");
+      writeModule(join(cwd, "scripts/run-oxlint.mts"), [
+        "import { appendFileSync } from 'node:fs';",
+        "const args = process.argv.slice(2);",
+        `appendFileSync(${JSON.stringify(calls)}, JSON.stringify(args) + '\\n');`,
+        "process.exitCode = args.includes('extensions/plugin-00') ? 124 : 0;",
+      ]);
+      const result = spawnSync(
+        process.execPath,
+        [
+          fileURLToPath(RUN_OXLINT_SHARDS_URL),
+          "--only=extensions",
+          ...Array.from({ length: copies }, () => "--extension-stripe=1/1"),
+          "--threads=1",
+          "--help",
+        ],
+        {
+          cwd,
+          encoding: "utf8",
+          env: { ...process.env, OPENCLAW_LOCAL_CHECK: "0" },
+          timeout: 5000,
+        },
+      );
+      expect(result.status, result.stdout + result.stderr).toBe(124);
+      const seen = readFileSync(calls, "utf8")
         .trim()
         .split("\n")
         .map((line) => JSON.parse(line) as string[]);
-      const targets = receivedArgs.flatMap((args) => {
-        expect(args.slice(0, 2)).toEqual(["--tsconfig", "extensions/tsconfig.json"]);
-        expect(args.slice(-2)).toEqual(["--threads=1", "--help"]);
-        return args.slice(2, -2);
-      });
-      expect(targets.toSorted()).toEqual(
-        [
-          "extensions/root.test.ts",
-          ...PLUGIN_FIXTURE_DIRECTORIES.map((directory) => `extensions/${directory}`),
-        ].toSorted(),
-      );
+      expect(seen).toHaveLength(3);
+      expect(seen.at(-1)).toContain("extensions/plugin-23");
     },
   );
 
   it.each([
     { args: ["--core-stripe", "1/3"], error: /--core-stripe/u },
     { args: ["--extension-stripe=7/6"], error: /--extension-stripe/u },
+    { args: ["--extension-stripe=1/3", "--extension-stripe=2/6"], error: /same stripe total/u },
   ])("rejects invalid stripe arguments: $args", ({ args, error }) => {
     expect(() => parseShardRunnerArgs(args)).toThrow(error);
   });

@@ -5,7 +5,7 @@ import { activeSessions } from "../../transcripts/capture-startup.js";
 import { startTranscripts } from "../../transcripts/capture.js";
 import type { TranscriptStartRequest } from "../../transcripts/provider-types.js";
 import { TranscriptsStore } from "../../transcripts/store.js";
-import { summarizeTranscripts } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
 import { createEnteredGate as captureGate } from "../entered-gate.test-support.js";
 import {
   captureFixture,

@@ -1,15 +1,36 @@
-import { expect, it, vi } from "vitest";
+import path from "node:path";
+import { assert, expect, it, vi } from "vitest";
 import type { AuthProfileStore } from "../../agents/auth-profiles/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
+import {
+  apiKey,
+  model as configuredModel,
+} from "../../agents/model-catalog-fixtures.test-support.js";
+import { buildPreparedModelCatalogSnapshot } from "../../agents/model-catalog.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../agents/plugin-model-catalog.js";
 import { markPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.full-catalog.js";
 import { createCatalogAttemptReporter } from "../../agents/prepared-model-runtime.publication-events.js";
+import { AuthStorage } from "../../agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../agents/sessions/model-registry.js";
+import { buildEmbeddedRunnerAssistant } from "../../agents/test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createProviderRateLimitRequest } from "../../llm/provider-rate-limit.js";
+import { withPluginMetadataSnapshotScope } from "../../plugins/current-plugin-metadata-snapshot.js";
+import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
+import {
+  clearUserProfileAuthLink,
+  connectUserModelAccount,
+} from "../../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
+import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import { buildModelsListResult, prepareModelsListResult } from "./models-list-result.js";
 import {
   createModelsListTestContext,
   modelAuthStore,
   requestModelsList,
+  withModelsListState,
 } from "./models-list-result.openai-routes.test-support.js";
 
 const metadataSnapshot = createPluginMetadataSnapshotFixture();
@@ -89,7 +110,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const snapshot = reporter.withRefreshStatus({
     entries: [openaiModel],
@@ -100,7 +120,6 @@ it("discloses failed acquisition scopes on retained configured models", async ()
   const prepared = await prepareModelsListResult(preloaded(modelConfig, snapshot, projector));
   const models = prepared.read().models;
   expect(models.length).toBeGreaterThan(0);
-  // Neither a retained ready outcome nor an unknown native scope explains this failure.
   reporter.failed(new Error("private endpoint and credential must not escape"), [
     "openai",
     "private-provider",
@@ -152,7 +171,6 @@ it("omits endpoint-shaped acquisition identifiers even from the all view", async
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   reporter.failed(new Error("private error"), ["https://private.invalid/account"], "native");
   const context = createModelsListTestContext({
@@ -177,7 +195,6 @@ it.each([false, true])("preserves rejection on refresh failure=%s", async (unava
     {},
     { key: "synthetic", pluginFingerprint: "synthetic", credentials: {} },
     () => true,
-    () => {},
   );
   const providerOutcomes = [
     rejected("openai:chatgpt"),
@@ -282,23 +299,35 @@ it("does not apply one profile rejection to a different selected profile", () =>
   });
 });
 
-it("keeps a routed model's reset time off sibling ClawRouter models", async () => {
+it.each([false, true])("isolates ClawRouter cooldowns (managed=%s)", async (managed) => {
+  const bundled = loadPluginManifest(path.resolve("extensions", "clawrouter"), false);
+  assert(bundled.ok);
+  expect(bundled.manifest.managesOwnAvailability).toBe(true);
+  const scopedMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ ...bundled.manifest, managesOwnAvailability: managed }],
+  });
   const limited = "anthropic/limited";
   const sibling = "openai/healthy";
   const catalog = [limited, sibling].map((id) => ({ id, name: id, provider: "clawrouter" }));
   const now = Date.now();
   const until = now + 15 * 60 * 60_000;
   const keyUntil = now + 60_000;
-  for (const disabledUntil of [keyUntil, now - 1]) {
+  for (const [cooldownReason, disabledUntil] of [
+    ["rate_limit", keyUntil],
+    ["rate_limit", now - 1],
+    ["timeout", keyUntil],
+    ["timeout", now - 1],
+  ] as const) {
+    const localCooldown = !managed || cooldownReason === "timeout";
     const context = createModelsListTestContext({
       catalog,
-      metadataSnapshot,
+      metadataSnapshot: scopedMetadataSnapshot,
       preparedAuthStore: {
         version: 1,
         profiles: { shared: { provider: "clawrouter", type: "api_key", key: "fixture" } },
         usageStats: {
           shared: {
-            cooldownReason: "rate_limit",
+            cooldownReason,
             cooldownModel: limited,
             cooldownUntil: until,
             disabledReason: "billing",
@@ -307,16 +336,24 @@ it("keeps a routed model's reset time off sibling ClawRouter models", async () =
         },
       },
     });
-    const respond = await requestModelsList(context, { view: "all" });
+    const respond = await withPluginMetadataSnapshotScope(
+      scopedMetadataSnapshot,
+      () => requestModelsList(context, { view: "all" }),
+      { trustConfigIdentity: true },
+    );
     expect(respond).toHaveBeenCalledWith(
       true,
       expect.objectContaining({
         models: expect.arrayContaining([
           expect.objectContaining({
             id: limited,
-            available: false,
-            unavailableReason: "cooldown",
-            unavailableUntil: until,
+            ...(!localCooldown && disabledUntil !== keyUntil
+              ? { available: true }
+              : {
+                  available: false,
+                  unavailableReason: "cooldown",
+                  unavailableUntil: localCooldown ? until : keyUntil,
+                }),
           }),
           expect.objectContaining({
             id: sibling,
@@ -328,7 +365,269 @@ it("keeps a routed model's reset time off sibling ClawRouter models", async () =
       }),
       undefined,
     );
+    if (!localCooldown && disabledUntil !== keyUntil) {
+      const serialized = JSON.stringify(respond.mock.calls[0]?.[1]);
+      expect(serialized).not.toContain('"unavailableUntil"');
+      expect(serialized).not.toContain('"unavailableReason"');
+    }
   }
+});
+
+it("does not borrow recording support from the only case variant in a partial catalog", async () => {
+  const provider = "fixture";
+  const context = createModelsListTestContext({
+    cfg: {
+      gateway: { controlUi: { experimental: { audioRecordings: true } } },
+      agents: { defaults: { model: "fixture/voice", modelPolicy: { allow: ["fixture/*"] } } },
+    },
+    catalog: [
+      { provider, id: "voice", name: "Voice", api: "openai-responses", input: ["text", "audio"] },
+    ],
+    preparedAuthStore: modelAuthStore({ key: apiKey(provider) }),
+  });
+  const read = async (model: string) => {
+    const response = await requestModelsList(context, {
+      agentId: "main",
+      view: "configured",
+      recordingTarget: { provider, model },
+    });
+    return response.mock.calls[0]?.[1];
+  };
+  await expect(read("Voice")).resolves.toMatchObject({ recording: { supported: false } });
+  await expect(read("voice")).resolves.toMatchObject({ recording: { supported: true } });
+});
+
+it.each([
+  { api: "anthropic-messages", supported: false },
+  { api: "google-generative-ai", supported: true },
+  { api: "google-interactions", supported: true },
+  { api: "openai-completions", supported: true },
+] as const)(
+  "requires both declared audio and a compatible API ($api)",
+  async ({ api, supported }) => {
+    const provider = "fixture";
+    const context = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: { defaults: { model: "fixture/sound", models: { "fixture/sound": {} } } },
+      },
+      catalog: [{ provider, id: "sound", name: "Sound", api, input: ["text", "audio"] }],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
+    });
+    const response = await requestModelsList(context, {
+      agentId: "main",
+      view: "configured",
+      includeDetails: true,
+    });
+    expect(response.mock.calls[0]?.[1]).toMatchObject({
+      models: [{ available: true, input: ["text", "audio"] }],
+      recording: { supported },
+    });
+  },
+);
+
+it.each([false, true])(
+  "offers recording in an unplaced chat only when remote placement is optional (required: %s)",
+  async (required) => {
+    await withModelsListState(async () => {
+      const provider = "fixture";
+      const sessionKey = "agent:main:unplaced";
+      const context = createModelsListTestContext({
+        cfg: {
+          gateway: { controlUi: { experimental: { audioRecordings: true } } },
+          cloudWorkers: {
+            requiredProfile: required ? "dedicated" : undefined,
+            profiles: {
+              dedicated: {
+                provider: "device",
+                settings: { device: "paired", inference: "gateway" },
+              },
+            },
+          },
+          agents: { defaults: { model: "fixture/sound" } },
+        },
+        catalog: [
+          {
+            provider,
+            id: "sound",
+            name: "Sound",
+            api: "openai-responses",
+            input: ["text", "audio"],
+          },
+        ],
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({ key: apiKey(provider) }),
+      });
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "unplaced", updatedAt: 1 },
+      );
+      const response = await requestModelsList(context, {
+        agentId: "main",
+        sessionKey,
+        view: "configured",
+      });
+      expect(response.mock.calls[0]?.[1]).toMatchObject({
+        models: [expect.objectContaining({ available: true, input: ["text", "audio"] })],
+        recording: { supported: !required },
+      });
+    });
+  },
+);
+
+it("previews the selected draft account rather than the default under a shared limit", async () => {
+  await withModelsListState(
+    async () => {
+      const provider = "draft-audio";
+      const api = "openai-responses" as const;
+      const baseUrl = "https://draft-audio.invalid/v1";
+      const models = [
+        configuredModel("voice", "Voice", { input: ["text", "audio"] }),
+        configuredModel("plain"),
+      ];
+      const owner = ensureProfileForEmail("draft-audio@example.test");
+      const credential = apiKey(provider, "limited-draft-key");
+      const { authProfileId } = connectUserModelAccount({
+        ownerProfileId: owner.id,
+        credential,
+        assertCurrent() {},
+      });
+      const context = createModelsListTestContext({
+        cfg: {
+          gateway: { controlUi: { experimental: { audioRecordings: true } } },
+          agents: {
+            defaults: { model: { primary: "draft-audio/voice", fallbacks: ["draft-audio/plain"] } },
+          },
+          auth: { order: { [provider]: ["draft-audio:default"] } },
+          models: { providers: { [provider]: { api, baseUrl, models } } },
+        },
+        catalog: models.map(({ id, name, input }) => ({ provider, id, name, input, api, baseUrl })),
+        catalogComplete: true,
+        preparedAuthStore: modelAuthStore({ "draft-audio:default": apiKey(provider) }),
+      });
+      const client = {
+        connect: gatewayConnect(["operator.admin"]),
+        connId: "draft-audio",
+        authenticatedUserProfile: gatewayProfile(owner.id),
+      };
+      context.getClientConnIds = () => new Set([client.connId]);
+      const query = {
+        agentId: "main",
+        view: "configured",
+        recordingTarget: { provider, model: "voice" },
+      };
+      const read = async (params: typeof query & { authProfileId?: string }) =>
+        (await requestModelsList(context, params, client)).mock.calls[0]?.[1];
+      await expect(read({ ...query, authProfileId })).resolves.toMatchObject({
+        recording: { supported: true },
+      });
+      createProviderRateLimitRequest(
+        { provider, id: "voice", baseUrl },
+        { apiKey: credential.key },
+      ).observe?.(
+        buildEmbeddedRunnerAssistant({
+          stopReason: "error",
+          errorMessage: "429 Too Many Requests; Retry-After: 120 seconds",
+        }),
+      );
+      await expect(read(query)).resolves.toMatchObject({ recording: { supported: false } });
+      clearUserProfileAuthLink({ profileId: owner.id, provider });
+      await expect(read(query)).resolves.toMatchObject({ recording: { supported: true } });
+      await expect(read({ ...query, authProfileId })).resolves.toMatchObject({
+        accountSelection: { kind: "personal", authProfileId },
+        recording: { supported: false },
+      });
+    },
+    { prepareProfileCatalog: true },
+  );
+});
+
+it.each(["default", "backup"] as const)(
+  "checks the named recording fallback when the %s account is rejected",
+  async (failed) => {
+    const context = createModelsListTestContext({
+      cfg: {
+        gateway: { controlUi: { experimental: { audioRecordings: true } } },
+        agents: {
+          defaults: { model: { primary: "text/plain", fallbacks: ["sound/voice@sound:backup"] } },
+        },
+        auth: { order: { sound: ["sound:default"] } },
+      },
+      catalog: [
+        { provider: "text", id: "plain", name: "Plain", api: "openai-responses", input: ["text"] },
+        {
+          provider: "sound",
+          id: "voice",
+          name: "Voice",
+          api: "openai-responses",
+          input: ["text", "audio"],
+        },
+      ],
+      catalogComplete: true,
+      catalogDiagnostics: {
+        providerOutcomes: [
+          { provider: "sound", status: "auth-rejected", profileId: `sound:${failed}` },
+        ],
+      },
+      preparedAuthStore: modelAuthStore(
+        {
+          "text:primary": apiKey("text"),
+          "sound:default": apiKey("sound", "default-key"),
+          "sound:backup": apiKey("sound", "backup-key"),
+        },
+        { "text:primary": { cooldownReason: "rate_limit", cooldownUntil: Date.now() + 300_000 } },
+      ),
+    });
+    const response = await requestModelsList(context, { agentId: "main", view: "configured" });
+    expect(response.mock.calls[0]?.[1]).toMatchObject({
+      models: expect.arrayContaining([
+        expect.objectContaining({ id: "voice", available: failed !== "default" }),
+      ]),
+      recording: { supported: failed !== "backup" },
+    });
+  },
+);
+
+it("allows recording on a due audio probe without marking the cooling account available", async () => {
+  const provider = "fixture";
+  const context = createModelsListTestContext({
+    cfg: {
+      gateway: { controlUi: { experimental: { audioRecordings: true } } },
+      agents: {
+        defaults: {
+          model: { primary: "fixture/voice", fallbacks: ["fixture/plain"] },
+          models: { "fixture/voice": {}, "fixture/plain": {} },
+        },
+      },
+    },
+    catalog: ["voice", "plain"].map((id) => ({
+      provider,
+      id,
+      name: id,
+      api: "openai-responses",
+      baseUrl: "https://fixture.invalid/v1",
+      input: id === "voice" ? ["text", "audio"] : ["text"],
+    })),
+    catalogComplete: true,
+    preparedAuthStore: {
+      ...modelAuthStore({ key: { type: "api_key", provider, key: "fixture" } }),
+      usageStats: {
+        key: {
+          cooldownReason: "rate_limit",
+          cooldownUntil: Date.now() + 60_000,
+          cooldownModel: "voice",
+        },
+      },
+    },
+  });
+  const response = await requestModelsList(context, { agentId: "main", view: "configured" });
+  expect(response.mock.calls[0]?.[1]).toMatchObject({
+    models: expect.arrayContaining([
+      expect.objectContaining({ id: "voice", available: false, unavailableReason: "cooldown" }),
+    ]),
+    recording: { supported: true },
+  });
 });
 
 it.each([false, true])("projects cooldown only when unavailable (%s)", async (available) => {
@@ -364,4 +663,114 @@ it.each([false, true])("projects cooldown only when unavailable (%s)", async (av
     { ...model, agentRuntime, tags: ["configured"], available: false },
   ]);
   expect(evaluateEntry).toHaveBeenCalledTimes(hostEvaluations);
+});
+
+it.each([
+  { id: "gemini-2.5-flash", api: undefined, plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-interactions", plan: false, recording: true },
+  { id: "gemini-2.5-flash", api: "google-generative-ai", plan: false, recording: false },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: true, recording: true },
+  { id: "gemini-3.5-flash-lite", api: "google-generative-ai", plan: false, recording: false },
+] as const)(
+  "uses the selected Gemini route for $id with $api (plan: $plan)",
+  async ({ id, api, plan, recording }) => {
+    const provider = "google";
+    const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+    const context = createModelsListTestContext({
+      cfg: { models: { providers: { google: { api, baseUrl, models: [] } } } },
+      catalog: [
+        {
+          provider,
+          id,
+          name: "Gemini",
+          api: api ?? "google-generative-ai",
+          baseUrl,
+          input: ["text", "image", "video"],
+        },
+      ],
+      catalogComplete: true,
+      preparedAuthStore: modelAuthStore({
+        "google:key": { type: "api_key", provider, key: "fixture" },
+        ...(plan ? { "google:plan": { ...oauth("google"), provider } } : {}),
+      }),
+    });
+    const response = await requestModelsList(context, { agentId: "main", provider });
+    const result = response.mock.calls[0]?.[1];
+    expect(result).toMatchObject({ models: [{ provider, id, available: true }] });
+    const acceptsAudio = { models: [{ input: expect.arrayContaining(["audio"]) }] };
+    if (recording) {
+      expect(result).toMatchObject(acceptsAudio);
+    } else {
+      expect(result).not.toMatchObject(acceptsAudio);
+    }
+  },
+);
+
+it("publishes discovered audio inputs in models.list without widening runtime inputs", async () => {
+  const provider = "clawrouter";
+  const id = "openai/fixture";
+  const metadata = createPluginMetadataSnapshotFixture({
+    plugins: [
+      {
+        id: provider,
+        providers: [provider],
+        modelCatalog: { discovery: { clawrouter: "runtime" } },
+      },
+    ],
+  });
+  const registry = ModelRegistry.fromCapturedSources(
+    AuthStorage.inMemory(),
+    "/unused/models.json",
+    {
+      modelsJsonContents: null,
+      pluginMetadataSnapshot: metadata,
+      pluginCatalogs: [
+        {
+          pluginId: provider,
+          contents: JSON.stringify({
+            generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
+            providers: {
+              clawrouter: {
+                api: "openai-responses",
+                baseUrl: "https://router.example/v1",
+                models: [{ id, input: ["text", "image", "audio"] }],
+              },
+            },
+          }),
+        },
+      ],
+    },
+  );
+  expect(registry.find(provider, id)?.input).toEqual(["text", "image"]);
+  const snapshot = await buildPreparedModelCatalogSnapshot({
+    config: {},
+    agentDir: "/unused",
+    authCredentials: {},
+    models: registry.getAll(),
+    metadataSnapshot: metadata,
+    includeProviderPluginAugmentation: false,
+    providerOutcomes: [{ provider, status: "ready" }],
+  });
+  const context = createModelsListTestContext({
+    metadataSnapshot: metadata,
+    catalog: snapshot.entries,
+    catalogComplete: true,
+    preparedAuthStore: modelAuthStore({
+      "clawrouter:default": { type: "api_key", provider, key: "fixture" },
+    }),
+    catalogDiagnostics: { providerOutcomes: [{ provider, status: "ready" }] },
+  });
+  const picker = await requestModelsList(context, { agentId: "main", provider });
+  expect(picker.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
+  });
+  const respond = await requestModelsList(context, {
+    agentId: "main",
+    provider,
+    includeDetails: true,
+    refresh: true,
+  });
+  expect(respond.mock.calls[0]?.[1]).toMatchObject({
+    models: [{ provider, id, input: ["text", "image", "audio"] }],
+  });
 });
