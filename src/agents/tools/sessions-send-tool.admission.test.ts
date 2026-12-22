@@ -288,6 +288,31 @@ describe("sessions_send dispatch admission", () => {
     },
   );
 
+  it("allows the global session to notify itself and send without waiting", async () => {
+    const cfg: OpenClawConfig = {
+      ...config,
+      session: { scope: "global" },
+      tools: { sessions: { visibility: "self" } },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    await putSession("global", { sessionId: "global-session", updatedAt: Date.now() });
+    const callGateway = mockAgentGateway(async () => ({ runId }));
+    const tool = createTool({
+      config: cfg,
+      agentId: "main",
+      agentSessionKey: "global",
+      callGateway,
+    });
+    const notice = await execute(tool, "self-notice", { sessionKey: "global", mode: "notify" });
+    expect(notice.details).toMatchObject({ status: "queued", runStarted: false });
+    expect(drainSystemEvents("agent:main:global")).toHaveLength(1);
+    const sent = await execute(tool, "self-send", { sessionKey: "main" });
+    expect(sent.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({ sessionKey: "global" }),
+    ]);
+  });
+
   it("applies peer preferences to new notifications without revoking accepted events", async () => {
     const callGateway = vi.fn();
     callGateway.mockResolvedValue({ key: targetSessionKey, agentId: "main" });
