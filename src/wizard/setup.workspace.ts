@@ -18,6 +18,9 @@ export function validateSetupWorkspacePath(workspaceDir: string): string | undef
 export function inspectSetupWorkspacePath(
   workspaceDir: string,
 ): { message: string; missingLinkTarget?: boolean } | undefined {
+  if (!workspaceDir.trim()) {
+    return { message: "Provide a directory or omit --workspace." };
+  }
   let candidate = resolveUserPath(workspaceDir);
   while (true) {
     try {

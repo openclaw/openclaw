@@ -473,7 +473,7 @@ export async function setupWizardCommand(
   if (!validatePreflightOptions(normalizedOpts, runtime)) {
     return;
   }
-  if (normalizedOpts.workspace?.trim()) {
+  if (normalizedOpts.workspace !== undefined) {
     const { validateSetupWorkspacePath } = await import("../wizard/setup.workspace.js");
     const error = validateSetupWorkspacePath(normalizedOpts.workspace.trim());
     if (error) {

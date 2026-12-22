@@ -549,6 +549,22 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
+  it.each(["", "   "])("rejects an empty workspace before reset (%j)", async (workspace) => {
+    const runtime = await runSetup({
+      workspace,
+      reset: true,
+      resetScope: "config",
+      nonInteractive: true,
+      acceptRisk: true,
+      json: true,
+    });
+
+    expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("Invalid --workspace"));
+    expect(runtime.exit).toHaveBeenCalledExactlyOnceWith(1);
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining('"phase": "options"'));
+    expect(mocks.handleReset).not.toHaveBeenCalled();
+  });
+
   it.each([
     { authChoice: "", nonInteractive: true },
     { authChoice: "   ", nonInteractive: true },

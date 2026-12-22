@@ -34,9 +34,10 @@ export async function setupCommand(
   runtime: RuntimeEnv = defaultRuntime,
 ): Promise<void> {
   const workspace = opts?.workspace?.trim();
-  const issue = workspace
-    ? (await import("../wizard/setup.workspace.js")).inspectSetupWorkspacePath(workspace)
-    : undefined;
+  const issue =
+    workspace !== undefined
+      ? (await import("../wizard/setup.workspace.js")).inspectSetupWorkspacePath(workspace)
+      : undefined;
   if (issue && (!issue.missingLinkTarget || existsSync(resolveConfigPath()))) {
     return rejectWorkspace(opts, runtime, issue.message);
   }
