@@ -1,4 +1,3 @@
-import { isDeepStrictEqual } from "node:util";
 import { isNativeAppUiClient } from "../../packages/gateway-protocol/src/client-info.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import {
@@ -6,35 +5,28 @@ import {
   createAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
 } from "../agents/admitted-run-context.js";
+import type { AdmittedRunInvocationAuthority } from "../agents/admitted-run-operator-authority.types.js";
 import { bindSharedGatewayOwnerRunAuthority } from "../agents/harness/host-private-capabilities.js";
 import {
   prepareOperatorModelPolicy,
+  intersectOperatorModelPolicy,
   readOperatorModelPolicyMembership,
-  type PreparedOperatorModelPolicy,
 } from "../agents/operator-model-policy.js";
-import { runtimeConfigPublication } from "../config/runtime-config-publication.js";
-import { composeSessionSourceAssertion } from "../config/sessions/session-source-authority.js";
-import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  createOperatorAuthorityInactiveError,
-  isOperatorAuthorityUnavailable,
-} from "../infra/operator-authority-error.js";
+import { createOperatorAuthorityInactiveError } from "../infra/operator-authority-error.js";
 import { getProcessGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import {
   intersectOperatorScopes,
   resolveMissingOperatorScope,
   roleScopesAllow,
 } from "../shared/operator-scope-compat.js";
-import { onUserProfilesChanged } from "../state/user-profile-events.js";
 import { prepareUserProfileIdentity } from "../state/user-profile-list.js";
-import type { UserChannelAuthorizationReference } from "../state/user-profiles.types.js";
+import type {
+  UserChannelAuthorizationReference,
+  UserChannelIdentity,
+} from "../state/user-profiles.types.js";
 import { isBrowserOperatorUiClient, isWebchatClient } from "../utils/message-channel.js";
-import { createChannelOperatorRevocation } from "./channel-operator-revocation.js";
 import {
-  bindGatewayDeviceRevocation,
-  readGatewayDeviceCommittedSourceAuthority,
-  readGatewayDeviceRevocationGuard,
   readGatewayDeviceSourceAuthority,
   readGatewayDeviceSourceIdentity,
   readGatewayDeviceReconnectSourceIdentity,
@@ -42,19 +34,22 @@ import {
 } from "./device-revocation.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
+  snapshotTunnelPrincipal,
   openclawIdSubjectRolePolicy,
-  openclawIdTunnelRolePolicy,
   type OpenClawIdTunnelPrincipal,
 } from "./openclaw-id/tunnel-principal.js";
 import {
-  onOperatorRolePolicyChanged,
+  decideOperatorAdmission,
+  decideTurnGrant,
+  prepareOperatorAdmission,
+} from "./operator-admission.js";
+import { operatorRoleSubject } from "./operator-role-enforcement.js";
+import {
   resolveGatewayOperatorRoleActor,
   resolveOperatorRolePolicyForAssignment,
 } from "./operator-role-policy.js";
-import {
-  isOperatorRoleSourcePolicyCurrent,
-  sourceRolePolicy,
-} from "./operator-role-source-policy.js";
+import { sourceRolePolicy } from "./operator-role-source-policy.js";
+import { retainGatewayOperatorInvocation } from "./operator-run-invocation.js";
 import { captureGatewayOperatorRecoverySnapshot } from "./operator-run-recovery-source.js";
 import type { GatewayClient, GatewayRequestContext } from "./server-methods/shared-types.js";
 
@@ -72,7 +67,6 @@ type OperatorSource = {
   references: number;
 };
 
-// Comparison records live only while captured work retains their original authority.
 type OperatorSourceBucket = {
   owner: object;
   entries: Set<OperatorSource>;
@@ -87,7 +81,6 @@ function getOperatorSources(owner: object): OperatorSourceBucket {
   return sources;
 }
 
-/** A captured transport principal keeps its source's comparison identity, not new authority. */
 export function transferGatewayOperatorSourceIdentity(
   source: GatewayClient,
   target: GatewayClient,
@@ -103,7 +96,6 @@ function retainOperatorSource(
 ) {
   const clientSources = getOperatorSources(client);
   const deviceSource = readGatewayDeviceReconnectSourceIdentity(callerGuard, clientSources.owner);
-  // A reconnect joins comparison records, never either request's live authority.
   const sources = deviceSource ? getOperatorSources(deviceSource).entries : clientSources.entries;
   let source =
     membership === undefined
@@ -143,141 +135,65 @@ function prepareRunRolePolicy(
     : undefined;
 }
 
-export function intersectOperatorRunModelPolicy(
-  original: PreparedOperatorModelPolicy | undefined,
-  current: PreparedOperatorModelPolicy | undefined,
-): PreparedOperatorModelPolicy | undefined {
-  return original &&
-    current &&
-    readOperatorModelPolicyMembership(original) !== readOperatorModelPolicyMembership(current)
-    ? Object.freeze({
-        models: Object.freeze(current.models.filter(original.allows)),
-        allows: (ref: Parameters<typeof original.allows>[0]) =>
-          original.allows(ref) && current.allows(ref),
-      })
-    : (current ?? original);
-}
-
-/** Keep the admission ceiling while refreshing only committed config/metadata views. */
-function prepareRunModelPolicy(params: {
-  cfg: OpenClawConfig;
-  metadata: ReturnType<typeof getProcessGatewayPluginMetadataSnapshot>;
-  initialPolicy: GatewayOperatorRoleDefinition["modelPolicy"];
-  getConfig: () => OpenClawConfig;
-  resolvePolicy: (cfg: OpenClawConfig) => GatewayOperatorRoleDefinition["modelPolicy"];
-}) {
-  let { cfg, metadata } = params;
-  let publication = runtimeConfigPublication.current?.revision;
-  const original = prepareOperatorModelPolicy({
-    cfg,
-    policy: params.initialPolicy,
-    manifestPlugins: metadata ?? [],
-  });
-  let policy = original;
-  return {
-    original,
-    readCurrent: () => {
-      const nextConfig = params.getConfig();
-      const nextMetadata = getProcessGatewayPluginMetadataSnapshot();
-      const nextPublication = runtimeConfigPublication.current?.revision;
-      if (nextConfig !== cfg || nextMetadata !== metadata || nextPublication !== publication) {
-        const current = prepareOperatorModelPolicy({
-          cfg: nextConfig,
-          policy: params.resolvePolicy(nextConfig),
-          manifestPlugins: nextMetadata ?? [],
-        });
-        policy = intersectOperatorRunModelPolicy(original, current);
-        cfg = nextConfig;
-        metadata = nextMetadata;
-        publication = nextPublication;
-      }
-      return policy;
-    },
-  };
-}
-
-/** Bridge a prepared linked principal while retaining its exact channel admission capability. */
 export function captureChannelOperatorRunAuthority(input: {
   profileId: string;
+  canonicalIdentity: AdmittedRunOperatorAuthority["canonicalIdentity"];
+  openclawIdAccountIds?: readonly string[];
   recoveryReference?: UserChannelAuthorizationReference;
+  channelOwner?: UserChannelIdentity;
   openclawIdPrincipal?: OpenClawIdTunnelPrincipal;
   assignedRole: string | null;
   githubLogin?: string | null;
   scopes: readonly string[];
   gatewayAccessGrant: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
   getRuntimeConfig: () => OpenClawConfig;
-  assertCurrent: () => void;
   signal?: AbortSignal;
 }): AdmittedRunOperatorAuthority {
   const params = { ...input };
-  params.assertCurrent();
   const initialConfig = params.getRuntimeConfig();
   const metadata = getProcessGatewayPluginMetadataSnapshot();
-  const membershipPolicy = openclawIdTunnelRolePolicy(params.openclawIdPrincipal);
-  const resolveRole = (cfg: OpenClawConfig) =>
+  const role = structuredClone(
     openclawIdSubjectRolePolicy(params.openclawIdPrincipal, () =>
       resolveOperatorRolePolicyForAssignment(
         params.profileId,
         params.assignedRole,
-        cfg,
+        initialConfig,
         params.githubLogin ?? null,
+        operatorRoleSubject(params),
       ),
-    );
-  const role = resolveRole(initialConfig);
-  const modelPolicy = prepareRunModelPolicy({
+    ),
+  );
+  const modelPolicy = prepareOperatorModelPolicy({
     cfg: initialConfig,
-    metadata,
-    initialPolicy: role?.modelPolicy,
-    getConfig: params.getRuntimeConfig,
-    resolvePolicy: (cfg) => resolveRole(cfg)?.modelPolicy,
+    policy: role?.modelPolicy,
+    manifestPlugins: metadata ?? [],
   });
-  const revocation = createChannelOperatorRevocation(params);
   return createAdmittedRunOperatorAuthority({
     profileId: params.profileId,
+    canonicalIdentity: params.canonicalIdentity,
     openclawIdPrincipal: params.openclawIdPrincipal,
     channelRecoverySource: params.recoveryReference
-      ? { reference: params.recoveryReference, modelPolicy: modelPolicy.original }
+      ? { reference: params.recoveryReference, modelPolicy }
       : undefined,
+    channelOwner: params.channelOwner,
     scopes: params.scopes,
+    grant: decideTurnGrant(params.scopes),
     rolePolicy: prepareRunRolePolicy(sourceRolePolicy(role)),
     gatewayAccessGrant: params.gatewayAccessGrant,
-    assertCurrent: revocation.assertCurrent,
-    signal: revocation.signal,
-    retain: revocation.retain,
+    signal: params.signal,
     readCurrentRoleFacts: () => ({
       assignedRole: params.assignedRole,
+      openclawIdAccountIds: params.openclawIdAccountIds,
       githubLogin: params.githubLogin ?? null,
-      ...(membershipPolicy ? { policy: resolveRole(params.getRuntimeConfig()) } : {}),
+      policy: role,
     }),
-    get modelPolicy() {
-      return modelPolicy.readCurrent();
-    },
-    onModelPolicyChanged: (listener) => {
-      const releaseProfile = onUserProfilesChanged(listener);
-      const releasePolicy = onOperatorRolePolicyChanged((change) => {
-        if (change.kind === "config" || change.profileId === params.profileId) {
-          listener();
-        }
-      });
-      // Recheck through the channel assertion so cancellation keeps its revocation error.
-      const signals = [params.signal, revocation.signal];
-      for (const signal of signals) {
-        signal?.addEventListener("abort", listener, { once: true });
-      }
-      return () => {
-        releaseProfile();
-        releasePolicy();
-        for (const signal of signals) {
-          signal?.removeEventListener("abort", listener);
-        }
-      };
-    },
+    modelPolicy,
   });
 }
 
-/** Transfers the original operator restriction into accepted work, independently of its request. */
-export async function captureGatewayOperatorRunAuthority(input: {
+export type GatewayOperatorRunAdmissionInput = {
   client: GatewayClient | null;
+  agentId?: string;
   context: Pick<
     GatewayRequestContext,
     "getRuntimeConfig" | "getCommittedRuntimeConfig" | "resolveGatewayContext"
@@ -287,21 +203,30 @@ export async function captureGatewayOperatorRunAuthority(input: {
     assertCurrent: () => void;
     signal?: AbortSignal;
     gatewayAccessGrant?: AdmittedRunOperatorAuthority["gatewayAccessGrant"];
-    /** Transfer the prepared principal/session facts to this admitted lifetime. */
     release?: () => void;
   }> | null;
-  /** Additional request lifetime; never replaces the authenticated access grant. */
-  invocationAuthority?: Readonly<{
-    assertCurrent: () => void;
-    signal?: AbortSignal;
-    release?: () => void;
-  }>;
-}): Promise<{ authority: AdmittedRunOperatorAuthority; release: () => void } | undefined> {
-  const params = { ...input };
+  invocationAuthority?: AdmittedRunInvocationAuthority;
+};
+
+export type PreparedGatewayOperatorRunAuthority = {
+  authority: AdmittedRunOperatorAuthority;
+  release: () => void;
+};
+
+export async function prepareGatewayOperatorRunAuthority(
+  input: GatewayOperatorRunAdmissionInput,
+): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
+  const params = {
+    client: input.client,
+    context: input.context,
+    hasCurrentClientAuthority: input.hasCurrentClientAuthority,
+    invocationAuthority: input.invocationAuthority,
+    sourceAuthority: input.sourceAuthority,
+  };
   const inherited = params.client?.internal?.operatorRunAuthority;
   if (inherited !== undefined) {
     assertAdmittedRunOperatorAuthority(inherited);
-    inherited.assertCurrent();
+    inherited.signal?.throwIfAborted();
     const scopes = intersectOperatorScopes(inherited.scopes, params.client?.connect.scopes ?? []);
     const authority = roleScopesAllow({
       role: "operator",
@@ -312,17 +237,19 @@ export async function captureGatewayOperatorRunAuthority(input: {
       : createAdmittedRunOperatorAuthority({
           ...inherited,
           scopes,
+          grant: decideTurnGrant(scopes),
           get modelPolicy() {
             return inherited.modelPolicy;
           },
         });
-    bindGatewayDeviceRevocation(authority.assertCurrent, inherited.assertCurrent);
-    return { authority, release: inherited.retain?.() ?? (() => {}) };
+    return retainGatewayOperatorInvocation(
+      { authority, release: inherited.retain?.() ?? (() => {}) },
+      params.invocationAuthority,
+    );
   }
   const actor = resolveGatewayOperatorRoleActor(params.client);
   const client = params.client;
   const ingressPrincipal = client?.internal?.remoteIngressPrincipal;
-  // An HTTP adapter carries a host-authenticated OCID source and its current request check.
   const isHttpOwner = () =>
     client?.internal?.syntheticClient === true &&
     client.internal.openclawIdPrincipal?.kind === "owner" &&
@@ -330,8 +257,6 @@ export async function captureGatewayOperatorRunAuthority(input: {
     client.authenticatedUserProfile?.profileId === GATEWAY_OWNER_PROFILE_ID &&
     params.hasCurrentClientAuthority?.() === true &&
     isOpenClawIdTunnelPrincipalCurrent(client.internal.openclawIdPrincipal);
-  // An OpenClaw ID owner device whose account is linked to a personal profile (OCF-510) is
-  // the owner, attributed to that person; only its real tunnel socket carries that subject.
   const isLinkedOwnerDevice = (currentActor: typeof actor) =>
     currentActor?.kind === "system" &&
     client?.internal?.openclawIdPrincipal?.kind === "owner" &&
@@ -340,9 +265,6 @@ export async function captureGatewayOperatorRunAuthority(input: {
     Boolean(client.connId) &&
     Boolean(client.authenticatedUserProfile?.profileId) &&
     isOpenClawIdTunnelPrincipalCurrent(client.internal.openclawIdPrincipal);
-  // Other owner subjects require a real socket or the host-bound ingress grant.
-  // Autonomous/synthetic system callers must not acquire the owner profile.
-  // Ephemeral shared-secret sockets attest the owner without display attribution.
   const isAuthenticatedOwner = (currentActor: typeof actor) =>
     client?.internal !== undefined &&
     (client.internal.authenticatedOperator === true || isHttpOwner()) &&
@@ -369,11 +291,24 @@ export async function captureGatewayOperatorRunAuthority(input: {
         (client.authPolicy?.authMethod === "token" ||
           client.authPolicy?.authMethod === "password")));
   const authenticatedOwner = isAuthenticatedOwner(actor);
+  if (
+    client &&
+    !actor &&
+    client.connect.role === "operator" &&
+    client.authPolicy?.authMethod === "none" &&
+    client.internal?.isLocalClient === true &&
+    !client.internal.agentRuntimeIdentity
+  ) {
+    return retainGatewayOperatorInvocation(
+      await admitOwnerCredential(client, params.context, true),
+      params.invocationAuthority,
+    );
+  }
   if (!client || (actor?.kind !== "operator" && !authenticatedOwner)) {
     return undefined;
   }
   const openclawIdPrincipal = client.internal?.openclawIdPrincipal
-    ? structuredClone(client.internal.openclawIdPrincipal)
+    ? snapshotTunnelPrincipal(client.internal.openclawIdPrincipal)
     : undefined;
   const profileId =
     actor?.kind === "operator"
@@ -386,10 +321,6 @@ export async function captureGatewayOperatorRunAuthority(input: {
   const releaseDevice = retainGatewayDeviceRevocation(params.hasCurrentClientAuthority);
   const capturedAt = performance.now();
   const isSourceCurrent = readGatewayDeviceSourceAuthority(params.hasCurrentClientAuthority);
-  const isDeviceCurrent = readGatewayDeviceRevocationGuard(params.hasCurrentClientAuthority);
-  const isCommittedSourceCurrent = readGatewayDeviceCommittedSourceAuthority(
-    params.hasCurrentClientAuthority,
-  );
   const resolveGatewayContext = params.context.resolveGatewayContext;
   const gatewayContext = resolveGatewayContext?.();
   const getConfig = params.context.getCommittedRuntimeConfig ?? params.context.getRuntimeConfig;
@@ -400,7 +331,7 @@ export async function captureGatewayOperatorRunAuthority(input: {
     params.sourceAuthority !== undefined
       ? params.sourceAuthority
       : client.internal?.operatorAccessAuthority;
-  const sourceAuthorities = [sourceAuthority, ingressPrincipal, params.invocationAuthority];
+  const sourceAuthorities = [sourceAuthority, ingressPrincipal];
   const scopes = [...(client.connect.scopes ?? [])];
   const sourceOwners: OperatorSource["owners"] = [
     gatewayContext ?? params.context,
@@ -413,9 +344,6 @@ export async function captureGatewayOperatorRunAuthority(input: {
   ];
   let releaseSource: (() => void) | undefined;
   let references = 1;
-  let revoked = false;
-  const revocation = new AbortController();
-  const subscriptions: Array<(() => void) | undefined> = [];
   let preparedProfile: Awaited<ReturnType<typeof prepareUserProfileIdentity>> | undefined;
   const assertProfileCurrent = () => {
     try {
@@ -434,67 +362,25 @@ export async function captureGatewayOperatorRunAuthority(input: {
     cfg: OpenClawConfig,
   ) =>
     openclawIdSubjectRolePolicy(openclawIdPrincipal, () =>
-      resolveOperatorRolePolicyForAssignment(profileId, assignedRole, cfg, githubLogin),
+      resolveOperatorRolePolicyForAssignment(
+        profileId,
+        assignedRole,
+        cfg,
+        githubLogin,
+        operatorRoleSubject(assertProfileCurrent()),
+      ),
     );
-  const revoke = (reason: unknown) => {
-    if (references > 0) {
-      revoked = true;
-      revocation.abort(reason);
+  const assertCurrent = (assert = params.invocationAuthority?.assertFenceCurrent) => {
+    if (references === 0) {
+      throw createOperatorAuthorityInactiveError("closure-released", "before-sources", capturedAt);
+    }
+    params.invocationAuthority?.signal?.throwIfAborted();
+    assert?.();
+    params.invocationAuthority?.signal?.throwIfAborted();
+    if (references === 0) {
+      throw createOperatorAuthorityInactiveError("closure-released", "after-sources", capturedAt);
     }
   };
-  const assertSourceCurrent = composeSessionSourceAssertion(
-    sourceAuthorities.map((authority) =>
-      composeSessionSourceAssertion(
-        [authority?.assertCurrent],
-        (assertSource) => {
-          authority?.signal?.throwIfAborted();
-          assertSource();
-          authority?.signal?.throwIfAborted();
-        },
-        { synchronousCheck: true },
-      ),
-    ),
-    (assertSources) => {
-      if (revoked || references === 0) {
-        throw createOperatorAuthorityInactiveError(
-          references === 0 ? "closure-released" : "closure-revoked",
-          "before-sources",
-          capturedAt,
-        );
-      }
-      // A replacement context does not revoke admitted policy; disposal still closes effects.
-      if (resolveGatewayContext && !resolveGatewayContext()) {
-        throw createOperatorAuthorityInactiveError(
-          "gateway-identity-retired",
-          "gateway-current",
-          capturedAt,
-        );
-      }
-      assertSources();
-      if (revoked || references === 0) {
-        throw createOperatorAuthorityInactiveError(
-          references === 0 ? "closure-released" : "closure-revoked",
-          "after-sources",
-          capturedAt,
-        );
-      }
-    },
-    { synchronousCheck: true },
-  );
-  const assertCurrent = composeSessionSourceAssertion(
-    [assertSourceCurrent],
-    (assertSource) => {
-      try {
-        assertSource();
-      } catch (error) {
-        if (!isOperatorAuthorityUnavailable(error)) {
-          revoke(error);
-        }
-        throw error;
-      }
-    },
-    { synchronousCheck: true },
-  );
   const releaseHold = () => {
     let released = false;
     return () => {
@@ -503,9 +389,6 @@ export async function captureGatewayOperatorRunAuthority(input: {
         if (--references === 0) {
           releaseSource?.();
           releaseSource = undefined;
-          for (const unsubscribe of subscriptions.splice(0)) {
-            unsubscribe?.();
-          }
           preparedProfile?.release();
           try {
             params.sourceAuthority?.release?.();
@@ -529,9 +412,7 @@ export async function captureGatewayOperatorRunAuthority(input: {
         client.connectionSignal === connectionSignal
       : currentActor?.kind === "operator" && currentActor.profileId === profileId;
     if (
-      revoked ||
       references === 0 ||
-      params.client !== client ||
       !originalActorCurrent ||
       params.hasCurrentClientAuthority?.() === false ||
       isSourceCurrent?.() === false ||
@@ -543,21 +424,18 @@ export async function captureGatewayOperatorRunAuthority(input: {
         allowedScopes: client.connect.scopes ?? [],
       })
     ) {
-      throw new Error("Gateway caller authority is no longer active.");
+      throw new Error("Gateway request could not start. Reconnect and try again.");
     }
   };
   try {
-    for (const authority of sourceAuthorities) {
-      const sourceSignal = authority?.signal;
-      if (sourceSignal) {
-        const onAbort = () => revoke(sourceSignal.reason);
-        sourceSignal.addEventListener("abort", onAbort, { once: true });
-        subscriptions.push(() => sourceSignal.removeEventListener("abort", onAbort));
-      }
-    }
-    assertCurrent();
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     preparedProfile = await prepareUserProfileIdentity(profileId);
+    for (const authority of sourceAuthorities) {
+      authority?.signal?.throwIfAborted();
+      authority?.assertCurrent();
+      authority?.signal?.throwIfAborted();
+    }
     const capturedConfig = getConfig();
     const capturedProfile = assertProfileCurrent();
     const capturedRole = structuredClone(
@@ -588,28 +466,49 @@ export async function captureGatewayOperatorRunAuthority(input: {
       sourceAuthority === null || (sourceAuthority === undefined && authenticatedOwner)
         ? null
         : sourceAuthority?.gatewayAccessGrant;
-    // Pin the grant before source callbacks can mutate their original reference.
     const admission = {
       profileId,
       openclawIdPrincipal,
       scopes,
       gatewayAccessGrant: grant ? Object.freeze({ ...grant }) : grant,
-      assertCurrent,
+      participationCeiling: params.invocationAuthority?.participationAuthority
+        ? undefined
+        : params.invocationAuthority?.participationCeiling,
     };
-    const { snapshot: recoverySnapshot, unavailableReason: recoverySnapshotUnavailableReason } =
-      captureGatewayOperatorRecoverySnapshot({
-        client,
-        authority: admission,
-        modelPolicy,
-        identity: preparedProfile,
-        config: getConfig(),
-      });
-    assertCurrent();
+    const {
+      snapshot: recoverySnapshot,
+      unavailableReason: recoverySnapshotUnavailableReason,
+      device,
+      authPolicy,
+      sharedGeneration,
+    } = await captureGatewayOperatorRecoverySnapshot({
+      client,
+      authority: admission,
+      modelPolicy,
+      identity: preparedProfile,
+      config: getConfig(),
+    });
+    assertCurrent(params.invocationAuthority?.assertCurrent);
     assertAdmissionCurrent();
     const authority = createAdmittedRunOperatorAuthority({
       ...admission,
+      grant: decideTurnGrant(scopes),
+      canonicalIdentity: { profileId: capturedProfile.profileId },
+      clientId: client.internal?.syntheticClient ? undefined : client.connect.client.id,
       recoverySnapshot,
       recoverySnapshotUnavailableReason,
+      device,
+      deviceScopeCeiling: client.internal?.operatorDeviceScopeCeiling,
+      authPolicy,
+      sharedGeneration,
+      ingress: ingressPrincipal && {
+        bindingId: ingressPrincipal.bindingId,
+        pluginId: ingressPrincipal.pluginId,
+        audienceId: ingressPrincipal.audienceId,
+        principal: ingressPrincipal.principal,
+        signal: ingressPrincipal.signal,
+        scopeCeiling: ingressPrincipal.scopes,
+      },
       rolePolicy: prepareRunRolePolicy(capturedSourcePolicy),
       readCurrentRoleFacts: () => ({
         assignedRole: capturedProfile.assignedRole,
@@ -617,60 +516,19 @@ export async function captureGatewayOperatorRunAuthority(input: {
         policy: capturedRole,
       }),
       source: source.token,
+      participationCeiling: admission.participationCeiling,
       invocation: params.invocationAuthority,
-      signal: revocation.signal,
+      signal: params.invocationAuthority?.signal,
       retain: () => {
         assertCurrent();
         references += 1;
         return releaseHold();
       },
-      reauthorize: () => {
-        if (
-          revoked ||
-          references === 0 ||
-          isDeviceCurrent?.() === false ||
-          isCommittedSourceCurrent?.() === false ||
-          (openclawIdPrincipal && !isOpenClawIdTunnelPrincipalCurrent(openclawIdPrincipal))
-        ) {
-          throw createOperatorAuthorityInactiveError(
-            references === 0
-              ? "closure-released"
-              : revoked
-                ? "closure-revoked"
-                : "source-invalidated",
-            "before-sources",
-            capturedAt,
-          );
-        }
-        const profile = assertProfileCurrent();
-        const currentConfig = getConfig();
-        const currentRole = resolveAdmissionRole(
-          profile.assignedRole,
-          profile.githubLogin ?? null,
-          currentConfig,
-        );
-        const currentModelPolicy = prepareOperatorModelPolicy({
-          cfg: currentConfig,
-          policy: currentRole?.modelPolicy,
-          manifestPlugins: getProcessGatewayPluginMetadataSnapshot() ?? [],
-        });
-        if (
-          !isOperatorRoleSourcePolicyCurrent(
-            capturedSourcePolicy,
-            sourceRolePolicy(currentRole),
-            scopes,
-          ) ||
-          !isDeepStrictEqual(
-            capturedModelMembership,
-            readOperatorModelPolicyMembership(currentModelPolicy),
-          )
-        ) {
-          throw new Error("Your operator role changed; reconnect before continuing.");
-        }
-      },
-      modelPolicy,
+      modelPolicy: intersectOperatorModelPolicy(
+        modelPolicy,
+        params.invocationAuthority?.participationAuthority?.modelPolicy,
+      ),
     });
-    bindGatewayDeviceRevocation(authority.assertCurrent, params.hasCurrentClientAuthority);
     if (
       authenticatedOwner &&
       client.usesSharedGatewayAuth === true &&
@@ -679,13 +537,43 @@ export async function captureGatewayOperatorRunAuthority(input: {
         isWebchatClient(client.connect.client) ||
         isNativeAppUiClient(client.connect.client))
     ) {
-      // The handshake owns the credential/generation checks, including device
-      // reconnects bound to that shared credential. The profile name grants nothing.
       bindSharedGatewayOwnerRunAuthority(authority);
     }
-    return { authority, release };
+    return params.invocationAuthority?.participationAuthority
+      ? retainGatewayOperatorInvocation(
+          { authority, release },
+          { ...params.invocationAuthority, release: undefined },
+        )
+      : { authority, release };
   } catch (error) {
     release();
     throw error;
   }
+}
+
+export async function prepareGatewayHttpOperatorRunAuthority(
+  input: GatewayOperatorRunAdmissionInput & { client: GatewayClient },
+): Promise<PreparedGatewayOperatorRunAuthority | undefined> {
+  const { client } = input;
+  return client.authenticatedUserProfile?.profileId !== GATEWAY_OWNER_PROFILE_ID ||
+    client.internal?.openclawIdPrincipal
+    ? prepareGatewayOperatorRunAuthority(input)
+    : admitOwnerCredential(client, input.context);
+}
+
+async function admitOwnerCredential(
+  client: GatewayClient,
+  context: GatewayOperatorRunAdmissionInput["context"],
+  localOwner = false,
+) {
+  const facts = {
+    kind: localOwner ? "local-owner" : "recorded",
+    snapshot: {
+      profileId: GATEWAY_OWNER_PROFILE_ID,
+      scopes: client.connect.scopes ?? [],
+      gatewayAccessGrant: null,
+      assignedRole: null,
+    },
+  } as const;
+  return decideOperatorAdmission(facts, await prepareOperatorAdmission(facts, context));
 }

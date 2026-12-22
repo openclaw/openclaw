@@ -1,4 +1,3 @@
-// Vendor-private wire contract. This is not an OpenClaw model or inference API.
 type SageReasoning = "auto" | "off" | "on";
 export type SageContent =
   | string

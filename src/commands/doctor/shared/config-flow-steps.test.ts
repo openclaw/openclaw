@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSnapshot } from "../../../config/mutate.test-support.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createPluginDoctorConfigContractsFixture } from "../../../plugins/doctor-contract-registry.test-fixtures.js";
 
 const { migrateLegacyConfigMock, stripUnknownConfigKeysMock, noteMock } = vi.hoisted(() => ({
   migrateLegacyConfigMock: vi.fn(),
@@ -29,6 +30,7 @@ function createLegacyStepResult(
   sourceConfig: OpenClawConfig = {},
 ) {
   return applyLegacyCompatibilityStep({
+    contracts: createPluginDoctorConfigContractsFixture(),
     snapshot: {
       ...createSnapshot({ hash: "fixture", path: "/tmp/config.json", sourceConfig }),
       raw: "{}",
@@ -48,7 +50,7 @@ async function repairAfterAuthKeyCleanup(
   profileId: string,
   metadata: Record<string, unknown>,
   model: NonNullable<NonNullable<OpenClawConfig["agents"]>["defaults"]>["model"],
-  withProvider = true,
+  withProvider: boolean,
 ) {
   const candidate = {
     auth: { profiles: { [profileId]: metadata } },

@@ -26,7 +26,7 @@ import { requestRpcSourceCancellation } from "../sessions/session-controller.rpc
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { setUserProfileRole } from "../state/user-profile-writes.worker.js";
-import { captureGatewayOperatorRunAuthority } from "./operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import * as userTurnOwner from "./server-methods/chat-user-turn-recorder.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 import { createOperatorClient } from "./server-plugin-in-process-dispatch.test-support.js";
@@ -49,7 +49,6 @@ export async function runIndependentCreationInputCase(
     | "operator revocation",
   signal: AbortSignal,
 ) {
-  // Visible creation validates its inherited model against the Gateway catalog.
   await configureProofModelProvider();
   await prepareGatewayReplyRuntimeForTest();
   const baseCfg = context.getRuntimeConfig();
@@ -113,7 +112,6 @@ export async function runIndependentCreationInputCase(
         "creation-guest",
       );
     }
-    // Like production tool construction, creation inherits from the requester's stored session.
     await sessionAccessor.upsertSessionEntryCore(
       { agentId: "main", sessionKey: sourceKey },
       {
@@ -124,13 +122,12 @@ export async function runIndependentCreationInputCase(
           source: "profile",
           id: expectDefined(client.authenticatedUserProfile, "requesting profile").profileId,
         },
-        // A guest's own sessions are stamped at creation; delegation inherits that isolation.
         ...(guest ? { sandbox: "required" as const } : {}),
       },
     );
     const sourceRevocation = new AbortController();
     const operator = expectDefined(
-      await captureGatewayOperatorRunAuthority({
+      await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: {
@@ -156,7 +153,7 @@ export async function runIndependentCreationInputCase(
     const participants = createReplyTurnParticipants({ operatorAuthority: operator.authority });
     cleanup.push(() => participants.close());
     const steering = boundary.startsWith("participant")
-      ? await captureGatewayOperatorRunAuthority({
+      ? await prepareGatewayOperatorRunAuthority({
           client: createOperatorClient({ profileName: randomUUID(), scopes: ["operator.admin"] }),
           context,
         })
@@ -198,7 +195,6 @@ export async function runIndependentCreationInputCase(
         const persist = turn.persist;
         turn.persist = async (...options) => {
           if (slow) {
-            // Creation has committed its row before accepting the opening turn.
             creationReached.resolve();
             await withinTest(releaseCreation.promise, signal);
             if (boundary === "slow kickoff failure") {
@@ -223,7 +219,6 @@ export async function runIndependentCreationInputCase(
             boundary !== "before acceptance" &&
             boundary !== "participant after creation"
           ) {
-            // End the source after real SQLite commitment, but before the ACK.
             participants.close();
             admission.close();
             toolAbort.abort(new Error("originating tool stopped"));
@@ -241,7 +236,6 @@ export async function runIndependentCreationInputCase(
             ...expectDefined(
               createAdmittedGatewayToolCallerIdentity({
                 admittedRunContext: admitted,
-                // The initiating request is human-authored, independently of its execution grant.
                 requesterOrigin: {
                   sessionKey: sourceKey,
                   operatorProfileId: expectDefined(
@@ -311,8 +305,6 @@ export async function runIndependentCreationInputCase(
       sessionId: receipt.sessionId,
       storePath: target.storePath,
     };
-    // sessions_create shares visible-spawn attribution: the agent creates on the human's behalf.
-    // A required (guest) parent keeps its human isolation identity on delegation.
     expect(target.entry).toMatchObject({
       createdVia: "spawn",
       createdActor: guest
@@ -366,7 +358,6 @@ export async function runIndependentCreationInputCase(
       provenance: {
         kind: "inter_session",
         sourceSessionKey: sourceKey,
-        // The visible-spawn owner writes the opening message for both tools.
         sourceTool: "sessions_spawn",
       },
     });
@@ -396,7 +387,7 @@ export async function runIndependentCreationInputCase(
     }
     const persist = () => {
       input.abortSignal.throwIfAborted();
-      expectDefined(input.sourceAdapter?.authority, "accepted source authority").assertCurrent();
+      expectDefined(input.sourceAdapter?.authority, "accepted source authority").assertCurrent?.();
       return recorder.persistApproved();
     };
     if (
@@ -404,7 +395,8 @@ export async function runIndependentCreationInputCase(
       boundary === "after acceptance" ||
       boundary === "guest after acceptance" ||
       boundary === "participant after creation" ||
-      boundary === "participant after acceptance"
+      boundary === "participant after acceptance" ||
+      boundary === "operator revocation"
     ) {
       const persisted = await persist();
       expect(persisted).toMatchObject({
@@ -424,7 +416,6 @@ export async function runIndependentCreationInputCase(
       const replacementScope = { ...scope, sessionId: replacement.sessionId };
       const originalTranscript = sessionAccessor.loadTranscriptEventsSync(scope);
       const replacementTranscript = sessionAccessor.loadTranscriptEventsSync(replacementScope);
-      // Reading the original committed receipt does not write into the replacement.
       await expect(persist()).resolves.toMatchObject({ admission: committedReceipt });
       expect(recorder.getAdmissionReceipt()).toEqual(committedReceipt);
       expect((await loadSessionEntryAsync(receipt.sessionKey)).entry?.sessionId).toBe(

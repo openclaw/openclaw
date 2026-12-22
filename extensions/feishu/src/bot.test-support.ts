@@ -86,7 +86,6 @@ export function withFeishuRuntimeDefaults(cfg: ClawdbotConfig): ClawdbotConfig {
     channels: {
       ...cfg.channels,
       feishu: {
-        // Only these defaults survive the generated JSON schema used by the loader.
         domain: defaults.domain,
         connectionMode: defaults.connectionMode,
         webhookPath: defaults.webhookPath,

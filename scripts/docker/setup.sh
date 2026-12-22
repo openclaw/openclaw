@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bash 5.3+ can deadlock writing heredoc pipes on macOS before the reader starts.
+
 if [[ ${OSTYPE:-} == darwin* && $BASH != /bin/bash ]] && ((BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 3))); then
   exec /bin/bash "$0" "$@"
 fi
@@ -11,11 +11,14 @@ source "$ROOT_DIR/scripts/lib/build-metadata.sh"
 source "$ROOT_DIR/scripts/lib/host-timeout.sh"
 COMPOSE_FILE="$ROOT_DIR/docker-compose.yml"
 EXTRA_COMPOSE_FILE="$ROOT_DIR/docker-compose.extra.yml"
+SANDBOX_COMPOSE_FILE="$ROOT_DIR/docker-compose.sandbox.yml"
+ENV_FILE="$ROOT_DIR/.env"
 IMAGE_NAME="${OPENCLAW_IMAGE:-openclaw:local}"
 EXTRA_MOUNTS="${OPENCLAW_EXTRA_MOUNTS:-}"
 HOME_VOLUME_NAME="${OPENCLAW_HOME_VOLUME:-}"
 RAW_SANDBOX_SETTING="${OPENCLAW_SANDBOX:-}"
 SANDBOX_ENABLED=""
+PRESERVE_SANDBOX=""
 DOCKER_SOCKET_PATH="${OPENCLAW_DOCKER_SOCKET:-}"
 TIMEZONE="${OPENCLAW_TZ:-}"
 RAW_SKIP_ONBOARDING="${OPENCLAW_SKIP_ONBOARDING:-}"
@@ -120,62 +123,28 @@ NODE
   fi
 }
 
-read_env_gateway_token() {
+read_setup_env_value() {
   local env_path="$1"
+  local key="$2"
   local line=""
-  local token=""
+  local value=""
   if [[ ! -f "$env_path" ]]; then
     return 0
   fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%$'\r'}"
-    if [[ "$line" == OPENCLAW_GATEWAY_TOKEN=* ]]; then
-      token="${line#OPENCLAW_GATEWAY_TOKEN=}"
+    if [[ "$line" == "$key="* ]]; then
+      value="${line#*=}"
     fi
   done <"$env_path"
-  if [[ -n "$token" ]]; then
-    printf '%s' "$token"
+  if [[ -n "$value" ]]; then
+    printf '%s' "$value"
   fi
 }
 
 sync_gateway_config() {
-  local allowed_origin_json=""
-  local current_allowed_origins=""
-  local current_public_origin=""
-  local batch_json=""
-
-  if [[ "${OPENCLAW_GATEWAY_BIND}" != "loopback" ]]; then
-    allowed_origin_json="$(printf '["http://localhost:%s","http://127.0.0.1:%s"]' "$OPENCLAW_GATEWAY_PORT" "$OPENCLAW_GATEWAY_PORT")"
-    current_allowed_origins="$(
-      run_prestart_cli config get gateway.controlUi.allowedOrigins 2>/dev/null || true
-    )"
-    current_allowed_origins="${current_allowed_origins//$'\r'/}"
-    if [[ -z "$current_allowed_origins" ]]; then
-      current_public_origin="$(run_prestart_cli config get gateway.publicOrigin 2>/dev/null || true)"
-      if [[ -n "${current_public_origin//[[:space:]]/}" ]]; then
-        allowed_origin_json=""
-        echo "Control UI origins inherit gateway.publicOrigin; leaving allowedOrigins unset."
-      fi
-    fi
-  fi
-
-  batch_json="$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}' "$OPENCLAW_GATEWAY_BIND")"
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -n "$current_allowed_origins" && "$current_allowed_origins" != "null" && "$current_allowed_origins" != "[]" ]]; then
-      echo "Control UI allowlist already configured; leaving gateway.controlUi.allowedOrigins unchanged."
-    else
-      batch_json+=",{\"path\":\"gateway.controlUi.allowedOrigins\",\"value\":$allowed_origin_json}"
-    fi
-  fi
-  batch_json+="]"
-
-  run_prestart_cli config set --batch-json "$batch_json" >/dev/null
+  run_prestart_cli config set --batch-json "$(printf '[{"path":"gateway.mode","value":"local"},{"path":"gateway.bind","value":"%s"}]' "$OPENCLAW_GATEWAY_BIND")" >/dev/null
   echo "Pinned gateway.mode=local and gateway.bind=$OPENCLAW_GATEWAY_BIND for Docker setup."
-  if [[ -n "$allowed_origin_json" ]]; then
-    if [[ -z "$current_allowed_origins" || "$current_allowed_origins" == "null" || "$current_allowed_origins" == "[]" ]]; then
-      echo "Set gateway.controlUi.allowedOrigins to $allowed_origin_json for non-loopback bind."
-    fi
-  fi
 }
 
 run_compose_one_off() {
@@ -191,12 +160,12 @@ run_prestart_gateway() {
 }
 
 run_prestart_cli() {
-  # During setup, avoid the shared-network openclaw-cli service because it
-  # requires the gateway container's network namespace to already exist. That
-  # creates a circular dependency for config writes that are needed before the
-  # gateway can start cleanly.
-  # Host OPENCLAW_* paths are Compose bind-mount sources. Setup-time CLI writes
-  # must still resolve state/config paths inside the container.
+
+
+
+
+
+
   run_prestart_gateway \
     -e HOME=/home/node \
     -e OPENCLAW_HOME=/home/node \
@@ -254,6 +223,23 @@ run_gateway_up() {
   up_args+=("$@")
 
   docker compose "${compose_args[@]}" "${up_args[@]}" openclaw-gateway
+}
+
+wait_for_gateway_health() {
+
+
+  local timeout_seconds=180
+  local deadline=$((SECONDS + timeout_seconds))
+  echo "Waiting for gateway health..."
+  until openclaw_host_timeout_cmd 15s docker compose "${COMPOSE_ARGS[@]}" \
+    exec -T openclaw-gateway node dist/docker-healthcheck.js >/dev/null 2>&1; do
+    if ((SECONDS >= deadline)); then
+      echo "WARNING: Gateway did not report healthy within ${timeout_seconds}s; config writes may fail." >&2
+      echo "  Inspect it with: ${COMPOSE_HINT} logs openclaw-gateway" >&2
+      return 0
+    fi
+    sleep 1
+  done
 }
 
 resolve_offline_sandbox_images() {
@@ -450,8 +436,8 @@ validate_mount_spec() {
   if contains_disallowed_chars "$mount"; then
     fail "OPENCLAW_EXTRA_MOUNTS entries cannot contain control characters."
   fi
-  # Keep mount specs strict to avoid YAML structure injection.
-  # Expected format: source:target[:options]
+
+
   if [[ ! "$mount" =~ ^[^,:]+:[^,:]+(:[^,:]+)?$ ]]; then
     fail "Invalid mount format '$mount'. Expected source:target[:options] without commas or control characters."
   fi
@@ -470,6 +456,21 @@ if ! docker compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+
+
+if [[ -z "${OPENCLAW_SANDBOX+x}" && -f "$SANDBOX_COMPOSE_FILE" ]] &&
+  is_truthy_value "$(read_setup_env_value "$ENV_FILE" OPENCLAW_SANDBOX)"; then
+  PRESERVE_SANDBOX="1"
+  SANDBOX_ENABLED="1"
+  DOCKER_SOCKET_PATH="$(read_setup_env_value "$ENV_FILE" OPENCLAW_DOCKER_SOCKET)"
+  saved_sandbox_config_dir="$(read_setup_env_value "$ENV_FILE" OPENCLAW_CONFIG_DIR)"
+  if [[ -n "$saved_sandbox_config_dir" ]]; then
+    OPENCLAW_CONFIG_DIR="${OPENCLAW_CONFIG_DIR:-$saved_sandbox_config_dir}"
+    if [[ "$OPENCLAW_CONFIG_DIR" != "$saved_sandbox_config_dir" ]]; then
+      fail "Existing sandbox uses a different OPENCLAW_CONFIG_DIR. Keep the original config directory or set OPENCLAW_SANDBOX explicitly."
+    fi
+  fi
+fi
 if [[ -z "$DOCKER_SOCKET_PATH" && "${DOCKER_HOST:-}" == unix://* ]]; then
   DOCKER_SOCKET_PATH="${DOCKER_HOST#unix://}"
 fi
@@ -503,6 +504,9 @@ fi
 if [[ -n "$SANDBOX_ENABLED" ]]; then
   validate_mount_path_value "OPENCLAW_DOCKER_SOCKET" "$DOCKER_SOCKET_PATH"
 fi
+if [[ -n "$PRESERVE_SANDBOX" && ! -S "$DOCKER_SOCKET_PATH" ]]; then
+  fail "Existing sandbox Docker socket not found at $DOCKER_SOCKET_PATH. Restore it, or explicitly disable sandbox with OPENCLAW_SANDBOX=0."
+fi
 if [[ -n "$TIMEZONE" ]]; then
   if contains_disallowed_chars "$TIMEZONE"; then
     fail "OPENCLAW_TZ contains unsupported control characters."
@@ -515,8 +519,8 @@ fi
 mkdir -p "$OPENCLAW_CONFIG_DIR"
 mkdir -p "$OPENCLAW_WORKSPACE_DIR"
 mkdir -p "$OPENCLAW_AUTH_PROFILE_SECRET_DIR"
-# Seed directory tree eagerly so bind mounts work even on Docker Desktop/Windows
-# where the container (even as root) cannot create new host subdirectories.
+
+
 mkdir -p "$OPENCLAW_CONFIG_DIR/identity"
 mkdir -p "$OPENCLAW_CONFIG_DIR/agents/main/agent"
 mkdir -p "$OPENCLAW_CONFIG_DIR/agents/main/sessions"
@@ -568,7 +572,7 @@ if [[ -z "${OPENCLAW_GATEWAY_TOKEN:-}" ]]; then
     OPENCLAW_GATEWAY_TOKEN="$EXISTING_CONFIG_TOKEN"
     echo "Reusing gateway token from $OPENCLAW_CONFIG_DIR/openclaw.json"
   else
-    DOTENV_GATEWAY_TOKEN="$(read_env_gateway_token "$ROOT_DIR/.env" || true)"
+    DOTENV_GATEWAY_TOKEN="$(read_setup_env_value "$ENV_FILE" OPENCLAW_GATEWAY_TOKEN || true)"
     if [[ -n "$DOTENV_GATEWAY_TOKEN" ]]; then
       OPENCLAW_GATEWAY_TOKEN="$DOTENV_GATEWAY_TOKEN"
       echo "Reusing gateway token from $ROOT_DIR/.env"
@@ -631,8 +635,8 @@ YAML
   fi
 }
 
-# When sandbox is requested, ensure Docker CLI build arg is set for local builds.
-# Docker socket mount is deferred until sandbox prerequisites are verified.
+
+
 if [[ -n "$SANDBOX_ENABLED" ]]; then
   if [[ -z "${OPENCLAW_INSTALL_DOCKER_CLI:-}" ]]; then
     export OPENCLAW_INSTALL_DOCKER_CLI=1
@@ -652,7 +656,7 @@ if [[ -n "$EXTRA_MOUNTS" ]]; then
 fi
 
 if [[ -n "$HOME_VOLUME_NAME" || ${#VALID_MOUNTS[@]} -gt 0 ]]; then
-  # Bash 3.2 + nounset treats "${array[@]}" on an empty array as unbound.
+
   if [[ ${#VALID_MOUNTS[@]} -gt 0 ]]; then
     write_extra_compose "$HOME_VOLUME_NAME" "${VALID_MOUNTS[@]}"
   else
@@ -663,23 +667,22 @@ fi
 for compose_file in "${COMPOSE_FILES[@]}"; do
   COMPOSE_ARGS+=("-f" "$compose_file")
 done
-# Keep a base compose arg set without sandbox overlay so rollback paths can
-# force a known-safe gateway service definition (no docker.sock mount).
+
+
 BASE_COMPOSE_ARGS=("${COMPOSE_ARGS[@]}")
 COMPOSE_HINT="docker compose"
 for compose_file in "${COMPOSE_FILES[@]}"; do
   COMPOSE_HINT+=" -f ${compose_file}"
 done
 
-ENV_FILE="$ROOT_DIR/.env"
 upsert_env() {
   local file="$1"
   shift
   local -a keys=("$@")
   local tmp
   tmp="$(mktemp)"
-  # Use a delimited string instead of an associative array so the script
-  # works with Bash 3.2 (macOS default) which lacks `declare -A`.
+
+
   local seen=" "
 
   if [[ -f "$file" ]]; then
@@ -783,21 +786,21 @@ if [[ -n "$TIMEZONE" ]] && ! is_valid_timezone_in_image "$TIMEZONE"; then
   fail "OPENCLAW_TZ must be supported by $IMAGE_NAME (e.g. Asia/Shanghai)."
 fi
 
-# Ensure bind-mounted data directories are writable by the container's `node`
-# user (uid 1000). Host-created dirs inherit the host user's uid which may
-# differ, causing EACCES when the container tries to mkdir/write.
-# Running a brief root container to chown is the portable Docker idiom --
-# it works regardless of the host uid and doesn't require host-side root.
+
+
+
+
+
 echo ""
 echo "==> Fixing data-directory permissions"
-# Prune workspace descendants explicitly: -xdev still crosses bind mounts on
-# the same filesystem. Repair the mount point itself so node can write there,
-# but leave user project file ownership unchanged.
-# Run a no-dereference chown from each entry's directory. This keeps ownership
-# repair for sockets/FIFOs while preventing a swapped symlink leaf from
-# redirecting the root operation outside the mounted tree.
-# After fixing the config dir, only the OpenClaw metadata subdirectory
-# (.openclaw/) inside the workspace gets chowned, not the user's project files.
+
+
+
+
+
+
+
+
 run_prestart_gateway --user root --entrypoint sh openclaw-gateway -c \
   'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; \
    /usr/bin/find -P /home/node/.openclaw -xdev \( ! -path /home/node/.openclaw/workspace -o -prune \) -execdir /usr/bin/chown -h node:node {} +; \
@@ -839,6 +842,14 @@ echo ""
 echo "==> Docker gateway defaults"
 sync_gateway_config
 
+if [[ -n "$PRESERVE_SANDBOX" ]]; then
+  saved_sandbox_mode="$(run_prestart_cli config get agents.defaults.sandbox.mode 2>/dev/null || true)"
+  case "$saved_sandbox_mode" in
+    all | non-main) ;;
+    *) fail "Existing sandbox overlay has no enabled sandbox configuration. Set OPENCLAW_SANDBOX=1 to repair it, or OPENCLAW_SANDBOX=0 to remove it." ;;
+  esac
+fi
+
 echo ""
 echo "==> Provider setup (optional)"
 echo "WhatsApp (QR):"
@@ -854,39 +865,35 @@ if [[ -n "$SANDBOX_ENABLED" && -n "$OFFLINE_MODE" ]]; then
   echo "==> Sandbox preflight"
   validate_offline_sandbox_prerequisites
 fi
-
-echo ""
-echo "==> Starting gateway"
-run_gateway_up current
-
-if [[ -n "$SANDBOX_ENABLED" ]]; then
+if [[ -n "$SANDBOX_ENABLED" && -z "$OFFLINE_MODE" ]]; then
   echo ""
   echo "==> Sandbox setup"
 
   sandbox_dockerfile="$ROOT_DIR/scripts/docker/sandbox/Dockerfile"
-  if [[ -z "$OFFLINE_MODE" && ! -S "$DOCKER_SOCKET_PATH" ]]; then
+  if [[ -z "$PRESERVE_SANDBOX" && ! -S "$DOCKER_SOCKET_PATH" ]]; then
     echo "WARNING: OPENCLAW_SANDBOX enabled but Docker socket not found at $DOCKER_SOCKET_PATH." >&2
     echo "  Sandbox requires Docker socket access. Skipping sandbox setup." >&2
     SANDBOX_ENABLED=""
   fi
 
-  if [[ -n "$SANDBOX_ENABLED" && -z "$OFFLINE_MODE" && -f "$sandbox_dockerfile" ]]; then
+  if [[ -n "$SANDBOX_ENABLED" && -f "$sandbox_dockerfile" ]]; then
     echo "Building sandbox image: $DEFAULT_SANDBOX_IMAGE"
     docker_build_exec \
       -t "$DEFAULT_SANDBOX_IMAGE" \
       -f "$sandbox_dockerfile" \
       "$ROOT_DIR"
-  elif [[ -n "$SANDBOX_ENABLED" && -z "$OFFLINE_MODE" ]]; then
+  elif [[ -n "$SANDBOX_ENABLED" ]]; then
     echo "WARNING: sandbox Dockerfile not found at $sandbox_dockerfile" >&2
-    echo "  Sandbox config will be applied but no sandbox image will be built." >&2
+    echo "  No sandbox image will be built." >&2
     echo "  Agent exec may fail if the configured sandbox image does not exist." >&2
   fi
 
-  # Defense-in-depth: verify Docker CLI in the running image before enabling
-  # sandbox. This avoids claiming sandbox is enabled when the image cannot
-  # launch sandbox containers.
-  if [[ -n "$SANDBOX_ENABLED" && -z "$OFFLINE_MODE" ]] &&
+
+  if [[ -n "$SANDBOX_ENABLED" ]] &&
     ! run_compose_one_off --rm --entrypoint docker openclaw-gateway --version >/dev/null 2>&1; then
+    if [[ -n "$PRESERVE_SANDBOX" ]]; then
+      fail "Existing sandbox requires Docker CLI in $IMAGE_NAME. Rebuild with OPENCLAW_INSTALL_DOCKER_CLI=1 or use an image that includes it."
+    fi
     echo "WARNING: Docker CLI not found inside the container image." >&2
     echo "  Sandbox requires Docker CLI. Rebuild with --build-arg OPENCLAW_INSTALL_DOCKER_CLI=1" >&2
     echo "  or use a local build (OPENCLAW_IMAGE=openclaw:local). Skipping sandbox setup." >&2
@@ -894,12 +901,22 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
   fi
 fi
 
-# Apply sandbox config only if prerequisites are met.
-if [[ -n "$SANDBOX_ENABLED" ]]; then
-  # Mount Docker socket via a dedicated compose overlay. This overlay is
-  # created only after sandbox prerequisites pass, so the socket is never
-  # exposed when sandbox cannot actually run.
-  SANDBOX_COMPOSE_FILE="$ROOT_DIR/docker-compose.sandbox.yml"
+if [[ -n "$PRESERVE_SANDBOX" ]]; then
+  COMPOSE_ARGS+=("-f" "$SANDBOX_COMPOSE_FILE")
+  COMPOSE_HINT+=" -f ${SANDBOX_COMPOSE_FILE}"
+  echo "Preserving the existing sandbox configuration and Docker socket mount."
+fi
+
+echo ""
+echo "==> Starting gateway"
+run_gateway_up current
+wait_for_gateway_health
+
+
+if [[ -n "$SANDBOX_ENABLED" && -z "$PRESERVE_SANDBOX" ]]; then
+
+
+
   cat >"$SANDBOX_COMPOSE_FILE" <<YAML
 services:
   openclaw-gateway:
@@ -914,9 +931,7 @@ YAML
   fi
   COMPOSE_ARGS+=("-f" "$SANDBOX_COMPOSE_FILE")
   echo "==> Sandbox: added Docker socket mount"
-fi
 
-if [[ -n "$SANDBOX_ENABLED" ]]; then
   sandbox_config_ok=true
   for sandbox_setting in mode:non-main scope:agent workspaceAccess:none; do
     sandbox_path="agents.defaults.sandbox.${sandbox_setting%%:*}"
@@ -930,7 +945,7 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
   if [[ "$sandbox_config_ok" == true ]]; then
     echo "Sandbox enabled: mode=non-main, scope=agent, workspaceAccess=none"
     echo "Docs: https://docs.openclaw.ai/gateway/sandboxing"
-    # Restart gateway with sandbox compose overlay to pick up socket mount + config.
+
     run_gateway_up current
   else
     echo "WARNING: Sandbox config was partially applied. Check errors above." >&2
@@ -944,19 +959,19 @@ if [[ -n "$SANDBOX_ENABLED" ]]; then
     if [[ -n "${SANDBOX_COMPOSE_FILE:-}" ]]; then
       rm -f "$SANDBOX_COMPOSE_FILE"
     fi
-    # Ensure gateway service definition is reset without sandbox overlay mount.
+
     run_gateway_up base --force-recreate
   fi
-else
-  # Keep reruns deterministic: if sandbox is not active for this run, reset
-  # persisted sandbox mode so future execs do not require docker.sock by stale
-  # config alone.
+elif [[ -z "$PRESERVE_SANDBOX" ]]; then
+
+
+
   if ! run_runtime_cli current with-deps \
     config set agents.defaults.sandbox.mode "off" >/dev/null; then
     echo "WARNING: Failed to reset agents.defaults.sandbox.mode to off" >&2
   fi
-  if [[ -f "$ROOT_DIR/docker-compose.sandbox.yml" ]]; then
-    rm -f "$ROOT_DIR/docker-compose.sandbox.yml"
+  if [[ -f "$SANDBOX_COMPOSE_FILE" ]]; then
+    rm -f "$SANDBOX_COMPOSE_FILE"
   fi
 fi
 

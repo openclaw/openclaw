@@ -13,7 +13,6 @@ type LaunchdFileSystemState = {
   fileWrites: Array<{ path: string }>;
 };
 
-/** Keep the fixture's logical paths while exercising real descriptors and atomic renames. */
 export function createLaunchdFileSystem(actual: typeof promises, state: LaunchdFileSystemState) {
   let root = "";
   const materialized = new Map<string, string>();
@@ -145,6 +144,11 @@ export function createLaunchdFileSystem(actual: typeof promises, state: LaunchdF
       }
       await actual.writeFile(descriptor ? file : resolve(file), data, options);
       recordWrite(logical);
+    }),
+    rmdir: vi.fn(async (dir: PathLike) => {
+      await actual.rmdir(resolve(dir));
+      state.dirs.delete(key(dir));
+      state.dirModes.delete(key(dir));
     }),
     unlink: vi.fn(async (file: PathLike) => {
       await actual.unlink(resolve(file));

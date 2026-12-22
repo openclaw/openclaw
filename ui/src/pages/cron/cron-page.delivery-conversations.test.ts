@@ -1,19 +1,13 @@
 import type { ConversationListItem } from "@openclaw/gateway-protocol";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob } from "../../api/types.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
+import { getCronFeedback } from "../../lib/cron/index.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { click, expectCalls, inputValue, waitForElement } from "./cron-assertions.test-support.ts";
-import {
-  createContext,
-  createGateway,
-  createPage,
-  createRequest,
-  cronListResponse,
-  operatorHello,
-  waitForCronPage,
-} from "./cron-page.test-support.tsx";
+import { cronListResponse, operatorHello, waitForCronPage } from "./cron-page.test-support.tsx";
 import { cronRpc, mountCronPage } from "./cron-rpc.test-support.ts";
 import { createCronViewJob } from "./view.test-support.ts";
 import "./cron-page.tsx";
@@ -38,6 +32,12 @@ function conversationTarget(
 
 type DirectoryResult = { conversations: ConversationListItem[] };
 const pendingDirectory = () => createDeferred<DirectoryResult>();
+function directoryReads() {
+  const stale = pendingDirectory();
+  const fresh = pendingDirectory();
+  const load = vi.fn((_params?: unknown) => fresh.promise).mockReturnValueOnce(stale.promise);
+  return { stale, fresh, load };
+}
 const directoryResult = (...conversations: ConversationListItem[]) => ({ conversations });
 const announce = { deliveryMode: "announce", deliveryChannel: "telegram" } as const;
 const savedForm = {
@@ -57,7 +57,7 @@ function waitForTargets(page: Awaited<ReturnType<typeof mountPage>>["page"], exp
 }
 
 async function mountPage(
-  request: (method: string, params?: unknown) => Promise<unknown> = createRequest(),
+  request: (method: string, params?: unknown) => Promise<unknown>,
   options: { render?: boolean } = {},
 ) {
   const mounted = mountCronPage(request, { render: false, scopeId: "writer", ...options });
@@ -74,10 +74,7 @@ function digestJob(id = "daily-digest", overrides: Partial<CronJob> = {}) {
   });
 }
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true });
 
 it("keeps primary account directory targets out of failure-alert suggestions", async () => {
   const savedJob = createCronViewJob("saved-route", {
@@ -99,7 +96,6 @@ it("keeps primary account directory targets out of failure-alert suggestions", a
       failureAlert: { channel: "telegram", accountId: "personal", to: "-100personal" },
     }),
   );
-  // Delivery settings live in the automation's settings, opened from Edit.
   (await waitForElement(page, '[data-test-id="cron-edit"]')).click();
   const optionsFor = (selector: string) => {
     const input = page.querySelector<HTMLInputElement>(selector);
@@ -173,10 +169,7 @@ it("restores saved recipient suggestions when canceling an edit with a directory
 it("drops an in-flight directory response after administrator access is lost", async () => {
   const pending = pendingDirectory();
   const request = directoryRequest(() => pending.promise);
-  const gateway = createGateway({ request } as unknown as GatewayBrowserClient, true);
-  gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
-  const page = createPage(createContext(gateway, "writer"));
-  await waitForCronPage(() => expect(page.cron.connected).toBe(true));
+  const { gateway, page } = await mountPage(request);
   page.patchForm(announce);
   gateway.emitSnapshot({ hello: operatorHello(["operator.read"]) });
   pending.resolve(directoryResult(conversationTarget("-100private", { accountId: "private" })));
@@ -282,7 +275,9 @@ it("keeps recipient discovery when the deletion is rejected", async () => {
   await waitForCronPage(() => expectCalls(request, ["conversations.list"], 1));
 
   await page.removeJob(job);
-  await waitForCronPage(() => expect(page.cron.cronError).toContain("cron.remove rejected"));
+  await waitForCronPage(() =>
+    expect(getCronFeedback(page.cron, "cronError")).toContain("cron.remove rejected"),
+  );
   expect(page.cron.cronEditingJob?.id).toBe("daily-digest");
 
   pending.resolve(directoryResult(conversationTarget("@ops-room")));
@@ -297,22 +292,13 @@ it.each([
   "leaves the replacement page's directory alone when a save outlives %s",
   async (_label, rotation) => {
     const save = createDeferred<{ id: string }>();
-    const staleDirectory = pendingDirectory();
-    const freshDirectory = pendingDirectory();
-
-    let directoryCalls = 0;
-    const request = cronRpc({
-      "cron.add": () => save.promise,
-      "conversations.list": () => {
-        directoryCalls += 1;
-        return directoryCalls === 1 ? staleDirectory.promise : freshDirectory.promise;
-      },
-    });
+    const { stale, fresh, load } = directoryReads();
+    const request = cronRpc({ "cron.add": () => save.promise, "conversations.list": load });
     const { page, gateway, context } = await mountPage(request);
     page.cron.cronCreateOpen = true;
     page.patchForm(savedForm);
-    await waitForCronPage(() => expect(directoryCalls).toBe(1));
-    staleDirectory.resolve(directoryResult(conversationTarget("-100stale")));
+    await waitForCronPage(() => expect(load).toHaveBeenCalledTimes(1));
+    stale.resolve(directoryResult(conversationTarget("-100stale")));
     await waitForTargets(page, ["-100stale"]);
 
     page.submitForm();
@@ -333,33 +319,25 @@ it.each([
     await waitForCronPage(() => expect(page.cron).not.toBe(retiredState));
     page.cron.cronCreateOpen = true;
     page.patchForm(announce);
-    await waitForCronPage(() => expect(directoryCalls).toBe(2));
+    await waitForCronPage(() => expect(load).toHaveBeenCalledTimes(2));
 
     save.resolve({ id: "saved-1" });
     if (rotation === "scope") {
       await waitForCronPage(() => expect(retiredState.cronCreateOpen).toBe(false));
     }
-    freshDirectory.resolve(directoryResult(conversationTarget("-100fresh")));
+    fresh.resolve(directoryResult(conversationTarget("-100fresh")));
     await waitForTargets(page, ["-100fresh"]);
-    expect(directoryCalls).toBe(2);
+    expect(load).toHaveBeenCalledTimes(2);
     expect(page.deliveryDirectory.error).toBeNull();
-    // Transport retirement fences the save's draft changes as well as discovery;
-    // a scope change leaves its old state private while the accepted save settles.
     expect(retiredState.cronCreateOpen).toBe(rotation === "reconnect");
   },
 );
 
 it("preserves a replacement editor's directory when an earlier deletion lands", async () => {
   const removal = createDeferred<Record<string, never>>();
-  const directories = [pendingDirectory(), pendingDirectory()];
-  let directoryCalls = 0;
-
+  const { stale, fresh, load } = directoryReads();
   const request = cronRpc({
-    "conversations.list": () => {
-      const pending = directories[Math.min(directoryCalls, directories.length - 1)];
-      directoryCalls += 1;
-      return pending?.promise;
-    },
+    "conversations.list": load,
     "cron.remove": () => removal.promise,
   });
   vi.mocked(showConfirmDialog).mockResolvedValue(true);
@@ -369,8 +347,8 @@ it("preserves a replacement editor's directory when an earlier deletion lands", 
 
   page.selectJob(doomed);
   page.patchForm(announce);
-  await waitForCronPage(() => expect(directoryCalls).toBe(1));
-  directories[0]?.resolve(directoryResult(conversationTarget("-100doomed")));
+  await waitForCronPage(() => expect(load).toHaveBeenCalledTimes(1));
+  stale.resolve(directoryResult(conversationTarget("-100doomed")));
 
   const removed = page.removeJob(doomed);
   await waitForCronPage(() =>
@@ -379,13 +357,13 @@ it("preserves a replacement editor's directory when an earlier deletion lands", 
 
   page.selectJob(replacement);
   page.patchForm(announce);
-  await waitForCronPage(() => expect(directoryCalls).toBe(2));
+  await waitForCronPage(() => expect(load).toHaveBeenCalledTimes(2));
 
   removal.resolve({});
   await removed;
 
   expect(page.cron.cronEditingJob?.id).toBe("weekly-digest");
-  directories[1]?.resolve(directoryResult(conversationTarget("-100replacement")));
+  fresh.resolve(directoryResult(conversationTarget("-100replacement")));
   await waitForTargets(page, ["-100replacement"]);
   expect(page.deliveryDirectory.error).toBeNull();
 });
@@ -393,20 +371,24 @@ it("preserves a replacement editor's directory when an earlier deletion lands", 
 it.each(["save", "toggle"] as const)(
   "retires the pending directory when %s conflict recovery changes the channel",
   async (operation) => {
-    const { page, directoryChannels, directories } = await startConflictRecovery(operation);
+    const { page, stale, fresh, load } = await startConflictRecovery(operation);
     await waitForCronPage(() => expect(page.cron.cronForm.deliveryChannel).toBe("discord"));
-    await waitForCronPage(() => expect(directoryChannels).toEqual(["telegram", "discord"]));
+    await waitForCronPage(() =>
+      expect(load.mock.calls).toEqual([
+        [expect.objectContaining({ channel: "telegram" })],
+        [expect.objectContaining({ channel: "discord" })],
+      ]),
+    );
     expect(page.cron.cronForm.deliveryAccountId).toBe("default");
-    directories[0]?.resolve(directoryResult(conversationTarget("-100stale")));
+    stale.resolve(directoryResult(conversationTarget("-100stale")));
     await Promise.resolve();
     expect(page.deliveryDirectory).toMatchObject({ error: null, conversations: [] });
-    directories[1]?.resolve(directoryResult(conversationTarget("-100recovered")));
+    fresh.resolve(directoryResult(conversationTarget("-100recovered")));
     await waitForTargets(page, ["-100recovered"]);
   },
 );
 async function startConflictRecovery(operation: "save" | "toggle" = "save") {
-  const directories = [pendingDirectory(), pendingDirectory()];
-  const directoryChannels: string[] = [];
+  const { stale, fresh, load } = directoryReads();
   const editedJob = digestJob("digest", {
     delivery: { mode: "announce", channel: "telegram", to: "-100original", accountId: "default" },
   });
@@ -421,11 +403,7 @@ async function startConflictRecovery(operation: "save" | "toggle" = "save") {
   });
 
   const request = cronRpc({
-    "conversations.list": (payload) => {
-      const channel = (payload as { channel?: string } | undefined)?.channel ?? "";
-      directoryChannels.push(channel);
-      return directories[Math.min(directoryChannels.length - 1, directories.length - 1)]?.promise;
-    },
+    "conversations.list": load,
     "cron.update": () => {
       throw Object.assign(new Error("cron job definition changed"), {
         details: { code: "CRON_JOB_CHANGED" },
@@ -435,7 +413,9 @@ async function startConflictRecovery(operation: "save" | "toggle" = "save") {
   });
   const { page } = await mountPage(request, { render: operation === "toggle" });
   page.selectJob(editedJob);
-  await waitForCronPage(() => expect(directoryChannels).toEqual(["telegram"]));
+  await waitForCronPage(() =>
+    expect(load.mock.calls).toEqual([[expect.objectContaining({ channel: "telegram" })]]),
+  );
 
   if (operation === "save") {
     page.submitForm();
@@ -443,5 +423,5 @@ async function startConflictRecovery(operation: "save" | "toggle" = "save") {
     click(page, '[data-test-id="cron-toggle-enabled"] input');
   }
   await waitForCronPage(() => expect(request).toHaveBeenCalledWith("cron.get", { id: "digest" }));
-  return { page, request, directories, directoryChannels };
+  return { page, stale, fresh, load };
 }

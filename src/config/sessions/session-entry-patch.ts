@@ -13,6 +13,10 @@ import type {
 } from "../../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerTransferCollector } from "../../infra/sqlite-worker-transfer.js";
+import {
+  registerSessionPatchEntry,
+  settleTurnObjectScope,
+} from "../../infra/turn-object-census.js";
 import { freezeTrustedJsonSnapshot } from "../../shared/immutable-data.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db-contract.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
@@ -35,7 +39,10 @@ import {
 } from "./session-accessor.sqlite-replacement-worker.js";
 import type { SessionEntryCommitContext } from "./session-accessor.types.js";
 import { readSessionActorEntryFacts } from "./session-actor-replica.js";
-import { projectSessionEntryPatch } from "./session-entry-patch-operation.js";
+import {
+  projectSessionEntryPatch,
+  type SessionEntryPatchWriteIntent,
+} from "./session-entry-patch-operation.js";
 import type {
   SessionEntryPatchCommit,
   SessionEntryPatchCommitted,
@@ -93,7 +100,11 @@ export async function patchSessionEntryInWorker(params: {
   let commitRefusal: Error | undefined;
   let committing = false;
   let retainedEntry: SessionEntry | undefined;
-  return await runSessionEntryWorkerOperation<SessionEntryPatchCommitted, SessionEntryPatchResult>({
+  let standaloneCensus: ReturnType<typeof registerSessionPatchEntry>;
+  const operation = runSessionEntryWorkerOperation<
+    SessionEntryPatchCommitted,
+    SessionEntryPatchResult
+  >({
     ...params,
     workspaceEvidence: source?.workspaceEvidence,
     readCustody: source?.readCustody,
@@ -102,12 +113,22 @@ export async function patchSessionEntryInWorker(params: {
     decodeCandidate(candidate) {
       const delta = candidate.entryDelta;
       if (!delta) {
+        const key = normalizeStoreSessionKey(
+          params.selection.kind === "entry"
+            ? params.selection.sessionKey
+            : params.selection.target.canonicalKey,
+        );
+        standaloneCensus = registerSessionPatchEntry(
+          candidate.publication?.fullEntries?.get(key) ?? candidate.entry ?? undefined,
+          standaloneCensus,
+        );
         return;
       }
       if (!retainedEntry) {
         throw new Error("Session patch delta omitted its retained preimage");
       }
       const entry = { ...retainedEntry, ...Object.fromEntries(delta.values) };
+      standaloneCensus = registerSessionPatchEntry(entry, standaloneCensus);
       for (const key of delta.removed) {
         Reflect.deleteProperty(entry, key);
       }
@@ -125,8 +146,6 @@ export async function patchSessionEntryInWorker(params: {
       if (actor) {
         actor.entry = entry;
       }
-      // Internal callers replace fields locally; nested facts belong to the frozen publication.
-      // SDK egress owns the fully mutable public copy.
       if (delta.returnEntry) {
         candidate.entry = { ...freezeTrustedJsonSnapshot(entry) };
       }
@@ -141,7 +160,6 @@ export async function patchSessionEntryInWorker(params: {
         sourceChecks[candidate.refusedSource.index]?.refuse(candidate.refusedSource.facts);
         throw new Error("Session source refusal omitted its prepared assertion");
       }
-      // Omitted results still need authority; only absent/refused selections skip this grant.
       if (candidate.entry !== null) {
         params.assertCommitAllowed?.();
         params.guard?.assertCurrent?.();
@@ -201,8 +219,6 @@ export async function patchSessionEntryInWorker(params: {
                 selection.kind === "entry" ||
                 (sessionKey === normalizeStoreSessionKey(sessionKey) &&
                   selection.target.storeKeys.every((key) => key === sessionKey));
-              // Complete current facts already contain the callback's CAS preimage.
-              // Alias targets and cold/incomplete facts keep their worker-owned selection.
               const retained =
                 singleEntry && generation
                   ? readRetainedSessionEntryFacts(
@@ -226,7 +242,6 @@ export async function patchSessionEntryInWorker(params: {
             }
             params.assertCurrent();
             params.guard?.assertCurrent?.();
-            // Async planning releases the writer FIFO; commit compares the snapshot with current rows.
             input = await params.prepare(snapshot);
             params.assertCurrent();
             params.guard?.assertCurrent?.();
@@ -247,8 +262,6 @@ export async function patchSessionEntryInWorker(params: {
         sessionKey: prepared.sessionKey,
       });
       retainedEntry = resident?.snapshots === "full" ? resident.entry : undefined;
-      // The FIFO and replica write token own this synchronous postimage check.
-      // Transaction predicates, side effects and commit observers still need the writer.
       if (
         retainedEntry &&
         "operation" in prepared &&
@@ -259,7 +272,6 @@ export async function patchSessionEntryInWorker(params: {
         !prepared.consumePendingReset &&
         !prepared.providerReviewMutation &&
         !prepared.shouldCommitIf &&
-        !prepared.cliHistory &&
         !prepared.conversation &&
         !prepared.ensureIdentitySource &&
         !sourceChecks.length &&
@@ -269,12 +281,18 @@ export async function patchSessionEntryInWorker(params: {
         !params.onCommitted &&
         !params.onCommittedSource
       ) {
+        const writeIntent: SessionEntryPatchWriteIntent = {};
         const next = projectSessionEntryPatch({
           ...prepared,
+          writeIntent,
           existing: retainedEntry,
           writeBase: retainedEntry,
         });
-        if (!next || sqliteSessionEntriesEqual(next, retainedEntry)) {
+        if (
+          !writeIntent.invalidateArchiveUndo &&
+          !writeIntent.shellCallMutation &&
+          (!next || sqliteSessionEntriesEqual(next, retainedEntry))
+        ) {
           params.assertCurrent();
           params.assertCommitAllowed?.();
           params.guard?.assertCurrent?.();
@@ -339,19 +357,25 @@ export async function patchSessionEntryInWorker(params: {
           );
         }
       }
-      // This write may change its source; callers authorize subsequent effects separately.
       await releaseSource();
       return {
         entry: committed.entry ?? null,
         writtenSource: committed.publication ? fileIdentity : undefined,
       };
     },
-  }).catch((error: unknown) => {
+  });
+  try {
+    const result = await operation;
+    settleTurnObjectScope(standaloneCensus, "ok");
+    return result;
+  } catch (error) {
     if (error === commitRefusal) {
+      settleTurnObjectScope(standaloneCensus, "aborted");
       return { entry: null };
     }
+    settleTurnObjectScope(standaloneCensus, "error");
     throw error;
-  });
+  }
 }
 
 export async function runSessionEntryWorkerOperation<
@@ -396,6 +420,7 @@ export async function runSessionEntryWorkerOperation<
     commit: (send: () => Promise<unknown>) => Promise<Result>,
     identity: AgentDatabaseExecutionFileIdentity,
   ): Promise<Result>;
+  onAgentCommitReceipt?: (candidate: Candidate) => void;
   onAcknowledged?: (candidate: Candidate, fileIdentity: AgentDatabaseExecutionFileIdentity) => void;
   onTransactionFacts?: (facts: unknown) => boolean;
   onCommitted(
@@ -463,7 +488,6 @@ export async function runSessionEntryWorkerOperation<
         params.run(
           worker,
           async (send) => {
-            // One locked callback may settle several independent commits in this FIFO turn.
             settlement = {};
             transfer = createTransfer();
             committing = true;
@@ -481,8 +505,11 @@ export async function runSessionEntryWorkerOperation<
                 settlement.admitted.admission.settlement?.kind !== "completed" ||
                 (unknown && !acknowledged);
             }
+            const committed = acknowledged ? settlement.candidate : undefined;
+            if (committed) {
+              params.onAgentCommitReceipt?.(committed);
+            }
             const nativeOutcome = await params.nativeSettlement?.settle(outcome, acknowledged);
-            // Completed native failure without a receipt is rollback, not an unknown write.
             unknown ||=
               nativeOutcome === "unknown" ||
               (!acknowledged &&
@@ -490,7 +517,6 @@ export async function runSessionEntryWorkerOperation<
                   Boolean(
                     settlement.admitted?.admission.committed && nativeOutcome !== "rolled-back",
                   )));
-            const committed = acknowledged ? settlement.candidate : undefined;
             let publicationError: unknown;
             let publishedResult: { value: Result } | undefined;
             try {
@@ -502,7 +528,6 @@ export async function runSessionEntryWorkerOperation<
               } catch (error) {
                 failures.push(error);
               }
-              // Confirmed writes must release publication custody even if acknowledgment work fails.
               try {
                 const transcriptChanges = transcriptPublication?.settle(
                   Boolean(committed),

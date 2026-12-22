@@ -63,7 +63,6 @@ async function fixture() {
   const abort = new AbortController();
   onTestFinished(() => abort.abort());
   const openPage = vi.fn();
-  // This external registry fixture exposes only navigation, the host service used by these links.
   const host = {
     navigation: { pageHref: () => "/plugin/fleet/overview", openPage },
   } as unknown as ControlUiHost;
@@ -84,6 +83,7 @@ async function fixture() {
     accessories: [],
     widgets: [],
     inlineViews: [],
+    noticeViews: [],
     replacements: [],
   };
   const plugins = Object.assign(context.plugins, {
@@ -210,7 +210,11 @@ describe("Pages navigation identity", () => {
       expect(entry.link.getAttribute("href")).toBe(`/${route}`);
       expect(entry.label.textContent).toBe(label);
       entry.link.click();
-      expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      if (route === "workboard") {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined, "sidebar-section");
+      } else {
+        expect(navigate).toHaveBeenLastCalledWith(route, undefined);
+      }
     }
   });
 

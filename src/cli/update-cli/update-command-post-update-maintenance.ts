@@ -1,3 +1,4 @@
+import path from "node:path";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import {
   findServiceOwnershipRefusal,
@@ -11,12 +12,15 @@ import { recordUpdateRunStep } from "../../infra/update-run-ledger.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
+import { retireStandaloneGitWrapper } from "../../update/git-wrapper.js";
+import { formatCliCommand } from "../command-format.js";
+import { quoteCliArg, quotePowerShellArg } from "../quote-cli-arg.js";
 import type { FinishUpdateParams } from "./update-command-finish-types.js";
-import { retireStandaloneGitWrapper } from "./update-command-git.js";
 import {
   recordOwedUpdateStep,
   retryOwedPluginSteps,
   retryOwedUpdateSteps,
+  serviceDefinitionStillOwes,
   shellProfileStillOwes,
   warnOwedUpdateStep,
 } from "./update-command-owed.js";
@@ -35,6 +39,42 @@ import {
   tryInstallShellCompletion,
 } from "./update-command-service.js";
 import { createPostUpdateExceptionResult } from "./update-command-terminal-publication.js";
+
+function appendNodeOnlyPackageUpdateAdvice(
+  params: Pick<FinishUpdateParams, "root" | "opts" | "preManagedServiceStop">,
+  result: UpdateRunResult,
+): void {
+  if (
+    result.status === "error" ||
+    !["npm", "pnpm", "bun"].includes(result.mode) ||
+    params.preManagedServiceStop?.serviceUpdateVerdict?.kind !== "absent"
+  ) {
+    return;
+  }
+  const env = params.opts.run?.env ?? process.env;
+  const entrypoint = path.join(result.root ?? params.root, "openclaw.mjs");
+  const executable =
+    process.platform === "win32"
+      ? `& ${quotePowerShellArg(process.execPath)} ${quotePowerShellArg(entrypoint)}`
+      : [process.execPath, entrypoint].map(quoteCliArg).join(" ");
+  const install = formatCliCommand("openclaw node install --force", env).replace(
+    "openclaw",
+    executable,
+  );
+  const restart = formatCliCommand("openclaw node restart", env).replace("openclaw", executable);
+  const advice = `Node-only hosts: this package update does not restart a retained node runtime. Wait for node work to be idle, then refresh and restart through its service owner: \`${install}\`, then \`${restart}\`.`;
+  result.steps.push({
+    name: "advisory:node-restart",
+    command: "describe node package activation",
+    cwd: params.root,
+    durationMs: 0,
+    exitCode: 0,
+    stdoutTail: advice,
+  });
+  if (!params.opts.json) {
+    defaultRuntime.log(advice);
+  }
+}
 
 export async function preparePostUpdateService(
   params: FinishUpdateParams,
@@ -134,7 +174,6 @@ export async function parkPostUpdateService(
     throw new Error("Plugin maintenance lost its update service owner.");
   }
   await before.windowsTaskAutoStartRecovery?.complete(true);
-  // Full Doctor owns state migrations; retain this suspension through activation.
   const stopped = await maybeStopManagedServiceBeforeMutableUpdate({
     updateRun: context.updateRun,
     recordPhase: context.recordPhase,
@@ -158,15 +197,12 @@ export async function parkPostUpdateService(
   return stopped;
 }
 
-/** An already-current core explains a service it left alone instead of reporting repair. */
 export function reportCurrentCoreServiceSkip(
   params: Pick<FinishUpdateParams, "preManagedServiceStop">,
   result: UpdateRunResult,
 ): void {
   const service = params.preManagedServiceStop;
   if (service?.serviceUpdateVerdict?.kind === "absent" && service.serviceMutationSkipMessage) {
-    // An absent service needs no repair. Keep the explanation without
-    // reporting a service-install command as completed maintenance.
     defaultRuntime.error(service.serviceMutationSkipMessage);
   } else if (service?.serviceMutationSkipMessage) {
     recordServiceReconciliationWarning(
@@ -177,16 +213,16 @@ export function reportCurrentCoreServiceSkip(
   }
 }
 
-/** Shell integration changes follow settled restart and health recovery. */
 export async function completePostUpdateMaintenance(
   params: FinishUpdateParams,
   result: UpdateRunResult,
   assertCurrent: () => void,
   context: { root: string },
 ): Promise<void> {
+  assertCurrent();
+  appendNodeOnlyPackageUpdateAdvice(params, result);
   const run = params.opts.run;
   const plugins = result.postUpdate?.plugins;
-  // Plugin work runs before activation. What it left undone is owed only now, on a kept result.
   for (const step of listOwedPluginSteps(plugins)) {
     warnOwedUpdateStep(result, step, recordOwedUpdateStep(run, step));
   }
@@ -202,7 +238,6 @@ export async function completePostUpdateMaintenance(
     }
     assertCurrent();
     const stillOwed = await retryOwedUpdateSteps(run, {
-      // A retirement-only Doctor follows unchanged plugins and settles nothing.
       ...retryOwedPluginSteps(
         plugins,
         plugins?.changed === true &&
@@ -212,18 +247,14 @@ export async function completePostUpdateMaintenance(
       ),
       "shell-completion": async (step) =>
         (await completion()) ?? (await shellProfileStillOwes(step.reason)),
-      // Only this update's own successful refresh settles it; repair inspects the service instead.
-      "service-definition": async (step) =>
-        result.steps.some((done) => done.name === "managed-service-install" && done.exitCode === 0)
-          ? undefined
-          : step.reason,
+      "service-definition": (step) =>
+        serviceDefinitionStillOwes(context.root, run.env, step.reason, params.updateStepTimeoutMs),
     });
     for (const step of stillOwed) {
       warnOwedUpdateStep(result, step, true);
     }
   };
   if (params.coreAlreadyCurrent) {
-    // A current core refreshes completion only when an earlier update still owes it, unprompted.
     await retryOwedSteps(() => refreshShellCompletion(true));
     return;
   }
@@ -255,8 +286,6 @@ export async function completePostUpdateMaintenance(
   if (!retirement.error) {
     return;
   }
-  // The package install is kept. No later command knows which file to retry, so this is a
-  // warning and not an owed step. Ownership and authority refusals throw instead.
   result.steps.push({
     name: "git-wrapper-retirement",
     command: "openclaw update",
@@ -327,7 +356,6 @@ export async function resumePostUpdateWindowsAutoStart(
     if (!callbacks) {
       throw cause;
     }
-    // The attempted restore already failed; reporting must not attempt it again.
     await callbacks.onFailure(cause);
   }
 }

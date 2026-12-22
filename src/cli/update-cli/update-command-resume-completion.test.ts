@@ -73,6 +73,13 @@ describe("update completion ownership", () => {
       vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
       const deferred = "Model retirement deferred until configured plugin installation converges.";
       const unrelated = "An unrelated Doctor advisory remains.";
+      await state.writeConfig({
+        plugins: { enabled: false },
+        update: { channel: "stable" },
+        agents: {
+          defaults: { model: { primary: "ghost-provider/model-a", fallbacks: ["openai/gpt-5.5"] } },
+        },
+      });
       await writeScenario("repair", {
         runDoctorConfigFlow: true,
         doctorWarningsByInvocation: [[deferred, ...(otherAdvisory ? [unrelated] : [])], []],
@@ -107,6 +114,9 @@ describe("update completion ownership", () => {
       );
       const warnings = updateRunWarningMessages(run?.steps ?? []);
       expect(warnings).not.toContain(deferred);
+      expect(warnings).not.toContain(
+        "Deferred model retirement repair completed after plugin convergence.",
+      );
       expect(warnings.includes(unrelated)).toBe(otherAdvisory);
     },
   );
@@ -132,7 +142,6 @@ describe("update completion ownership", () => {
         completeDeferredPluginMigration: pending.pluginId,
       });
       mocks.plugins.mockImplementationOnce(async () => {
-        // The child completed the migration before its buffered warning reached the parent.
         expect(await readDeferredPluginMigrationsAsync()).toEqual([]);
         expect(await deferredCompletions()).toEqual([
           expect.objectContaining({ pluginId: pending.pluginId }),

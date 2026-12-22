@@ -11,12 +11,22 @@ import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
 
-/** The invoking pane's draft owner; `getDraft` reads ahead of the rendered `draft`. */
+export type ComposerMenuAction = {
+  key: string;
+  pluginId: string;
+  pluginName: string;
+  label: string;
+  icon: import("../components/icon-data.ts").IconName;
+  disabled: boolean;
+  running: boolean;
+  run: () => void;
+};
+export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
+
 export type ControlUiComposerDraft = {
   draft: string;
   getDraft?: () => string;
   onDraftChange: (next: string) => void;
-  /** The pane's task owner once loaded; it refuses tasks where no card can show them. */
   tasks: () => ComposerTasks | null;
   loadTasks: () => Promise<ComposerTasks>;
 };
@@ -60,11 +70,10 @@ export async function runControlUiPluginAction(
     composer?: ControlUiComposerDraft;
     signal: AbortSignal;
     isCurrent?: () => boolean;
-    /** Runs this action again, for a failed task's Try again. */
     retry?: () => void;
+    phase?: "run" | "attach";
   },
 ): Promise<void> {
-  // The lazy native-plugin loader installs action copy before exposing registrations.
   if (params.placement === "session" && !params.session) {
     throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
   }
@@ -100,9 +109,12 @@ export async function runControlUiPluginAction(
     ...context,
     draft: composer && (composer.getDraft?.() ?? composer.draft),
   });
-  // A resolver can synchronously withdraw its registration or remove the view.
   check();
-  if (state?.hidden || state?.disabled) {
+  const invoke = params.phase === "attach" ? entry.value.attach : entry.value.run;
+  if (!invoke) {
+    return;
+  }
+  if (state?.hidden || (state?.disabled && params.phase !== "attach")) {
     throw new Error(
       i18n.t(
         params.placement === "session"
@@ -111,19 +123,15 @@ export async function runControlUiPluginAction(
       ),
     );
   }
-  // Like replacement composer operations, a retired handle throws instead of touching
-  // whichever draft its pane presents next.
   const checkComposer = () => {
     if (signal.aborted || params.isCurrent?.() === false) {
       throw new Error("This plugin UI view has ended.");
     }
   };
-  // Tasks this invocation started. A rejection fails the latest one, so its card never stays
-  // working after the action has ended; a cancelled or retired latest task expects the error.
   const tasks: ReturnType<ComposerTasks["start"]>[] = [];
   const owner = composer ? await composer.loadTasks() : undefined;
   try {
-    await entry.value.run({
+    await invoke({
       ...context,
       host: scopeControlUiHost(entry.host, signal, params.isCurrent),
       signal,
@@ -137,9 +145,15 @@ export async function runControlUiPluginAction(
             checkComposer();
             composer.onDraftChange(text);
           },
-          startTask: ({ title }: { title: string }) => {
+          startTask: ({ title, startedAt }: { title: string; startedAt?: number }) => {
             checkComposer();
-            const task = owner.start({ title, signal, actionKey: entry.key, retry: params.retry });
+            const task = owner.start({
+              title,
+              startedAt,
+              signal,
+              actionKey: entry.key,
+              retry: params.retry,
+            });
             tasks.push(task);
             return task;
           },
@@ -150,7 +164,6 @@ export async function runControlUiPluginAction(
         },
     });
   } catch (error) {
-    // Only the latest task matters: starting a newer one retires the earlier ones.
     const latest = tasks.at(-1);
     if (!latest) {
       throw error;
@@ -158,7 +171,6 @@ export async function runControlUiPluginAction(
     if (latest.signal.aborted) {
       return;
     }
-    // A settled task cannot show it; the error then reaches the inline alert.
     if (!latest.fail(formatUiError(error))) {
       throw error;
     }

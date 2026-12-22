@@ -7,7 +7,6 @@ import type {
 } from "../plugins/hook-gateway.types.js";
 import { pickDefined } from "./server-cron-completion.js";
 
-/** Map internal CronJob to the public plugin SDK shape. */
 function toPluginCronJob(job: CronJob): PluginHookGatewayCronJob {
   return {
     id: job.id,
@@ -47,7 +46,6 @@ function toPluginCronJob(job: CronJob): PluginHookGatewayCronJob {
   };
 }
 
-/** Omit internal delivery and usage detail; redact command output before plugin delivery. */
 export function toPluginCronChangedEvent(
   evt: CronEvent,
   jobSnapshot: CronJob | undefined,
@@ -61,7 +59,6 @@ export function toPluginCronChangedEvent(
     action: evt.action,
     jobId: evt.jobId,
     ...(pluginJob ? { job: pluginJob } : {}),
-    // Top-level routing fields so plugins don't have to dig into job.
     sessionTarget: jobSnapshot?.sessionTarget,
     agentId: jobSnapshot?.agentId,
     ...pickDefined(evt, [
@@ -88,10 +85,7 @@ export function toPluginCronChangedEvent(
   };
 }
 
-/** Project only bounded sidebar status; hooks retain terminal diagnostics separately. */
 export function toCronBroadcastEvent(evt: CronEvent) {
-  // Views fetch definitions and run details on demand; the sidebar needs
-  // bounded status and freshness. Keep the full event for hooks and notifications below.
   const {
     job: eventJob,
     summary: _summary,
@@ -115,7 +109,9 @@ export function toCronBroadcastEvent(evt: CronEvent) {
               "lastRunStatus",
               "lastStatus",
               "runningAtMs",
+              "oneShotEnded",
               "autoDisabled",
+              "review",
             ]),
           },
         }

@@ -67,9 +67,6 @@ export async function completeGatewaySessionCreation(
       return rollbackAtomicGatewaySessionCreation(initializingSession, expectedEntry, error);
     }
   }
-  // The row, transcript, and prepared lifecycle are already durable here. A
-  // fallible initializer must report that committed identity instead of making
-  // callers infer that creation never happened and retry the key.
   try {
     await params.afterCreate(createdContext);
     return { ...result, postCommit: { status: "completed" } };
@@ -78,7 +75,6 @@ export async function completeGatewaySessionCreation(
   }
 }
 
-/** Cleanup authority is the exact committed pending row, never a caller's expired source grant. */
 export async function rollbackAtomicGatewaySessionCreation(
   session: CreatedGatewaySession,
   expectedEntry: SessionEntry,
@@ -117,7 +113,6 @@ export async function rollbackAtomicGatewaySessionCreation(
   };
 }
 
-/** Clone initializer-owned state before exposing the exact committed row. */
 export function projectPendingSessionInitialization(
   params: CreateGatewaySessionParams,
 ): Partial<SessionEntry> {

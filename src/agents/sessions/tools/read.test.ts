@@ -7,12 +7,11 @@ import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { runNodeScript } from "../../../../test/helpers/run-node-script.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import { levenshteinDistance } from "../../../shared/levenshtein-distance.js";
 import { withEnvAsync } from "../../../test-utils/env.js";
+import { createEnteredGate } from "../../entered-gate.test-support.js";
 import {
   resolveFileMutationQueueKey,
   withFileMutationQueueKeyResolution,
@@ -73,17 +72,13 @@ async function expectReadText(
 }
 
 async function queuedRead(tempDir: string, writePath: string, readPath: string, content: string) {
-  const blockerStarted = createDeferred();
-  const releaseBlocker = createDeferred();
+  const blockerGate = createEnteredGate();
   const readAccess = vi.fn(async (absolutePath: string) => await fs.access(absolutePath));
   const blocker = withFileMutationQueueKeyResolution(
     resolveFileMutationQueueKey(writePath),
-    async () => {
-      blockerStarted.resolve();
-      await releaseBlocker.promise;
-    },
+    blockerGate.wait,
   );
-  await blockerStarted.promise;
+  await blockerGate.entered;
   const writeResult = createWriteTool(tempDir).execute(
     "write",
     { path: writePath, content },
@@ -96,7 +91,7 @@ async function queuedRead(tempDir: string, writePath: string, readPath: string, 
   void readResult.catch(() => {});
   await nextTurn();
   expect(readAccess).not.toHaveBeenCalled();
-  releaseBlocker.resolve();
+  blockerGate.release();
   await blocker;
   const [, result] = await Promise.all([writeResult, readResult]);
   return { result, readAccess };
@@ -161,8 +156,6 @@ console.log("headless-read-ok");`,
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain("headless-read-ok");
   });
-
-  beforeEach(() => {});
 
   it("reads managed inbound media refs as image files", async () => {
     const stateDir = tempDirs.make("openclaw-read-media-");
@@ -362,9 +355,10 @@ console.log("headless-read-ok");`,
     );
     const scoring = vi.spyOn(String.prototype, "charCodeAt");
     try {
-      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toThrow(
-        /Did you mean: AGENT\.mdx, AGENTS\.md, AGENTs\.mdx\?/,
-      );
+      await expect(executeRead(tool, { path: "AGENT.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "AGENT.md")}. Did you mean: AGENT.mdx, AGENTS.md, AGENTs.mdx?`,
+        code: "ENOENT",
+      });
       expect(scoring.mock.contexts).not.toContain(distant);
     } finally {
       scoring.mockRestore();
@@ -379,16 +373,33 @@ console.log("headless-read-ok");`,
     await Promise.all(
       [...names, distant].map((name) => fs.writeFile(path.join(tempDir, name), "")),
     );
-    const isDistant = (entry: string | { name: string | Buffer }) =>
-      (typeof entry === "string" ? entry : entry.name.toString()) === distant;
-    const readdir = fs.readdir;
-    const directory = vi
+    const compareDistantLast = (left: string | Buffer, right: string | Buffer) =>
+      Number(left.toString() === distant) - Number(right.toString() === distant);
+    const readdir = fs.readdir.bind(fs);
+    const list = vi
       .spyOn(fs, "readdir")
       .mockImplementation(async (...args) =>
-        (await readdir(...args)).toSorted(
-          (left, right) => Number(isDistant(left)) - Number(isDistant(right)),
+        (await readdir(...args)).toSorted((left, right) =>
+          compareDistantLast(
+            typeof left === "string" ? left : left.name,
+            typeof right === "string" ? right : right.name,
+          ),
         ),
       );
+    const opendir = fs.opendir.bind(fs);
+    const directory = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const iterate = handle[Symbol.asyncIterator].bind(handle);
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        const entries = [];
+        for await (const entry of { [Symbol.asyncIterator]: iterate }) {
+          entries.push(entry);
+        }
+        yield* entries.toSorted((left, right) => compareDistantLast(left.name, right.name));
+        return undefined;
+      });
+      return handle;
+    });
     syncBuiltinESMExports();
     const scoring = vi.spyOn(String.prototype, "charCodeAt");
     try {
@@ -401,46 +412,60 @@ console.log("headless-read-ok");`,
     } finally {
       scoring.mockRestore();
       directory.mockRestore();
+      list.mockRestore();
       syncBuiltinESMExports();
     }
   });
 
-  it("preserves the full-sort suggestion message for randomized filenames", async () => {
-    const tempDir = tempDirs.make("read-suggestion-equivalence-");
-    const tool = createReadToolDefinition(tempDir);
-    let seed = 2255;
-    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
-    const alphabet = ["a", "b", "A", "B", "é", "中", "🙂"];
-    const mutate = () => {
-      const chars = "abcdeffedcba.txt".split("");
-      for (let index = 0, count = random() % 9; index < count; index++) {
-        chars.splice(random() % chars.length, random() % 3, alphabet[random() % alphabet.length]!);
-      }
-      return chars.join("");
-    };
-    const names = [...new Set(Array.from({ length: 80 }, mutate))];
-    await Promise.all(names.map((name) => fs.writeFile(path.join(tempDir, name), "")));
-    const entries = await fs.readdir(tempDir);
-    for (let index = 0; index < 32; index++) {
-      const filename = `${mutate()}~`;
-      const requested = filename.toLowerCase();
-      const maxDistance = Math.max(1, Math.floor(requested.length * 0.4));
-      // The previous owner retained every acceptable distance before sorting and slicing.
-      const suggestions = entries
-        .map((entry) => ({
-          entry,
-          distance: levenshteinDistance(requested, entry.toLowerCase(), maxDistance),
-        }))
-        .filter((match): match is { entry: string; distance: number } => match.distance !== null)
-        .toSorted(
-          (left, right) => left.distance - right.distance || left.entry.localeCompare(right.entry),
-        )
-        .slice(0, 3)
-        .map(({ entry }) => entry);
-      const hint = suggestions.length ? ` Did you mean: ${suggestions.join(", ")}?` : "";
-      await expect(executeRead(tool, { path: filename })).rejects.toMatchObject({
-        message: `File not found: ${path.join(tempDir, filename)}.${hint}`,
+  it("keeps the original order of Unicode filenames with equal distance and collation", async () => {
+    const { tempDir, tool } = await fileFixture("age\u200dnts.md", "");
+    for (const name of ["ag\u200dents.md", "agen\u200dts.md", "agen\u00adts.md"]) {
+      await fs.writeFile(path.join(tempDir, name), "");
+    }
+    const names = await fs.readdir(tempDir);
+    expect(names).toHaveLength(4);
+    await expect(executeRead(tool, { path: "agents.md" })).rejects.toMatchObject({
+      message: `File not found: ${path.join(tempDir, "agents.md")}. Did you mean: ${names.slice(0, 3).join(", ")}?`,
+      code: "ENOENT",
+    });
+  });
+
+  it("skips suggestions after observing the first entry beyond the directory budget", async () => {
+    const { tempDir, tool } = await fileFixture("README.md", "");
+    for (let start = 0; start < 1025; start += 32) {
+      await Promise.all(
+        Array.from({ length: Math.min(32, 1025 - start) }, (_, offset) =>
+          fs.writeFile(path.join(tempDir, `session-${start + offset}.jsonl`), ""),
+        ),
+      );
+    }
+    const opendir = fs.opendir.bind(fs);
+    let entriesRead = 0;
+    const open = vi.spyOn(fs, "opendir").mockImplementation(async (...args) => {
+      const handle = await opendir(...args);
+      const entries = handle[Symbol.asyncIterator]();
+      vi.spyOn(handle, Symbol.asyncIterator).mockImplementation(async function* () {
+        for await (const entry of entries) {
+          entriesRead++;
+          yield entry;
+        }
+        return undefined;
       });
+      return handle;
+    });
+    syncBuiltinESMExports();
+    const scoring = vi.spyOn(String.prototype, "charCodeAt");
+    try {
+      await expect(executeRead(tool, { path: "READMZ.md" })).rejects.toMatchObject({
+        message: `File not found: ${path.join(tempDir, "READMZ.md")}. Path suggestions skipped because the directory is too large.`,
+        code: "ENOENT",
+      });
+      expect(entriesRead).toBe(process.versions.bun ? 0 : 1025);
+      expect(scoring.mock.contexts).not.toContain("readme.md");
+    } finally {
+      scoring.mockRestore();
+      open.mockRestore();
+      syncBuiltinESMExports();
     }
   });
 

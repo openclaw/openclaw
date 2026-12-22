@@ -5,7 +5,6 @@ import type { RuntimeEnv } from "../../runtime.js";
 import { buildMigrationContext } from "./context.js";
 import type { MigrateCommonOptions } from "./types.js";
 
-/** Borrow a selected provider for the complete consuming operation. */
 export async function withMigrationProvider<T>(
   providerId: string,
   config: OpenClawConfig | undefined,

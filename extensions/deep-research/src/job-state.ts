@@ -5,7 +5,6 @@ import type { ResearchExecution } from "./execution.js";
 import type { ResearchAdapterSnapshot } from "./managed-contract.js";
 import type { ResearchObservation } from "./view-contract.js";
 
-/** A proven pre-acceptance rejection, never an unknown persistence/transport outcome. */
 export class ResearchStartRejectedError extends Error {}
 
 export type ResearchJob = {
@@ -39,7 +38,6 @@ export type ResearchJob = {
   result?: ResearchResult;
   cancelRequested?: boolean;
   pollFailures?: number;
-  /** Total interrupted authority borrows; bounded across restarts. */
   wakeFailures?: number;
 };
 type RecoveryWake = Pick<ResearchJob, "id" | "agentId" | "sessionKey" | "sessionId"> & {
@@ -50,13 +48,10 @@ export const retentionMs = 7 * 24 * 60 * 60_000;
 export const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 export const terminal = (job: ResearchJob) =>
   ["completed", "partial", "cancelled", "failed", "indeterminate"].includes(job.state);
-// Optional properties are omitted at the JSON persistence boundary. Inputs and receipts
-// are validated JSON data; the state store deliberately rejects explicit undefined fields.
 export function retainedJson<T>(value: T): T {
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- JSON encoding must omit undefined; structuredClone preserves fields rejected by the state store.
   return JSON.parse(JSON.stringify(value)) as T; // SAFETY: Callers supply typed JSON data; encoding only omits optional undefined fields.
 }
-/** Feature-owned persistence bounds and namespaces; never a source of execution authority. */
 export class ResearchState {
   constructor(
     private readonly api: OpenClawPluginApi,
@@ -101,8 +96,6 @@ export class ResearchState {
     if (job.value && !terminal(job.value) && job.value.recovery === "ready") {
       return;
     }
-    // A newer job/wake may appear across either read. Compare both records in
-    // one native transaction; cleanup must never erase a renewed execution.
     await wakes.compareAndApply(
       id,
       observed.comparison,
@@ -137,9 +130,6 @@ export class ResearchState {
     ) {
       throw new Error("Research receipt no longer belongs to the pending submission.");
     }
-    // Only definite submission bookkeeping may outlive the source borrow. An
-    // absent handle here means proven not sent, never an unknown transport result.
-    // No report, request, policy, or target is copied from the response/caller.
     if (handle) {
       latest.handle = handle;
     }
@@ -193,7 +183,6 @@ export class ResearchState {
     if (result.status === "conflict") {
       return result.current.value;
     }
-    // A stale index remains safe across a crash: wake checks the job's due time.
     await this.prepareWake(latest, context.assertInvocationCurrent);
     await this.pruneWake(id, context.assertInvocationCurrent);
     return latest;
@@ -203,8 +192,6 @@ export class ResearchState {
     if (terminal(job) || job.recovery !== "ready") {
       return;
     }
-    // Persist the wake before the job can accept external work. A crash between
-    // these writes leaves only a harmless reference to a nonexistent/local job.
     await this.wakes(assertCurrent).register(
       job.id,
       {
@@ -220,15 +207,12 @@ export class ResearchState {
   }
   async retireWake(job: ResearchJob, assertCurrent: () => void) {
     if (terminal(job) || job.recovery !== "ready") {
-      // Result/terminal state is committed first. A crash before this cleanup
-      // can cause a local lookup, never a second submission/publication.
       await this.pruneWake(job.id, assertCurrent);
       assertCurrent();
     }
   }
 }
 
-/** Both an unavailable borrow and a definite start refusal consume the same retry budget. */
 export function recordWakeFailure(
   job: ResearchJob,
   now: number,

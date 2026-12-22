@@ -1,86 +1,179 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { resolveStateDir } from "../config/paths.js";
+import { isMissingPathError } from "./errno.js";
 import {
-  PACKAGE_RELEASES_DIR,
   packageReleaseGlobalRoot,
+  packageReleasePrefixOfRoot,
   readPackageReleaseSlotSync,
 } from "./package-release-slot-path.js";
 
-/** Written once beside the release link; the service names it and it never changes. */
+const GIT_RELEASE_DIR = "git-install";
+
 export const GIT_RELEASE_LAUNCHER = "openclaw-launcher.mjs";
-/** The trial record the switch writes and the launcher and Gateway settle. */
 export const GIT_RELEASE_TRIAL = ".trial";
 
-/**
- * Whether a Git update runs from releases. POSIX only: #198835's link is POSIX-only, so
- * Windows checkouts and package-to-Git switches keep the in-place runner. Only an installed
- * Gateway service that owns this install starts through the release link; a checkout run
- * by hand keeps the in-place runner, or its next start would run the old commit. The layout never
- * fails an update (#197949 decision 8): when it cannot be used, `onUnavailable` hears why
- * and the update takes the in-place runner. The next update tries the layout again.
- */
-export function usesGitReleases(
-  switchToGit: boolean,
-  serviceOwnsInstall: boolean,
-  onUnavailable?: (reason: string) => void,
-): boolean {
-  if (switchToGit || process.platform === "win32" || !serviceOwnsInstall) {
-    return false;
-  }
-  const prefix = resolveGitReleasePrefix();
-  const slot = gitReleaseSlot(prefix);
+export function appLauncherNeedsRepair(prefix: string): Promise<boolean> {
+  const launcher = path.join(prefix, GIT_RELEASE_LAUNCHER);
+  return fs.promises
+    .lstat(launcher)
+    .then(
+      (file) =>
+        file.isFile() &&
+        file.size === 0 &&
+        file.nlink === 1 &&
+        (!process.getuid || file.uid === process.getuid()),
+      isMissingPathError,
+    );
+}
+
+export function gitReleaseForwardingEntry(launcher: string): string {
+  return `#!/usr/bin/env node\n// Starts the OpenClaw Git release that ${launcher} selects.\nawait import(${JSON.stringify(pathToFileURL(launcher).href)});\n`;
+}
+
+export function isGitReleaseForwardingPackage(root: string, prefix: string): boolean {
   try {
-    fs.mkdirSync(path.join(prefix, PACKAGE_RELEASES_DIR), { recursive: true });
-    if (fs.lstatSync(slot, { throwIfNoEntry: false }) && !readPackageReleaseSlotSync(slot)) {
-      onUnavailable?.(`${slot} is not a release link`);
-      return false;
-    }
-    return true;
-  } catch (error) {
-    onUnavailable?.(`${prefix} is unavailable: ${String(error)}`);
+    return (
+      fs.readFileSync(path.join(root, "openclaw.mjs"), "utf8") ===
+      gitReleaseForwardingEntry(path.join(prefix, GIT_RELEASE_LAUNCHER))
+    );
+  } catch {
     return false;
   }
 }
 
-/**
- * A Git checkout install runs from releases behind a link:
- * `<stateDir>/git-install/openclaw -> releases/<id>/openclaw`, where each release is a
- * detached worktree of the checkout, built where it stays. The checkout itself is never the
- * service path and an update never changes it.
- */
+export function prepareGitReleaseLayout(): string | undefined {
+  const slot = gitReleaseSlot(resolveGitReleasePrefix());
+  const entry = fs.lstatSync(slot, { throwIfNoEntry: false });
+  if (
+    !entry ||
+    readPackageReleaseSlotSync(slot) ||
+    (entry.isSymbolicLink() && isGitReleaseForwardingPackage(slot, path.dirname(slot)))
+  ) {
+    return undefined;
+  }
+  if (fs.existsSync(path.join(slot, ".git"))) {
+    return `${slot} is a Git checkout at the release link path, so Git releases cannot be published there; move the checkout (or reinstall with another --git-dir), then update again.`;
+  }
+  const aside = `${slot}.displaced-${Date.now()}`;
+  try {
+    fs.renameSync(slot, aside);
+  } catch (error) {
+    return `${slot} is not a release link and could not be moved aside (${String(error)}); remove it, then update again.`;
+  }
+  return `${slot} was not a release link; it was moved to ${aside}.`;
+}
+
 export function resolveGitReleasePrefix(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(resolveStateDir(env), "git-install");
+  return path.join(resolveStateDir(env), GIT_RELEASE_DIR);
 }
 
 export function gitReleaseSlot(prefix: string): string {
   return path.join(prefix, "openclaw");
 }
 
-/**
- * The link that serves now. Main builds from #199706 until this fix (which report version
- * 2026.11.5) kept the link and its releases at `lib/node_modules/openclaw`, where Node refuses to
- * strip the types of a release's plugin sources (#201874). That link serves until the next update
- * rebuilds the serving release outside it.
- */
-export function servingGitReleaseSlot(prefix: string): string {
+export function servingGitReleaseSlot(prefix: string, checkDeadline?: () => void): string {
   const slot = gitReleaseSlot(prefix);
+  if (readPackageReleaseSlotSync(slot, checkDeadline)) {
+    return slot;
+  }
+  checkDeadline?.();
   const legacy = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
-  return !readPackageReleaseSlotSync(slot) && readPackageReleaseSlotSync(legacy) ? legacy : slot;
+  return readPackageReleaseSlotSync(legacy, checkDeadline) ? legacy : slot;
 }
 
-/** The release link's prefix when `entrypoint` starts through it, for the launcher. */
+export function resolveServingGitReleasePrefix(root: string): string | null {
+  const releasePrefix = packageReleasePrefixOfRoot(root);
+  if (!releasePrefix) {
+    return null;
+  }
+  const prefix = path.dirname(path.dirname(releasePrefix));
+  if (path.basename(prefix) !== GIT_RELEASE_DIR) {
+    return null;
+  }
+  const slot = readPackageReleaseSlotSync(servingGitReleaseSlot(prefix));
+  return slot?.releaseRoot === root ? slot.prefix : null;
+}
+
+/** OpenClaw.app copies its package to `<state>/runtime/<build>`; returns that state's Git release prefix. */
+export function resolveAppRuntimeGitReleasePrefix(root: string): string | null {
+  const build = path.resolve(root, "../../..");
+  const runtimeDir = path.dirname(build);
+  return path.basename(runtimeDir) === "runtime" &&
+    root === path.join(packageReleaseGlobalRoot(build), "openclaw")
+    ? path.join(path.dirname(runtimeDir), GIT_RELEASE_DIR)
+    : null;
+}
+
 export function resolveGitReleaseLauncherForEntrypoint(entrypoint: string): string | null {
-  const slot = path.dirname(path.dirname(path.resolve(entrypoint)));
-  const prefix = path.dirname(slot);
-  return gitReleaseSlot(prefix) === slot && readPackageReleaseSlotSync(slot)
-    ? path.join(prefix, GIT_RELEASE_LAUNCHER)
+  const packagePath = path.dirname(path.dirname(path.resolve(entrypoint)));
+  if (path.basename(packagePath) !== "openclaw") {
+    return null;
+  }
+  const prefix =
+    readPackageReleaseSlotSync(packagePath)?.prefix ??
+    (isGitReleaseForwardingPackage(packagePath, path.dirname(packagePath))
+      ? path.dirname(packagePath)
+      : null);
+  return prefix ? path.join(prefix, GIT_RELEASE_LAUNCHER) : null;
+}
+
+export function resolveGitReleaseEntrypointForLauncher(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
+  return path.basename(entrypoint) === GIT_RELEASE_LAUNCHER
+    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint), checkDeadline), "dist", "index.js")
     : null;
 }
 
-/** The launcher's release entry, so service ownership reads the release it starts. */
-export function resolveGitReleaseEntrypointForLauncher(entrypoint: string): string | null {
-  return path.basename(entrypoint) === GIT_RELEASE_LAUNCHER
-    ? path.join(servingGitReleaseSlot(path.dirname(entrypoint)), "dist", "index.js")
-    : null;
+export function resolveGitReleaseEntrypointForForwardingTree(
+  entrypoint: string,
+  checkDeadline?: () => void,
+): string | null {
+  const resolved = path.resolve(entrypoint);
+  const tree =
+    path.basename(resolved) === "openclaw.mjs"
+      ? path.dirname(resolved)
+      : path.basename(resolved) === "index.js" && path.basename(path.dirname(resolved)) === "dist"
+        ? path.dirname(path.dirname(resolved))
+        : null;
+  if (!tree) {
+    return null;
+  }
+  let root: string;
+  try {
+    root = fs.realpathSync(tree);
+  } catch {
+    return null;
+  }
+  checkDeadline?.();
+  if (!fs.existsSync(path.join(root, "release-launcher-forward.mjs"))) {
+    return null;
+  }
+  for (const marker of [
+    path.join(root, ".openclaw-launcher"),
+    path.join(root, ".git", "openclaw-launcher"),
+  ]) {
+    checkDeadline?.();
+    let launcher: string;
+    try {
+      launcher = fs.readFileSync(marker, "utf8").trim();
+    } catch {
+      continue;
+    }
+    checkDeadline?.();
+    if (!launcher || !fs.existsSync(launcher)) {
+      continue;
+    }
+    if (root.startsWith(path.join(path.dirname(launcher), "releases") + path.sep)) {
+      return null;
+    }
+    checkDeadline?.();
+    const release = resolveGitReleaseEntrypointForLauncher(launcher, checkDeadline);
+    checkDeadline?.();
+    return release && fs.existsSync(release) ? release : null;
+  }
+  return null;
 }

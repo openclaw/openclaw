@@ -3,32 +3,11 @@ summary: "Doctor command: health checks, config migrations, and repair steps"
 read_when:
   - You need to repair stale config, state, or a gateway service
   - You want to find the doctor page that covers your problem
-  - You are adding or modifying doctor migrations or breaking config changes
 title: "Doctor"
 sidebarTitle: "Doctor"
 ---
 
-`openclaw doctor` is the repair and migration tool for OpenClaw. It fixes stale config/state, checks health, and provides actionable repair steps.
-
-This page is an index. Doctor is documented on seven pages, one per reader job.
-Open the page that matches your task.
-
-## Database store diagnostics
-
-Doctor reports configured and observed engines separately for each discovered
-physical store, including agent databases, Matrix roots, and fixed-local safety
-and credential stores. Absent optional stores are informational and do not require
-their plugin's database port API. Unknown schema, connectivity, ownership, or backup facts
-stay unknown with an actionable next step. Read the
-[PostgreSQL Doctor guide](/gateway/postgresql#read-the-doctor-and-status-store-report)
-for field definitions, output examples, and recovery instructions. For example,
-`observed=sqlite (mismatch); schema=26, expected=26, pending=0` means the schema
-is current but the configured PostgreSQL engine has not been applied by a port.
-An older readable state or agent schema still reports its version and pending
-migrations when port validation refuses it. An inaccessible store remains in the
-report as unknown and names the permission repair; it is not reported as absent.
-JSON includes every inspected store in `databaseStores`, independent of the finding severity filter. Store findings also carry the same observations in `details`; inspecting them
-does not migrate data.
+`openclaw doctor` checks the health of your install, migrates old config and state, and repairs what it can. Start with [Run doctor](/gateway/doctor/running), or open the page for the area it reported.
 
 ## Doctor pages
 
@@ -40,21 +19,22 @@ does not migrate data.
 | [Provider and route repairs](/gateway/doctor/provider-repairs)                | Checks 2b-2g: provider overrides, browser and Chrome MCP readiness, OAuth TLS, and route cleanup.             |
 | [State, session, and plugin repairs](/gateway/doctor/state-and-sessions)      | Checks 3-7b: disk layout, cron store, session integrity, model auth, sandbox, and plugin installs.            |
 | [Gateway, service, and security checks](/gateway/doctor/gateway-and-services) | Checks 8-17: service migrations, pairing, security warnings, workspace status, auth, health, and supervisors. |
-| [Workspace tips and Dreams UI actions](/gateway/doctor/workspace-and-dreams)  | Checks 18-20, plus the Control UI Dreams backfill, reset, and clear actions.                                  |
+| [Workspace tips](/gateway/doctor/workspace-and-dreams)                        | Checks 18-20 and workspace recovery.                                                                          |
+
+## Database store diagnostics
+
+Doctor compares the configured database engine with the one it finds in each store. For example, `observed=sqlite (mismatch); schema=26, expected=26, pending=0` means the schema is current but the data has not been moved to the configured PostgreSQL engine. JSON output lists every store in `databaseStores`.
+
+For the fields and recovery steps, see the [PostgreSQL Doctor guide](/gateway/postgresql#read-the-doctor-and-status-store-report).
 
 ## Where each section moved
-
-Every section and check title from the previous single-page version keeps its
-anchor here, so an existing link such as `/gateway/doctor#9-security-warnings`
-still resolves. Each entry points at the page that now holds the content.
 
 - <a id="quick-start" />[Quick start](/gateway/doctor/running#quick-start)
 - <a id="headless-and-automation-modes" />[Headless and automation modes](/gateway/doctor/running#headless-and-automation-modes)
 - <a id="schema-publication-during-a-2026.9.2-update" />[Schema publication during a 2026.9.2 update](/gateway/doctor/config-migrations#schema-publication-during-a-2026.9.2-update)
 - <a id="read-only-lint-mode" />[Read-only lint mode](/gateway/doctor/running#read-only-lint-mode)
 - <a id="what-it-does-(summary)" />[What it does (summary)](/gateway/doctor/checks#what-it-does-summary)
-- <a id="dreams-ui-backfill-and-reset" />[Dreams UI backfill and reset](/gateway/doctor/workspace-and-dreams#dreams-ui-backfill-and-reset)
-- <a id="detailed-behavior-and-rationale" />[Detailed behavior and rationale](/gateway/doctor#doctor-pages) — now five pages, listed above.
+- <a id="detailed-behavior-and-rationale" />[Detailed behavior and rationale](/gateway/doctor#doctor-pages)
 - <a id="schema-publication-during-a-2026-9-2-update" />[Schema publication during a 2026.9.2 update](/gateway/doctor/config-migrations#schema-publication-during-a-2026-9-2-update)
 - <a id="what-it-does-summary" />[What it does (summary)](/gateway/doctor/checks#what-it-does-summary)
 - <a id="yes" />[--yes](/gateway/doctor/running#yes)

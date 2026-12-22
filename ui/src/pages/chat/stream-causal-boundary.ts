@@ -5,7 +5,7 @@ import {
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
 import { streamSegmentHasItemId, type ChatStreamSegment } from "../../lib/chat/chat-types.ts";
-import { userTurnRunId } from "../../lib/chat/history-message-identity.ts";
+import { isPendingSendMessage } from "./chat-thread-item-identity.ts";
 
 export type StreamCausalBoundaryState = {
   chatMessages?: unknown[];
@@ -21,7 +21,6 @@ type StreamRolloverState = {
   chatStreamSegments?: ChatStreamSegment[];
 };
 
-/** A replacement changes cumulative coordinates while preserving independent items and ordering. */
 export function replaceChatStream(
   state: Pick<StreamRolloverState, "chatRunId" | "chatStream" | "chatStreamSegments">,
   text: string | null,
@@ -30,7 +29,6 @@ export function replaceChatStream(
     (segment) =>
       !state.chatRunId || segment.runId !== state.chatRunId || streamSegmentHasItemId(segment),
   );
-  // An unchanged history refresh must not invalidate the full transcript projection.
   if (segments?.length !== state.chatStreamSegments?.length) {
     state.chatStreamSegments = segments;
   }
@@ -46,27 +44,34 @@ export function lastUserMessageIndex(messages: unknown[], beforeIndex = messages
   return -1;
 }
 
-export function persistedSteerTargetRunId(message: unknown): string | null {
+export function steerTargetRunId(message: unknown): string | undefined {
   const metadata = asNullableRecord(asNullableRecord(message)?.["__openclaw"]);
-  return normalizeOptionalString(metadata?.steerTargetRunId) ?? null;
+  return normalizeOptionalString(metadata?.steerTargetRunId);
 }
 
-/** Live activity keeps the input boundary seen on arrival, independent of clocks. */
+export function persistedSteerTargetRunId(message: unknown): string | null {
+  return isPendingSendMessage(message) ? null : (steerTargetRunId(message) ?? null);
+}
+
+function inputBelongsToRun(message: unknown, runId: string) {
+  const identity = readSessionMessageIdentity(message);
+  return (
+    identity?.role === "user" &&
+    (identity.runId === runId || persistedSteerTargetRunId(message) === runId)
+  );
+}
+
 export function observedRunInputSendId(
   messages: unknown[] | undefined,
   runId: string,
 ): string | undefined {
-  const input = messages?.findLast(
-    (message) =>
-      readSessionMessageIdentity(message)?.role === "user" &&
-      (userTurnRunId(message) === runId || persistedSteerTargetRunId(message) === runId),
-  );
+  const input = messages?.findLast((message) => inputBelongsToRun(message, runId));
   return readSessionMessageIdentity(input)?.sendId ?? undefined;
 }
 
 export function knownStreamCausalInterval(
   messages: unknown[],
-  part: { runId?: string },
+  runId?: string,
   afterUserSendId?: string,
 ): { start: number; end: number } | null {
   const inputIndex = afterUserSendId
@@ -77,27 +82,20 @@ export function knownStreamCausalInterval(
   const startIndex =
     inputIndex >= 0
       ? inputIndex
-      : part.runId
-        ? messages.findIndex(
-            (message) =>
-              userTurnRunId(message) === part.runId ||
-              (readSessionMessageIdentity(message)?.role === "user" &&
-                persistedSteerTargetRunId(message) === part.runId),
-          )
+      : runId
+        ? messages.findIndex((message) => inputBelongsToRun(message, runId))
         : -1;
   if (
     afterUserSendId &&
     inputIndex < 0 &&
     startIndex >= 0 &&
-    persistedSteerTargetRunId(messages[startIndex]) === part.runId
+    persistedSteerTargetRunId(messages[startIndex]) === runId
   ) {
-    // The observed input fell off the loaded page. Its live activity predates
-    // the first retained steer; an unanchored replay or tail does not.
     return { start: 0, end: startIndex };
   }
   const runOutputIndex =
-    startIndex < 0 && part.runId
-      ? messages.findIndex((message) => readSessionMessageIdentity(message)?.runId === part.runId)
+    startIndex < 0 && runId
+      ? messages.findIndex((message) => readSessionMessageIdentity(message)?.runId === runId)
       : -1;
   if (startIndex >= 0 || runOutputIndex >= 0 || afterUserSendId) {
     const start = startIndex >= 0 ? startIndex + 1 : Math.max(runOutputIndex, 0);
@@ -105,7 +103,7 @@ export function knownStreamCausalInterval(
       (message, index) =>
         index >= start &&
         readSessionMessageIdentity(message)?.role === "user" &&
-        (inputIndex >= 0 || persistedSteerTargetRunId(message) !== part.runId),
+        (inputIndex >= 0 || persistedSteerTargetRunId(message) !== runId),
     );
     return { start, end: end >= 0 ? end : messages.length };
   }
@@ -114,11 +112,11 @@ export function knownStreamCausalInterval(
 
 export function streamCausalInterval(
   messages: unknown[],
-  part: { runId?: string },
+  runId?: string,
   afterUserSendId?: string,
 ): { start: number; end: number } {
   return (
-    knownStreamCausalInterval(messages, part, afterUserSendId) ?? {
+    knownStreamCausalInterval(messages, runId, afterUserSendId) ?? {
       start: lastUserMessageIndex(messages) + 1,
       end: messages.length,
     }
@@ -141,51 +139,23 @@ export function streamCausalInsertIndex(
   return endIndex;
 }
 
-export function resolveAssistantTextTail(
-  persistedTexts: readonly (string | null)[],
-  cumulativeText: string,
-): string | null {
-  let persistedPrefixLength = 0;
-  for (const persistedText of persistedTexts) {
-    if (!persistedText) {
-      continue;
-    }
-    const remaining = cumulativeText.slice(persistedPrefixLength);
-    if (remaining.startsWith(persistedText)) {
-      persistedPrefixLength += persistedText.length;
-      continue;
-    }
-    if (persistedText.startsWith(remaining)) {
-      return null;
-    }
-    const whitespace = persistedPrefixLength > 0 ? /^\s+/u.exec(remaining)?.[0] : undefined;
-    if (whitespace && remaining.slice(whitespace.length).startsWith(persistedText)) {
-      persistedPrefixLength += whitespace.length + persistedText.length;
-      continue;
-    }
-    if (whitespace && persistedText.startsWith(remaining.slice(whitespace.length))) {
-      return null;
-    }
-    if (persistedPrefixLength > 0) {
-      break;
-    }
-  }
-  return cumulativeText.slice(persistedPrefixLength);
-}
-
-/** Keep a durable cumulative prefix hidden until its terminal or next tail arrives. */
-export function retainPersistedStreamPrefix(host: StreamRolloverState): void {
-  if (host.chatStream?.trim() && host.chatRunId) {
+export function retainPersistedStreamPrefix(
+  host: StreamRolloverState,
+  text = host.chatStream,
+): void {
+  if (text?.trim() && host.chatRunId) {
     host.chatStreamSegments = [
       ...(host.chatStreamSegments ?? []),
       {
-        text: host.chatStream,
+        text,
         ts: host.chatStreamStartedAt ?? Date.now(),
         runId: host.chatRunId,
         persisted: true,
       },
     ];
   }
-  host.chatStream = null;
-  host.chatStreamStartedAt = null;
+  if (text === host.chatStream) {
+    host.chatStream = null;
+    host.chatStreamStartedAt = null;
+  }
 }

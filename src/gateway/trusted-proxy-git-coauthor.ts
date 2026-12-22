@@ -4,6 +4,7 @@ import {
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
   normalizeGitCoauthorIdentity,
   gitCoauthorOrganizationPolicy,
+  OCE_GIT_COAUTHOR_POLICY,
   type GitCoauthorOrganizationIdentity,
 } from "../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
 import type { GatewayAuthConfig } from "../config/types.gateway.js";
@@ -16,11 +17,10 @@ import type { GatewayAuthResult } from "./auth.js";
 
 type ProxyCreditParams = {
   authConfig?: GatewayAuthConfig;
-  authResult: Pick<GatewayAuthResult, "ok" | "method" | "user">;
+  authResult: Pick<GatewayAuthResult, "ok" | "method" | "user" | "delegation">;
   headers: IncomingHttpHeaders;
 };
 
-/** Undefined means this sign-in has no import owner; null clears that owner's default. */
 function resolveTrustedProxyGitCoauthor(
   params: ProxyCreditParams,
 ): GitCoauthorOrganizationIdentity | null | undefined {
@@ -34,6 +34,12 @@ function resolveTrustedProxyGitCoauthor(
   ) {
     return undefined;
   }
+  const policy = gitCoauthorOrganizationPolicy(params.authConfig.trustedProxy?.userHeader, mapping);
+  if (params.authResult.delegation || policy === OCE_GIT_COAUTHOR_POLICY) {
+    const identity =
+      policy === OCE_GIT_COAUTHOR_POLICY ? params.authResult.delegation?.accountProfile : undefined;
+    return identity?.name ? { name: identity.name, email: identity.email, policy } : null;
+  }
   const header = (name: string) => params.headers[name.toLowerCase()];
   if (mapping.emailVerifiedHeader && header(mapping.emailVerifiedHeader) !== "true") {
     return null;
@@ -42,15 +48,9 @@ function resolveTrustedProxyGitCoauthor(
     name: header(mapping.nameHeader),
     email: header(mapping.emailHeader),
   });
-  return identity
-    ? {
-        ...identity,
-        policy: gitCoauthorOrganizationPolicy(params.authConfig.trustedProxy?.userHeader, mapping),
-      }
-    : null;
+  return identity ? { ...identity, policy } : null;
 }
 
-/** Import only after the caller has resolved this admitted principal's canonical profile. */
 export async function syncTrustedProxyGitCoauthor(
   params: ProxyCreditParams & { profileId: string; assertCurrent?: () => void },
 ): Promise<void> {
@@ -78,7 +78,6 @@ export async function syncTrustedProxyGitCoauthor(
   if (!result?.ok) {
     throw new Error("Git co-author defaults could not be updated; reconnect to retry");
   }
-  // A committed import must invalidate views even if this caller was revoked after its write.
   emitUserProfilesChanged();
   params.assertCurrent?.();
 }

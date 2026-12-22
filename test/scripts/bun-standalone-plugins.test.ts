@@ -21,22 +21,18 @@ import {
   resolveOfficialExternalPluginId,
   resolveOfficialExternalPluginInstall,
 } from "../../src/plugins/official-external-plugin-catalog.js";
+import { cleanupTempDirs } from "../helpers/temp-dir.js";
+import { fixtureFiles } from "./script-fixture-files.test-support.js";
 
 const temporary: string[] = [];
 afterEach(() => {
-  for (const directory of temporary.splice(0)) {
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+  cleanupTempDirs(temporary);
 });
 
 function fixture() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "standalone-plugins-"));
   temporary.push(root);
-  const write = (name: string, contents: string) => {
-    const filename = path.join(root, name);
-    fs.mkdirSync(path.dirname(filename), { recursive: true });
-    fs.writeFileSync(filename, contents);
-  };
+  const { write } = fixtureFiles(root);
   const plugin = (id: string, requiresPlugins: string[] = [], dirName = id) => {
     for (const parent of ["dist/extensions", "extensions"]) {
       write(

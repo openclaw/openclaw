@@ -8,13 +8,16 @@ export function resolveDiscordAllowlistToken(token: string): string | undefined 
 
 export function filterDiscordGuilds(
   guilds: DiscordGuildSummary[],
-  params: { guildId?: string; guildName?: string },
+  params: { guildId?: string; guildName?: string; allMatches?: boolean },
 ): DiscordGuildSummary[] {
   if (params.guildId) {
     return guilds.filter((guild) => guild.id === params.guildId);
   }
   if (params.guildName) {
     const slug = normalizeDiscordSlug(params.guildName);
+    if (params.allMatches) {
+      return slug ? guilds.filter((guild) => guild.slug === slug) : [];
+    }
     const match = slug ? guilds.find((guild) => guild.slug === slug) : undefined;
     return match ? [match] : [];
   }

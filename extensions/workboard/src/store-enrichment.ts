@@ -112,8 +112,6 @@ export class WorkboardEnrichmentStore extends WorkboardCoreStore {
       assertCanMutateClaimedCard(existing, scope);
       const now = Date.now();
       const { attachment, contentBase64 } = normalizeAttachmentInput(id, input, now);
-      // Blob storage and metadata publication are separate accepted writes. Each
-      // needs live upload authority; rejection cleanup must not require it.
       await this.withMutationAuthority(
         () =>
           this.attachmentStore.register(attachment.id, {

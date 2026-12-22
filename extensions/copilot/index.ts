@@ -34,8 +34,6 @@ export default definePluginEntry({
       return;
     }
     const poolOptions = readPoolOptions(api.pluginConfig);
-    // Prepared registries discover the harness without activating runtime state.
-    // Resolve the trusted store only when a harness operation needs a binding.
     let sessionStore: PluginStateKeyedStore<CopilotSessionBinding> | undefined;
     const getSessionStore = () =>
       (sessionStore ??= api.runtime.state.openKeyedStore<CopilotSessionBinding>({

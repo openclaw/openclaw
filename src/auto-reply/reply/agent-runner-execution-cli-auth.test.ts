@@ -324,7 +324,7 @@ describe("executeAgentTurn: CLI credential selection", () => {
           preparedModelCatalog: { entries: catalog, routeVariants: catalog, authoritative: true },
         });
         followupRun.run.provider = selected.provider;
-        followupRun.run.model = selected.model;
+        followupRun.run.model = selected.model ?? model;
         followupRun.run.requestedRouteResolution = selected.requestedRouteResolution;
         return executeAgentTurn({
           ...createMinimalRunAgentTurnParams({ followupRun }),
@@ -360,7 +360,6 @@ describe("executeAgentTurn: CLI credential selection", () => {
           state.runCliAgentMock.mock.calls.some(([input]) => input.authProfileId === profileId),
         ).toBe(false);
       }
-      // A user pin must not acquire the configured API fallback or appended primary.
       expect(candidatePlans).toEqual([
         [{ provider: runtime, model }],
         [{ provider: runtime, model }],

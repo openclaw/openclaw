@@ -1,24 +1,3 @@
-/**
- * Attempt preparation with synthetic admitted transcript histories, plus a new
- * shallow-frozen assistant tail. No database, provider, or live Gateway access.
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/attempt-history-freeze-measure.ts \
- *   --histories 128 --messages 600 --iterations 1024
- * Use --allocation in separate processes. --owner selects an adjacent baseline
- * attempt-history-prepare module with unchanged dependencies. Run two A/A pairs
- * then five alternating A/B pairs. Accept identical bytes and immutability, zero
- * admitted-prefix walks, lower CPU/allocation beyond controls, and no material
- * p95 or GC regression. --restored --iterations 128 measures each projected
- * initial context once; projection stays outside measurement. Persistent startup
- * shares these frozen payloads; admitted identities also model detached retries and
- * live replies retained for finalization. The entry-point regression exercises real
- * in-memory append/read admission. This is owner cost, not Gateway latency or DB scale.
- * --hydrated uses decoded snapshot admission instead of append normalization;
- * --snapshot-owner selects an adjacent baseline transcript-snapshot module.
- * Example: --hydrated --histories 32 --messages 1500 --tool-rows 32 --iterations 128.
- * Use 16 histories and 4998 messages for the larger shape, and one history for
- * the warm control. --restored recreates decoded identities before measurement.
- * Hydration CPU is reported separately; it excludes decoding and storage access.
- */
 import assert from "node:assert/strict";
 import { hash } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -35,6 +14,7 @@ import { SettingsManager } from "../../src/agents/sessions/settings-manager.js";
 import { normalizeTranscriptJsonValue } from "../../src/config/sessions/transcript-json-normalize.js";
 import { isOwnedTranscriptPayload } from "../../src/config/sessions/transcript-json.js";
 import { createStageTimingTracker } from "../../src/shared/stage-timing.js";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 import { recordGcCollections } from "../lib/perf-gc-collections.ts";
 
 const { values } = parseArgs({
@@ -244,12 +224,7 @@ await setImmediate();
 global.gc();
 const profiler = values.allocation ? new Session() : undefined;
 if (profiler) {
-  profiler.connect();
-  await profiler.post("HeapProfiler.startSampling", {
-    samplingInterval: 32768,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(profiler, 32768);
 }
 const gc: { kind: number; ms: number }[] = [];
 const observer = new PerformanceObserver((list) =>
@@ -272,8 +247,7 @@ await setImmediate();
 observer.disconnect();
 let sampledBytes: number | undefined;
 if (profiler) {
-  const { profile } = await profiler.post("HeapProfiler.stopSampling");
-  sampledBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  sampledBytes = sumHeapSamples(await profiler.post("HeapProfiler.stopSampling"));
   profiler.disconnect();
 }
 times.sort((a, b) => a - b);

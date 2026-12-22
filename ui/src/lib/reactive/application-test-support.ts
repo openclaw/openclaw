@@ -2,7 +2,6 @@ import { createEffect, createRoot, flush } from "solid-js";
 import { expect } from "vitest";
 import type { SourceProjection } from "./projection.ts";
 
-/** Owner fixtures mutate through their public API; this checks only projection custody. */
 export async function verifyApplicationProjection<S, T>(options: {
   create: () => { source: S; update: () => void | Promise<unknown>; dispose?: () => void };
   project: (source: S) => Pick<SourceProjection<S, T>, "read" | "revision">;

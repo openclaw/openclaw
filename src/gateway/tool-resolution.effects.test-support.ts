@@ -9,11 +9,7 @@ import { createOpenClawCodingToolsAsync } from "../agents/agent-tools.js";
 import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
 import * as configCli from "../cli/config-cli.js";
-import {
-  clearConfigCache,
-  clearRuntimeConfigSnapshot,
-  setRuntimeConfigSnapshot,
-} from "../config/config.js";
+import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   claimAgentRunDelegatedAuthority,
@@ -52,7 +48,6 @@ export function registerGatewayToolFinalEffectTests() {
       resetAgentRunRegistryForTest();
       resetPluginStateStoreForTests();
       resetCommandQueueStateForTest();
-      clearConfigCache();
       clearRuntimeConfigSnapshot();
       vi.unstubAllEnvs();
     });
@@ -83,7 +78,6 @@ export function registerGatewayToolFinalEffectTests() {
       const inference = await metadata.run(() =>
         createSystemAgentVerifiedInferenceTestFixture(cfg),
       );
-      // Only the external inference selection is fixed; approval and config persistence stay real.
       vi.spyOn(setupInference, "resolvePersistentApplyInference").mockResolvedValue(
         inference.binding.execution,
       );
@@ -180,7 +174,11 @@ export function registerGatewayToolFinalEffectTests() {
               sessionKey: "agent:main:effects",
               operationalRunInstance,
               approvalAuthority: authority,
-              receiptAuthority: () => validateAgentRunDelegatedAuthority(authority),
+              receiptAuthority: () => {
+                if (!validateAgentRunDelegatedAuthority(authority)) {
+                  throw new Error("agent tool caller authority is no longer active");
+                }
+              },
               gatewayContextResolver: () => context,
             },
             () =>
@@ -271,7 +269,6 @@ export function registerGatewayToolFinalEffectTests() {
         let pending: ReturnType<typeof f.call> | undefined;
         try {
           pending = f.call(controller.signal);
-          // Observe settlement too: on the broken factory the forbidden write completes instead of requesting approval.
           expect(
             await Promise.race([
               f.requested.promise.then(() => "approval"),
@@ -283,7 +280,6 @@ export function registerGatewayToolFinalEffectTests() {
           assert(record);
           const completion = f.session.pendingApproval?.completion;
           assert(completion);
-          // Exact commands skip inference. Revoke after approval and hand off to the real writer.
           if (outcome === "precommit-revoked") {
             const runConfigSet = configCli.runConfigSet;
             vi.spyOn(configCli, "runConfigSet").mockImplementationOnce((opts) => {
@@ -310,10 +306,9 @@ export function registerGatewayToolFinalEffectTests() {
           );
           if (outcome === "tool-cancelled") {
             expect(result).toMatchObject({
-              error: { message: "agent tool caller authority is no longer active" },
+              error: { name: "AbortError" },
             });
           }
-          // A cancelled tool wait can finish before the approval owner's durable handoff.
           await completion;
           if (outcome === "tool-cancelled") {
             expect(f.manager.isPending(record)).toBe(false);

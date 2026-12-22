@@ -43,7 +43,6 @@ type FactsInput = {
   message_role: string | null;
 };
 
-/** Exceptional legacy shapes keep projection failures at the existing read boundary. */
 export function transcriptDependencyFactsProjectableSql(
   database: EngineConnection,
   alias: TranscriptPayloadAlias,
@@ -66,7 +65,6 @@ export function transcriptDependencyFactsProjectableSql(
       AND ${jsonType(database, identity, sql.lit("$.data"))} = 'text' THEN 0 ELSE 1 END`;
 }
 
-/** The PG caller can depend on its active-row RETURNING CTE before inserting children. */
 export function buildSessionTranscriptActiveFactsInsert(
   database: EngineConnection,
   sessionId: string | RawBuilder<string>,
@@ -137,7 +135,6 @@ export function buildSessionTranscriptActiveFactsInsert(
         /* kysely-allow-raw: each fixed VALUES tuple contains bound writer facts only. */ sql`(${sql.join(
           columns.map((column) => {
             const value = parameter((rows) => sourceFields[column](rows[index]!));
-            // The column list owns each binding's native type, including all-NULL batches.
             return postgres
               ? /* kysely-allow-raw: the closed input-column set selects only PG bigint or text casts. */ sql`${value}::${sql.raw(numeric.has(column) ? "bigint" : "text")}`
               : value;
@@ -207,7 +204,6 @@ const activeFactsWrites = createSqliteQueryCache((database: EngineConnection) =>
   return {
     forCount(count: number, finalized: boolean) {
       const mode = finalized ? 1 : 0;
-      // Keep only single/full templates for each input shape, never every partial chunk.
       return count === 1
         ? (singles[mode] ??= prepare(count, finalized))
         : count === TRANSCRIPT_INSERT_BATCH_SIZE

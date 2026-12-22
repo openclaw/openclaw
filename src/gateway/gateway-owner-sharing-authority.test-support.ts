@@ -3,13 +3,17 @@ import { randomUUID } from "node:crypto";
 import { expect } from "vitest";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
+import { managedWorktrees } from "../agents/worktrees/service.js";
 import { captureRuntimeConfigAsyncReader } from "../config/io.js";
 import { upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { extractFirstTextBlock } from "../shared/chat-message-content.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { sessionKey } from "./server-methods/sessions-github-read.test-support.js";
-import { bind, git } from "./server-methods/sessions-github-readiness.test-support.js";
+import {
+  createReadinessRepository,
+  git,
+} from "./server-methods/sessions-github-readiness.test-support.js";
 
 export function expectOwnerReadiness(readiness: unknown) {
   expect(readiness).toMatchObject({
@@ -73,7 +77,19 @@ export async function proveOwnerSharingThroughCli(options: {
           createdActor: { type: "human", source: "profile", id: creator.id },
         },
       );
-      const worktree = await bind();
+      const repoRoot = await createReadinessRepository();
+      const worktree = await managedWorktrees.create({
+        repoRoot,
+        checkoutCommit: await git(repoRoot, "rev-parse", "HEAD"),
+        ownerKind: "session",
+        ownerId: sessionKey,
+        runSetupScript: false,
+        signal: options.signal,
+      });
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { worktree: { id: worktree.id, branch: worktree.branch, repoRoot } },
+      );
       const head = await git(worktree.path, "rev-parse", "HEAD");
       const status = await git(worktree.path, "status", "--porcelain");
       await instance.startGateway();
@@ -90,7 +106,6 @@ export async function proveOwnerSharingThroughCli(options: {
             "--params",
             JSON.stringify(params),
             "--json",
-            // Transport and CLI ownership must outlive the server's agent.wait deadline.
             "--timeout",
             String(options.waitMs + 5_000),
           ],
@@ -99,7 +114,6 @@ export async function proveOwnerSharingThroughCli(options: {
         expect(result.code, result.stderr).toBe(0);
         return JSON.parse(result.stdout) as T;
       };
-      // Production CLI selects scopes and identity; the fixture supplies neither.
       const accepted = await cli<{ runId: string; status: string }>("chat.send", {
         sessionKey,
         message: options.prompt,

@@ -1,4 +1,3 @@
-// Covers exact delegated approval authority and closure fences.
 import { afterEach, describe, expect, it, vi, type TestContext } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -156,6 +155,25 @@ describe("prepareDelegatedSystemAgentApproval", () => {
         "operator configuration",
       ],
     ],
+    [
+      {
+        kind: "config-set",
+        path: "agents.list.0.tools.openclaw.autoApproveChanges",
+        value: "true",
+      },
+      { agents: { entries: { research: { tools: { openclaw: { autoApproveChanges: false } } } } } },
+      ["Exact approval is required", "future approval behavior"],
+    ],
+    [
+      { kind: "config-unset", path: "agents.list[0].tools.openclaw.autoApproveChanges" },
+      { tools: { openclaw: { autoApproveChanges: true } } },
+      ["Exact approval is required"],
+    ],
+    [
+      { kind: "config-set", path: "agents.list", value: '[{"id":"research"}]' },
+      undefined,
+      ["may change tools.openclaw.autoApproveChanges or its per-agent overrides"],
+    ],
     ...[true, false].map((global): [SystemAgentOperation, OpenClawConfig, string[]] => [
       { kind: "config-unset", path: "agents.entries.research.tools.openclaw.autoApproveChanges" },
       {
@@ -202,6 +220,7 @@ describe("prepareDelegatedSystemAgentApproval", () => {
       );
       const id = await queue(undefined, true);
       try {
+        expect(session.engine.resolveOperatorApproval).not.toHaveBeenCalled();
         const record = await manager.getSnapshot(id);
         for (const part of parts) {
           expect(record?.request.description).toContain(part);
@@ -253,11 +272,8 @@ describe("prepareDelegatedSystemAgentApproval", () => {
           sessionId: "delegate-stop",
           delegation: { agentId: "main", sessionKey: "agent:main:main" },
         });
-        // Inference happens between admission and returning the proposed change.
         controller.abort();
-        await expect(resolveProposal(proposal)).rejects.toThrow(
-          "system-agent approval authority is no longer active",
-        );
+        await expect(resolveProposal(proposal)).rejects.toThrow("system-agent approval ended");
       },
     );
     expect(effect).not.toHaveBeenCalled();
@@ -339,7 +355,7 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     sessions.set("delegate-full", { ...session });
     release.resolve();
 
-    await expect(pending).rejects.toThrow("system-agent approval authority is no longer active");
+    await expect(pending).rejects.toThrow("system-agent approval ended");
     expect(effect).not.toHaveBeenCalled();
   });
 

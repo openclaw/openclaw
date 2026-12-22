@@ -72,7 +72,7 @@ it("renders customization inline and recovers reload controls after failure or s
     basePath: "/console",
     navigate,
   } as unknown as ApplicationContext);
-  const { container: manager } = mountSolid(PluginManager, { wrapper: provider.wrapper });
+  const { container: manager } = mountSolid(() => PluginManager({}), { wrapper: provider.wrapper });
   const button = (label: string) => {
     const found = [...manager.querySelectorAll("button")].find(
       (element) => element.textContent?.trim() === label,
@@ -98,8 +98,15 @@ it("renders customization inline and recovers reload controls after failure or s
     if (!select) {
       throw new Error("Missing replacement selector");
     }
+    expect(select.value).toBe("");
+    expect(plugins.selectReplacement).not.toHaveBeenCalled();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", null);
     plugins.selectReplacement("composer", replacement.key);
     await vi.waitFor(() => expect(select.value).toBe(replacement.key));
+    plugins.selectReplacement.mockClear();
+    button("Keep on reload").click();
+    expect(plugins.selectReplacement).toHaveBeenCalledWith("composer", replacement.key);
     plugins.selectReplacement("composer", null);
     await vi.waitFor(() => expect(select.value).toBe(""));
 
@@ -419,6 +426,7 @@ describe("native plugin session actions", () => {
       taskPresenters: 1,
       composerComposing: false,
       composerTextarea: null,
+      sendDraft: null,
     });
     element.composer = {
       draft: "stale render",
@@ -462,7 +470,6 @@ describe("native plugin session actions", () => {
     }
     const pending = Promise.resolve(run.mock.results[0]?.value);
 
-    // Neither a retained button nor an immediate reshow revives the old action.
     element.presented = false;
     retained.click();
     element.presented = true;
@@ -518,7 +525,6 @@ describe("native plugin session actions", () => {
 
   it("keeps icon composer actions above the composer only when no toolbar shows them", async () => {
     const withToolbar = await mountActions({ placement: "composer", icon: "pencilSparkles" });
-    // The built-in composer's toolbar renders it; this region would duplicate it.
     expect(withToolbar.element.querySelector("button")).toBeNull();
     withToolbar.element.remove();
     const replacement = await mountActions({
@@ -592,7 +598,6 @@ describe("native plugin session actions", () => {
     const { element, sessions, run, request } = await mountActions();
     const button = () => element.querySelector<HTMLButtonElement>("button")!;
 
-    // Click in the same turn as publication, before Lit can update the old button.
     sessions.patchRowLocal(sessionKey, { hasActiveRun: true });
     button().click();
     expect(run.mock.calls.length).toBe(0);

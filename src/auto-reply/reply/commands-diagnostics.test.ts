@@ -1,4 +1,3 @@
-// Tests diagnostics command output and runtime diagnostic toggles.
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/config.js";
@@ -577,7 +576,6 @@ describe("diagnostics command", () => {
     expect(result?.reply?.text).toBe(
       "Diagnostics are sensitive. Owner approval is pending on the private route.",
     );
-    expect(result?.reply?.text).not.toContain("codex-thread-1");
     expect(privateReplies).toHaveLength(0);
     expect(execCalls).toHaveLength(1);
     const { defaults } = requireExecCall(execCalls);
@@ -605,12 +603,24 @@ describe("diagnostics command", () => {
     );
 
     expect(result?.shouldContinue).toBe(false);
-    expect(result?.reply?.text).toContain("Run /diagnostics from an owner DM");
+    expect(result?.reply?.text).toBe(
+      "OpenClaw couldn’t find a private chat with an owner for the diagnostics request. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.",
+    );
     expect(execCalls).toHaveLength(0);
     expect(privateReplies).toHaveLength(0);
   });
 
-  it.each([["suppressed", "Private delivery of the diagnostics details was suppressed"]] as const)(
+  const confirmationReplies = [
+    [
+      "suppressed",
+      "Diagnostics are sensitive. Private delivery of the diagnostics details was suppressed.",
+    ],
+    [
+      "failed",
+      "OpenClaw couldn’t send the diagnostics message to an owner privately. If you’re an owner, run /diagnostics in a direct chat with OpenClaw.",
+    ],
+  ] as const;
+  it.each(confirmationReplies)(
     "keeps %s diagnostics confirmations private",
     async (outcome, acknowledgement) => {
       const commandHandler = vi.fn(async () => ({
@@ -633,10 +643,7 @@ describe("diagnostics command", () => {
         true,
       );
 
-      expect(result?.reply?.text).toContain(acknowledgement);
-      expect(result?.reply?.text).not.toContain("codex-thread-1");
-      expect(result?.reply?.text).not.toContain("session-1");
-      expect(result?.reply?.text).not.toContain("OpenAI servers");
+      expect(result?.reply?.text).toBe(acknowledgement);
       expect(privateReplies).toHaveLength(1);
       expect(privateReplies[0]?.targets).toEqual([
         { channel: "telegram", to: "owner-dm", accountId: "account-1" },
@@ -663,12 +670,9 @@ describe("diagnostics command", () => {
       true,
     );
 
-    expect(result?.reply?.text).toContain(
-      "Private delivery is pending; I can't confirm receipt yet",
+    expect(result?.reply?.text).toBe(
+      "Diagnostics are sensitive. OpenClaw can’t confirm private delivery to the owner yet.",
     );
-    expect(result?.reply?.text).not.toContain("sent the diagnostics");
-    expect(result?.reply?.text).not.toContain("/private/diagnostics.zip");
-    expect(result?.reply?.text).not.toContain("openclaw gateway");
     expect(privateReplies).toEqual([
       {
         targets: [{ channel: "telegram", to: "owner-dm" }],

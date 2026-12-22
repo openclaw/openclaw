@@ -43,26 +43,16 @@ function attachHost(host: MessagePort) {
   });
 }
 
-// pgjdbc's preparedStatementCacheQueries default; bounds server memory per connection.
 const STATEMENT_LIMIT = 256;
 const CACHED_PLAN_RESULT_CHANGED = "0A000";
+const TRANSPORT_TIMEOUT_MS = 10_000;
 
-/**
- * Reuses server-side prepared statements on one connection, so PostgreSQL parses each
- * parameterized SQL text once per session instead of on every call; plan choice stays
- * automatic (plan_cache_mode). The server re-analyzes a prepared statement when
- * search_path changes, so the SQL text is the key.
- */
 function createStatementCache(client: pg.Client) {
-  // node-postgres skips Parse for names in this map and has no deallocate API, so every
-  // DEALLOCATE must drop its name here too.
   // SAFETY: pinned pg 8.23.1 records each ParseComplete name here; the PostgreSQL test proves it.
   const { parsedStatements } = client.connection as typeof client.connection & {
     parsedStatements: Record<string, string>;
   };
-  // SQL text -> statement name, least recently used first.
   const names = new Map<string, string>();
-  // Names whose result type changed under a transaction; deallocated before their next use.
   const stale = new Set<string>();
 
   async function deallocate(name: string) {
@@ -77,7 +67,6 @@ function createStatementCache(client: pg.Client) {
       parameters: readonly unknown[],
       singleStatement = false,
     ): Promise<QueryResult | QueryResult[]> {
-      // Writers retain simple-protocol batches; reader queries cannot end their enclosing transaction.
       if (parameters.length === 0 && !singleStatement) {
         return client.query(sql);
       }
@@ -105,9 +94,6 @@ function createStatementCache(client: pg.Client) {
         if (parsedStatements[name] === undefined) {
           names.delete(sql);
         }
-        // DDL from another connection (Doctor migrations) can change a cached statement's
-        // result type. It fails before executing; only autocommit can run it again, because
-        // inside a transaction the failure has already aborted the transaction.
         if (
           !reused ||
           !(error instanceof pg.DatabaseError) ||
@@ -123,7 +109,6 @@ function createStatementCache(client: pg.Client) {
         return client.query(config);
       }
     },
-    /** Drops every statement after DDL on this connection, before a stale plan can fail. */
     async reset() {
       if (names.size === 0) {
         return;
@@ -165,12 +150,12 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       await client.end().catch(() => {});
     }
     connectionError = undefined;
-    // URL parsing can throw too; every connect failure must wake the waiting host.
     client = new pg.Client({
       connectionString: url,
       connectionTimeoutMillis: connectTimeoutMs,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: TRANSPORT_TIMEOUT_MS,
       types: {
-        // Store decoders own JSON parsing, including malformed legacy payload handling.
         getTypeParser: (oid, format) =>
           (oid === pg.types.builtins.JSON || oid === pg.types.builtins.JSONB) && format !== "binary"
             ? (value: string) => value
@@ -183,20 +168,26 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       connectionError = error;
     });
     await client.connect();
-    await client.query(
-      "SELECT set_config('lock_timeout', $1, false), " +
+    const setup = {
+      text:
+        "SELECT set_config('lock_timeout', $1, false), " +
         "set_config('statement_timeout', $2, false), set_config('search_path', $3, false)",
-      [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`, searchPath],
-    );
+      values: [`${lockTimeoutMs}ms`, `${statementTimeoutMs}ms`, searchPath],
+      query_timeout: TRANSPORT_TIMEOUT_MS,
+    };
+    await client.query(setup);
     if (data.readOnly) {
-      await client.query("SET default_transaction_read_only = on");
+      const readOnly = {
+        text: "SET default_transaction_read_only = on",
+        query_timeout: TRANSPORT_TIMEOUT_MS,
+      };
+      await client.query(readOnly);
     }
     schema = namespace;
   }
 
   async function useSchema(namespace: string, reconnectIfIdle: boolean, validateIfIdle: boolean) {
     if (connectionError) {
-      // Reconnect only before caller SQL, using the last completed idle status.
       if (!reconnectIfIdle || client.getTransactionStatus() !== "I") {
         throw connectionError;
       }
@@ -210,17 +201,14 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       throw new Error("Cannot switch PostgreSQL schemas inside a transaction");
     }
     try {
-      if (schema === namespace) {
-        await client.query("SELECT 1");
-      } else {
-        // Switching schemas also validates the transport before any borrower statement.
-        await client.query("SELECT set_config('search_path', $1, false)", [
-          `"${namespace.replaceAll('"', '""')}"`,
-        ]);
-      }
+      const validation = {
+        text: schema === namespace ? "SELECT 1" : "SELECT set_config('search_path', $1, false)",
+        values: schema === namespace ? [] : [`"${namespace.replaceAll('"', '""')}"`],
+        query_timeout: TRANSPORT_TIMEOUT_MS,
+      };
+      await client.query(validation);
       schema = namespace;
     } catch {
-      // No user statement ran; discard the failed setup before opening a fresh transport.
       await connect(namespace);
     }
   }
@@ -229,8 +217,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
     if (!data.readOnly) {
       return statements.query(sql, parameters);
     }
-    // These are the native transaction owner's exact snapshot/settlement commands.
-    // Other SQL runs as one extended-protocol statement inside a sealed read-only transaction.
     if (
       /^\s*BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY\s*;?\s*$/i.test(sql) ||
       /^\s*(?:COMMIT|ROLLBACK(?: TO SAVEPOINT openclaw_tx_nested)?)\s*;?\s*$/i.test(sql)
@@ -242,7 +228,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       if (ownTransaction) {
         await client.query("BEGIN READ ONLY");
       }
-      // Taking a snapshot prevents SET TRANSACTION from upgrading this reader to a writer.
       await client.query("SELECT 1");
       return await statements.query(sql, parameters, true);
     } finally {
@@ -254,6 +239,10 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
 
   async function handleRequest(request: BridgeRequest) {
     let reply: BridgeReply;
+    const cutoff =
+      request.operation === "query" || request.operation === "recovery-generation"
+        ? setTimeout(() => void client.end().catch(() => {}), request.deadlineMs - 20_000)
+        : undefined;
     try {
       if (request.operation === "connect") {
         await connect(request.schema);
@@ -271,7 +260,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         if (connectionError) {
           throw connectionError;
         }
-        // Server status also catches transactions opened later in a multi-statement query.
         const reusable = client.getTransactionStatus() === "I";
         if (!reusable) {
           await client.end();
@@ -304,7 +292,6 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
         );
         const results = await query(request.sql, request.parameters);
         const result: QueryResult = Array.isArray(results) ? results.at(-1)! : results;
-        // A trailing SELECT must not hide an earlier write in the same SQL batch.
         const commands = (Array.isArray(results) ? results : [results]).map(
           ({ command }) => command,
         );
@@ -365,6 +352,7 @@ function attachConnection(data: BridgeWorkerData, clients: Set<() => void>) {
       }
       reply = { id: request.id, error: details };
     }
+    clearTimeout(cutoff);
     send(reply);
     if (
       request.operation === "close" ||

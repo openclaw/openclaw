@@ -8,6 +8,7 @@ import * as runtimePaths from "../../daemon/runtime-paths.js";
 import { createMockGatewayService } from "../../daemon/service.test-helpers.js";
 import * as nodeConfig from "../../node-host/config.js";
 import * as exec from "../../process/exec.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { nodeProbeOutput } from "../daemon-cli/install.test-helpers.js";
 import { expectPartialCall } from "../daemon-cli/lifecycle-assertions.test-support.js";
 import { registerNodeCli } from "./register.js";
@@ -62,10 +63,7 @@ beforeEach(() => {
   vi.mocked(service.readCommand).mockResolvedValue({ programArguments, workingDirectory });
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each([
   { runtime: "node", pinned: false, changed: false, launcher: "openclaw.mjs" },

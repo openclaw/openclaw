@@ -10,14 +10,12 @@ export function resolveSystemAgentSessionOwnerKey(params: {
     ? JSON.stringify([delegation.agentId ?? null, delegation.sessionKey ?? null])
     : undefined;
   if (delegationKey !== undefined) {
-    // Delegation is a host-only cross-connection owner from the regular-agent tool path.
     return delegationKey;
   }
   const profileId = params.client?.authenticatedUserProfile?.profileId.trim();
   if (profileId) {
     return `user:${profileId}`;
   }
-  // A GitHub-backed connection has no durable owner until immutable profile sync succeeds.
   if (isGatewayClientProfilePending(params.client)) {
     return undefined;
   }

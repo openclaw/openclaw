@@ -12,7 +12,6 @@ import {
   normalizeBrowserPairCode,
 } from "../../shared/browser-pair.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
-import { isNamedOperatorRoleEnforcementEnabled } from "../operator-role-enforcement.js";
 import { broadcastRejectedDevicePairing } from "../pairing-events.js";
 import { resolveDeviceSessionAuthz } from "./device-management-authz.js";
 import { respondUnavailableOnThrow } from "./response.js";
@@ -62,14 +61,9 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           respond(true, inspected, undefined);
           return;
         }
-        // A code verifies a device key, not a human profile. Recheck at worker admission
-        // too, so enabling roles while approval is queued cannot mint an unusable grant.
         const assertPairingSupported = () => {
           authority.assertCurrent();
-          if (
-            decision === "approve" &&
-            isNamedOperatorRoleEnforcementEnabled(context.getRuntimeConfig())
-          ) {
+          if (decision === "approve" && context.getRuntimeConfig().gateway?.roles?.default) {
             throw new Error(BROWSER_PAIR_IDENTITY_REQUIRED_MESSAGE);
           }
         };
@@ -79,7 +73,6 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           requestId,
           decision,
           callerScopes: resolveDeviceSessionAuthz(client).callerScopes,
-          // Browser tokens follow shared-secret rotation like those issued at connect.
           readSharedGatewaySessionGeneration: () =>
             context.sharedGatewaySessionGenerationState?.requiredGeneration,
           ...authority,
@@ -93,7 +86,6 @@ export const devicePairCodeHandlers: GatewayRequestHandlers = {
           refuse(REFUSALS[decided.status]);
           return;
         }
-        // The result schema is closed; superseded handshakes are announced, not returned.
         const { superseded, ...request } = decided;
         if (request.status === "approved") {
           const resolvedAt = Date.now();

@@ -1,4 +1,3 @@
-/** Tests web-tool secret metadata resolution from config and plugins. */
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/config.js";
 import { createPluginManifestRecordFixture } from "../plugins/plugin-metadata.test-support.js";
@@ -7,6 +6,7 @@ import type {
   PluginWebSearchProviderEntry,
 } from "../plugins/types.js";
 import type { BundledExplicitWebProviderParams } from "../plugins/web-provider-public-artifacts.explicit.js";
+import { expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import { listSecretResolutionErrorOwners } from "./runtime-degraded-state.js";
 import {
   activateSecretsRuntimeSnapshotState,
@@ -93,7 +93,7 @@ vi.mock("../plugins/plugin-registry.js", async (importOriginal) => ({
 
 // mock-isolation: Installed-plugin records come from the fixture, not host state.
 vi.mock("../plugins/installed-plugin-index-records.js", () => ({
-  loadInstalledPluginIndexInstallRecordsSync: installedPlugins,
+  loadInstalledPluginIndexInstallRecords: installedPlugins,
 }));
 
 function envRef(id: string) {
@@ -197,7 +197,6 @@ function explicitArtifactCalls(
   source: { mock: { calls: [BundledExplicitWebProviderParams][] } },
   fixtureEnv: NodeJS.ProcessEnv = {},
 ) {
-  // Assertion failures must never print credentials inherited from process.env.
   return source.mock.calls.map(([params]) => ({
     onlyPluginIds: params.onlyPluginIds,
     env: Object.fromEntries(Object.keys(fixtureEnv).map((key) => [key, params.env?.[key]])),
@@ -210,7 +209,6 @@ describe("runtime web tools resolution", () => {
     secretResolve = await import("./resolve.js");
     ({ createResolverContext } = await import("./runtime-shared.js"));
     ({ resolveRuntimeWebTools } = await import("./runtime-web-tools.js"));
-    // The managed-index branch lazily loads this stable runtime once per process.
     await import("./runtime-web-tools-fallback.runtime.js");
   });
 
@@ -246,9 +244,7 @@ describe("runtime web tools resolution", () => {
       selectedProvider: "firecrawl",
       selectedProviderKeySource: "secretRef",
     });
-    expect(explicitSearch).not.toHaveBeenCalled();
-    expect(bundledSearch).not.toHaveBeenCalled();
-    expect(fallbackSearch).not.toHaveBeenCalled();
+    expectNoCalls(explicitSearch, bundledSearch, fallbackSearch);
   });
 
   it("skips fetch provider discovery when web fetch only configures runtime limits", async () => {
@@ -264,9 +260,7 @@ describe("runtime web tools resolution", () => {
 
     expect(metadata.fetch.providerSource).toBe("none");
     expect(metadata.fetch.selectedProvider).toBeUndefined();
-    expect(explicitFetch).not.toHaveBeenCalled();
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
   });
 
   it("keeps active fetch provider SecretRefs on the discovery path", async () => {
@@ -456,7 +450,10 @@ describe("runtime web tools resolution", () => {
       (resolvedConfig.tools?.web?.fetch as { external?: { apiKey?: unknown } } | undefined)
         ?.external?.apiKey,
     ).toBe("test-token-placeholder");
-    expect(fallbackFetch).toHaveBeenNthCalledWith(1, expect.objectContaining({ sandboxed: true }));
+    expect(fallbackFetch).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ origin: "bundled-or-official" }),
+    );
   });
 
   it("does not reuse a web credential after its plugin routing config changes", async () => {
@@ -657,9 +654,7 @@ describe("runtime web tools resolution", () => {
     expect(metadata.fetch.selectedProvider).toBeUndefined();
     expect(metadata.fetch.selectedProviderKeySource).toBeUndefined();
     expect(context.warnings).toStrictEqual([]);
-    expect(explicitFetch).not.toHaveBeenCalled();
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(explicitFetch, bundledFetch, fallbackFetch);
   });
 
   it("skips provider discovery when no web surfaces are configured", async () => {
@@ -667,8 +662,7 @@ describe("runtime web tools resolution", () => {
 
     expect(metadata.search.providerSource).toBe("none");
     expect(metadata.fetch.providerSource).toBe("none");
-    expect(fallbackSearch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(fallbackSearch, fallbackFetch);
   });
 
   it("isolates an explicit web fetch provider when its ref is unavailable", async () => {
@@ -737,8 +731,6 @@ describe("runtime web tools resolution", () => {
     expect(message).toBe(
       "plugins.entries.firecrawl.config.webFetch.apiKey resolved to a non-string or empty value.",
     );
-    expect(message).not.toContain(refId);
-    expect(message).not.toContain("fixture-api-key");
     expect(listSecretResolutionErrorOwners(error)).toEqual([
       expect.objectContaining({
         ownerKind: "capability",
@@ -854,7 +846,6 @@ describe("runtime web tools resolution", () => {
       env: {},
       manifestRecords: undefined,
     });
-    expect(bundledFetch).not.toHaveBeenCalled();
-    expect(fallbackFetch).not.toHaveBeenCalled();
+    expectNoCalls(bundledFetch, fallbackFetch);
   });
 });

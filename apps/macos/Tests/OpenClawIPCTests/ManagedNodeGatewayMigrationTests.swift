@@ -1563,7 +1563,6 @@ extension AppStateIsolationTests {
             #expect(calls.last == install)
             let installsResolved = GatewayLaunchAgentManager.testingResolvedDaemonCommandsSnapshot()
                 .filter { $0.contains("install") }
-            #expect(installsResolved.count == 1)
             #expect(installsResolved.map { Array($0.prefix(2)) } == [installer.cliCommand])
         }
     }

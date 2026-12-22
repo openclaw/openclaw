@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { randomUUID, X509Certificate } from "node:crypto";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-// Prepare real agent/Gateway declarations during collection, outside the proof deadline.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expect, it } from "vitest";
-import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
+import {
+  isCompletionCheckRequest,
+  writeOpenAiResponsesText,
+} from "../../test/helpers/openai-responses-sse.js";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { subscribeSubagentRunChanges } from "../agents/subagents/registry/subagent-registry-publication.js";
@@ -82,9 +84,8 @@ function transcriptContent(messages: unknown[] | undefined) {
   });
 }
 
-// Fixed provider decisions; real identified operators, tools, authority and persisted effects.
 it(
-  "finishes admitted Goal returns, refuses revoked successors, and cancels on Stop",
+  "finishes started Goal returns after role loss, refuses the next start, and honors Stop",
   { timeout: 120_000 },
   async ({ signal }) => {
     const state = await createOpenClawTestState({
@@ -161,11 +162,18 @@ it(
           reply(scenario.childResult);
           return;
         }
+        if (isCompletionCheckRequest(text)) {
+          reply("NO_REPLY");
+          return;
+        }
         scenario.parentCalls++;
         const body = JSON.parse(text) as { input?: Array<{ type?: string; output?: unknown }> };
         const output = body.input?.findLast((item) => item.type === "function_call_output")?.output;
         if (scenario.parentCalls === 1) {
-          writeToolCall(response, "create_goal", { objective: scenario.prompt });
+          writeToolCall(response, "create_goal", {
+            objective: scenario.prompt,
+            ...(scenario.name === "current" ? { token_budget: 100 } : {}),
+          });
         } else if (scenario.parentCalls === 2) {
           expect(JSON.stringify(output)).toContain("created");
           writeToolCall(response, "sessions_spawn", {
@@ -182,9 +190,6 @@ it(
           writeToolCall(response, "sessions_yield", {});
         } else if (scenario.parentCalls === 4) {
           expect(text).toContain(scenario.childResult);
-          expect(text).toContain("Active goal:");
-          // Hold actual provider I/O only after the committed child return admitted
-          // requester completion. Only explicit Stop cancels this admitted turn.
           response.once("close", () => {
             if (!response.writableFinished) {
               scenario.providerCancelled.resolve();
@@ -209,6 +214,10 @@ it(
         } else if (scenario.parentCalls === 6) {
           expect(scenario.revoke).toBe(false);
           expect(text).toContain("Advance the active goal");
+          expect(
+            loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal
+              ?.tokensUsed,
+          ).toBe(14);
           writeToolCall(response, "update_goal", { status: "complete" });
         } else if (scenario.parentCalls === 7) {
           expect(scenario.revoke).toBe(false);
@@ -384,14 +393,11 @@ it(
           ).toBe(true);
           await admin.request("users.setRole", { profileId: scenario.profile.id, role: "revoked" });
           revokedEventBoundary = events.length;
-          // Release the admitted response; the next Goal turn checks current policy.
           scenario.releaseSettlement.resolve();
         } else if (scenario.stop) {
           expect(await admin.request("sessions.abort", { key: scenario.sessionKey })).toMatchObject(
             { ok: true, status: "aborted" },
           );
-          // The real provider socket must close before Stop settles and before
-          // the fixture releases its response; do not wait on a new timer.
           await wait(
             awaitGateBeforeSettlement(
               scenario.providerCancelled.promise,
@@ -411,11 +417,9 @@ it(
         expect(
           loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey })?.goal,
         ).toMatchObject(
-          scenario.stop
-            ? { status: "paused", continuationTurns: 0 }
-            : scenario.revoke
-              ? { status: "active", continuationTurns: 0 }
-              : { status: "complete", continuationTurns: 1 },
+          scenario.stop || scenario.revoke
+            ? { status: "active", continuationTurns: 0 }
+            : { status: "complete", continuationTurns: 1, tokensUsed: 28 },
         );
         if (!scenario.revoke && !scenario.stop) {
           await wait(scenario.finalReceived.promise);
@@ -435,9 +439,6 @@ it(
           history.messages.filter((message) => assistantText(message) === scenario.finalText),
         ).toHaveLength(scenario.revoke || scenario.stop ? 0 : 1);
         if (scenario.revoke) {
-          // The administrator may still inspect the canonical history; only the
-          // revoked requester's publication stream is required to be silent.
-          // Revocation cannot unconsume the child result already admitted to this turn.
           const child = scenario.childRunId && getSubagentRunByRunId(scenario.childRunId);
           expect(child && child.delivery).toMatchObject({
             status: "delivered",
@@ -460,8 +461,6 @@ it(
               );
             }),
           ).toEqual([]);
-          // Role changes retire the old subscription; the client may reconnect read-only.
-          // Assert disclosure after a real publication, not transient transport state.
           expect(
             await admin.request("sessions.messages.subscribe", { key: scenario.sessionKey }),
           ).toMatchObject({ subscribed: true });
@@ -502,7 +501,27 @@ it(
               );
             }),
           ).toEqual([]);
-          expect(scenario.parentCalls).toBe(beforeRevocation.parent + 1);
+          expect(scenario.parentCalls).toBe(5);
+          const revoked = await connectGatewayClient({
+            ...connection,
+            url: `wss://127.0.0.1:${gateway.port}`,
+            scopes,
+            edgeAuthHeaders: headers(scenario.name),
+            deviceIdentity: loadOrCreateDeviceIdentity({
+              path: state.path(scenario.name, "client", "credentials.sqlite"),
+            }),
+          });
+          cleanup.defer(() => disconnectGatewayClient(revoked));
+          await expect(
+            revoked.request("chat.send", {
+              sessionKey: scenario.sessionKey,
+              message: `Try again: ${scenario.prompt}`,
+              idempotencyKey: randomUUID(),
+            }),
+          ).rejects.toThrow(`Session "${scenario.sessionKey}" was not found.`);
+          const refusedDrained = await wait(waitForGatewayActiveWork(30_000));
+          expect(refusedDrained.drained).toBe(true);
+          expect(scenario.parentCalls).toBe(5);
           expect(scenario.childCalls).toBe(beforeRevocation.child);
         } else if (scenario.stop) {
           expect(scenario.parentCalls).toBe(beforeRevocation.parent);
@@ -510,10 +529,7 @@ it(
             loadSessionEntry({ agentId: "main", sessionKey: scenario.sessionKey }),
           ).toMatchObject({
             abortedLastRun: true,
-            goal: {
-              status: "paused",
-              lastStatusNote: "Paused after an interruption. Resume to continue.",
-            },
+            goal: { status: "active" },
           });
         } else {
           expect(scenario.parentCalls).toBe(7);

@@ -12,7 +12,6 @@ import type { DesktopPanelState, DesktopSizingMode } from "./desktop-panel-state
 
 registerEnglishCatalog(registerDesktopEnglish);
 
-// Desktop-only glyphs keep the established expand/restore icons and other panels unchanged.
 const paths = {
   fullscreen: [
     "M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3",
@@ -71,9 +70,11 @@ export type DesktopConnectionRailOptions = {
   takeoverText: string | null;
   failureKind: "error" | "lost" | "closed" | null;
   onToggleExpanded?: () => void;
+  onMenuDisconnect: (focusDocument: Document | null) => void;
   onFullscreen: (button: HTMLButtonElement) => void;
   onOpenWindow?: () => void;
   openWindowHref?: string;
+  clipboardControl?: () => JSX.Element;
   audioControl: () => JSX.Element;
   pictureInPictureControl: () => JSX.Element;
 };
@@ -98,7 +99,6 @@ export function DesktopOpenWindow(props: { href: string; inline?: boolean }) {
   );
 }
 
-/** Presentation only: every action delegates to the existing desktop or shell owner. */
 export function DesktopConnectionRail(
   props: DesktopConnectionControls & { options: DesktopConnectionRailOptions; recovery?: boolean },
 ) {
@@ -120,7 +120,6 @@ export function DesktopConnectionRail(
   let inlineWindow!: HTMLDivElement;
   const [windowInOverflow, setWindowInOverflow] = createSignal(false);
   const measureWindowActions = () => {
-    // Read the CSS-selected presentation so hidden groups leave Menu's item graph.
     setWindowInOverflow(getComputedStyle(inlineWindow).display === "none");
   };
   createResizeObserver(() => (!props.recovery || mobile() ? [rail] : []), measureWindowActions);
@@ -179,6 +178,7 @@ export function DesktopConnectionRail(
             id: "media",
             content: (
               <>
+                {props.options.clipboardControl?.()}
                 {props.options.audioControl()}
                 {props.options.pictureInPictureControl()}
               </>
@@ -245,6 +245,7 @@ export function DesktopConnectionRail(
       {
         id: "disconnect",
         label: t("desktop.disconnect"),
+        closeOnSelect: false,
         icon: mobile() ? <Icon name="x" /> : <DesktopIcon name="disconnect" />,
         class: mobile() ? undefined : "desktop-rail__disconnect",
         disabled: props.state === "disconnected" || props.state === "inventory-error",
@@ -377,7 +378,10 @@ export function DesktopConnectionRail(
                 return;
               }
               if (item.id === "disconnect") {
-                props.onDisconnect();
+                const document = rail.ownerDocument;
+                props.options.onMenuDisconnect(
+                  rail.contains(document.activeElement) ? document : null,
+                );
               } else if (item.id === "open-window") {
                 props.options.onOpenWindow?.();
               } else {
@@ -458,7 +462,6 @@ type DesktopSizingMenuMode = {
   label: string;
 };
 
-/** Both menu placements consume the same modes and dispatch to the sizing owner. */
 function createDesktopSizingMenu(
   readOptions: () => DesktopSizingOptions & {
     additionalModes?: readonly DesktopSizingMenuMode[];
@@ -507,21 +510,25 @@ export function DesktopSizing(
   props: DesktopSizingOptions & {
     presentation?: "menu";
     placement?: "bottom-end" | "top-end";
-    /** Extra client-supported modes; Match eligibility remains owned below. */
     additionalModes?: readonly DesktopSizingMenuMode[];
   },
 ) {
   const id = createUniqueId();
   const sizingMenu = createDesktopSizingMenu(() => props);
-  // Retain Match during reconnect so Fit can cancel it before authentication completes.
+  const selectModes = () =>
+    props.canResize || props.mode === "match"
+      ? (["fit", "actual", "match"] as const)
+      : (["fit", "actual"] as const);
   return (
     <Show
       when={props.presentation === "menu"}
       fallback={
         <select
           class="settings-select desktop-sizing"
+          data-sizing-labels={selectModes()
+            .map((mode) => t(`desktop.${mode}`))
+            .join("\n")}
           aria-label={t("desktop.sizing")}
-          title={t("desktop.matchRequirement")}
           onChange={(event) => {
             const mode = event.currentTarget.value;
             if (mode === "fit" || mode === "actual" || (mode === "match" && props.canResize)) {
@@ -529,17 +536,18 @@ export function DesktopSizing(
             }
           }}
         >
-          <option value="fit" selected={props.mode === "fit"}>
-            {t("desktop.fit")}
-          </option>
-          <option value="actual" selected={props.mode === "actual"}>
-            {t("desktop.actual")}
-          </option>
-          {(props.canResize || props.mode === "match") && (
-            <option value="match" selected={props.mode === "match"} disabled={!props.canResize}>
-              {t("desktop.match")}
-            </option>
-          )}
+          <For each={selectModes()} keyed={(mode) => mode}>
+            {(mode) => (
+              <option
+                value={mode()}
+                selected={props.mode === mode()}
+                disabled={mode() === "match" && !props.canResize}
+                title={mode() === "match" ? t("desktop.matchRequirement") : undefined}
+              >
+                {t(`desktop.${mode()}`)}
+              </option>
+            )}
+          </For>
         </select>
       }
     >

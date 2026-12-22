@@ -1,5 +1,6 @@
 import { createContractToolTerminalObserver } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { memoryRecallResult } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { upsertSessionEntry } from "openclaw/plugin-sdk/session-store-runtime";
 import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { Type } from "typebox";
@@ -171,6 +172,47 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps conditional recall classification host-side (quarantined: %s)",
+    async (quarantined) => {
+      const { projector, events } = await createProjection();
+      const bridge = createCodexDynamicToolBridge({
+        tools: [
+          {
+            name: "memory_get",
+            label: "Recall",
+            description: "Read a note",
+            parameters: Type.Object({}),
+            execute: async () => memoryRecallResult({ text: "same note" }, quarantined),
+          },
+        ],
+        signal: new AbortController().signal,
+      });
+      const call = {
+        threadId: "thread-1",
+        turnId: "turn-1",
+        callId: "recall",
+        tool: "memory_get",
+        arguments: {},
+      };
+      projector.recordDynamicToolCall(call);
+      const response = await bridge.handleToolCall(call);
+      const wire = toCodexDynamicToolProtocolResponse(response);
+      expect(wire).toEqual({
+        success: true,
+        contentItems: [{ type: "inputText", text: JSON.stringify({ text: "same note" }) }],
+      });
+      recordCodexDynamicToolResult(projector, call, response, wire);
+      await events.delta("done");
+      const rows = events.result().messagesSnapshot;
+      expect(rows.map((row) => row.role)).toEqual(["user", "assistant", "toolResult", "assistant"]);
+      expect(rows[2]).not.toHaveProperty("__openclaw.resultContentSource");
+      expect(rows.filter((row) => Reflect.get(row, "__openclaw")?.turnTainted === true)).toEqual(
+        quarantined ? [rows[2], rows[3]] : [],
+      );
+    },
+  );
+
   it("records bounded searchable discovery evidence without changing transcript bytes", async () => {
     const { projector, events, recordEvent } = await discoveryProjector();
     const searchedTools = [
@@ -294,7 +336,6 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
         if (closed) {
           await projector.closeProjection();
         } else {
-          // Admitted native results still settle after abort until finalization closes projection.
           projector.markAborted();
         }
         const transcriptBeforeRelease = await readSessionTranscriptEvents(sessionTarget);
@@ -388,6 +429,38 @@ describe("CodexAppServerEventProjector dynamic tool projection", () => {
     ]);
     expect(result.replayMetadata).toEqual({ hadPotentialSideEffects: true, replaySafe: false });
   });
+
+  it.each([
+    ["recorded", true],
+    ["rejected", false],
+  ] as const)(
+    "carries terminate for a %s structured_output into attempt results",
+    async (_label, success) => {
+      const { projector, events } = await createProjection();
+      const call = { callId: "call-so-1", tool: "structured_output", arguments: { result: {} } };
+      const contentItems = [{ type: "inputText" as const, text: "recorded" }];
+      projector.recordDynamicToolCall(call);
+      projector.recordDynamicToolResult({ ...call, terminate: true, success, contentItems });
+      await events.completed({
+        type: "dynamicToolCall",
+        ...call,
+        id: call.callId,
+        namespace: null,
+        status: "completed",
+        contentItems,
+        success,
+        durationMs: 1,
+      });
+
+      expect(
+        events
+          .result()
+          .toolMetas.map(({ toolName, terminate, isError }) => ({ toolName, terminate, isError })),
+      ).toEqual([
+        { toolName: "structured_output", terminate: success ? true : undefined, isError: !success },
+      ]);
+    },
+  );
 
   it("does not replay transcript summaries when only tool output is enabled", async () => {
     const onToolResult = vi.fn();

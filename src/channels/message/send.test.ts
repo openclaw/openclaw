@@ -165,25 +165,6 @@ describe("withDurableMessageSendContext", () => {
     });
   });
 
-  it.each([
-    {
-      name: "title-only presentations",
-      payload: { presentation: { title: "Delivery failed: action required", blocks: [] } },
-      expected: { presentationCount: 1, items: [{ kinds: ["presentation"] }] },
-    },
-    {
-      name: "single attachments mirrored by the media alias",
-      payload: { mediaUrl: "/tmp/image.png", mediaUrls: ["/tmp/image.png"] },
-      expected: { mediaCount: 1, items: [{ mediaUrls: ["/tmp/image.png"] }] },
-    },
-  ])("keeps $name visible in durable live previews", async ({ payload, expected }) => {
-    await withContext({ payloads: [payload] }, async (ctx) => {
-      const rendered = await ctx.render();
-      expect(rendered.plan).toMatchObject(expected);
-      expect((await ctx.previewUpdate(rendered)).lastRendered?.plan).toMatchObject(expected);
-    });
-  });
-
   it("forwards the durable send context signal to outbound delivery", async () => {
     const abortController = new AbortController();
     deliverOutboundPayloads.mockImplementationOnce(async (params) => {
@@ -198,6 +179,38 @@ describe("withDurableMessageSendContext", () => {
     const request = latestDeliveryRequest();
     expect(request.abortSignal).toBe(abortController.signal);
     expect(request.queuePolicy).toBe("required");
+  });
+
+  it.each([
+    ["batch", "abortSignal"],
+    ["batch", "both"],
+    ["context", "abortSignal"],
+    ["context", "both"],
+  ] as const)("honors cancellation through %s with %s", async (entrypoint, inputs) => {
+    const controller = new AbortController();
+    const reason = new Error("cancel send");
+    const params =
+      inputs === "both"
+        ? { signal: controller.signal, abortSignal: AbortSignal.abort() }
+        : { abortSignal: controller.signal };
+    deliverOutboundPayloads.mockImplementationOnce(async ({ abortSignal }) => {
+      abortSignal?.throwIfAborted();
+      controller.abort(reason);
+      abortSignal?.throwIfAborted();
+      return [];
+    });
+
+    const result =
+      entrypoint === "batch"
+        ? await sendBatch(params)
+        : await withContext(params, async (ctx) => {
+            expect(ctx.signal).toBe(controller.signal);
+            return ctx.send(await ctx.render());
+          });
+
+    expect(latestDeliveryRequest().abortSignal).toBe(controller.signal);
+    assert(result.status === "failed");
+    expect(result.error).toBe(reason);
   });
 
   it("maps best-effort durability to best-effort queue policy", async () => {

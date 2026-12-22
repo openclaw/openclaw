@@ -36,7 +36,8 @@ import {
 } from "../../transcripts/store-columns.js";
 import { meetingTranscriptDb } from "../../transcripts/store-sqlite.js";
 import { TranscriptsStore, transcriptSessionSelector } from "../../transcripts/store.js";
-import { summarizeTranscripts, type TranscriptsSummary } from "../../transcripts/summary.js";
+import { summarizeTranscripts } from "../../transcripts/summary.test-helpers.js";
+import type { TranscriptsSummary } from "../../transcripts/types.js";
 import type { OperatorScope } from "../operator-scopes.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
@@ -110,6 +111,42 @@ async function seed(stateDir: string) {
 }
 
 describe("transcript Gateway read authorization and errors", () => {
+  it("keeps the same archive available across capture changes and a database reopen", async () => {
+    await withOpenClawTestState(profileState, async ({ stateDir }) => {
+      const { selector } = await seed(stateDir);
+      const [, original] = await request("transcripts.get", { selector, includeUtterances: true });
+      expect(original).toMatchObject({
+        session: { selector, providerName: "Manual Transcript Import" },
+        utterances: [{ text: "Archive-only text" }],
+      });
+      await closeOpenClawStateDatabaseAsync();
+      for (const enabled of [false, true]) {
+        const cfg = { transcripts: { enabled } };
+        expect((await request("transcripts.status", {}, cfg))[1]).toMatchObject({
+          enabled,
+          active: [],
+          latestTranscript: { selector },
+        });
+        expect((await request("transcripts.list", {}, cfg))[1]).toMatchObject({
+          sessions: [{ selector, providerName: "Manual Transcript Import" }],
+        });
+        const [, reopened] = await request(
+          "transcripts.get",
+          { selector, includeUtterances: true },
+          cfg,
+        );
+        expect(reopened).toEqual(original);
+        const [, exported] = await request(
+          "transcripts.export",
+          { selector, format: "jsonl" },
+          cfg,
+        );
+        expect(exported).toMatchObject({ selector, encoding: "base64" });
+      }
+      expect(fs.existsSync(path.join(stateDir, "transcripts"))).toBe(false);
+    });
+  });
+
   it("requires write scope and archive visibility to generate notes", async () => {
     await withOpenClawTestState(profileState, async ({ stateDir }) => {
       const { selector, store, session } = await seed(stateDir);
@@ -317,7 +354,7 @@ describe("transcript Gateway read authorization and errors", () => {
     });
   });
 
-  it.each(["authority", "archive role", "cancellation"])(
+  it.each(["archive role", "cancellation"])(
     "refuses a public page after %s changes during its worker read",
     async (kind) => {
       await withOpenClawTestState(profileState, async ({ stateDir }) => {
@@ -350,7 +387,6 @@ describe("transcript Gateway read authorization and errors", () => {
             client: client(profile.id),
             signal: cancellation.signal,
             respond,
-            hasCurrentClientAuthority: () => kind !== "authority" || current,
             isWebchatConnect: () => false,
             context: {
               getRuntimeConfig: () => (kind === "archive role" && !current ? roles("none") : cfg),
@@ -510,54 +546,6 @@ describe("meeting transcript RPC", () => {
     expect(writes).toHaveBeenCalledTimes(1);
     expect(fs.existsSync(store.sessionDir(session))).toBe(false);
   });
-
-  it.each(["snapshot", "response"] as const)(
-    "does not return notes when requester authority expires during %s",
-    async (phase) => {
-      await store.appendUtteranceForSession(session, { text: "Agreed to ship." });
-      let current = true;
-      if (phase === "snapshot") {
-        const readSnapshot = store.readSummarySnapshot.bind(store);
-        vi.spyOn(TranscriptsStore.prototype, "readSummarySnapshot").mockImplementation(
-          async (...args) => {
-            const snapshot = await readSnapshot(...args);
-            current = false;
-            return snapshot;
-          },
-        );
-      } else {
-        let reads = 0;
-        const readEntry = store.readLibraryEntry.bind(store);
-        vi.spyOn(TranscriptsStore.prototype, "readLibraryEntry").mockImplementation(
-          async (...args) => {
-            const result = await readEntry(...args);
-            if (++reads === 2) {
-              current = false;
-            }
-            return result;
-          },
-        );
-      }
-      const respond = vi.fn();
-      await transcriptsHandlers["transcripts.summarize"]!({
-        req: { type: "req", id: "revoked", method: "transcripts.summarize" },
-        params: { selector },
-        client: null,
-        respond,
-        hasCurrentClientAuthority: () => current,
-        isWebchatConnect: () => false,
-        context: { getRuntimeConfig: () => ({}), logGateway } as unknown as GatewayRequestContext,
-      });
-      expect(respond).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({ code: "UNAVAILABLE" }),
-      );
-      if (phase === "snapshot") {
-        expect((await store.readSummary(session)).summary).toBeUndefined();
-      }
-    },
-  );
 
   it.each([{ texts: [] }, { texts: ["context:", "###", "Transcribe the audio."] }])(
     "leaves meetings without substantive speech unsummarized: %j",

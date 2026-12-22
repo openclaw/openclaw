@@ -3,20 +3,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { withinTest } from "../../../test/helpers/promise.js";
 import {
   observeHostDataSql,
   trackSqliteStatementExecutions,
 } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useSqliteWorkerFault } from "../../../test/helpers/sqlite-worker-fault.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import type {
   AgentHarness,
   AgentHarnessSessionDeletionParams,
 } from "../../agents/harness/types.js";
+import { writePrivateTempFile } from "../../agents/sessions/tools/private-temp-file.js";
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as workerAdmission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
@@ -93,7 +91,6 @@ describe("session deletion and native owner state", () => {
 
   afterEach(async () => {
     try {
-      // Retire scheduled maintenance before the next case changes its environment.
       await closeOpenClawAgentDatabasesAsync(tempDir);
     } finally {
       vi.restoreAllMocks();
@@ -195,6 +192,69 @@ describe("session deletion and native owner state", () => {
       url: "https://github.com/openclaw/fixture.git",
       assertCurrent: () => {},
     });
+
+  const writeSpill = (id: string) =>
+    writePrivateTempFile("openclaw-tool-result", `output of ${id}`, {
+      owner: { agentId: "main", sessionId: id },
+    });
+  const removeWithTranscript = (key = sessionKey) =>
+    deleteSessionEntryLifecycle({
+      agentId: "main",
+      storePath,
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: true,
+    });
+
+  it("removes a deleted session's spill files with its transcript and keeps another session's", async () => {
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const deletedFile = await writeSpill(sessionId);
+    const keptFile = await writeSpill(`kept-${sessionId}`);
+
+    await removeWithTranscript();
+
+    expect(read()).toBeUndefined();
+    await expect(fs.stat(path.dirname(deletedFile))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(keptFile, "utf8")).toBe(`output of kept-${sessionId}`);
+    await fs.rm(path.dirname(keptFile), { recursive: true, force: true });
+  });
+
+  it("keeps spill files when another row still references the transcript", async () => {
+    await seed(sessionKey, null);
+    await seed(baseKey, null);
+    replaceTranscriptEventsSync({ sessionKey: baseKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const file = await writeSpill(sessionId);
+
+    await removeWithTranscript();
+
+    expect(read()).toBeUndefined();
+    expect(read(baseKey)?.sessionId).toBe(sessionId);
+    expect(await fs.readFile(file, "utf8")).toBe(`output of ${sessionId}`);
+    await fs.rm(path.dirname(file), { recursive: true, force: true });
+  });
+
+  it("removes spill files of historical transcripts the deletion removes", async () => {
+    const historicalId = "historical-spill-session";
+    await replaceSessionEntry({ sessionKey, storePath }, { sessionId: historicalId, updatedAt: 1 });
+    replaceTranscriptEventsSync({ sessionKey, sessionId: historicalId, storePath }, [
+      { type: "session", id: historicalId },
+    ]);
+    await seed(sessionKey, null);
+    replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, [
+      { type: "session", id: sessionId },
+    ]);
+    const historicalFile = await writeSpill(historicalId);
+    const currentFile = await writeSpill(sessionId);
+
+    await removeWithTranscript();
+
+    await expect(fs.stat(path.dirname(historicalFile))).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.dirname(currentFile))).rejects.toMatchObject({ code: "ENOENT" });
+  });
 
   it("cleans repository state in the explicit environment and preserves the ambient same-key session", async () => {
     const ambientEnv = { ...process.env };
@@ -431,10 +491,8 @@ describe("session deletion and native owner state", () => {
             );
           }
           if (deleteWindows) {
-            // Admitted schema facts already own the node artifact inventory.
             expect.soft(counter.counts.inventory).toBe(0);
           }
-          // Both artifact owners reuse the schema admitted before deletion.
           const inventoryBudget = deleteWindows ? 0 : 1;
           expect.soft(counter.counts.inventory).toBeLessThanOrEqual(inventoryBudget);
         } finally {
@@ -475,7 +533,6 @@ describe("session deletion and native owner state", () => {
         }
       };
       if (sparse) {
-        // Deliberately incomplete schema belongs to Doctor's native maintenance owner.
         const schemaOwner = acquireGatewayStateOwner({
           databasePath: resolveOpenClawStateSqlitePath(),
         });
@@ -605,6 +662,7 @@ describe("session deletion and native owner state", () => {
       replaceTranscriptEventsSync({ sessionKey, sessionId, storePath }, events);
       const entryBefore = read();
       const afterCommit = vi.fn();
+      const afterRollback = vi.fn();
       const failure =
         phase === "owner preparation"
           ? "native session is supervised"
@@ -629,11 +687,13 @@ describe("session deletion and native owner state", () => {
           }
         },
         afterCommit,
+        afterRollback,
       });
 
       await expect(owner.run(() => remove())).rejects.toThrow(failure);
 
       expect(afterCommit).not.toHaveBeenCalled();
+      expect(afterRollback).not.toHaveBeenCalled();
       expect(read()).toEqual(entryBefore);
       expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(events);
       expect(bindings.get(sessionKey)).toBe(`thread:${sessionKey}`);
@@ -747,22 +807,14 @@ describe("session deletion and native owner state", () => {
     async (phase, { signal }) => {
       await seed();
       await seed(baseKey);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const wait = async () => {
-        entered.resolve();
-        await release.promise;
-      };
+      const enteredGate = createEnteredGate();
+      const wait = enteredGate.wait;
       const owner = nativeOwner(phase === "prepare" ? { prepare: wait } : { finalize: wait });
       const deletion = owner.run(() => remove());
       try {
-        // Native cleanup stays held; bind waits to the test so a stall still releases it below.
-        await withinTest(
-          awaitGateBeforeSettlement(
-            entered.promise,
-            deletion,
-            "native deletion settled before preparation or finalization",
-          ),
+        await enteredGate.waitForEntry(
+          deletion,
+          "native deletion settled before preparation or finalization",
           signal,
         );
         await withinTest(
@@ -775,7 +827,7 @@ describe("session deletion and native owner state", () => {
         );
         expect(read(baseKey)?.label).toBe("writer progressed");
       } finally {
-        release.resolve();
+        enteredGate.release();
         await deletion;
       }
     },
@@ -801,18 +853,14 @@ describe("session deletion and native owner state", () => {
     "rejects a prepared owner after its registry is %s",
     async (change) => {
       await seed();
-      const entered = createDeferred();
-      const release = createDeferred();
+      const enteredGate = createEnteredGate();
       const owner = nativeOwner({
         activate: false,
-        prepare: async () => {
-          entered.resolve();
-          await release.promise;
-        },
+        prepare: enteredGate.wait,
       });
       const deletion = owner.run(() => remove());
       const rejected = expect(deletion).rejects.toThrow("harness owner changed");
-      await entered.promise;
+      await enteredGate.entered;
       if (change === "reactivated") {
         markPluginRegistryRetired(owner.registry);
         markPluginRegistryActive(owner.registry);
@@ -823,7 +871,7 @@ describe("session deletion and native owner state", () => {
           Object.assign({}, registration),
         );
       }
-      release.resolve();
+      enteredGate.release();
       await rejected;
       expect(read()?.sessionId).toBe(sessionId);
       expect(bindings.has(sessionKey)).toBe(true);
@@ -862,7 +910,6 @@ describe("session deletion and native owner state", () => {
     vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementationOnce(
       async (...args) => {
         const result = await materialize(...args);
-        // Retire at the pre-commit boundary, independent of archive Worker latency.
         markPluginRegistryRetired(owner.registry);
         return result;
       },

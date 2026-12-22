@@ -83,7 +83,6 @@ export async function reportGitHubPublicationTranscript(
         };
       })();
   const { target, entry } = selected;
-  // A reset or rotation ended that transcript for good; the receipt stays readable by request id.
   if (
     entry &&
     target.canonicalKey === recipient.sessionKey &&
@@ -96,8 +95,6 @@ export async function reportGitHubPublicationTranscript(
   if (entry?.sessionId !== recipient.sessionId || target.canonicalKey !== recipient.sessionKey) {
     throw new Error("GitHub publication transcript owner changed");
   }
-  // A receipt that lands inside a live run would sit before that run's later messages on
-  // replay. Use the pending background-result row, so the run's next request appends it.
   const placement = isSessionControllerWorkActive(
     target.storePath,
     [recipient.sessionKey, recipient.sessionId],
@@ -128,6 +125,7 @@ export async function reportGitHubPublicationTranscript(
           provider: "openclaw",
           model: "gateway-publication",
           responseId: `${GITHUB_PUBLICATION_RESPONSE_PREFIX}${params.result.requestId}`,
+          openclawGitHubPublicationStatus: params.result.status,
           usage: makeZeroUsageSnapshot(),
           stopReason: "stop",
           timestamp: Date.now(),

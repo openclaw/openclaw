@@ -12,7 +12,12 @@ import {
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
 import { CONNECTION_CHECK_PROMPT } from "../agents/connection-check.js";
 import type { AgentExecutionAuthBinding } from "../agents/execution-auth-binding.js";
-import type { AgentHarnessPluginSelection } from "../agents/harness/runtime-plugin-load-plan.js";
+import {
+  requiresAgentHarnessPluginSelection,
+  resolveAgentHarnessOwnerPluginIds,
+  resolveSelectedAgentHarnessRuntime,
+  type AgentHarnessPluginSelection,
+} from "../agents/harness/runtime-plugin-load-plan.js";
 import { loadAgentRuntimePluginRegistryHandle } from "../agents/runtime-plugins.js";
 import { SessionManager } from "../agents/sessions/index.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -70,11 +75,6 @@ import {
   type SystemAgentVerifiedInferenceBinding,
 } from "./verified-inference.js";
 
-/**
- * Runs one bounded, tool-free turn through the exact configured route. The turn is evidence,
- * never a mutation: auth state stays read-only and the prepared runtime stays isolated so a
- * staged config can be tested before it is written.
- */
 export async function runSetupInferenceTurn(params: {
   route: SystemAgentConfiguredRoute;
   prompt?: string;
@@ -85,19 +85,16 @@ export async function runSetupInferenceTurn(params: {
   runtime?: RuntimeEnv;
 }): Promise<SetupTurnSuccess | SetupTurnFailure> {
   const { route } = params;
-  // Probe ids stay under OpenAI's 64-char session cap and match the command-lane log filters.
   const runId = `probe-setup-inference-${randomUUID()}`;
   const sessionKey = `agent:${route.agentId}:setup-inference:incognito-${runId}`;
   const timeoutMs =
     params.timeoutMs ??
-    // Setup pins the built-in runtime as "openclaw"; only other harnesses keep the long budget.
     (route.runner === "embedded" &&
     (!route.agentHarnessRuntimeOverride || route.agentHarnessRuntimeOverride === "openclaw") &&
     !isLocalSystemAgentRoute(route)
       ? SETUP_INFERENCE_REMOTE_TEST_TIMEOUT_MS
       : SETUP_INFERENCE_TEST_TIMEOUT_MS);
   const started = Date.now();
-  // A scratch workspace keeps the probe from reading the real workspace's bootstrap files.
   const workspaceDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-setup-inference-"));
   const failed = (status: SetupInferenceFailureStatus, error: string): SetupTurnFailure => {
     setupInferenceLog.warn("Inference setup check failed.", {
@@ -117,7 +114,9 @@ export async function runSetupInferenceTurn(params: {
       error:
         status === "timeout"
           ? "The setup response check timed out. Retry setup, or choose another model or runtime. No default model was changed."
-          : error,
+          : status === "rate_limit"
+            ? "The model check failed because the provider is busy or limiting requests. Wait a few minutes, then try again."
+            : error,
     };
   };
   const preparedRunAdmission = prepareSystemAgentRunAdmission(
@@ -181,16 +180,14 @@ export async function runSetupInferenceTurn(params: {
       const harness = route.agentHarnessRuntimeOverride;
       result = await runSetupInferenceProbeWork(runEmbedded, {
         ...shared,
-        // The probe owns its transcript; session admission must not create durable agent state.
         sessionPersistence: "detached",
         ...(route.authProfileId ? { authProfileIdSource: "user" as const } : {}),
         authProfileStateMode: "read-only",
         allowAuthProfileFallback: false,
         retryConnectionErrors: false,
-        // One-shot verification behind a blocking dialog: report the provider's answer
-        // instead of spending the chat turn's ~90 s backoff ladder on 5xx/429/overload.
         retryTransientErrors: false,
         preparedModelRuntimeMode: "isolated-read-only",
+        refreshModelCatalog: !harness || harness === "openclaw",
         ...(harness === "codex" ? { cleanupBundleMcpOnRunEnd: true } : {}),
         ...(harness ? { agentHarnessRuntimeOverride: harness } : {}),
         lane: `session:probe-setup-inference:${route.provider}`,
@@ -263,7 +260,6 @@ export type SetupInferencePluginGeneration = {
   pluginRegistry: PluginRegistry;
 };
 
-/** Setup owns fresh package facts without replacing the Gateway's startup generation. */
 export async function loadSetupInferencePluginGeneration(params: {
   cache: PluginCache;
   config: OpenClawConfig;
@@ -271,13 +267,9 @@ export async function loadSetupInferencePluginGeneration(params: {
   selection: AgentHarnessPluginSelection;
   pendingPluginInstalls?: Record<string, PluginInstallRecord>;
 }): Promise<SetupInferencePluginGeneration> {
-  // Revalidation must select the probed artifacts: switching a built Gateway
-  // owner to source files would report drift even when neither tree changed.
   const preferBuiltPluginArtifacts = getPluginRuntimeLoadContext(
     getPluginRegistryForContext() ?? undefined,
   )?.preferBuiltPluginArtifacts;
-  // The install lease may have cached absence before writing the package.
-  // This post-mutation owner must capture new facts without retiring that lease's cache.
   return withPluginCache(params.cache, async () => {
     const index = params.pendingPluginInstalls
       ? loadInstalledPluginIndex({
@@ -307,6 +299,10 @@ export async function loadSetupInferencePluginGeneration(params: {
         metadataSnapshot: generation.metadataSnapshot,
         preferBuiltPluginArtifacts,
         selections: [params.selection],
+        // This generation is private and discarded after the check. Loading only the
+        // selected route's owners avoids recapturing unrelated Gateway plugins.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: () => [],
       }),
     );
     if (!pluginRegistry) {
@@ -376,11 +372,6 @@ function hasSameOwnerPluginArtifacts(
   );
 }
 
-/**
- * Revalidate the successful probe's owner against current config. Any drift
- * throws SetupInferenceOwnerDriftError, which activation returns as an auth
- * failure result — a throw that escapes here would crash the onboarding ladder.
- */
 export async function revalidateStableSetupInferenceOwner(params: {
   route: SystemAgentConfiguredRoute;
   auth: AgentExecutionAuthBinding;
@@ -419,7 +410,6 @@ export type SetupInferenceRequestParams = {
 
 type VerifySetupInferenceParams = SetupInferenceRequestParams & { kind?: "existing-model" };
 
-/** Live-test the configured default model without changing config or auth state. */
 export function verifySetupInference(
   params: VerifySetupInferenceParams & { bindSession: true },
 ): Promise<BoundVerifySetupInferenceResult>;
@@ -506,11 +496,6 @@ function executionRouteIdentity(route: SystemAgentConfiguredRoute): unknown {
   return identity;
 }
 
-/**
- * Strict credentials need only the static owner check. Opaque runtimes can
- * prove liveness only by completing another exact turn at the side-effect
- * boundary; the result must still be the original frozen route.
- */
 export async function resolvePersistentApplyInference(params: {
   binding: SystemAgentVerifiedInferenceBinding;
   runtime: RuntimeEnv;
@@ -544,8 +529,6 @@ export async function resolvePersistentApplyInference(params: {
   ) {
     return null;
   }
-  // The live probe is not a lock. Recheck the authored route after it returns,
-  // then keep using the original frozen execution snapshot.
   const finalRoute = await resolveSystemAgentVerifiedInferenceRoute(params.binding);
   if (!finalRoute || !(await hasCurrentSystemAgentOwnerPluginArtifacts(params.binding))) {
     return null;
@@ -553,20 +536,16 @@ export async function resolvePersistentApplyInference(params: {
   return finalRoute;
 }
 
-/** Live-test a candidate config through the same route used after activation. */
 export async function verifySetupInferenceConfig(
   params: SetupInferenceRequestParams & {
     config: OpenClawConfig;
     configSnapshot?: SystemAgentConfigSnapshot;
-    /** Existing-route checks reread authority; candidates retain their proposed config. */
     readCurrentConfigSnapshot?: () => Promise<SystemAgentConfigSnapshot>;
-    /** Credential directory selected by the onboarding import owner. */
     agentDir?: string;
     onVerifiedExecution?: (binding: SystemAgentVerifiedInferenceBinding) => void;
     requireExecutionOwner?: boolean;
     assertSourceCurrent?: () => void;
     signal?: AbortSignal;
-    /** A model being chosen in setup gets a context warning; existing routes keep the runtime guard. */
     candidateSetup?: true;
   },
 ): Promise<VerifySetupInferenceResult> {
@@ -596,13 +575,47 @@ export async function verifySetupInferenceConfig(
   const baselineRoute = requireExecutionOwner
     ? await projectInferenceRoute(params.config, route.agentId, { modelTarget: params.modelTarget })
     : undefined;
+  await using cache = requireExecutionOwner ? createPluginCache() : null;
+  let generation: SetupInferencePluginGeneration | undefined;
+  const withGeneration = <T>(run: () => T): T =>
+    generation ? withPluginRuntimeGenerationScope(generation, run) : run();
+  let probeRoute = route;
   let stagedOwnerPluginArtifacts: SystemAgentOwnerPluginArtifactSnapshot | undefined;
-  if (requireExecutionOwner) {
+  if (cache) {
     try {
-      stagedOwnerPluginArtifacts = captureSystemAgentOwnerPluginArtifacts({
-        config: route.sourceConfig,
-        executionRoute: route,
-      });
+      const selection = { provider: route.provider, modelId: route.model, agentId: route.agentId };
+      if (
+        route.runner === "embedded" &&
+        !route.agentHarnessRuntimeOverride &&
+        requiresAgentHarnessPluginSelection(selection, route.runConfig)
+      ) {
+        const workspaceDir = resolveAgentWorkspaceDir(route.runConfig, route.agentId, process.env);
+        generation = await loadSetupInferencePluginGeneration({
+          cache,
+          config: route.runConfig,
+          workspaceDir,
+          selection,
+        });
+        if (
+          withGeneration(() => resolveSelectedAgentHarnessRuntime(selection, route.runConfig)) ===
+            "codex" &&
+          resolveAgentHarnessOwnerPluginIds({
+            runtime: "codex",
+            provider: route.provider,
+            config: route.sourceConfig,
+            workspaceDir,
+            metadataSnapshot: generation.metadataSnapshot,
+          }).length === 0
+        ) {
+          probeRoute = { ...route, agentHarnessRuntimeOverride: "openclaw" };
+        }
+      }
+      stagedOwnerPluginArtifacts = withGeneration(() =>
+        captureSystemAgentOwnerPluginArtifacts({
+          config: route.sourceConfig,
+          executionRoute: probeRoute,
+        }),
+      );
     } catch (error) {
       return {
         ok: false,
@@ -611,21 +624,21 @@ export async function verifySetupInferenceConfig(
       };
     }
   }
-  const turn = await runSetupInferenceTurn({
-    route,
-    timeoutMs: params.timeoutMs,
-    requireExecutionOwner,
-    runtime: params.runtime,
-    assertSourceCurrent: params.assertSourceCurrent,
-    signal: params.signal,
-  });
+  const turn = await withGeneration(() =>
+    runSetupInferenceTurn({
+      route: probeRoute,
+      timeoutMs: params.timeoutMs,
+      requireExecutionOwner,
+      runtime: params.runtime,
+      assertSourceCurrent: params.assertSourceCurrent,
+      signal: params.signal,
+    }),
+  );
   if (!turn.ok) {
     return { ...turn, error: await redactSetupInferenceError(turn.error) };
   }
   if (requireExecutionOwner) {
     try {
-      // Rebuild from the operation's authority, not its materialized probe route.
-      // Candidates keep their proposed source; existing routes reread current config.
       const currentSnapshot = params.readCurrentConfigSnapshot
         ? await params.readCurrentConfigSnapshot()
         : params.configSnapshot;

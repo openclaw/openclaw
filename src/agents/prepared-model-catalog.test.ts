@@ -134,7 +134,6 @@ describe("prepared model catalog access", () => {
     }
   });
 
-  // Projection rejection/release is covered with real SQLite by the resources sibling.
   it("retains the published owner until its refresh rejects", async () => {
     const release = mocks.releasePublishedSnapshot;
     const entered = createDeferred();
@@ -339,7 +338,6 @@ describe("prepared model catalog access", () => {
     mocks.prepareSnapshot.mockResolvedValue(published);
     const cfg = { agents: { defaults: { model: "openai/current" } } };
 
-    // Exact readers still refuse a generation built from another config.
     await expect(
       loadCatalog({ config: cfg, agentId: "main", readOnly: true }),
     ).rejects.toBeInstanceOf(PreparedModelCatalogConfigReplacedError);
@@ -350,6 +348,28 @@ describe("prepared model catalog access", () => {
       expect.objectContaining({ agentId: "main", agentDir, config: cfg }),
       { readPublished: true },
     );
+    expect(mocks.activateSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("reads the published full inventory for picker menus after a config republish", async () => {
+    const configuredCatalog = catalog("configured", "Configured");
+    const discoveredCatalog = catalog("discovered", "Discovered");
+    bindFullCatalog(discoveredCatalog);
+    const published = {
+      ...fullSnapshot,
+      config: { agents: { defaults: { model: "openai/published" } } },
+      modelCatalog: configuredCatalog,
+      readFullModelCatalog: vi.fn(() => discoveredCatalog),
+      loadFullModelCatalog: vi.fn().mockRejectedValue(new Error("unrequested discovery")),
+    };
+    mocks.getSnapshot.mockReturnValue(published);
+    mocks.prepareSnapshot.mockResolvedValue(published);
+    const cfg = { agents: { defaults: { model: "openai/current" } } };
+
+    const owner = await loadPublishedOwner({ config: cfg, agentId: "main", readOnly: true });
+
+    expect(owner.modelCatalog).toBe(discoveredCatalog);
+    expect(published.loadFullModelCatalog).not.toHaveBeenCalled();
     expect(mocks.activateSnapshot).not.toHaveBeenCalled();
   });
 

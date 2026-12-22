@@ -7,11 +7,7 @@ read_when:
 title: "Ansible"
 ---
 
-Deploy OpenClaw to production servers with **[openclaw-ansible](https://github.com/openclaw/openclaw-ansible)**, an automated installer with a security-first architecture.
-
-<Info>
-The [openclaw-ansible](https://github.com/openclaw/openclaw-ansible) repo is the source of truth for Ansible deployment. This page is a quick overview.
-</Info>
+Deploy OpenClaw to Debian or Ubuntu servers with **[openclaw-ansible](https://github.com/openclaw/openclaw-ansible)**. That repo is the source of truth; this page is an overview.
 
 ## Prerequisites
 
@@ -22,14 +18,6 @@ The [openclaw-ansible](https://github.com/openclaw/openclaw-ansible) repo is the
 | Network     | Internet connection for package installation              |
 | Ansible     | 2.14+ (installed automatically by the quick-start script) |
 
-## What you get
-
-- Firewall-first security: UFW + Docker isolation (only SSH reachable, plus Tailscale when enabled)
-- Optional Tailscale VPN for remote access without exposing services publicly
-- Docker for isolated sandbox containers with localhost-only bindings
-- A dedicated unprivileged `openclaw` user with scoped sudo, ready for `openclaw onboard --install-daemon`
-- One-command setup
-
 ## Quick start
 
 ```bash
@@ -38,20 +26,20 @@ curl -fsSL https://raw.githubusercontent.com/openclaw/openclaw-ansible/main/inst
 
 ## What gets installed
 
+<a id="what-you-get" />
+
 1. Tailscale (mesh VPN), only when `tailscale_enabled=true`
 2. UFW firewall (SSH only, plus Tailscale when enabled), fail2ban for SSH, and unattended security upgrades
 3. Docker CE + Compose V2 (default agent sandbox backend)
-4. Node.js from NodeSource (major version set by `nodejs_version`) and pnpm. OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+; 24.22.1+/26.12.1+ is strongly recommended for security. Check `node --version` after the install.
+4. Node.js from NodeSource (major version set by `nodejs_version`) and pnpm. OpenClaw accepts Node 24.16.0+ on 24.x or 26.1.0+; 24.24.0+/26.15.1+ is strongly recommended for security. Check `node --version` after the install.
 5. OpenClaw, installed host-based with pnpm as the `openclaw` user, not containerized
 
-The playbook does not create `openclaw.json` or a Gateway service. Onboarding does both: it installs the Gateway as the systemd **user** service `openclaw-gateway.service` of the `openclaw` user. The installer does not add systemd sandboxing directives (such as `NoNewPrivileges` or `PrivateTmp`) to that unit.
+The playbook does not create `openclaw.json` or a Gateway service. Onboarding does both. The Gateway runs on the host as the `openclaw` user's systemd **user** service, `openclaw-gateway.service`.
 
 <Note>
-The gateway runs directly on the host, not in Docker. Agent sandboxing is
-optional; this playbook installs Docker because it is the default sandbox
-backend. The `openclaw` user is not added to the root-equivalent `docker`
-group, so giving the Gateway Docker access is an administrator decision. See
-[Sandboxing](/gateway/sandboxing) for other backends.
+Docker is only for agent sandboxes, which are optional. The `openclaw` user is not in
+the `docker` group, because that group is equivalent to root. Giving the Gateway Docker
+access is your decision. See [Sandboxing](/gateway/sandboxing) for other backends.
 </Note>
 
 ## Post-install setup
@@ -103,11 +91,11 @@ openclaw gateway restart
 openclaw channels login --channel <name>
 ```
 
-`openclaw gateway restart` records managed restart intent. For a system-scope service, follow the exact `sudo systemctl restart <unit>` command it prints.
+If `openclaw gateway restart` prints a `sudo systemctl restart <unit>` command, run that command.
 
 ## Security architecture
 
-Four-layer defense model:
+The setup has four layers:
 
 1. Firewall (UFW): only SSH (22) exposed publicly, plus Tailscale (41641/udp) when enabled
 2. Loopback Gateway: the installer does not change OpenClaw's default loopback bind; reach it through an SSH tunnel or [Tailscale Serve](/gateway/tailscale)
@@ -122,9 +110,7 @@ Check which ports are publicly reachable:
 nmap -p- YOUR_SERVER_IP
 ```
 
-Only port 22 (SSH) should be open. Gateway and Docker stay locked down.
-
-Docker is installed for agent sandboxes (isolated tool execution), not for running the gateway. See [Multi-agent sandbox and tools](/tools/multi-agent-sandbox-tools) for sandbox configuration.
+Only port 22 (SSH) should be open.
 
 ## Manual installation
 

@@ -43,16 +43,13 @@ function rewrite(
 }
 
 describe("standalone import relocation", () => {
-  it.each([
-    '"commander"',
-    "`commander`",
-    '"@openclaw/ai/internal/runtime"',
-    "`@openclaw/ai/internal/runtime`",
-    "`./worker-runtime.js`",
-  ])("keeps a static import available to the bundler: %s", (specifier) => {
-    const source = `() => import(${specifier})`;
-    expect(rewrite(source)).toBe(source);
-  });
+  it.each(['"commander"', "`commander`"])(
+    "keeps a static import available to the bundler: %s",
+    (specifier) => {
+      const source = `() => import(${specifier})`;
+      expect(rewrite(source)).toBe(source);
+    },
+  );
 
   it("routes a template CommonJS import without making computed imports static", async () => {
     const calls: string[] = [];
@@ -176,19 +173,20 @@ const result: string = readLoadedCommit("file:///explicit.mjs");
   });
 
   it.each([
-    ["direct", "%s"],
-    ["satisfies", "(%s) satisfies Resolver"],
-    ["as", "(%s) as Resolver"],
-    ["non-null", "(%s)!"],
-    ["parenthesized", "(((%s)))"],
+    ["direct", "%s", "._resolveFilename"],
+    ["satisfies", "(%s) satisfies Resolver", "[resolverProperty]"],
+    ["as", "(%s) as Resolver", '["_resolveFilename"]'],
+    ["non-null", "(%s)!", "[resolverProperty]"],
+    ["typed-arrow", "(%s) satisfies Resolver", "[resolverProperty]"],
   ])(
     "retains the typed %s resolver's handoff, receiver, arguments and restoration",
-    (_, expression) => {
+    (shape, expression, access) => {
+      const arrow = shape === "typed-arrow";
       const resolver = expression.replace(
         "%s",
-        `function (request, parent, isMain, options) {
+        `${arrow ? "(request, parent, isMain, options) =>" : "function (request, parent, isMain, options)"} {
   if (request === "throw") throw new Error("resolver failure");
-  this.calls += 1;
+  ${arrow ? "holder.module" : "this"}.calls += 1;
   seen.push([parent, isMain, options?.paths]);
   return request;
 }`,
@@ -198,7 +196,7 @@ const original: Resolver = function (request) { return request; };
 const holder: { module: { calls: number; _resolveFilename?: Resolver } } = { module: { calls: 0, _resolveFilename: original } };
 const resolverProperty = "_resolveFilename" as const;
 const seen: unknown[] = [];
-holder.module[resolverProperty] = ${resolver};
+holder.module${access} = ${resolver};
 const mapped: string = holder.module._resolveFilename("/physical/entry.js", "parent", false, { paths: ["root"] });
 const externalResult: string = holder.module._resolveFilename("/external/entry.js", undefined, true);
 let error: string | undefined;
@@ -217,21 +215,26 @@ holder.module._resolveFilename = original;
       });
       const declarations = `declare var __openclawStandaloneExternalModulePath: (path: string) => string | undefined;\n`;
       expect(typeCheckSources({ "resolver.ts": declarations + contents })).toEqual([]);
-      const result = vm.runInNewContext(stripTypeScriptTypes(contents), {
-        __openclawStandaloneExternalModulePath: (target: string) =>
-          target === "/physical/entry.js" ? "/$bunfs/root/entry.js" : undefined,
-      });
-      expect(result).toEqual([
-        "/$bunfs/root/entry.js",
-        "/external/entry.js",
-        2,
-        true,
-        "resolver failure",
-        [
-          ["parent", false, ["root"]],
-          [undefined, true, undefined],
-        ],
-      ]);
+      for (const runnable of [
+        stripTypeScriptTypes(contents),
+        rewrite(stripTypeScriptTypes(source)),
+      ]) {
+        const result = vm.runInNewContext(runnable, {
+          __openclawStandaloneExternalModulePath: (target: string) =>
+            target === "/physical/entry.js" ? "/$bunfs/root/entry.js" : undefined,
+        });
+        expect(result).toEqual([
+          "/$bunfs/root/entry.js",
+          "/external/entry.js",
+          2,
+          true,
+          "resolver failure",
+          [
+            ["parent", false, ["root"]],
+            [undefined, true, undefined],
+          ],
+        ]);
+      }
     },
   );
 
@@ -247,7 +250,7 @@ holder.module._resolveFilename = original;
       parse: createStandaloneSourceParser(),
       preserveTypes: true,
     });
-    const load = vm.runInNewContext(rewritten, {
+    const load = vm.runInNewContext(stripTypeScriptTypes(rewritten), {
       target: "./next.js",
       __openclawStandaloneRootUrl: relocatedRoot,
       __openclawStandaloneImport: async (parent: string, target: string) =>
@@ -277,7 +280,7 @@ holder.module._resolveFilename = original;
     let specifiers = 0;
     let options = 0;
     const value = { answer: 42 };
-    const load = vm.runInNewContext(rewritten, {
+    const load = vm.runInNewContext(stripTypeScriptTypes(rewritten), {
       __openclawStandaloneRootUrl: relocatedRoot,
       next: () => {
         specifiers++;
@@ -301,7 +304,52 @@ holder.module._resolveFilename = original;
     });
     expect(await load()).toEqual(value);
     expect([specifiers, options]).toEqual([1, 1]);
-    expect(rewritten).toContain("() => import(next(), options())");
+    expect(rewritten).toContain("() => import((next()) as string, options())");
+  });
+
+  it("keeps a narrowed optional specifier type-correct", () => {
+    const rewritten = rewriteStandaloneImports({
+      contents: `export async function load(options: { url?: string }) {
+  return options.url ? await import(options.url) : undefined;
+}
+`,
+      filename,
+      runtimeRoot,
+      embeddedPaths,
+      moduleAliases,
+      workerThreadsShim,
+      parse: createStandaloneSourceParser(),
+      preserveTypes: true,
+    });
+    expect(
+      typeCheckSources({
+        "main.ts": `/// <reference types="node" />\n${rewritten}`,
+        "globals.d.ts": createStandaloneSourceGlobals(),
+      }),
+    ).toEqual([]);
+  });
+
+  it("keeps a literal CommonJS import's declared types", () => {
+    const rewritten = rewriteStandaloneImports({
+      contents: `export async function load(): Promise<number> {
+  const leaf = await import("./leaf.cjs");
+  return leaf.answer;
+}
+`,
+      filename,
+      runtimeRoot,
+      embeddedPaths,
+      moduleAliases,
+      workerThreadsShim,
+      parse: createStandaloneSourceParser(),
+      preserveTypes: true,
+    });
+    const diagnostics = typeCheckSources({
+      "main.ts": `/// <reference types="node" />\n${rewritten}`,
+      "leaf.d.cts": "export declare const answer: string;\n",
+      "globals.d.ts": createStandaloneSourceGlobals(),
+    });
+    expect(diagnostics.map(({ code }) => code)).toEqual([2322]);
   });
 
   it.each<[string, string[]]>([
@@ -410,7 +458,6 @@ const later = "./later.js";
       "leaf.ts": "export const answer: number = 42;",
       "later.ts": "export const answer: number = 9;",
     });
-    // The original early read must remain an error even after discovery normalization.
     expect(diagnostics.map((diagnostic) => diagnostic.code)).toEqual([2448, 2454]);
     expect(
       typeCheckSources({
@@ -496,7 +543,6 @@ const later = "./later.js";
   it.each([
     ["installResolver", "openclaw-plugin-sdk-alias"],
     ["installCapturedPluginModuleResolver", "openclaw-plugin-source-capture"],
-    ["minified", "openclaw-plugin-sdk-alias"],
   ])("keeps %s hook results inside the image for embedded SDK modules", (owner, name) => {
     const source = `function ${owner}() {
       Bun.plugin({ name: \`${name}\`, setup(builder) {
@@ -530,36 +576,4 @@ const later = "./later.js";
       rewrite('function installResolver() { return "openclaw-plugin-sdk-alias"; }'),
     ).toThrow("Unsupported standalone plugin resolver: openclaw-plugin-sdk-alias");
   });
-
-  it.each(["key", '"_resolveFilename"', "direct", "typed-arrow"])(
-    "maps the CJS %s resolver handoff while preserving external paths and restoration",
-    (property) => {
-      const typed = property === "typed-arrow";
-      const access = property === "direct" ? "._resolveFilename" : `[${typed ? "key" : property}]`;
-      const resolver = typed
-        ? "((value) => { Module.calls += 1; return value; }) satisfies typeof original"
-        : "function (value) { this.calls += 1; return value; }";
-      const source = `const key = "_resolveFilename"${typed ? " as const" : ""};
-        const original = (value) => value;
-        const Module = { calls: 0, _resolveFilename: original };
-        Module${access} = ${resolver};
-        const mapped = Module${access}("/app/runtime/dist/plugin-sdk/entry.js");
-        const external = Module${access}("/profile/plugins/entry.cjs");
-        Module${access} = original;
-        [mapped, external, Module.calls, Module${access} === original];`;
-      const context = {
-        __openclawStandaloneExternalModulePath: (target: string) =>
-          target === "/app/runtime/dist/plugin-sdk/entry.js" ? "/$bunfs/root/sdk.js" : undefined,
-      };
-      const expected = ["/$bunfs/root/sdk.js", "/profile/plugins/entry.cjs", 2, true];
-      expect(vm.runInNewContext(rewrite(stripTypeScriptTypes(source)), { ...context })).toEqual(
-        expected,
-      );
-      expect(
-        vm.runInNewContext(stripTypeScriptTypes(rewrite(source, embeddedPaths, typed)), {
-          ...context,
-        }),
-      ).toEqual(expected);
-    },
-  );
 });

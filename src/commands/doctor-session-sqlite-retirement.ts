@@ -1,7 +1,7 @@
-/** Retirement of producer-verified originals; never a suffix deletion policy. */
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { requireDirectorySync, syncDirectory } from "../infra/directory-durability.js";
 import {
@@ -44,6 +44,7 @@ import {
   retireUnmanifestedRecovery,
   selectUnmanifestedRecovery,
 } from "./update-cleanup-unmanifested.js";
+import { discardDatabaseSnapshotServerCaptures } from "./update-database-snapshot-cleanup.js";
 import { retireDisplacedDatabases } from "./update-displaced-database-cleanup.js";
 
 type RecoveryCleanupProgress = {
@@ -65,7 +66,6 @@ function assertRecoveryOriginal(
       ? artifact.disposal.claimPath
       : archivePath;
   if (!statMigrationPath(currentPath)) {
-    // A consented disposal whose bytes are already gone has nothing left to retain.
     if (artifact.disposal.state === "pending-disposal") {
       return undefined;
     }
@@ -75,8 +75,6 @@ function assertRecoveryOriginal(
   const identity = readMigrationArtifactIdentity(currentPath, links, undefined, verification);
   if (
     !sameMigrationArtifact(identity, artifact.identity, {
-      // APFS can assign a different st_dev after reboot while the retained inode and bytes stay
-      // unchanged; the receipt still identifies the same protected recovery artifact.
       ignoreDevice: true,
     })
   ) {
@@ -85,7 +83,6 @@ function assertRecoveryOriginal(
   return identity;
 }
 
-/** Coalesce only exact raw copies; the surviving original preserves every rollback byte. */
 export async function settleDuplicateSessionSqliteArchives(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -151,7 +148,6 @@ export async function settleDuplicateSessionSqliteArchives(params: {
         ) {
           throw new Error("Archive was recreated after disposal.");
         }
-        // Missing retained originals need reference redirection only; pending claims still retire.
         if (
           artifact.disposal.state === "pending-disposal" ||
           (artifact.disposal.state === "retained" && statMigrationPath(item.path))
@@ -195,11 +191,8 @@ export type RecoveryRetirementParams = {
   readConfig(): Promise<OpenClawConfig>;
   confirm(report: RecoveryCleanupReport): Promise<boolean>;
   onProgress?: (progress: RecoveryCleanupProgress) => void;
-  /** Automatic retirement leaves historical originals for explicit verified cleanup. */
   verifyHistorical?: boolean;
-  /** A serving Gateway may mutate its owned destination while cleanup runs. */
   allowOwnedDestinationMutation?: boolean;
-  /** Manual per-path consent only; automatic callers must leave this absent. */
   includeUnmanifested?: readonly string[];
 };
 
@@ -211,7 +204,6 @@ function assertRecoveryStateWriteAllowed(stateDir: string, env: NodeJS.ProcessEn
   });
 }
 
-/** Manual cleanup still requires the Gateway to be stopped. */
 export async function retireSessionSqliteRecovery(
   params: RecoveryRetirementParams,
 ): Promise<RecoveryCleanupReport> {
@@ -223,7 +215,6 @@ export async function retireSessionSqliteRecovery(
   });
 }
 
-/** Shared retirement under exclusive offline custody or the serving Gateway's live authority. */
 export async function retireOwnedSessionSqliteRecovery(
   params: RecoveryRetirementParams,
   authority: { assertCurrent(): void },
@@ -246,7 +237,7 @@ export async function retireOwnedSessionSqliteRecovery(
   authority.assertCurrent();
   if (
     report.stateDir !== params.preview.stateDir ||
-    JSON.stringify(report.artifacts) !== JSON.stringify(params.preview.artifacts)
+    !isDeepStrictEqual(report.artifacts, params.preview.artifacts)
   ) {
     throw new Error("Recovery selection changed; preview cleanup again.");
   }
@@ -264,8 +255,6 @@ export async function retireOwnedSessionSqliteRecovery(
       !unmanifested.has(item.path) &&
       (item.outcome === "candidate" || item.outcome === "verification-required"),
   );
-  // Unfinished/blocked historical originals may already be protected. Their
-  // retained references still have unknown dependencies when proof is absent.
   const deferOriginalDisposal =
     params.verifyHistorical === false &&
     report.artifacts.some((item) => references.get(item.path)?.some((ref) => !ref.move.artifact));
@@ -278,9 +267,6 @@ export async function retireOwnedSessionSqliteRecovery(
       bytes: item.bytes,
     });
     if (deferOriginalDisposal) {
-      // Historical indexes can reference originals in other manifests. Without
-      // that verification the dependency graph is incomplete, so defer original
-      // disposal as a group. Captures retain their independent eligibility rules.
       if (item.outcome === "candidate") {
         item.reason = "historical-recovery-dependencies-unverified";
       }
@@ -325,7 +311,6 @@ export async function retireOwnedSessionSqliteRecovery(
       item.detail = String(error);
     }
   }
-  // Historical adoption also opens SQLite readers; finish those before fencing sidecar state.
   for (const item of report.artifacts) {
     if (item.outcome !== "candidate" || item.kind !== undefined || unmanifested.has(item.path)) {
       continue;
@@ -338,7 +323,6 @@ export async function retireOwnedSessionSqliteRecovery(
       item.detail = String(error);
     }
   }
-  // Verified historical dependencies affect selection now, but stay provisional until consent.
   protectRecoveryDependencies(report.artifacts, references, adoptions);
   const verified = summarizeRecoveryCleanup(
     report.stateDir,
@@ -352,7 +336,9 @@ export async function retireOwnedSessionSqliteRecovery(
     (item) => item.kind === undefined && !unmanifested.has(item.path),
   );
   const captures = candidates.filter(
-    (item) => item.kind === "update-capture" && !unmanifested.has(item.path),
+    (item) =>
+      (item.kind === "update-capture" || item.kind === "database-snapshot") &&
+      !unmanifested.has(item.path),
   );
   const displaced = candidates.filter(
     (item) => item.kind === "displaced-database" && !unmanifested.has(item.path),
@@ -376,12 +362,10 @@ export async function retireOwnedSessionSqliteRecovery(
   });
   authority.assertCurrent();
   assertUnmanifestedSelectionCurrent(unmanifested, currentUnmanifested);
-  // Existing artifacts can become protected during confirmation, not only newly added manifests.
-  // Revalidate the whole selection before retiring any dependent originals.
   if (
     rechecked.report.stateDir !== report.stateDir ||
-    JSON.stringify(rechecked.manifestPaths) !== JSON.stringify(manifestPaths) ||
-    JSON.stringify(rechecked.report.artifacts) !== JSON.stringify(params.preview.artifacts)
+    !isDeepStrictEqual(rechecked.manifestPaths, manifestPaths) ||
+    !isDeepStrictEqual(rechecked.report.artifacts, params.preview.artifacts)
   ) {
     throw new Error("Recovery selection changed during confirmation; preview again.");
   }
@@ -389,7 +373,7 @@ export async function retireOwnedSessionSqliteRecovery(
     new Map([...refs.values()].flat().map(({ run }) => [run.manifestPath, run.manifest]));
   const currentManifests = manifests(rechecked.references);
   for (const [manifestPath, manifest] of manifests(references)) {
-    if (JSON.stringify(currentManifests.get(manifestPath)) !== JSON.stringify(manifest)) {
+    if (!isDeepStrictEqual(currentManifests.get(manifestPath), manifest)) {
       throw new Error("Recovery manifest changed during confirmation; preview again.");
     }
   }
@@ -441,6 +425,11 @@ export async function retireOwnedSessionSqliteRecovery(
     selected: captures,
     identities: captureIdentities,
     assertCurrent: () => authority.assertCurrent(),
+    beforeRemove: async (item) => {
+      if (item.kind === "database-snapshot") {
+        await discardDatabaseSnapshotServerCaptures(item.path, currentConfig);
+      }
+    },
     onProgress: (item, index) =>
       params.onProgress?.({
         phase: "removing-capture",
@@ -552,7 +541,6 @@ async function disposeRecoveryArtifacts({
       runs.add(ref.run);
     }
   }
-  // Every referencing manifest is durable before the first artifact in this selection moves.
   for (const run of runs) {
     assertCurrent?.();
     writeSessionSqliteMigrationManifest(run);
@@ -572,8 +560,6 @@ async function disposeRecoveryArtifacts({
     return { item, refs, artifact, disposal, present: false };
   });
   try {
-    // Claim the entire selection before retiring any member: a changed later transcript
-    // must not lose its index or siblings. Durable intent also owns partially moved claims.
     for (const [index, claim] of claims.entries()) {
       const { item, refs, artifact, disposal } = claim;
       activeItem = item;
@@ -602,7 +588,6 @@ async function disposeRecoveryArtifacts({
           disposal.claimPath,
           identity,
           () => {
-            // Publication awaited durable I/O; the host may have revoked this worker.
             assertCurrent?.();
             return undefined;
           },
@@ -616,7 +601,6 @@ async function disposeRecoveryArtifacts({
       claim.present = statMigrationPath(disposal.claimPath) !== undefined;
       disposal.phase = "unlink-pending";
     }
-    // All claims, including their unlink intents, must survive a crash before disposal starts.
     for (const run of runs) {
       assertCurrent?.();
       writeSessionSqliteMigrationManifest(run);
@@ -639,8 +623,6 @@ async function disposeRecoveryArtifacts({
       activeItem = item;
       assertDestinations(refs);
     }
-    // The host can revoke worker authority even between synchronous unlinks.
-    // Durable unlink-pending receipts make every partial failure retryable.
     for (const { item, artifact, disposal } of claims) {
       activeItem = item;
       const claim = statMigrationPath(disposal.claimPath);

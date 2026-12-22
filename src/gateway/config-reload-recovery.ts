@@ -5,19 +5,23 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { diffConfigPaths } from "./config-diff.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 
-export function shouldRefreshContextWindowCache(plan: GatewayReloadPlan): boolean {
+export function shouldRefreshContextWindowCache(
+  plan: GatewayReloadPlan,
+  sameCatalogInputs?: boolean,
+): boolean {
   return (
     plan.reloadPlugins ||
     plan.changedPaths.some(
       (path) =>
         path === "models" ||
         path.startsWith("models.") ||
-        path === "agents" ||
-        path === "agents.defaults" ||
-        path === "agents.entries" ||
-        path.startsWith("agents.entries.") ||
-        path === "agents.defaults.workspace" ||
-        path.startsWith("agents.defaults.workspace."),
+        (sameCatalogInputs !== true &&
+          (path === "agents" ||
+            path === "agents.defaults" ||
+            path === "agents.entries" ||
+            path.startsWith("agents.entries.") ||
+            path === "agents.defaults.workspace" ||
+            path.startsWith("agents.defaults.workspace."))),
     )
   );
 }
@@ -36,7 +40,6 @@ export function doesReloadAffectPluginCapabilities(
   );
 }
 
-/** Auth changes must replace prepared owners instead of advancing their config in place. */
 export function doesReloadAffectProviderAuth(
   plan: GatewayReloadPlan,
   previousConfig: OpenClawConfig,
@@ -44,13 +47,32 @@ export function doesReloadAffectProviderAuth(
 ): boolean {
   return (
     doesReloadAffectPluginCapabilities(plan, previousConfig, nextConfig) ||
-    plan.changedPaths.some(isProviderAuthRelevantReloadPath) ||
-    diffConfigPaths(previousConfig, nextConfig).some(isProviderAuthRelevantReloadPath) ||
+    resolveModelRuntimeReloadPaths(plan, previousConfig, nextConfig).some(
+      isProviderAuthRelevantReloadPath,
+    ) ||
     !isDeepStrictEqual(
       collectConfiguredModelRefs(previousConfig),
       collectConfiguredModelRefs(nextConfig),
     )
   );
+}
+
+export function resolveModelRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  previousConfig: OpenClawConfig,
+  nextConfig: OpenClawConfig,
+): string[] {
+  return resolveRuntimeReloadPaths(plan, diffConfigPaths(previousConfig, nextConfig));
+}
+
+export function resolveRuntimeReloadPaths(
+  plan: GatewayReloadPlan,
+  additionalPaths: string[] = [],
+): string[] {
+  const noopPluginMetadata = new Set(
+    plan.noopPaths.filter((path) => path.startsWith("plugins.installs.")),
+  );
+  return [...plan.changedPaths, ...additionalPaths].filter((path) => !noopPluginMetadata.has(path));
 }
 
 const PROVIDER_AUTH_RELEVANT_CONFIG_ROOTS = new Set([
@@ -77,7 +99,6 @@ const PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS = new Set([
   "workspace",
 ]);
 
-// Nested model selectors can change providers; unrelated scheduling/compaction knobs cannot.
 function isAuthRelevantAgentSubfield(field: string | undefined, next: string | undefined): boolean {
   if (field === undefined) {
     return true;
@@ -85,10 +106,7 @@ function isAuthRelevantAgentSubfield(field: string | undefined, next: string | u
   if (PROVIDER_AUTH_RELEVANT_AGENT_SUBFIELDS.has(field)) {
     return true;
   }
-  if (field === "subagents") {
-    return next === undefined || next === "model";
-  }
-  return field === "compaction" && (next === undefined || next === "model" || next === "provider");
+  return field === "subagents" && (next === undefined || next === "model");
 }
 
 export function isProviderAuthRelevantReloadPath(path: string): boolean {
@@ -100,12 +118,15 @@ export function isProviderAuthRelevantReloadPath(path: string): boolean {
   if (head !== "agents") {
     return false;
   }
-  // Legacy agent rosters are arrays, so any nested change collapses to `agents.list`.
-  if (second === undefined || second === "list") {
+  if (second === undefined || second === "list" || second === "ownership") {
     return true;
   }
   if (second === "defaults") {
-    return isAuthRelevantAgentSubfield(third, segments[3]);
+    return (
+      third === "authInheritance" ||
+      third === "systemAgent" ||
+      isAuthRelevantAgentSubfield(third, segments[3])
+    );
   }
   if (second === "entries") {
     return isAuthRelevantAgentSubfield(fourth, segments[4]);
