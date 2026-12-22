@@ -5,6 +5,7 @@ import {
   runWithGatewayDetachedWorkContinuation,
 } from "../../../process/gateway-work-admission.js";
 import { defaultRuntime } from "../../../runtime.js";
+import { runInDetachedAsyncContext } from "../../../shared/detached-async-context.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import { withoutGatewayToolCallerIdentity } from "../../tools/gateway-caller-context.js";
@@ -139,7 +140,7 @@ export function scheduleResumeSubagentRun(
     return;
   }
   clearTimeout(context.scheduledResumeTimers.get(runtimeKey));
-  const timer = setTimeout(() => {
+  const retry = () => {
     const run =
       cleanupGeneration === undefined
         ? runWithGatewayDetachedWorkAdmission
@@ -179,7 +180,8 @@ export function scheduleResumeSubagentRun(
           params.resumedRuns.delete(runtimeKey);
         }
       });
-  }, delayMs);
+  };
+  const timer = runInDetachedAsyncContext(() => setTimeout(retry, delayMs));
   timer.unref();
   context.scheduledResumeTimers.set(runtimeKey, timer);
 }

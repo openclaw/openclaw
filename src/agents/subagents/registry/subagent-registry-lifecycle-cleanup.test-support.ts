@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { expect, it, vi, type Mock } from "vitest";
 import { withinTest } from "../../../../test/helpers/promise.js";
 import * as transcripts from "../../../config/sessions/transcript-write-context.js";
@@ -471,6 +472,14 @@ export function registerDeliveryRetryOwnerTests({
     createRunEntry,
     createLifecycleController,
     useRetryTimers,
+  });
+
+  it("releases the originating async scope before resuming delivery", async ({ signal }) => {
+    const scope = new AsyncLocalStorage<string>();
+    const resumed = createDeferredCore<string | undefined>();
+    using run = fixture({}, { resumeSubagentRun: () => resumed.resolve(scope.getStore()) });
+    scope.run("original", () => run.controller.scheduleResume(run.entry, 1));
+    expect(await withinTest(resumed.promise, signal)).toBeUndefined();
   });
 
   it.each(["current", "completed cleanup", "replaced", "cancelled", "stale generation"] as const)(
