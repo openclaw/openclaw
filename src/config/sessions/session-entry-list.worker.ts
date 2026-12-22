@@ -152,6 +152,18 @@ function cleanupCandidate(
   return sessionNodeExpression("session_key", "in", keys).and(present);
 }
 
+// Superset of the restart discovery predicate: a stored resume marker, main
+// restart recovery, or a recorded run with no status. Member presence is
+// insensitive to duplicate labels; the caller applies the exact predicate to
+// the decoded entry. Rows the engine cannot decode stay candidates.
+function restartRecoveryCandidate(database: OpenClawAgentReadOnlyDatabase) {
+  const present = (field: string) =>
+    sql`${jsonType(database.db, sessionEntryJson, [field])} IS NOT NULL`;
+  return /* kysely-allow-raw: Select restart candidates by member presence without materializing values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+    (${present("resumeAfterRestart")} OR ${present("mainRestartRecovery")}
+      OR (${present("lifecycleRunId")} AND NOT ${present("status")})) ELSE true END`;
+}
+
 function readSessionEntryPage(
   database: OpenClawAgentReadOnlyDatabase,
   scope: ListScope,
@@ -182,6 +194,7 @@ function readSessionEntryPage(
     scope.sessionId !== undefined ||
     scope.spawnedBy !== undefined ||
     cleanup !== undefined ||
+    restartRecovery !== undefined ||
     Boolean(cron);
   const preservePending = filtered || keySelection;
   const pending =
@@ -209,6 +222,12 @@ function readSessionEntryPage(
           ? []
           : [eb("spawned_by", "=", scope.spawnedBy.trim().toWellFormed())]),
         ...(cleanup ? [cleanupCandidate(database, cleanup)] : []),
+        ...(restartRecovery
+          ? [
+              eb("session_key", "in", sqliteStringSet(restartRecovery.sessionKeys)),
+              restartRecoveryCandidate(database),
+            ]
+          : []),
         ...(cron ? [eb("session_key", "like", "agent:%:cron:%:run:%")] : []),
         ...(pending ? [eb("session_key", "in", pending)] : []),
       ]),
