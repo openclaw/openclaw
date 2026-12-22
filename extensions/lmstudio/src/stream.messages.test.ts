@@ -474,6 +474,52 @@ it("selects Completions for configured extra_body.response_format before dispatc
   );
 });
 
+it("leaves structured reasoning to the server until off is explicitly requested", async () => {
+  await withTransport(
+    async ({ call, model, requests }) => {
+      const selected: Model = {
+        ...model,
+        compat: {
+          supportedReasoningEfforts: ["off", "on"],
+          reasoningEffortMap: { off: "off" },
+        },
+      };
+      for (const reasoning of [undefined, "off"] as const) {
+        const stream = await call(undefined, { reasoning, responseFormat }, selected);
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+      }
+      expect(requests.map((request) => request.path)).toEqual([
+        "/v1/chat/completions",
+        "/v1/chat/completions",
+      ]);
+      expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
+      expect(requests[1]?.body.reasoning_effort).toBe("none");
+      for (const replace of [false, true]) {
+        const stream = await call(
+          undefined,
+          {
+            responseFormat,
+            onPayload: (payload) => {
+              const body = asRecord(payload);
+              expect(body).not.toHaveProperty("reasoning_effort");
+              if (replace) {
+                return { ...body, reasoning_effort: "high" };
+              }
+              body.reasoning_effort = "high";
+              return undefined;
+            },
+          },
+          selected,
+        );
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        expect(requests.at(-1)?.body.reasoning_effort).toBe("high");
+      }
+    },
+    (response) => response.end(structuredReply),
+    null,
+  );
+});
+
 it.each([
   { mapped: "none", supported: ["none", "high"], reasoning: undefined, expected: "none" },
   { mapped: "on", supported: ["off", "on"], reasoning: undefined, expected: "high" },

@@ -9,6 +9,7 @@ import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-ent
 import {
   createPlainTextToolCallCompatWrapper,
   streamWithPayloadPatch,
+  wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { stripUnsupportedSchemaKeywords } from "openclaw/plugin-sdk/provider-tools";
 import { asRecord, filterStringEntries } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -95,24 +96,31 @@ export function createLmstudioChatStream(): StreamFn {
             ]),
           ),
       };
-      return streamWithPayloadPatch(
-        completions,
-        completionsModel,
-        projectLmstudioHistory(context, completionsModel),
-        streamOptions,
-        (payload) => {
-          // Adaptive is a wrapper-level intent, outside the simple stream's
-          // scalar options. Resolve it through the same shared wire policy.
-          if (requestedThinking === "adaptive") {
-            const { effort } = resolveOpenAIRequestReasoning(completionsModel, requestedThinking);
+      return completions(completionsModel, projectLmstudioHistory(context, completionsModel), {
+        ...streamOptions,
+        // Completions can look up an absent level as off. Apply the server default
+        // before caller customization so both mutation and replacement take precedence.
+        onPayload: wrapProviderPayloadHook(
+          streamOptions.onPayload,
+          (_payload, result) => result,
+          (raw) => {
+            if (requestedThinking !== undefined && requestedThinking !== "adaptive") {
+              return;
+            }
+            const payload = asRecord(raw);
+            const effort =
+              requestedThinking === undefined
+                ? undefined
+                : resolveOpenAIRequestReasoning(completionsModel, requestedThinking).effort;
             if (effort === undefined) {
               delete payload.reasoning_effort;
             } else {
               payload.reasoning_effort = effort;
             }
-          }
-        },
-      );
+          },
+          true,
+        ),
+      });
     }
     const thinkingEnabled =
       requestedThinking === undefined
