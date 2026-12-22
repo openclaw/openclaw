@@ -1170,7 +1170,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["~/bin", "LANG=C"],
     ["~/bin", ""],
   ])(
-    "rechecks direct env launchers in %s with %s and the script after local authorization",
+    "refuses new plans for writable env launchers in %s with %s and rechecks forwarded approvals",
     async (prefix, assignment) => {
       const cwd = fixtureDir("env-identity-");
       const targets = [...(assignment ? [`${prefix}/nice`] : []), `${prefix}/sh`, "./job.sh"];
@@ -1183,17 +1183,27 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       for (const name of targets) {
         fs.writeFileSync(path.join(cwd, name), "# initial", { mode: 0o755 });
       }
-      const prepared = await prepareCwd(command, cwd);
-      requireApprovalPlan(prepared);
-      expect(prepared.plan.argv).toEqual(
-        assignment ? [fs.realpathSync("/usr/bin/env"), assignment, ...targets] : command,
-      );
+      expect(await prepareCwd(command, cwd)).toMatchObject({
+        ok: false,
+        message: expect.stringContaining("No approval request was created"),
+      });
+      const argv = assignment ? [fs.realpathSync("/usr/bin/env"), assignment, ...targets] : command;
+      const forwardedPlan = {
+        argv,
+        cwd,
+        commandText: formatExecCommand(argv),
+        agentId: null,
+        sessionKey: null,
+        mutableFileOperand: {
+          argvIndex: argv.length - 1,
+          path: path.join(cwd, "job.sh"),
+          sha256: crypto.createHash("sha256").update("# initial").digest("hex"),
+        },
+      };
       for (const target of [...targets, null]) {
         const result = await withEnvAsync({ HOME: sharedOpenClawHome }, () =>
           runLocal({
-            command: prepared.plan.argv,
-            cwd: prepared.plan.cwd ?? cwd,
-            systemRunPlan: prepared.plan,
+            preparedPlan: forwardedPlan,
             approvalDecision: "allow-once",
             security: "allowlist",
             ask: "on-miss",
@@ -1217,7 +1227,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         } else {
           expectOk(result.sendInvokeResult);
           expect(result.runCommand).toHaveBeenCalledTimes(1);
-          expect(runArgv(result.runCommand)).toEqual(prepared.plan.argv);
+          expect(runArgv(result.runCommand)).toEqual(argv);
         }
       }
     },
