@@ -17,6 +17,7 @@ import {
   buildInterSessionPromptContext,
   readInterSessionPromptEnvelope,
 } from "../../../sessions/input-provenance.js";
+import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { isDispatchedUserTurnFallback } from "../../../sessions/user-turn-transcript-admission.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
 import { resolveAdmittedRunActiveAssertion } from "../../admitted-run-context.js";
@@ -74,6 +75,81 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 type HookRunner = ReturnType<typeof getGlobalHookRunner>;
 type OrphanRepairPlan = ReturnType<typeof resolveOrphanRepairPlan>;
 
+function extractUserTurnMessageText(
+  content: PersistedUserTurnMessage["content"],
+): string | undefined {
+  if (typeof content === "string") {
+    return content;
+  }
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  return content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+}
+
+function resolvePromptBuildCurrentUserMessage(params: {
+  attempt: Pick<
+    EmbeddedRunAttemptParams,
+    | "trigger"
+    | "internalEvents"
+    | "isTurnTainted"
+    | "inputProvenance"
+    | "skipPreparedUserTurnMessage"
+    | "replayCurrentTranscript"
+    | "userTurnTranscriptRecorder"
+    | "pluginRuntimeRefreshUserPrompt"
+    | "transcriptPrompt"
+  >;
+  preserveExactPrompt: boolean;
+  preparedUserTurnMessage?: PersistedUserTurnMessage;
+  relayedPrompt: string;
+}): { currentUserMessage?: string; currentUserMessageId?: string } {
+  const { attempt, preserveExactPrompt, preparedUserTurnMessage, relayedPrompt } = params;
+  if (
+    preserveExactPrompt ||
+    attempt.trigger !== "user" ||
+    attempt.internalEvents?.length ||
+    attempt.isTurnTainted?.() ||
+    (attempt.inputProvenance && attempt.inputProvenance.kind !== "external_user")
+  ) {
+    return {};
+  }
+
+  const userTurnMessage =
+    !attempt.skipPreparedUserTurnMessage && !attempt.replayCurrentTranscript
+      ? (preparedUserTurnMessage ?? attempt.userTurnTranscriptRecorder?.message)
+      : undefined;
+
+  if (userTurnMessage) {
+    if (
+      userTurnMessage.excludeFromContext ||
+      (userTurnMessage.provenance && userTurnMessage.provenance.kind !== "external_user")
+    ) {
+      return {};
+    }
+    const currentUserMessage = extractUserTurnMessageText(userTurnMessage.content);
+    const currentUserMessageId = userTurnMessage.idempotencyKey;
+    return {
+      ...(currentUserMessage !== undefined ? { currentUserMessage } : {}),
+      ...(currentUserMessageId !== undefined ? { currentUserMessageId } : {}),
+    };
+  }
+
+  if (attempt.pluginRuntimeRefreshUserPrompt !== undefined) {
+    return { currentUserMessage: attempt.pluginRuntimeRefreshUserPrompt };
+  }
+
+  if (!attempt.skipPreparedUserTurnMessage) {
+    return {
+      currentUserMessage: attempt.transcriptPrompt?.trim()
+        ? attempt.transcriptPrompt
+        : relayedPrompt,
+    };
+  }
+
+  return {};
+}
+
 export async function prepareEmbeddedAttemptPromptAssembly(input: {
   attempt: Omit<
     EmbeddedRunAttemptParams,
@@ -93,6 +169,7 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
   diagnosticTrace: DiagnosticTraceContext;
   isRawModelRun: boolean;
   orphanRepair?: OrphanRepairPlan;
+  preparedUserTurnMessage?: PersistedUserTurnMessage;
   sessionAgentId: string;
   runtimeModel?: string;
   systemPromptText: string;
@@ -159,8 +236,16 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     inputProvenance: attempt.inputProvenance,
   };
   const promptBuildMessages = input.activeSession.messages;
+  const { currentUserMessage, currentUserMessageId } = resolvePromptBuildCurrentUserMessage({
+    attempt,
+    preserveExactPrompt,
+    preparedUserTurnMessage: input.preparedUserTurnMessage,
+    relayedPrompt,
+  });
   const promptEvent = {
     prompt: attempt.pluginRuntimeRefreshUserPrompt ?? relayedPrompt,
+    ...(currentUserMessage !== undefined ? { currentUserMessage } : {}),
+    ...(currentUserMessageId !== undefined ? { currentUserMessageId } : {}),
     messages: promptBuildMessages,
   };
   const refreshContinuation = attempt.pluginRuntimeRefreshUserPrompt !== undefined;
@@ -179,6 +264,8 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
     : await resolvePromptBuildHookResult({
         config: attempt.config ?? getRuntimeConfig(),
         prompt: promptEvent.prompt,
+        ...(currentUserMessage !== undefined ? { currentUserMessage } : {}),
+        ...(currentUserMessageId !== undefined ? { currentUserMessageId } : {}),
         messages: promptBuildMessages,
         hookCtx,
         hookRunner: input.hookRunner,

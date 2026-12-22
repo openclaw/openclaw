@@ -292,6 +292,10 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     fixture.input.attempt.runtimeContextFragments = attemptFragments;
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
 
+    const [assemblyInput] = mocks.preparePromptAssembly.mock.calls[0]!;
+    expect(assemblyInput.preparedUserTurnMessage).toBe(
+      fixture.input.prepared.sessionRuntime.preparedUserTurnMessage,
+    );
     const [contextInput] = mocks.preparePromptContext.mock.calls[0]!;
     expect(contextInput.attempt).toBe(fixture.input.attempt);
     expect(fixture.input.attempt.runtimeContextFragments).toBe(attemptFragments);
