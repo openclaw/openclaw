@@ -56,8 +56,8 @@ import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-prov
 import { getOllamaLatestDedupeKey } from "./src/model-id.js";
 import {
   ollamaModelRequestOptions,
+  needsOllamaCatalogMetadata,
   probeConfiguredOllamaModels,
-  type ConfiguredOllamaProbe,
   resolveRequestedDynamicOllamaModel,
 } from "./src/model-request-options.js";
 import {
@@ -280,17 +280,6 @@ function hasOllamaDiscoverySignal(providerConfig: ModelProviderConfig | undefine
   );
 }
 
-function needsOllamaCatalogMetadata(entry: ProviderAugmentModelCatalogContext["entries"][number]) {
-  const hasContextLimit = entry.contextWindow !== undefined || entry.contextTokens !== undefined;
-  return (
-    !hasContextLimit ||
-    entry.reasoning === undefined ||
-    entry.input === undefined ||
-    entry.compat === undefined ||
-    entry.parameterCount === undefined
-  );
-}
-
 function readConcreteOllamaApiKey(value: unknown): string | undefined {
   if (coerceSecretRef(value)) {
     return undefined;
@@ -394,62 +383,66 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   modelIdCatalog?: OllamaListing;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
-  const modelsById = new Map<string, ConfiguredOllamaProbe>();
-  const addModelId = (
-    modelId: string,
-    api?: ProviderAugmentModelCatalogContext["entries"][number]["api"],
-    name?: string,
-  ) => {
-    const trimmed = modelId.trim();
-    if (!trimmed || trimmed === "*") {
-      return;
-    }
-    const trimmedName = name?.trim();
-    const existing = modelsById.get(trimmed);
-    if (existing) {
-      if (!existing.api && api) {
-        existing.api = api;
-      }
-      if (!existing.name && trimmedName) {
-        existing.name = trimmedName;
-      }
-      return;
-    }
-    modelsById.set(trimmed, {
-      id: trimmed,
-      ...(api ? { api } : {}),
-      ...(trimmedName ? { name: trimmedName } : {}),
-    });
-  };
-  for (const ref of collectConfiguredModelRefValues(params.config)) {
-    if (typeof ref !== "string") {
-      continue;
-    }
-    const trimmed = splitTrailingAuthProfile(ref).model;
-    if (!trimmed.toLowerCase().startsWith(providerPrefix)) {
-      continue;
-    }
-    const modelId = trimmed.slice(providerPrefix.length).trim();
-    addModelId(modelId);
-  }
-  for (const entry of params.entries ?? []) {
-    if (
-      entry.provider.toLowerCase() === params.provider.toLowerCase() &&
-      entry.id.trim() &&
-      needsOllamaCatalogMetadata(entry)
-    ) {
-      addModelId(entry.id.trim(), entry.api, entry.name);
-    }
-  }
-  const models = [...modelsById.values()];
-  if (models.length === 0) {
-    return [];
-  }
   const configuredProvider = resolveConfiguredOllamaProviderConfig({
     config: params.config,
     providerId: params.provider,
   });
   const baseUrl = readProviderBaseUrl(configuredProvider) ?? params.defaultBaseUrl;
+  const apiBase = resolveOllamaApiBase(baseUrl);
+  const matchesServer = (url?: string) => !url || resolveOllamaApiBase(url) === apiBase;
+  const configuredModels = new Map(configuredProvider?.models?.map((model) => [model.id, model]));
+  const ids = new Set<string>();
+  for (const ref of collectConfiguredModelRefValues(params.config)) {
+    if (typeof ref !== "string") {
+      continue;
+    }
+    const trimmed = splitTrailingAuthProfile(ref).model;
+    if (trimmed.toLowerCase().startsWith(providerPrefix)) {
+      ids.add(trimmed.slice(providerPrefix.length).trim());
+    }
+  }
+  type Entry = ProviderAugmentModelCatalogContext["entries"][number];
+  // Refs come first but lack a route. Null marks a foreign-only ID. The first
+  // incomplete row on this server wins the single probe, even after a complete variant.
+  const catalog = new Map<string, Entry | null>();
+  for (const entry of params.entries ?? []) {
+    if (entry.provider.toLowerCase() !== params.provider.toLowerCase()) {
+      continue;
+    }
+    const id = entry.id.trim();
+    const previous = catalog.get(id);
+    if (!matchesServer(entry.baseUrl)) {
+      if (previous === undefined) {
+        catalog.set(id, null);
+      }
+      continue;
+    }
+    const incomplete = needsOllamaCatalogMetadata(entry);
+    if (!previous || (incomplete && !needsOllamaCatalogMetadata(previous))) {
+      catalog.set(id, entry);
+    }
+    if (incomplete) {
+      ids.add(id);
+    }
+  }
+  const models = [...ids].flatMap((id) => {
+    const configured = configuredModels.get(id);
+    const entry = catalog.get(id);
+    if (!id || id === "*" || entry === null || !matchesServer(configured?.baseUrl)) {
+      return [];
+    }
+    return [
+      {
+        id,
+        name: entry?.name?.trim() || undefined,
+        api: entry?.api ?? configured?.api,
+        baseUrl: entry?.baseUrl || configured?.baseUrl || baseUrl,
+      },
+    ];
+  });
+  if (models.length === 0) {
+    return [];
+  }
   const isLocalBaseUrl = isLocalOllamaBaseUrl(baseUrl);
   const env = params.env;
   const allowAmbientEnvFallback = !isLocalBaseUrl;

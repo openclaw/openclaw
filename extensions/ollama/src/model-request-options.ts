@@ -81,7 +81,21 @@ export async function resolveRequestedDynamicOllamaModel(params: {
 
 const OLLAMA_CONFIGURED_SHOW_CONCURRENCY = 4;
 const OLLAMA_CONFIGURED_SHOW_MAX_MODELS = 8;
+export function needsOllamaCatalogMetadata(
+  entry: ProviderAugmentModelCatalogContext["entries"][number],
+) {
+  const hasContextLimit = entry.contextWindow !== undefined || entry.contextTokens !== undefined;
+  return (
+    !hasContextLimit ||
+    entry.reasoning === undefined ||
+    entry.input === undefined ||
+    entry.compat === undefined ||
+    entry.parameterCount === undefined
+  );
+}
+
 export type ConfiguredOllamaProbe = {
+  baseUrl: string;
   id: string;
   api?: ProviderAugmentModelCatalogContext["entries"][number]["api"];
   name?: string;
@@ -131,6 +145,7 @@ export async function probeConfiguredOllamaModels(params: {
               id: requested.id,
               name: model.name ?? requested.name,
               provider: requested.provider,
+              baseUrl: model.baseUrl,
               api: model.api ?? providerConfig.api,
               reasoning: requested.reasoning,
               input: requested.input,
