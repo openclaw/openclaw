@@ -575,6 +575,9 @@ async function sample(
         for (const key of [
           "phase",
           "path",
+          "provenance",
+          "sdkMethod",
+          "method",
           "message",
           "receipt",
           "runtimeHash",
@@ -764,7 +767,7 @@ async function sample(
         activeDeadline,
         stop.signal,
       );
-      function validateWitness(value: unknown) {
+      function validateWitness(value: unknown, sdkMethod: "loginQR" | "sendMessage") {
         const witness = object(value);
         assert.equal(witness.pid, gateway.pid);
         assert.equal(witness.threadId, 0);
@@ -772,12 +775,26 @@ async function sample(
         assert.equal(witness.runtimeRoot, target.runtimeRoot);
         assert.equal(witness.sdkSha256, target.sdkSha256);
         assert(Array.isArray(witness.caller) && witness.caller.length > 0);
+        assert.equal(witness.sdkMethod, sdkMethod);
+        assert.equal(
+          witness.provenance,
+          sdkMethod === "loginQR" ? "direct-callsite" : "sdk-method-entry",
+        );
+        if (sdkMethod === "sendMessage") {
+          assert.equal(witness.phase, "sdk-request");
+          assert.equal(witness.method, "POST");
+          assert.equal(witness.path, "/api/message/sms");
+        } else {
+          assert.equal(witness.phase, "loginQR");
+        }
         return witness;
       }
       report.stage = "login-witness-validate";
       report.stageStartedAt = performance.now();
-      const execution = validateWitness(loginWitness.data);
+      const execution = validateWitness(loginWitness.data, "loginQR");
       report.execution = {
+        provenance: execution.provenance,
+        sdkMethod: execution.sdkMethod,
         pid: execution.pid,
         threadId: execution.threadId,
         node: execution.node,
@@ -867,7 +884,7 @@ async function sample(
         styles: [{ start: 0, len: 3, st: "b" }],
         ver: 0,
       });
-      validateWitness(benign.data.witness);
+      const benignWitness = validateWitness(benign.data.witness, "sendMessage");
       report.stage = "readiness-gateway-receipt";
       report.stageStartedAt = performance.now();
       const benignConfirmed = await confirmGatewayDelivery(benign, benignRpc, activeDeadline);
@@ -887,6 +904,7 @@ async function sample(
         connected: true,
         agent: benignRpc,
         wireReceipt: benign.data.receipt,
+        sdkWitness: benignWitness,
         gatewayDelivery: benignConfirmed,
         verifiedModelOutput: benignModel,
       };
@@ -974,7 +992,7 @@ async function sample(
             styles: [{ start: 7, len: 1, st: "ind_50" }],
             ver: 0,
           });
-          validateWitness(delivered.data.witness);
+          report.sdkWitness = validateWitness(delivered.data.witness, "sendMessage");
           report.wireReceipt = delivered.data.receipt;
           report.arrivalMs = replyMs;
           if (replyMs <= 2_000) {

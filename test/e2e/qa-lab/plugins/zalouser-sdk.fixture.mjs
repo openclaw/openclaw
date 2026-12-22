@@ -1,5 +1,6 @@
 // Keep this preload Node-only: importing the driver's SDK would mix the two runtimes.
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createCipheriv, createDecipheriv, createHash, randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
@@ -403,6 +404,8 @@ function installZalouserFixture() {
   const files = new Map(inventory.map((entry) => [entry.path, entry.sha256]));
   const token = process.env.OPENCLAW_QA_ZALOUSER_FIXTURE_TOKEN;
   assert(token);
+  /** @type {AsyncLocalStorage<{api:object,sdkMethod:string,method:string,path:string,witness:Record<string,unknown>,active:boolean}>} */
+  const requestContext = new AsyncLocalStorage();
   if (process.env.OPENCLAW_QA_ZALOUSER_PROFILE === "1") {
     inspector.open(0, "127.0.0.1", false);
   }
@@ -473,6 +476,7 @@ function installZalouserFixture() {
     return {
       phase,
       path: requestPath,
+      provenance: "direct-callsite",
       pid: process.pid,
       threadId,
       isMainThread,
@@ -481,7 +485,7 @@ function installZalouserFixture() {
       node: process.versions.node,
       runtimeHash,
       sdkSha256,
-      caller,
+      caller: Object.freeze(caller.map((entry) => Object.freeze(entry))),
       inspectorUrl: inspector.url(),
     };
   }
@@ -504,14 +508,16 @@ function installZalouserFixture() {
           (url.pathname === "/api/social/profile/me-v2" && method === "GET"),
         "unexpected SDK request",
       );
+      const context = requestContext.getStore();
+      assert(context?.active, "SDK request has no active method-entry witness");
+      assert.equal(context.api, value, "SDK request belongs to another API instance");
+      assert.equal(context.method, method);
+      assert.equal(context.path, url.pathname);
       const headers = new Headers(
         init?.headers ?? (input instanceof Request ? input.headers : undefined),
       );
       headers.set("x-qa-token", token);
-      headers.set(
-        "x-qa-witness",
-        Buffer.from(JSON.stringify(witness("sdk-request", url.pathname))).toString("base64"),
-      );
+      headers.set("x-qa-witness", Buffer.from(JSON.stringify(context.witness)).toString("base64"));
       const target = new URL(url.pathname + url.search, baseUrl);
       return options.polyfill(input instanceof Request ? new Request(target, input) : target, {
         ...init,
@@ -551,6 +557,43 @@ function installZalouserFixture() {
     listener.start = () => queueMicrotask(() => listener.emit("connected"));
     listener.stop = () => listener.removeAllListeners();
     value.listener = listener;
+    // The SDK awaits cookie headers before transport. Capture the physical caller
+    // at method entry and retain it only for this API call's lifetime.
+    for (const [sdkMethod, method, requestPath] of [
+      ["fetchAccountInfo", "GET", "/api/social/profile/me-v2"],
+      ["sendMessage", "POST", "/api/message/sms"],
+    ]) {
+      const original = value[sdkMethod];
+      assert.equal(typeof original, "function");
+      /** @this {object} @param {...unknown} args */
+      value[sdkMethod] = function (...args) {
+        assert.equal(this, value, "SDK method belongs to another API instance");
+        const entry = Object.freeze({
+          ...witness("sdk-request", requestPath),
+          provenance: "sdk-method-entry",
+          sdkMethod,
+          method,
+        });
+        const context = {
+          api: value,
+          sdkMethod,
+          method,
+          path: requestPath,
+          witness: entry,
+          active: true,
+        };
+        return requestContext.run(context, () => {
+          try {
+            return Reflect.apply(original, this, args).finally(() => {
+              context.active = false;
+            });
+          } catch (error) {
+            context.active = false;
+            throw error;
+          }
+        });
+      };
+    }
     return value;
   }
   /** @param {string} phase */
@@ -558,7 +601,7 @@ function installZalouserFixture() {
     const response = await fetch(new URL("/witness", baseUrl), {
       method: "POST",
       headers: { "x-qa-token": token },
-      body: JSON.stringify(witness(phase)),
+      body: JSON.stringify({ ...witness(phase), sdkMethod: phase }),
       signal: AbortSignal.timeout(5_000),
     });
     assert.equal(response.status, 204);
