@@ -1123,7 +1123,11 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
+            mandatorySandbox === "exec"
+              ? "review the execution host setting"
+              : mandatorySandbox === "session"
+                ? "requires a sandbox"
+                : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }
