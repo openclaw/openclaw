@@ -165,6 +165,6 @@ it.each([
     selections: [],
   });
   expect(scope.resolve({ index: metadataSnapshot.index })?.includes("request-policy")).toBe(
-    Boolean(entry.hooks),
+    "hooks" in entry,
   );
 });
