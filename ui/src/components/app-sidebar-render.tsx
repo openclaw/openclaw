@@ -226,17 +226,16 @@ export function renderSidebarAgentCard(host: AppSidebarRenderHost): SolidJSX.Ele
 
 export function readSidebarBrandPresentation(host: AppSidebarRenderHost) {
   const config = host.sessionDataContext?.config.current;
-  const chip = host.activeChipAgent();
+  const { agent, identity } = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : {};
   const branding = host.sessionDataContext?.theme.branding ?? currentThemeBranding();
-  const agent = host.sidebarAgentsMode === "chip" ? chip.agent : undefined;
   return {
     agentId: agent?.id,
-    textAvatar: agent ? resolveAgentTextAvatar(agent, chip.identity) : undefined,
+    textAvatar: agent ? resolveAgentTextAvatar(agent, identity) : undefined,
     name: agent
-      ? normalizeAgentLabel(agent, chip.identity)
+      ? normalizeAgentLabel(agent, identity)
       : readSidebarNativeGateway(host)?.name.trim() || branding.brandName,
     avatar: agent
-      ? resolveAgentAvatarUrl(agent, chip.identity)
+      ? resolveAgentAvatarUrl(agent, identity)
       : (config?.assistantIdentity.avatar ?? null),
     icon: branding.brandIcon,
     iconUrl: branding.artwork?.icons?.[branding.brandIcon]?.url,

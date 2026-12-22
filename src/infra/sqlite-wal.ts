@@ -59,7 +59,7 @@ const DEFAULT_SQLITE_WAL_CHECKPOINT_TICK_MS = 10 * 1000;
 const MAX_SQLITE_WAL_CHECKPOINT_TICK_MS = 60 * 1000;
 const SLOW_SQLITE_WAL_CHECKPOINT_MS = 250;
 const DEFAULT_SQLITE_WAL_CHECKPOINT_INTERVAL_MS = 30 * 60 * 1000;
-export const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
+const DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES = 64 * 1024 * 1024;
 export const EMERGENCY_SQLITE_WAL_BYTES = DEFAULT_SQLITE_WAL_JOURNAL_SIZE_LIMIT_BYTES * 4;
 const GIB = 1024 ** 3;
 const MEDIUM_HOST_MEMORY_BYTES = 8 * GIB;
@@ -813,6 +813,10 @@ function configureSqliteWalMaintenanceInternal(
   };
 }
 
+export function setSqliteSynchronous(db: DatabaseSync, mode: "NORMAL"): void {
+  db.exec(`PRAGMA synchronous = ${mode};`);
+}
+
 export function configureSqliteConnectionPragmas(
   db: DatabaseSync,
   options: SqliteConnectionPragmaOptions = {},
@@ -824,7 +828,7 @@ export function configureSqliteConnectionPragmas(
   });
   try {
     if (synchronous) {
-      db.exec(`PRAGMA synchronous = ${synchronous};`);
+      setSqliteSynchronous(db, synchronous);
     }
     if (foreignKeys) {
       db.exec("PRAGMA foreign_keys = ON;");

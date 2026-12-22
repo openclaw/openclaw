@@ -13,10 +13,7 @@ import { prepareSkillReadResources } from "../../skills/runtime/skill-read-index
 import { hasAgentRosterProperty, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import { prepareInstalledSkillCatalog } from "../installed-skill-runtime.js";
 import type { SandboxContext } from "../sandbox/types.js";
-import {
-  resolveSessionSkillResourceCatalog,
-  resolveSessionSkillResourceSnapshot,
-} from "../session-placement-skill-resources.js";
+import { resolveSessionSkillResourceSnapshot } from "../session-placement-skill-resources.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import type { EmbeddedRunAttemptParams } from "./run/types.js";
 import { prepareRuntimeSkillEntries } from "./skills-prompt.js";
@@ -163,12 +160,11 @@ export async function preparePluginHarnessSkills(
 ) {
   const sandbox = params.sandbox;
   let skillsSnapshot = resolveSessionSkillResourceSnapshot(params.attempt.skillsSnapshot);
-  const delivered = resolveSessionSkillResourceCatalog(sandbox?.readOnlyResourceMounts);
-  let skillReferencePaths = delivered?.mounts.map((mount) => ({
+  let skillReferencePaths = sandbox?.readOnlyResourceMounts?.map((mount) => ({
     skillFile: path.join(mount.hostPath, "SKILL.md"),
     readPath: path.posix.join(mount.containerPath, "SKILL.md"),
   }));
-  if (sandbox?.enabled && !delivered && skillsSnapshot) {
+  if (sandbox?.enabled && !sandbox.readOnlyResourceMounts?.length && skillsSnapshot) {
     const prepared = await prepareEmbeddedSkills({
       ...params,
       applySkillEnvironment: false,

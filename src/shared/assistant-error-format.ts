@@ -95,6 +95,14 @@ export function resolveSettledProviderRefusalNotice(
 
 export const PROVIDER_CYBER_POLICY_ERROR_CODE = "cyber_policy";
 
+export function isPublicProviderFailureCode(code: unknown) {
+  return (
+    code === PROVIDER_CYBER_POLICY_ERROR_CODE ||
+    code === "item_conflict" ||
+    code === "persistent_chain_lost"
+  );
+}
+
 export function formatProviderCyberPolicyText(errorCode: unknown): string | undefined {
   return errorCode === PROVIDER_CYBER_POLICY_ERROR_CODE ? PROVIDER_CYBER_POLICY_NOTICE : undefined;
 }

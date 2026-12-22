@@ -14,6 +14,7 @@ export function attachRelayOwner(params: {
   ws: WebSocket;
   bridge: ExtensionRelayBridge;
   allowLegacyAuth: boolean;
+  versionedStatus: boolean;
   isCurrent: () => boolean;
 }): () => Promise<void> {
   const { ws, bridge } = params;
@@ -120,6 +121,9 @@ export function attachRelayOwner(params: {
             identity: bridge.identity,
             generation: bridge.extensionGeneration,
             allowLegacyAuth: params.allowLegacyAuth,
+            ...(params.versionedStatus && {
+              authVersion: 3,
+            }),
           };
         }
         case "capture": {

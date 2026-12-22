@@ -248,6 +248,10 @@ For embeddings, set `memory.search.provider` to `local` and
 `memory.search.local.modelPath` to your embedding GGUF's absolute path, then run
 `openclaw memory status --deep`. You do not need to run managed setup.
 
+For custom Linux CUDA builds with `--load-mode`, OpenClaw defaults to direct I/O
+for chat, OCR, and vision. Cold loads can be faster, but cached reloads may be slower.
+To opt out, set `load-mode = mmap` in the preset’s `[*]` section.
+
 ### Use another managed GGUF
 
 Add a model under `models.providers.llama-cpp.models`, select its `llama-cpp/<id>`

@@ -67,7 +67,7 @@ and the Apple silicon macOS Tauri build (macOS 26.2+), not Windows. Set
 `manifest.json` and runtime files together. `OPENCLAW_DESKTOP_RUNTIME=jit`
 switches back; release builds use JIT. See the
 [Linux app README](https://github.com/openclaw/openclaw/blob/main/apps/linux/README.md#select-jit-or-experimental-aot)
-and [Bun compatibility](/install/bun-compatibility).
+and [Bun](/install/bun).
 
 ### First-run setup
 
@@ -345,6 +345,13 @@ TimeoutStopSec=90
 
 Use `330` for the full drain at the cost of slower shutdowns. Then run
 `sudo systemctl daemon-reload`.
+
+### distrobox and Toolbx
+
+When a distrobox or Toolbx container shares the host's systemd user manager, a
+service installed inside it would run on the host. OpenClaw refuses a fresh install
+there without a wrapper;
+[run the Gateway or node in the container, or install on the host](/cli/gateway/service#inside-distrobox-or-toolbx) instead.
 
 ## Memory pressure and OOM kills
 

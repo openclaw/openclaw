@@ -13,6 +13,7 @@ import {
   GatewayPayloadLimitError,
   GatewayProtocolRequestError,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { type ChatReplyStage, setGatewayRequestTracer } from "../api/gateway-request-trace.ts";
 import { routeIdFromPath } from "../app-route-paths.ts";
 import { canCallGatewayMethod } from "../lib/gateway-methods.ts";
@@ -22,6 +23,7 @@ import {
   BROWSER_TELEMETRY_OFF_REASON,
 } from "./browser-telemetry.ts";
 import type { ApplicationGateway } from "./gateway.ts";
+import { CONTROL_UI_INTERACTIONS_METHOD } from "./interaction-timing.ts";
 
 type Tracer = ReturnType<OTELApi["trace"]["getTracer"]>;
 type Span = ReturnType<Tracer["startSpan"]>;
@@ -339,10 +341,7 @@ class GatewayRelayTransport extends BaseTransport {
             }
             return;
           }
-          if (
-            (error.details as { reason?: unknown } | undefined)?.reason ===
-            BROWSER_TELEMETRY_OFF_REASON
-          ) {
+          if (asOptionalRecord(error.details)?.reason === BROWSER_TELEMETRY_OFF_REASON) {
             this.disable();
             this.onTracingOff();
             return;
@@ -391,8 +390,8 @@ export function startBrowserTelemetry(params: {
       if (item.meta.page?.url) {
         item.meta.page = { ...item.meta.page, url: withoutUrlSecrets(item.meta.page.url) };
       }
-      const payload = item.payload as { trace?: unknown };
-      if (item.type !== TransportItemType.TRACE && !payload.trace) {
+      const payload = asOptionalRecord(item.payload);
+      if (item.type !== TransportItemType.TRACE && payload && !payload.trace) {
         const trace = interactions?.activeTraceContext();
         if (trace) {
           payload.trace = trace;
@@ -407,7 +406,12 @@ export function startBrowserTelemetry(params: {
   setGatewayRequestTracer({
     request: (method) => {
       const activeTracer = tracer();
-      if (!interactions || !activeTracer || method === BROWSER_TELEMETRY_EXPORT_METHOD) {
+      if (
+        !interactions ||
+        !activeTracer ||
+        method === BROWSER_TELEMETRY_EXPORT_METHOD ||
+        method === CONTROL_UI_INTERACTIONS_METHOD
+      ) {
         return undefined;
       }
       const interaction = interactions.claim();
