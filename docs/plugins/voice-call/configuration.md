@@ -138,8 +138,6 @@ that Region. See
 
 To clean the caller's audio on inbound realtime calls, see
 [Telnyx noise suppression](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression).
-This key first ships in OpenClaw 2026.12.18-beta.1. On 2026.12.15, omit
-`telnyx.noiseSuppression`. That release rejects the key.
 
 ### Twilio call recording
 

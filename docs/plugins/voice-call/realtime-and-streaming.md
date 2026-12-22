@@ -168,9 +168,8 @@ call event. Outbound calls configure their own callback.
 
 Telnyx can clean the caller's audio before the media stream carries it to the
 realtime model. It is off by default; set `telnyx.noiseSuppression` to `true`
-to turn it on. This key first ships in OpenClaw 2026.12.18-beta.1. On
-2026.12.15, leave `telnyx.noiseSuppression` unset. That release rejects the
-key.
+to turn it on. This key first ships in OpenClaw 2026.12.18-beta.1. On earlier
+releases, leave `telnyx.noiseSuppression` unset. Those releases reject the key.
 
 ```json5
 {
