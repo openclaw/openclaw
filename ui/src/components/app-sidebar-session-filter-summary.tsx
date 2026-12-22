@@ -1,6 +1,7 @@
 import { createMemo, lazy, Show } from "solid-js";
 import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
-import { t } from "../lib/reactive/i18n.ts";
+import { sessionParticipantIdentityKey } from "../lib/chat/sender-label.ts";
+import { getLocale, t } from "../lib/reactive/i18n.ts";
 import { SidebarPanelFilter } from "./app-sidebar-panel-headers.tsx";
 import { SidebarNewSessionAction } from "./app-sidebar-render.tsx";
 import type { SessionListHost } from "./app-sidebar-session-render-types.ts";
@@ -10,7 +11,7 @@ import { Icon } from "./solid/icon.tsx";
 import { InlineAlert } from "./solid/inline-alert.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
 
-const OwnerPicker = lazy(() => import("./sidebar-owner-picker.tsx"));
+const OwnerPicker = lazy(() => import("./solid/select-picker.tsx"), { export: "Picker" });
 
 function SidebarOwnerPicker(props: { host: SessionListHost }) {
   let openOnLoad = false;
@@ -30,10 +31,76 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           : ownerId()
             ? (owners().find((entry) => entry.id === ownerId())?.label ?? ownerId()!)
             : t("sessionsView.allOwners");
-  const selectedOwner = () =>
-    !props.host.sessionOwnerFilterPending && !props.host.sessionInvolvingMeFilterActive
-      ? owners().find((entry) => entry.id === ownerId())
-      : undefined;
+  const options = () => [
+    ...(props.host.sessionOwnerFilterPending
+      ? [{ value: "self", label: t("chat.sidebar.mySessions") }]
+      : []),
+    { value: "all", label: t("sessionsView.allOwners") },
+    { value: "involving-me", label: t("sessionsView.involvingMe") },
+    ...owners().map((entry) => ({
+      value: `owner:${entry.id}`,
+      label: entry.id === selfId() ? t("chat.sidebar.mySessions") : (entry.label ?? entry.id),
+    })),
+    ...(ownerId() && !owners().some((entry) => entry.id === ownerId())
+      ? [{ value: `owner:${ownerId()}`, label: label() }]
+      : []),
+  ];
+  const picker = createMemo(
+    () => {
+      const staticOwners = owners();
+      return {
+        keys: [
+          ownerId(),
+          selfId(),
+          props.host.sessionInvolvingMeFilterActive,
+          props.host.sessionOwnerFilterPending,
+          Boolean(props.host.sidebarSnapshot),
+          isMobileNavLayout(),
+          getLocale(),
+          ...staticOwners.flatMap((entry) => [
+            entry.id,
+            entry.label,
+            entry.avatarUrl,
+            entry.identity ? sessionParticipantIdentityKey(entry.identity) : null,
+          ]),
+        ],
+        params: {
+          id: "sidebar-session-owner-title",
+          class: "sidebar-session-owner-filter",
+          label: t("sessionsView.owners"),
+          value: props.host.sessionOwnerFilterPending
+            ? "self"
+            : props.host.sessionInvolvingMeFilterActive
+              ? "involving-me"
+              : ownerId()
+                ? `owner:${ownerId()}`
+                : "all",
+          disabled: Boolean(props.host.sidebarSnapshot),
+          searchable: "always" as const,
+          sheet: isMobileNavLayout(),
+          showOptionTooltips: false,
+          renderLeading: (option: { value: string }) => {
+            const owner = staticOwners.find((entry) => `owner:${entry.id}` === option.value);
+            return owner ? renderSessionOwnerAvatar(owner) : undefined;
+          },
+          options: options(),
+          onChange: (value: string) => {
+            if (value !== "self") {
+              props.host.setSessionOwnerFilter(
+                value.startsWith("owner:") ? value.slice("owner:".length) : null,
+                value === "involving-me",
+              );
+            }
+          },
+        },
+      };
+    },
+    {
+      equals: (previous, next) =>
+        previous.keys.length === next.keys.length &&
+        previous.keys.every((value, index) => value === next.keys[index]),
+    },
+  );
   return (
     <Show
       when={
@@ -49,14 +116,14 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
           <span
             class={[
               "sidebar-session-owner-filter",
-              { "picker-select--sheet": isMobileNavLayout() },
+              { "picker-select--sheet": picker().params.sheet },
             ]}
           >
             <button
               type="button"
               class="picker-select__trigger"
-              disabled={Boolean(props.host.sidebarSnapshot)}
-              aria-label={`${t("sessionsView.owners")}: ${label()}`}
+              disabled={picker().params.disabled}
+              aria-label={`${picker().params.label}: ${label()}`}
               aria-haspopup="listbox"
               aria-expanded="false"
               onClick={() => (openOnLoad = true)}
@@ -66,26 +133,21 @@ function SidebarOwnerPicker(props: { host: SessionListHost }) {
                 }
               }}
             >
-              <Show when={selectedOwner()}>
-                {(owner) => (
-                  <span class="picker-select__leading">{renderSessionOwnerAvatar(owner())}</span>
-                )}
+              <Show when={picker().params.renderLeading({ value: picker().params.value })}>
+                {(avatar) => <span class="picker-select__leading">{avatar()}</span>}
               </Show>
               <span class="picker-select__copy">
                 <span class="picker-select__label">{label()}</span>
               </span>
               <span class="picker-select__chevron" aria-hidden="true">
-                <Icon name={isMobileNavLayout() ? "chevronRight" : "chevronDown"} />
+                <Icon name={picker().params.sheet ? "chevronRight" : "chevronDown"} />
               </span>
             </button>
           </span>
         }
       >
         <OwnerPicker
-          host={props.host}
-          owners={owners()}
-          selfId={selfId()}
-          label={label()}
+          {...picker().params}
           focusRef={({ trigger }) => {
             if (openOnLoad) {
               openOnLoad = false;

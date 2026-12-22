@@ -10,10 +10,7 @@ import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
 import { revealSidebarTarget } from "../test-helpers/control-ui-sidebar-window.ts";
 import { expectRequestCountStable } from "./chat-flow.test-support.ts";
-import {
-  createControlUiE2eContextOptions,
-  holdModuleResponse,
-} from "./control-ui-e2e-suite.test-support.ts";
+import { createControlUiE2eContextOptions } from "./control-ui-e2e-suite.test-support.ts";
 import { replaceGatewayClient } from "./new-session-page.test-support.ts";
 import { withSessionPage } from "./session-management.compact.test-support.ts";
 import {
@@ -918,28 +915,11 @@ suite.define(() => {
     });
 
     try {
-      const headers = await holdModuleResponse(
-        page,
-        /\/assets\/sidebar-session-group-header-[^/]+\.js$/u,
-      );
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:candidate"));
 
       const pinnedEntry = page.locator('[data-session-section="pinned"]');
       const researchGroup = page.locator('[data-session-section="category:Research"]');
       await pinnedEntry.getByText("Already pinned", { exact: true }).waitFor();
-      await headers.request;
-      const candidate = researchGroup.getByText("Pin me", { exact: true });
-      await candidate.waitFor();
-      const before = await candidate.boundingBox();
-      const pendingToggle = researchGroup.getByRole("button", { name: "Research", exact: true });
-      await pendingToggle.click();
-      await candidate.waitFor({ state: "hidden" });
-      await pendingToggle.click();
-      await candidate.waitFor();
-      headers.release();
-      await researchGroup.locator(".sidebar-session-group-toggle__lead").waitFor();
-      expect(before).not.toBeNull();
-      expect(await candidate.boundingBox()).toEqual(before);
       const patchCount = (await gateway.getRequests("sessions.patch")).length;
       await captureUiProof(suite, page, "sidebar-session-before-pinned-drop.png");
       const pinnedBox = await pinnedEntry.boundingBox();

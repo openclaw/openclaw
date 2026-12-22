@@ -49,7 +49,7 @@ type SidebarRecord = {
     entries: string[];
     sections: {
       id: string;
-      rows: { key: string }[];
+      rows: { key: string; label: string }[];
       totalRowCount: number;
       visibleRowCount: number;
       collapsedVisibleRowCount: number;
@@ -111,6 +111,9 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
           continue;
         }
         const rows = other.rows.splice(index, 1);
+        for (let n = 2; n <= 20; n++) {
+          rows.push({ ...rows[0]!, key: `agent:main:cached-${n}`, label: `Cached chat ${n}` });
+        }
         other.totalRowCount--;
         other.visibleRowCount--;
         other.collapsedVisibleRowCount--;
@@ -118,9 +121,9 @@ async function snapshotStorage(operation: "check" | "legacy" | "coding" | Sideba
           ...other,
           id: "work",
           rows,
-          totalRowCount: 1,
+          totalRowCount: rows.length,
           visibleRowCount: 0,
-          collapsedVisibleRowCount: 1,
+          collapsedVisibleRowCount: 15,
         });
         model.collapsedSections.push("work");
         changed = true;
@@ -745,6 +748,13 @@ suite.define(() => {
             ),
           ).toEqual(["Message Observatory"]);
           expect(await page.locator(".chat-pane-cache__pane--active .skeleton").count()).toBe(0);
+          const other = sidebar.locator('[data-session-section="ungrouped"]');
+          const last = other.getByText("Cached chat 20", { exact: true });
+          expect(await last.count()).toBe(0);
+          await other.getByRole("button", { name: "Show more", exact: true }).click();
+          await last.waitFor();
+          await other.getByRole("button", { name: "Collapse", exact: true }).click();
+          await last.waitFor({ state: "detached" });
           expect(await gateway.getRequests("connect")).toEqual([]);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           await capture("warm-offline-before-socket.png");

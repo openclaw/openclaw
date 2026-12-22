@@ -41,14 +41,9 @@ import {
 } from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { sidebarPluginTabs } from "./app-sidebar-nav-menus.tsx";
-import {
-  NO_SIDEBAR_ROUTE_SELECTION,
-  sidebarRouteBelow,
-  type SidebarRouteSelection,
-} from "./app-sidebar-route-selection.ts";
+import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import { isSidebarSessionChild } from "./app-sidebar-session-parent.ts";
 import {
-  sidebarSessionPagination,
   SIDEBAR_SESSION_NO_ATTENTION,
   type SidebarRecentSession,
   type SidebarSessionStatusFilter,
@@ -263,27 +258,11 @@ export function buildSidebarSessionNavigationState(input: {
   };
 }
 
-export function restoreSnapshotNavigation(
-  model: SidebarSnapshotModel,
-  route: SidebarRouteSelection = NO_SIDEBAR_ROUTE_SELECTION,
-  limits?: ReadonlyMap<string, number>,
-) {
-  const sections = model.sections.map((section) => {
-    const rows = section.rows.map(restoreSnapshotSession);
-    if (section.id !== "ungrouped" || rows.length <= section.visibleRowCount) {
-      return { ...section, rows };
-    }
-    const { key } = sidebarSessionPagination(model.grouping ?? "category", section.id);
-    const visibleLimit = limits?.get(key) ?? section.visibleLimit;
-    const selected = rows.find(
-      (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
-    );
-    const page = rows.slice(0, visibleLimit);
-    if (selected && !page.includes(selected)) {
-      page[page.length - 1] = selected;
-    }
-    return { ...section, visibleLimit, visibleRowCount: page.length, rows: page };
-  });
+export function restoreSnapshotNavigation(model: SidebarSnapshotModel) {
+  const sections = model.sections.map((section) => ({
+    ...section,
+    rows: section.rows.map(restoreSnapshotSession),
+  }));
   const visibleRows = sections.flatMap((section) => section.rows);
   const pins = model.pinnedSessions.map(restoreSnapshotSession);
   const ownerScopedPinKeys = model.ownerId ? new Set(model.ownerScopedPinKeys) : null;
@@ -304,6 +283,33 @@ export function restoreSnapshotNavigation(
       pluginTabs: new Map(model.plugins.map((tab) => [tab.key, tab])),
     },
   };
+}
+
+export function pageSnapshotNavigation(
+  navigation: ReturnType<typeof restoreSnapshotNavigation>,
+  route: SidebarRouteSelection,
+  limit: number | undefined,
+  collapsed: boolean,
+) {
+  const other = navigation.sections.find((section) => section.id === "ungrouped");
+  if (!other || (other.renderHeader && collapsed)) {
+    return navigation;
+  }
+  const visibleLimit = limit ?? other.visibleLimit;
+  if (other.rows.length <= visibleLimit && other.visibleRowCount === other.rows.length) {
+    return navigation;
+  }
+  const rows = other.rows.slice(0, visibleLimit);
+  const selected = other.rows.find(
+    (row) => row.key === route.activeKey || sidebarRouteBelow(row, route),
+  );
+  if (selected && !rows.includes(selected)) {
+    rows[rows.length - 1] = selected;
+  }
+  const sections = navigation.sections.map((section) =>
+    section === other ? { ...other, rows, visibleLimit, visibleRowCount: rows.length } : section,
+  );
+  return { ...navigation, sections, visibleRows: sections.flatMap((section) => section.rows) };
 }
 
 export function buildReconciledSidebarZone(input: {

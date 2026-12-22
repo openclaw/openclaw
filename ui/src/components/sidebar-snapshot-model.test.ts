@@ -3,7 +3,10 @@ import { SIDEBAR_NAVIGATION_VIEWS } from "../app-navigation.ts";
 import { captureBootRoster } from "../lib/sessions/session-boot-roster.ts";
 import { sessionsResult } from "../lib/sessions/session-capability.test-support.ts";
 import { markSidebarRoute } from "./app-sidebar-route-selection.ts";
-import { restoreSnapshotNavigation } from "./app-sidebar-session-navigation-logic.ts";
+import {
+  pageSnapshotNavigation,
+  restoreSnapshotNavigation,
+} from "./app-sidebar-session-navigation-logic.ts";
 import { projectSidebarSession } from "./app-sidebar-session-navigation.test-support.ts";
 import type { SidebarInboxEntry } from "./sidebar-attention-entries.ts";
 import { inboxMention } from "./sidebar-inbox.test-support.ts";
@@ -417,15 +420,13 @@ it("restores a full page of cached work chats at the missing Other position", ()
     throw new Error("Missing restored sidebar");
   }
   const selected = "agent:main:19";
-  const page = restoreSnapshotNavigation(restored, markSidebarRoute(selected, selected)).sections[0]
-    ?.rows;
+  const nav = restoreSnapshotNavigation(restored);
+  const route = markSidebarRoute(selected, selected);
+  const page = pageSnapshotNavigation(nav, route, undefined, false).sections[0]?.rows;
   expect(page).toHaveLength(15);
   expect(page?.at(-1)?.key).toBe(selected);
-  const expanded = restoreSnapshotNavigation(
-    restored,
-    markSidebarRoute(selected, selected),
-    new Map([["category:ungrouped", 30]]),
-  );
+  expect(pageSnapshotNavigation(nav, route, undefined, true).sections[0]?.rows).toHaveLength(20);
+  const expanded = pageSnapshotNavigation(nav, route, 30, false);
   expect(expanded.sections[0]?.rows).toHaveLength(20);
   const roster = captureRoster([]);
   const reordered = parse({
