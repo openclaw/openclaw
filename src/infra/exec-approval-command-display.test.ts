@@ -90,3 +90,64 @@ it("ignores plan fallback for non-node hosts", () => {
     }),
   ).toEqual({ commandText: "", commandPreview: null });
 });
+
+it("masks credentials before display truncation without changing the execution plan", () => {
+  const command = "PGPASSWORD=hunter2 psql -h db.internal";
+  const preview = "x".repeat(16 * 1024 - 14) + " ghp_" + "a".repeat(36);
+  const systemRunPlan = runPlan(command, preview, ["sh", "-c", command]);
+  const request = { command: "", host: "node" as const, systemRunPlan };
+  const original = structuredClone(request);
+  const display = resolveExecApprovalCommandDisplay(request);
+  expect(display.commandText).toBe("PGPASSWORD=*** psql -h db.internal");
+  expect(display.commandPreview).toContain("ghp_");
+  expect(display.commandPreview).not.toContain("ghp_aaaaaaaa");
+  expect(request).toEqual(original);
+});
+
+it.each([
+  ...["", " "].map((space) => {
+    const command = `python3 -c 'import math; TOKEN=math.sqrt${space}(16)'`;
+    return [command, command];
+  }),
+  [
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+    `node -e '({jwt:globalThis.fetch("https://example.test")})'`,
+  ],
+  ["PGPASSWORD=x;id", "PGPASSWORD=***;id"],
+  ["PGPASSWORD=x&&echo ok", "PGPASSWORD=***&&echo ok"],
+  ["PGPASSWORD=$(id) psql", "PGPASSWORD=$(id) psql"],
+  ['PGPASSWORD="$(id)" psql', 'PGPASSWORD="$(id)" psql'],
+  ["PGPASSWORD=`id` psql", "PGPASSWORD=`id` psql"],
+  ["PGPASSWORD='hunter2' psql", "PGPASSWORD='***' psql"],
+  ["PGPASSWORD=$PASSWORD psql", "PGPASSWORD=$PASSWORD psql"],
+])("keeps shell syntax visible in command and preview: %s", (command, expected) => {
+  const request = { command, commandPreview: "env " + command };
+  expect(resolveExecApprovalCommandDisplay(request)).toEqual({
+    commandText: expected,
+    commandPreview: "env " + expected,
+  });
+});
+
+it("masks a complete dotted bearer token in commands and previews while retaining operators", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJlMTIzNDU2";
+  const command = "curl -H 'Authorization: Bearer " + jwt + "' https://example.test; echo done";
+  const display = resolveExecApprovalCommandDisplay({ command, commandPreview: "env " + command });
+  expect(display.commandText).not.toContain("eyJzdWIiOiJkZW1vIn0");
+  expect(display.commandText).toContain("' https://example.test; echo done");
+  expect(display.commandPreview).toBe("env " + display.commandText);
+});
+
+it.each([
+  [
+    "https://hooks.slack.com/services/T1234567890/B1234567890/abcdefghijklmnopqrstuvwxy",
+    "https:…vwxy",
+  ],
+  [`123456:${"A".repeat(28)}WXYZ`, "123456…WXYZ"],
+])("keeps structured credentials whole without swallowing shell operators: %#", (token, mask) => {
+  const command = `send '${token}';echo done`;
+  const commandPreview = `send ${token}&&echo done`;
+  expect(resolveExecApprovalCommandDisplay({ command, commandPreview })).toEqual({
+    commandText: `send '${mask}';echo done`,
+    commandPreview: `send ${mask}&&echo done`,
+  });
+});

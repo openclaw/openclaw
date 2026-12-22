@@ -15,6 +15,11 @@ import {
   mergeRedactionEdits,
   type RedactionEdit,
 } from "./redact-edit-composition.js";
+import {
+  FORM_BODY_KEY_OBFUSCATION_RE,
+  normalizeSensitiveKeyName,
+  hasEncodedOrInvisibleFormKey,
+} from "./redact-form-keys.js";
 import { isPlainRedactableObject, serializeRedactionRecord } from "./redact-json-tokens.js";
 import {
   redactJsonRecord,
@@ -92,12 +97,6 @@ let defaultResolvedPatterns: ResolvedRedactPattern[] | undefined;
 let consolePatterns: ResolvedRedactPattern[] | undefined;
 let warnedInvalidPatterns = false;
 
-const FORM_BODY_KEY_OBFUSCATION_RE = new RegExp(
-  String.raw`[${FORM_BODY_KEY_INVISIBLE_CHARS}+]`,
-  "gu",
-);
-const FORM_BODY_KEY_SEPARATOR_RE = /[\p{C}\p{Z}\u115F\u1160\u3164\uFFA0+]/gu;
-const FORM_BODY_PERCENT_ESCAPE_RE = /%[0-9A-Fa-f]{2}/u;
 const FORM_BODY_KEY = String.raw`[${FORM_BODY_KEY_INVISIBLE_CHARS}+]*(?:[A-Za-z_]|%[0-9A-Fa-f]{2})(?:[A-Za-z0-9_.-]|%[0-9A-Fa-f]{2}|[${FORM_BODY_KEY_INVISIBLE_CHARS}+])*`;
 const NEXT_FORM_PAIR_RE = new RegExp(String.raw`&${FORM_BODY_KEY}=`, "u");
 const FORM_BODY_VALUE = "[^&\\s<>]*";
@@ -279,28 +278,10 @@ function usesBuiltInRedactPatterns(value?: readonly RedactPattern[]): boolean {
   );
 }
 
-function normalizeSensitiveKeyName(value: string): string {
-  const stripped = value.replace(FORM_BODY_KEY_SEPARATOR_RE, "");
-  try {
-    return decodeURIComponent(stripped)
-      .replace(FORM_BODY_KEY_SEPARATOR_RE, "")
-      .toLowerCase()
-      .replaceAll("-", "_");
-  } catch {
-    return stripped.toLowerCase().replaceAll("-", "_");
-  }
-}
-
 function isSensitiveBodyKey(key: string): boolean {
   return (
     isSensitiveUrlQueryParamName(key) ||
     backendPatterns.bodySecretKeys.has(normalizeSensitiveKeyName(key))
-  );
-}
-
-function hasEncodedOrInvisibleFormKey(key: string): boolean {
-  return (
-    FORM_BODY_PERCENT_ESCAPE_RE.test(key) || key.replace(FORM_BODY_KEY_OBFUSCATION_RE, "") !== key
   );
 }
 
@@ -483,6 +464,20 @@ function usesBoundedScan(pattern: ResolvedRedactPattern): pattern is RegExp {
     !builtInResolvedPatterns.has(pattern) &&
     !chunkUnsafePatterns.has(pattern)
   );
+}
+
+let vendorTokenPatterns: ResolvedRedactPattern[] | undefined;
+
+// Approval displays must not interpret code as structured log fields. Compile
+// only vendor patterns, without the config parser's fallback to default rules.
+export function redactVendorTokens(text: string): string {
+  if (!couldMatchVendorRedactPatterns(text)) {
+    return text;
+  }
+  vendorTokenPatterns ??= VENDOR_TOKEN_REDACT_PATTERNS.map(parsePattern).filter(
+    (pattern): pattern is ResolvedRedactPattern => pattern !== null,
+  );
+  return applyRedactionEdits(text, collectTextPatternEdits(text, vendorTokenPatterns));
 }
 
 export function redactText(
