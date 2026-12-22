@@ -25,6 +25,7 @@ import {
 import { resolveExternalCliAuthScopeFromConfig } from "./auth-profiles/external-cli-scope.js";
 import { materializePreparedPersonalAuthProfile } from "./auth-profiles/personal-profiles.js";
 import { resolveAuthStoreReadOnlyValidUntil } from "./auth-profiles/read-only-availability.js";
+import { hasRejectedSetupSignIn } from "./auth-profiles/usage-state.js";
 import { listCliRuntimeModelBackendBindings } from "./cli-backends.js";
 import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { buildAgentHarnessSupportContext } from "./harness/support.js";
@@ -423,13 +424,17 @@ export function createModelCatalogDecisions(params: ModelCatalogDecisionParams) 
       isUnlistedWildcardCliModel(provider, identity?.id ?? entry.id)
         ? { ...resolved, availability: false }
         : resolved;
-    const evaluation: ModelAuthAvailabilityEvaluation = providerOutcomes.some(
-      (outcome) =>
-        outcome.status === "auth-rejected" &&
-        outcome.rejectionScope !== "catalog" &&
-        normalizeProviderId(outcome.provider) === provider &&
-        (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
-    )
+    const rejected =
+      (resolved.selectedProfileId &&
+        hasRejectedSetupSignIn(authStore, resolved.selectedProfileId)) ||
+      providerOutcomes.some(
+        (outcome) =>
+          outcome.status === "auth-rejected" &&
+          outcome.rejectionScope !== "catalog" &&
+          normalizeProviderId(outcome.provider) === provider &&
+          (outcome.profileId === undefined || outcome.profileId === resolved.selectedProfileId),
+      );
+    const evaluation: ModelAuthAvailabilityEvaluation = rejected
       ? {
           ...resolved,
           availability: false,
