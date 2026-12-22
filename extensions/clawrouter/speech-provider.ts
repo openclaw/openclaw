@@ -21,6 +21,10 @@ const VOICES = OPENAI_TTS_VOICES;
 const GRADIUM_FORMATS = new Set(["wav", "opus"]);
 const FORMATS = new Set(["mp3", "opus", "aac", "flac", "wav", "pcm"]);
 
+function readModel(primary: unknown, alias: unknown) {
+  return normalizeOptionalString(primary) ?? normalizeOptionalString(alias);
+}
+
 function readVoice(raw: Record<string, unknown>) {
   return [raw.speakerVoice, raw.speakerVoiceId, raw.voice, raw.voiceId]
     .map(normalizeOptionalString)
@@ -44,8 +48,7 @@ function readConfig(raw: Record<string, unknown>, path: string) {
     apiKey: normalizeResolvedSecretInputString({ value: raw.apiKey, path: path + ".apiKey" }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
     model:
-      normalizeOptionalString(raw.model ?? raw.modelId) ??
-      (upstreamProvider === "gradium" ? undefined : MODEL),
+      readModel(raw.model, raw.modelId) ?? (upstreamProvider === "gradium" ? undefined : MODEL),
     voice: readVoice(raw) ?? (upstreamProvider === "gradium" ? DEFAULT_GRADIUM_VOICE_ID : "alloy"),
     speed: raw.speed,
     instructions: normalizeOptionalString(raw.instructions),
@@ -153,7 +156,7 @@ export function buildClawRouterSpeechProvider(
     const overrides = req.providerOverrides ?? {};
     const config = {
       ...base,
-      model: normalizeOptionalString(overrides.model ?? overrides.modelId) ?? base.model,
+      model: readModel(overrides.model, overrides.modelId) ?? base.model,
       voice: readVoice(overrides) ?? base.voice,
       speed: overrides.speed ?? base.speed,
     };
@@ -344,7 +347,8 @@ export function buildClawRouterSpeechProvider(
         {
           ...inherited,
           ...talkProviderConfig,
-          model: talkProviderConfig.modelId ?? talkProviderConfig.model ?? inherited.model,
+          upstreamProvider: upstreamProvider ?? inherited.upstreamProvider,
+          model: readModel(talkProviderConfig.modelId, talkProviderConfig.model) ?? inherited.model,
           voice: readVoice(talkProviderConfig) ?? inherited.voice,
         },
         "talk.providers.clawrouter",
