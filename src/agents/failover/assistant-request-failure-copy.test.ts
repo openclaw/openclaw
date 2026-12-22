@@ -112,15 +112,20 @@ describe("renderAssistantRequestFailureCopy", () => {
       }
     },
   );
-  it.each(["invalid_api_key", "api_key_expired"])(
-    "preserves specific provider code %s over a gateway-like body and raw message",
-    (code) => {
-      const body = JSON.stringify({ error: "no_service", message: "Provider rejected the key" });
+  it.each([
+    ["invalid_api_key", { code: "invalid_api_key" }],
+    ["api_key_expired", { code: "api_key_expired" }],
+    ["invalid_api_key", { code: "ERR_BAD_REQUEST", cause: { code: "invalid_api_key" } }],
+    ["api_key_expired", { code: "ERR_BAD_RESPONSE", error: { code: "api_key_expired" } }],
+  ] as const)(
+    "preserves specific provider code %s from %j over gateway-like diagnostics",
+    (code, fields) => {
+      const errorBody = { error: "no_service", message: "Provider rejected the key" };
       const projection = projectProviderError({
         status: 401,
-        code,
-        message: `401 ${body}`,
-        errorBody: JSON.parse(body),
+        ...fields,
+        message: "401 " + JSON.stringify(errorBody),
+        errorBody,
       });
       expect(projection.errorCode).toBe(code);
       for (const text of copies(makeAssistant(projection))) {

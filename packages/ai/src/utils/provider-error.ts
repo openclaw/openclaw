@@ -54,16 +54,12 @@ function isGenericTransportCode(code: string | undefined): boolean {
 }
 
 function specificDiagnosticCode(record?: Record<string, unknown>) {
-  if (!record) {
-    return undefined;
-  }
   const code = readProviderErrorField(record, "code");
-  const nested = readProviderErrorField(asOptionalRecord(record.error), "code");
-  return !isGenericTransportCode(code)
-    ? code
-    : !isGenericTransportCode(nested)
-      ? nested
-      : undefined;
+  if (!isGenericTransportCode(code)) {
+    return code;
+  }
+  const nested = readProviderErrorField(asOptionalRecord(record?.error), "code");
+  return isGenericTransportCode(nested) ? undefined : nested;
 }
 
 function readGatewayMessage(message?: string) {
@@ -86,7 +82,7 @@ function readGatewayMessage(message?: string) {
   return safeParseJsonRecord(message.slice(start));
 }
 
-function readCauseCode(error: Record<string, unknown>): string | undefined {
+function readCauseCode(error: Record<string, unknown>, specificOnly = false): string | undefined {
   const seen = new Set<Record<string, unknown>>();
   for (
     let cause = asOptionalRecord(error.cause);
@@ -95,7 +91,7 @@ function readCauseCode(error: Record<string, unknown>): string | undefined {
   ) {
     seen.add(cause);
     const code = readProviderErrorField(cause, "code");
-    if (code) {
+    if (code && (!specificOnly || !isGenericTransportCode(code))) {
       return code;
     }
   }
@@ -169,13 +165,17 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal): ProviderError
     const message = readGatewayMessage(originalMessage);
     const label = record?.error ?? message?.error;
     if (label === "not_in_session" || label === "credential_not_found" || label === "no_service") {
-      const conflict = specificDiagnosticCode(record) ?? specificDiagnosticCode(message);
+      const wrapped =
+        specificDiagnosticCode(error) ??
+        specificDiagnosticCode(nestedError) ??
+        (error?.cause ? readCauseCode(error, true) : undefined);
+      const conflict = wrapped ?? specificDiagnosticCode(record) ?? specificDiagnosticCode(message);
       if (!conflict) {
         errorCode =
           label === "not_in_session"
             ? "gateway_provider_not_in_session"
             : "gateway_credential_missing";
-      } else if (record && message) {
+      } else if (wrapped || (record && message)) {
         errorCode =
           conflict === "invalid_api_key" || conflict === "api_key_expired"
             ? conflict
