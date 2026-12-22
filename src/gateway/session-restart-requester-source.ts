@@ -2,7 +2,7 @@ import { getSessionOperationClaim } from "../sessions/session-controller.backgro
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import { readReplyOperationPermissionCeiling } from "../sessions/session-controller.message-injection.js";
 import type { QueuedOperatorRecoverySource } from "./operator-run-recovery-source.codec.js";
-import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
 export function captureSessionRestartOperatorSource(
   operation: ReplyOperation | undefined,
@@ -13,8 +13,8 @@ export function captureSessionRestartOperatorSource(
   try {
     // A run started by a restricted session resumes under that session's ceiling.
     const permissionCeiling = readReplyOperationPermissionCeiling(operation);
-    const capture = (authority: Parameters<typeof captureQueuedOperatorRecoverySource>[0]) => {
-      const source: QueuedOperatorRecoverySource = captureQueuedOperatorRecoverySource(
+    const capture = (authority: Parameters<typeof captureOrdinaryOperatorRecoverySource>[0]) => {
+      const source: QueuedOperatorRecoverySource = captureOrdinaryOperatorRecoverySource(
         authority,
       ) ?? { kind: "unavailable", reason: "no-source" };
       return permissionCeiling ? { ...source, permissionCeiling } : source;

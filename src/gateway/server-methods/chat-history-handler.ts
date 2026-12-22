@@ -41,6 +41,7 @@ import {
   getMaxChatHistoryMessagesBytes,
   reportOmittedChatHistory,
 } from "../chat-history-budget.js";
+import { createChatHistoryReset } from "../chat-history-diagnostics.js";
 import {
   decodeChatHistoryPageCursor,
   resolveChatHistorySelectorError,
@@ -480,7 +481,7 @@ export async function handleChatHistoryRequest({
       if (deltaCursor !== undefined) {
         return async () => {
           if (!supportsDelta) {
-            respond(true, { kind: "reset" });
+            respond(true, createChatHistoryReset("unsupported"));
             return undefined;
           }
           const sessionSnapshot = buildGatewaySessionSnapshot({

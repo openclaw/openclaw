@@ -31,6 +31,20 @@ You can use it in two modes:
   Interactions service (`deep-research-preview-04-2026`) when you explicitly
   enable it with a pinned Google API-key profile.
 
+In Claude CLI chats, portable research keeps your selected or automatically
+detected search provider. If neither is available, it can use Claude's native
+search.
+Turning off web search also stops new searches in resumed jobs. OpenClaw
+fetches pages separately to check the evidence.
+
+To research only the links you provide, ask the agent to use those links
+without searching the web. For tool calls, set `sources.web` to `false`
+and put the links in `sources.urls`.
+
+Each query Deep Research sends to a search provider uses one search slot.
+Claude may perform several lookups for that query. The model-call budget
+covers planning, extraction, and review.
+
 ## How to use it
 
 Because Deep Research is enabled by default, just ask your agent in chat when
@@ -136,8 +150,9 @@ session's normal tool policy.
 Use `sources.allowDomains` / `denyDomains` to select accepted evidence.
 Denied domains take precedence. These are evidence filters, not a network
 firewall: search and redirect transports retain their own network policies.
-Duplicate source text counts once. The retained corpus is limited to 60,000
-UTF-8 bytes; omitted or unreadable material is reported as a gap.
+Deep Research counts identical text or links that lead to the same final URL
+as one source. Each fetch still counts toward the budget. Deep Research keeps
+up to 60,000 UTF-8 bytes and reports omitted or unreadable material as a gap.
 
 Supply `sources.documents: [{ "title": "...", "text": "..." }]` for local-text
 research. Documents disable public search by default; explicitly set

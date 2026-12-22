@@ -161,7 +161,7 @@ Auth is required by default, and non-loopback binds always need it: a shared tok
 - Browser-origin WebSocket attempts are always rate-limited, without the loopback exemption. On loopback, lockouts are separate per `Origin`.
 - `OPENCLAW_HANDSHAKE_TIMEOUT_MS` overrides the pre-auth WebSocket handshake timeout.
 
-Access denials include an `accessCause` in handshake error details and an `[access-cause=...]` marker in WebSocket 4001 reasons and logs. The Control UI stops reconnecting for inactive records, revoked grants, and invalidated profiles; choose **Connect** after an administrator restores access. It retries `policy-unavailable`, `policy-set-changed`, and `plugin-lifetime-retired` after at least 30 seconds.
+Operator-access denials include `accessCause` in handshake details. WebSocket 4001 reasons and logs include `[access-cause=...]`. Inactive records, revoked grants and invalidated profiles stop retries. After access returns, select **Connect**. Control UI retries `policy-unavailable`, `policy-set-changed` and `plugin-lifetime-retired` after at least 30 seconds.
 
 Auth mode changes need a Gateway restart. See [Config hot reload](/gateway/configuration/hot-reload#gateway-access-and-credentials) for what applies live.
 

@@ -584,6 +584,11 @@ it.each([false, true])(
     await vi.waitFor(() => expect(toggle()).not.toBeNull());
     toggle()!.click();
     await vi.waitFor(() => expect(childRow(sibling.key)).not.toBeNull());
+    if (!lateFailure) {
+      // Collapsed, the failure renders under the row instead of inside its child list.
+      toggle()!.click();
+      await vi.waitFor(() => expect(childRow(sibling.key)).toBeNull());
+    }
     const query = involvedChildQuery(parent);
     await selectFilter(sidebar, "involving-me");
     await vi.waitFor(() => expect(sessions.sessions.listSnapshot(query).loading).toBe(true));
@@ -601,6 +606,21 @@ it.each([false, true])(
     if (!lateFailure) {
       expect(childRow(child.key)).toBeNull();
       expect(childRow(sibling.key)).toBeNull();
+      // The failure stays one line, aligned with its chat's name.
+      sidebar.style.cssText = "display: block; width: 320px";
+      const rect = (selector: string) =>
+        expectDefined(
+          sidebar.querySelector(`${pins} ${selector}`),
+          selector,
+        ).getBoundingClientRect();
+      const error = `[data-child-session-error="${parent}"]`;
+      const row = `[data-session-key="${parent}"]`;
+      const message = rect(`${error} .callout__content`);
+      expect(rect(error).height).toBeLessThanOrEqual(rect(row).height);
+      expect(retry()!.getBoundingClientRect().top).toBeLessThan(message.bottom);
+      expect(
+        Math.abs(message.left - rect(`${row} .sidebar-recent-session__name`).left),
+      ).toBeLessThanOrEqual(2);
       // Retry names its chat and recovers without leaving Involving me.
       expect(retry()!.getAttribute("aria-label")).toMatch(/^Retry: ./);
       filtered = Promise.withResolvers<SessionsListResult>();

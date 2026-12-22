@@ -114,7 +114,7 @@ export function createShellCallAdmission(
         resolveFollowupReplyDeliveryKey,
         resolveFollowupAuthorizationKey,
       },
-      { captureQueuedOperatorRecoverySource },
+      { captureOrdinaryOperatorRecoverySource },
     ] = await Promise.all([
       import("../../../auto-reply/reply/queue/delivery-context.js"),
       import("../../../gateway/operator-run-recovery-source.js"),
@@ -139,7 +139,7 @@ export function createShellCallAdmission(
       accountId: source.originatingAccountId,
       threadId: source.originatingThreadId,
       replyToId: restart ? restart.replyToId : resolveFollowupReplyAnchor(source),
-      operatorSource: captureQueuedOperatorRecoverySource(
+      operatorSource: captureOrdinaryOperatorRecoverySource(
         readRunOperatorAuthority({ admittedRunContext }),
       ),
     };

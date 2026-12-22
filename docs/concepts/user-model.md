@@ -87,7 +87,7 @@ logins edit the shared owner's file.
 - Remotely hosted agent workspaces report an error instead of saving.
 - On disk, the file is `users/<canonical-profile-id>/USER.md` in the **agent workspace**, not the task's Git worktree. Symlinks are not accepted.
 
-**Which file loads.** OpenClaw loads the shared `USER.md` first, then **one personal file**: the assigned human owner's, otherwise the authenticated human creator's. The personal file overrides conflicting shared preferences, not project rules or security policy. Messages from other participants do not change the selection. Reassigning the session changes it on the next new turn.
+**Which file loads.** OpenClaw loads shared `USER.md`, then the assigned human owner’s file or, if there is no human owner, the authenticated human creator’s. Personal preferences override shared preferences only. Project rules and security policy stand. Other senders cannot change selection. Reassignment applies next turn.
 
 | Session or runtime                                                                                                    | Personal file                                                                                                                                         |
 | --------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -122,7 +122,7 @@ A display name or avatar is not proof of identity or authority. In authenticated
 
 ### The shared owner profile
 
-A single-user Gateway gives unidentified operator connections one local owner profile, shared across devices and labeled **Shared owner**. It has no email, cannot be merged with a personal profile, and cannot be assigned an operator role. When `gateway.roles` is configured, only token or password connections receive it.
+Unidentified single-user Gateway operators share a cross-device **Shared owner** profile without email. It cannot merge with personal profiles or receive operator roles. With `gateway.roles`, only token or password connections qualify.
 
 If an older build merged the owner profile into a person, connections stay unidentified and log a repair hint. Run `openclaw doctor --fix`, then reconnect. On macOS, the owner without an avatar uses the host account's picture; restart the Gateway after changing it.
 
@@ -140,7 +140,7 @@ With [Enterprise browser delegation](/gateway/trusted-proxy-auth#enterprise-brow
 
 Public GitHub lookups use `gateway.controlUi.github.token`, or `GH_TOKEN` / `GITHUB_TOKEN`, to avoid the anonymous API quota.
 
-When [operator roles](/gateway/operator-scopes#named-operator-roles) are configured, verification completes before the connection is admitted. If it is unavailable, the connection returns a retryable profile-verification error. During a GitHub outage, existing verified profiles keep working; first-time users must wait. On rate limits, requests pause until GitHub's deadline; ask an administrator to check the service credential if the problem continues.
+[Operator roles](/gateway/operator-scopes#named-operator-roles) require verification before admission. Unavailable verification returns a retryable error. GitHub outages block first-time users while verified profiles continue working. Requests pause until GitHub’s rate-limit deadline. For persistent limits, ask an administrator to check the service credential.
 
 ### Git co-author credit
 
@@ -250,7 +250,7 @@ A linked person can:
 - Act with their role's permissions.
 
 <Warning>
-Every linked sender whose effective role includes `operator.admin` automatically receives channel-owner authority. Without configured operator roles, a matching administrative `gateway.auth.identityScopes` grant has the same effect. Removing the link, demoting the person, or removing the role's admin scope revokes it. Explicit `commands.ownerAllowFrom` entries are independent. See [Operator scopes](/gateway/operator-scopes).
+Linked senders with effective `operator.admin` gain channel-owner authority. Without operator roles, an administrative `gateway.auth.identityScopes` grant suffices. Unlinking, demotion or removing admin scope revokes this authority. Explicit `commands.ownerAllowFrom` entries remain independent. See [Operator scopes](/gateway/operator-scopes).
 </Warning>
 
 Channel policies and command allowlists still apply. Linking does not merge people, assign session ownership, or change session visibility. A managed update keeps the grant it started with; see [Restart handoff](/cli/update/how-updates-run#restart-handoff). Downgrading disables recognition of these links without deleting them.

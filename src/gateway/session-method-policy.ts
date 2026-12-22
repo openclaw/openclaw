@@ -116,6 +116,12 @@ const SESSION_TARGET_POLICY_BY_METHOD = new Map<string, SessionTargetPolicy>([
   ["plugin.approval.resolve", { approval: true }],
 ]);
 
+const GITHUB_PUBLICATION_READ_METHODS = new Set([
+  "sessions.github.options",
+  "sessions.github.readiness",
+  "sessions.github.status",
+]);
+
 const DIRECT_SESSION_READ_METHODS = new Set([
   "talk.catalog",
   "board.get",
@@ -138,9 +144,7 @@ const DIRECT_SESSION_READ_METHODS = new Set([
   "sessions.files.preview.release",
   "sessions.files.list",
   "sessions.files.reveal",
-  "sessions.github.options",
-  "sessions.github.readiness",
-  "sessions.github.status",
+  ...GITHUB_PUBLICATION_READ_METHODS,
   "sessions.messages.unsubscribe",
   "sessions.setInvolvement",
   "talk.voice.get",
@@ -172,6 +176,10 @@ export function isSessionTargetMethod(method: string): boolean {
     DIRECT_SESSION_READ_METHODS.has(method) ||
     INDIRECT_SESSION_READ_METHODS.has(method)
   );
+}
+
+export function isGitHubPublicationReadMethod(method: string): boolean {
+  return GITHUB_PUBLICATION_READ_METHODS.has(method);
 }
 
 export function isDirectSessionReadMethod(method: string): boolean {
