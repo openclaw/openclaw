@@ -55,27 +55,20 @@ describe("LINE carousel fallback delivery", () => {
   it.each(["", "After"])(
     "quotes the direct carousel fallback once when the following text is %j",
     async (text) => {
-      const { pushMessageLine, pushTemplateMessage } = createOutboundRuntime();
+      const { pushMessagesLine, pushTemplateMessage } = createOutboundRuntime();
       recordQuote("Ucarousel", "m-carousel", "q-carousel");
 
       await sendCarousel("line:user:Ucarousel", text, undefined, "m-carousel");
 
       expect(pushTemplateMessage).not.toHaveBeenCalled();
-      expect(pushMessageLine).toHaveBeenNthCalledWith(
-        1,
+      expect(pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
         "line:user:Ucarousel",
-        fallbackText,
-        expect.objectContaining({ quoteToken: "q-carousel" }),
+        [
+          { type: "text", text: fallbackText, quoteToken: "q-carousel" },
+          ...(text ? [{ type: "text", text }] : []),
+        ],
+        expect.any(Object),
       );
-      expect(pushMessageLine).toHaveBeenCalledTimes(text ? 2 : 1);
-      if (text) {
-        expect(pushMessageLine).toHaveBeenNthCalledWith(
-          2,
-          "line:user:Ucarousel",
-          text,
-          expect.not.objectContaining({ quoteToken: expect.anything() }),
-        );
-      }
     },
   );
 

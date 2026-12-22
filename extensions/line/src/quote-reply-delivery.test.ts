@@ -2,7 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { chunkMarkdownText } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, it, vi } from "vitest";
 import type { ReplyPayload } from "../api.js";
-import { createDeps } from "./auto-reply-delivery.test-helpers.js";
+import { createDeps, createQuickReply } from "./auto-reply-delivery.test-helpers.js";
 import { createRuntime } from "./channel.sendPayload.test-support.js";
 import { deliver } from "./delivery.test-support.js";
 import { lineMessageAdapter, lineOutboundAdapter } from "./outbound.js";
@@ -68,51 +68,62 @@ it("quotes only the first chunk through the text message adapter", async () => {
   const { context, mocks } = pushReply("push");
   mocks.chunkMarkdownText.mockImplementation((text: string) => text.split("|"));
   await lineMessageAdapter.send!.text!({ ...context, text: "first|second" });
-  expect(mocks.pushMessageLine.mock.calls.map((args) => [args[1], args[2].quoteToken])).toEqual([
-    ["first", "token-push"],
-    ["second", undefined],
-  ]);
+  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+    context.to,
+    [
+      { type: "text", text: "first", quoteToken: "token-push" },
+      { type: "text", text: "second" },
+    ],
+    expect.any(Object),
+  );
 });
 
 it("quotes the text that carries quick replies", async () => {
-  const { send, mocks } = pushReply("quick");
+  const { send, mocks, context } = pushReply("quick");
   await send({ text: "pick one", channelData: { line: { quickReplies: ["Yes", "No"] } } });
-  expect(mocks.pushTextMessageWithQuickReplies).toHaveBeenCalledWith(
-    "line:group:Cquick",
-    "pick one",
-    ["Yes", "No"],
-    expect.objectContaining({ quoteToken: "token-quick" }),
+  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+    context.to,
+    [
+      {
+        type: "text",
+        text: "pick one",
+        quickReply: createQuickReply("Yes", "No"),
+        quoteToken: "token-quick",
+      },
+    ],
+    expect.any(Object),
   );
 });
 
 it("quotes a media caption but never its image", async () => {
   const { context, mocks } = pushReply("media");
-  const mediaUrl = "https://example.com/image.jpg";
+  const mediaUrl = "https://93.184.216.34/image.jpg";
   await lineMessageAdapter.send!.media!({ ...context, text: "here you go", mediaUrl });
-  expect(
-    mocks.pushMessageLine.mock.calls.map(([, text, options]) => [
-      text,
-      options.mediaUrl,
-      options.quoteToken,
-    ]),
-  ).toEqual([
-    ["here you go", undefined, "token-media"],
-    ["", mediaUrl, undefined],
-  ]);
-  expect(expectDefined(mocks.pushMessageLine.mock.calls[1], "media push")[2]).not.toHaveProperty(
-    "quoteToken",
+  expect(mocks.pushMessagesLine).toHaveBeenCalledExactlyOnceWith(
+    context.to,
+    [
+      { type: "text", text: "here you go", quoteToken: "token-media" },
+      { type: "image", originalContentUrl: mediaUrl, previewImageUrl: mediaUrl },
+    ],
+    expect.any(Object),
   );
 });
 
-it("quotes text after a leading non-quotable card", async () => {
+it.each([1, 5])("quotes text once after %i non-quotable cards", async (count) => {
   const { send, mocks } = pushReply("ordered");
   mocks.resolveTextChunkLimit.mockReturnValue(5000);
-  mocks.chunkMarkdownText.mockImplementation((text: string) => chunkMarkdownText(text, 5000));
-  await send({ text: "```js\nfirst()\n```\n\nAfter the card" });
-  expect(mocks.pushFlexMessage).toHaveBeenCalledOnce();
-  expect(mocks.pushMessageLine).toHaveBeenCalledWith(
-    "line:group:Cordered",
-    "After the card",
-    expect.objectContaining({ quoteToken: "token-ordered" }),
-  );
+  mocks.chunkMarkdownText.mockImplementation(chunkMarkdownText);
+  const cards = Array(count).fill("```js\nfirst()\n```");
+  await send({ text: [...cards, "After the card"].join("\n\n") });
+  const batches = mocks.pushMessagesLine.mock.calls.map(([, batch]) => batch);
+  expect(batches.map((batch) => batch.length)).toEqual(count === 1 ? [2] : [5, 1]);
+  const messages = batches.flat();
+  expect(
+    messages.slice(0, -1).every((message) => message.type === "flex" && !("quoteToken" in message)),
+  ).toBe(true);
+  expect(messages.at(-1)).toEqual({
+    type: "text",
+    text: "After the card",
+    quoteToken: "token-ordered",
+  });
 });

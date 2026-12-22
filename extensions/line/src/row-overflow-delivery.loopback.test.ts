@@ -476,6 +476,26 @@ it("delivers every line of an oversized code block through the production outbou
   expect(allMessages.some((message) => message.altText === "Code")).toBe(false);
 });
 
+it("pushes a card, caption and image in one request with all three provider IDs", async () => {
+  const result = await sendPayload("Ubatch", "Caption", {
+    channelData: { line: { flexMessage: { altText: "Card", contents: { type: "bubble" } } } },
+    mediaUrl: "https://example.com/image.jpg",
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]).toMatchObject({
+    path: "/v2/bot/message/push",
+    body: {
+      to: "Ubatch",
+      messages: [
+        { type: "flex", altText: "Card" },
+        { type: "text", text: "Caption" },
+        { type: "image", originalContentUrl: "https://example.com/image.jpg" },
+      ],
+    },
+  });
+  expect(result.receipt?.platformMessageIds).toEqual(["loopback-0", "loopback-1", "loopback-2"]);
+});
+
 it("keeps rendered-code quick replies on final media on the actual LINE HTTP wire", async () => {
   const markdown = "```js\nfirst()\n```";
 

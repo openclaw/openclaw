@@ -1,3 +1,4 @@
+import { expectDefined } from "@openclaw/normalization-core";
 import { createMessageReceiptFromOutboundResults } from "openclaw/plugin-sdk/channel-outbound";
 import { afterEach, type MockInstance, vi } from "vitest";
 import type { PluginRuntime } from "../api.js";
@@ -12,20 +13,25 @@ afterEach(() => {
   }
 });
 
-export function lineResult(messageId: string, chatId = "c1") {
+export function lineResult(messageId: string, chatId = "c1", ids = [messageId]) {
   return {
     messageId,
     chatId,
     receipt: createMessageReceiptFromOutboundResults({
-      results: [
-        { channel: "line", messageId, chatId, conversationId: chatId, meta: { messageCount: 1 } },
-      ],
+      results: ids.map((id) => ({
+        channel: "line",
+        messageId: id,
+        chatId,
+        conversationId: chatId,
+        meta: { messageCount: ids.length },
+      })),
       kind: "text",
     }),
   };
 }
 
 export function createRuntime() {
+  let nextId = 1;
   const mocks = {
     pushMessageLine: vi
       .spyOn(send, "pushMessageLine")
@@ -34,7 +40,10 @@ export function createRuntime() {
       ),
     pushMessagesLine: vi
       .spyOn(send, "pushMessagesLine")
-      .mockImplementation(async () => lineResult("m-batch")),
+      .mockImplementation(async (_to, messages) => {
+        const ids = messages.map(() => `m-${nextId++}`);
+        return lineResult(expectDefined(ids[0], "batch id"), "c1", ids);
+      }),
     pushFlexMessage: vi
       .spyOn(send, "pushFlexMessage")
       .mockImplementation(async () => lineResult("m-flex")),

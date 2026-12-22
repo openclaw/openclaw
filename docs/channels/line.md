@@ -115,6 +115,8 @@ When the bot joins an allowed group or multi-person room, it posts one introduct
 ## Message behavior
 
 - Text is chunked at 5000 characters. Markdown is stripped; code blocks and tables become Flex cards when possible.
+- A push combines up to five message objects per request. A card, caption, and image passed to LINE together count as one monthly message per recipient, not three. Parts the Gateway hands off separately count separately. [LINE message pricing](https://developers.line.biz/en/docs/messaging-api/pricing/).
+- If media cannot be prepared, OpenClaw sends the usable parts and reports a partial delivery. If LINE refuses a request, none of its objects are delivered and no later batch is attempted.
 - The loading animation shows only in one-to-one chats.
 - `channels.line.historyLimit` sets how many group messages are included as context (per account: `channels.line.accounts.<accountId>.historyLimit`). Fallback: `messages.groupChat.historyLimit`, then 50. Max 200. `0` disables the extra context.
 - `channels.line.mediaMaxMb` (default 10) caps media. Inbound media is saved under `~/.openclaw/media/inbound/`.
