@@ -101,16 +101,6 @@ describe("setupCommand", () => {
     },
   );
 
-  it("rejects an explicitly blank workspace before creating a default one", async () => {
-    await withSetupHome(async (_home, { runtime }) => {
-      const owner = vi.spyOn(stateOwner, "runWithLocalStateOwner");
-      await setupCommand({ workspace: "  " }, runtime);
-      expect(runtime.error).toHaveBeenCalledWith(expect.stringContaining("Invalid --workspace"));
-      expect(runtime.exit).toHaveBeenCalledWith(1);
-      expect(owner).not.toHaveBeenCalled();
-    });
-  });
-
   it.each([
     { nested: false, json: false },
     { nested: true, json: true },

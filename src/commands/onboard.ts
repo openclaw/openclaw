@@ -473,9 +473,14 @@ export async function setupWizardCommand(
   if (!validatePreflightOptions(normalizedOpts, runtime)) {
     return;
   }
-  if (normalizedOpts.workspace !== undefined) {
+  const workspace = normalizedOpts.workspace?.trim();
+  if (normalizedOpts.reset && workspace === "") {
+    reject("Invalid --workspace: Provide a directory or omit --workspace.");
+    return;
+  }
+  if (workspace) {
     const { validateSetupWorkspacePath } = await import("../wizard/setup.workspace.js");
-    const error = validateSetupWorkspacePath(normalizedOpts.workspace.trim());
+    const error = validateSetupWorkspacePath(workspace);
     if (error) {
       reject(`Invalid --workspace: ${error}`);
       return;

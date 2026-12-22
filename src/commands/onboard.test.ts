@@ -549,6 +549,13 @@ describe("setupWizardCommand", () => {
     expect(mocks.runInteractiveSetup).not.toHaveBeenCalled();
   });
 
+  it("keeps the blank workspace fallback for unattended setup without reset", async () => {
+    const runtime = await runSetup({ workspace: "   ", nonInteractive: true, acceptRisk: true });
+
+    expect(mocks.runNonInteractiveSetup).toHaveBeenCalledOnce();
+    expect(runtime.exit).not.toHaveBeenCalled();
+  });
+
   it.each(["", "   "])("rejects an empty workspace before reset (%j)", async (workspace) => {
     const runtime = await runSetup({
       workspace,
