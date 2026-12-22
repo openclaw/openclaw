@@ -162,6 +162,8 @@ const EXECUTION_OVERRIDES = new Set([
   "EDITOR",
   "VISUAL",
   "GOFLAGS",
+  "GOENV",
+  "CARGO_HOME",
   "GIT_PAGER",
   "MANPAGER",
   "PAGER",

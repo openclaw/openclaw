@@ -382,20 +382,38 @@ describe("mutable file operand binding", () => {
 
   it.runIf(process.platform !== "win32").each([
     ["sed", "-e '1p' -f rules.sed", "rules.sed"],
+    ["sed", "-e '1p' -f rules.sed ' input.txt '", "rules.sed"],
+    ["sed", "-e '1p' -f rules.sed input.txt", "rules.sed"],
     ["python3", "-W ' ignore ' task.py", "task.py"],
   ])("revalidates the script after %s options", async (program, args, filename) => {
     await withTempDir("approval-options-", async (cwd) => {
       await fsp.writeFile(path.join(cwd, program), "fixture", { mode: 0o755 });
       const file = path.join(cwd, filename);
       await fsp.writeFile(file, "original");
+      const data = path.join(cwd, args.includes("' input.txt '") ? " input.txt " : "input.txt");
+      await fsp.writeFile(data, "input");
       const text = program + " " + args;
       const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
       expect(scriptPaths(binding)).toEqual([file]);
+      await fsp.writeFile(data, "other");
       await expectRevalidation(binding, cwd);
       await fsp.writeFile(file, "changed");
       await expectRevalidation(binding, cwd, false);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "does not approve multiple sed program files by inline text alone",
+    async () => {
+      await withTempDir("approval-sed-", async (cwd) => {
+        for (const name of ["one.sed", "two.sed"]) {
+          await fsp.writeFile(path.join(cwd, name), "1p");
+        }
+        const command = { kind: "shell" as const, text: "sed -e 1p -f one.sed -f two.sed" };
+        expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "distinguishes padded interpreter filenames from data in an assignment wrapper",
@@ -793,7 +811,17 @@ describe("mutable file operand binding", () => {
         fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
         fs.mkdirSync(path.join(cwd, "sub"));
         const command = { kind: "shell" as const, text: "/bin/bash -lc 'sh sub/../report.sh'" };
+        const parent = await bind(command, cwd);
+        expect(scriptPaths(parent)).toEqual([script]);
+        await expectRevalidation(parent, cwd);
+        fs.rmdirSync(path.join(cwd, "sub"));
+        fs.mkdirSync(path.join(cwd, "child", "nested"), { recursive: true });
+        fs.symlinkSync("child/nested", path.join(cwd, "sub"));
+        await expectRevalidation(parent, cwd, false);
         expect((await prepareSystemRunMutableFileBinding({ command, cwd })).ok).toBe(false);
+        fs.unlinkSync(path.join(cwd, "sub"));
+        fs.mkdirSync(path.join(cwd, "sub"));
+        await expectRevalidation(parent, cwd);
         const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
         const local = await bind(
           { kind: "shell", text: "x=local\n/bin/bash -lc ./report.sh" },
@@ -804,6 +832,7 @@ describe("mutable file operand binding", () => {
         expect(scriptPaths(binding)).toEqual([script]);
         await expectRevalidation(binding, cwd);
         fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
+        await expectRevalidation(parent, cwd, false);
         await expectRevalidation(binding, cwd, false);
 
         await expectRevalidation(local, cwd, false);

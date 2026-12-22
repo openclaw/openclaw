@@ -1654,23 +1654,25 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it
     .runIf(process.platform !== "win32")
-    .each(["HOME=other", "HOME=${PWD}", "x=${missing:-$(true)}", "x=$(true)"])(
-    "does not trust an assignment effect through a skill's shell (%s)",
-    async (assignment) => {
-      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
-      vi.stubEnv("PATH", "/bin:/usr/bin");
-      const invoke = await runLocal({
-        security: "allowlist",
-        ask: "on-miss",
-        command: ["/bin/sh", "-c", "bash -c '" + assignment + "; ls'"],
-        skillBinsCurrent: async () => [
-          { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
-        ],
-      });
-      expect(invoke.runCommand).not.toHaveBeenCalled();
-      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
-    },
-  );
+    .each([
+      "HOME=other",
+      "HOME=${PWD}",
+      "x=${missing:-$(true)}",
+      "x=$(true)",
+      "(HOME=other; true); RANDOM=2",
+      "RANDOM=2; (HOME=other; true)",
+    ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
+    approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+    vi.stubEnv("PATH", "/bin:/usr/bin");
+    const invoke = await runLocal({
+      security: "allowlist",
+      ask: "on-miss",
+      command: ["/bin/sh", "-c", "bash -c '" + assignment + "; ls'"],
+      skillBinsCurrent: async () => [{ name: "bash", resolvedPath: fs.realpathSync("/bin/bash") }],
+    });
+    expect(invoke.runCommand).not.toHaveBeenCalled();
+    expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+  });
 
   it.runIf(process.platform !== "win32")(
     "keeps an inert seed eligible for a shell skill",
@@ -1696,6 +1698,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },
     { args: ["-ac"], name: "GIT_SSH_COMMAND" },
     { args: ["-ac"], name: "GOFLAGS" },
+    { args: ["-ac"], name: "GOENV" },
+    { args: ["-ac"], name: "CARGO_HOME" },
     { args: ["-ac"], name: "EDITOR" },
     { args: ["-ac"], name: "VISUAL" },
     { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },

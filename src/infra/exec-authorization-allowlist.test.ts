@@ -221,11 +221,28 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(
       await resolveAllowAlwaysPatternEntries({ segments: selected.segments, cwd, env }),
     ).toMatchObject([{ pattern: literal }]);
-    const expanded = await evaluate("x=local; sh ~/task.sh", { cwd, env, allowlist });
-    expect(expanded.allowlistSatisfied).toBe(false);
-    expect(
-      await resolveAllowAlwaysPatternEntries({ segments: expanded.segments, cwd, env }),
-    ).toEqual([]);
+    const script = makeExecutable(cwd, "task.sh");
+    const options = { cwd, env, allowlist: [{ pattern: script }] };
+    for (const command of ["sh ~/task.sh", "x=local; sh ~/task.sh"]) {
+      expect(
+        (await evaluate(command, { ...options, unknownInheritedEnv: true })).allowlistSatisfied,
+      ).toBe(false);
+      expect(
+        (await evaluate(command, { ...options, shellArgv: ["bash", "-lc", command] }))
+          .allowlistSatisfied,
+      ).toBe(false);
+      expect((await evaluate(command, { cwd, env, allowlist })).allowlistSatisfied).toBe(false);
+      const { segments, allowlistSatisfied } = await evaluate(command, options);
+      expect(allowlistSatisfied).toBe(true);
+      const saved = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
+      expect(saved).toMatchObject([{ pattern: script }]);
+      expect((await evaluate(command, { cwd, env, allowlist: saved })).allowlistSatisfied).toBe(
+        true,
+      );
+    }
+    for (const command of ["HOME=other; sh ~/task.sh", 'sh "~/task.sh"']) {
+      expect((await evaluate(command, options)).allowlistSatisfied).toBe(false);
+    }
   });
 
   it("preserves populated lookup variables on exact self reads", async () => {

@@ -7,7 +7,8 @@ import type {
   SystemRunApprovalBinding,
   SystemRunApprovalFileOperand,
 } from "./exec-approvals-core.js";
-import { isExactShellPath, planShellAuthorization } from "./exec-authorization-plan.js";
+import { planShellAuthorization, resolveShellScriptPath } from "./exec-authorization-plan.js";
+import { hasUnquotedShellExpansionSource } from "./exec-authorization-risks.js";
 import {
   type ExecutableResolution,
   realpathForExec,
@@ -221,8 +222,8 @@ export async function resolveMutableFileOperandSnapshot(params: {
   if (target.argvIndex === null) {
     return { ok: true, snapshot: null };
   }
-  const operand = params.argv[target.argvIndex];
-  if (!isExactShellPath(operand)) {
+  const filePath = await resolveShellScriptPath(params.argv[target.argvIndex], params.cwd);
+  if (!filePath) {
     return {
       ok: false,
       message: "SYSTEM_RUN_DENIED: approval requires a stable script operand",
@@ -230,7 +231,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   }
   return await snapshotFileOperandAtPath({
     argvIndex: target.argvIndex,
-    filePath: path.resolve(params.cwd ?? process.cwd(), operand),
+    filePath,
   });
 }
 
@@ -311,7 +312,11 @@ async function prepareMutableFileBindingsForArgv(params: {
       // Login and interactive shells expose no reusable payload text, since startup files run
       // first. A payload that is one plain command still names its script file, so bind that
       // file. Anything else keeps the unbound wrapper result.
-      const payloadArgv = splitShellArgs(extractShellWrapperInlineCommand(argv) ?? "", {
+      const text = extractShellWrapperInlineCommand(argv) ?? "";
+      if (text.includes("~/") && hasUnquotedShellExpansionSource(text)) {
+        return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
+      }
+      const payloadArgv = splitShellArgs(text, {
         rejectShellSyntax: true,
       });
       const payload = payloadArgv?.length

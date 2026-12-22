@@ -32,7 +32,7 @@ import type { AllowAlwaysPattern, ExecAllowlistEntry } from "./exec-approvals.ty
 import {
   canUseReusableWrapperPayloadCandidates,
   commandSegmentFromStep,
-  isExactShellPath,
+  resolveShellScriptPath,
   isPathScopedExecutableToken,
   planShellAuthorization,
   type ExecAuthorizationPlan,
@@ -479,7 +479,7 @@ async function resolveSegmentAllowlistMatch(params: {
   const shellScriptArgv =
     powerShellFileScriptArgv ??
     (inlineCommand === null
-      ? resolveShellWrapperScriptArgv({ segment: allowlistSegment, cwd: params.context.cwd })
+      ? await resolveShellWrapperScriptArgv({ segment: allowlistSegment, cwd: params.context.cwd })
       : undefined);
   const shellScriptMatch = shellScriptArgv?.[0]
     ? await matchShellPath(params.context.allowlist, shellScriptArgv[0], shellScriptArgv)
@@ -623,7 +623,10 @@ async function evaluateSegments(
   return result;
 }
 
-function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlistContext): boolean {
+async function hasIndependentLookup(
+  segment: ExecCommandSegment,
+  context: ExecAllowlistContext,
+): Promise<boolean> {
   const execution = resolveExecutionTargetResolution(segment.resolution);
   const independent = (token: string | undefined, resolved = execution) => {
     if (!token || token.startsWith("~")) {
@@ -654,10 +657,10 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     (!target || independent(target.rawExecutable, target)) &&
     !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
     (!isShellWrapperSegment(segment) ||
-      resolveShellWrapperScriptArgv({
+      (await resolveShellWrapperScriptArgv({
         segment: { ...segment, argv },
         absoluteOnly: true,
-      }) !== undefined)
+      })) !== undefined)
   );
 }
 
@@ -708,7 +711,7 @@ async function evaluateAuthorizationPlan(params: {
     const context = index < trustedCount ? params.context : unbound;
     if (
       candidate.trustMode !== "prompt-only" &&
-      (index < trustedCount || hasIndependentLookup(segment, context))
+      (index < trustedCount || (await hasIndependentLookup(segment, context)))
     ) {
       const evaluation = await resolveSegmentAllowlistMatch({
         segment: candidate.sourceSegment,
@@ -824,11 +827,11 @@ function hasDisqualifyingShellWrapperScriptOption(token: string): boolean {
 const POWERSHELL_OPTIONS_WITH_VALUE_RE =
   /^-(?:executionpolicy|ep|windowstyle|w|workingdirectory|wd|inputformat|outputformat|settingsfile|configurationfile|version|v|psconsolefile|pscf|encodedcommand|en|enc|encodedarguments|ea)$/i;
 
-function resolveShellWrapperScriptArgv(params: {
+async function resolveShellWrapperScriptArgv(params: {
   segment: ExecCommandSegment;
   absoluteOnly?: boolean;
   cwd?: string;
-}): string[] | undefined {
+}): Promise<string[] | undefined> {
   if (!isShellWrapperSegment(params.segment) || isOpaquePosixShellWrapperSegment(params.segment)) {
     return undefined;
   }
@@ -891,14 +894,11 @@ function resolveShellWrapperScriptArgv(params: {
   }
 
   const scriptToken = argv[idx];
-  if (!isExactShellPath(scriptToken, params.segment.raw)) {
+  if (!scriptToken || (params.absoluteOnly && !path.isAbsolute(scriptToken))) {
     return undefined;
   }
-  if (params.absoluteOnly && !path.isAbsolute(scriptToken)) {
-    return undefined;
-  }
-  const base = params.cwd && params.cwd.trim().length > 0 ? params.cwd : process.cwd();
-  return [path.resolve(base, scriptToken), ...argv.slice(idx + 1)];
+  const script = await resolveShellScriptPath(scriptToken, params.cwd, params.segment.raw);
+  return script ? [script, ...argv.slice(idx + 1)] : undefined;
 }
 
 type ShellWrapperPositionalArgvCandidate = {
@@ -1109,7 +1109,8 @@ async function collectAllowAlwaysPatterns(
   }
   if (!inlineCommand) {
     const scriptArgv =
-      powerShellFileScriptArgv ?? resolveShellWrapperScriptArgv({ segment, cwd: params.cwd });
+      powerShellFileScriptArgv ??
+      (await resolveShellWrapperScriptArgv({ segment, cwd: params.cwd }));
     if (scriptArgv?.[0]) {
       const scriptTrustPath = (await resolveExecutableRealPath(scriptArgv[0])) ?? scriptArgv[0];
       const argPattern = buildCwdBoundHashedArgPattern(

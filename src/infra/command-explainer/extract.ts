@@ -423,7 +423,10 @@ function recordStandaloneAssignment(
       (!inert && effect === "home" && (!state.env || assignmentIsExported(target, state))),
   };
   if (state.outerWrapper) {
-    state.outerWrapper.assignment = kind;
+    const previous = state.outerWrapper.assignment;
+    if (!previous || previous === "inert" || kind === "opaque") {
+      state.outerWrapper.assignment = kind;
+    }
   } else if (kind === "opaque" && !dynamic) {
     output.risks.push({ kind: "dynamic-assignment", span });
   }
@@ -819,12 +822,14 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
     definitions: Map<string, Definition>;
     inspected: Set<FunctionAction[]>;
   };
+  type Loop = { scope: Scope; calls: Set<string | undefined>; outer?: Loop };
   type Frame = {
     body: FunctionAction[];
     index: number;
     scope: Scope;
     conditional: boolean;
-    loop?: { scope: Scope; calls: Set<string | undefined> };
+    loop?: Loop;
+    enclosing?: Frame;
   };
   const newScope = (parent?: Scope): Scope => ({
     definitions: new Map(parent?.definitions),
@@ -848,9 +853,14 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
       if (action.step?.functionInvoked === false) {
         action.step.functionInvoked = true;
       }
-      loop?.calls.add(action.step?.executable);
+      for (let active = loop; active; active = active.outer) {
+        if (--output.remainingNodes < 0) {
+          break inspect;
+        }
+        active.calls.add(action.step?.executable);
+      }
       if (!action.step || action.step.executable === "return") {
-        frame.conditional = true;
+        (frame.enclosing ?? frame).conditional = true;
       }
       const targets = action.step
         ? [definitions.get(action.step.executable)]
@@ -890,7 +900,8 @@ function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanat
         index: 0,
         scope,
         conditional: true,
-        loop: loop ?? { scope, calls: new Set() },
+        enclosing: frame.enclosing ?? frame,
+        loop: loop?.scope === scope ? loop : { scope, calls: new Set(), outer: loop },
       });
     } else {
       output.remainingNodes -= action.body.length + (action.fresh ? 0 : definitions.size);
@@ -927,13 +938,23 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  const pending: WalkFrame[] = [
+  const pending: (WalkFrame | { deferred: FunctionAction[]; target: FunctionAction[] })[] = [
     { node: root, context: rootContext, state: rootState, conditional: false },
   ];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
+    if ("deferred" in frame) {
+      frame.target.push(...frame.deferred);
+      continue;
+    }
     const { node, context } = frame;
     let state = frame.state;
     let loop = frame.loop;
+    if (node.nextSibling?.type === "&") {
+      const actions: FunctionAction[] = [];
+      (loop ?? state.actions).push({ body: actions });
+      state = { ...state, actions };
+      loop = undefined;
+    }
     if (
       !loop &&
       (node.type === "while_statement" ||
@@ -964,6 +985,8 @@ function walk(
       state = { ...state, actions, inFunction: state.inFunction || Boolean(name) };
       conditional = false;
     }
+    const target = loop ?? state.actions;
+    const deferred = node.type === "command" ? [] : undefined;
     const childContext = visitNode(
       source,
       node,
@@ -971,8 +994,11 @@ function walk(
       context,
       state,
       conditional,
-      loop ?? state.actions,
+      deferred ?? target,
     );
+    if (deferred?.length) {
+      pending.push({ deferred, target });
+    }
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {

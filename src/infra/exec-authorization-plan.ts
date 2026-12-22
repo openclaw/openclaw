@@ -1,3 +1,4 @@
+import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
@@ -37,7 +38,10 @@ import {
   POSIX_INLINE_COMMAND_FLAGS,
   resolveInlineCommandMatch,
 } from "./shell-inline-command.js";
-import { POSIX_PARSEABLE_SHELL_WRAPPERS } from "./shell-wrapper-resolution.js";
+import {
+  hasPosixShellStartupBeforeInlineCommand,
+  POSIX_PARSEABLE_SHELL_WRAPPERS,
+} from "./shell-wrapper-resolution.js";
 import { resolvePosixShellScriptOperandIndex } from "./system-run-shell-file-operand.js";
 
 type ExecAuthorizationDialect = "argv" | "posix-shell" | "windows-cmd" | "powershell";
@@ -93,6 +97,8 @@ type CommandStepWithSegment = {
 type PlanningContext = {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
+  unknownInheritedEnv?: boolean;
+  shellArgv?: readonly string[];
   platform?: string | null;
 };
 
@@ -119,52 +125,91 @@ function normalizePlanningPlatform(platform?: string | null): NodeJS.Platform | 
   }
 }
 
-export function isExactShellPath(token: string | undefined, source?: string): token is string {
+function isExactShellPath(token: string | undefined, source?: string): token is string {
   return (
     token !== undefined &&
     token.length > 0 &&
     token === token.trim() &&
-    !(source && token.startsWith("~") && hasUnquotedShellExpansionSource(source)) &&
-    !/\/\.\.(?:\/|$)/u.test(token)
+    !(source && token.startsWith("~") && hasUnquotedShellExpansionSource(source))
   );
+}
+
+export async function resolveShellScriptPath(
+  token: string | undefined,
+  cwd?: string,
+  source?: string,
+): Promise<string | undefined> {
+  if (!isExactShellPath(token, source)) {
+    return undefined;
+  }
+  const base = cwd || process.cwd();
+  if (token.includes("/..")) {
+    let prefix = path.parse(token).root || base;
+    for (const part of token.split("/")) {
+      if (part === ".." && !(await lstat(prefix).catch(() => null))?.isDirectory()) {
+        return undefined;
+      }
+      prefix = path.join(prefix, part);
+    }
+  }
+  return path.resolve(base, token);
 }
 
 export async function commandSegmentFromStep(
   step: CommandStep,
   context: PlanningContext,
 ): Promise<ExecCommandSegment> {
-  const segment = await commandSegmentFromArgv(step.argv, context);
-  segment.raw = step.text;
-  if (step.assignment) {
-    segment.shellBinding = "unverified";
-  }
   const assignment = step.assignmentContext;
   const {
     argv,
     dispatchChain: chain,
     shellWrapperExecutable,
   } = resolveExecWrapperTrustPlan(step.argv);
-  const home = (context.env ?? process.env).HOME;
-  const executable = step.executable;
-  const resolved = segment.resolution?.execution.resolvedPath;
-  const homeExecutable =
-    executable.startsWith("~/") &&
-    step.text.startsWith(executable) &&
-    !hasUnquotedShellExpansionSource(executable.slice(2)) &&
-    !assignment?.home &&
-    home &&
-    path.isAbsolute(home) &&
-    resolved === path.join(home, executable.slice(2));
-  const ambiguous = ([token]: string[]) =>
-    !isExactShellPath(token) ||
-    (token.startsWith("~") && !(homeExecutable && token === executable));
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
   const scriptIndex =
     POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
       ? resolvePosixShellScriptOperandIndex(argv, shell)
       : null;
-  const script = scriptIndex === null ? undefined : argv[scriptIndex];
+  const index = scriptIndex === null ? -1 : step.argv.length - argv.length + scriptIndex;
+  const script = step.argv[index];
+  const span = step.argvSpans?.[index];
+  const start = span ? span.startIndex - step.span.startIndex : -1;
+  const home = context.unknownInheritedEnv || assignment?.home ? undefined : context.env?.HOME;
+  const homeScript =
+    script?.startsWith("~/") &&
+    span &&
+    start >= 0 &&
+    step.text.slice(start, span.endIndex - step.span.startIndex) === script &&
+    !hasUnquotedShellExpansionSource(script.slice(2)) &&
+    home &&
+    path.isAbsolute(home) &&
+    !hasCommandPrelude(step) &&
+    !(context.shellArgv && hasPosixShellStartupBeforeInlineCommand([...context.shellArgv]));
+  const segment = homeScript
+    ? await commandSegmentFromArgv(
+        step.argv.with(index, home + script.slice(1)),
+        context,
+        step.argv,
+      )
+    : await commandSegmentFromArgv(step.argv, context);
+  segment.raw = step.text;
+  if (step.assignment) {
+    segment.shellBinding = "unverified";
+  }
+  const executable = step.executable;
+  const resolved = segment.resolution?.execution.resolvedPath;
+  const homeExecutable =
+    executable.startsWith("~/") &&
+    step.text.startsWith(executable) &&
+    !hasUnquotedShellExpansionSource(executable.slice(2)) &&
+    home &&
+    path.isAbsolute(home) &&
+    resolved === path.join(home, executable.slice(2));
+  const ambiguous = ([token]: string[]) =>
+    !isExactShellPath(token) ||
+    /\/\.\.(?:\/|$)/u.test(token) ||
+    (token.startsWith("~") && !(homeExecutable && token === executable));
   const expandedScript =
     zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true);
   if (expandedScript || (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv))) {
@@ -174,12 +219,12 @@ export async function commandSegmentFromStep(
     }
     return segment;
   }
-  if (!assignment && script !== undefined && !isExactShellPath(script, step.text)) {
+  if (!homeScript && script !== undefined && !isExactShellPath(script, step.text)) {
     segment.shellBinding = "unverified";
   }
   if (homeExecutable) {
     segment.sourceArgv = step.argv;
-    segment.argv = [resolved, ...step.argv.slice(1)];
+    segment.argv = [resolved, ...segment.argv.slice(1)];
   }
   if (assignment) {
     if (assignment.path && !chain?.every(([program]) => program?.startsWith("/"))) {
@@ -194,7 +239,11 @@ export async function commandSegmentFromStep(
       (!chain && !(assignment.kind === "inert" && isLoginShell(step.argv))) ||
       (step.pipeInput && shellWrapperExecutable) ||
       hasUnquotedShellExpansionSource(
-        homeExecutable ? step.text.slice(executable.length) : step.text,
+        homeScript
+          ? step.text.slice(0, start) + step.text.slice(start + 1)
+          : homeExecutable
+            ? step.text.slice(executable.length)
+            : step.text,
         zshEquals,
       )
     ) {
@@ -709,11 +758,7 @@ export async function planShellAuthorization(params: {
     return await planFromExplanation({
       command: params.command,
       explanation,
-      context: {
-        cwd: params.cwd,
-        env: params.env,
-        platform: params.platform,
-      },
+      context: params,
     });
   } catch (error) {
     return unanalyzablePlan({
