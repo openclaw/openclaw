@@ -278,15 +278,6 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("independent-request", injectionTarget.runId);
     }
-    if (
-      isInboundUserMessage &&
-      injectionTarget.runId &&
-      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
-      inputChannel &&
-      isDeliverableMessageChannel(inputChannel)
-    ) {
-      return await fallback("input_visibility_mismatch", injectionTarget.runId);
-    }
     delivery = prepareSteeringDelivery({
       agentId: followupRun.run.agentId,
       sessionKey,
@@ -377,6 +368,15 @@ export async function runActiveReplySteer(
       activeReplyOperation.abortSignal.aborted
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
+    }
+    if (
+      isInboundUserMessage &&
+      injectionTarget.runId &&
+      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
+      inputChannel &&
+      isDeliverableMessageChannel(inputChannel)
+    ) {
+      return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
     const isCurrentFallback = () =>
