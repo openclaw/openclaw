@@ -75,12 +75,8 @@ export function buildScheduledParentPauseNotice(params: {
     120,
   );
   const { pause } = params;
-  const cause =
-    pause.reason === "worktree-missing"
-      ? `its worktree \`${pause.worktreePath ?? "unknown"}\` no longer exists`
-      : `it was ${pause.reason}`;
   return [
-    `⚠️ Automation "${name}" is paused because the conversation that created it, \`${pause.parentSessionKey}\`, is unavailable: ${cause}.`,
+    `⚠️ Automation "${name}" is paused because the conversation that created it, \`${pause.parentSessionKey}\`, is unavailable: it was ${pause.reason}.`,
     "Its runs used that conversation's access, and no other access is used in its place.",
     `Restore the conversation and run \`openclaw automations enable ${params.job.id}\`, or recreate the automation from another conversation.`,
   ].join("\n");

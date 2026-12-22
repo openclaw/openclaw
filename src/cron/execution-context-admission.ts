@@ -1,4 +1,3 @@
-import { access } from "node:fs/promises";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -73,17 +72,10 @@ async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessio
     readConsistency: "latest",
     projection: "list",
   });
-  const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-  const worktreeExists = worktreePath
-    ? await access(worktreePath).then(
-        () => true,
-        () => false,
-      )
-    : false;
   return {
     entry,
     ref: chatRef({ ...parent, storePath }),
-    row: parentRowFactsFromEntry(entry, worktreeExists),
+    row: parentRowFactsFromEntry(entry),
   };
 }
 
@@ -101,7 +93,6 @@ type ParentEntry = Pick<
 
 export function parentRowFactsFromEntry(
   entry: ParentEntry | undefined,
-  worktreeExists: boolean,
 ): NonNullable<ScheduledAdmissionFacts["parentRow"]> {
   if (!entry?.sessionId) {
     return { missing: true };
@@ -118,7 +109,7 @@ export function parentRowFactsFromEntry(
     archived: typeof entry.archivedAt === "number",
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(entry.spawnedCwd ? { cwd: entry.spawnedCwd } : {}),
-    ...(worktreePath ? { worktree: { path: worktreePath, exists: worktreeExists } } : {}),
+    ...(worktreePath ? { worktree: { path: worktreePath } } : {}),
     sandboxRequired: entry.sandbox === "required",
   };
 }
@@ -206,8 +197,6 @@ export async function admitScheduledOccurrence(
       const parentSessionKey = principal.parent.sessionKey;
       if (typeof live === "string") {
         pause = { reason: live, parentSessionKey };
-      } else if (live.worktree && !live.worktree.exists) {
-        pause = { reason: "worktree-missing", parentSessionKey, worktreePath: live.worktree.path };
       }
       if (typeof live !== "string" && !pause && ownRunSession && parent.entry) {
         const entry = parent.entry;

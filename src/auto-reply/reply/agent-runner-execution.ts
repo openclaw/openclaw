@@ -733,6 +733,7 @@ async function executeAgentTurnOutcome(
                 execution.deferredLifecycle.signal?.throwIfAborted();
                 execution.preparedRunAdmission.assertSourceCurrent();
               },
+              signal: execution.deferredLifecycle.signal,
             });
             workspaceLease = workspace.lease;
             run.workspaceDir = workspace.workspaceDir;

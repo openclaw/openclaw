@@ -373,7 +373,7 @@ it.each([
           ? /can only use the workspace of the conversation that created it/
           : scenario === "managed-escape"
             ? /workspace does not match its managed worktree/
-            : /worktree is missing, retired, or mismatched/,
+            : /Session worktree owner changed/,
       );
     } else if (scenario !== "isolated-child-reset") {
       expect(result?.lastRunStatus, result?.lastError).toBe("ok");
