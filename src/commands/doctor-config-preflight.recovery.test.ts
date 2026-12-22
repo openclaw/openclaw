@@ -673,19 +673,29 @@ it.for(["intact", "missing", "changed"] as const)(
 );
 
 it.for([
-  { edit: "a missing gateway mode", config: { gateway: { port: 19202 } }, copy: ".last-good" },
+  {
+    edit: "a missing gateway mode",
+    config: { gateway: { port: 19202 } },
+    copy: ".last-good",
+    recorded: true,
+  },
+  {
+    edit: "a missing gateway mode without recorded history",
+    config: { gateway: {} },
+    copy: ".last-good",
+    agents: ["main"],
+  },
   { edit: "no recorded history", config: { gateway: { mode: "local" } }, copy: ".last-good" },
   { edit: "only a backup left", config: { gateway: { mode: "local" } }, copy: ".bak" },
-])("names the copy to compare after $edit", async ({ config, copy }, { configPath }) => {
+])("names the copy to compare after $edit", async (row, { configPath }) => {
+  const { config, copy, recorded = false, agents = ["main", ...editedAgents] } = row;
   note.mockClear();
   const io = createConfigIO({ configPath, logger: { warn: vi.fn(), error: vi.fn() } });
   const healthy = JSON.stringify({
     gateway: { mode: "local" },
-    agents: agentEntries("main", ...editedAgents),
+    agents: agentEntries(...agents),
   });
-  if ("mode" in config.gateway) {
-    await fs.writeFile(`${configPath}.bak`, healthy);
-  } else {
+  if (recorded) {
     await fs.writeFile(configPath, healthy);
     expect(await io.promoteConfigSnapshotToLastKnownGood(await io.readConfigFileSnapshot())).toBe(
       true,

@@ -10,7 +10,11 @@ import {
   createConfigRecoverySourceGuard,
 } from "./io.observe-recovery-effects.js";
 import { recoverConfigFromLastKnownGoodCore } from "./io.observe-recovery.js";
-import { createConfigHealthFingerprint, readConfigHealthEntry } from "./io.observe-state.js";
+import {
+  createConfigHealthFingerprint,
+  readConfigFingerprintForPath,
+  readConfigHealthEntry,
+} from "./io.observe-state.js";
 import { resolveConfigObserveSuspiciousReasons } from "./io.observe-suspicious.js";
 import { recoverConfigFromJsonRootSuffixWithContext } from "./io.recovery.js";
 import {
@@ -48,13 +52,12 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     observedAt,
   });
   const lastGoodPath = `${configPath}.last-good`;
-  const readCopy = (file: string) => deps.fs.promises.readFile(file, "utf-8").catch(() => null);
-  const lastGoodRaw = await readCopy(lastGoodPath);
-  const copyPath = lastGoodRaw ? lastGoodPath : `${configPath}.bak`;
-  const copyRaw = lastGoodRaw || (await readCopy(copyPath));
+  const lastGood = await readConfigFingerprintForPath(deps, lastGoodPath);
+  const copyPath = lastGood?.bytes ? lastGoodPath : `${configPath}.bak`;
+  const copy = lastGood?.bytes ? lastGood : await readConfigFingerprintForPath(deps, copyPath);
   const entry = readConfigHealthEntry(healthSnapshot.state, configPath);
-  const before = entry.lastKnownGood?.bytes ?? Buffer.byteLength(copyRaw ?? "");
-  const lastKnownGood = { gatewayMode: null, ...entry.lastKnownGood, bytes: before };
+  const lastKnownGood = { bytes: 0, gatewayMode: null, ...copy, ...entry.lastKnownGood };
+  const before = lastKnownGood.bytes;
   const suspicious = resolveConfigObserveSuspiciousReasons({
     ...entry,
     ...current,
@@ -62,9 +65,12 @@ async function inspectConfigHealth({ deps }: ConfigIoContext, snapshot: ConfigFi
     lastKnownGood,
   });
   const notice =
-    !exists || !valid || !suspicious.length || (current.gatewayMode && lastGoodRaw === raw)
+    !exists ||
+    !valid ||
+    !suspicious.length ||
+    (current.gatewayMode && lastGood?.hash === current.hash)
       ? null
-      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${copyRaw ? ` Compare it with ${copyPath}.` : ""}`;
+      : `Your config ${current.bytes < before ? "shrank" : "changed"} from ${before} to ${current.bytes} bytes: ${configPath}.${copy ? ` Compare it with ${copyPath}.` : ""}`;
   return { health, healthSnapshot, stat, current, lastGoodPath, suspicious, notice };
 }
 
