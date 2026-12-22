@@ -135,6 +135,9 @@ async function createTitleFixture(state: OpenClawTestState, options: TitleOption
       dispatcher.sendFinalReply(
         setReplyPayloadMetadata({ text: "Synthetic command output" }, { commandReply: true }),
       );
+      dispatcher.sendFinalReply(
+        setReplyPayloadMetadata({ text: "Starting review" }, { sourceReplyFinal: false }),
+      );
       const hidden = { text: "Hidden reply", display: false };
       dispatcher.sendFinalReply(hidden);
       await dispatcher.waitForIdle();
@@ -373,16 +376,33 @@ it.each([
   });
 });
 
-it("uses the committed rewrite rather than the original request in a deferred title", async () => {
-  await withTitle({}, async ({ append, start, reply, finish }) => {
-    await append("Review release");
-    await start("Review original", Promise.resolve(await reply("Deployment summary")));
-    expect(generate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userMessage: "User: Review release\nAssistant: Deployment summary",
-      }),
-    );
-    await finish();
+it.each([undefined, "Review original"])(
+  "uses the committed rewrite for a deferred title (worktree: %s)",
+  async (titleSource) => {
+    await withTitle({ titleSource }, async ({ append, start, reply, finish }) => {
+      await append("Review release");
+      await start("Review original", Promise.resolve(await reply("Deployment summary")));
+      expect(generate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userMessage: "User: Review release\nAssistant: Deployment summary",
+        }),
+      );
+      await finish();
+    });
+  },
+);
+
+it("does not save a deferred title across a reset that preserves the session id", async () => {
+  await withTitle({}, async ({ scope, append, start, reply, finish }) => {
+    await append("Review this");
+    await start("Review this", Promise.resolve(await reply()));
+    await replaceSessionEntry(scope, {
+      sessionId: scope.sessionId,
+      lifecycleRevision: "after-reset",
+      updatedAt: 2,
+    });
+    await finish("Previous task");
+    expect(loadSessionEntry(scope)?.displayName).toBeUndefined();
   });
 });
 

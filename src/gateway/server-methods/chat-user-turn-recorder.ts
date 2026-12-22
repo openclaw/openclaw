@@ -20,6 +20,7 @@ import {
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
 import { getRpcSourceIdentity } from "../../sessions/session-controller.rpc-sources.js";
+import { isVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type {
   UserTurnInput,
   PersistedUserTurnMessage,
@@ -479,12 +480,7 @@ export function createGatewayChatUserTurnController(params: {
       const pending = recorder.getPendingInputMessage?.();
       const input = message ?? pending;
       if (input) {
-        if (
-          input.display === false ||
-          input.excludeFromContext ||
-          input["__openclaw"]?.lateMedia === true ||
-          input["__openclaw"]?.beforeAgentRunBlocked !== undefined
-        ) {
+        if (!isVisibleUserInput(input)) {
           return null;
         }
         const origin = input.provenance;

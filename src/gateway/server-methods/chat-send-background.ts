@@ -95,6 +95,7 @@ function openingReplyText(replies: readonly DeliveredChatSendReply[] | void) {
       !isReplyPayloadTerminalContent(payload) ||
       isHostNoticePayload(payload) ||
       metadata?.commandReply ||
+      metadata?.sourceReplyFinal === false ||
       metadata?.continuationStatus ||
       metadata?.runFailureReply ||
       metadata?.terminalProviderError ||
