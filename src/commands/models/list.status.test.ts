@@ -356,6 +356,52 @@ function configureStatus(params: {
 }
 
 describe("modelsStatusCommand auth overview", () => {
+  it.each([{}, { json: true }, { plain: true }])("fails --check if unset %j", async (opts) => {
+    mocks.loadConfig.mockReturnValue({});
+    const { runtime } = await textStatus({ check: true, ...opts });
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("checks the implicit agent's model without displaying it as the shared default", async () => {
+    configureAgents({}, { main: { model: "anthropic/claude-sonnet-4-6" } });
+    const { payload, runtime } = await jsonStatus({ check: true });
+    expect(payload.defaultModel).toBe((await jsonStatus()).payload.defaultModel);
+    expect(payload).not.toHaveProperty("modelConfig");
+    expect(runtime.exit).toHaveBeenCalledWith(0);
+    mocks.store.profiles = {};
+    expect((await jsonStatus({ check: true })).runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("checks the provider default even when the implicit agent has healthy auth", async () => {
+    const google = {
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      api: "google-generative-ai",
+      models: [createModel("gemini-2.5-pro")],
+    };
+    mocks.loadConfig.mockReturnValue({
+      agents: {
+        defaults: { utilityModel: "" },
+        entries: { main: { model: "anthropic/claude-sonnet-4-6" } },
+      },
+      models: { providers: { google } },
+    });
+    const { payload, runtime } = await jsonStatus({ check: true });
+    expect(payload.resolvedDefault).toBe("google/gemini-2.5-pro");
+    expect(payload.auth.modelRouteIssues).toContainEqual(
+      expect.objectContaining({
+        provider: "google",
+        model: "gemini-2.5-pro",
+        kind: "indeterminate",
+      }),
+    );
+    expect(runtime.exit).toHaveBeenCalledWith(1);
+  });
+
+  it("fails --check when the configured default cannot be resolved", async () => {
+    mocks.loadConfig.mockReturnValue(statusConfig("anthropic/"));
+    await failingStatus();
+  });
+
   it("checks the native login for routed and direct Claude CLI models", async () => {
     const primary = "anthropic/claude-sonnet-4-6";
     mocks.loadConfig.mockReturnValue(

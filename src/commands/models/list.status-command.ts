@@ -52,6 +52,8 @@ import { resolveConfiguredModelPolicyAllow } from "../../agents/model-selection-
 import {
   buildModelAliasIndex,
   isCliProvider,
+  findNormalizedProviderValue,
+  type ModelRef,
   normalizeProviderId,
   resolveConfiguredModelRef,
   resolveModelRefFromString,
@@ -338,7 +340,8 @@ async function runModelsStatusCommand(
           buildModelCatalogRef(match.ref.provider, match.ref.model),
         ]),
       );
-      const resolveStatusModelRef = (raw: string | undefined) => {
+      const resolveStatusModelRef = (raw: string | ModelRef | undefined) => {
+        if (typeof raw !== "string") return raw;
         const modelRef = raw?.trim();
         if (!modelRef) {
           return undefined;
@@ -352,7 +355,43 @@ async function runModelsStatusCommand(
           ...DISPLAY_MODEL_PARSE_OPTIONS,
         })?.ref;
       };
-      const textUsesOpenAI = [defaultLabel, ...fallbacks].some(
+      // The runtime resolver always returns a built-in model. Do not count that
+      // fallback as configuration or expose the implicit agent as a shared default.
+      const checkedDefault = (): ModelRef | undefined => {
+        if (rawModel) {
+          return resolveStatusModelRef(rawModel);
+        }
+        const providers = cfg.models?.providers;
+        if (
+          providers &&
+          findNormalizedProviderValue(providers, resolved.provider)?.models?.some(
+            (model) => model.id === resolved.model,
+          )
+        ) {
+          return resolved;
+        }
+        if (agentId) {
+          return undefined;
+        }
+        const primary = resolveAgentNativeModelPrimary(cfg, workspaceAgentId);
+        if (!primary) {
+          return undefined;
+        }
+        const options = {
+          cfg,
+          agentId: workspaceAgentId,
+          defaultProvider: DEFAULT_PROVIDER,
+          ...DISPLAY_MODEL_PARSE_OPTIONS,
+        };
+        return resolveModelRefFromString({
+          ...options,
+          raw: primary,
+          aliasIndex: buildModelAliasIndex(options),
+        })?.ref;
+      };
+      const textDefault = opts.check ? checkedDefault() : defaultLabel;
+      const textModelRefs = [textDefault, ...fallbacks];
+      const textUsesOpenAI = textModelRefs.some(
         (raw) =>
           normalizeProviderId(resolveStatusModelRef(raw)?.provider ?? "") === OPENAI_PROVIDER_ID,
       );
@@ -381,7 +420,7 @@ async function runModelsStatusCommand(
       const modelCandidates: string[] = [];
       const providerUseRefs: StatusProviderUseRef[] = [];
       for (const [refs, routeScope, allowCodexRuntimeFallback] of [
-        [[defaultLabel, ...fallbacks], "text", true],
+        [textModelRefs, "text", true],
         [[imageModel, ...imageFallbacks], "image", false],
         // Utility completions use their own text route without the primary's runtime fallback.
         [[utility.ref, ...utility.fallbacks], "text", false],
@@ -1038,6 +1077,7 @@ async function runModelsStatusCommand(
         };
         const routeAuthHealth = new Set(providerUses.map(resolveRouteAuthHealth));
         const hasExpiredOrMissing =
+          !textDefault ||
           dedupedModelRouteIssues.some(
             (issue) => issue.kind === "incompatible" || issue.kind === "indeterminate",
           ) ||
