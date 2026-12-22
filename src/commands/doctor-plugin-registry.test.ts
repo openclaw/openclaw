@@ -13,6 +13,7 @@ import { isTrustedOfficialPluginInstallRecord } from "../plugins/official-extern
 import { cleanupTrackedTempDirs, makeTrackedTempDir } from "../plugins/test-helpers/fs-fixtures.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   checkPluginRegistryRepairPending,
   detectPluginRegistryHealthIssues,
@@ -287,6 +288,60 @@ describe("maybeRepairPluginRegistryState", () => {
       severity: "warning",
       path: staleDir,
       target: "discord",
+    });
+  });
+
+  it.each([
+    [{ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, "openclaw doctor --fix"],
+    [
+      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile default doctor --fix",
+    ],
+    [
+      { OPENCLAW_PROFILE: "work", OPENCLAW_CONTAINER_HINT: undefined },
+      "openclaw --profile work doctor --fix",
+    ],
+    [
+      { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: "demo" },
+      "openclaw --container demo doctor --fix",
+    ],
+  ])("scopes every repair hint to the active CLI context for %j", async (env, command) => {
+    await withEnvAsync(env, async () => {
+      const issues = [
+        { kind: "registry-missing-or-stale", path: "/tmp/state" },
+        {
+          kind: "stale-managed-npm-bundled-plugin",
+          pluginId: "demo",
+          packageName: "@openclaw/demo",
+          packageDir: "/tmp/demo",
+          npmRoot: "/tmp",
+        },
+        {
+          kind: "stale-local-bundled-plugin-install-record",
+          pluginId: "discord",
+          stalePath: "/tmp/discord",
+        },
+        {
+          kind: "managed-npm-openclaw-peer-link",
+          packageName: "@openclaw/demo",
+          packageDir: "/tmp/demo",
+          reason: "broken",
+        },
+        {
+          kind: "registered-npm-openclaw-host-link",
+          packageName: "@openclaw/demo",
+          packageDir: "/tmp/demo",
+          reason: "broken",
+        },
+        {
+          kind: "stale-managed-npm-install-generation",
+          pluginId: "demo",
+          packageDir: "/tmp/demo",
+        },
+      ] satisfies Array<Parameters<typeof pluginRegistryIssueToHealthFinding>[0]>;
+      for (const issue of issues) {
+        expect(pluginRegistryIssueToHealthFinding(issue).fixHint).toContain(`Run ${command}`);
+      }
     });
   });
 
@@ -748,12 +803,14 @@ describe("maybeRepairPluginRegistryState", () => {
     async (shouldRepair) => {
       const { stateDir, managed } = await createManagedNpmPeerLinkFixture();
 
-      await maybeRepairPluginRegistryState({
-        stateDir,
-        env: hermeticEnv(),
-        config: {},
-        prompter: { shouldRepair },
-      });
+      await withEnvAsync({ OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined }, () =>
+        maybeRepairPluginRegistryState({
+          stateDir,
+          env: hermeticEnv(),
+          config: {},
+          prompter: { shouldRepair },
+        }),
+      );
 
       const linkPath = path.join(managed.packageDir, "node_modules", "openclaw");
       const notes = vi.mocked(note).mock.calls.join("\n");
