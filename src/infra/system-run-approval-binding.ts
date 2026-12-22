@@ -217,7 +217,7 @@ export async function resolveMutableFileOperandSnapshot(params: {
   env?: NodeJS.ProcessEnv;
   cwd: string | undefined;
   shellCommand: string | null;
-  firstExpansion?: number;
+  expansions?: ReadonlySet<number>;
 }): Promise<{ ok: true; snapshot: SystemRunApprovalFileOperand | null } | SystemRunBindingFailure> {
   const target = await resolveSystemRunMutableFileOperandTarget(params);
   if (!target.ok) {
@@ -227,9 +227,12 @@ export async function resolveMutableFileOperandSnapshot(params: {
     return { ok: true, snapshot: null };
   }
   const filePath =
-    params.firstExpansion !== undefined && params.firstExpansion <= target.argvIndex
+    (params.expansions?.values().next().value ?? Infinity) <= target.argvIndex
       ? undefined
-      : await resolveShellScriptPath(params.argv[target.argvIndex], params.cwd);
+      : await resolveShellScriptPath(
+          target.programFile ?? params.argv[target.argvIndex],
+          params.cwd,
+        );
   if (!filePath) {
     return {
       ok: false,
@@ -240,6 +243,24 @@ export async function resolveMutableFileOperandSnapshot(params: {
     argvIndex: target.argvIndex,
     filePath,
   });
+}
+
+export async function revalidateApprovedMutableFileOperand(params: {
+  snapshot: SystemRunApprovalFileOperand;
+  argv: string[];
+  cwd: string | undefined;
+}): Promise<boolean> {
+  const current = await resolveMutableFileOperandSnapshot({
+    argv: params.argv,
+    cwd: params.cwd,
+    shellCommand: null,
+  });
+  return (
+    current.ok &&
+    current.snapshot?.argvIndex === params.snapshot.argvIndex &&
+    current.snapshot.path === params.snapshot.path &&
+    current.snapshot.sha256 === params.snapshot.sha256
+  );
 }
 
 export type SystemRunMutableFileBinding = {
@@ -354,9 +375,9 @@ async function prepareMutableFileBindingsForArgv(params: {
       // first. A payload that is one plain command still names its script file, so bind that
       // file. Anything else keeps the unbound wrapper result.
       const text = extractShellWrapperInlineCommand(argv) ?? "";
-      let firstExpansion = Infinity;
+      const expansions = new Set<number>();
       const expanded = (index: number) => {
-        firstExpansion = Math.min(firstExpansion, index);
+        expansions.add(index);
       };
       const payloadArgv = splitShellArgs(text, {
         rejectShellSyntax: true,
@@ -370,7 +391,8 @@ async function prepareMutableFileBindingsForArgv(params: {
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      if (payloadArgv && firstExpansion !== Infinity) {
+      if (payloadArgv && expansions.size) {
+        const firstExpansion = expansions.values().next().value ?? Infinity;
         const plan = resolveExecWrapperTrustPlan(payloadArgv);
         if (
           isEnvAssignmentToken(payloadArgv[0] ?? "") ||
@@ -386,7 +408,7 @@ async function prepareMutableFileBindingsForArgv(params: {
             env: params.env,
             cwd: params.cwd,
             shellCommand: null,
-            firstExpansion,
+            expansions,
           })
         : null;
       if (payload && !payload.ok && payload.reason !== "unsupported-command-shape") {

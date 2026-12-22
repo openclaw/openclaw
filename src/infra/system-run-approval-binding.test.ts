@@ -384,6 +384,10 @@ describe("mutable file operand binding", () => {
     ["sed", "-e '1p' -f rules.sed", "rules.sed"],
     ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; command "],
     ["sed", "-f rules.sed input.txt", "rules.sed", "x=local; exec "],
+    ["sed", "-f./rules.sed input.txt", "rules.sed"],
+    ["sed", "--file=./rules.sed input.txt", "rules.sed", "x=local; command "],
+    ["gawk", "-E ./rules.awk -f input.txt", "rules.awk"],
+    ["gawk", "--exec=./rules.awk -f input.txt", "rules.awk"],
     ["gawk", "-f ./rules.awk input.txt", "rules.awk", "AWKPATH=other "],
     ["sed", "-e '1p' -f rules.sed ' input.txt '", "rules.sed"],
     ["sed", "-e '1p' -f rules.sed input.txt", "rules.sed"],
@@ -415,6 +419,7 @@ describe("mutable file operand binding", () => {
     ["gawk -f ./[ab].awk input.txt", false],
     ["gawk -e 1 -f rules.awk input.txt", true],
     ["AWKPATH=search gawk -f rules.awk input.txt", false],
+    ["bash -ac 'AWKPATH=search; gawk -f rules.awk input.txt'", false],
   ] as const)("refuses an unresolved program file in %s", async (text, search) => {
     await withTempDir("approval-search-", async (cwd) => {
       for (const name of ["gawk", "[ab].awk", "a.awk", "rules.awk", "input.txt"]) {
@@ -423,7 +428,7 @@ describe("mutable file operand binding", () => {
       const dir = path.join(cwd, "search");
       await fsp.mkdir(dir);
       await fsp.writeFile(path.join(dir, "rules.awk"), "other");
-      const env = { PATH: cwd, AWKPATH: search ? dir : undefined };
+      const env = { PATH: cwd + ":/bin", AWKPATH: search ? dir : undefined };
       const result = await prepareSystemRunMutableFileBinding({
         command: { kind: "shell", text },
         cwd,
@@ -441,6 +446,37 @@ describe("mutable file operand binding", () => {
       expect(scriptPaths(binding)).toEqual([path.join(cwd, "[ab].awk")]);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "refuses other program sources and keeps globbed data after the option boundary",
+    async () => {
+      await withTempDir("approval-sources-", async (cwd) => {
+        for (const name of ["gawk", "sed", "rules", "lib", "input", "-fextra.opt"]) {
+          await fsp.writeFile(path.join(cwd, name), "fixture", { mode: 0o755 });
+        }
+        const env = { PATH: cwd + ":/bin" };
+        for (const text of [
+          "gawk -i ./lib -f ./rules",
+          "gawk --include=./lib -f ./rules",
+          "gawk -f ./rules --load ./lib",
+          "gawk -llib -f ./rules",
+          "bash -lc 'sed -f ./rules *.opt input'",
+        ]) {
+          const command = { kind: "shell" as const, text };
+          expect((await prepareSystemRunMutableFileBinding({ command, cwd, env })).ok, text).toBe(
+            false,
+          );
+        }
+        for (const text of [
+          "bash -lc 'sed -f ./rules -- *.opt input'",
+          "bash -lc 'sed -f ./rules ./*.opt input'",
+        ]) {
+          const binding = await bind({ kind: "shell", text }, cwd, env);
+          expect(scriptPaths(binding)).toEqual([path.join(cwd, "rules")]);
+        }
+      });
+    },
+  );
 
   it.runIf(process.platform !== "win32")(
     "binds the home or literal program selected by a file option",

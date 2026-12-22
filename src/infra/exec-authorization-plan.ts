@@ -1,7 +1,7 @@
 import { lstat } from "node:fs/promises";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { resolveProgramFileIndex } from "./command-analysis/inline-eval.js";
+import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
@@ -169,23 +169,32 @@ export async function commandSegmentFromStep(
   } = resolveExecWrapperTrustPlan(step.argv);
   const shell = normalizeExecutableToken(argv[0] ?? "");
   const zshEquals = Boolean(assignment && step.zshEquals);
-  const programIndex = resolveProgramFileIndex(argv, shell, {
+  const sourceAt = (index: number) => {
+    const span = step.argvSpans?.[index];
+    const start = span ? span.startIndex - step.span.startIndex : -1;
+    return span && start >= 0
+      ? step.text.slice(start, span.endIndex - step.span.startIndex)
+      : undefined;
+  };
+  const offset = step.argv.length - argv.length;
+  const selection = resolveProgramFile(argv, shell, {
+    changedAwkPath: step.changedAwkPath,
+    expands: (index) => hasUnquotedShellExpansionSource(sourceAt(offset + index) ?? "", zshEquals),
     sourceArgv: step.argv,
     prelude: wrapperPrefixForStep(step),
     env: context.env,
     unknownInheritedEnv: context.unknownInheritedEnv,
   });
+  const programIndex = typeof selection === "string" ? selection : (selection?.index ?? null);
   const scriptIndex =
     programIndex ??
     (POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
       ? resolvePosixShellScriptOperandIndex(argv, shell)
       : null);
-  const index = typeof scriptIndex === "number" ? step.argv.length - argv.length + scriptIndex : -1;
+  const index = typeof scriptIndex === "number" ? offset + scriptIndex : -1;
   const script = step.argv[index];
-  const span = step.argvSpans?.[index];
-  const start = span ? span.startIndex - step.span.startIndex : -1;
-  const source =
-    span && start >= 0 ? step.text.slice(start, span.endIndex - step.span.startIndex) : undefined;
+  const source = sourceAt(index);
+  const start = (step.argvSpans?.[index]?.startIndex ?? 0) - step.span.startIndex;
   const home = context.unknownInheritedEnv || assignment?.home ? undefined : context.env?.HOME;
   const homeScript =
     script !== undefined &&
@@ -233,7 +242,7 @@ export async function commandSegmentFromStep(
     }
   }
   if (blocked) {
-    segment.shellBinding = programIndex === "search" ? "program-search" : "unverified";
+    segment.shellBinding = selection === "search" ? "program-search" : "unverified";
     if (segment.resolution) {
       segment.resolution.policyBlocked = true;
     }

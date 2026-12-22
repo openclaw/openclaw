@@ -115,6 +115,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["RUSTUP_HOME=profile; true", { RUSTUP_HOME: "prior" }],
     ["RUSTUP_TOOLCHAIN=fixture; true", { RUSTUP_TOOLCHAIN: "prior" }],
     ["KUBECONFIG=fixture; true", { KUBECONFIG: "prior" }],
+    ["CLASSPATH=fixture; true", { CLASSPATH: "prior" }],
     ["AWS_CONFIG_FILE=fixture; true", { AWS_CONFIG_FILE: "prior" }],
     ["GIT_PAGER=fixture; true", { GIT_PAGER: "" }],
     ["MANPAGER=fixture; true", { MANPAGER: "" }],
@@ -139,8 +140,21 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it.each(["RUSTUP_HOME", "RUSTUP_TOOLCHAIN"])("preserves a local %s", async (name) => {
-    expect((await evaluate(name + "=fixture; true", { env: {} })).allowlistSatisfied).toBe(true);
+  it.each(["RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "CLASSPATH"])(
+    "preserves a local %s",
+    async (name) => {
+      expect((await evaluate(name + "=fixture; true", { env: {} })).allowlistSatisfied).toBe(true);
+    },
+  );
+
+  it("matches the original attached program option without widening an argument grant", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const env = makePathEnv(cwd);
+    const sed = makeExecutable(cwd, "sed");
+    const options = { cwd, env, allowlist: [{ pattern: sed, argPattern: "^-f[.]/rules input$" }] };
+    expect((await evaluate("sed -f./rules input", options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate("sed -f./other input", options)).allowlistSatisfied).toBe(false);
+    expect((await evaluate("sed -f ./rules input", options)).allowlistSatisfied).toBe(false);
   });
 
   it("checks the owning shell before matching or saving an equals script", async () => {

@@ -42,6 +42,7 @@ export type CommandStep = {
   functionInvoked?: boolean;
   pipeInput?: boolean;
   zshEquals?: boolean;
+  changedAwkPath?: boolean;
   assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
 };
 

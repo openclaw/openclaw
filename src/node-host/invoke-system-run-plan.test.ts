@@ -4,9 +4,11 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveMutableFileOperandSnapshot } from "../infra/system-run-approval-binding.js";
+import {
+  resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
+} from "../infra/system-run-approval-binding.js";
 import { formatExecCommand } from "../infra/system-run-command.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
   buildSystemRunApprovalPlan,

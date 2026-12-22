@@ -1102,6 +1102,32 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     );
   });
 
+  it.runIf(process.platform !== "win32")(
+    "rechecks the program inside an attached option at dispatch",
+    async () => {
+      const cwd = fixtureDir("openclaw-attached-program-");
+      const sed = executable(cwd, "sed");
+      const rules = path.join(cwd, "rules");
+      fs.writeFileSync(rules, "1p");
+      fs.writeFileSync(path.join(cwd, "input"), "data");
+      const command = [sed, "-f./rules", "input"];
+      const prepared = await prepareCwd(command, cwd);
+      requireApprovalPlan(prepared);
+      const options = {
+        preparedPlan: prepared.plan,
+        cwd: prepared.plan.cwd ?? cwd,
+        approved: true,
+      };
+      expect(prepared.plan.argv).toEqual(command);
+      const stable = await runLocal(options);
+      expect(stable.runCommand).toHaveBeenCalledOnce();
+      fs.writeFileSync(rules, "1q");
+      const edited = await runLocal(options);
+      expect(edited.runCommand).not.toHaveBeenCalled();
+      expectError(edited.sendInvokeResult, "script operand changed before execution");
+    },
+  );
+
   it("validates approved runtime script operand bindings at dispatch", async () => {
     await withFakeTsxOnPath(async () => {
       const tmp = fixtureDir("openclaw-approval-tsx-script-drift-");
@@ -1671,6 +1697,11 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       "declare -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "typeset -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true",
       "f() { declare -g -x BASH_ENV; }; f; BASH_ENV=./startup; /bin/bash -c true",
+      "f() { local -x BASH_ENV; BASH_ENV=./startup; /bin/bash -c true; }; f",
+      "f() { export PATH=./bin; }; f; report",
+      "f() { export HOME=./profile; }; f",
+      "export BASH_ENV+=./startup; /bin/bash -c true",
+      "for i in 1 2; do BASH_ENV=./startup; /bin/bash -c true; set -a; done",
     ])("does not trust an assignment effect through a skill's shell (%s)", async (assignment) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1688,6 +1719,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     ["an inert seed", "RANDOM=2"],
     ["an inactive function", "f() { export BASH_ENV=./startup; }; RANDOM=2"],
     ["a function-local declaration", "f() { declare -x BASH_ENV; }; f; BASH_ENV=./startup"],
+    ["a restored local export", "f() { local -x BASH_ENV; }; f; BASH_ENV=./startup"],
+    ["a plain local", "f() { local BASH_ENV=./startup; }; f"],
   ])("keeps %s eligible for a shell skill", async (_label, payload) => {
     approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
     vi.stubEnv("PATH", "/bin:/usr/bin");
@@ -1702,6 +1735,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
 
   it.runIf(process.platform !== "win32").each([
     { args: ["-ac"], name: "BASH_ENV" },
+    { args: ["-ac"], name: "CLASSPATH" },
     { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
     { args: ["-ac"], name: "ZDOTDIR" },
     { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },

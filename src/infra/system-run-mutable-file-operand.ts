@@ -5,7 +5,7 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { resolveProgramFileIndex } from "./command-analysis/inline-eval.js";
+import { resolveProgramFile } from "./command-analysis/inline-eval.js";
 import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
@@ -615,7 +615,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   cwd: string | undefined;
   shellCommand: string | null;
   parsedPayload?: boolean;
-}): Promise<{ ok: true; argvIndex: number | null } | SystemRunBindingFailure> {
+  expansions?: ReadonlySet<number>;
+}): Promise<
+  { ok: true; argvIndex: number | null; programFile?: string } | SystemRunBindingFailure
+> {
   if (hasDispatchCwdOption(params.argv)) {
     return {
       ok: false,
@@ -654,7 +657,8 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       message: "SYSTEM_RUN_DENIED: approval cannot safely bind runtime code-loading or cwd options",
     };
   }
-  const program = resolveProgramFileIndex(unwrapped.argv, executable, {
+  const program = resolveProgramFile(unwrapped.argv, executable, {
+    expands: (index) => params.expansions?.has(unwrapped.baseIndex + index) ?? false,
     sourceArgv: params.argv,
     env: params.env,
   });
@@ -665,10 +669,10 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
     if (program === "ambiguous" || unwrapped.opaqueMultiplexerSeen) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval requires a single separate program file",
+        message: "SYSTEM_RUN_DENIED: approval requires a single verifiable program file",
       };
     }
-    return { ok: true, argvIndex: unwrapped.baseIndex + program };
+    return { ok: true, argvIndex: unwrapped.baseIndex + program.index, programFile: program.file };
   }
   const argvIndex = await resolveMutableFileOperandIndex(params.argv, params.cwd);
   if (argvIndex === null) {

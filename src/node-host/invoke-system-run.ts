@@ -666,6 +666,7 @@ async function executeSystemRunPhase(
   }
   const expectedMutableFileOperand =
     phase.approvalPlan &&
+    !phase.approvalPlan.mutableFileOperand &&
     (phase.policy.approvedByAsk ||
       phase.approvalSource !== undefined ||
       phase.security === "allowlist")
@@ -680,7 +681,7 @@ async function executeSystemRunPhase(
     await phase.deny(expectedMutableFileOperand.message);
     return;
   }
-  if (expectedMutableFileOperand?.snapshot && !phase.approvalPlan?.mutableFileOperand) {
+  if (expectedMutableFileOperand?.snapshot) {
     logWarn(`security: system.run approval script binding missing (runId=${phase.runId})`);
     await phase.deny(APPROVAL_SCRIPT_OPERAND_BINDING_DENIED_MESSAGE);
     return;

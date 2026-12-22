@@ -420,7 +420,7 @@ function isShortClusterPrefixAllowed(clusterFlag: ShortClusterFlagSpec, prefix: 
   return true;
 }
 
-export function resolveProgramFileIndex(
+export function resolveProgramFile(
   argv: string[],
   executable: string,
   context: {
@@ -428,8 +428,10 @@ export function resolveProgramFileIndex(
     env?: NodeJS.ProcessEnv;
     unknownInheritedEnv?: boolean;
     prelude?: string;
+    changedAwkPath?: boolean;
+    expands?: (index: number) => boolean;
   },
-): number | null | "ambiguous" | "search" {
+): { index: number; file: string } | null | "ambiguous" | "search" {
   const spec = POSITIONAL_INTERPRETER_INLINE_EVAL_SPECS.find(
     (entry) => entry.flag === "<program>" && entry.names.includes(executable),
   );
@@ -437,54 +439,77 @@ export function resolveProgramFileIndex(
     return null;
   }
   const awk = spec.names.includes("awk");
-  let program: number | null = null;
+  let program: { index: number; file: string } | null = null;
+  let expandsOption = false;
   for (let index = 1; index < argv.length; index++) {
     const token = argv[index] ?? "";
     if (token === "--") {
       break;
     }
-    if (spec.fileFlags?.has(token)) {
-      const file = argv[++index];
-      if (program !== null || !file) {
-        return "ambiguous";
+    if (/^[-*?[{]/u.test(token) && context.expands?.(index)) {
+      expandsOption = true;
+    }
+    if (!token.startsWith("-")) {
+      continue;
+    }
+    let flag = token;
+    let value: string | undefined;
+    if (token.startsWith("--")) {
+      const equals = token.indexOf("=");
+      if (equals !== -1) {
+        flag = token.slice(0, equals);
+        value = token.slice(equals + 1);
       }
-      if (
-        awk &&
-        !file.includes("/") &&
-        (context.unknownInheritedEnv ||
-          (context.env ?? process.env).AWKPATH ||
-          /(?:^|\s)AWKPATH\+?=/u.test(context.prelude ?? "") ||
-          context.sourceArgv
-            .slice(0, context.sourceArgv.length - argv.length)
-            .some((arg) => arg.startsWith("AWKPATH=")))
-      ) {
-        return "search";
-      }
-      program = index;
-    } else if (
-      token === "-e" ||
-      token === (awk ? "--source" : "--expression") ||
-      spec.exactValueFlags?.has(token)
-    ) {
-      index++;
-    } else if (spec.fileFlagPrefixes?.some((flag) => token.startsWith(flag))) {
-      return "ambiguous";
-    } else if (token.startsWith("-") && !token.startsWith("--")) {
+    } else {
       for (let offset = 1; offset < token.length; offset++) {
-        const flag = "-" + token[offset];
-        if (spec.fileFlags?.has(flag)) {
-          return "ambiguous";
-        }
-        if (flag === "-e" || spec.exactValueFlags?.has(flag)) {
-          if (offset + 1 === token.length) {
-            index++;
+        flag = "-" + token[offset];
+        if (flag === "-e" || (awk && flag === "-E") || spec.exactValueFlags?.has(flag)) {
+          if (offset > 1 && (flag === "-f" || flag === "-E")) {
+            return "ambiguous";
           }
+          value = token.slice(offset + 1) || undefined;
           break;
         }
       }
     }
+    if (awk && (flag === "-i" || flag === "--include" || flag === "-l" || flag === "--load")) {
+      return "ambiguous";
+    }
+    const last = awk && (flag === "-E" || flag === "--exec");
+    if (!last && !spec.fileFlags?.has(flag)) {
+      if (
+        value === undefined &&
+        (flag === "-e" ||
+          flag === (awk ? "--source" : "--expression") ||
+          spec.exactValueFlags?.has(flag))
+      ) {
+        index++;
+      }
+      continue;
+    }
+    const file = value ?? argv[++index];
+    if (program || !file || file === "-") {
+      return "ambiguous";
+    }
+    if (
+      awk &&
+      !file.includes("/") &&
+      (context.changedAwkPath ||
+        context.unknownInheritedEnv ||
+        (context.env ?? process.env).AWKPATH ||
+        /(?:^|\s)AWKPATH\+?=/u.test(context.prelude ?? "") ||
+        context.sourceArgv
+          .slice(0, context.sourceArgv.length - argv.length)
+          .some((arg) => arg.startsWith("AWKPATH=")))
+    ) {
+      return "search";
+    }
+    program = { index, file };
+    if (last) {
+      break;
+    }
   }
-  return program;
+  return program && expandsOption ? "ambiguous" : program;
 }
 
 export function detectInterpreterInlineEvalArgv(

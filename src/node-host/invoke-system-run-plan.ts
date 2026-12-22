@@ -19,6 +19,7 @@ import {
 import {
   APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE,
   resolveMutableFileOperandSnapshot,
+  revalidateApprovedMutableFileOperand,
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
 } from "../infra/system-run-approval-binding.js";
@@ -29,7 +30,6 @@ import {
   APPROVAL_CWD_DRIFT_DENIED_MESSAGE,
   revalidateApprovedCwdSnapshot,
 } from "../infra/system-run-cwd-binding.js";
-import { revalidateApprovedMutableFileOperand } from "../infra/system-run-file-snapshot.js";
 import type { SystemRunBindingFailure } from "../infra/system-run-mutable-file-operand.js";
 
 type SystemRunPrepareEnv =
