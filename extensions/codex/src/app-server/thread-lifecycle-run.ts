@@ -16,11 +16,11 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { assertCodexProtectedContextCarrier } from "./protected-context-carrier.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
   type CodexAppServerThreadBinding,
-  sessionBindingIdentity,
 } from "./session-binding.js";
 import {
   isTransientWebSearchRestriction,
@@ -32,6 +32,7 @@ import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import {
   areCodexDynamicToolFingerprintsCompatible,
   areUserMcpServersFingerprintsCompatible,
+  fingerprintJsonObject,
   shouldStartTransientNoToolThread,
 } from "./thread-fingerprints.js";
 import {
@@ -51,6 +52,7 @@ import {
   type CodexThreadRequestContext,
 } from "./thread-lifecycle-preflight.js";
 import { qualifyCodexProjectionBackgroundWork } from "./thread-lifecycle-projection.js";
+import { settleThreadPreparation } from "./thread-lifecycle-settlement.js";
 import type {
   CodexAppServerThreadLifecycleBinding,
   CodexStartOrResumeThreadParams,
@@ -63,6 +65,7 @@ import {
 import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
+import { resolveCodexWebSearchPlan } from "./web-search.js";
 
 export async function startOrResumeThread(
   input: CodexStartOrResumeThreadParams,
@@ -488,14 +491,23 @@ export async function startOrResumeThread(
     // A transient native-tool restriction must not replace a legacy binding just
     // because that binding predates search fingerprints. Explicit persistent
     // search denial still rotates first so the restricted thread can persist.
+    const disabledWebSearchThreadConfigFingerprint = fingerprintJsonObject(
+      resolveCodexWebSearchPlan({ disableTools: true }).threadConfig,
+    );
     const deferLegacyWebSearchRotationToTransientNativeSurface =
       params.nativeCodeModeEnabled === false &&
       binding?.webSearchThreadConfigFingerprint === undefined &&
       !persistentWebSearchRestriction;
+    const deferLegacyTokenSharingWebSearchRotationToAttestation =
+      restrictedResumeCandidate &&
+      isCodexResponsesOAuthRun(params.params) &&
+      binding?.webSearchThreadConfigFingerprint === disabledWebSearchThreadConfigFingerprint &&
+      !transientWebSearchRestriction;
     if (
       binding?.threadId &&
       webSearchBindingChanged &&
-      !deferLegacyWebSearchRotationToTransientNativeSurface
+      !deferLegacyWebSearchRotationToTransientNativeSurface &&
+      !deferLegacyTokenSharingWebSearchRotationToAttestation
     ) {
       assertReplacementAllowed("changing web-search configuration");
       if (!ringZeroActive && transientWebSearchRestriction) {
@@ -722,36 +734,5 @@ export async function startOrResumeThread(
     }
     return publishCodexThreadInferenceBinding(params, started);
   };
-  if (input.ephemeral) {
-    // Not the session's thread: no binding read, lease or write.
-    if (!input.authority) {
-      throw new Error("An ephemeral Codex thread needs the caller's admitted authority");
-    }
-    return await prepare(
-      sessionBindingIdentity({
-        sessionId: input.params.sessionId,
-        sessionKey: input.params.sessionKey,
-        agentId: input.agentId ?? input.params.agentId,
-        config: input.params.config,
-      }),
-      undefined,
-      input.authority,
-    );
-  }
-  return withCodexThreadLifecycleBinding(input, prepare, async (error) => {
-    // Warm reuse transfers its claim before publication and lease settlement.
-    // Until this function returns, a rejected preparation still owns cleanup.
-    if (cleanupWarmBinding) {
-      try {
-        await cleanupWarmBinding();
-      } catch (releaseError) {
-        throw new AggregateError(
-          [error, releaseError],
-          "Codex warm thread preparation and subscription cleanup failed",
-          { cause: releaseError },
-        );
-      }
-    }
-    throw error;
-  });
+  return settleThreadPreparation(input, prepare, () => cleanupWarmBinding);
 }

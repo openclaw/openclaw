@@ -26,6 +26,7 @@ export type CodexThreadConfigurationOptions = {
   refreshableInstructions?: string;
   config?: JsonObject;
   nativeCodeModeEnabled?: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   nativeCodeModeOnlyEnabled?: boolean;
   webSearchAllowed?: boolean;

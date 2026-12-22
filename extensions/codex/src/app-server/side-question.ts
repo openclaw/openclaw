@@ -3,7 +3,6 @@ import { isDeepStrictEqual } from "node:util";
 import {
   buildAgentHookContextChannelFields,
   embeddedAgentLog,
-  formatErrorMessage,
   resolveSandboxContext,
   type AgentHarnessSideQuestionParamsV2,
   type AgentHarnessSideQuestionResult,
@@ -16,7 +15,6 @@ import {
 } from "openclaw/plugin-sdk/codex-mcp-projection";
 import { loadExecApprovalsReadOnlyAsync } from "openclaw/plugin-sdk/exec-approvals-runtime";
 import type { registerNativeHookRelayForBundledRuntime } from "openclaw/plugin-sdk/native-hook-relay-runtime";
-import { readStringField as readString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveCodexAppServerForModelProvider } from "./app-server-policy.js";
 import { handleCodexAppServerApprovalRequest } from "./approval-bridge.js";
 import { retireUnsafeCodexTurnClientBestEffort } from "./attempt-client-cleanup.js";
@@ -78,7 +76,6 @@ import {
 import { isJsonObject, type JsonObject, type JsonValue } from "./protocol.js";
 import { resolveCodexProviderWebSearchSupportForClient } from "./provider-capabilities.js";
 import { readRecentCodexRateLimits } from "./rate-limit-cache.js";
-import { formatCodexUsageLimitErrorMessage } from "./rate-limits.js";
 import {
   readCodexSupportedReasoningEfforts,
   resolveCodexAppServerReasoningEffort,
@@ -105,6 +102,7 @@ import {
   type CodexAppServerClientOptions,
 } from "./shared-client.js";
 import { cleanupCodexSideQuestion } from "./side-question-cleanup.js";
+import { formatCodexErrorMessage } from "./side-question-error.js";
 import {
   acquireCodexSideQuestionClient,
   CodexSideQuestionFork,
@@ -457,6 +455,7 @@ export async function runCodexAppServerSideQuestion(
         sandboxSessionKey,
         sandbox,
         nativeToolSurfaceEnabled,
+        hostedWebSearchSurfaceEnabled: nativeToolSurfaceEnabled,
         nativeExecutionPolicy,
         nativeProviderWebSearchSupport,
         sessionPermissionPolicy,
@@ -1036,17 +1035,4 @@ export async function runCodexAppServerSideQuestion(
   }
 }
 
-function formatCodexErrorMessage(params: JsonObject, rateLimits: JsonValue | undefined): Error {
-  const error = isJsonObject(params.error) ? params.error : undefined;
-  const message =
-    formatCodexUsageLimitErrorMessage({
-      message: error ? readString(error, "message") : undefined,
-      codexErrorInfo: error?.codexErrorInfo,
-      rateLimits,
-    }) ??
-    (error ? (readString(error, "message") ?? readString(error, "error")) : undefined) ??
-    readString(params, "message") ??
-    "Codex /btw side thread failed.";
-  return new Error(formatErrorMessage(message));
-}
 /* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

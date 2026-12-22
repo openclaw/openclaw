@@ -9,12 +9,7 @@ import {
   buildCodexDefaultCollaborationPolicy,
   usesManagedCollaboration,
 } from "./collaboration-policy.js";
-import {
-  CODEX_SESSION_OVERRIDABLE_LAYER_TYPES,
-  readCodexAuthoredConfigValue,
-  readCodexConfigValue,
-  readCodexEffectiveConfig,
-} from "./config-layer-policy.js";
+import { readCodexAuthoredConfigValue, readCodexConfigValue } from "./config-layer-policy.js";
 import type { CodexAppServerRuntimeOptions } from "./config.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import {
@@ -50,6 +45,7 @@ import {
 } from "./thread-prompt.js";
 import { applyCodexManagedShellEnvironment } from "./thread-shell-environment.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
+export { readCodexInheritedMcpServerNames } from "./thread-mcp-server-names.js";
 
 export const CODEX_RING_ZERO_BASE_INSTRUCTIONS = "";
 
@@ -428,6 +424,7 @@ export function buildCodexRuntimeThreadConfigForRun(
   config: JsonObject | undefined,
   options: {
     nativeCodeModeEnabled?: boolean;
+    hostedWebSearchSurfaceEnabled?: boolean;
     nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
     nativeCodeModeOnlyEnabled?: boolean;
     directOnlyToolNamespaces?: readonly string[];
@@ -469,7 +466,9 @@ export function buildCodexRuntimeThreadConfigForRun(
   const webSearchConfig = resolveCodexWebSearchPlan({
     config: params.config,
     disableTools: params.disableTools,
-    nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled,
+    nativeToolSurfaceEnabled:
+      options.hostedWebSearchSurfaceEnabled ??
+      (isCodexResponsesOAuthRun(params) || options.nativeCodeModeEnabled),
     nativeProviderWebSearchSupport: options.nativeProviderWebSearchSupport,
     webSearchAllowed: options.webSearchAllowed,
   }).threadConfig;
@@ -572,48 +571,6 @@ function buildRestrictedToolConfigPatch(
       : {}),
     ...(Object.keys(mcpServers).length > 0 ? { mcp_servers: mcpServers } : {}),
   };
-}
-
-export async function readCodexInheritedMcpServerNames(
-  client: Pick<CodexAppServerClient, "request">,
-  cwd: string,
-  signal?: AbortSignal,
-  effectiveConfig?: CodexConfigReadResponse,
-): Promise<string[]> {
-  const response = effectiveConfig ?? (await readCodexEffectiveConfig(client, cwd, { signal }));
-  if (!Array.isArray(response.layers)) {
-    throw new Error("Codex config/read omitted effective config layers");
-  }
-  for (const layer of response.layers) {
-    if (!isJsonObject(layer) || !isJsonObject(layer.name) || typeof layer.name.type !== "string") {
-      throw new Error("Codex config/read returned invalid effective config layers");
-    }
-    if (
-      layer.name.type === "legacyManagedConfigTomlFromFile" ||
-      layer.name.type === "legacyManagedConfigTomlFromMdm"
-    ) {
-      const migrationGuidance =
-        layer.name.type === "legacyManagedConfigTomlFromFile"
-          ? 'migrate /etc/codex/managed_config.toml to /etc/codex/requirements.toml before running restricted or isolated turns. For ChatGPT-only authentication, use allowed_login_methods = ["chatgpt"] in /etc/codex/requirements.toml'
-          : 'replace the legacy MDM payload with base64-encoded TOML requirements in the com.openai.codex managed preference requirements_toml_base64 before running restricted or isolated turns. For ChatGPT-only authentication, include allowed_login_methods = ["chatgpt"] in that TOML payload';
-      throw new Error(
-        `Codex restricted tool surface cannot override config layer ${layer.name.type}; ${migrationGuidance}.`,
-      );
-    }
-    if (!CODEX_SESSION_OVERRIDABLE_LAYER_TYPES.has(layer.name.type)) {
-      throw new Error(
-        `Codex restricted tool surface does not recognize config layer ${layer.name.type}`,
-      );
-    }
-  }
-  const configuredServers = response.config.mcp_servers;
-  if (configuredServers === undefined) {
-    return [];
-  }
-  if (!isJsonObject(configuredServers)) {
-    throw new Error("Codex config/read returned invalid mcp_servers");
-  }
-  return Object.keys(configuredServers).toSorted();
 }
 
 export async function assertCodexManagedRequirementsDoNotOverrideToolPolicy(

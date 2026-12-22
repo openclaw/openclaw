@@ -16,6 +16,7 @@ import {
 import { isCodexSandboxExecServerEnabled } from "./config.js";
 import {
   resolveCodexAppServerHookChannelId,
+  shouldEnableCodexAppServerHostedWebSearchSurface,
   shouldEnableCodexAppServerNativeToolSurface,
 } from "./dynamic-tool-build.js";
 import { prepareCodexNativeExecutionPolicyForRun } from "./native-execution-policy.js";
@@ -288,6 +289,14 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         nativeExecutionPolicy,
       },
     );
+    let hostedWebSearchSurfaceEnabled =
+      nativeToolSurfaceEnabled ||
+      shouldEnableCodexAppServerHostedWebSearchSurface(runtimeParams, sandbox, {
+        agentId: policyAgentId,
+        runtimeSessionKey: sandboxSessionKey,
+        sandboxExecServerEnabled,
+        nativeExecutionPolicy,
+      });
     if (
       nativeToolSurfaceEnabled &&
       sandbox?.enabled &&
@@ -314,6 +323,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
         connection.assertCurrent();
         // Choose the existing sandbox-backed tools before their catalog and prompt are built.
         nativeToolSurfaceEnabled = false;
+        hostedWebSearchSurfaceEnabled = false;
         embeddedAgentLog.info("Codex managed-only hooks require sandbox-backed OpenClaw tools");
       } finally {
         await releaseCodexProbeClient(
@@ -335,7 +345,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
-      nativeToolSurfaceEnabled,
+      nativeToolSurfaceEnabled: hostedWebSearchSurfaceEnabled,
     });
     const supervisedSearchFingerprint =
       usesSupervisionConnection && !mutable.startupBinding?.pendingSupervisionBranch
@@ -417,6 +427,7 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
       codexMcpToolOverrides,
       sandboxExecServerEnabled,
       nativeToolSurfaceEnabled,
+      hostedWebSearchSurfaceEnabled,
       nativeExecutionPolicy,
       nativeProviderWebSearchSupport,
       hookChannelId,

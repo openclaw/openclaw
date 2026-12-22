@@ -665,6 +665,7 @@ export async function tryReuseCodexLiveThread(
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
       ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
+      webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
     };
     // Validate ownership even when relay generation is unchanged; reset may
     // have replaced the persisted binding since it was first read. Model and

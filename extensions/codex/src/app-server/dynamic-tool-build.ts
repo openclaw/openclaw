@@ -11,7 +11,6 @@ import {
   normalizeAgentRuntimeTools,
   resolveAttemptSpawnWorkspaceDir,
   resolveModelAuthModeAsync,
-  resolveSandboxContext,
   supportsModelTools,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   type RuntimeToolSchemaDiagnostic,
@@ -19,19 +18,13 @@ import {
 import { applyGatewayToolPolicy } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-runtime";
 import { resolveCodexScheduledToolProjectionFactory } from "openclaw/plugin-sdk/codex-mcp-projection";
-import { isToolAllowed } from "openclaw/plugin-sdk/sandbox";
 import {
   createStageTimingTracker,
   formatStageTimings,
   type StageTimingSummary,
 } from "openclaw/plugin-sdk/time-runtime";
-import { CODEX_NATIVE_TOOL_REQUIREMENTS } from "../../native-tool-policy.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
-import {
-  isCodexPairedNodeRemoteExecPlacementSandbox,
-  isCodexRemoteExecPlacementSandbox,
-  type CodexPluginConfig,
-} from "./config.js";
+import type { CodexPluginConfig } from "./config.js";
 import {
   createCodexHostToolSurface,
   resolveCodexToolConstructionPlan,
@@ -43,12 +36,16 @@ import {
   normalizeCodexDynamicToolName,
 } from "./dynamic-tool-profile.js";
 import {
+  type OpenClawSandboxContext,
+  canCodexAppServerNativeToolSurfaceHonorSandbox,
+} from "./dynamic-tool-sandbox.js";
+import {
   resolveCodexNodeExecToolOverrides,
   prepareCodexNativeExecutionPolicyForRun,
   type CodexNativeExecutionPolicy,
   type PreparedCodexNativeExecutionPolicy,
 } from "./native-execution-policy.js";
-import type { CodexSandboxPolicy, CodexTurnEnvironmentParams } from "./protocol.js";
+import type { CodexTurnEnvironmentParams } from "./protocol.js";
 import { mapCodexAppServerRemoteWorkspacePath } from "./remote-workspace-path.js";
 import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import type { CodexSandboxExecEnvironment } from "./sandbox-exec-server.js";
@@ -67,6 +64,10 @@ import {
 } from "./shell-dynamic-tools.js";
 import { filterCodexVisionTools } from "./vision-tools.js";
 import { resolveCodexWebSearchPlan, type CodexNativeWebSearchSupport } from "./web-search.js";
+export {
+  shouldRequireCodexSandboxExecServerEnvironment,
+  resolveCodexExternalSandboxPolicyForOpenClawSandbox,
+} from "./dynamic-tool-sandbox.js";
 
 type OpenClawCodingToolsOptions = NonNullable<
   Parameters<
@@ -78,7 +79,7 @@ type OpenClawCodingToolsOptions = NonNullable<
 type OpenClawCodingToolsFactory =
   (typeof import("openclaw/plugin-sdk/agent-harness"))["createOpenClawCodingToolsAsync"];
 type OpenClawDynamicTool = Awaited<ReturnType<OpenClawCodingToolsFactory>>[number];
-type OpenClawSandboxContext = Awaited<ReturnType<typeof resolveSandboxContext>>;
+
 type CodexDynamicToolBuildEvent = Parameters<
   NonNullable<EmbeddedRunAttemptParams["onAgentEvent"]>
 >[0];
@@ -93,6 +94,7 @@ type DynamicToolBuildParams = {
   sandbox: OpenClawSandboxContext;
   sessionPermissionPolicy?: CodexEffectiveSessionPermissionPolicy;
   nativeToolSurfaceEnabled?: boolean;
+  hostedWebSearchSurfaceEnabled?: boolean;
   nativeExecutionPolicy?: PreparedCodexNativeExecutionPolicy;
   nativeProviderWebSearchSupport?: CodexNativeWebSearchSupport;
   runAbortController: AbortController;
@@ -180,10 +182,13 @@ export async function buildDynamicTools(
     }));
   try {
     const nativeExecutionPolicy = preparedExecution.policy;
+    const hostedWebSearchSurfaceEnabled =
+      input.hostedWebSearchSurfaceEnabled ??
+      (input.nativeToolSurfaceEnabled !== false || isCodexResponsesOAuthRun(params));
     const webSearchPlan = resolveCodexWebSearchPlan({
       config: params.config,
       disableTools: params.disableTools,
-      nativeToolSurfaceEnabled: isCodexResponsesOAuthRun(params) || input.nativeToolSurfaceEnabled,
+      nativeToolSurfaceEnabled: hostedWebSearchSurfaceEnabled,
       nativeProviderWebSearchSupport: input.nativeProviderWebSearchSupport,
     });
     const messageToolProvider = resolveCodexMessageToolProvider(params);
@@ -502,7 +507,12 @@ export async function buildDynamicTools(
     }
   }
 }
-export function shouldEnableCodexAppServerNativeToolSurface(
+function isCodexHostExecutionRequired(
+  params: Pick<EmbeddedRunAttemptParams, "hostCapabilities">,
+): boolean {
+  return params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true;
+}
+export function shouldEnableCodexAppServerHostedWebSearchSurface(
   params: EmbeddedRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
   options: {
@@ -512,18 +522,17 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
   },
 ): boolean {
+  if (params.disableTools) {
+    return false;
+  }
+  if (isCodexResponsesOAuthRun(params)) {
+    return true;
+  }
   if (
-    isCodexResponsesOAuthRun(params) ||
     params.requireWorkspaceOnly === true ||
     params.pluginHarnessToolPolicyRestricted === true ||
     isCodexMemoryFlushRun(params) ||
-    params.disableTools ||
-    // Strict one-shots need the host tool owner's joined process cleanup.
-    // Native command completion cannot certify retired descendant settlement.
-    params.oneShotCliRun === true ||
-    // Codex's environment policy is a serialized overlay, not a launch binding.
-    // Let the common host tools own credentials, approvals, and process lifetime.
-    params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true
+    params.oneShotCliRun === true
   ) {
     return false;
   }
@@ -540,46 +549,29 @@ export function shouldEnableCodexAppServerNativeToolSurface(
     canCodexAppServerNativeToolSurfaceHonorSandbox(sandbox, options)
   );
 }
-function canCodexAppServerNativeToolSurfaceHonorSandbox(
+export function shouldEnableCodexAppServerNativeToolSurface(
+  params: EmbeddedRunAttemptParams,
   sandbox: OpenClawSandboxContext | undefined,
-  options: { sandboxExecServerEnabled?: boolean } = {},
+  options: {
+    agentId?: string;
+    runtimeSessionKey?: string;
+    sandboxExecServerEnabled?: boolean;
+    nativeExecutionPolicy: PreparedCodexNativeExecutionPolicy;
+  },
 ): boolean {
-  if (!sandbox?.enabled) {
-    return true;
+  if (isCodexResponsesOAuthRun(params) || isCodexHostExecutionRequired(params)) {
+    return false;
   }
-  // Codex app-server native shell, filesystem, and user MCP execution are owned
-  // by the app-server process. Without the explicit exec-server integration,
-  // active OpenClaw sandboxing must disable the native surface and route shell
-  // access through sandbox-backed dynamic tools instead.
-  return (
-    options.sandboxExecServerEnabled === true &&
-    (sandbox.backend || isCodexRemoteExecPlacementSandbox(sandbox)) &&
-    CODEX_NATIVE_TOOL_REQUIREMENTS.every((toolName) => isToolAllowed(sandbox.tools, toolName))
-  );
+  return shouldEnableCodexAppServerHostedWebSearchSurface(params, sandbox, options);
 }
+
 function isCodexMemoryFlushRun(
   params?: Pick<EmbeddedRunAttemptParams, "trigger" | "memoryFlushWritePath">,
 ): boolean {
   return params?.trigger === "memory" && Boolean(params.memoryFlushWritePath?.trim());
 }
 /** Requires a Codex sandbox environment only when native tools must run inside OpenClaw sandboxing. */
-export function shouldRequireCodexSandboxExecServerEnvironment(params: {
-  sandbox?: OpenClawSandboxContext;
-  nativeToolSurfaceEnabled: boolean;
-  sandboxExecServerEnabled: boolean;
-  pluginConfig?: CodexPluginConfig;
-}): boolean {
-  if (
-    params.pluginConfig?.appServer?.workerHostedCloud &&
-    isCodexPairedNodeRemoteExecPlacementSandbox(params.sandbox)
-  ) {
-    return false;
-  }
-  return Boolean(
-    isCodexRemoteExecPlacementSandbox(params.sandbox) ||
-    (params.sandbox?.enabled && params.nativeToolSurfaceEnabled && params.sandboxExecServerEnabled),
-  );
-}
+
 export function resolveCodexSandboxEnvironmentSelection(
   environment: CodexSandboxExecEnvironment | undefined,
   nativeToolSurfaceEnabled: boolean,
@@ -605,17 +597,7 @@ export function resolveCodexAppServerExecutionCwd(params: {
     remoteWorkspaceRoot: params.remoteWorkspaceRoot,
   });
 }
-export function resolveCodexExternalSandboxPolicyForOpenClawSandbox(
-  sandbox: OpenClawSandboxContext | undefined,
-): CodexSandboxPolicy {
-  const backendId = sandbox?.backendId.trim().toLowerCase();
-  const dockerNetwork = backendId === "docker" || backendId === "podman";
-  const network = dockerNetwork ? sandbox?.docker?.network?.trim().toLowerCase() : undefined;
-  return {
-    type: "externalSandbox",
-    networkAccess: !dockerNetwork || (network && network !== "none") ? "enabled" : "restricted",
-  };
-}
+
 export function disableCodexPluginThreadConfig(config: CodexPluginConfig = {}): CodexPluginConfig {
   return {
     ...config,

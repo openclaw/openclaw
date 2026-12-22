@@ -47,6 +47,7 @@ import {
   type CodexServiceTier,
   type JsonObject,
 } from "./protocol.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import { readScheduledCodexAppManagedRequirementsFingerprint } from "./scheduled-app-authority.js";
 import { resolveCodexUltrafastServiceTier } from "./service-tier.js";
 import {
@@ -459,7 +460,9 @@ export async function prepareCodexThreadLifecyclePreflight(params: CodexStartOrR
     resolveCodexWebSearchPlan({
       config: params.params.config,
       disableTools: params.params.disableTools,
-      nativeToolSurfaceEnabled: params.nativeCodeModeEnabled,
+      nativeToolSurfaceEnabled:
+        params.hostedWebSearchSurfaceEnabled ??
+        (isCodexResponsesOAuthRun(params.params) || params.nativeCodeModeEnabled),
       nativeProviderWebSearchSupport: params.nativeProviderWebSearchSupport,
       webSearchAllowed: params.webSearchAllowed,
     }),
