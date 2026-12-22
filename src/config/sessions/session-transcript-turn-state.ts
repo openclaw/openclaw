@@ -61,7 +61,8 @@ export function sessionMatchesExpectedTranscriptTurn<T extends { entry: SessionE
           selected.entry.pendingShellCalls.calls.some(
             (call) => call.key === expectedState.pendingShellCall?.key,
           ))) &&
-        selected.entry.abortedLastRun === expectedState.abortedLastRun &&
+        // Recovery clears this flag and a run start writes false; both mean "not aborted".
+        (selected.entry.abortedLastRun ?? false) === (expectedState.abortedLastRun ?? false) &&
         (expectedState.pendingFinalDelivery === undefined ||
           isDeepStrictEqual(
             selected.entry.pendingFinalDelivery,
@@ -143,13 +144,16 @@ export function buildExpectedTranscriptTurnSessionPatch(params: {
       const { [ASSISTANT_DISPLAY_CONTENT_FIELD]: _, ...modelMessage } = message ?? {};
       hasVisibleAppendedMessage ||=
         !message ||
-        [modelMessage, projectAssistantDisplayContent(message)].some(
-          (candidate) =>
-            !isSilentAssistantTranscriptMessage(candidate) &&
-            !isHeartbeatOkResponse(
-              prepareTranscriptHistoryDisplay(candidate) as { role: string; content?: unknown },
-            ),
-        );
+        [modelMessage, projectAssistantDisplayContent(message)].some((candidate) => {
+          if (isSilentAssistantTranscriptMessage(candidate)) {
+            return false;
+          }
+          const display = prepareTranscriptHistoryDisplay(candidate);
+          return (
+            display.role !== "assistant" ||
+            !isHeartbeatOkResponse({ ...display, role: display.role })
+          );
+        });
     }
     previousTranscriptMessage = message ?? previousTranscriptMessage;
   }

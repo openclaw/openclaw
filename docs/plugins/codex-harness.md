@@ -18,10 +18,10 @@ Turns without a source conversation, such as operator CLI turns, return their fi
 
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
-- Managed Codex app-server `0.160.0` or newer. The plugin ships `@openai/codex` `0.179.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
+- The managed Codex binary. The plugin ships `@openai/codex` `0.179.0` and can use a [newer installed Codex](/plugins/codex-harness/app-server-transport#newer-installed-codex) from `PATH`.
 - Custom, remote, and macOS desktop-owned app-servers must report version `0.149.0` or newer. Newer versions continue with a compatibility warning.
 - Node.js on the remote app-server host when `remoteWorkspaceRoot` is set and workspace attachments must be transferred.
-- Codex auth through `openclaw models auth login --provider openai`, an app-server account already in the agent's Codex home, or an explicit Codex API-key auth profile.
+- Codex auth through `openclaw models auth login --provider openai`, an OpenAI API-key auth profile, or [your native Codex login](/plugins/codex-harness/native-features#share-threads-with-codex-desktop-and-cli).
 
 For every setting, see [Codex plugin config fields](/plugins/codex-harness/config-fields).
 
@@ -53,8 +53,6 @@ Enable the `codex` plugin and select an OpenAI agent model:
 }
 ```
 
-If your config uses `plugins.allow`, add `"codex"` to that list.
-
 Plugin config changes apply automatically in the default hybrid reload mode; see [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect). In an existing chat, run `/new` or `/reset` so the next turn uses the new config.
 
 Use standard OpenAI model refs, not legacy Codex GPT refs, and put OpenAI agent auth order under `auth.order.openai`. `openclaw doctor --fix` repairs legacy Codex auth profile ids and auth order entries.
@@ -80,7 +78,7 @@ openclaw doctor --lint --only codex/managed-app-server --json
 
 ## When OpenClaw selects Codex
 
-With provider/model runtime policy unset or `auto`, the `openai/*` prefix alone never selects this harness. OpenClaw may select Codex implicitly only for an exact official HTTPS Platform Responses or ChatGPT Responses route with no authored provider request override. Model-scoped `params.fastMode` / `params.fast_mode` values do not count as an override. See [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime) and [Codex routing and deployment](/plugins/codex-harness/routing).
+With the runtime unset or `auto`, OpenClaw selects Codex only for an official HTTPS OpenAI route without a provider request override. The `openai/*` prefix alone isn't enough. `params.fastMode` / `params.fast_mode` don't count as an override. See [Codex routing and deployment](/plugins/codex-harness/routing) and [OpenAI implicit agent runtime](/providers/openai/runtimes#implicit-agent-runtime).
 
 When no native Codex binary is available, such as on Linux RISC-V64, automatic selection uses the built-in harness; an explicitly selected Codex runtime reports an error. To use Codex there, install a native build and set `plugins.entries.codex.config.appServer.command` or `OPENCLAW_CODEX_APP_SERVER_BIN`.
 
@@ -119,9 +117,9 @@ If a turn ends while a native shell command is still running, its tool row shows
 
 ## Attachments and remote workspaces
 
-Pasted text saved as a `.txt` attachment is included in the turn as untrusted external content, within the file extraction limits. Images use Codex's native image input. A local, unsandboxed Codex process with file-read permission can also read saved documents in full. Remote app-servers never receive Gateway paths.
+Pasted text saved as a `.txt` attachment is included as untrusted content, within the file extraction limits. Codex receives images directly. A local, unsandboxed Codex process that may read files can also read saved documents in full.
 
-When the app-server runs on another machine, set `remoteWorkspaceRoot`. OpenClaw transfers attachments over the app-server connection, so no shared filesystem is needed. The transfer rejects symlinks and enforces size limits.
+When the app-server runs on another machine, set `appServer.remoteWorkspaceRoot`. OpenClaw then transfers attachments over the connection, so you don't need a shared filesystem. It rejects symlinks and oversized files.
 
 ## Threads and recovery
 
@@ -160,7 +158,7 @@ Stop interrupts the turn and waits for its native children and processes. Finish
 - The next turn waits up to ten seconds for the old process to exit. If it times out, retry in the same chat after a few seconds.
 - Independent background work, other Codex threads, and backgrounded `gateway_process` jobs keep running. Commands that detach from Codex's terminal are not stopped.
 - If terminal cleanup fails, the run reports an error. Inspect the thread's running terminals before starting more work.
-- With the sandbox exec-server, Visitor Access expiry and revocation stop the guest's processes without interrupting a later maintainer turn.
+- With the sandbox exec-server, Visitor Access expiry and revocation stop the guest's processes.
 
 <a id="intentional-yield-and-native-interruption-markers"></a>
 `sessions_yield` also interrupts the native turn, so Codex can record a `<turn_aborted>` marker that says the user interrupted it. This does not mean the user pressed Stop.
@@ -207,7 +205,7 @@ The `codex.accountUsage` Gateway method accepts `agentId` and `profileId` and re
 
 Ordinary `gpt-5.6-luna` and Luna Reserve (`gpt-reserve`) are separate routes. Selecting ordinary Luna does not consume Reserve. Turning Fast off changes the requested service tier, not the model route.
 
-OpenClaw reports the Reserve bucket when Codex returns it but does not implement the Reserve transition. Do not force the hidden Reserve model or treat an unused counter as authorization.
+OpenClaw shows the Reserve bucket when Codex returns it, but doesn't switch to Reserve. Do not force the hidden Reserve model.
 
 After included usage is exhausted, ordinary requests may consume credits under your account settings. Check the provider's usage and spending controls before high-volume automation. `/status` and `/codex binding` do not show the charge for a completed request.
 

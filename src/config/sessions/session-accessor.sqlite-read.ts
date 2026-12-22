@@ -568,7 +568,7 @@ export function findLatestTranscriptHistoryEventInDatabase(
       if (typeof payload?.event_json !== "string") {
         return undefined;
       }
-      return JSON.parse(payload.event_json) as TranscriptEvent;
+      return JSON.parse(payload.event_json);
     };
     const qualifies = (event: TranscriptEvent): boolean => {
       // SAFETY: TranscriptEvent payloads carry their message when they are message rows.
