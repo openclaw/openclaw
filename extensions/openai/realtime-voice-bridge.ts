@@ -36,6 +36,7 @@ import {
   isOpenAIRealtimeStartupAuthFailure,
   requireOpenAIRealtimeApiKey,
   requireOpenAIRealtimePlatformAuth,
+  resolveOpenAIRealtimeInputInterruption,
   resolveOpenAIRealtimeSecretInput,
   type OpenAIRealtimeUserMessageOptions,
   type OpenAIRealtimeVoiceBridgeConfig,
@@ -462,7 +463,7 @@ export class OpenAIRealtimeBridge extends OpenAIRealtimeProtocol implements Real
       }
 
       case "input_audio_buffer.speech_started":
-        if (this.config.interruptResponseOnInputAudio ?? this.config.autoRespondToAudio ?? true) {
+        if (resolveOpenAIRealtimeInputInterruption(this.config)) {
           this.handleBargeIn();
         }
         return;

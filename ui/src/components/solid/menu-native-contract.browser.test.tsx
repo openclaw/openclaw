@@ -7,6 +7,7 @@ import {
   ChatPaneLayoutMenu,
   type HeaderPanelAction,
 } from "../../pages/chat/components/chat-header-panel-actions.tsx";
+import "../../pages/chat/components/chat-header-session-menu.ts";
 import "../../styles.css";
 import { afterModalHidden, nextFrame } from "../../test-helpers/modal-dialog.ts";
 import {
@@ -61,6 +62,39 @@ afterEach(async () => {
     }
   }
   await page.viewport(originalViewport.width, originalViewport.height);
+});
+
+it("releases and reacquires compact Versions demand when its rendered section changes", async () => {
+  const changed = vi.fn();
+  const menu = document.createElement("openclaw-chat-header-session-menu");
+  const versions = {
+    branches: [],
+    query: { status: "ready" as const },
+    disabledReason: null,
+    onOpenChange: changed,
+    onSelect: vi.fn(),
+  };
+  Object.assign(menu, { compact: true, versions });
+  extraNodes.push(menu);
+  document.body.append(menu);
+  await menu.updateComplete;
+  menu.openMenu();
+  await userEvent.click(page.getByRole("menuitem", { name: "Versions" }));
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true]);
+  menu.versions = undefined;
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
+  menu.versions = { ...versions };
+  await expect.poll(() => changed.mock.calls.map(([open]) => open)).toEqual([true, false, true]);
+  await userEvent.click(page.getByRole("menuitem", { name: "Back", exact: true }));
+  await expect
+    .poll(() => changed.mock.calls.map(([open]) => open))
+    .toEqual([true, false, true, false]);
+  expect(menu.querySelector(".chat-header-session-menu__panel")?.matches(":popover-open")).toBe(
+    true,
+  );
 });
 
 it("keeps disabled leaf explanations reachable without enabling activation", async () => {
@@ -393,6 +427,27 @@ function liveMenu(
 }
 
 describe("Solid menu branch lifetime", () => {
+  it("releases submenu presentation when its branch or owner is disposed", async () => {
+    const changed = vi.fn();
+    const branch = {
+      ...submenuBranch("versions", [{ id: "older", label: "Older" }]),
+      onOpenChange: changed,
+    };
+    const remaining = { id: "remaining", label: "Remaining" };
+    const view = liveMenu([branch, remaining]);
+    await openMenu();
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.update([remaining]);
+    expect(changed).toHaveBeenLastCalledWith(false);
+    expect(surface().matches(":popover-open")).toBe(true);
+    view.update([branch, remaining]);
+    await openBranch("versions");
+    expect(changed).toHaveBeenLastCalledWith(true);
+    view.unmount();
+    expect(changed).toHaveBeenLastCalledWith(false);
+  });
+
   it("opens a clicked submenu without waiting for its pending hover delay", async () => {
     mountMenu();
     await openMenu();

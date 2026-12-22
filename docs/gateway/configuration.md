@@ -111,7 +111,9 @@ manifest registry is loaded.
 Use `config.get` to read a redacted config snapshot without building the form
 schema. Request `config.schema` or `config.schema.lookup` when you need field
 metadata. The Gateway shares these results across clients and refreshes them
-when the active config or plugin generation changes.
+when the active config or plugin generation changes. `config.get` only reads:
+Gateway startup and the config reload watcher record the last-known-good copy,
+so a settings page never waits for that bookkeeping.
 
 Every config leaf has a common or advanced presentation tier in `uiHints`.
 `advanced: false` marks common settings and `advanced: true` marks advanced

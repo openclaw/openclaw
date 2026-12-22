@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -240,7 +239,7 @@ describe("trajectory runtime", () => {
     expect(JSON.stringify(parsed.data)).toContain("abcd-efgh-ijkl-mnop");
   });
 
-  it("records SQLite marker runtime events without active JSONL sidecars", async () => {
+  it("records marker runtime events without adding rows to the agent database", async () => {
     const { recorder: runtimeRecorder, storePath, sessionKey } = await createMarkerRecorder();
     runtimeRecorder.recordEvent("context.compiled", {
       prompt: "hello",
@@ -260,6 +259,9 @@ describe("trajectory runtime", () => {
     try {
       await runtimeRecorder.flush();
       expect.soft(statements.counts.trajectory).toBe(0);
+      expect(
+        database.db.prepare("SELECT count(*) AS rows FROM trajectory_runtime_events").get()?.rows,
+      ).toBe(0);
     } finally {
       statements.restore();
     }
@@ -366,11 +368,10 @@ describe("trajectory runtime", () => {
           } else {
             env.OPENCLAW_STATE_DIR = otherState;
           }
-          await setImmediate();
-          expect(recorder.describeFlushState()).toContain("pendingRows=2");
+          await flush;
+          expect(recorder.describeFlushState()).toBeUndefined();
           release.resolve();
           await reservation;
-          await flush;
         } finally {
           release.resolve();
           await reservation;

@@ -10,6 +10,7 @@ import { renderUserFacingText } from "../../agents/embedded-agent-helpers/user-f
 import type { EmbeddedAgentExecutionPhase } from "../../agents/embedded-agent-runner/execution-phase.js";
 import { findCliTimeoutError, isFailoverError } from "../../agents/failover-error.js";
 import {
+  appendFailoverErrorDetail,
   renderContextOverflowReplyCopy,
   renderSpecificProviderAccessFailureCopy,
   SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE,
@@ -26,6 +27,7 @@ import {
   isAgentHarnessThreadBusyRefusal,
 } from "../../agents/harness/errors.js";
 import { LiveSessionModelSwitchError } from "../../agents/live-model-switch-error.js";
+import { TranscriptContinuationUnsupportedError } from "../../agents/model-fallback-transcript-continuation.js";
 import {
   createMissingReplyNotice,
   resolveReplyCompletion,
@@ -46,8 +48,10 @@ import { SILENT_REPLY_TOKEN } from "../tokens.js";
 import type { ReplyPayload } from "../types.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
 import { buildContextOverflowRecoveryText } from "./agent-runner-context-recovery.js";
+import { suppressPendingExecFailureNotice } from "./agent-runner-execution-outcome.js";
 import type { AgentTurnInternalResult, AgentTurnParams } from "./agent-runner-execution.types.js";
 import {
+  appendAudienceFailureDetail,
   isNonDirectConversationContext,
   resolveSharedProviderFailureText,
 } from "./agent-runner-failure-audience.js";
@@ -163,16 +167,31 @@ export async function handleAgentExecutionError(params: {
       summaryAsTitle?: true;
     },
     terminalMetadata?: { errorObservation: ReturnType<typeof projectChatErrorDetail> },
+    deferPendingExec = false,
   ): Promise<Extract<AgentTurnInternalResult, { kind: "final" }>> => {
+    const suppressErrorNotice =
+      deferPendingExec && suppressPendingExecFailureNotice(turn, params.runId);
+    const errorNotice = summaryAsTitle
+      ? payload.text
+      : appendFailoverErrorDetail(payload.text, err);
+    if (!summaryAsTitle) {
+      payload.text = appendAudienceFailureDetail(
+        payload.text,
+        err,
+        turn.sessionCtx,
+        params.runtimeConfig,
+      );
+    }
     takePendingLifecycleTerminal().emit("error", err, {
       ...(!isGenericRunnerFailure && {
-        errorNotice: payload.text,
+        errorNotice,
         ...(summaryAsTitle ? { summaryAsTitle: true } : {}),
         ...(summaryAsTitle && isFailoverError(err) && err.providerAuthoredUserMessage
           ? { providerAuthoredErrorNotice: true }
           : {}),
       }),
       ...terminalMetadata,
+      ...(suppressErrorNotice ? { suppressErrorNotice: true } : {}),
     });
     turn.replyOperation?.fail("run_failed", err);
     await failModelPatch();
@@ -196,7 +215,9 @@ export async function handleAgentExecutionError(params: {
     });
     return {
       kind: "final",
-      payload: markAgentRunFailureReplyPayload(payload),
+      payload: suppressErrorNotice
+        ? {}
+        : markAgentRunFailureReplyPayload(payload, isGenericRunnerFailure),
       postCompactionModelFailure,
     };
   };
@@ -393,7 +414,7 @@ export async function handleAgentExecutionError(params: {
     });
     return { kind: "aborted", reason: "restart" };
   }
-  if (findLocalWorkerTaskFailure(err)) {
+  if (err instanceof TranscriptContinuationUnsupportedError || findLocalWorkerTaskFailure(err)) {
     return await settleFailure(buildExternalRunFailureReply({ message, error: err }));
   }
   if (isCompactionFailure) {
@@ -404,7 +425,9 @@ export async function handleAgentExecutionError(params: {
     turn.replyOperation?.fail("run_failed", err);
     return finalFailure(buildContextOverflowRecoveryText());
   }
-  const replayPrevented = findCliTimeoutError(err)?.cliTimeout.observedActivity === true;
+  const cliTimeout = findCliTimeoutError(err)?.cliTimeout;
+  const deferPendingExec =
+    !cliTimeout && !isBilling && (failoverReason === "timeout" || failoverReason === "unknown");
   const sharedText = resolveSharedProviderFailureText({
     error: err,
     facts: failoverFacts,
@@ -416,7 +439,7 @@ export async function handleAgentExecutionError(params: {
   });
   if (sharedText) {
     defaultRuntime.error(`Embedded agent failed before reply: ${message}`);
-    return await settleFailure({ text: sharedText });
+    return await settleFailure({ text: sharedText }, undefined, deferPendingExec);
   }
   const selectedLoginCopy =
     failoverFacts.code === "selected_auth_profile_unavailable"
@@ -459,7 +482,7 @@ export async function handleAgentExecutionError(params: {
       : {
           includeAuthProfileId: !isNonDirectConversationContext(turn.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
-          replayPrevented,
+          replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
@@ -486,5 +509,9 @@ export async function handleAgentExecutionError(params: {
           rateLimitResetAt:
             failoverReason === "rate_limit" ? failoverFacts.rateLimitResetAt : undefined,
         });
-  return await settleFailure(failure ? { ...reply, failure } : reply, terminalMetadata);
+  return await settleFailure(
+    failure ? { ...reply, failure } : reply,
+    terminalMetadata,
+    deferPendingExec,
+  );
 }

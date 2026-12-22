@@ -8,7 +8,6 @@ import { createFileWatchNotifier, root } from "openclaw/plugin-sdk/file-access-r
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
-  captureMemoryReadSource,
   listMemoryFiles,
   readMemoryFile,
 } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
@@ -28,11 +27,9 @@ type MaintenanceCommand = {
   [K in keyof MemoryWorkspaceMaintenance]: {
     operation: "maintenance";
     method: K;
-    args: K extends "writeDreams"
-      ? Parameters<MemoryWorkspaceMaintenance["replaceReport"]>
-      : K extends "appendCorpus"
-        ? [filePath: string, content: string]
-        : Parameters<MemoryWorkspaceMaintenance[K]>;
+    args: K extends "commitContent"
+      ? [Parameters<MemoryWorkspaceMaintenance[K]>[0]]
+      : Parameters<MemoryWorkspaceMaintenance[K]>;
   };
 }[keyof MemoryWorkspaceMaintenance];
 
@@ -50,7 +47,7 @@ type FileCommand =
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
     }
   | {
-      operation: "read" | "readForRecall";
+      operation: "read";
       params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir">;
     }
   | { operation: "readForIndexing"; filePath: string }
@@ -151,7 +148,7 @@ export async function serveMemoryFiles(options: {
   try {
     switch (request.operation) {
       case "maintenance":
-        result = await runMaintenance(request, workspace);
+        result = await runMaintenance(request);
         break;
       case "list": {
         const skipped: string[] = [];
@@ -171,16 +168,6 @@ export async function serveMemoryFiles(options: {
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
-      case "readForRecall": {
-        const { result: excerpt, source } = await captureMemoryReadSource(() =>
-          readMemoryFile({ ...request.params, workspaceDir: workspace }),
-        );
-        result = {
-          result: excerpt,
-          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
-        };
-        break;
-      }
       case "readForIndexing": {
         const parent = await root(path.dirname(request.filePath), {
           hardlinks: "allow",
@@ -224,7 +211,7 @@ export async function serveMemoryFiles(options: {
   });
 }
 
-async function runMaintenance(request: MaintenanceCommand, workspace: string): Promise<unknown> {
+async function runMaintenance(request: MaintenanceCommand): Promise<unknown> {
   switch (request.method) {
     case "readFile":
       return (await fs.readFile(...request.args)).toString("base64");
@@ -253,34 +240,16 @@ async function runMaintenance(request: MaintenanceCommand, workspace: string): P
     case "rename":
       return await fs.rename(...request.args);
     case "resolveWritePath": {
-      const { resolveMemoryWritePath } = await import("../short-term-promotion-memory-write.js");
+      const { resolveMemoryWritePath } = await import("../memory-file-write.js");
       return await resolveMemoryWritePath(...request.args);
     }
     case "commitContent": {
-      const { commitMemoryContent } = await import("../short-term-promotion-memory-write.js");
+      const { commitMemoryContent } = await import("../memory-file-write.js");
       return await commitMemoryContent(...request.args);
-    }
-    case "resolveDreamsPath": {
-      const { resolveDreamsPath } = await import("../dreaming-dreams-file.js");
-      return await resolveDreamsPath(workspace);
     }
     case "readDreams": {
       const { readDreamsFile } = await import("../dreaming-dreams-file.js");
       return await readDreamsFile(...request.args);
-    }
-    case "writeDreams": {
-      const { writeDreamsFileAtomic } = await import("../dreaming-dreams-file.js");
-      const [filePath, content, workspaceFileMode] = request.args;
-      return await writeDreamsFileAtomic(filePath, content, undefined, workspaceFileMode);
-    }
-    case "replaceReport": {
-      const { replaceDreamingMarkdownFile } = await import("../dreaming-markdown.js");
-      const [filePath, content, workspaceFileMode] = request.args;
-      return await replaceDreamingMarkdownFile(filePath, content, undefined, workspaceFileMode);
-    }
-    case "appendCorpus": {
-      const { appendSessionCorpusText } = await import("../session-ingestion.js");
-      return await appendSessionCorpusText(...request.args);
     }
     default:
       throw new Error("Unknown Memory maintenance operation");

@@ -1,12 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, resetConfigRuntimeState } from "../config/config.js";
 import { resolveSessionStorePathForScope } from "../config/sessions/session-store-path.js";
 import { getMediaDir } from "../media/store.js";
@@ -78,7 +75,7 @@ test("chat.send keeps duplicate attachment sends retryable until input is admitt
   signal,
 }) => {
   const [dispatchEntered, dispatchRelease] = [createDeferred(), createDeferred()];
-  const catalogEntered = createDeferred();
+  const catalogEntered = createTestCheckpoint();
   let first: Promise<void> | undefined;
   const firstCatalogSnapshot =
     createDeferred<ReturnType<typeof createChatVisionModelCatalogSnapshot>>();
@@ -134,12 +131,9 @@ test("chat.send keeps duplicate attachment sends retryable until input is admitt
     };
     first = Promise.resolve(callSend("first"));
     void first.catch(() => {});
-    await withinTest(
-      awaitGateBeforeSettlement(
-        catalogEntered.promise,
-        first,
-        "chat.send settled before preparing its attachment",
-      ),
+    await catalogEntered.waitBefore(
+      first,
+      "chat.send settled before preparing its attachment",
       signal,
     );
 

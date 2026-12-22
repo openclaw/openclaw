@@ -8,7 +8,7 @@ import type { PluginToolIcons } from "../chat-tool-icon-controller.ts";
 import type { ActivityHeadline } from "./chat-activity-headline-selection.ts";
 import { ChatToolIcon } from "./chat-tool-card-chrome.tsx";
 
-export type ChatActivityHeadlineProps = {
+type ChatActivityHeadlineProps = {
   bubbleMode?: boolean;
   contentRef?: (element: HTMLSpanElement) => void;
   activity: ActivityHeadline | undefined;

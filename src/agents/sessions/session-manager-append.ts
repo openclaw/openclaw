@@ -386,6 +386,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       (needsReload && this.persistenceTarget
         ? await readCommittedSessionManagerReload(this.persistenceTarget, this.boundedContextLimits)
         : undefined);
+    const priorVersion = this.transcriptVersion;
     this.transcriptVersion = committed.committedVersion;
     this.transcriptMutationAt = committed.committedVersion.updatedAt;
     const adoptReload = (append?: {
@@ -396,7 +397,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
       if (!reload) {
         throw new Error("Committed session append did not supply its transcript reload");
       }
-      this.adoptPreparedTranscriptReload(reload, append);
+      this.adoptPreparedTranscriptReload(reload, append, this.persistenceTarget, priorVersion);
     };
     if (initialModel && !needsReload) {
       this.adoptPersistedEntry(initialModel, undefined, admittedUserId, adoptReload);

@@ -44,6 +44,32 @@ describe("elevenlabs config compat", () => {
     });
   });
 
+  it.each([
+    { provider: "custom", providers: { custom: { voiceId: "current" }, other: {} } },
+    { provider: undefined, providers: { custom: { voiceId: "current" } } },
+  ])("fills only the selected provider's missing fields ($provider)", ({ provider, providers }) => {
+    const talk = {
+      ...(provider ? { provider } : {}),
+      providers,
+      voiceId: "legacy",
+      voiceAliases: { greeting: "welcome" },
+    };
+    const migrated = migrateElevenLabsLegacyTalkConfig({ talk });
+    expect(migrated.config).toEqual({
+      talk: {
+        ...(provider ? { provider } : {}),
+        providers: {
+          ...providers,
+          custom: { voiceId: "current", voiceAliases: { greeting: "welcome" } },
+        },
+      },
+    });
+    expect(migrateElevenLabsLegacyTalkConfig(migrated.config)).toEqual({
+      config: migrated.config,
+      changes: [],
+    });
+  });
+
   it("preserves ambiguous legacy Talk fields for actionable doctor guidance", () => {
     const config = {
       talk: {

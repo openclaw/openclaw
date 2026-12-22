@@ -54,6 +54,7 @@ import {
   installTemplatePackages,
   rollbackStatelessTemplatePackages,
 } from "./packages.js";
+import { rememberTemplateScripts } from "./script-review.js";
 import { measureTemplateAddStage } from "./timings.js";
 import { TEMPLATE_OUTPUT_STABILITY, type TemplateAddPlan } from "./types.js";
 import { createTemplateWorkspaceFiles, type PersistedTemplateWorkspaceFile } from "./workspace.js";
@@ -401,7 +402,7 @@ export async function applyTemplateAddPlanStateless(
       if (options.onAgentConfigured) {
         initialSourceIntegrity = await configuredSourceIntegrity(plan);
       }
-      const preparing = options.admittedAgent?.preparing;
+      let preparing = options.admittedAgent?.preparing;
       if (preparing) {
         if (
           preparing.planDigest !== checkpointPlanDigest ||
@@ -410,7 +411,11 @@ export async function applyTemplateAddPlanStateless(
           throw new Error("The interrupted Template plan or source changed");
         }
       } else if (options.onAgentConfiguring) {
-        const intent = await prepareTemplateInitializationIntent(plan);
+        const previous = options.admittedAgent?.previousAdditions;
+        const intent = await prepareTemplateInitializationIntent(plan, previous);
+        if (previous) {
+          preparing = intent;
+        }
         await options.onAgentConfiguring(intent);
         await options.admittedAgent?.assertCurrent();
       }
@@ -590,6 +595,17 @@ export async function applyTemplateAddPlanStateless(
     }
     if (plan.actions.some((action) => action.kind === "package")) {
       packages = await installTemplatePackages(plan, stageOptions("after-agent-commit"));
+    }
+    if (plan.template.scripts?.length) {
+      await rememberTemplateScripts(
+        plan.agent.finalId,
+        plan.agent.workspace,
+        {
+          integrity: plan.template.integrity,
+          files: plan.template.scripts,
+        },
+        () => assertForwardCurrent("after-agent-commit"),
+      );
     }
     await installTemplateMcpServersStateless(plan, {
       ...stageOptions("after-agent-commit"),

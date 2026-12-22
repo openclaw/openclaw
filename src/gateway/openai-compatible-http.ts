@@ -5,6 +5,7 @@ import { emitAgentEvent, onAgentEventForRun } from "../infra/agent-events.js";
 import type { AgentEventRuntimePayload } from "../infra/agent-events.types.js";
 import { logWarn } from "../logger.js";
 import { retainGatewayRootWorkAdmissionContinuation } from "../process/gateway-work-admission.js";
+import { isAgentDatabaseInspectionPendingError } from "../state/agent-database-admission.js";
 import {
   createAssistantTextStream,
   resolveAssistantResultText,
@@ -94,7 +95,7 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
     if (params.signal.aborted) {
       return true;
     }
-    const { runFailed, stopReason, pendingToolCalls, incompleteTurnText } =
+    const { runFailed, terminalError, stopReason, pendingToolCalls, incompleteTurnText } =
       readOpenAiHttpRunTerminal(result);
     if (runFailed) {
       if (incompleteTurnText !== undefined) {
@@ -105,7 +106,11 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
         );
         return true;
       }
-      throw new Error("agent run failed");
+      fail(
+        { status: 500, error: terminalError ?? { message: "internal error", type: "api_error" } },
+        result,
+      );
+      return true;
     }
     params.complete({
       result,
@@ -118,6 +123,9 @@ export async function sendOpenAiCompatibleJsonResponse(params: {
   } catch (error) {
     if (!params.signal.aborted) {
       logWarn(`${params.failureLabel}: ${String(error)}`);
+      if (isAgentDatabaseInspectionPendingError(error)) {
+        params.res.setHeader("Retry-After", "1");
+      }
       fail(resolveOpenAiCompatibleAgentError(error));
     }
   }
@@ -253,7 +261,7 @@ export function startOpenAiCompatibleStream(params: {
       if (closed) {
         return;
       }
-      const { runFailed, stopReason, pendingToolCalls, incompleteTurnText } =
+      const { runFailed, terminalError, stopReason, pendingToolCalls, incompleteTurnText } =
         readOpenAiHttpRunTerminal(result);
       if (runFailed) {
         terminalPhase = "error";
@@ -267,7 +275,7 @@ export function startOpenAiCompatibleStream(params: {
           fail(incompleteTurnError(incompleteTurnText), result, incompleteTurnText);
           return;
         }
-        fail({ message: "internal error", type: "api_error" }, result);
+        fail(terminalError ?? { message: "internal error", type: "api_error" }, result);
         return;
       }
       if (chat && streamError) {

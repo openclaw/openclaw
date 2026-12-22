@@ -3,6 +3,32 @@ import { describe, expect, it } from "vitest";
 import { resolveThinkingProfile, resolveZaiReasoningEffort } from "./provider-policy-api.js";
 
 describe("zai provider thinking policy", () => {
+  it.each(["glm-5-turbo", "glm-5v-turbo", "glm-5.1"])(
+    "retains the binary offer for %s and accepts only available requests",
+    (modelId) => {
+      const ctx = { provider: "zai", modelId, modelProfileDefaultThinkingLevel: "low" as const };
+      expect(resolveThinkingProfile(ctx)).toEqual({
+        levels: [
+          { id: "off", label: "off" },
+          { id: "low", label: "on" },
+        ],
+        defaultLevel: "off",
+        requestedDefaultLevel: "low",
+      });
+      for (const override of [
+        { modelId: modelId + "-preview" },
+        { provider: "other" },
+        { thinkingLevelMap: { low: null } },
+        { modelProfileDefaultThinkingLevel: "high" as const },
+        { modelProfileDefaultThinkingLevel: "off" as const, thinkingLevelMap: { off: null } },
+      ]) {
+        expect(resolveThinkingProfile({ ...ctx, ...override })).not.toHaveProperty(
+          "requestedDefaultLevel",
+        );
+      }
+    },
+  );
+
   const selected: ProviderDefaultThinkingPolicyContext = {
     provider: "zai",
     modelId: "glm-5.3",
@@ -36,7 +62,7 @@ describe("zai provider thinking policy", () => {
       requested: "max",
     },
     { name: "preview sibling", context: { ...selected, modelId: "glm-5.3-preview" } },
-    { name: "Flash sibling", context: { ...selected, modelId: "glm-5.3-flash" } },
+    { name: "unlisted Flash sibling", context: { ...selected, modelId: "glm-5.3-flash-preview" } },
     { name: "provider alias", context: { ...selected, provider: "z.ai" }, requested: "max" },
   ];
 
@@ -56,6 +82,33 @@ describe("zai provider thinking policy", () => {
       expect(profile.requestedDefaultLevel).toBe(requested);
     }
   });
+
+  it.each(["glm-5.3-flash", "glm-5.3-flashx", "glm-5.3-flashx-legal"])(
+    "admits %s without overriding the native filtered ladder",
+    (modelId) => {
+      const context = { ...selected, modelId };
+      expect(resolveThinkingProfile(context).requestedDefaultLevel).toBe("max");
+      const restricted = { ...context, thinkingLevelMap: { max: null } };
+      expect(resolveThinkingProfile(restricted)).not.toHaveProperty("requestedDefaultLevel");
+      expect(
+        resolveThinkingProfile({ ...restricted, modelProfileDefaultThinkingLevel: "low" })
+          .requestedDefaultLevel,
+      ).toBe("low");
+    },
+  );
+
+  it.each(["glm-5.3-flash-preview", " GLM-5.3-FLASH ", "glm-5.3-flashx-legal-v2"])(
+    "keeps %s on the unprepared family policy",
+    (modelId) => {
+      const profile = resolveThinkingProfile({
+        ...selected,
+        modelId,
+        modelProfileDefaultThinkingLevel: "low",
+      });
+      expect(profile.defaultLevel).toBe("max");
+      expect(profile).not.toHaveProperty("requestedDefaultLevel");
+    },
+  );
 
   it("exposes GLM 5.3 effort levels for preview models", () => {
     expect(resolveThinkingProfile({ provider: "zai", modelId: "glm-5.3-preview" })).toEqual({

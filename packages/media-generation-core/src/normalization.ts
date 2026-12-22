@@ -350,14 +350,29 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     size = normalizedSize;
   }
 
+  if (aspectRatio && (caps.aspectRatios?.length ?? 0) > 0 && caps.supportsAspectRatio) {
+    const normalizedAspectRatio = resolveClosestAspectRatio({
+      requestedAspectRatio: aspectRatio,
+      requestedSize: caps.supportsSize ? size : undefined,
+      supportedAspectRatios: caps.aspectRatios,
+    });
+    if (normalizedAspectRatio && normalizedAspectRatio !== aspectRatio) {
+      normalization.aspectRatio = { requested: aspectRatio, applied: normalizedAspectRatio };
+    } else if (!normalizedAspectRatio && params.reportUnrecognizedOverrides) {
+      ignoredOverrides.push({ key: "aspectRatio", value: aspectRatio });
+    }
+    aspectRatio = normalizedAspectRatio;
+  }
+
   if (size && !caps.supportsSize) {
-    const translated = caps.supportsAspectRatio
-      ? resolveClosestAspectRatio({
-          requestedAspectRatio: aspectRatio,
-          requestedSize: size,
-          supportedAspectRatios: caps.aspectRatios,
-        })
-      : undefined;
+    // An explicit ratio wins. Only a missing or unrecognized ratio can come from size.
+    const translated =
+      caps.supportsAspectRatio && !aspectRatio
+        ? resolveClosestAspectRatio({
+            requestedSize: size,
+            supportedAspectRatios: caps.aspectRatios,
+          })
+        : undefined;
     if (translated) {
       aspectRatio = translated;
       normalization.aspectRatio = { applied: translated, derivedFrom: "size" };
@@ -367,19 +382,7 @@ export function resolveMediaGeometryOverrides<TResolution extends string>(params
     size = undefined;
   }
 
-  if (aspectRatio && (caps.aspectRatios?.length ?? 0) > 0 && caps.supportsAspectRatio) {
-    const normalizedAspectRatio = resolveClosestAspectRatio({
-      requestedAspectRatio: aspectRatio,
-      requestedSize: size,
-      supportedAspectRatios: caps.aspectRatios,
-    });
-    if (normalizedAspectRatio && normalizedAspectRatio !== aspectRatio) {
-      normalization.aspectRatio = { requested: aspectRatio, applied: normalizedAspectRatio };
-    } else if (!normalizedAspectRatio && params.reportUnrecognizedOverrides) {
-      ignoredOverrides.push({ key: "aspectRatio", value: aspectRatio });
-    }
-    aspectRatio = normalizedAspectRatio;
-  } else if (aspectRatio && !caps.supportsAspectRatio) {
+  if (aspectRatio && !caps.supportsAspectRatio) {
     const translated =
       caps.supportsSize && !size
         ? resolveClosestSize({

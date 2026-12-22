@@ -1,6 +1,7 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { ReplyFollowupAdmissionBarrierTimeoutPolicy } from "../auto-reply/reply/reply-dispatcher.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { createChangeListeners } from "../shared/listeners.js";
 import {
   REPLY_RUN_IDLE_SETTLE_TIMEOUT_MS,
   type ReplyOperation,
@@ -20,6 +21,7 @@ import {
   getSessionControllerOperation,
   findSessionControllerEntry,
   mergeReplyRunAdmissionSource,
+  notifyReplyOperationAfterClear,
   pruneSessionControllerEntry,
   resolveReplyRunAdmissionSource,
 } from "./session-controller.state.js";
@@ -52,7 +54,8 @@ function registerReplyRunAdmissionBarrier(
   const settled = previous
     ? Promise.all([previous.settled, barrier]).then(() => undefined)
     : barrier;
-  const entry = { settled, source, sources };
+  const listeners = createChangeListeners();
+  const entry = { settled, subscribeSettled: listeners.subscribe, source, sources };
   owner[barrierKind] = entry;
   const diagnosticIdentity = {
     phase: barrierKind === "successorBarrier" ? "successor-barrier" : "followup-barrier",
@@ -61,6 +64,8 @@ function registerReplyRunAdmissionBarrier(
   } as const;
   logSessionControllerPhase({ ...diagnosticIdentity, status: "waiting" });
   void settled.then(() => {
+    listeners.publish();
+    listeners.clear();
     logSessionControllerPhase({ ...diagnosticIdentity, status: "settled" });
     if (owner[barrierKind] === entry) {
       owner[barrierKind] = undefined;
@@ -213,9 +218,7 @@ export function flushReplyOperationAfterClear(operation: ReplyOperation, session
     return;
   }
   controllerStorage.afterClearByOperation.delete(operation);
-  for (const callback of state.callbacks) {
-    callback(sessionId);
-  }
+  notifyReplyOperationAfterClear(state.callbacks, sessionId);
 }
 
 export function registerFollowupAdmissionBarrier(

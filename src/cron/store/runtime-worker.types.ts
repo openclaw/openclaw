@@ -26,7 +26,11 @@ import type {
   CronStoreFile,
   CronStoredJob,
 } from "../types.js";
-import type { CronJobMutation, CronJobMutationSnapshot } from "./job-mutations.types.js";
+import type {
+  CronJobMutation,
+  CronJobMutationSnapshot,
+  CronReauthorizationResult,
+} from "./job-mutations.types.js";
 import type { CronJobFamilyIdentity } from "./row-codec.js";
 import type { CronRunReceiptHandle } from "./run-receipt.types.js";
 import type { CronRunRecoveryOutcome } from "./run-recovery.types.js";
@@ -86,7 +90,8 @@ export type CronExternalStateChange =
       error: string;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
-    };
+    }
+  | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
   "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
@@ -146,7 +151,7 @@ export type CronRuntimeMutationInputs = {
     runAtMs: number | undefined;
     alertAtMs: number | undefined;
     notificationId: string | undefined;
-    outcome: CronFailureNotificationDelivery;
+    outcome: CronFailureNotificationDelivery | { rejectedRepairId: string };
   };
 };
 
@@ -157,6 +162,7 @@ export type CronRunEventPlan = {
 };
 
 export type CronRunFinalizationOutcome = CronJobExecutionResult & {
+  remainingTimeoutMs?: number;
   errorReason: CronRunLogEntry["errorReason"];
   jobId: string;
   job: CronJob;
@@ -169,6 +175,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -233,6 +240,7 @@ export type CronRuntimeMutationContracts = {
       store: CronStoreFile;
       configRevisions: Map<string, CronJobConfigRevisionResult>;
       consumedStreamApproval?: OperatorApprovalRecord;
+      reauthorization?: CronReauthorizationResult;
       names: Map<string, string | undefined>;
       changed: boolean;
       notifications: CronNotificationIntent[];
@@ -254,11 +262,11 @@ export type CronRuntimeMutationContracts = {
     input: CronRuntimeMutationInputs["cron.finalizeRuns"];
     snapshot: {
       receiptOnly?: boolean;
+      lateEffectForRevision?: string;
       userTimezone?: string;
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
-      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

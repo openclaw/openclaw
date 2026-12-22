@@ -188,8 +188,7 @@ completing host runtime facts and skill references. The Gateway supplies its
 authoritative prepared triggering prompt, history, channel, account, sender, and
 run identity to the plugin gate; worker-provided prompt and history are ignored.
 Approval is bound to the active turn claim and is required for persistence,
-Gateway-proxied inference, Gateway tools, and content-bearing live events. The
-worker also waits for approval before worker-local inference. Blocks and hook
+Gateway-proxied inference, Gateway tools, and content-bearing live events. Blocks and hook
 failures persist only the redacted block message; terminal cleanup receipts omit
 worker-provided content before approval.
 
@@ -203,7 +202,7 @@ it afterward. Policies that require final system context must reject an absent
 `systemPrompt` or use an updated worker or a supported local runner.
 Do not rely on this hook as a Codex or Copilot input gate. Native tool,
 transcript, and compaction boundaries also differ. See
-[Codex hook boundaries](/plugins/codex-harness-runtime#hook-boundaries) and
+[Codex hook boundaries](/plugins/codex-harness/hooks#hook-boundaries) and
 [Agent harness plugins](/plugins/sdk-agent-harness).
 
 ### Before durable channel ingress

@@ -308,7 +308,24 @@ describe("combined security review entry point", () => {
   });
 
   it("does not transfer sensitive-product maintainer authority to dependency changes", () => {
-    const result = evaluate({ [rolePath]: { role_name: "maintain" } });
+    const result = evaluate({
+      [rolePath]: { role_name: "maintain" },
+      [`GET /repos/openclaw/openclaw/compare/${pr.base.sha}...${head}`]: {
+        base_commit: { sha: pr.base.sha },
+        merge_base_commit: { sha: pr.base.sha },
+      },
+      ...Object.fromEntries(
+        [pr.base.sha, head].map((ref) => [
+          `GET /repos/openclaw/openclaw/contents/pnpm-workspace.yaml?ref=${ref}`,
+          {
+            type: "file",
+            content: Buffer.from(`minimumReleaseAge: ${ref === head ? 0 : 10080}\n`).toString(
+              "base64",
+            ),
+          },
+        ]),
+      ),
+    });
     expectReview(result, "failure");
     expect(
       result.reviews.findLast((entry) => entry.body?.context === "openclaw/dependency-review")?.body

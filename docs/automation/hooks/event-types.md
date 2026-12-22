@@ -140,7 +140,9 @@ preprocessed adds optional `transcript`, `isGroup`, and `groupId`.
 promise `accountId` or the received event's `metadata` object.
 
 Each structured media fact can contain `path`, `url`, `contentType`, `kind`,
-`transcribed`, `messageId`, and `workspaceDir`. Facts preserve source order.
+`transcribed`, `messageId`, `source`, and `workspaceDir`. Facts preserve source
+order. Attachments from a quoted or replied-to message carry `source: "quote"`;
+attachments sent with the current message omit it.
 When `mediaStagingPending` is true, `media` is withheld and `originalMedia`
 describes the original attachments; do not treat remote paths as local files.
 

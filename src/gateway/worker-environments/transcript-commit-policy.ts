@@ -144,6 +144,7 @@ function resolveActiveCommitPrefix(params: {
       appended: false,
       message: entry.message,
       messageId: entry.id,
+      recordTimestamp: entry.timestamp,
     });
   }
   return { ok: true, recoveredMessages };
@@ -196,7 +197,12 @@ function resolvePersistedCommitAcrossDag(params: {
       }
       visit(entry.id, messageIndex + 1, [
         ...path,
-        { appended: false, message: entry.message, messageId: entry.id },
+        {
+          appended: false,
+          message: entry.message,
+          messageId: entry.id,
+          recordTimestamp: entry.timestamp,
+        },
       ]);
     }
   };

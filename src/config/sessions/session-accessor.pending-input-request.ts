@@ -17,7 +17,19 @@ function resolvePendingInputRequestHash(
   message: Record<string, unknown>,
   requestFingerprint?: string,
 ): string {
-  return requestFingerprint ? `request:${requestFingerprint}` : sha256Hex(stableStringify(message));
+  if (requestFingerprint) {
+    return `request:${requestFingerprint}`;
+  }
+  // Aliases are derived sender identity, not request content; redelivery must hash the same.
+  const metadata = asOptionalRecord(message["__openclaw"]);
+  const origin = asOptionalRecord(metadata?.requesterOrigin);
+  if (!origin || !Object.hasOwn(origin, "senderAliases")) {
+    return sha256Hex(stableStringify(message));
+  }
+  const { senderAliases: _senderAliases, ...hashedOrigin } = origin;
+  return sha256Hex(
+    stableStringify({ ...message, __openclaw: { ...metadata, requesterOrigin: hashedOrigin } }),
+  );
 }
 
 function preparePendingInputMessage(
@@ -32,6 +44,16 @@ function preparePendingInputMessage(
     stableMessage,
     requestHash: resolvePendingInputRequestHash(stableMessage, requestFingerprint),
   };
+}
+
+export function sourceTurnMediaRequestHash(
+  message: PersistedUserTurnMessage,
+  identities: readonly unknown[],
+) {
+  return preparePendingInputMessage({
+    ...message,
+    __openclaw: { ...message["__openclaw"], media: identities },
+  }).requestHash;
 }
 
 function matchAcceptedPendingInputMessage(

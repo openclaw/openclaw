@@ -11,7 +11,10 @@ export class ConversationScribeWork {
   private readonly incompleteHistory = new Set<string>();
   private readonly emptyHistory = new Set<string>();
   private readonly historyMessages = new Set<string>();
-  private readonly previousCursors = new Map<string, number>();
+  private readonly previousCursors = new Map<
+    string,
+    { through: number; recoverBoundary: boolean }
+  >();
   private readonly nextHistoryOffset = new Map<string, number>();
   private planned = false;
   private more = true;
@@ -110,7 +113,10 @@ export class ConversationScribeWork {
           typeof cursor.through === "number" &&
           Number.isSafeInteger(cursor.through)
         ) {
-          this.previousCursors.set(cursor.sessionKey, cursor.through);
+          this.previousCursors.set(cursor.sessionKey, {
+            through: cursor.through,
+            recoverBoundary: cursor.recoverBoundary === true,
+          });
         }
       }
       for (const value of data.covered) {
@@ -204,7 +210,18 @@ export class ConversationScribeWork {
   }
 
   historyAfter(key: string): number | undefined {
-    return this.previousCursors.get(key);
+    return this.previousCursors.get(key)?.through;
+  }
+
+  recoverBoundary(key: string, offset: number): boolean {
+    // A clipped page leaves its offset pending for the same-offset replacement read.
+    return (
+      this.previousCursors.get(key)?.recoverBoundary === true &&
+      (offset === 0 ||
+        (this.nextHistoryOffset.get(key) === offset &&
+          !this.historyMessages.has(key) &&
+          !this.completeHistory.has(key)))
+    );
   }
 
   isListedAt(key: string, updatedAt: number): boolean {
@@ -295,6 +312,8 @@ export function createConversationScribeToolBindings(
   getWork: () => ConversationScribeWork | undefined,
 ) {
   return {
+    knowledge_conversation_recover_boundary: (key: string, offset: number) =>
+      getWork()?.recoverBoundary(key, offset),
     knowledge_conversation_history_after: (key: string) => getWork()?.historyAfter(key),
     knowledge_plan_conversations: (key: string, updatedAt: number) =>
       getWork()?.isListedAt(key, updatedAt) ?? true,

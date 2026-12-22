@@ -164,7 +164,9 @@ export async function applyRetiredConfigStep(params: {
     if (retiredConfig && JSON.stringify(retiredConfig) !== JSON.stringify(state.candidate)) {
       const mutation = {
         config: retiredConfig,
-        changes: ["Retired heartbeat configuration after ordinary automation data was verified."],
+        changes: [
+          "Moved legacy heartbeat settings to Automations after verifying the converted automation data.",
+        ],
       };
       params.emitChanges(mutation.changes);
       state = applyDoctorConfigMutation({

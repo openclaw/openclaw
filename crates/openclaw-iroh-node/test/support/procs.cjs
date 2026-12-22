@@ -26,7 +26,7 @@ function freePort() {
   });
 }
 
-/** Starts a dev relay (plain HTTP) on a free port; resolves { url, dir, stop() }. */
+/** Starts a dev relay (plain HTTP) on a free port; resolves { url, stop() }. */
 async function startRelay({ urlBound = true } = {}) {
   const bin = relayBin();
   if (!bin) {
@@ -50,7 +50,6 @@ async function startRelay({ urlBound = true } = {}) {
   }
   return {
     url: `http://127.0.0.1:${port}/`,
-    dir,
     stop: async () => {
       await stopChild(child);
       fs.rmSync(dir, { recursive: true, force: true });

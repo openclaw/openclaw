@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { User } from "grammy/types";
+import type { MessageEntity, User } from "grammy/types";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { describe, expect, it, vi } from "vitest";
 import { runWithTelegramSpooledReplayUpdate } from "./bot-processing-outcome.js";
@@ -9,6 +9,7 @@ import {
   from,
   groupCommand,
   harness,
+  photo,
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { createTestLifetime } from "./test-lifetime.test-support.js";
 
@@ -62,7 +63,10 @@ function bufferedHarness(
   });
   let updateId = 5000;
   const dispatch = (
-    message: Omit<ReturnType<typeof groupCommand>, "from"> & { from: User },
+    message: Omit<ReturnType<typeof groupCommand>, "from" | "entities"> & {
+      from: User;
+      entities: MessageEntity[];
+    },
     spooled = false,
   ) => {
     const update = { update_id: ++updateId, message };
@@ -176,21 +180,103 @@ describe("Telegram commands during buffered message processing", () => {
     },
   );
 
-  it("does not let an unauthorized native stop cancel buffered input", async (context) => {
-    const bot = await createDebouncedBot(true, "99999");
-    const { lifetime, buffer } = bufferedHarness(context, bot);
+  it("code-entity status leaves cross-topic stop unblocked during an album download", async (context) => {
+    const { saveRemoteMedia } = await import("openclaw/plugin-sdk/media-runtime");
+    const enteredDownload = createDeferred<void>();
+    const release = createDeferred<void>();
+    const save = vi.mocked(saveRemoteMedia);
+    const originalSave = save.getMockImplementation();
+    assert(originalSave, "Expected the existing media fixture");
+    save.mockImplementationOnce(async (...args) => {
+      enteredDownload.resolve();
+      await release.promise;
+      return originalSave(...args);
+    });
+    const bot = await createDebouncedBot(true);
+    const { lifetime, dispatch, wait } = bufferedHarness(context, bot, release);
+    let albumTask: Promise<unknown> | undefined;
     try {
-      const { participant, flush } = await buffer("keep this input", 99);
+      const { message_id, date, chat, from: sender } = groupCommand("", 99);
+      const update = {
+        update_id: 7001,
+        message: {
+          message_id,
+          date,
+          chat,
+          from: sender,
+          message_thread_id: 99,
+          is_topic_message: true,
+          photo,
+          caption: "held album",
+          media_group_id: "held-album",
+        },
+      };
+      const outcome = await runWithTelegramSpooledReplayUpdate(update, () =>
+        bot.handleUpdate(update),
+      );
+      const participant = outcome.deferredWork;
+      assert(participant, "Expected a durable album participant");
+      albumTask = participant.task;
+      await wait(enteredDownload.promise);
 
-      await bot.handleUpdate({ update_id: 6002, message: groupCommand("/stop", 99) });
-
-      expect(harness.replySpy).not.toHaveBeenCalled();
+      const quoted = dispatch({
+        ...groupCommand("/status", 99),
+        entities: [{ type: "code", offset: 0, length: 7 }],
+      });
+      const stop = dispatch(groupCommand("/stop", 100));
+      await wait(stop);
       expect(participant.isSettled()).toBe(false);
-      flush();
-      await expect(participant.task).resolves.toEqual({ kind: "completed" });
-      expect(bodies()).toEqual(["keep this input"]);
+      expect(apiCalls).toHaveBeenCalledWith(
+        "sendMessage",
+        expect.objectContaining({ text: "⚙️ Nothing was running.", message_thread_id: 100 }),
+      );
+      await wait(quoted);
+      expect(bodies()).toEqual(["`/status`"]);
+      expect(harness.replySpy.mock.calls[0]?.[0].CommandSource).not.toBe("native");
+      release.resolve();
+      await expect(wait(participant.task)).resolves.toEqual({ kind: "completed" });
+      expect(bodies()).toEqual(["`/status`", "held album"]);
     } finally {
+      release.resolve();
       await lifetime.close();
+      await Promise.allSettled(albumTask ? [albumTask] : []);
     }
   });
+
+  it.for([
+    { authorized: false, code: false },
+    { authorized: true, code: true },
+  ])(
+    "keeps buffered input for non-executable stop (authorized=$authorized, code=$code)",
+    async ({ authorized, code }, context) => {
+      const bot = await createDebouncedBot(true, authorized ? String(from.id) : "99999");
+      const { lifetime, buffer } = bufferedHarness(context, bot);
+      try {
+        const { participant, flush } = await buffer("keep this input", 99);
+
+        await bot.handleUpdate({
+          update_id: 6002,
+          message: {
+            ...groupCommand("/stop", 99),
+            ...(code ? { entities: [{ type: "code" as const, offset: 0, length: 5 }] } : {}),
+          },
+        });
+
+        if (!code) {
+          expect(harness.replySpy).not.toHaveBeenCalled();
+          expect(participant.isSettled()).toBe(false);
+        }
+        flush();
+        await expect(participant.task).resolves.toEqual({ kind: "completed" });
+        if (code) {
+          expect(bodies().join("\n")).toContain("keep this input");
+          expect(bodies().join("\n")).toContain("`/stop`");
+        } else {
+          expect(bodies()).toEqual(["keep this input"]);
+        }
+      } finally {
+        await lifetime.close();
+      }
+    },
+  );
 });

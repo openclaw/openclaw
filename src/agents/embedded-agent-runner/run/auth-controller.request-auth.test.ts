@@ -211,7 +211,9 @@ it.each([
       const profileThinking = scenario === "profile-thinking";
       const model = profileThinking
         ? { ...authState.models.runtime, reasoning: true, thinkingLevelMap: { high: null } }
-        : authState.models.runtime;
+        : directTransport
+          ? { ...authState.models.runtime, parameterCount: 50_000_000_001 }
+          : authState.models.runtime;
       const preparedModelProfile = profileThinking
         ? prepareThinkingProfileFixture({
             provider,
@@ -472,6 +474,9 @@ it.each([
           if (scenario === "transport-refresh") {
             const current = runtime!.snapshot();
             assert(current.preparedModelProfile);
+            expect(current.preparedModelProfile.modelProfile.resolved.context.modelSizeClass).toBe(
+              "large",
+            );
             const prepareProfile = vi.spyOn(modelProfiles, "prepareCandidateModelProfile");
             refreshedRuntime = await prepareEmbeddedRunTransport({
               ...transportInput,

@@ -4,6 +4,7 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
 import { parseTelegramTopicConversation } from "./topic-conversation.js";
 
@@ -65,8 +66,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     ok: true,
     assertCurrent,
     formatRecap: (text) => {
-      const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
-      const fence = "`".repeat(Math.max(3, longest + 1));
+      const fence = markdownCodeFence(text);
       return {
         text: [fence, text, fence].join("\n"),
         channelData: { telegram: { linkPreview: false } },

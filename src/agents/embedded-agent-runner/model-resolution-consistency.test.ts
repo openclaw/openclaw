@@ -36,7 +36,11 @@ const staticCatalogModel = {
   input: ["text", "image"],
   contextWindow: 200_000,
   maxTokens: 64_000,
-  compat: { supportsLongCacheRetention: false },
+  compat: {
+    supportsLongCacheRetention: false,
+    thinkingRequired: true,
+    thinkingLevels: ["low", "high"],
+  },
   compactionThinkingDefault: "off",
 };
 
@@ -345,6 +349,11 @@ describe("embedded model resolution consistency", () => {
       expect.objectContaining({
         provider: PROVIDER,
         modelId: STATIC_MODEL_ID,
+        catalog: [
+          expect.objectContaining({
+            compat: { thinkingRequired: true, thinkingLevels: ["low", "high"] },
+          }),
+        ],
         compactionThinkingDefault: "off",
       }),
     );

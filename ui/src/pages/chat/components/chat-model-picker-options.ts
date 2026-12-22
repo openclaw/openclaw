@@ -1,17 +1,14 @@
 import type { ModelCatalogEntry } from "../../../api/types.ts";
 import type { ProviderPresentation } from "../../../components/provider-icon-data.ts";
-import { t } from "../../../i18n/index.ts";
-import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
-import { formatContextTokenCapacity } from "../../../lib/format.ts";
 import { compactModelName } from "../../../lib/model-compact-name.ts";
 import type { ChatContextWindowControlParams } from "./chat-context-window-control.tsx";
-
-registerModelControlsEnglish();
 
 export type ChatModelPickerOption = {
   catalogBacked?: true;
   catalogName?: string;
   presentation?: ProviderPresentation;
+  /** The model's maker (modelMakerIconHint), for its icon when the provider has none. Presentation only. */
+  family?: string;
   agentRuntimeId?: string;
   agentRuntime?: string | null;
   runtimeOverride?: string;
@@ -25,6 +22,7 @@ export type ChatModelPickerOption = {
   label: string;
   provider: string;
   recommended?: boolean;
+  supportsAudio?: boolean;
   supportsTools?: boolean;
   value: string;
 };
@@ -57,22 +55,6 @@ export function isModelPickerOptionSelected(
   );
 }
 
-export function formatModelContextMeta(
-  option: ChatModelPickerOption,
-  translate: typeof t = t,
-): string {
-  const active = option.contextTokens;
-  const maximum = option.contextWindow;
-  if (active && maximum && active < maximum) {
-    return translate("chat.modelControls.contextActiveAndMax", {
-      active: formatContextTokenCapacity(active, 0),
-      maximum: formatContextTokenCapacity(maximum, 0),
-    });
-  }
-  const capacity = active || maximum;
-  return capacity ? formatContextTokenCapacity(capacity, 0) : "";
-}
-
 export type ChatModelPickerTargetGroup = {
   errorLabel: string;
   id: string;
@@ -81,17 +63,11 @@ export type ChatModelPickerTargetGroup = {
   completion: { promise: Promise<ChatModelPickerTargetGroup["options"]> };
 };
 
-export function formatModelLabel(label: string, groupLabel: string | undefined): string {
-  if (!groupLabel) {
-    return label;
-  }
-  const lowerLabel = label.toLowerCase();
-  const heading = groupLabel.toLowerCase();
-  if (lowerLabel.startsWith(`${heading} `)) {
-    return label.slice(heading.length + 1);
-  }
-  const suffix = [` (${heading})`, ` · ${heading}`].find((ending) => lowerLabel.endsWith(ending));
-  return suffix ? label.slice(0, label.length - suffix.length) : label;
+export function hasModelPickerOptions(params: {
+  modelOptions: readonly ChatModelPickerOption[];
+  targetGroups?: readonly ChatModelPickerTargetGroup[];
+}): boolean {
+  return params.modelOptions.length > 0 || Boolean(params.targetGroups?.length);
 }
 
 export type ChatModelPickerOptionProps = {
@@ -138,119 +114,4 @@ const modelMaker = (option: ChatModelPickerOption) =>
 
 export function compactModelOptionName(option: ChatModelPickerOption, label: string) {
   return compactModelName(label, option.value, modelMaker(option));
-}
-
-export function prepareChatModelPickerPanel(
-  params: {
-    modelOptions: ChatModelPickerOption[];
-    selectedModelValue: string;
-    selectedAgentRuntime?: string;
-    targetGroups?: readonly ChatModelPickerTargetGroup[];
-  },
-  favorites?: {
-    keys: readonly string[];
-    savedKeys: readonly string[];
-    opening: { keys: readonly string[]; selected: string; favoritesTab?: boolean };
-  },
-  modelOrder?: ReadonlyMap<string, readonly string[]>,
-) {
-  const defaultModelOption = params.modelOptions.find((option) => option.isDefault);
-  const activeModelOption = params.modelOptions.find((option) =>
-    isModelPickerOptionSelected(option, params.selectedModelValue, params.selectedAgentRuntime),
-  );
-  const leadingModelOption = activeModelOption ?? defaultModelOption;
-  const groupProvider = modelProviderId;
-  const recommendingProviders = new Set(
-    params.modelOptions.filter((option) => option.recommended).map(groupProvider),
-  );
-  const providerGroups = new Map<
-    string,
-    { lead: ChatModelPickerOption[]; more: ChatModelPickerOption[] }
-  >();
-  for (const option of params.modelOptions) {
-    const provider = groupProvider(option);
-    const group = providerGroups.get(provider) ?? { lead: [], more: [] };
-    if (option.isDefault) {
-      group.lead.unshift(option);
-    } else if (option === leadingModelOption) {
-      group.lead.splice(group.lead[0]?.isDefault ? 1 : 0, 0, option);
-    } else if (option.recommended || !recommendingProviders.has(provider)) {
-      group.lead.push(option);
-    } else {
-      group.more.push(option);
-    }
-    providerGroups.set(provider, group);
-  }
-  for (const [provider, group] of providerGroups) {
-    if (group.lead.length + group.more.length < 10) {
-      group.lead.push(...group.more);
-      group.more = [];
-    } else if (!recommendingProviders.has(provider)) {
-      group.more = group.lead.splice(9);
-    }
-  }
-  const byModel = new Map(params.modelOptions.map((option) => [option.value, option]));
-  const favoriteOptions = (favorites?.keys ?? [])
-    .map((key) => byModel.get(key))
-    .filter((option) => option !== undefined);
-  const openingFavorites = (favorites?.opening.keys ?? [])
-    .map((key) => byModel.get(key))
-    .filter((option) => option !== undefined);
-  for (const [provider, group] of providerGroups) {
-    const first = [...group.lead, ...group.more].filter(
-      (option) => option.isDefault || option.value === favorites?.opening.selected,
-    );
-    const promoted = new Set([
-      ...first,
-      ...openingFavorites.filter((option) => groupProvider(option) === provider),
-    ]);
-    group.lead = [...promoted, ...group.lead.filter((option) => !promoted.has(option))];
-    group.more = group.more.filter((option) => !promoted.has(option));
-    const order = modelOrder?.get(provider);
-    if (order?.length) {
-      const positions = new Map(order.map((ref, index) => [ref, index]));
-      const rank = (option: ChatModelPickerOption) => positions.get(option.value) ?? order.length;
-      const leadLength = group.lead.length;
-      const sorted = [...group.lead, ...group.more].toSorted(
-        (left, right) =>
-          Number(right.isDefault) - Number(left.isDefault) || rank(left) - rank(right),
-      );
-      group.lead = sorted.slice(0, leadLength);
-      group.more = sorted.slice(leadLength);
-    }
-  }
-  const orderedProviderGroups = [...providerGroups];
-  const leadingProvider = leadingModelOption && groupProvider(leadingModelOption);
-  const activeProvider = activeModelOption && groupProvider(activeModelOption);
-  let openingProvider = activeProvider;
-
-  if (orderedProviderGroups.length > 1 && favorites?.savedKeys.some((key) => byModel.has(key))) {
-    orderedProviderGroups.unshift([FAVORITES_GROUP, { lead: favoriteOptions, more: [] }]);
-    if (favorites?.opening.favoritesTab) {
-      openingProvider = FAVORITES_GROUP;
-    }
-  }
-  const orderedOptions = orderedProviderGroups.flatMap(([, { lead, more }]) => [...lead, ...more]);
-  const optionIndex = new Map(
-    orderedProviderGroups
-      .flatMap(([provider, group]) =>
-        [...group.lead, ...group.more].map((option) => modelRowKey(option, provider)),
-      )
-      .map((key, index) => [key, index]),
-  );
-  const targetGroups = params.targetGroups ?? [];
-  const targetOptionCount = targetGroups.reduce((count, group) => count + group.options.length, 0);
-  const hasOptions = params.modelOptions.length > 0 || targetGroups.length > 0;
-  const hasSelectableModelOptions = params.modelOptions.some((option) => !option.disabled);
-  return {
-    orderedProviderGroups,
-    activeProvider: activeProvider ?? leadingProvider ?? orderedProviderGroups[0]?.[0],
-    openingProvider: openingProvider ?? leadingProvider ?? orderedProviderGroups[0]?.[0],
-    orderedOptions,
-    optionIndex,
-    targetGroups,
-    targetOptionCount,
-    hasOptions,
-    hasSelectableModelOptions,
-  };
 }

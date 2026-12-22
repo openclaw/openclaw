@@ -13,6 +13,7 @@ import {
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   inputCancellation,
+  type ReplyOperation,
   type SessionControllerInput,
   type SessionControllerMailboxClaim,
   type SessionControllerMailbox,
@@ -32,11 +33,13 @@ import {
 } from "./session-controller.mailbox-task.js";
 import { ownerContext } from "./session-controller.owner-context.js";
 import {
+  controllerEntryByOperation,
   getSessionControllerEntry,
   findSessionControllerEntries,
   findSessionControllerEntry,
   sessionControllers,
 } from "./session-controller.state.js";
+import { rpcSourcesByOwner } from "./session-controller.storage.js";
 import { captureSessionTarget, type SessionTarget } from "./session-controller.target.js";
 
 export {
@@ -182,6 +185,7 @@ export function claimSessionControllerInput(
   const signal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
   const abort = () => retireSessionControllerInput(input);
   input.ready = (claim) => {
+    input.reject = undefined;
     signal?.removeEventListener("abort", abort);
     pending.resolve(claim);
   };
@@ -416,18 +420,27 @@ export function adoptSessionControllerSource(
   }
 }
 
-function resolveSourceTarget(key: string, source: FollowupRun, storePath?: string): SessionTarget {
-  return captureSessionTarget({
-    storeScope:
-      storePath ??
-      resolveExplicitSessionStorePathForScope({ agentId: source.run.agentId, sessionKey: key }) ??
-      resolveSessionStorePathCore(source.run.config.session?.store, {
-        agentId: source.run.agentId,
-      }),
-    sessionKey: key,
-    agentId: source.run.agentId,
-    incarnation: source.run.sessionId,
-  });
+export function resolveFollowupSessionTarget(
+  key: string,
+  run: Pick<FollowupRun["run"], "agentId" | "config"> & { sessionId?: string },
+  storePath?: string,
+  operation?: ReplyOperation,
+): SessionTarget {
+  const admitted = operation && controllerEntryByOperation.get(operation)?.target;
+  return (
+    admitted ??
+    captureSessionTarget({
+      storeScope:
+        storePath ??
+        resolveExplicitSessionStorePathForScope({ agentId: run.agentId, sessionKey: key }) ??
+        resolveSessionStorePathCore(run.config.session?.store, {
+          agentId: run.agentId,
+        }),
+      sessionKey: key,
+      agentId: run.agentId,
+      incarnation: run.sessionId,
+    })
+  );
 }
 
 export function findSessionControllerSourceMailbox(
@@ -437,7 +450,10 @@ export function findSessionControllerSourceMailbox(
 ) {
   return (
     source.controllerInput?.mailbox ??
-    getExistingSessionControllerMailbox(key, resolveSourceTarget(key, source, storePath))
+    getExistingSessionControllerMailbox(
+      key,
+      resolveFollowupSessionTarget(key, source.run, storePath),
+    )
   );
 }
 
@@ -460,7 +476,7 @@ export function submitSessionControllerInput(
     sourceTurnId: source.sourceTurnId,
     protocolRunId: options?.protocolRunId,
     policy,
-    target: resolveSourceTarget(key, source, options?.storePath),
+    target: resolveFollowupSessionTarget(key, source.run, options?.storePath),
   });
   bindSessionControllerSource(input, source);
   return input;
@@ -503,6 +519,24 @@ export function retargetSessionControllerSource(
     previous.priority = undefined;
   }
   input.mailbox = next;
+  const previousSources = rpcSourcesByOwner.get(previous.owner);
+  if (previousSources) {
+    for (const [ref, runId] of previousSources) {
+      if (ref.input !== input) {
+        continue;
+      }
+      previousSources.delete(ref);
+      let nextSources = rpcSourcesByOwner.get(next.owner);
+      if (!nextSources) {
+        nextSources = new Map();
+        rpcSourcesByOwner.set(next.owner, nextSources);
+      }
+      nextSources.set(ref, runId);
+    }
+    if (previousSources.size === 0) {
+      rpcSourcesByOwner.delete(previous.owner);
+    }
+  }
   input.sequence = ++next.nextSequence;
   next.entries.push(input);
   if (input.policy.mode === "interrupt") {

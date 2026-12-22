@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../../../gateway/session-lifecycle-projection.js";
 import * as agentEvents from "../../../infra/agent-events.js";
 import { createAgentCommandLifecycle } from "../../command/lifecycle.js";
@@ -38,9 +39,13 @@ vi.mock("./auth-profile-success.js", () => ({
 
 async function resolveTerminal(
   overrides: Partial<EmbeddedRunAttemptResult>,
-  commentary?: string,
-  usageAccumulator?: UsageAccumulator,
+  options: {
+    commentary?: string;
+    usageAccumulator?: UsageAccumulator;
+    oneShotCliRun?: boolean;
+  } = {},
 ) {
+  const { commentary, usageAccumulator } = options;
   const assistant = buildEmbeddedRunnerAssistant({
     stopReason: "toolUse",
     content: [
@@ -68,6 +73,7 @@ async function resolveTerminal(
     resolveReplayInvalid: (incompleteTurnText) =>
       resolveReplayInvalidFlag({ attempt, incompleteTurnText }),
   });
+  input.runParams.oneShotCliRun = options.oneShotCliRun;
   input.prepared = await prepareAttempt({
     attempt,
     currentAttemptCompletedAssistant: attempt.currentAttemptCompletedAssistant,
@@ -165,6 +171,23 @@ it.each(["compaction", "tool_execution"] as const)(
   },
 );
 
+it("preserves native timeout details for audience filtering", async () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+  const { result } = await resolveTerminal({
+    promptTimeoutOutcome: {
+      message: "The request timed out.\n\nError details: " + detail,
+      replayInvalid: true,
+    },
+  });
+  const payload = result.payloads?.find((entry) => entry.isError);
+  expect(payload?.text).toContain(detail);
+  expect(payload && getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+    reason: "timeout",
+    rawError: detail,
+  });
+});
+
 it("keeps a completed answer from masking a final tool-execution timeout", async () => {
   const text = "The command is done.";
   const assistant = buildEmbeddedRunnerAssistant({ content: [{ type: "text", text }] });
@@ -204,6 +227,29 @@ it("reports a final compaction timeout even when a child owes a completion", asy
   expect(result.meta.timeoutPhase).toBeUndefined();
 });
 
+it.each([false, true])(
+  "settles a tool timeout with a completion child (one-shot: %s)",
+  async (oneShotCliRun) => {
+    const { result } = await resolveTerminal(
+      { acceptedSessionSpawns: [child(true)] },
+      { oneShotCliRun },
+    );
+    if (oneShotCliRun) {
+      expect(result.meta).toMatchObject({
+        timeoutPhase: "tool_execution",
+        error: { kind: "incomplete_turn", fallbackSafe: false },
+      });
+      expect(resolveRunEntryTerminalOutcome({ result, fallbackExhausted: false }).status).toBe(
+        "timeout",
+      );
+      expect(markEmbeddedRunAuthProfileSuccess).not.toHaveBeenCalled();
+    } else {
+      expect(result.meta.error).toBeUndefined();
+      expect(markEmbeddedRunAuthProfileSuccess).toHaveBeenCalledOnce();
+    }
+  },
+);
+
 it.each([true, false])(
   "keeps compaction retry guidance consistent with replayInvalid=%s",
   async (replayInvalid) => {
@@ -230,7 +276,7 @@ it("reports the run tool summary in timeout metadata", async () => {
   const toolSummary = { calls: 3, tools: ["grep", "read"], failures: 1 };
   const usageAccumulator = Object.assign(createUsageAccumulator(), { toolSummary });
 
-  const { input, result } = await resolveTerminal({}, undefined, usageAccumulator);
+  const { input, result } = await resolveTerminal({}, { usageAccumulator });
 
   expect(input.prepared.attemptToolSummary).toStrictEqual(attemptToolSummary);
   expect(result.meta.toolSummary).toStrictEqual(toolSummary);
@@ -306,7 +352,7 @@ it.each<[string, number, Partial<EmbeddedRunAttemptResult>?, string?]>([
   async (name, payloads, overrides, commentary) => {
     const { input, attempt, result } = await resolveTerminal(
       { toolMediaUrls: [], ...overrides },
-      commentary,
+      { commentary },
     );
 
     expect(result.payloads).toHaveLength(payloads);

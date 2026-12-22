@@ -47,6 +47,7 @@ export function createSubagentRegistryListener(config: {
     params: SubagentCompletionRequest,
     source: string,
   ) => Promise<void>;
+  detachRequester: (entry: SubagentRunRecord) => Promise<void>;
 }) {
   const { runs, pendingLifecycle, completeSubagentRunWithRecovery } = config;
   let listenerStop: (() => void) | null = null;
@@ -66,6 +67,7 @@ export function createSubagentRegistryListener(config: {
               runId: child.runId,
               entry: child,
               complete: completeSubagentRunWithRecovery,
+              detachRequester: config.detachRequester,
             });
           }
         }

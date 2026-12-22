@@ -90,6 +90,12 @@ export async function runCodexIsolatedCompletion(
       "Prepared Codex API routes require a private stdio app-server; no direct fallback was attempted.",
     );
   }
+  const launchAdmission =
+    params.allowProcessReuse === undefined
+      ? undefined
+      : params.allowProcessReuse
+        ? "no-operator-authority"
+        : "operator";
   const result = await runBoundedCodexAppServerTurn({
     config: params.config,
     model: {
@@ -116,6 +122,16 @@ export async function runCodexIsolatedCompletion(
       authorization.owner === "harness" ? authorization.authProfileStore : undefined,
     options,
     taskLabel: "isolated completion",
+    launchReason: params.purpose,
+    launchAdmission,
+    privateClientScope: params.allowProcessReuse
+      ? [
+          params.agentId,
+          authorization.owner,
+          authorization.owner === "host" ? authorization.auth.profileId : undefined,
+          baseUrl,
+        ]
+      : undefined,
     developerInstructions: params.systemPrompt,
     input: [{ type: "text", text: params.prompt, text_elements: [] }],
     ...(outputSchema ? { outputSchema } : {}),

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import type { GatewayServiceState } from "../../daemon/service-types.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { inspectManagedGatewayServiceBeforeUpdate } from "./update-command-service-plan.js";
 import { revalidateManagedGatewayServiceAfterUpdate } from "./update-command-service-revalidation.js";
 
@@ -20,10 +21,7 @@ beforeEach(() => {
   mockSystemAccountHome();
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 async function writeInstall(root: string, version: string) {
   await fs.mkdir(path.join(root, "dist"), { recursive: true });
@@ -64,7 +62,7 @@ async function pnpmStoreLayout() {
     await fs.unlink(entry);
     await fs.symlink(next, entry);
   };
-  return { previous, next, entry, state, verdict, before, swap };
+  return { previous, entry, verdict, before, swap };
 }
 
 itOnPosix.each([
@@ -103,5 +101,40 @@ itOnPosix.each([
       : expect(revalidated).rejects.toThrow(
           "Gateway service ownership or manager identity changed",
         ));
+  },
+);
+
+itOnPosix.each([
+  ["package", "unknown", true, undefined],
+  ["package", "unknown", false, "/etc/systemd/user/openclaw-gateway.service"],
+  ["git", "unknown", true, undefined],
+  ["package", "writable", false, undefined],
+] as const)(
+  "a %s update plan with a %s service definition previews the staging refusal: %s (%s)",
+  async (updateInstallKind, kind, refused, sourcePath) => {
+    const root = path.join(home, "npm", "lib", "node_modules", "openclaw");
+    await writeInstall(root, "2026.11.4");
+    const dropIn = path.join(home, ".config/systemd/user/openclaw-gateway.service.d/50-x.conf");
+    const state = stoppedService(await fs.realpath(root));
+    if (sourcePath && state.command) {
+      state.command.sourcePath = sourcePath;
+    }
+    state.definitionMutationCapability =
+      kind === "writable"
+        ? { kind }
+        : { kind, reason: "unsafe-permissions", artifact: "service-file", path: dropIn };
+
+    const verdict = await inspectManagedGatewayServiceBeforeUpdate({
+      root,
+      state,
+      updateInstallKind,
+    });
+
+    expect(verdict).toMatchObject({ kind: "owned", refreshDefinition: kind === "writable" });
+    expect(verdict.kind === "owned" ? verdict.definitionRefusal : "not owned").toBe(
+      refused
+        ? `SERVICE_DEFINITION_UNKNOWN: [unsafe-permissions] The service file ${JSON.stringify(dropIn)} is group/world-writable. Inspect ownership and permissions locally. If the path is yours and not intentionally shared, remove group/other write access with chmod go-w <path>, then retry. Use 0700 for private directories; ask the deployment owner about shared paths. Do not use recursive chmod or sudo to bypass this check.`
+        : undefined,
+    );
   },
 );

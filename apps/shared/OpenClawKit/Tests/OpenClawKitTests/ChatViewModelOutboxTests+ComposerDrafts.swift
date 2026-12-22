@@ -452,6 +452,70 @@ extension ChatViewModelOutboxTests {
         #expect(vm.attachments.map(\.fileName) == ["main.png"])
     }
 
+    enum DraftRecovery: CaseIterable {
+        case changeAgentAgain, addFile, removeLastFile
+    }
+
+    @Test(arguments: DraftRecovery.allCases)
+    @MainActor func `a failed agent switch retries the whole draft without leaving a copy`(
+        recovery: DraftRecovery) async throws
+    {
+        let (store, databases, databaseDirectory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: databaseDirectory) }
+        let vm = await composerDraftModel(store)
+        defer { vm.detachTransport() }
+        try #require(vm.startNewChatDraft(agentID: "main"))
+        await settleComposerDraft(vm)
+        let source = vm.sessionKey
+        vm.input = "first caption"
+        vm.attachments.append(.init(
+            url: nil, data: Data([1]), fileName: "brief.txt", mimeType: "text/plain", preview: nil))
+        await vm.persistComposerDraft()
+        let original = try #require(await store.loadComposerDraft(key: source))
+        try await setDraftWritesFail(true, table: "composer_drafts", in: databases)
+        try #require(vm.startNewChatDraft(agentID: "reviewer"))
+        await vm.persistComposerDraft()
+        #expect(await store.loadComposerDraft(key: source) == original)
+        #expect(await store.loadComposerDraft(key: vm.sessionKey) == .empty)
+
+        let intermediate = vm.sessionKey
+        vm.switchSession(to: "agent:reviewer:other")
+        try #require(vm.sessionKey == intermediate)
+        #expect(vm.attachments.map(\.fileName) == ["brief.txt"])
+        if recovery == .removeLastFile {
+            vm.removeAttachment(try #require(vm.attachments.first?.id))
+            try #require(vm.startNewChatDraft())
+            await settleComposerDraft(vm)
+            #expect(vm.input.isEmpty)
+        }
+        try await setDraftWritesFail(false, table: "composer_drafts", in: databases)
+        switch recovery {
+        case .removeLastFile:
+            vm.switchSession(to: intermediate)
+            #expect(vm.isNewChatDraft)
+            await settleComposerDraft(vm)
+            #expect(vm.input == "first caption")
+            #expect(vm.attachments.isEmpty)
+        case .changeAgentAgain:
+            try #require(vm.startNewChatDraft(agentID: "editor"))
+        case .addFile:
+            vm.attachments.append(.init(
+                url: nil, data: Data([2]), fileName: "notes.txt", mimeType: "text/plain", preview: nil))
+        }
+        vm.input = "updated caption"
+        let destination = vm.sessionKey
+        let expected = vm.attachments.map(\.data)
+        vm.flushComposerDraftText()
+        vm.syncSession(to: "agent:main:elsewhere")
+        await settleComposerDraft(vm)
+        #expect(vm.sessionKey == "agent:main:elsewhere")
+        let moved = try #require(await store.loadComposerDraft(key: destination))
+        #expect(moved.text == "updated caption")
+        #expect(moved.attachments.map(\.attachment.data) == expected)
+        #expect(await store.loadComposerDraft(key: source) == .empty)
+        if recovery == .changeAgentAgain { #expect(await store.loadComposerDraft(key: intermediate) == .empty) }
+    }
+
     @Test @MainActor func `a failed text save is retried by the next flush`() async throws {
         let (store, databases, databaseDirectory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: databaseDirectory) }

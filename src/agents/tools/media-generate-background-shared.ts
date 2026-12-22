@@ -105,6 +105,7 @@ type RecordMediaGenerationTaskProgressParams = {
   progressSummary: string;
   provider?: string;
   model?: string;
+  usedFallback?: boolean;
 };
 
 type CompleteMediaGenerationTaskRunParams = {
@@ -373,6 +374,7 @@ function recordMediaGenerationTaskProgress(params: RecordMediaGenerationTaskProg
     progressSummary: params.progressSummary,
     ...(params.provider ? { provider: params.provider } : {}),
     ...(params.model ? { model: params.model } : {}),
+    ...(params.usedFallback ? { usedFallback: true } : {}),
   });
 }
 

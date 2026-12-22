@@ -671,7 +671,7 @@ describe("executeSlashCommand /steer (soft inject)", () => {
   ] as const)("sends the selected session and settles a %j steer ACK", async (ack, key) => {
     const request = mockRequests({ "chat.send": () => ack });
     const result = await runCommand(request, "steer", "try a different approach");
-    expect(result.content).toBe(resultText(`steer.${key}`));
+    expect(result.content).toBe(key === "requested" ? undefined : resultText(`steer.${key}`));
     expect(result.failed ?? false).toBe(key === "timeout" || key === "failed");
     const { payload } = requireRequestCall(request, "chat.send");
     expect(payload).toMatchObject({

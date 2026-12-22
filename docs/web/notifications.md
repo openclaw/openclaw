@@ -53,7 +53,7 @@ Use **Agents** to choose from the Gateway’s available agents by name. Search t
 
 Single-user Gateways use their durable owner profile for account defaults, so those preferences follow the owner across devices. Connections without a profile keep the controls but store preferences only with the current browser subscription. Preferences never grant access: every delivery still rechecks the paired device, current role and scopes, authenticated profile, and session visibility. Multi-user events without an authoritative session owner are suppressed instead of being broadcast to every operator.
 
-Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. Removing the device or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
+Browsers managed through OpenClaw ID use their current membership role for notifications, even when their linked local profile has a different role. A browser that connects through an OpenClaw ID v2 channel has no locally paired device, so its subscription is bound to its OpenClaw ID device and current access grant instead. Removing the device, revoking or replacing its grant, or turning off OpenClaw ID stops its notifications. Signing in locally again in that same browser does not remove its ID device binding; a separate locally paired browser keeps its local role. If the Gateway cannot establish the ID binding during registration, reconnect before enabling notifications again.
 
 By default, approval request and resolution notifications and [OpenClaw ID account security](#openclaw-id-owner-alerts) alerts are enabled, and every other attention category is opt-in. Quiet hours suppress matching sends rather than queueing stale alerts for later delivery.
 
@@ -184,7 +184,7 @@ Some notifications are skipped because you already see them:
 - The chat account the conversation is happening in. A mention inside a Slack thread does not also arrive as a Slack DM on that workspace account.
 - For **Agent finished**, the chat conversation the run's reply went to. A turn you start from a Slack DM already answers you there, so it sends no extra Slack DM; a turn you start from the Control UI in the same session still does, and so does a turn answered in a Slack channel. Browser notifications are unaffected.
 - Any session you are currently viewing in the Control UI.
-- Approvals that [approval forwarding](/tools/exec-approvals-advanced) already sends to that direct message, or that a channel account's native approval handler delivers.
+- Approvals that [approval forwarding](/tools/exec-approvals) already sends to that direct message, or that a channel account's native approval handler delivers.
 
 An approval alert reaches the person who requested it, or anyone whose role includes `operator.admin`. A request restricted to specific reviewer devices reaches administrators only. An account whose native approval handler is running is skipped for every approval, even ones that handler filters out.
 
@@ -293,7 +293,7 @@ For Discord:
 - **You don't share a server with it**: Discord bots can only message people in a server with them. Join a server the bot is in.
 - **Discord has no user with this ID** or **link the numeric Discord user ID**: the link is wrong or uses a username. Link your numeric Discord user ID instead.
 
-[Set up Discord notifications](/channels/discord/messaging#receive-openclaw-notifications) covers linking.
+[Set up Discord notifications](/channels/discord/sessions-and-events#receive-openclaw-notifications) covers linking.
 
 ### Tests arrive but approval requests do not
 

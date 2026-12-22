@@ -134,7 +134,7 @@ it("checks expiry after synchronous work without dispatching timers", async () =
 });
 
 it.each([undefined, 48 * 60 * 60_000])(
-  "honors measured activation budgets (%s)",
+  "honors measured activation budgets with a missing temporary directory (%s)",
   async (callerTimeoutMs) => {
     const { resolveUpdateFinalizationTimeoutMs } =
       await import("../../infra/update-finalization-budget.js");
@@ -143,9 +143,19 @@ it.each([undefined, 48 * 60 * 60_000])(
     const descriptor = fs.openSync(database, "w");
     fs.ftruncateSync(descriptor, 2 * 1024 ** 3);
     fs.closeSync(descriptor);
+    const temporary = Object.fromEntries(
+      ["TMPDIR", "TMP", "TEMP"].map((name) => [name, process.env[name]]),
+    );
+    for (const name of Object.keys(temporary)) {
+      vi.stubEnv(name, path.join(root, "missing"));
+    }
     const budget = await resolveUpdateFinalizationTimeoutMs(callerTimeoutMs, {
       databases: [{ path: database }],
-      env: { ...process.env, OPENCLAW_STATE_DIR: root },
+      env: { ...process.env, OPENCLAW_STATE_DIR: root, XDG_CACHE_HOME: path.join(root, "cache") },
+    }).finally(() => {
+      for (const [name, value] of Object.entries(temporary)) {
+        vi.stubEnv(name, value);
+      }
     });
     const legacyBudget = Math.max(30 * 60_000, (callerTimeoutMs ?? 0) * 6);
     useActivationClock();
