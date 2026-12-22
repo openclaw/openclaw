@@ -134,6 +134,16 @@ it("distinguishes the file log revision error from session identity refusals", (
   ).toBe(3);
 });
 
+it.each([
+  ["extensions/knowledge/recovery-api.ts", "after.generation === before.generation + 1 &&"],
+  ["src/gateway/openclaw-id/upgrade-switch.ts", "plan.binding.generation !== generation ||"],
+])("distinguishes vault and binding generations from session pins in %s", (path, comparison) => {
+  expect(countSessionIdentityPins(`  ${comparison}`, path)).toBe(0);
+  expect(countSessionIdentityPins(comparison, "src/gateway/other.ts")).toBe(2);
+  expect(countSessionIdentityPins("session.generation !== generation", path)).toBe(2);
+  expect(countSessionIdentityPins(`${comparison} a.sessionId === b.sessionId`, path)).toBe(4);
+});
+
 it("distinguishes the updater rollback trial from chat session identity", () => {
   const path = "src/update/cli.ts";
   const rollback = 'if (!rollback && trial?.runId === runId && trial.phase === "rolled-back") {';
