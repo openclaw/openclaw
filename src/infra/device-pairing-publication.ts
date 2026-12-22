@@ -1,5 +1,4 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
-import { pairingStateMatchesBinding } from "../gateway/node-registry-pairing.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import type { OpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -18,7 +17,7 @@ import type {
 } from "./device-pairing-read.types.js";
 import type { DeviceAuthToken, PairedDevice } from "./device-pairing.types.js";
 
-type NodeLifetimes = Map<string, Readonly<DevicePairingBinding & { principal: string }>>;
+type NodeLifetimes = Map<string, Readonly<{ digest: string }>>;
 
 type Publication = {
   identity: string;
@@ -133,11 +132,7 @@ export function captureDevicePairingPublication(admission: OpenClawStateDatabase
   const install = (rows: readonly DevicePairingBindingFact[]) => {
     for (const row of rows) {
       const held = captured.nodeLifetimes.get(row.deviceId);
-      if (
-        held &&
-        (!pairingStateMatchesBinding(held, row.binding ?? undefined) ||
-          held.principal !== nodePrincipal(row.device))
-      ) {
+      if (held && held.digest !== nodeLifetimeDigest(row.device, row.binding)) {
         captured.nodeLifetimes.delete(row.deviceId);
       }
       captured.rows.set(row.deviceId, row.binding ? { ...row.binding } : null);
@@ -302,14 +297,26 @@ export function getPublishedPairedDeviceBinding(
   return binding ? { ...binding } : null;
 }
 
-function nodePrincipal(device: PairedDevice | null) {
+function nodeLifetimeDigest(
+  device: PairedDevice | null | undefined,
+  binding: DevicePairingBinding | null | undefined,
+): string | undefined {
+  if (!device || !binding?.generation) {
+    return undefined;
+  }
+  const node = device.tokens?.node;
+  const operator = device.tokens?.operator;
   return sha256Hex(
-    JSON.stringify(
-      ["node", "operator"].map((role) => {
-        const token = device?.tokens?.[role];
-        return [token?.person?.profileId, token?.approval?.peerKey, token?.issuer?.generation];
-      }),
-    ),
+    JSON.stringify([
+      binding.identity,
+      binding.generation,
+      node?.person?.profileId,
+      node?.approval?.peerKey,
+      node?.issuer?.generation,
+      operator?.person?.profileId,
+      operator?.approval?.peerKey,
+      operator?.issuer?.generation,
+    ]),
   );
 }
 
@@ -336,15 +343,11 @@ export function findPublishedNodePairingLifetime(
   if (held) {
     return held;
   }
-  const binding = publication.rows.get(deviceId);
-  const device = publication.devices[deviceId];
-  if (!binding?.generation || !device) {
+  const digest = nodeLifetimeDigest(publication.devices[deviceId], publication.rows.get(deviceId));
+  if (!digest) {
     return undefined;
   }
-  const lifetime = Object.freeze({
-    ...binding,
-    principal: nodePrincipal(device),
-  });
+  const lifetime = Object.freeze({ digest });
   publication.nodeLifetimes.set(deviceId, lifetime);
   return lifetime;
 }

@@ -23,7 +23,11 @@ import {
   loadDevicePairingStoreState,
   persistDevicePairingStoreState,
 } from "./device-pairing-store.js";
-import { resolveNodePairingGeneration, type PairedDevice } from "./device-pairing.js";
+import {
+  removePairedDevice,
+  resolveNodePairingGeneration,
+  type PairedDevice,
+} from "./device-pairing.js";
 import {
   ApnsRegistrationPairingChangedError,
   clearApnsRegistrationIfCurrent,
@@ -435,6 +439,30 @@ describe("push APNs registration store", () => {
     baseDir = original;
     vi.stubEnv("OPENCLAW_STATE_DIR", original);
     await expect(first.publish()).resolves.toBe("relay_registration_stale");
+  });
+
+  it("starts a fresh relay lifetime after confirmed removal and re-addition of identical pairing material", async () => {
+    const { nodeId, publish, reject } = await pairedRelay();
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    const material = structuredClone(loadDevicePairingStoreState(baseDir).pairedByDeviceId[nodeId]);
+    const prior = findPublishedNodePairingLifetime(nodeId);
+    expect(prior).toBeDefined();
+
+    await expect(removePairedDevice(nodeId, baseDir)).resolves.toEqual({ deviceId: nodeId });
+    expect(getPublishedPairedDeviceBinding(nodeId)).toBeNull();
+    expect(peekPublishedNodePairingLifetime(nodeId)).toBeUndefined();
+    expect(findPublishedNodePairingLifetime(nodeId)).toBeUndefined();
+
+    pairDevice(nodeId, "a");
+    expect(loadDevicePairingStoreState(baseDir).pairedByDeviceId[nodeId]).toEqual(material);
+    await expect(publish()).resolves.toBe("registered");
+    const current = findPublishedNodePairingLifetime(nodeId);
+    expect(current).toBeDefined();
+    expect(current).not.toBe(prior);
+    await reject();
+    await expect(publish()).resolves.toBe("relay_renew_once");
+    await expect(publish()).resolves.toBe("relay_registration_stale");
   });
 
   it.each(["identity", "generation"] as const)(
