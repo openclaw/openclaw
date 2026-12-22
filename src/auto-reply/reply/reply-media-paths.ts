@@ -155,9 +155,19 @@ type ReplyMediaSourcePreparationParams = {
   localMediaMaxBytes?: number;
 };
 
+type PersistedReplyMediaCache = Map<string, Promise<{ path: string; contentType?: string }>>;
+
 export function createReplyMediaSourcePreparer(
   params: ReplyMediaSourcePreparationParams,
   readSource?: CapturedSessionEntryReadSource,
+): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
+  return createReplyMediaSourcePreparerWithCache(params, readSource);
+}
+
+function createReplyMediaSourcePreparerWithCache(
+  params: ReplyMediaSourcePreparationParams,
+  readSource?: CapturedSessionEntryReadSource,
+  sharedPersistedMediaBySource?: PersistedReplyMediaCache,
 ): (sources: readonly string[]) => Promise<PreparedReplyMedia> {
   const agentId =
     params.agentId ??
@@ -186,7 +196,9 @@ export function createReplyMediaSourcePreparer(
         workspaceAccess: params.workspaceMediaAccess?.readFile ? "ro" : "none",
       })
     : undefined;
-  const persistedMediaBySource = new Map<string, Promise<{ path: string; contentType?: string }>>();
+  const persistedMediaBySource: PersistedReplyMediaCache =
+    sharedPersistedMediaBySource ?? new Map();
+  const sandboxPersistedMediaBySource: PersistedReplyMediaCache = new Map();
 
   const resolveSandboxWorkspace = async () => {
     sandboxWorkspacePromise ??= import("../../agents/sandbox/context.js").then(
@@ -232,7 +244,13 @@ export function createReplyMediaSourcePreparer(
     ) {
       throw new Error("Attachment path is outside the remote workspace.");
     }
-    const cacheKey = JSON.stringify([media, sessionWorkspaceDir, workspaceDir, sourceRoot]);
+    const cacheKey = JSON.stringify([
+      media,
+      sessionWorkspaceDir,
+      workspaceDir,
+      sourceRoot,
+      params.workspaceMediaRoot,
+    ]);
     const cached = persistedMediaBySource.get(cacheKey);
     if (cached) {
       return await cached;
@@ -520,23 +538,27 @@ export function createReplyMediaSourcePreparer(
           return prepareSources(sources);
         }
         const readable = sandbox.workspaceAccess !== "none";
-        return await createReplyMediaSourcePreparer({
-          ...params,
-          workspaceDir: sandbox.workspaceDir,
-          sandboxRoot: sandbox.workspaceDir,
-          sandboxContainerWorkdir: sandbox.containerWorkdir,
-          workspaceMediaRoot: sandbox.containerWorkdir,
-          allowHostWorkspace: readable,
-          workspaceMediaAccess: readable
-            ? {
-                localRoots: [sandbox.workspaceDir],
-                workspaceDir: sandbox.workspaceDir,
-                readFile: createSandboxBridgeReadFile({
-                  sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge! },
-                }),
-              }
-            : undefined,
-        })(sources);
+        return await createReplyMediaSourcePreparerWithCache(
+          {
+            ...params,
+            workspaceDir: sandbox.workspaceDir,
+            sandboxRoot: sandbox.workspaceDir,
+            sandboxContainerWorkdir: sandbox.containerWorkdir,
+            workspaceMediaRoot: sandbox.containerWorkdir,
+            allowHostWorkspace: readable,
+            workspaceMediaAccess: readable
+              ? {
+                  localRoots: [sandbox.workspaceDir],
+                  workspaceDir: sandbox.workspaceDir,
+                  readFile: createSandboxBridgeReadFile({
+                    sandbox: { root: sandbox.workspaceDir, bridge: sandbox.fsBridge! },
+                  }),
+                }
+              : undefined,
+          },
+          readSource,
+          readable ? sandboxPersistedMediaBySource : undefined,
+        )(sources);
       },
     );
   };

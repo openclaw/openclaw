@@ -11,6 +11,8 @@ import {
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { buildReplyPayloads } from "./agent-runner-payloads.js";
+import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
 const sandboxMocks = vi.hoisted(() => ({
@@ -118,4 +120,48 @@ it("keeps reply text, managed media and HTTP attachments when SSH preparation fa
   expect(result.mediaUrls).toEqual([managed.path, "https://example.com/image.png"]);
   expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toHaveLength(1);
   expect(readFile).not.toHaveBeenCalled();
+});
+
+it("reuses the staged outbound path across repeated SSH normalizations and final dedupe", async () => {
+  const sampleBytes = Buffer.from("Sample attachment payload for turn dedupe\n");
+  readFile.mockResolvedValue(sampleBytes);
+  const normalize = normalizer({ messageProvider: "slack" });
+  const rawReplyText = "Done — report.txt\n\nMEDIA:/remote/workspace/media/outbound/report.txt";
+  const parsed = parseReplyDirectives(rawReplyText);
+
+  const first = await normalize({
+    text: parsed.text,
+    mediaUrl: parsed.mediaUrls?.[0],
+    mediaUrls: parsed.mediaUrls,
+  });
+  const relative = await normalize({ mediaUrls: ["media/outbound/report.txt"] });
+
+  expect(first.mediaUrl).toBeDefined();
+  expect(relative.mediaUrl).toBe(first.mediaUrl);
+  expect(await fs.readFile(first.mediaUrl!)).toEqual(sampleBytes);
+
+  const { replyPayloads } = await buildReplyPayloads({
+    payloads: [{ text: rawReplyText }],
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    directBlockDeliveries: [{ outcome: "delivered", payload: first }],
+    replyToMode: "off",
+    applyReplyToMode: (payload) => ({ ...payload, replyToId: undefined }),
+    normalizeMediaPaths: normalize,
+  });
+
+  expect(replyPayloads).toEqual([]);
+  expect(readFile).toHaveBeenCalledTimes(1);
+});
+
+it("still fails closed when workspaceAccess becomes none after a readable normalization", async () => {
+  const normalize = normalizer({ messageProvider: "slack" });
+  const first = await normalize({ mediaUrls: ["/remote/workspace/notes/draft.md"] });
+  expect(first.mediaUrl).toBeDefined();
+
+  sandbox.workspaceAccess = "none";
+  const denied = await normalize({ mediaUrls: ["/remote/workspace/notes/draft.md"] });
+  expect(denied.mediaUrls).toBeUndefined();
+  expect(getReplyPayloadMetadata(denied)?.assistantMediaFailures).toHaveLength(1);
+  expect(readFile).toHaveBeenCalledTimes(1);
 });
