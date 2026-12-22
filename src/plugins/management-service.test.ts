@@ -31,11 +31,13 @@ const mocks = vi.hoisted(() => ({
   slotSelection: vi.fn((config: unknown) => config),
 }));
 
+// mock-isolation: config reads and writes come from per-test fixtures, never the real config file.
 vi.mock("../config/config.js", () => ({
   assertConfigWriteAllowedInCurrentMode: (params?: { env?: NodeJS.ProcessEnv }) => {
     assertConfigWriteAllowedInCurrentMode(params);
   },
   readConfigFileSnapshot: async () => (await mocks.readConfig()).snapshot,
+  readConfigFileSnapshotWithPluginMetadata: () => mocks.readConfig(),
   readConfigFileSnapshotForWrite: () => mocks.readConfig(),
   replaceConfigFile: (params: unknown) => mocks.replaceConfig(params),
 }));

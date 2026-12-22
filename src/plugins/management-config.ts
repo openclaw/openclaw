@@ -2,7 +2,7 @@
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   assertConfigWriteAllowedInCurrentMode,
-  readConfigFileSnapshot,
+  readConfigFileSnapshotWithPluginMetadata,
   readConfigFileSnapshotForWrite,
   type ConfigFileSnapshot,
 } from "../config/config.js";
@@ -24,7 +24,12 @@ function readValidSourceConfig(snapshot: ConfigFileSnapshot) {
 }
 
 export async function readPluginRuntimeConfig() {
-  return readValidSourceConfig(await readConfigFileSnapshot({ observe: false, isolateEnv: true }));
+  const { snapshot } = await readConfigFileSnapshotWithPluginMetadata({
+    observe: false,
+    isolateEnv: true,
+    allowCurrentPluginMetadata: false,
+  });
+  return readValidSourceConfig(snapshot);
 }
 
 export async function readPluginMutationSnapshot(

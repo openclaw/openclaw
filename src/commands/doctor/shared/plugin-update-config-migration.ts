@@ -33,6 +33,8 @@ export async function preparePluginUpdateConfigMigration(params: {
   installRecords: Record<string, PluginInstallRecord>;
   installOwners: readonly string[];
   assertCurrent: () => void;
+  /** Keep the plugins that migrated and return the others' warnings instead of throwing. */
+  keepMigratedOnWarning?: boolean;
 }) {
   params.assertCurrent();
   const pending = await readDeferredPluginMigrationsAsync();
@@ -88,7 +90,7 @@ export async function preparePluginUpdateConfigMigration(params: {
         manifestRegistry: metadata.manifestRegistry,
         onInspectedPlugin: (pluginId, hasConfigRepair) => inspected.set(pluginId, hasConfigRepair),
       });
-      if (migrated.warnings?.length) {
+      if (migrated.warnings?.length && !params.keepMigratedOnWarning) {
         throw new Error(migrated.warnings.join("\n"));
       }
       const unavailable = metadata.plugins.filter(
@@ -97,13 +99,20 @@ export async function preparePluginUpdateConfigMigration(params: {
           plugin.doctorContract?.configRepair === true &&
           inspected.get(plugin.id) !== true,
       );
-      if (unavailable.length > 0) {
+      if (unavailable.length > 0 && !params.keepMigratedOnWarning) {
         throw new Error(
           `Plugin config repair could not be inspected: ${unavailable.map((plugin) => plugin.id).join(", ")}. Repair the plugin's Doctor artifact, then retry the update.`,
         );
       }
+      const warnings = [
+        ...(migrated.warnings ?? []),
+        ...unavailable.map(
+          (plugin) =>
+            `Plugin "${plugin.id}" config repair could not be loaded. Its config was preserved; run \`openclaw doctor --fix\` after repairing the plugin.`,
+        ),
+      ];
       if (migrated.changes.length === 0 && selectedPending.length === 0) {
-        return { config: params.config, selectedIds, selectedPending, inspected };
+        return { config: params.config, selectedIds, selectedPending, inspected, warnings };
       }
       const unselected = collectDoctorConfigRepairPluginIds(params.config).filter(
         (id) => !selectedIds.has(id),
@@ -122,13 +131,14 @@ export async function preparePluginUpdateConfigMigration(params: {
           },
         ),
       );
-      return { config, selectedIds, selectedPending, inspected };
+      return { config, selectedIds, selectedPending, inspected, warnings };
     });
     params.assertCurrent();
-    const { config, selectedIds, selectedPending, inspected } = prepared;
+    const { config, selectedIds, selectedPending, inspected, warnings } = prepared;
     let activationWarning: string | undefined;
     return {
       config,
+      warnings,
       deferredPluginMigrations: pending,
       changed: selectedPending.length > 0 || !isDeepStrictEqual(config, params.config),
       get activationWarning() {
