@@ -4559,6 +4559,62 @@ describe("deferred channel reload lifecycle cancellation", () => {
     }
   });
 
+  it("emits recovery restart when plugin runtime restoration fails and restart preflight hits a quiesced plugin instance", async () => {
+    const { PluginInstance } = await import("../plugins/plugin-instance.js");
+    const quiesced = new PluginInstance("firecrawl");
+    quiesced.quiesce();
+    const failure = new PluginRuntimeApplicationError(
+      "Plugin operation failed during drain: rollback failed",
+      {
+        ...makePluginReloadResult().runtime,
+        phase: "drain",
+        committed: false,
+        runtimeRestorationFailed: true,
+      },
+    );
+    const channels = makeChannels();
+    const logReload = createInfoWarnErrorLogger();
+    const { requestRecoveryRestart, restartEmitted } = createRecoveryRestartMock();
+    const handlers = createTestHandlers(createInfoWarnErrorLogger(), channels, {
+      logReload,
+      requestRecoveryRestart,
+      reloadPlugins: async () => {
+        hoisted.activeAgentRunCount.value = 1;
+        throw failure;
+      },
+    });
+
+    try {
+      await withChannelReloadsEnabled(async () => {
+        await expect(
+          handlers.applyHotReload(
+            createPluginReloadPlan(),
+            {},
+            {
+              ...createHotReloadPublication(),
+              prepareRestartRuntimeConfig: async () => quiesced.run(() => ({}) as OpenClawConfig),
+            },
+          ),
+        ).rejects.toBe(failure);
+      });
+      expect(requestRecoveryRestart).not.toHaveBeenCalled();
+      hoisted.activeAgentRunCount.value = 0;
+      await restartEmitted;
+      expect(requestRecoveryRestart).toHaveBeenCalledOnce();
+      expect(logReload.warn).toHaveBeenCalledWith(
+        expect.stringContaining(
+          "gateway restart preflight skipped unavailable plugin instance during recovery",
+        ),
+      );
+      expect(logReload.warn).not.toHaveBeenCalledWith(
+        "gateway restart preparation failed; reapply the config or restart the Gateway manually",
+      );
+    } finally {
+      hoisted.activeAgentRunCount.value = 0;
+      handlers.stopRestartRetries();
+    }
+  });
+
   it("requests recovery when prepared model refresh fails after commit", async () => {
     const failure = new Error("prepared runtime refresh failed");
     hoisted.refreshPreparedModelRuntimeSnapshots.mockRejectedValueOnce(failure);
