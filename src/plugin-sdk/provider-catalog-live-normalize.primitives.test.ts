@@ -621,13 +621,16 @@ describe("live model catalog primitive fields", () => {
           models: sparseConfigured,
         },
       );
-      const byId = new Map(reconciled.map((model) => [model.id, model]));
-      expect(byId.get("sparse-audio")?.input).toEqual(["text", "audio"]);
-      expect(byId.get("sparse-audio")?.inference).toBeUndefined();
-      expect(byId.get("sparse-denied")?.input).toBeUndefined();
-      expect(byId.get("sparse-denied")?.inference).toEqual({ chat: true, audioInput: false });
-      expect(byId.get("sparse-plain")?.input).toBeUndefined();
-      expect(byId.get("sparse-plain")?.inference).toBeUndefined();
+      const reconciledById = new Map(reconciled.map((model) => [model.id, model]));
+      expect(reconciledById.get("sparse-audio")?.input).toEqual(["text", "audio"]);
+      expect(reconciledById.get("sparse-audio")?.inference).toBeUndefined();
+      expect(reconciledById.get("sparse-denied")?.input).toBeUndefined();
+      expect(reconciledById.get("sparse-denied")?.inference).toEqual({
+        chat: true,
+        audioInput: false,
+      });
+      expect(reconciledById.get("sparse-plain")?.input).toBeUndefined();
+      expect(reconciledById.get("sparse-plain")?.inference).toBeUndefined();
     }
   });
 });
