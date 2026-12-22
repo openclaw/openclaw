@@ -93,3 +93,14 @@ it("strips by the matched length when the manifest prefix differs in case and sp
   const policies = policiesFor("openai", { stripPrefixes: [" OpenAI/ "] });
   expect(staticId("openai", "openai/gpt-4", policies)).toBe("gpt-4");
 });
+
+it("keeps the Gemini 4 Helium id a non-Google host lists", () => {
+  const policies = policiesFor("google", { aliases: { "gemini-4-helium": "gemini-helium" } });
+  expect(configuredId("google", "gemini-4-helium", policies)).toBe("gemini-helium");
+  expect(configuredId("stencil", "google/gemini-4-helium", policies)).toBe(
+    "google/gemini-4-helium",
+  );
+  expect(configuredId("stencil", "google/gemini-3-pro", policies)).toBe(
+    "google/gemini-3.1-pro-preview",
+  );
+});
