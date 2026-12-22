@@ -62,6 +62,10 @@ import {
   createDeferredNamedDynamicTool,
 } from "./thread-binding-tools.test-support.js";
 import { fingerprintEnvironmentSelection } from "./thread-fingerprints.js";
+import {
+  createPluginAppConfigPatch,
+  createPluginAppPolicyContext,
+} from "./thread-lifecycle-apps.test-support.js";
 import { registerManagedFeaturePinTests } from "./thread-lifecycle-managed-feature-pins.test-support.js";
 import {
   createUnobservedThreadClient,
@@ -75,6 +79,7 @@ import {
   createLeasedCodexLifecycleHarness,
   DEFAULT_CODEX_RUNTIME_THREAD_CONFIG,
   createLifecycleRequest,
+  readEmptyNativeConfig,
   startOrResumeAttemptThreadWithoutSkills as startOrResumeAttemptThread,
   twoStartsThenResumeMethods,
   type CodexAttemptThreadInput as LifecycleInput,
@@ -253,43 +258,6 @@ function writeEmptyToolsBinding(
     dynamicToolsFingerprint: "[]",
     ...binding,
   });
-}
-
-function createPluginAppConfigPatch(options: { approvalsReviewer?: "user" } = {}) {
-  return {
-    apps: {
-      _default: {
-        enabled: false,
-        destructive_enabled: false,
-        open_world_enabled: false,
-      },
-      "google-calendar-app": {
-        enabled: true,
-        destructive_enabled: true,
-        open_world_enabled: true,
-        default_tools_approval_mode: "auto",
-        ...(options.approvalsReviewer ? { approvals_reviewer: options.approvalsReviewer } : {}),
-      },
-    },
-  };
-}
-
-function createPluginAppPolicyContext() {
-  return {
-    fingerprint: "plugin-policy-1",
-    apps: {
-      "google-calendar-app": {
-        configKey: "google-calendar",
-        marketplaceName: "openai-curated" as const,
-        pluginName: "google-calendar",
-        allowDestructiveActions: true,
-        mcpServerNames: ["google-calendar"],
-      },
-    },
-    pluginAppIds: {
-      "google-calendar": ["google-calendar-app"],
-    },
-  };
 }
 
 async function createManualResumeFixture(
@@ -1003,6 +971,32 @@ describe("Codex app-server thread lifecycle bindings", () => {
         "thread/inject_items",
       ]);
     } finally {
+      fixture.close();
+    }
+  });
+
+  it("preserves pending manual configuration while a different client still owns the writer", async () => {
+    const fixture = await createManualResumeFixture({ receipt: "unrelated" });
+    try {
+      const successor = await createLeasedCodexLifecycleHarness({
+        agentDir: path.join(tempDir, "successor"),
+        persistedThreads: [fixture.threadId],
+        respond: (method) =>
+          method === "thread/resume"
+            ? threadStartResult(fixture.threadId)
+            : readEmptyNativeConfig(method),
+      });
+      const before = await readCodexAppServerBinding(fixture.sessionFile);
+      const outcome = fixture.start({ client: successor.client }).catch((error: unknown) => error);
+      await Promise.race([fixture.unsubscribed, outcome]);
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(10_000);
+      }
+      await expect(outcome).resolves.toMatchObject({ reason: "timed_out" });
+      expect(successor.request.mock.calls.map(([method]) => method)).not.toContain("thread/resume");
+      expect(await readCodexAppServerBinding(fixture.sessionFile)).toEqual(before);
+    } finally {
+      vi.useRealTimers();
       fixture.close();
     }
   });

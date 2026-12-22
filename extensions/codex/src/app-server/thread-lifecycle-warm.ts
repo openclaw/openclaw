@@ -1,4 +1,10 @@
 import {
+  codexThreadLifecycleAbortError,
+  throwIfCodexThreadLifecycleAborted,
+} from "./thread-lifecycle-abort.js";
+export { throwIfCodexThreadLifecycleAborted };
+import { addAbortListener } from "node:events";
+import {
   AgentHarnessPreflightError,
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
@@ -9,6 +15,7 @@ import {
   CODEX_APP_SERVER_UNSUBSCRIBE_TIMEOUT_MS,
 } from "./attempt-client-cleanup.js";
 import { CodexAppServerStartupError } from "./attempt-timeouts.js";
+import { usesManagedCodexThreadUnloading } from "./auth-start-options.js";
 import {
   consumeCodexAppServerLiveThread,
   isCodexAppServerClientRuntimeLive,
@@ -33,6 +40,7 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
@@ -87,52 +95,43 @@ type CodexWarmThreadReuseResult =
   | { kind: "resume"; prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult };
 
 /** Preserves the caller's abort reason across thread ownership transitions. */
-export function throwIfCodexThreadLifecycleAborted(signal?: AbortSignal): void {
-  if (signal?.aborted) {
-    throw codexThreadLifecycleAbortError(signal);
-  }
-}
-
-// Converts an aborted lifecycle signal into the error its caller observes.
-function codexThreadLifecycleAbortError(signal: AbortSignal): Error {
-  const reason = signal.reason;
-  if (reason instanceof Error) {
-    return reason;
-  }
-  const error = new Error(
-    typeof reason === "string" && reason.length > 0
-      ? reason
-      : "codex app-server thread lifecycle aborted",
-  );
-  error.name = "AbortError";
-  return error;
-}
-
-/** Releases consumed subscription ownership or retires an unsafe client. */
-
-/** Releases through the retained owner, preserving its guarded callback and rollback. */
-
 /** Release follows the physical owner across connection rotation, never a copied thread id. */
 export async function releaseCodexBoundLiveThread(
   options: CodexLiveThreadReleaseParams & {
     clientId?: string;
     ownerClientId?: string;
-    /** Cold resume may join asynchronous Stop cleanup, never force its release. */
-    waitForBackgroundCleanup?: boolean;
-    /** Runs synchronously if cancellation or timeout ends the wait for the previous owner's exit. */
-    onExitWaitCancelled?: () => void;
+    resumeStart?: CodexStartOrResumeThreadParams["appServer"]["start"];
+    onHandoffCancelled?: () => void;
   },
 ): Promise<boolean> {
-  const exitWaitAbortError = (signal: AbortSignal) => {
-    // Abort dispatch calls this synchronously, before any rejection handler runs.
-    options.onExitWaitCancelled?.();
-    return codexThreadLifecycleAbortError(signal);
-  };
   const changedClient = options.ownerClientId && options.ownerClientId !== options.clientId;
+  using _ =
+    changedClient && options.signal && options.onHandoffCancelled
+      ? addAbortListener(options.signal, options.onHandoffCancelled)
+      : undefined;
+  const waitForShutdown = (shutdown: Promise<void>) =>
+    options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
+      raceWithTimeout(
+        shutdown,
+        CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+        () => {
+          options.onHandoffCancelled?.();
+          throw new CodexAppServerStartupError(
+            "timed_out",
+            "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
+          );
+        },
+        {
+          signal: options.signal,
+          onAbort: (signal) => {
+            throw codexThreadLifecycleAbortError(signal);
+          },
+        },
+      ),
+    );
   const previous = changedClient
     ? await retainSharedCodexAppServerClientByInstanceId(options.ownerClientId!, {
-        signal: options.signal,
-        createAbortError: exitWaitAbortError,
+        waitForExit: waitForShutdown,
       })
     : undefined;
   if (changedClient && !previous) {
@@ -140,8 +139,9 @@ export async function releaseCodexBoundLiveThread(
   }
   const client = previous?.client ?? options.client;
   let threadClosed: Promise<void> | undefined;
-  let released = false;
+  let released: boolean | undefined;
   let stopWatching: (() => void) | undefined;
+  let stopWaitingForExit: (() => void) | undefined;
   let stopReading: (() => void) | undefined;
   if (previous) {
     // Unsubscribe acknowledges detachment, not shutdown. Observe this physical
@@ -166,7 +166,7 @@ export async function releaseCodexBoundLiveThread(
   }
   try {
     if (
-      options.waitForBackgroundCleanup &&
+      options.resumeStart &&
       !isCodexAppServerLiveThreadClaimed(client, options.threadId) &&
       isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId)
     ) {
@@ -200,7 +200,7 @@ export async function releaseCodexBoundLiveThread(
         backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
       throw new AgentHarnessPreflightError(
-        options.waitForBackgroundCleanup && !claimed && protectedWork
+        options.resumeStart && !claimed && protectedWork
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
           : `Codex thread ${options.threadId} is claimed by active work; stop it first.`,
       );
@@ -222,13 +222,23 @@ export async function releaseCodexBoundLiveThread(
     return released;
   } finally {
     try {
-      // Rejection must free the lane so the claimed run can still be stopped.
-      const retiredExit = previous?.release(
+      let ownerExit = previous?.release(
         !isCodexAppServerLiveThreadClaimed(client, options.threadId) &&
           !isCodexAppServerLiveThreadProtected(client, options.threadId),
       );
-      if (retiredExit) {
-        const stopped = threadClosed ? [retiredExit, threadClosed] : [retiredExit];
+      if (
+        !ownerExit &&
+        previous &&
+        released !== undefined &&
+        options.resumeStart &&
+        usesManagedCodexThreadUnloading(options.resumeStart)
+      ) {
+        ownerExit = new Promise<void>((resolve) => {
+          stopWaitingForExit = client.addTransportExitHandler(() => resolve());
+        });
+      }
+      if (ownerExit) {
+        const stopped = threadClosed ? [ownerExit, threadClosed] : [ownerExit];
         if (!client.getCloseError() && !wasCodexAppServerThreadClosed(client, options.threadId)) {
           // Hot reload can attach closure tracking after the old runtime unloaded.
           // Read that physical owner once; native resume still owns its writer lock.
@@ -249,34 +259,19 @@ export async function releaseCodexBoundLiveThread(
                   if (thread.id !== options.threadId) {
                     throw new Error("Codex returned another thread during retired-owner handoff");
                   }
-                  return thread.status?.type === "notLoaded" ? undefined : retiredExit;
+                  return thread.status?.type === "notLoaded" ? undefined : ownerExit;
                 },
-                // Closing rejects pending requests before the transport exits; a
-                // failed read proves nothing, so keep the exit/closure fence.
-                () => retiredExit,
+                (error: unknown) => {
+                  if (error instanceof CodexAppServerScopedRequestRejectedError) {
+                    options.onHandoffCancelled?.();
+                    throw error;
+                  }
+                  return ownerExit;
+                },
               ),
           );
         }
-        // A sibling can keep this process alive. Timing out leaves the old writer in place.
-        await options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
-          raceWithTimeout(
-            Promise.race(stopped),
-            CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
-            () => {
-              options.onExitWaitCancelled?.();
-              throw new CodexAppServerStartupError(
-                "timed_out",
-                "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
-              );
-            },
-            {
-              signal: options.signal,
-              onAbort: (signal) => {
-                throw exitWaitAbortError(signal);
-              },
-            },
-          ),
-        );
+        await waitForShutdown(Promise.race(stopped));
       } else if (released && threadClosed) {
         // A live previous owner keeps the per-home writer lock until it unloads the thread
         // (codex rollout/src/writer_lock.rs); managed clients unload on unsubscribe. A
@@ -290,11 +285,12 @@ export async function releaseCodexBoundLiveThread(
             }),
           ]),
           options.signal,
-          exitWaitAbortError,
+          codexThreadLifecycleAbortError,
         ).finally(() => clearTimeout(timer));
       }
     } finally {
       stopReading?.();
+      stopWaitingForExit?.();
       stopWatching?.();
     }
   }

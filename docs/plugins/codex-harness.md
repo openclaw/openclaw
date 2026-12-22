@@ -609,19 +609,21 @@ disable interruption guidance globally or rewrite the native rollout.
 
 ### Stop and cancellation
 
-Stopping an active Codex run interrupts its turn. After a parent yields to native
-children, Stop waits for its admitted descendants to reach real terminal events
-and finish completion settlement. A child that completes successfully during
-Stop keeps its result. Stop does not cancel a sibling run or a replacement
-session generation. After Stop settles, you can send another message in the same
-chat without reconnecting.
-Stop also retires an already-interrupted child without interrupting its finished
-turn again, so that child cannot keep its parent session blocked.
-Before retiring a canceled native child, Stop also waits for its owned process
-cleanup. An interrupted turn alone does not prove its commands stopped. This
-includes children whose parent has yielded and children interrupted before Stop.
-If its previous native process is already closing, Stop cancels the waiting run
-without waiting for physical exit. A replacement writer still waits for that exit.
+Stop interrupts the active Codex turn, not sibling runs or a replacement
+session. After Stop finishes, you can send another message in the same chat
+without reconnecting.
+
+If a parent yielded to native children, Stop waits for its admitted descendants
+to finish and record their results. Children that finish successfully keep their
+results. Stop waits for each canceled child's processes to exit, even if the
+turn was already interrupted. It doesn't interrupt a finished turn again.
+
+Stop cancels a pending handoff without waiting for the old process to exit.
+Before resuming, the next turn still needs confirmation that the old process
+exited or the thread unloaded. It waits up to ten seconds for confirmation,
+less if startup times out first. If that happens, retry in the same chat after
+a few seconds. Other sessions can keep using the healthy replacement client.
+
 Session-wide Stop preserves the caller's request ownership, protected-run, and
 side-run restrictions. Native descendants retain host-captured request custody
 after their foreground parent finishes; restored observations without that

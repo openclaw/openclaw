@@ -289,8 +289,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(
   clientId: string | undefined,
   options?: {
     signal?: AbortSignal;
-    createAbortError?: (signal: AbortSignal) => Error;
-    waitForExit?: boolean;
+    waitForExit?: boolean | ((exit: Promise<void>) => Promise<void>);
   },
 ) {
   const id = clientId?.trim();
@@ -309,12 +308,12 @@ export async function retainSharedCodexAppServerClientByInstanceId(
       if (options?.waitForExit === false && client.getCloseError()) {
         return undefined;
       }
-      // Cancellation ends only this waiter; discovery still fences later writers.
-      await racePromiseWithAbortSignal(
-        waitForCodexAppServerClientExit(client),
-        options?.signal,
-        options?.createAbortError,
-      );
+      const exit = waitForCodexAppServerClientExit(client);
+      if (typeof options?.waitForExit === "function") {
+        await options.waitForExit(exit);
+      } else {
+        await racePromiseWithAbortSignal(exit, options?.signal);
+      }
       return undefined;
     }
     const release = retainSharedClientEntry(entry);
