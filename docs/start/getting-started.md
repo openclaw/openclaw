@@ -78,12 +78,8 @@ is ready. Run `openclaw` for the TUI or
   <Step title="Complete onboarding">
     The installer starts the guided onboarding wizard automatically. Choose
     **Quick start** to reuse detected AI access and open the dashboard, or
-    **Custom setup** for the full guided flow. Provider sign-in and optional
-    setup can take longer. Return later with `openclaw configure` for
-    additional settings. To verify or change your model, run `openclaw onboard`
-    again. On a configured install, it skips **Quick start** and offers your
-    current model first. `openclaw onboard --classic` opens the classic
-    step-by-step wizard instead.
+    **Custom setup** for the full guided flow. Use `openclaw configure` later for
+    more settings. To check or change your model, run `openclaw onboard` again.
 
     See [Onboarding](/start/onboarding#cli-onboarding) for the full reference.
 
@@ -102,12 +98,9 @@ is ready. Run `openclaw` for the TUI or
     This installs a LaunchAgent on macOS, a systemd user unit on Linux and
     WSL2, or a Scheduled Task on native Windows (with a per-user
     Startup-folder login item as the fallback if task creation is denied).
-    Your config stays saved across the stop and the install.
 
-    `gateway install` returns once the service is registered, while the
-    Gateway may still be starting. `gateway start` waits until the Gateway
-    passes its health and readiness checks; it does not restart a Gateway that
-    is already running.
+    `gateway start` waits until the Gateway is ready. It does not restart a
+    Gateway that is already running.
 
   </Step>
   <Step title="Verify the Gateway is running">
@@ -182,15 +175,15 @@ on your computer first. Then:
 
 ## If setup does not work
 
-One command turns the current state of your install into a diagnosis you can act on:
+Run:
 
 ```bash
 openclaw triage
 ```
 
-It runs read-only health checks, writes a sanitized prompt describing what it found, and then offers to hand that prompt to a coding agent it detects on your machine — Claude Code, Codex CLI, or the built-in OpenClaw agent — so the agent starts with the diagnosis already loaded. Pick "just print the commands" if you would rather run the handoff yourself.
+It runs read-only health checks and writes a sanitized summary. Then it offers to hand the summary to Claude Code, Codex CLI, or the built-in OpenClaw agent. Pick "just print the commands" to do that yourself.
 
-Nothing leaves your machine until you choose an agent, and secrets, tokens, raw chat payloads, and raw logs are excluded from the prompt.
+Nothing leaves your machine until you choose an agent. The summary leaves out secrets, tokens, raw chats, and raw logs.
 
 To read the findings yourself instead, run [`openclaw doctor`](/cli/doctor). For symptom-first routes, see [Troubleshooting](/help/troubleshooting).
 

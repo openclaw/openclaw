@@ -15,7 +15,7 @@ For provider, channel, hook, service, or mixed-capability plugins, start with [B
 
 ## Requirements
 
-- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe linked SQLite library. Node 26 is recommended. For security, Node 24.24.0+ on 24.x or Node 26.15.1+ is strongly recommended.
+- A [supported Node version](/install/node). Node 26 is recommended.
 - TypeScript ESM package output.
 - `typebox` in `dependencies`, not only `devDependencies`: the built plugin imports it at runtime.
 - `openclaw >=2026.5.17`, the first version that exports `openclaw/plugin-sdk/tool-plugin`.
@@ -440,7 +440,9 @@ Check these in order:
 4. `package.json` has `openclaw.extensions: ["./dist/index.js"]`.
 5. Installation reported successful runtime application; after source edits or a repaired activation failure, run `openclaw plugins reload <plugin-id>`.
 
-## See also
+<a id="see-also" />
+
+## Related
 
 - [Building plugins](/plugins/building-plugins)
 - [Plugin SDK overview](/plugins/sdk-overview)

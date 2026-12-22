@@ -33,7 +33,7 @@ import {
 import { hasEntry, type SelectionRow } from "../session-row-projection-record.js";
 import type { SessionRowProjection } from "../session-row-projection.js";
 import { prepareProjectedSessionSharing } from "../session-sharing.js";
-import { resolveSessionChildOwners } from "../session-utils-core.js";
+import { isSessionChildOf } from "../session-utils-core.js";
 import type { GatewayClient } from "./types.js";
 
 export async function searchRecallSessionTranscripts(params: {
@@ -134,7 +134,7 @@ export async function searchRecallSessionTranscripts(params: {
           : undefined;
     }
     let subagentRuns: typeof rowContext.subagentRuns | undefined;
-    let lineage: Parameters<typeof resolveSessionChildOwners>[0] | undefined;
+    let lineage: Parameters<typeof isSessionChildOf>[0] | undefined;
     let sharingTarget: ReturnType<typeof toProjectedSessionSharingTarget> | undefined;
     const facts: SessionVisibilityDecisionRow = { key: "" };
     return (target: SessionStoreTarget, key: string) => {
@@ -198,18 +198,13 @@ export async function searchRecallSessionTranscripts(params: {
       lineage.key = key;
       lineage.parsedKey = parsedKey;
       lineage.entry = row.entry;
-      const childOwnerSessionKeys = resolveSessionChildOwners(lineage);
-      if (
-        restrictToSpawned &&
-        !requesterCreated &&
-        key !== effectiveRequesterKey &&
-        !childOwnerSessionKeys.includes(effectiveRequesterKey)
-      ) {
+      const owned = isSessionChildOf(lineage, effectiveRequesterKey);
+      if (restrictToSpawned && !requesterCreated && key !== effectiveRequesterKey && !owned) {
         return false;
       }
       facts.key = key;
       facts.agentId = row.agentId;
-      facts.childOwnerSessionKeys = childOwnerSessionKeys;
+      facts.ownerSessionKey = owned ? effectiveRequesterKey : undefined;
       facts.requesterCreated = requesterCreated;
       facts.chatType = row.entry.chatType;
       return (
@@ -219,18 +214,21 @@ export async function searchRecallSessionTranscripts(params: {
     };
   };
   const filter = (target: SessionStoreTarget, keys: string[]) => {
-    const queries = Array.from(new Set(keys), (key) => ({ ...target, key }));
+    const distinct = new Set(keys);
     return withReadySessionRows(
       projection,
-      () => queries,
+      () =>
+        projection.dirtyRowCount <= distinct.size && !projection.needsSelectionPreparation(metadata)
+          ? []
+          : Array.from(distinct, (key) => ({ ...target, key })),
       (read) =>
         projection.withExactEntrySelection((select) => {
           const allows = prepareAuthorization(read, select);
-          if (queries.length === keys.length) {
+          if (distinct.size === keys.length) {
             return keys.map((key) => allows(target, key));
           }
           const allowed = new Set<string>();
-          for (const { key } of queries) {
+          for (const key of distinct) {
             if (allows(target, key)) {
               allowed.add(key);
             }

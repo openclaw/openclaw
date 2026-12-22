@@ -422,6 +422,7 @@ export function renderChatComposerView(
                 <ChatLazyBoundary>
                   <ChatGoal
                     goal={goal()}
+                    goalRunState={props.selectedSession?.goalRunState}
                     sessionId={props.currentSessionId ?? undefined}
                     resuming={resuming()}
                     resumeBusy={props.goalResumeBusy}

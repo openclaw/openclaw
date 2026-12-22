@@ -43,6 +43,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { gatewayWithRole } from "../operator-role.test-support.js";
 import { retainSessionListForegroundWork } from "../session-projection-work.js";
 import { getSessionRowProjection } from "../session-row-projection-access.js";
+import * as rowLookup from "../session-row-projection-materialize.js";
 import * as sessionLists from "../session-utils-list.js";
 import {
   identifiedClient,
@@ -322,6 +323,7 @@ test.each(["needle", "会"])(
             { calls: 0, rows: 0 },
           );
       const before = exactWork();
+      const lookups = vi.spyOn(rowLookup, "lookupSessionRow");
       const parseKey = vi.spyOn(sessionKeyRouting, "parseAgentSessionKey");
       const responses = await Promise.all(
         clients.map((client) =>
@@ -345,6 +347,7 @@ test.each(["needle", "会"])(
       const after = exactWork();
       expect(after.rows - before.rows).toBe(hits + clients.length);
       expect(after.calls - before.calls).toBe(batches + clients.length);
+      expect(lookups.mock.calls.length).toBeLessThanOrEqual(clients.length);
       const parses = parseKey.mock.calls.filter(([key]) => key && candidateKeys.has(key));
       expect(parses.length).toBeLessThanOrEqual(candidateKeys.size);
     });

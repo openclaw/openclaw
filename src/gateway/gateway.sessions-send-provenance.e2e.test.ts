@@ -1,8 +1,11 @@
+import { randomUUID } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { expect, it } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { getFollowupQueueDepth } from "../auto-reply/reply/queue.js";
 import { getRuntimeConfig } from "../config/config.js";
+import { loadSessionEntry, replaceSessionEntry } from "../config/sessions/session-accessor.js";
+import { attributeDelegatedSessionCreator } from "../config/sessions/session-entry-provenance.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { verifyLinkedPrincipalDelivery } from "./gateway.sessions-send-provenance.authority.test-support.js";
 import { verifyCollaborativeCancellation } from "./gateway.sessions-send-provenance.cancellation.test-support.js";
@@ -17,6 +20,7 @@ import {
   registerProofModelScript,
   runHuman,
   runProofIngress,
+  startProofTurn,
   updateSenderPolicies,
   waitForProofRun,
   waitForProofGate,
@@ -139,6 +143,54 @@ function createProofScript(marker: string) {
     every: (prompt: string, step: ScriptStep) => add(prompt, [step], true),
   };
 }
+
+it("forwards corrections when owner attribution is disabled", async ({ signal }) => {
+  const sessionKey = "agent:research:dashboard:coordinator";
+  const worker = "agent:main:dashboard:worker";
+  await gateway.client.request("sessions.create", { key: sessionKey, agentId: "research" });
+  const owner = loadSessionEntry({ agentId: "research", sessionKey })?.createdActor;
+  const saved = await replaceSessionEntry(
+    { agentId: "main", sessionKey: worker },
+    {
+      sessionId: randomUUID(),
+      updatedAt: Date.now(),
+      createdVia: "operator",
+      createdActor: attributeDelegatedSessionCreator(owner, undefined, "research"),
+    },
+  );
+  expect(saved?.createdActor?.delegatedBy).toEqual({ type: "agent", id: "research" });
+
+  const marker = "PROVENANCE_SOURCE_unflagged";
+  const message = `${marker}_CORRECTION`;
+  using steering = await observeProofSteeringAdmission(message);
+  const script = createProofScript(marker);
+  script.on(`${marker}_START`, async () => {
+    await gateway.client.request("chat.send", {
+      sessionKey,
+      message,
+      queueMode: "steer",
+      idempotencyKey: randomUUID(),
+    });
+    await steering.waitForAdmission(run, signal);
+  });
+  script.on(message, ({ sessionCreateParameters }) => {
+    expect(sessionCreateParameters).not.toHaveProperty("properties.asUser");
+    return proofSend(worker, `${marker}_WORKER`, "followup");
+  });
+  const received = script.on(`${marker}_WORKER`);
+  const run = startProofTurn(sessionKey, `${marker}_START`);
+  await run;
+  expect(received.requests[0]?.modelInput).toContain("[Inter-session message]");
+  const history = await gateway.client.request<{ messages: unknown[] }>("chat.history", {
+    sessionKey: worker,
+  });
+  expect(history.messages).toContainEqual(
+    expect.objectContaining({
+      senderLabel: "Forwarded from research",
+      provenance: expect.objectContaining({ kind: "inter_session", sourceSessionKey: sessionKey }),
+    }),
+  );
+}, 60_000);
 
 async function verifyRegisteredRequesterPolicy(signal: AbortSignal) {
   for (const spec of cases) {
