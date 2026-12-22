@@ -212,20 +212,16 @@ async function createAcpClient(opts: AcpClientOptions = {}) {
   const defaultServerArgs = defaultInvocation.args;
   const serverCommand = opts.serverCommand ?? defaultServerCommand;
   const effectiveArgs = opts.serverCommand ? serverArgs : defaultServerArgs;
-  const { getActiveSkillEnvKeysCore } = await import("../skills/runtime/env-overrides.js");
   const normalizedServerCommand = normalizeOptionalString(serverCommand);
   const stripProviderAuthEnvVars =
     !normalizedServerCommand ||
     (normalizedServerCommand === normalizeOptionalString(defaultServerCommand) &&
       effectiveArgs.length === defaultServerArgs.length &&
       effectiveArgs.every((arg, index) => arg === defaultServerArgs[index]));
-  const stripKeys = new Set(getActiveSkillEnvKeysCore());
-  if (stripProviderAuthEnvVars) {
-    for (const key of listKnownProviderAuthEnvVarNamesCore()) {
-      stripKeys.add(key);
-    }
-  }
-  const spawnEnv = omitEnvKeysCaseInsensitive(process.env, stripKeys);
+  const spawnEnv = omitEnvKeysCaseInsensitive(
+    process.env,
+    stripProviderAuthEnvVars ? listKnownProviderAuthEnvVarNamesCore() : [],
+  );
   spawnEnv.OPENCLAW_SHELL = "acp-client";
   const spawnProgram = resolveWindowsSpawnProgram({
     command: serverCommand,

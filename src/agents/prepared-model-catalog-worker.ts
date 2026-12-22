@@ -25,7 +25,6 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { listManifestSyntheticAuthProviderRefs } from "../plugins/synthetic-auth.runtime.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
-import { getActiveSkillEnvKeysCore } from "../skills/runtime/env-overrides.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { beginAuthProfileCredentialBatch } from "../state/user-model-account-authority.js";
 /** Runs complete model-catalog discovery outside the Gateway event loop. */
@@ -255,12 +254,6 @@ export function createPreparedModelCatalogWorkerInput(params: {
 }): PreparedModelCatalogWorkerInput {
   const source = params.agentFacts.input;
   const env = { ...params.agentFacts.env };
-  if (source.allowGatewaySubagentBinding === true && source.env === undefined) {
-    // Skill overrides belong to a turn, not the Gateway's pinned catalog environment.
-    for (const key of getActiveSkillEnvKeysCore()) {
-      delete env[key];
-    }
-  }
   // Registries and closures stay process-local. The worker reconstructs them from this exact
   // lifecycle plan and receives only already-materialized auth facts.
   const input: PreparedModelCatalogWorkerInput["input"] = {
