@@ -43,26 +43,47 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps connection diagnostics out of normal output (sent=%s)",
-  (requestDispatched) => {
+it.each<{
+  requestDispatched: boolean;
+  kind: "closed" | "timeout";
+  url: string;
+  startHint: boolean;
+}>([
+  { requestDispatched: false, kind: "closed", url: "ws://127.0.0.1:18789", startHint: true },
+  { requestDispatched: true, kind: "closed", url: "ws://127.0.0.1:18789", startHint: false },
+  {
+    requestDispatched: false,
+    kind: "closed",
+    url: "ws://gateway.example.com:18789",
+    startHint: false,
+  },
+  { requestDispatched: false, kind: "timeout", url: "ws://127.0.0.1:18789", startHint: false },
+])(
+  "keeps connection diagnostics out of normal output (sent=$requestDispatched kind=$kind url=$url)",
+  ({ requestDispatched, kind, url, startHint }) => {
     const diagnostic = "gateway closed (1006): PRIVATE_CANARY\nConfig: /state/openclaw.json";
     const error = new GatewayTransportError({
-      kind: "closed",
+      kind,
       message: diagnostic,
       requestDispatched,
-      connectionDetails: {
-        url: "ws://127.0.0.1:18789",
-        urlSource: "local loopback",
-        message: diagnostic,
-      },
+      connectionDetails: { url, urlSource: "fixture", message: diagnostic },
     });
     const output = failure(error).join("\n");
     expect(output).toContain("openclaw gateway status");
     expect(output).not.toMatch(/PRIVATE_CANARY|\/state\//u);
     expect(output.includes("may have completed")).toBe(requestDispatched);
+    expect(output.includes("openclaw gateway run")).toBe(startHint);
+    expect(output.includes("openclaw gateway start")).toBe(startHint);
     expect(formatCliJsonFailure(error, { env: {} }).error.message).toBe(diagnostic);
     expect(failure(error, undefined, true).join("\n")).toBe(diagnostic);
+    if (startHint) {
+      const profiled = formatCliFailureLines({
+        title: "The CLI command failed.",
+        error,
+        env: { OPENCLAW_PROFILE: "work" },
+      }).join("\n");
+      expect(profiled).toContain("openclaw --profile work gateway run");
+    }
   },
 );
 

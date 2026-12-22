@@ -43,6 +43,7 @@ function expectUnreachableGatewayTransportFailure(
   }
   expect(result.stderr).toBe(
     "Couldn't connect to OpenClaw.\n" +
+      "Start it with `openclaw gateway run`, or `openclaw gateway start` for an installed background service.\n" +
       "Check the Control UI or run `openclaw gateway status` in your terminal.\n",
   );
 }

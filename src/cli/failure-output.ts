@@ -1,6 +1,7 @@
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { FailoverError } from "../agents/failover/error.js";
 import { isInvalidConfigError } from "../config/io.invalid-config.js";
+import { isLoopbackGatewayUrl } from "../gateway/net.js";
 import { isGatewayTransportError } from "../gateway/transport-error.js";
 import { getRootOptionAwareCommandPath } from "../infra/cli-root-options.js";
 import { isTruthyEnvValue } from "../infra/env.js";
@@ -271,6 +272,10 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
     !isUpdateCommand
   ) {
     const error = options.error;
+    const showStartHint =
+      !error.requestDispatched &&
+      error.kind !== "timeout" &&
+      isLoopbackGatewayUrl(error.connectionDetails.url);
     return [
       error.kind === "timeout"
         ? "OpenClaw took too long to respond."
@@ -279,6 +284,11 @@ export function formatCliFailureLines(options: FormatCliFailureOptions): string[
           : "Couldn't connect to OpenClaw.",
       ...(error.requestDispatched
         ? ["Your request may have completed. Check its result before trying again."]
+        : []),
+      ...(showStartHint
+        ? [
+            `Start it with \`${formatCliCommand("openclaw gateway run", options.env)}\`, or \`${formatCliCommand("openclaw gateway start", options.env)}\` for an installed background service.`,
+          ]
         : []),
       `Check the Control UI or run \`${formatCliCommand("openclaw gateway status", options.env)}\` in your terminal.`,
     ];
