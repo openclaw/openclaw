@@ -577,14 +577,17 @@ export abstract class AppSidebarSessionNavigationElement extends AppSidebarBase 
   private readonly snapshotPage = new SidebarProjectionMemo<
     ReturnType<typeof restoreSnapshotNavigation>
   >();
-  private readSnapshotNavigation(model: SidebarSnapshotModel) {
+  protected legacyOtherLimit?: number;
+  protected readSnapshotNavigation(model: SidebarSnapshotModel) {
     const canLoadMore = this.sessionData.sessionsResult?.hasMore === true;
     const navigation = this.snapshotNavigation.read(
       () => [model, canLoadMore],
       () => restoreSnapshotNavigation(model, canLoadMore),
     );
     const route = this.sidebarRouteSelection();
-    const limit = this.sessionData.visibleSessionLimits.get(this.sessionPage("ungrouped").key);
+    const limit = model.grouping
+      ? this.sessionData.visibleSessionLimits.get(this.sessionPage("ungrouped").key)
+      : this.legacyOtherLimit;
     const collapsed = this.collapsedSessionSections.has("ungrouped");
     return this.snapshotPage.read(
       () => [navigation, route, limit, collapsed],

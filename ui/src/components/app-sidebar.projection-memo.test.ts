@@ -972,10 +972,10 @@ describe("sidebar projection memo", () => {
   });
 
   it("collapses a legacy Other page to the stored window instead of the current preference", async () => {
-    const rows = Array.from({ length: 20 }, (_, i) => session(`legacy-${i}`));
+    const rows = Array.from({ length: 35 }, (_, i) => session(`legacy-${i}`));
     const mounted = await mount(rows);
     setSessionsGrouping(getAppSidebarOwner(mounted.sidebar.hostElement)!.sessionOrganizer, "none");
-    const owner = await restoreCachedRows(mounted, rows, {
+    const owner = await restoreCachedRows(mounted, rows.slice(0, 20), {
       totalRowCount: 20,
       visibleRowCount: 20,
       visibleLimit: 30,
@@ -985,6 +985,33 @@ describe("sidebar projection memo", () => {
     expect(page()).toHaveLength(20);
     owner.resetVisibleSessionLimit("ungrouped");
     expect(page()).toHaveLength(15);
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(
+      mounted.sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
+    ).toHaveLength(30);
+  });
+
+  it("hands a retained page plus an older selected chat to the live list", async () => {
+    const rows = Array.from({ length: 31 }, (_, i) =>
+      session(`retained-${i}`, { updatedAt: 100 - i }),
+    );
+    const mounted = await mount(rows);
+    await update(mounted.sidebar, { activeRouteId: "chat", sessionKey: rows[30]!.key });
+    const owner = await restoreCachedRows(
+      mounted,
+      rows,
+      { totalRowCount: 31, visibleRowCount: 30, visibleLimit: 30, collapsedVisibleRowCount: 15 },
+      "category",
+    );
+    expect(owner.zonedVisibleSections([]).sections[0]?.rows).toHaveLength(31);
+    owner.releaseSidebarSnapshot();
+    owner.invalidate();
+    await settleLitElement(mounted.sidebar);
+    expect(
+      mounted.sidebar.querySelectorAll(".sidebar-session-content .sidebar-recent-session"),
+    ).toHaveLength(31);
   });
 
   it("fulfills a cached disclosure across a smaller live window", async () => {

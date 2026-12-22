@@ -135,6 +135,7 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   restoreSidebarSnapshot(model: SidebarSnapshotModel): void {
+    this.legacyOtherLimit = undefined;
     this.sidebarSnapshot = model;
     this.navigationView = model.navigationView;
     this.sessionOrganizer.collapsedSessionSections = new Set([
@@ -186,9 +187,12 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
       this.rosterVisibleSessionLimits = new Map([...limits, ...this.rosterVisibleSessionLimits]);
     } else if (snapshot.grouping) {
       const grouping = snapshot.grouping;
-      const limits = snapshot.sections.map(
-        ({ id, visibleLimit }) =>
-          [sidebarSessionPagination(grouping, id).key, visibleLimit] as const,
+      const limits = this.readSnapshotNavigation(snapshot).sections.map(
+        ({ id, visibleLimit, visibleRowCount }) =>
+          [
+            sidebarSessionPagination(grouping, id).key,
+            Math.max(visibleLimit, visibleRowCount),
+          ] as const,
       );
       this.sessionData.visibleSessionLimits = new Map([
         ...limits,
@@ -401,6 +405,11 @@ export class AppSidebarOwner extends AppSidebarSessionNavigationElement implemen
   }
 
   setVisibleSessionLimit(sectionId: string, limit: number): void {
+    if (this.sidebarSnapshot && !this.sidebarSnapshot.grouping && sectionId === "ungrouped") {
+      this.legacyOtherLimit = limit;
+      this.invalidate();
+      return;
+    }
     const grouped = this.sidebarAgentsMode === "roster" && sectionId.startsWith("agent:");
     const { key, initialLimit } = this.sessionPage(sectionId);
     const previousLimit =
