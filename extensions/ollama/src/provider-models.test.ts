@@ -11,6 +11,7 @@ import {
   enrichOllamaModelsWithContext,
   fetchLoadedOllamaModelNames,
   fetchOllamaModels,
+  hasOllamaChatModelShowInfo,
   queryOllamaModelShowInfo,
   toDynamicOllamaModel,
   type OllamaTagModel,
@@ -72,6 +73,23 @@ describe("ollama provider models", () => {
       expect([model.parameterCount, runtime.parameterCount]).toEqual([expected, expected]);
     },
   );
+
+  it.each(["embedding", "reranking"])("excludes %s-only show data from chat fallback", (task) => {
+    expect(hasOllamaChatModelShowInfo({ capabilities: [task], parameterCount: 500_000_000 })).toBe(
+      false,
+    );
+  });
+
+  it("allows legacy show metadata without an explicit capability list", () => {
+    expect(hasOllamaChatModelShowInfo({ parameterCount: 500_000_000 })).toBe(true);
+    expect(hasOllamaChatModelShowInfo({})).toBe(false);
+  });
+
+  it("retains mixed completion and embedding models in chat discovery", async () => {
+    stubDiscovery([{ name: "mixed" }], { capabilities: ["embedding", "completion"] });
+    const { model } = await discoverModel();
+    expect(model.id).toBe("mixed");
+  });
 
   it("keeps incomplete cloud metadata discoverable with remote host metadata", async () => {
     const listed = {

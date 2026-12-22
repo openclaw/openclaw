@@ -212,6 +212,21 @@ export function hasOllamaModelShowInfo(info: OllamaModelShowInfo): boolean {
   );
 }
 
+function supportsOllamaCompletion(
+  model: OllamaModelShowInfo | OllamaModelWithContext,
+  requireCompletion = false,
+): boolean {
+  // Remote lists can omit completion. An explicit show response is authoritative.
+  if (!requireCompletion && "capabilitiesFromList" in model && model.capabilitiesFromList) {
+    return !isOllamaNonChatModel(model);
+  }
+  return model.capabilities?.includes("completion") ?? !requireCompletion;
+}
+
+export function hasOllamaChatModelShowInfo(info: OllamaModelShowInfo): boolean {
+  return hasOllamaModelShowInfo(info) && supportsOllamaCompletion(info);
+}
+
 function parseOllamaParameterSize(value: unknown): number | undefined {
   const match =
     typeof value === "string" ? value.trim().match(/^(\d+(?:\.\d+)?)\s*([KMBT])$/i) : undefined;
@@ -418,13 +433,7 @@ export async function enrichOllamaCompletionModels(
       opts,
     );
     for (const model of batch) {
-      const canComplete = model.capabilities?.includes("completion");
-      const eligible = !(
-        isOllamaNonChatModel(model) ||
-        (!canComplete &&
-          (opts?.requireCompletionCapability ||
-            (model.capabilities && !model.capabilitiesFromList)))
-      );
+      const eligible = supportsOllamaCompletion(model, opts?.requireCompletionCapability);
       opts?.onChatEligibility?.(model.name, eligible);
       if (!eligible) {
         continue;
