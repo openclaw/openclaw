@@ -15,6 +15,9 @@ export function createFailureMessage(
     model: model.id,
     stopReason: aborted ? "aborted" : "error",
     errorMessage: error instanceof Error ? error.message : String(error),
+    ...(error instanceof Error && "code" in error && error.code === "persistent_chain_lost"
+      ? { errorCode: error.code }
+      : {}),
     timestamp: Date.now(),
     usage: {
       input: 0,

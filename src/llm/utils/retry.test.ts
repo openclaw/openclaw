@@ -71,6 +71,7 @@ describe("isRetryableAssistantError", () => {
     PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,
     PROVIDER_POST_DISPATCH_AMBIGUITY_ERROR_CODE,
     "STATE_DATABASE_READ_ADMISSION_INVALIDATED",
+    "persistent_chain_lost",
     "tool_repeat_limit",
     "openclaw_repetitive_output",
     "cyber_policy",

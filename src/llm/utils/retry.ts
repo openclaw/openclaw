@@ -20,6 +20,7 @@ import {
 } from "../types.js";
 
 const TERMINAL_ASSISTANT_ERROR_CODES = new Set([
+  "persistent_chain_lost",
   TOOL_REPEAT_LIMIT_CODE,
   REPETITIVE_OUTPUT_ERROR_CODE,
   PROVIDER_FAILURE_WITH_OUTPUT_ERROR_CODE,

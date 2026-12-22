@@ -11,6 +11,15 @@ import {
 } from "./provider-replay-context.js";
 import { sha256Hex } from "./transport-utils.js";
 
+export function persistentChainLostError() {
+  return Object.assign(
+    new Error(
+      "Persistent lost the response chain. Check completed tool actions before starting another turn.",
+    ),
+    { code: "persistent_chain_lost" },
+  );
+}
+
 export type ResponsesInputReplay = { afterResponseId: string; before: string[]; after: string[] };
 
 export function recordResponsesInputReplay(
@@ -186,9 +195,7 @@ export function restoreCompactedResponsesDeadline(
   ) {
     return context;
   }
-  throw new Error(
-    "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-  );
+  throw persistentChainLostError();
 }
 
 function restoreTiming(
@@ -322,9 +329,7 @@ export function preserveCompactedTransition(
       !projectedJsonEqual(admitted.transition, candidate.transition) ||
       (stage === "wire" && !preservesDialogue(admitted.dialogue, candidate.dialogue))
     ) {
-      throw new Error(
-        "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-      );
+      throw persistentChainLostError();
     }
     return payload;
   };
@@ -397,9 +402,7 @@ export function assertCompactedDeadlineRebuild(
     admitted.dialogue.some((item, i) => item.completed !== rebuilt.dialogue[i]?.completed) ||
     Array.from(rebuilt.timingIds).some((id) => !admitted.timingIds.has(id))
   ) {
-    throw new Error(
-      "Persistent lost the response chain. Check completed tool actions before starting another turn.",
-    );
+    throw persistentChainLostError();
   }
 }
 
