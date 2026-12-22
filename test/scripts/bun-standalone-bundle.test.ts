@@ -62,6 +62,27 @@ console.log((await import(built.outputs[0].path)).value);
   );
 });
 
+it.skipIf(!hasBun)("keeps duplicate class names used to identify errors at runtime", () => {
+  runBundleFixture(
+    "standalone-bundle-names-",
+    (root) => `import path from "node:path";
+import { bundleStandaloneModules, standaloneBundleFormat } from ${JSON.stringify(new URL("../../scripts/lib/bun-standalone-bundle.mjs", import.meta.url).href)};
+const root = ${JSON.stringify(root)};
+for (const name of ["first", "second"]) {
+  await Bun.write(path.join(root, name + ".mjs"), "export class CommanderError extends Error { constructor() { super(); this.name = this.constructor.name; } }");
+}
+const entry = path.join(root, "entry.mjs");
+await Bun.write(entry, 'import { CommanderError as First } from "./first.mjs"; import { CommanderError as Second } from "./second.mjs"; export const names = [new First().name, new Second().name];');
+const built = await bundleStandaloneModules(
+  { ...standaloneBundleFormat, root, entrypoints: [entry], outdir: path.join(root, "modules"), metafile: true },
+  Bun.build,
+);
+console.log((await import(built.outputs[0].path)).names.join(","));
+`,
+    "CommanderError,CommanderError",
+  );
+});
+
 it.skipIf(!hasBun)(
   "excludes orphan dynamic chunks while rejecting reachable unrendered module URLs",
   () => {

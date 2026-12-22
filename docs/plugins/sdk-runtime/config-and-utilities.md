@@ -112,13 +112,13 @@ Sandbox command adapters use the per-stream output limit
 **Worker and child entries** (same subpath). Keep each worker in its own entry
 module; do not pass source with `eval: true`.
 
-| Case                                  | Resolver                                                                                                                                                                   |
-| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Bundled plugin worker or child        | `createPluginRuntimeProcessEntrypoint(name, import.meta.url)`, then `resolveRuntimeWorkerUrl(entry)`. Package `openclaw.build.workerEntries` must match the host manifest. |
-| Third-party plugin                    | `resolveRuntimeWorkerUrl` with an explicit descriptor                                                                                                                      |
-| Declared entry in an OpenClaw package | `resolvePackageRuntimeProcessEntrypointUrl(name, packageRoot)`, then `resolveRuntimeWorkerArgv`                                                                            |
-| Dependency-owned child program        | `resolveRuntimeDependencyEntrypointUrl(name, import.meta.url)`. Its dependencies are not embedded in a standalone executable.                                              |
-| Copied program asset                  | `resolvePluginRuntimeProcessAssetUrl(name, packageRoot)`. Keep the package `staticAssets` declaration in line with the runtime manifest.                                   |
+| Case                                  | Resolver                                                                                                                                                                         |
+| ------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Bundled plugin worker or child        | `createPluginRuntimeProcessEntrypoint(name, import.meta.url)`, then `resolveRuntimeWorkerUrl(entry)`. Package `openclaw.build.workerEntries` must match the host manifest.       |
+| Third-party plugin                    | `resolveRuntimeWorkerUrl` with an explicit descriptor                                                                                                                            |
+| Declared entry in an OpenClaw package | `resolvePackageRuntimeProcessEntrypointUrl(name, packageRoot)`, then `resolveRuntimeWorkerArgv`                                                                                  |
+| Dependency-owned child program        | `resolveRuntimeDependencyEntrypointUrl(name, import.meta.url)`, launched with `resolveRuntimeWorkerEnv(url, env)`. Its dependencies are not embedded in a standalone executable. |
+| Copied program asset                  | `resolvePluginRuntimeProcessAssetUrl(name, packageRoot)`. Keep the package `staticAssets` declaration in line with the runtime manifest.                                         |
 
 **Worker pools.** Construct `WorkerTaskPool` with a `workerClass` or a numeric
 `maxWorkers`; `workerClass` wins when both are set, so a published plugin can keep

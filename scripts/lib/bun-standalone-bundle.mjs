@@ -8,6 +8,13 @@ import path from "node:path";
  * @typedef {{success: boolean, outputs: StandaloneBundleArtifact[], metafile: StandaloneBundleMetafile}} StandaloneBundleResult
  */
 
+export const standaloneBundleFormat = {
+  target: "bun",
+  format: "esm",
+  splitting: true,
+  minify: { keepNames: true },
+};
+
 /**
  * Keep source discovery and its original metafile separate from final linking.
  * @template {{root: string, outdir: string, entrypoints: string[]}} Options

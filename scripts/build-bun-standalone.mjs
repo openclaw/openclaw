@@ -14,6 +14,7 @@ import { createStandaloneArtifactAdapter } from "./lib/bun-standalone-artifacts.
 import {
   bundleStandaloneModules,
   finalizeStandaloneModules,
+  standaloneBundleFormat,
 } from "./lib/bun-standalone-bundle.mjs";
 import { createStandaloneCodegenAdapter } from "./lib/bun-standalone-codegen.mjs";
 import {
@@ -547,13 +548,11 @@ const sourceLoads = new Map();
 let reuseSourceLoads = false;
 const buildOptions = {
   root: outputRoot,
-  splitting: true,
-  target: "bun",
+  ...standaloneBundleFormat,
   define: {
     "process.platform": JSON.stringify(process.platform),
     "process.arch": JSON.stringify(process.arch),
   },
-  format: "esm",
   external,
   outdir: path.join(outputRoot, "modules"),
   naming: {
