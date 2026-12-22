@@ -1,19 +1,9 @@
 export const API_KEY_EXPIRED_ERROR_CODE = "api_key_expired";
-export const GATEWAY_CREDENTIAL_ERROR_CODE = "gateway_credential_missing";
-export const GATEWAY_CREDENTIAL_ERROR_TITLE =
-  "The credential gateway couldn't find credentials for this model provider.";
-export const GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE =
-  "Add or reconnect the provider in your gateway or credential vault, then try again.";
-export const GATEWAY_CREDENTIAL_COPY = {
-  [GATEWAY_CREDENTIAL_ERROR_CODE]: `${GATEWAY_CREDENTIAL_ERROR_TITLE} ${GATEWAY_CREDENTIAL_RECOVERY_GUIDANCE}`,
-  gateway_provider_not_in_session:
-    "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
-};
 const OVERRIDE_CODES = [
   API_KEY_EXPIRED_ERROR_CODE,
   "api_key_rejected",
   "free_tier_client_restricted",
-  GATEWAY_CREDENTIAL_ERROR_CODE,
+  "gateway_credential_missing",
   "gateway_provider_not_in_session",
   "item_conflict",
   "persistent_chain_lost",

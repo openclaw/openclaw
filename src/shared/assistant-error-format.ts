@@ -4,7 +4,6 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { inspectTlsCertificateError } from "../infra/tls-certificate-errors.js";
 import { extractHttpResponseBody } from "./http-error-response.js";
-import { GATEWAY_CREDENTIAL_COPY } from "./provider-run-failure-shape.js";
 const ERROR_PAYLOAD_PREFIX_RE =
   /^(?:error|(?:[a-z][\w-]*\s+)?api\s*error|apierror|openai\s*error|anthropic\s*error|gateway\s*error|codex\s*error)(?:\s+\d{3})?[:\s-]+/i;
 const HTTP_STATUS_DELIMITER_RE = /(?:\s*:\s*|\s+)/;
@@ -53,6 +52,12 @@ export const CONTEXT_OVERFLOW_ERROR_TITLE = "Context overflow: prompt too large 
 export const CONTEXT_OVERFLOW_RECOVERY_GUIDANCE =
   "Try /reset (or /new) to start a fresh session, or use a larger-context model.";
 export const CONTEXT_OVERFLOW_ERROR_MESSAGE = `${CONTEXT_OVERFLOW_ERROR_TITLE} ${CONTEXT_OVERFLOW_RECOVERY_GUIDANCE}`;
+export const GATEWAY_CREDENTIAL_COPY = {
+  gateway_credential_missing:
+    "The credential gateway couldn't find credentials for this model provider. Add or reconnect the provider in your gateway or credential vault, then try again.",
+  gateway_provider_not_in_session:
+    "This provider is connected but isn’t included in the current credential gateway session. Add it to that session, then try again.",
+};
 const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
   "LLM streaming response contained a malformed fragment. Please try again.";
 

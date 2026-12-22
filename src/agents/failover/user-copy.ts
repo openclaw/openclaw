@@ -10,6 +10,7 @@ import {
   formatRawAssistantErrorForUi,
   formatRoleOrderingError,
   formatTransportErrorCopy,
+  GATEWAY_CREDENTIAL_COPY,
   isCloudflareOrHtmlErrorPage,
   isGenericProviderInternalError,
   MALFORMED_STREAMING_FRAGMENT_ERROR_MESSAGE,
@@ -17,7 +18,6 @@ import {
   parseApiErrorPayload,
   readGatewayCredentialFailure,
 } from "../../shared/assistant-error-format.js";
-import { GATEWAY_CREDENTIAL_COPY } from "../../shared/provider-run-failure-shape.js";
 import { formatExecDeniedUserMessage } from "../exec-approval-result.js";
 import { resolveProviderDisplayName } from "../provider-display-name.js";
 import {

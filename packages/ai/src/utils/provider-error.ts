@@ -73,7 +73,7 @@ function readGatewayMessage(message?: string) {
   const prefix = message.slice(0, start).trim();
   if (
     prefix &&
-    !/^(?:(?:Google Interactions API error )?(?:HTTP )?(?:401|403)|(?:[a-z][\w-]* )?API error \((?:401|403)\)):?$/i.test(
+    !/^(?:(?:HTTP )?40[13]|(?:[a-z][\w-]* ){0,2}API error (?:(?:HTTP )?40[13]|\(40[13]\))):?$/i.test(
       prefix,
     )
   ) {

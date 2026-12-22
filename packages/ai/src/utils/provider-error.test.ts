@@ -55,7 +55,14 @@ describe("projectProviderError", () => {
   it("retains only a compatible gateway label in a message-only response before clipping", () => {
     const body = { message: "setup instructions ".repeat(250), error: "credential_not_found" };
     const json = JSON.stringify(body);
-    for (const prefix of ["", "401 ", "HTTP 403: ", "Anthropic API error (401): "]) {
+    for (const prefix of [
+      "",
+      "401 ",
+      "HTTP 403: ",
+      "Anthropic API error (401): ",
+      "Example Service API error HTTP 401: ",
+      "Example Service API error 403: ",
+    ]) {
       const projected = projectProviderError(new Error(prefix + json));
       expect(projected.errorMessage).toContain("[truncated]");
       expect(projected.errorCode).toBe("gateway_credential_missing");
@@ -64,6 +71,7 @@ describe("projectProviderError", () => {
     for (const fields of [
       { message: "unrelated prose " + json },
       { message: "HTTP 503: " + json },
+      { message: "Example Service API error HTTP 503: " + json },
       { message, status: 503 },
       { message, code: "invalid_api_key" },
       { message, errorBody: { error: { code: "invalid_api_key" } } },
