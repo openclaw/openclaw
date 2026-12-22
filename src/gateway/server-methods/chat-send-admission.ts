@@ -224,7 +224,7 @@ export async function admitChatSend(
   let assertAcceptedInputAuthority: (() => void) | undefined;
   const sessionTarget = captureSessionTarget({
     storeScope: storePath,
-    physicalStorePath: session.sessionTarget.readSource?.path,
+    physicalStorePath: session.physicalStorePath,
     sessionKey,
     aliases: [rawSessionKey, session.sessionTarget.storeKey],
     agentId,
