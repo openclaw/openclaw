@@ -7,8 +7,9 @@ title: "oMLX"
 ---
 
 [oMLX](https://github.com/jundot/omlx) serves MLX models on Apple Silicon.
-OpenClaw's bundled oMLX provider supports chat and memory embeddings through
-its OpenAI-compatible API at `http://127.0.0.1:8000/v1`.
+OpenClaw's bundled oMLX provider supports chat, vision-language models (VLMs),
+decision models, and memory embeddings through its OpenAI-compatible API at
+`http://127.0.0.1:8000/v1`.
 
 ## Quick start
 
@@ -165,20 +166,55 @@ Configure the embedding model separately under `memory.search`.
 
 ### Image input
 
-For an image-capable model, append `--custom-image-input` to the onboarding
-command above. This saves `input: ["text", "image"]` for the selected
-`--custom-model-id`, allowing `openclaw infer model run --local --file` to send
-images to it. Use `--custom-text-input` instead to explicitly mark that model
-text-only; do not pass both flags.
+When an oMLX `/v1/models` row advertises explicit image modality or capability
+metadata (such as `input_modalities` containing `"image"`,
+`capabilities.image_input.supported: true`, or `capabilities.vision: true`),
+OpenClaw detects `input: ["text", "image"]` automatically.
 
 oMLX's `model_type: "vlm"` can also identify text-only models that use its
-mlx-vlm engine, so OpenClaw does not infer image support from that value or the
-model name. Choose image input only when the served model actually supports it.
+`mlx-vlm` engine, so OpenClaw does not infer image support from `model_type: "vlm"`
+alone or the model name. For an image-capable model without explicit modality
+metadata, append `--custom-image-input` to the onboarding command above. This
+saves `input: ["text", "image"]` for the selected `--custom-model-id`, allowing
+`openclaw infer model run --local --file` to send images to it. Use
+`--custom-text-input` instead to explicitly mark that model text-only; do not
+pass both flags.
 
 The flags change only the selected model's input capabilities. Existing model
 settings and other rows are preserved, and a new override does not pin discovered
 token limits. Refresh and later setup without either flag keep your explicit
-choice. With neither flag nor a saved override, discovery behavior is unchanged.
+choice. With neither flag nor explicit modality metadata or a saved override,
+models remain text-only.
+
+## Decision models
+
+oMLX exposes typed decision models (such as Clef, OpenJev, d3, and d1) in
+`GET /v1/models` with `model_type: "decision"` and evaluates typed `boolean`
+(`predicate`), `choice`, and `score` questions through `POST /v1/decisions`.
+
+Discovered `model_type: "decision"` models stay out of chat model pickers
+(`chat: false`) and appear in OpenClaw's Decision model catalog (`models.list.decisionModels`).
+Select one as your decision model:
+
+```json5
+{
+  agents: {
+    defaults: {
+      decisionModel: "omlx/<decision-model-id>",
+    },
+  },
+}
+```
+
+OpenClaw enforces oMLX's `/v1/decisions` bounds before dispatch (up to 200
+questions per batch, 2–255 choice options, and 2–10 score levels) and reuses
+your configured oMLX server URL, API key, or keyless local connection.
+
+Decision models default to text/JSON evidence unless the server advertises
+explicit image modality/capability metadata or you configure
+`input: ["text", "image"]` on that model row under `models.providers.omlx.models`
+for an image-capable decision model (such as `d1-Omni`) and refresh the model
+catalog (`openclaw models list --refresh --provider omlx`).
 
 ## Troubleshooting
 

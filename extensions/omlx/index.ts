@@ -3,6 +3,7 @@ import {
   createLazyRuntimeModule,
 } from "openclaw/plugin-sdk/lazy-runtime";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
+import { buildOmlxDecisionProvider } from "./decision-provider.js";
 import { OMLX_LOCAL_API_KEY } from "./defaults.js";
 import { omlxEmbeddingProvider } from "./memory-embedding-adapter.js";
 import omlxProvider from "./provider-discovery.js";
@@ -12,7 +13,7 @@ const setup = createLazyRuntimeMethodBinder(createLazyRuntimeModule(() => import
 export default definePluginEntry({
   id: "omlx",
   name: "oMLX Provider",
-  description: "Local Apple Silicon chat and memory embeddings through oMLX",
+  description: "Local Apple Silicon chat, decision models, and memory embeddings through oMLX",
   register(api) {
     api.registerEmbeddingProvider(omlxEmbeddingProvider);
     api.registerProvider({
@@ -52,5 +53,6 @@ export default definePluginEntry({
         },
       },
     });
+    api.registerDecisionProvider(buildOmlxDecisionProvider());
   },
 });
