@@ -684,6 +684,7 @@ its existing service-refresh behavior.
     - If you disable the Gateway task in Task Scheduler, the installer leaves it disabled, even if the Gateway is still running.
     - If the task is enabled, the installer keeps its recorded `--port`, refreshes the Gateway, and runs `openclaw gateway start` to wait until it is ready.
     - Runs `openclaw doctor --fix --non-interactive` on upgrades and git installs; failure prevents an upgrade-success result
+    - If PowerShell's execution policy blocks npm's `openclaw.ps1`, tells you to use `openclaw.cmd`
 
   </Step>
   <Step title="Handle failures">

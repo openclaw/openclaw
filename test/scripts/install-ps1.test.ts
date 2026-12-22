@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { extractFunctionBody } from "./install-ps1.test-support.js";
@@ -149,6 +149,37 @@ Resolve-GitCheckoutPath -RepoDir $alias`,
   expect(driveRoot).toMatch(/^[A-Za-z]:\\openclaw-drive-root-checkout$/);
   expect(nested).toBe(join(physical, "nested", "checkout").toLowerCase());
   expect(linked).toBe(physical.toLowerCase());
+});
+runWithPowerShell.each([
+  { policy: "Restricted", hasScript: true, shown: true },
+  { policy: "AllSigned", hasScript: true, shown: true },
+  { policy: "RemoteSigned", hasScript: true, shown: false },
+  { policy: "Restricted", hasScript: false, shown: false },
+])(
+  "points to openclaw.cmd only when PowerShell blocks openclaw.ps1: $policy, script $hasScript",
+  ({ policy, hasScript, shown }) => {
+    const bin = harness.createTempDir("openclaw-install-policy-");
+    if (hasScript) {
+      writeFileSync(join(bin, "openclaw.ps1"), "");
+    }
+    const result = runPowerShell([
+      "-Command",
+      `$ErrorActionPreference = 'Stop'
+function Get-ExecutionPolicy { '${policy}' }
+function Write-ExecutionPolicyHint {
+${body("Write-ExecutionPolicyHint")}}
+$env:PATH = '${bin.replaceAll("'", "''")}'
+Write-ExecutionPolicyHint`,
+    ]);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout.includes("Use openclaw.cmd instead")).toBe(shown);
+  },
+);
+it("prints the openclaw.cmd note after the final install message", () => {
+  const main = body("Main");
+  const note = main.lastIndexOf("Write-ExecutionPolicyHint");
+  expect(note).toBeGreaterThan(main.indexOf('Write-Host "Upgrade complete."'));
+  expect(note).toBeGreaterThan(main.lastIndexOf("Invoke-InteractiveOpenClawCommand onboard"));
 });
 runWithPowerShell("replaces an existing command wrapper when reinstalling", () => {
   const define = (name: string) => `function ${name} {\n${body(name)}}`;

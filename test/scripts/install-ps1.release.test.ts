@@ -1896,6 +1896,7 @@ function Invoke-NpmCommand { return $env:USERPROFILE }
 function Install-OpenClaw { $global:Advanced++; return $true }
 function Ensure-OpenClawOnPath { return $true }
 function Refresh-GatewayServiceIfLoaded { }
+function Write-ExecutionPolicyHint { }
 function Invoke-OpenClawCommand { return 'fixture-version' }
 $NoOnboard = $true
 $env:USERPROFILE = [System.IO.Path]::GetTempPath()
