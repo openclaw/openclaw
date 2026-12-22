@@ -591,7 +591,7 @@ The hook context carries the usual agent fields (`agentId`, `sessionKey`,
 `modelProviderId` and `modelId`. Background calls supply the provider and model IDs and, when known, `agentId`, but no session or sender context. Initialize handlers in `register`: background instances may run without services. Background calls made from a handler skip screening to avoid recursion. Starting another agent run invokes the hook again.
 
 A thrown error or a timeout (10 seconds by default) fails the model request;
-the original payload is never sent. For background requests this stops processing without trying another model. On CLI runs the CLI is not started for that
+the original payload is never sent. For chat and background requests, OpenClaw stops without trying a [fallback model](/concepts/model-failover). On CLI runs the CLI is not started for that
 turn, and a steered input is refused. A scanner that wants outage passthrough
 must catch its own failures and return nothing. If the turn is aborted while a
 handler runs, the request is not sent.
@@ -622,7 +622,8 @@ access and prompt modification, like `before_prompt_build`. It still runs for in
 hooks do; `llm_input` and `llm_output` observations stay suppressed there. With
 no handler registered, messages are not copied and nothing is awaited.
 
-This hook changes only the outgoing request. It does not rewrite stored history:
+Blocking or masking a request does not remove the original text from chat history.
+If your scanner blocks follow-ups, start a new session. This hook changes only the outgoing request:
 `messages` is a copy, and a value redacted in `payload` stays in the transcript, so it
 reaches every later request that is not gated. To keep a value out of history, redact it
 when it is written with `tool_result_persist` or `before_message_write`, and use this hook
