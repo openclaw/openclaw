@@ -38,6 +38,7 @@ import {
 import { retireDeviceTokenClients } from "./device-token-client-lifecycle.js";
 import {
   guardBrowserChannel,
+  isOpenClawIdTunnelPrincipalCurrent,
   setOpenClawIdMemberAccountLookup,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
@@ -312,7 +313,12 @@ describe("scheduled authenticated operator source", () => {
                 this.release();
               },
             };
-            expect(queued.authority.openclawIdPrincipal).toEqual(browser);
+            const admitted = [queued, child].map(({ authority }) =>
+              expectDefined(authority.openclawIdPrincipal, "admitted principal"),
+            );
+            expect(admitted).toEqual([browser, browser]);
+            expect(admitted.map(isOpenClawIdTunnelPrincipalCurrent)).toEqual([true, true]);
+            expect(isOpenClawIdTunnelPrincipalCurrent(structuredClone(admitted[0]!))).toBe(false);
             expect(child.authority.scopes).toEqual(["operator.admin"]);
             (await startChild(child.authority))?.release();
             if (channel === "closed") {
@@ -320,6 +326,7 @@ describe("scheduled authenticated operator source", () => {
             }
             for (const revoked of [undefined, { ...grant, generation: "g2" }]) {
               durable = revoked;
+              expect(admitted.map(isOpenClawIdTunnelPrincipalCurrent)).toEqual([false, false]);
               await expect(startQueued()).rejects.toMatchObject({ refusal: "sign-in-ended" });
               await expect(startChild()).rejects.toMatchObject({ refusal: "sign-in-ended" });
               await expect(startChild(child.authority)).rejects.toMatchObject({
