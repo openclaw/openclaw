@@ -33,8 +33,30 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
   await withEnvAsync({ OPENCLAW_STATE_DIR: root }, async () => {
     openOpenClawStateDatabase();
     const scheduled = observeSqliteWalPeriodicWork();
-    const database = openOpenClawAgentDatabase({ agentId: "main" });
-    scheduled.restore();
+    const passes: Array<walAdmission.SqliteWalPeriodicResult | undefined> = [];
+    const register = walAdmission.registerSqliteWalWorkerMaintenance;
+    const registration = vi
+      .spyOn(walAdmission, "registerSqliteWalWorkerMaintenance")
+      .mockImplementation((database, execute, cancel) =>
+        register(
+          database,
+          async (request) => {
+            const result = await execute(request);
+            if (request.maxPages > 0 && !request.continuation) {
+              passes.push(result);
+            }
+            return result;
+          },
+          cancel,
+        ),
+      );
+    let database: ReturnType<typeof openOpenClawAgentDatabase>;
+    try {
+      database = openOpenClawAgentDatabase({ agentId: "main" });
+    } finally {
+      registration.mockRestore();
+      scheduled.restore();
+    }
     const db = database.db;
     const stats = () =>
       db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sqlite_stat1'").get()
@@ -42,6 +64,19 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
             .prepare("SELECT stat FROM sqlite_stat1 WHERE idx='sqlite_autoindex_cache_entries_1'")
             .get()?.stat
         : undefined;
+    const runPlannerPass = async (previous: ReturnType<typeof stats>) => {
+      for (let tick = 0; tick < 3; tick++) {
+        await scheduled.periodic();
+        expect(passes).toHaveLength(1);
+        const pass = passes.pop();
+        expect(pass?.checkpoint?.health.state).toBe("complete");
+        if (!pass?.deferred) {
+          return;
+        }
+        expect(stats()).toBe(previous);
+      }
+      throw new Error("Planner statistics were deferred on three consecutive WAL passes");
+    };
     const grow = (start: number, end: number) =>
       db.exec(`
       WITH RECURSIVE rows(n) AS (VALUES(${start}) UNION ALL SELECT n+1 FROM rows WHERE n<${end})
@@ -52,12 +87,12 @@ it("maintains missing and growth-stale agent statistics only on periodic worker 
     expect(stats()).toBeUndefined();
     const exec = vi.spyOn(db, "exec");
     try {
-      await scheduled.periodic();
+      await runPlannerPass(undefined);
       const small = stats();
       expect(small).toBe("32 32 1");
       grow(33, 8192);
       expect(stats()).toBe(small);
-      await scheduled.periodic();
+      await runPlannerPass(small);
       expect(Number(String(stats()).split(" ")[0])).toBeGreaterThan(1000);
       expect(
         db.prepare("SELECT COUNT(*) AS n FROM cache_entries WHERE scope='planner'").get(),
