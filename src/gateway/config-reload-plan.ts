@@ -8,7 +8,7 @@ import { artifactKey, PLUGIN_INSTALL_TIMESTAMP_KEYS } from "../plugins/installs.
 import type { PluginLifecycleReason } from "../plugins/lifecycle.js";
 import { listOfficialExternalChannelEnvVars } from "../plugins/official-external-plugin-catalog.js";
 import { getActivePluginRegistry, getActivePluginRegistryVersion } from "../plugins/runtime.js";
-import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
+import { DEFAULT_ACCOUNT_ID, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { isPlainObject } from "../utils.js";
 import { canHotReloadGatewayAuthCredentials } from "./auth-resolve.js";
 import { haveSameOperatorRoleSourcePolicies } from "./operator-role-source-policy.js";
@@ -569,20 +569,58 @@ export function resolvePluginInstallReloadMetadata(prevConfig: unknown, nextConf
   return { noopPaths, forceChangedPaths };
 }
 
-function extractAccountIdFromPath(channel: ChannelId, path: string): string | null {
-  const prefix = `channels.${channel}.accounts.`;
+function extractAccountIdFromPath(
+  plugin: ChannelPlugin,
+  path: string,
+  options: GatewayReloadPlanOptions,
+): string | null {
+  const prefix = `channels.${plugin.id}.accounts.`;
   const id = path.startsWith(prefix) ? path.slice(prefix.length).split(".", 1)[0] : undefined;
-  return id && id !== DEFAULT_ACCOUNT_ID ? id : null;
+  const normalized = normalizeOptionalAccountId(id);
+  if (!id || !normalized || normalized === DEFAULT_ACCOUNT_ID) {
+    return null;
+  }
+  const matches = new Set<string>();
+  try {
+    for (const config of [options.previousConfig, options.candidateConfig]) {
+      if (!config) {
+        continue;
+      }
+      const accounts = config.channels?.[plugin.id]?.accounts;
+      if (
+        isPlainObject(accounts) &&
+        Object.keys(accounts).some(
+          (key) => key.includes(".") && matchesReloadPrefix(path, `${prefix}${key}`),
+        )
+      ) {
+        return null;
+      }
+      for (const listed of plugin.config.listAccountIds(config)) {
+        if (normalizeOptionalAccountId(listed) === normalized) {
+          matches.add(listed);
+        }
+      }
+    }
+  } catch {
+    return null;
+  }
+  if (matches.size > 1) {
+    return null;
+  }
+  return (
+    [...matches][0] ??
+    (!options.previousConfig && !options.candidateConfig && id === normalized ? id : null)
+  );
 }
 
-function isInspectableChannelAccount(params: {
+function canReloadChannelAccountIndividually(params: {
   plugin: ChannelPlugin;
   accountId: string;
   config: OpenClawConfig;
 }): boolean {
   try {
     if (!params.plugin.config.listAccountIds(params.config).includes(params.accountId)) {
-      return false;
+      return true;
     }
     if (!params.plugin.config.inspectAccount && params.plugin.config.resolveAccountAsync) {
       return false;
@@ -701,11 +739,17 @@ export function buildGatewayReloadPlan(
       }
     }
     for (const plugin of rule?.channels ?? []) {
-      const accountId = rule?.accountScoped ? extractAccountIdFromPath(plugin.id, path) : null;
+      const accountId = rule?.accountScoped
+        ? extractAccountIdFromPath(plugin, path, options)
+        : null;
       if (
         accountId === null ||
         (options.candidateConfig &&
-          !isInspectableChannelAccount({ plugin, accountId, config: options.candidateConfig }))
+          !canReloadChannelAccountIndividually({
+            plugin,
+            accountId,
+            config: options.candidateConfig,
+          }))
       ) {
         plan.restartChannels.add(plugin.id);
         continue;

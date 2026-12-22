@@ -30,7 +30,7 @@ import type { GatewayCronExitWatcherHandoff } from "./server-cron-contract.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "./server-lanes.js";
 import { createGatewayActiveWorkTracker } from "./server-reload-active-work.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "./server-reload-agent-databases.js";
-import { restartGatewayChannels } from "./server-reload-channel-restart.js";
+import * as channelReload from "./server-reload-channel-restart.js";
 import {
   assertReloadPublicationCurrent,
   createReloadCancellationError,
@@ -96,7 +96,8 @@ export function createGatewayReloadHandlers(
     const state = params.getState();
     const nextState = { ...state };
     const candidateEnv = publication?.runtimeEnv ?? process.env;
-    const modelRuntime = modelRuntimeReload.prepare(plan, getRuntimeConfig(), nextConfig);
+    const previousChannelConfig = getRuntimeConfig();
+    const modelRuntime = modelRuntimeReload.prepare(plan, previousChannelConfig, nextConfig);
     const refreshModelRuntimeSnapshots = (
       config: OpenClawConfig,
       isPublicationCurrent?: () => boolean,
@@ -251,8 +252,6 @@ export function createGatewayReloadHandlers(
     let recoveryRestartScheduled = false;
     const laneConcurrency = resolveGatewayLaneConcurrency(nextConfig);
     const shouldSkipChannelRestart = isChannelStartupSuppressedByEnvironment(candidateEnv);
-    const channelReloadTargets = () =>
-      new Set<ChannelKind>([...channelsToRestart, ...restartChannelAccounts.keys()]);
     const getChannelAutostartSuppression = () => params.getChannelAutostartSuppression?.() ?? null;
     const commitRuntime = async (runtime?: GatewayRuntimePublication) => {
       if (runtimeCommitted) {
@@ -483,13 +482,18 @@ export function createGatewayReloadHandlers(
         }
       }
 
-      const channelTargets = channelReloadTargets();
-      if (!pluginReloadAborted && channelTargets.size > 0 && !shouldSkipChannelRestart) {
-        const waitCancelled = await waitForActiveWorkBeforeChannelReload(
-          channelTargets,
+      if (!pluginReloadAborted) {
+        const waitCancelled = await channelReload.waitForGatewayChannelReload({
+          params,
+          previousConfig: previousChannelConfig,
+          nextConfig,
+          channelsToRestart,
+          restartChannelAccounts,
+          shouldSkipChannelRestart,
+          waitForActiveWorkBeforeChannelReload,
           isCurrent,
-          !runtimeCommitted,
-        );
+          publicationPending: !runtimeCommitted,
+        });
         pluginReloadAborted = waitCancelled && isPluginReloadAborted();
       }
       if (pluginReloadAborted) {
@@ -641,8 +645,9 @@ export function createGatewayReloadHandlers(
         }
       }
 
-      await restartGatewayChannels({
+      await channelReload.restartGatewayChannels({
         params,
+        previousConfig: previousChannelConfig,
         nextConfig,
         channelsToRestart,
         restartChannelAccounts,
@@ -650,7 +655,6 @@ export function createGatewayReloadHandlers(
         shouldSkipChannelRestart,
         isLifecycleReloadAborted,
         getChannelAutostartSuppression,
-        channelReloadTargets,
         scheduleRecoveryRestart,
       });
 
