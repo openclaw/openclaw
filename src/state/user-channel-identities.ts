@@ -36,6 +36,7 @@ import { assertProfilesAreNotInvitePlaceholders } from "./user-profile-invite-pl
 import { publishUserProfilesChange } from "./user-profile-list.js";
 import { openClawIdProfileProvider } from "./user-profile-openclaw-id.types.js";
 import {
+  CHANNEL_IDENTITY_PROVIDER,
   requireResolvedUserProfileMetadataById,
   selectResolvedUserProfileMetadataById,
   selectUserProfileEmails,
@@ -53,7 +54,6 @@ import type {
   UserChannelIdentitySelector,
 } from "./user-profiles.types.js";
 
-export const CHANNEL_IDENTITY_PROVIDER = "channel.identity";
 const POLICY_KEY = "operator.channelPolicy";
 const configuredPolicySchema = z.strictObject({
   fingerprint: z.string().length(43),

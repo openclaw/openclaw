@@ -30,6 +30,7 @@ import {
 import { CommandLane } from "../../process/lanes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { resolveHooksConfig } from "../hooks.js";
+import { expectRpcFailure } from "../rpc-frame.test-support.js";
 import { applyGatewayLaneConcurrency, resolveGatewayLaneConcurrency } from "../server-lanes.js";
 
 const mocks = vi.hoisted(() => ({
@@ -453,10 +454,7 @@ describe("gateway hook early-failure recovery", () => {
         const response = await withinTest(responsePromise, signal);
 
         expect(response.status).toBe(503);
-        expect(response.body).toMatchObject({
-          ok: false,
-          error: "hook agent run did not start before admission timeout",
-        });
+        expectRpcFailure(response.body, "hook agent run did not start before admission timeout");
         expect(abortSignal?.aborted).toBe(true);
       } finally {
         releasePreparation.resolve();

@@ -15,7 +15,7 @@ type PromptParams = Parameters<typeof buildAgentSystemPrompt>[0];
 const SKILLS =
   "<available_skills>\n  <skill>\n    <name>demo</name>\n    <location>/skills/demo/SKILL.md</location>\n  </skill>\n</available_skills>";
 
-function renderPrompt(params: Partial<PromptParams> = {}) {
+function renderPrompt(params: Partial<PromptParams>) {
   return buildAgentSystemPrompt({ workspaceDir: "/tmp/openclaw", ...params });
 }
 

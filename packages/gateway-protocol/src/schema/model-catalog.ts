@@ -15,6 +15,13 @@ export const ModelsListParamsSchema = Type.Object(
   {
     agentId: Type.Optional(NonEmptyString),
     sessionKey: Type.Optional(NonEmptyString),
+    recordingTarget: Type.Optional(
+      closedObject({
+        provider: NonEmptyString,
+        model: NonEmptyString,
+        agentRuntime: Type.Optional(NonEmptyString),
+      }),
+    ),
     authProfileId: Type.Optional(ModelAuthProfileIdSchema),
     provider: Type.Optional(NonEmptyString),
     includeDetails: Type.Optional(Type.Boolean()),
@@ -41,6 +48,7 @@ export const ModelsListParamsSchema = Type.Object(
         },
       },
       { not: { required: ["sessionKey", "authProfileId"] } },
+      { not: { required: ["sessionKey", "recordingTarget"] } },
     ],
   },
 );
@@ -155,6 +163,7 @@ export const ModelsListResultSchema = closedObject({
   models: Type.Array(ModelChoiceSchema),
   providerPresentations: Type.Optional(Type.Record(NonEmptyString, ProviderPresentationSchema)),
   sessionModelRevision: Type.Optional(NonEmptyString),
+  recording: Type.Optional(closedObject({ supported: Type.Boolean(), revision: NonEmptyString })),
   modelSelectionPolicy: Type.Optional(
     closedObject({
       restricted: Type.Literal(true),

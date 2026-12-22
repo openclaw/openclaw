@@ -18,6 +18,10 @@ const primary = { mode: "announce", channel: "telegram", to: a, threadId: 33 } a
 const move = { delivery: { channel: "telegram", to: b, threadId: 77 } };
 const topic = { after: 1, threadId: 41 };
 const owned = { owner: { sessionKey: "agent:main:owner" } };
+const slack = { mode: "announce", channel: "slack", to: "channel:C123" } as const;
+const account = { accountId: "slack-alerts" };
+const alertAccount = { ...owned, delivery: slack, failureAlert: { after: 1, ...account } };
+const nestedAccount = { ...owned, delivery: { ...slack, failureDestination: account } };
 const inherited = { delivery: primary, failureAlert: topic };
 const nested = { ...primary, failureDestination: { threadId: 41 } };
 const scoped = {
@@ -33,11 +37,100 @@ type TopicCase = {
   patch: CronJobPatch;
   followUp?: { mode: "none" | "announce" | "webhook"; threadId?: number; patch: CronJobPatch };
   config?: CronConfig;
-  expected: { to: string; threadId?: number } | "repair";
+  expected: { to: string; threadId?: number; accountId?: string } | "repair";
   marker?: boolean;
 };
 
 const cases: TopicCase[] = [
+  {
+    name: "ownerless nested announcement follows the report topic after an account change",
+    initial: { delivery: { ...slack, failureDestination: { mode: "announce", ...account } } },
+    patch: move,
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "a nested destination switches the account's channel",
+    initial: {
+      ...alertAccount,
+      delivery: { ...slack, failureDestination: { channel: "slack", to: "channel:C456" } },
+    },
+    patch: { delivery: { failureDestination: { channel: "telegram", to: c } } },
+    expected: { to: c },
+  },
+  {
+    name: "changing the agent switches the default report channel",
+    initial: { ...alertAccount, agentId: "old", delivery: { mode: "announce" } },
+    patch: { agentId: "next" },
+    config: {
+      agents: {
+        old: { delivery: { channel: "slack", to: "channel:C123" } },
+        next: scoped.agents.next,
+      },
+    },
+    expected: { to: a, threadId: 77 },
+  },
+  {
+    name: "owned account-only alert inherits the new topic",
+    initial: alertAccount,
+    patch: move,
+    marker: true,
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "owned account-only destination inherits the new topic",
+    initial: nestedAccount,
+    patch: move,
+    marker: true,
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "direct alert follows another move after losing its account",
+    initial: alertAccount,
+    patch: move,
+    followUp: { mode: "announce", patch: { delivery: { to: c, threadId: 99 } } },
+    expected: { to: c, threadId: 99 },
+  },
+  {
+    name: "direct destination follows a topic change in the new chat",
+    initial: nestedAccount,
+    patch: move,
+    followUp: { mode: "announce", patch: { delivery: { threadId: 88 } } },
+    expected: { to: b, threadId: 88 },
+  },
+  {
+    name: "muted channel move clears the inherited account before resuming",
+    initial: { ...alertAccount, delivery: { ...slack, mode: "none" } },
+    patch: move,
+    followUp: { mode: "none", patch: { delivery: { mode: "announce" } } },
+    expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "explicit alert account on the new channel",
+    initial: alertAccount,
+    patch: { ...move, failureAlert: account },
+    expected: { to: b, ...account },
+  },
+  {
+    name: "same-channel move retains the account",
+    initial: nestedAccount,
+    patch: { delivery: { to: "channel:C456" } },
+    expected: { to: "channel:C456", ...account },
+  },
+  {
+    name: "independent alert stays on Slack",
+    initial: {
+      ...alertAccount,
+      failureAlert: { ...account, after: 1, channel: "slack", to: "channel:C456" },
+    },
+    patch: move,
+    expected: { to: "channel:C456", ...account },
+  },
+  {
+    name: "unknown previous channel keeps the account",
+    initial: { ...alertAccount, delivery: { mode: "announce", channel: "last" } },
+    patch: move,
+    expected: { to: b, ...account },
+  },
   { name: "chat move", initial: inherited, patch: move, expected: { to: b, threadId: 77 } },
   {
     name: "session and clear restore the same chat via new agent defaults",
@@ -109,6 +202,22 @@ const cases: TopicCase[] = [
     patch: move,
     followUp: { mode: "none", threadId: 77, patch: { delivery: { mode: "announce" } } },
     expected: { to: b, threadId: 77 },
+  },
+  {
+    name: "switch failure alerts from a webhook to the report chat",
+    initial: {
+      delivery: primary,
+      failureAlert: { mode: "webhook", to: "https://example.invalid/notify" },
+    },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
+  },
+  {
+    name: "switch an inherited webhook to the report chat",
+    initial: { delivery: primary, failureAlert: { to: "https://example.invalid/notify" } },
+    config: { failureAlert: { mode: "webhook" } },
+    patch: { failureAlert: { mode: "announce" } },
+    expected: primary,
   },
   {
     name: "switch to a webhook and back without retargeting the failure topic",
@@ -261,8 +370,266 @@ it.each(cases)("previews and reloads the failure route for $name", async (scenar
       const alert = expectDefined(send.mock.calls[0]?.[0], "failure hook");
       expect(alert.to).toBe(scenario.expected.to);
       expect(alert.threadId).toBe(scenario.expected.threadId);
+      expect(alert.accountId).toBe(scenario.expected.accountId);
+      expect(
+        (job.failureAlert && job.failureAlert.accountId) ??
+          job.delivery?.failureDestination?.accountId,
+      ).toBe(scenario.expected.accountId);
     }
   } finally {
     resumed.stop();
+  }
+});
+
+it("does not create report delivery when clearing an owned alert account", async () => {
+  const { storePath } = await makeStorePath();
+  const cronConfig = { failureAlert: { enabled: true, channel: "telegram" } };
+  const cron = new CronService(cronTestDeps({ storePath, cronConfig }));
+  try {
+    await cron.start();
+    const currentJob = await cron.add(
+      cronTestInput({
+        ...owned,
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Daily reminder" },
+        failureAlert: { channel: "slack", ...account },
+      }),
+    );
+    expect(currentJob.delivery).toBeUndefined();
+    const patch = { failureAlert: { channel: null } };
+    const preview = await assertValidCronUpdatePatch({
+      cfg: { cron: cronConfig },
+      currentJob,
+      patch: structuredClone(patch),
+    });
+    expect.soft(preview.delivery).toBeUndefined();
+    const saved = await cron.update(currentJob.id, patch);
+    const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "persisted job");
+    for (const job of [saved, stored]) {
+      expect.soft(job.delivery).toBeUndefined();
+      expect.soft(job.failureAlert).toEqual({});
+      expect
+        .soft(resolveCronOperatorExecutionRevision(job))
+        .toBe(resolveCronOperatorExecutionRevision(preview));
+    }
+  } finally {
+    cron.stop();
+  }
+});
+
+const moved = { mode: "announce", ...move.delivery } as const;
+
+it.each([
+  ["an inherited topic", inherited, moved, {}, 77],
+  ["an owned account-only alert", alertAccount, moved, {}, 77],
+  [
+    "a mode-only failure destination",
+    alertAccount,
+    { ...moved, failureDestination: { mode: "announce" } },
+    {},
+    77,
+  ],
+  [
+    "a topicless chat with a global topic",
+    inherited,
+    { mode: "announce", channel: "telegram", to: b },
+    { channel: "telegram", threadId: 99 },
+    undefined,
+  ],
+  [
+    "a removed last-channel alert recipient while the report stays in the same chat",
+    {
+      delivery: {
+        ...primary,
+        to: b,
+        failureDestination: { mode: "announce", channel: "last", to: a },
+      },
+      failureAlert: topic,
+    },
+    moved,
+    {},
+    77,
+  ],
+  [
+    "a different recipient on the last channel",
+    { delivery: { ...primary, channel: "last" }, failureAlert: topic },
+    moved,
+    {},
+    77,
+  ],
+  [
+    "the same recipient with an unresolved previous channel",
+    { delivery: { ...moved, channel: "last" }, failureAlert: topic },
+    moved,
+    {},
+    41,
+  ],
+] as const)(
+  "re-declaring a report routes alerts for %s",
+  async (_name, initial, delivery, defaults, expected) => {
+    const { storePath } = await makeStorePath();
+    const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+    const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(
+      async () => undefined,
+    );
+    const runIsolatedAgentJob = vi.fn<NonNullable<CronServiceDeps["runIsolatedAgentJob"]>>(
+      async () => ({ status: "error", error: "timeout" }),
+    );
+    const resolveOriginDeliveryContext = vi.fn(() => move.delivery);
+    const service = () =>
+      new CronService(
+        cronTestDeps({
+          storePath,
+          cronConfig: { failureAlert: { enabled: true, after: 1, ...defaults } },
+          resolveOriginDeliveryContext,
+          runIsolatedAgentJob,
+          sendCronFailureAlert: send,
+          runCronFailureRepair: repair,
+        }),
+      );
+    let cron = service();
+    try {
+      await cron.start();
+      const input = cronTestInput({ ...initial, declarationKey: "moved-report" });
+      const job = await cron.add(input);
+      const replacement = cronTestInput({
+        declarationKey: input.declarationKey,
+        delivery,
+      });
+      let preview: CronStoredJob | undefined;
+      const result = await cron.add(replacement, {
+        validateJob: (planned) => {
+          preview = structuredClone(planned);
+        },
+      });
+      const saved = expectDefined("job" in result ? result.job : undefined, "saved declaration");
+      expect(await cron.add(replacement)).toMatchObject({ id: job.id, updated: false });
+      expect.soft(resolveOriginDeliveryContext).not.toHaveBeenCalled();
+      const expectDirectAlert = async (to = b, threadId = expected) => {
+        await cron.run(job.id, "force");
+        expect(repair).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledTimes(1);
+        const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
+        expect([alert.channel, alert.to, alert.threadId, alert.accountId]).toEqual([
+          "telegram",
+          to,
+          threadId,
+          undefined,
+        ]);
+        send.mockClear();
+      };
+      await expectDirectAlert();
+      runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+      await cron.run(job.id, "force");
+      cron.stop();
+
+      const stored = expectDefined((await loadCronStore(storePath)).jobs[0], "stored job");
+      cron = service();
+      await cron.start();
+      const reloaded = expectDefined(await cron.readJob(job.id), "reloaded job");
+      const planned = expectDefined(preview, "declaration preview");
+      if ("owner" in initial) {
+        const destination = expectDefined(planned.delivery?.failureDestination, "direct marker");
+        expect(Object.hasOwn(destination, "threadId")).toBe(true);
+        expect(destination.threadId).toBeUndefined();
+      }
+      for (const entry of [saved, stored, reloaded]) {
+        expect
+          .soft(resolveCronOperatorExecutionRevision(entry))
+          .toBe(resolveCronOperatorExecutionRevision(planned));
+        expect.soft(entry.delivery).toStrictEqual(planned.delivery);
+        expect.soft(entry.failureAlert).toStrictEqual(planned.failureAlert);
+      }
+      expect(reloaded.state.lastFailureAlertAtMs).toBeUndefined();
+      await expectDirectAlert();
+      if (expected === undefined) {
+        runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+        await cron.run(job.id, "force");
+        const followUp = cronTestInput({
+          declarationKey: input.declarationKey,
+          delivery: { ...moved, to: c },
+        });
+        await cron.add(followUp);
+        expect(await cron.add(followUp)).toMatchObject({ id: job.id, updated: false });
+        cron.stop();
+        cron = service();
+        await cron.start();
+        await expectDirectAlert(c, 77);
+      }
+    } finally {
+      cron.stop();
+    }
+  },
+);
+
+const slackWebhook = {
+  mode: "webhook",
+  to: "https://example.com/report",
+  failureDestination: slack,
+} as const;
+
+it.each([
+  {
+    name: "keeps a muted system event editable",
+    initial: { ...owned, delivery: { ...slack, mode: "none" } },
+    replacement: { delivery: { mode: "none", ...move.delivery } },
+    defaults: {},
+    expected: ["last", undefined, account.accountId],
+  },
+  {
+    name: "drops the old account when a system event removes its webhook and Slack destination",
+    initial: { delivery: slackWebhook },
+    replacement: {},
+    defaults: { channel: "telegram", to: b },
+    expected: ["telegram", b, undefined],
+  },
+  {
+    name: "keeps the owned alert policy unpinned when a system event removes its webhook",
+    initial: { ...owned, delivery: slackWebhook },
+    replacement: {},
+    defaults: { channel: "telegram", to: b },
+    expected: ["telegram", b, account.accountId],
+  },
+] as const)("re-declaration $name", async ({ initial, replacement, defaults, expected }) => {
+  const { storePath } = await makeStorePath();
+  const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => undefined);
+  const service = () =>
+    new CronService(
+      cronTestDeps({
+        storePath,
+        cronConfig: { failureAlert: { enabled: true, after: 1, ...defaults } },
+        runSessionEvent: async () => ({ status: "error", error: "timeout" }),
+        sendCronFailureAlert: send,
+      }),
+    );
+  const event = {
+    declarationKey: "report",
+    sessionTarget: "main",
+    payload: { kind: "systemEvent", text: "Run the report." },
+  } as const;
+  let cron = service();
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({ ...event, ...initial, failureAlert: { after: 1, ...account } }),
+    );
+    const input = cronTestInput({ ...event, ...replacement });
+    await cron.add(input);
+    expect(await cron.add(input)).toMatchObject({ id: job.id, updated: false });
+    cron.stop();
+    cron = service();
+    await cron.start();
+    const reloaded = expectDefined(await cron.readJob(job.id), "reloaded event");
+    expect.soft(reloaded.delivery?.failureDestination).toBeUndefined();
+    expect.soft(reloaded.failureAlert).not.toHaveProperty("channel");
+    await cron.run(job.id, "force");
+    expect(send).toHaveBeenCalledTimes(1);
+    const alert = expectDefined(send.mock.calls[0]?.[0], "failure alert");
+    expect.soft([alert.channel, alert.to, alert.accountId]).toEqual(expected);
+    await expect(cron.update(job.id, { name: "renamed" })).resolves.toMatchObject({
+      name: "renamed",
+    });
+  } finally {
+    cron.stop();
   }
 });

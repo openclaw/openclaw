@@ -1,7 +1,7 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withTestTimeout } from "../../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement } from "../../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../../test/helpers/user-message.js";
 import { upsertSessionEntryCore } from "../../../config/sessions/session-accessor.js";
 import {
@@ -34,6 +34,7 @@ import {
   createTestAdmittedRunContext,
   withTestRunAdmission,
 } from "../../admitted-run-context.test-support.js";
+import { waitForGate } from "../../entered-gate.test-support.js";
 import {
   createAssistant,
   holdAssistantResponse,
@@ -64,9 +65,9 @@ import { resolveAttemptTranscriptPolicy } from "./attempt-transcript-policy.js";
 registerAgentSessionLoopTestLifecycle();
 
 describe("transcript replay cohorts", () => {
-  it.each(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
+  it.for(["fresh", "resumed", "compacted", "long", "tool-result-heavy", "aborted"] as const)(
     "preserves the model history and stored transcript bytes for %s runs",
-    async (shape) => {
+    async (shape, ctx) => {
       await withInterruptedTurn(
         false,
         async (fixture) => {
@@ -142,14 +143,11 @@ describe("transcript replay cohorts", () => {
                 );
                 try {
                   if (readWhileReserved) {
-                    await withTestTimeout(
-                      awaitGateBeforeSettlement(
-                        hydrated.promise,
-                        pending,
-                        "Replay published early",
-                      ),
-                      5000,
-                      "Replay did not hydrate while the writer was active",
+                    await waitForGate(
+                      hydrated.promise,
+                      pending,
+                      "Replay published early",
+                      ctx.signal,
                     );
                   }
                   release.resolve();

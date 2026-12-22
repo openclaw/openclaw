@@ -8,6 +8,7 @@ import { getRuntimeConfig, selectApplicableRuntimeConfig } from "../config/confi
 import { resolveControlUiSessionLinkBase } from "../config/control-ui-link-base.js";
 import { isTerminalConfigEnabled } from "../gateway/terminal/enabled.js";
 import { isEmbeddedMode } from "../infra/embedded-mode.js";
+import { gatewaySubsystems } from "../infra/gateway-subsystems.js";
 import { resolveWidgetPresenters } from "../plugins/widget-presenters.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../secrets/runtime-state.js";
 import { getActiveRuntimeWebToolsMetadataFromState } from "../secrets/runtime-web-tools-state.js";
@@ -420,15 +421,19 @@ function* createOpenClawToolsSteps(
         },
       })[0] ?? null);
   options?.recordToolPrepStage?.("openclaw-tools:message-tool");
-  const nodesToolBase = createNodesTool({
-    ...options,
-    agentId: sessionAgentId,
-    agentSessionKey: requesterSessionKey,
-  });
-  const nodesTool = applyNodesToolWorkspaceGuard(nodesToolBase, {
-    ...options,
-    workspaceDir,
-  });
+  const nodesTool = gatewaySubsystems.nodes
+    ? applyNodesToolWorkspaceGuard(
+        createNodesTool({
+          ...options,
+          agentId: sessionAgentId,
+          agentSessionKey: requesterSessionKey,
+        }),
+        {
+          ...options,
+          workspaceDir,
+        },
+      )
+    : null;
   options?.recordToolPrepStage?.("openclaw-tools:nodes-tool");
   const embedded = isEmbeddedMode();
   const headlessUiUnavailable = embedded || options?.oneShotCliRun === true;
@@ -512,7 +517,7 @@ function* createOpenClawToolsSteps(
       ? []
       : [
           nodesTool,
-          createMobileUiTool({ idempotencyScope: options?.runId }),
+          gatewaySubsystems.nodes ? createMobileUiTool({ idempotencyScope: options?.runId }) : null,
           options?.modelHasVision === false || options?.computerTransport === null
             ? null
             : createComputerTool({
@@ -551,6 +556,7 @@ function* createOpenClawToolsSteps(
                 agentId: sessionAgentId,
                 githubIdentitySettingsAvailable:
                   options?.clientCaps?.includes("ui-agent-github-settings") === true,
+                clientCaps: options.listingClientCaps,
               }),
           resolvedConfig?.gateway?.controlUi?.enabled === false ? null : createThemeTool(),
           ...(options?.sandboxed
@@ -563,7 +569,9 @@ function* createOpenClawToolsSteps(
                       agentSessionKey: options?.runSessionKey ?? options?.agentSessionKey,
                     })
                   : null,
-                ...(headlessUiUnavailable ? [] : createAvailablePortalTools(options)),
+                ...(headlessUiUnavailable || !gatewaySubsystems.portals
+                  ? []
+                  : createAvailablePortalTools(options)),
               ]),
         ]),
     ...(!embedded &&

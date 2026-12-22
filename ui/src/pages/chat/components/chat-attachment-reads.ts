@@ -111,7 +111,7 @@ export class ChatAttachmentReadLifecycle {
     destination: ChatAttachmentReadDestination,
     limits?: ChatAttachmentLimits,
     stagedBytes = 0,
-    options?: Pick<ChatAttachment, "recordedAudio">,
+    options?: Pick<ChatAttachment, "recordedAudio" | "recordingRevision">,
   ): PendingChatAttachmentRead[] {
     this.project(attachments);
     let total = stagedBytes;
@@ -128,7 +128,9 @@ export class ChatAttachmentReadLifecycle {
         attachment: {
           id: generateAttachmentId(),
           origin: "file",
-          ...(options?.recordedAudio ? { recordedAudio: true } : {}),
+          ...(options?.recordedAudio
+            ? { recordedAudio: true, recordingRevision: options.recordingRevision }
+            : {}),
           mimeType: file.type || "application/octet-stream",
           fileName: file.name || undefined,
           sizeBytes: file.size,

@@ -898,6 +898,51 @@ it.each([
   expect(scheduler.tick(atMs, elapsed * minute).accepted).toHaveLength(accepted);
 });
 
+it("wakes a deferred restart resume before unrelated scheduled work", async () => {
+  const due = now + 1_000;
+  const scheduler = storedScheduler("deferred-resume", [
+    job("report", due, {
+      sessionTarget: "isolated",
+      idleOnly: true,
+      payload: { kind: "agentTurn", message: "Prepare the report" },
+    }),
+    job("later", now + 10 * minute, {
+      schedule: { kind: "at", at: new Date(now + 10 * minute).toISOString() },
+    }),
+  ]);
+  scheduler.start();
+  vi.setSystemTime(due);
+  const original = scheduler.tick(due, due - now).launches[0]!;
+  finishRun(scheduler.storeKey, original, due, {
+    status: "error",
+    completionStatus: "failed",
+    interruptedByRestart: true,
+    sessionId: "report-session",
+  });
+  const recovery = withinWorker(() =>
+    recoverCronRunsInWorker(database, { storeKey: scheduler.storeKey, nowMs: due }),
+  );
+  const resumed = await scheduler.restart(due, { skipJobIds: recovery.skipJobIds });
+  finishRun(scheduler.storeKey, resumed.launches[0]!, due, {
+    status: "skipped",
+    completionStatus: "failed",
+    admissionDeferred: true,
+    admissionDeferredReason: "busy",
+    executionStarted: false,
+  });
+  const retry = scheduler.job("report").state.admissionDeferred!.retryAtMs;
+  using wakes = observeWakes(scheduler.channelName);
+  scheduler.refresh({ nowMs: due });
+  await vi.advanceTimersByTimeAsync(retry - due - 1);
+  expect(wakes.posted).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(wakes.posted).toHaveBeenCalledTimes(1);
+  const retried = scheduler.tick(retry, retry - due);
+  expect(retried.launches.map(({ runReceipt }) => runReceipt.receiptId)).toEqual([
+    original.runReceipt.receiptId,
+  ]);
+});
+
 it("backs off one deferred occurrence through restart and runs it once when admission clears", async () => {
   const dueAt = now + 1_000;
   const scheduler = singleJobScheduler("waiting", dueAt, {
