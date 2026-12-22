@@ -124,6 +124,16 @@ it("runs release tooling only from the trusted revision without persisted creden
     "sparse-checkout-cone-mode": false,
     "sparse-checkout": expect.stringContaining("/extensions/*/package.json"),
   });
+  const verifier = "Checkout admitted qualification verifier";
+  const full = step("evidence_reuse", verifier);
+  expect(full.with).not.toHaveProperty("sparse-checkout");
+  for (const [name, job] of Object.entries(workflow.jobs)) {
+    if (job.steps?.some((entry) => entry.name === "Checkout child waiver and reuse tooling")) {
+      const child = step(name, verifier);
+      expect(child, name).toMatchObject({ if: full.if, with: full.with });
+      expect(child.with, name).toHaveProperty("sparse-checkout", "scripts");
+    }
+  }
   const targets = allSteps.filter((entry) => String(entry.name).startsWith("Checkout target"));
   expect(targets.length).toBeGreaterThan(0);
   for (const entry of targets) {
