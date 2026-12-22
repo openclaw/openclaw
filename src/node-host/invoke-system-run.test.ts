@@ -1164,32 +1164,40 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32")(
-    "rechecks each direct env launcher and the script after local authorization",
-    async () => {
+  it.skipIf(process.platform === "win32").each([".", "~/bin"])(
+    "rechecks direct env launchers in %s and the script after local authorization",
+    async (prefix) => {
       const cwd = fixtureDir("env-identity-");
-      const command = ["/usr/bin/env", "LANG=C", "./nice", "./sh", "./job.sh"];
-      for (const name of ["nice", "sh", "job.sh"]) {
+      const targets = [`${prefix}/nice`, `${prefix}/sh`, "./job.sh"];
+      const command = ["/usr/bin/env", "LANG=C", ...targets];
+      fs.mkdirSync(path.join(cwd, prefix), { recursive: true });
+      const homeBin = path.join(sharedOpenClawHome, "bin");
+      fs.mkdirSync(homeBin, { recursive: true });
+      executable(homeBin, "nice");
+      executable(homeBin, "sh");
+      for (const name of targets) {
         fs.writeFileSync(path.join(cwd, name), "# initial", { mode: 0o755 });
       }
       const prepared = await prepareCwd(command, cwd);
       requireApprovalPlan(prepared);
-      for (const target of ["nice", "sh", "job.sh", null]) {
-        const result = await runLocal({
-          command: prepared.plan.argv,
-          cwd: prepared.plan.cwd ?? cwd,
-          systemRunPlan: prepared.plan,
-          approvalDecision: "allow-once",
-          security: "allowlist",
-          ask: "on-miss",
-          commitExecAuthorization: async (params) => {
-            const assertCurrent = await commitExecAuthorizationLocked(params);
-            if (target) {
-              fs.writeFileSync(path.join(cwd, target), "# changed");
-            }
-            return assertCurrent;
-          },
-        });
+      for (const target of [...targets, null]) {
+        const result = await withEnvAsync({ HOME: sharedOpenClawHome }, () =>
+          runLocal({
+            command: prepared.plan.argv,
+            cwd: prepared.plan.cwd ?? cwd,
+            systemRunPlan: prepared.plan,
+            approvalDecision: "allow-once",
+            security: "allowlist",
+            ask: "on-miss",
+            commitExecAuthorization: async (params) => {
+              const assertCurrent = await commitExecAuthorizationLocked(params);
+              if (target) {
+                fs.writeFileSync(path.join(cwd, target), "# changed");
+              }
+              return assertCurrent;
+            },
+          }),
+        );
         if (target) {
           expect(result.runCommand, target).not.toHaveBeenCalled();
           expectError(
@@ -1241,6 +1249,29 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         expectOk(result.sendInvokeResult);
         expect(result.runCommand).toHaveBeenCalledTimes(1);
       }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "does not apply an inline command grant after removing a blank script operand",
+    async () => {
+      const cwd = fixtureDir("blank-script-");
+      const pattern = fs.realpathSync("/bin/bash");
+      const command = [pattern, "-c", "true"];
+      const argPattern = commandResolution.buildCwdBoundHashedArgPattern(command, cwd);
+      approvalsStore.saveExecApprovals(
+        policy("allowlist", "off", "deny", { main: { allowlist: [{ pattern, argPattern }] } }),
+      );
+      const invoke = (argv: string[]) =>
+        runLocal({ security: "allowlist", ask: "off", cwd, command: argv });
+      for (const blank of ["", " "]) {
+        const denied = await invoke([pattern, blank, "-c", "true"]);
+        expect(denied.runCommand).not.toHaveBeenCalled();
+        expectError(denied.sendInvokeResult, "allowlist miss");
+      }
+      const inline = await invoke(command);
+      expectOk(inline.sendInvokeResult);
+      expect(runArgv(inline.runCommand)).toEqual(command);
     },
   );
 

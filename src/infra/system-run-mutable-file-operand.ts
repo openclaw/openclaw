@@ -156,9 +156,9 @@ export function unwrapSystemRunMutableFileOperandArgv(argv: string[]): string[] 
 
 function resolveMutableShellStep(command: string[]) {
   const { policyArgv } = resolveExecWrapperTrustPlan(command);
-  const { argv, baseIndex } = unwrapArgvForMutableOperand(policyArgv);
-  const executable = normalizeExecutableToken(argv[0] ?? "");
-  return { argv, executable, policyArgv, baseIndex };
+  const target = unwrapArgvForMutableOperand(policyArgv);
+  const executable = normalizeExecutableToken(target.argv[0] ?? "");
+  return { ...target, executable, policyArgv };
 }
 
 export function resolveMutablePosixShell(command: string[]) {
@@ -468,7 +468,13 @@ async function hasUnboundShellScript(command: string, cwd: string | undefined): 
   for (const step of [...parsed.topLevelCommands, ...parsed.nestedCommands]) {
     const target = resolveMutableShellStep(step.argv);
     if (!isPosixScriptShell(target.executable)) {
-      if ((await resolveDirectScriptExecutableIndex(target, cwd)) !== null) {
+      const raw = target.argv[0] ?? "";
+      if (
+        (looksLikeExplicitPathToken(raw) && (await isAmbiguousShellScriptPath(raw, cwd))) ||
+        (await resolveMutableFileOperandIndex(target.policyArgv, cwd, target)) !== null ||
+        (isMutableScriptRunner(target.executable) &&
+          (await resolveDirectScriptExecutableIndex(target, cwd)) !== null)
+      ) {
         return true;
       }
       continue;

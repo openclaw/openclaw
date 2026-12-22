@@ -11,6 +11,7 @@ import {
   type ExecutableResolution,
   isPosixScriptShell,
   realpathForExec,
+  resolveExternalLauncher,
   resolveExternalLaunchers,
   resolveCommandResolutionFromArgv,
 } from "./exec-command-resolution.js";
@@ -436,19 +437,7 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
         argv: segment.sourceArgv ?? segment.argv,
         wrapperArgv: segment.wrapperArgv,
       }));
-    const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
-    for (const execution of launchers) {
-      if (!execution.resolvedRealPath && !execution.resolvedPath) {
-        return {
-          ok: false,
-          message: execution.rawExecutable.startsWith("~")
-            ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous. Retry with the intended absolute executable path and an explicit working directory."
-            : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
-        };
-      }
-      executions.push({ argv: [execution.rawExecutable], execution });
-    }
-    executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
+    const external = [...launchers];
     const effective = segment.resolution?.policyBlocked && segment.resolution.effectiveArgv;
     const invocation = effective ? unwrapArgvForMutableOperand(effective) : undefined;
     if (invocation?.uncertainCwd) {
@@ -462,17 +451,23 @@ export async function prepareSystemRunExecutableIdentityBinding(params: {
       ) {
         return { ok: false, message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE };
       }
-      for (const argv of [...invocation.innerLaunchers.map((name) => [name]), invocation.argv]) {
-        const resolved = await resolveCommandResolutionFromArgv(argv, params.cwd, params.env);
-        if (!resolved?.execution.resolvedPath) {
-          return {
-            ok: false,
-            message: "SYSTEM_RUN_DENIED: approval requires a resolved executable",
-          };
-        }
-        executions.push({ argv, execution: resolved.execution });
+      for (const name of [...invocation.innerLaunchers, invocation.argv[0] ?? ""]) {
+        external.push(await resolveExternalLauncher([name], params));
       }
     }
+    const executions: Array<{ argv: string[]; execution: ExecutableResolution | undefined }> = [];
+    for (const execution of external) {
+      if (!execution.resolvedRealPath && !execution.resolvedPath) {
+        return {
+          ok: false,
+          message: execution.rawExecutable.startsWith("~")
+            ? "SYSTEM_RUN_DENIED: the launcher path is ambiguous. Retry with the intended absolute executable path and an explicit working directory."
+            : "SYSTEM_RUN_DENIED: approval requires a resolved executable",
+        };
+      }
+      executions.push({ argv: [execution.rawExecutable], execution });
+    }
+    executions.push({ argv: segment.argv, execution: segment.resolution?.execution });
     for (const { argv, execution } of executions) {
       const resolvedExecutable = execution?.resolvedRealPath ?? execution?.resolvedPath;
       if (!execution || !resolvedExecutable) {

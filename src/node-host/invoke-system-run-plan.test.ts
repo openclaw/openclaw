@@ -454,13 +454,15 @@ describe("hardenApprovedExecutionPaths", () => {
       return;
     }
     const binaryPath = resolveNativeBinaryFixturePath();
-    const prepared = await shellPlan(binaryPath, process.cwd());
-    if (canMutateNativeBinaryFixturePath(binaryPath)) {
-      expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
-      return;
+    for (const command of [binaryPath, `! ${binaryPath}`]) {
+      const prepared = await shellPlan(command, process.cwd());
+      if (canMutateNativeBinaryFixturePath(binaryPath)) {
+        expect(prepared).toEqual(DENIED_RUNTIME_APPROVAL);
+        continue;
+      }
+      requireSuccess(prepared);
+      expect(prepared.plan.mutableFileOperand).toBeUndefined();
     }
-    requireSuccess(prepared);
-    expect(prepared.plan.mutableFileOperand).toBeUndefined();
   });
 
   it("recognizes native binary headers across short positional reads", async () => {
@@ -552,6 +554,19 @@ describe("hardenApprovedExecutionPaths", () => {
     }
   });
 
+  it.skipIf(process.platform === "win32").each(["! node ./job.js", "! ./link/../job.sh"])(
+    "refuses a hidden mutable file in %s",
+    async (command) => {
+      const cwd = createFixtureDir("openclaw-hidden-file-");
+      fs.mkdirSync(path.join(cwd, "sub", "dir"), { recursive: true });
+      fs.symlinkSync("sub/dir", path.join(cwd, "link"));
+      fs.writeFileSync(path.join(cwd, "sub", "job.sh"), "# inert", { mode: 0o755 });
+      fs.writeFileSync(path.join(cwd, "job.js"), "");
+      expect(await shellPlan(command, cwd)).toEqual(DENIED_RUNTIME_APPROVAL);
+      requireSuccess(await shellPlan(`echo '${command}'`, cwd));
+    },
+  );
+
   it.skipIf(process.platform === "win32")(
     "rejects an unbound shell script behind a builtin or nested command",
     async () => {
@@ -577,16 +592,15 @@ describe("hardenApprovedExecutionPaths", () => {
       }
       expect((await shellPlan("command echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("! false", cwd)).ok).toBe(true);
-      expect((await shellPlan("! /bin/echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("echo '! ./job.sh'", cwd)).ok).toBe(true);
       expect((await shellPlan("! /bin/sh -c 'exit 1'", cwd)).ok).toBe(true);
       expect((await shellPlan('echo "$HOME"', cwd)).ok).toBe(true);
       expect((await shellPlan("echo 'ok\n/bin/sh - -x report'", cwd)).ok).toBe(true);
-      expect((await shellPlan("LANG=C /bin/echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("LANG=C echo okay", cwd)).ok).toBe(true);
       expect((await shellPlan("LANG=C sh -c 'echo okay'", cwd)).ok).toBe(true);
       expect((await shellPlan("env LANG=C /bin/sh -c 'echo okay'", cwd)).ok).toBe(true);
-      expect((await shellPlan("command env LANG=C /bin/echo okay", cwd)).ok).toBe(true);
-      expect((await shellPlan("bash -c '/bin/echo okay'", cwd)).ok).toBe(true);
+      expect((await shellPlan("command env LANG=C echo okay", cwd)).ok).toBe(true);
+      expect((await shellPlan("bash -c 'echo okay'", cwd)).ok).toBe(true);
     },
   );
 

@@ -7,15 +7,13 @@ export async function analyzeArgvCommand(params: {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
 }): Promise<ExecCommandAnalysis> {
-  let argv = params.argv.filter((entry) => entry.trim().length > 0);
+  const argv =
+    params.argv.some((entry) => !entry.trim()) &&
+    !isPosixScriptShell(resolveExecWrapperTrustPlan(params.argv).argv[0] ?? "")
+      ? params.argv.filter((entry) => entry.trim().length > 0)
+      : [...params.argv];
   if (argv.length === 0) {
     return { ok: false, reason: "empty argv", segments: [] };
-  }
-  if (argv.length !== params.argv.length) {
-    const plan = resolveExecWrapperTrustPlan(argv);
-    if (plan.shellInlineCommand === null && isPosixScriptShell(plan.argv[0] ?? "")) {
-      argv = [...params.argv];
-    }
   }
   return {
     ok: true,
