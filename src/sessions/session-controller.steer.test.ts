@@ -425,6 +425,25 @@ describe("submitSessionControllerSteer", () => {
     }
   });
 
+  it("keeps automation input unaccepted for ordinary follow-up dispatch", async () => {
+    const toolAuthorityFingerprint = "human-reply-contract-tools";
+    const { input, injected } = startTurn({
+      queueMessage: acceptQueue,
+      replyContract: { toolAuthorityFingerprint, terminalReplyExpectation: "required" },
+    });
+    await expectRejected(
+      steer(input, {
+        toolAuthorityFingerprint,
+        terminalReplyExpectation: "required",
+        isInboundUserMessage: true,
+        waitForAutomation: true,
+      }),
+      "input_visibility_mismatch",
+    );
+    expect(injected).toEqual([]);
+    expectQueued(input);
+  });
+
   it("keeps custody of an indeterminate steer and never returns it to the queue", async () => {
     const receipt = createDeferredCore();
     const { input } = startTurn({ queueMessage: () => receipt.promise });

@@ -23,7 +23,10 @@ import { refuseCollaborativeSteering } from "../../auto-reply/reply/queue/lifecy
 import { resolveQueueSettings } from "../../auto-reply/reply/queue/settings-runtime.js";
 import type { ReplyOperationRunState } from "../../auto-reply/reply/reply-operation-run-state.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "../../auto-reply/reply/reply-tool-authority.js";
-import { prepareSteeringDelivery } from "../../auto-reply/reply/steering-delivery-preparation.js";
+import {
+  prepareSteeringDelivery,
+  shouldWaitForAutomation,
+} from "../../auto-reply/reply/steering-delivery-preparation.js";
 import type { RuntimeMsgContext } from "../../auto-reply/templating.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { updateSessionEntry } from "../../config/sessions/session-accessor.js";
@@ -50,6 +53,7 @@ import {
 } from "../../sessions/session-controller.rpc-sources.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
 import type { UserTurnTranscriptPersistResult } from "../../sessions/user-turn-transcript.types.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import type { ChatImageContent } from "../chat-attachments.js";
 import { broadcastChatError, broadcastChatFinal } from "./chat-broadcast.js";
@@ -314,6 +318,12 @@ export function createChatSendMessageInjectionStarter(params: {
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
           isInboundUserMessage: true,
+          waitForAutomation:
+            (!ctx.InputProvenance || ctx.InputProvenance.kind === "external_user") &&
+            shouldWaitForAutomation(
+              target.runId,
+              ctx.OriginatingChannel ?? ctx.Provider ?? INTERNAL_MESSAGE_CHANNEL,
+            ),
           allowPendingUserInputAnswer: preparedJoin?.allowPendingUserInputAnswer,
           allowCollaborativeSteering:
             cfg.messages?.queue?.allowCollaborativeSteering === true &&

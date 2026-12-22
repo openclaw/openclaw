@@ -79,6 +79,8 @@ export type ReplyMessageInjectionOptions = ReplyBackendQueueMessageOptions & {
   requesterToolAuthority?: ReplyToolAuthorityRequester;
   /** Host admission after policy preparation; false leaves the input for follow-up. */
   canAdmit?: () => boolean;
+  /** Host-only refusal before backend acceptance; leave the input for follow-up. */
+  waitForAutomation?: boolean;
   toolAuthorityPreparation?: ReplyToolAuthorityPreparation & {
     /** Prepare source text under the selected backend's injection custody. */
     prepareMessage?: () => Promise<string>;

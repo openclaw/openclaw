@@ -7,7 +7,6 @@ import {
 import { bindPreparedToolAuthority } from "../../agents/harness/tool-authority-preparation.js";
 import { isIngressAdoptionLostError } from "../../channels/message/ingress-drain.js";
 import { logVerbose } from "../../globals.js";
-import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import type {
@@ -32,7 +31,6 @@ import {
   waitForReplyOperationBackend,
 } from "../../sessions/session-controller.state.js";
 import { AGENT_INPUT_UNCONFIRMED_MESSAGE } from "../../talk/agent-run-control-shared.js";
-import { isDeliverableMessageChannel } from "../../utils/message-channel-normalize.js";
 import { isExplicitCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
 import { markReplyPayloadForSourceSuppressionDelivery } from "../reply-payload.js";
 import type { ReplyPayload } from "../types.js";
@@ -54,7 +52,10 @@ import type { ReplyOperationRunState } from "./reply-operation-run-state.js";
 import { refreshReplyOperationTyping } from "./reply-run-typing.js";
 import { resolveInboundReplyToolAuthorityOverlay } from "./reply-tool-authority.js";
 import { buildChannelSourceTurnId } from "./source-turn-id.js";
-import { prepareSteeringDelivery } from "./steering-delivery-preparation.js";
+import {
+  prepareSteeringDelivery,
+  shouldWaitForAutomation,
+} from "./steering-delivery-preparation.js";
 import type { TypingSignaler } from "./typing-mode.js";
 
 type ActiveReplySteerFallbackReason =
@@ -350,13 +351,7 @@ export async function runActiveReplySteer(
     ) {
       return await fallback("reply-owner-ended", injectionTarget.runId);
     }
-    if (
-      isInboundUserMessage &&
-      injectionTarget.runId &&
-      getAgentRunContext(injectionTarget.runId)?.sessionEventDelivery === false &&
-      inputChannel &&
-      isDeliverableMessageChannel(inputChannel)
-    ) {
+    if (isInboundUserMessage && shouldWaitForAutomation(injectionTarget.runId, inputChannel)) {
       return await fallback("input_visibility_mismatch", injectionTarget.runId);
     }
     const automaticFallbackRoute = steeringAuthority.automaticFallbackRoute;
