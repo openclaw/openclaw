@@ -60,8 +60,8 @@ Look for:
     - `Config write rejected:` → the write tried to drop required shape, shrink the file sharply, or persist invalid config.
     - `config reload skipped (invalid config):` → a direct edit failed validation and was ignored by the running Gateway.
     - `Invalid config at ...` → startup failed before Gateway services booted.
-    - `missing-meta-vs-last-good`, `gateway-mode-missing-vs-last-good`, or `size-drop-vs-last-good:*` → an OpenClaw-owned write was rejected because it lost fields or size compared with the last-known-good backup.
-    - `Config last-known-good promotion skipped` → the candidate contained redacted secret placeholders such as `***`.
+    - `gateway-mode-missing-vs-last-good` or `size-drop-vs-last-good:*` → the config lost `gateway.mode` or a lot of its size compared with the last working config. With `Config write rejected:`, the change was not saved. With `promotion skipped`, your edit can be in use and the previous good copy was kept.
+    - `Config last-known-good promotion skipped` → the config contains redacted secrets such as `***` (put the real values back), or it lost a lot compared with the last working config. If you did not make that change, open the copy named in the message, check that it has your settings, and copy it back.
 
   </Accordion>
   <Accordion title="Fix options">

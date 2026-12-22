@@ -146,16 +146,13 @@ skipped when a candidate contains a redacted secret placeholder such as `***` or
 Suspicious external reductions and stub-shaped snapshots also leave the trusted
 recovery copy unchanged during startup and hot reload. An ordinary accepted edit
 to an already-truncated file does not approve that earlier loss for replacing the
-backup, so Doctor can still restore the intact configuration.
-The health owner carries that anomaly across automatic metadata stamping and later
-reads; stamping a missing `meta` section does not restore the lost settings.
-Explicit Doctor repair can restore a suspicious reduction even when the remaining
-file still validates and the anomaly was already reported. It prefers an eligible
-intact `.bak` over the trusted, hash-verified `.last-good` copy, and saves the exact
-replaced bytes as `.clobbered.*`. A backup that is itself truncated is not used
-to repair that loss. When a healthy baseline is recorded, Doctor uses only backup
-bytes it previously recorded as healthy. Other backup bytes remain
-available for manual recovery. Startup and hot-reload recovery policy is unchanged.
+backup.
+
+The Gateway keeps `.bak` copies and a last-known-good copy. If you edit the file yourself, OpenClaw keeps your version, even if it is much smaller. If it looks cut off, the Gateway log and `openclaw doctor` name a copy to compare it with. To go back, open that copy and check that it has your settings. Then stop the Gateway, copy it over `openclaw.json`, and start the Gateway again. To keep your version, first check that `openclaw config validate` accepts it, that it has `gateway.mode`, and that no secret was replaced with `***`. Then copy it over `openclaw.json.last-good` and restart the Gateway, which ends the notice.
+
+When a changed file is missing `gateway.mode`, OpenClaw restores the `.bak` copy by itself if it is usable. `openclaw doctor --fix` can also restore one when the file has invalid values it cannot repair. The replaced file is saved as `.clobbered.*`.
+
+If the file has a syntax error, `openclaw doctor --fix` can only remove extra text before an otherwise valid config. It does not restore a copy. For any other syntax error, save a copy of the broken file, then fix it or copy `.last-good` or `.bak` over it.
 
 ## Configuration pages
 
