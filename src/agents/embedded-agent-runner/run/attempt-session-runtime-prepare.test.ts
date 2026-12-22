@@ -464,14 +464,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
-  it("retires a direct listing when the same model withdraws tool support", async () => {
+  it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
     const read = createStubTool("read");
     const turn = async (enabled: boolean) => {
       input.attempt.model = { ...input.attempt.model, compat: { supportsTools: enabled } };
       input.toolBase.toolsEnabled = supportsModelTools(input.attempt.model);
-      const tools = input.toolBase.toolsEnabled ? [read] : [];
+      const tools = input.toolBase.toolsEnabled && !input.attempt.disableTools ? [read] : [];
       input.toolCatalog.effectiveTools = tools;
       input.bundleTools.uncompactedEffectiveTools = tools;
       const current =
@@ -484,11 +484,14 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       expect(prompt.systemPrompt).toBe(current);
       expect(listed.map((tool) => tool.name)).toEqual(tools.map((tool) => tool.name));
-      if (enabled) {
+      if (tools.length > 0) {
         expect(listed[0]?.execute).toBe(read.execute);
       }
       return runtime.state.systemPromptSeries;
     };
+    input.attempt.disableTools = true;
+    await turn(true);
+    input.attempt.disableTools = false;
     await turn(true);
     expect(await turn(true)).toBe("pinned");
     expect(await turn(false)).toBe("restarted:route:surface");
