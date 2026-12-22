@@ -128,6 +128,9 @@ export const sessionStoreLane = createHistoryLane(
   "Session store",
   SESSION_TRANSCRIPT_FOREGROUND_WORKERS,
 );
+// Usage details can scan a whole transcript. Do not queue interactive history behind them.
+export const usageDetailLane = createHistoryLane("Session usage details", 1);
+
 function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWorkerLane {
   const lane: SessionCostWorkerLane = registerSessionTranscriptReaderLane(name, (closed) =>
     createUsageCostPool(kind, closed, (databases) => clearClosedDatabaseCustody(lane, databases)),
@@ -137,7 +140,7 @@ function createCostLane(name: string, kind: "read" | "refresh"): SessionCostWork
 
 export const costReadLane = createCostLane("Session usage read", "read");
 export const costRefreshLane = createCostLane("Session usage refresh", "refresh");
-const historyWorkerLanes = [historyLane, transcriptSearchLane, sessionStoreLane];
+const historyWorkerLanes = [historyLane, transcriptSearchLane, sessionStoreLane, usageDetailLane];
 
 export const refreshDatabaseWorkerPressureSubscription =
   createStateWorkerMemoryPressureSubscription(

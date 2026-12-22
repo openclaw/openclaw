@@ -3,6 +3,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../test/helpers/promise.js";
 import { SessionManager } from "../agents/sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { createUsageFixture } from "../agents/test-helpers/usage-fixtures.js";
@@ -25,6 +30,8 @@ import {
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
 import { readSessionColdTranscript as readCold } from "../config/sessions/session-cold-storage-state.js";
 import { runSessionColdStorageMaintenance as maintainCold } from "../config/sessions/session-cold-storage.js";
+import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
+import { usageDetailLane } from "../config/sessions/session-transcript-worker-resources.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import type { DB } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -195,6 +202,33 @@ describe("usage archive identity", () => {
     const sessionFile = await writeArchive(manager, options);
     return { manager, sessionFile, sessionId: manager.getSessionId() };
   };
+
+  it("serves foreground history while Usage details are pending", async ({ signal }) => {
+    const scope = scopeFor("usage-reader-isolation");
+    await seed(scope, 17);
+    const expected = await loadSessionTranscriptEvents(scope);
+    expect(expected.length).toBeGreaterThan(0);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const run = usageDetailLane.pool.run;
+    using held = vi.spyOn(usageDetailLane.pool, "run").mockImplementationOnce(async (...args) => {
+      entered.resolve();
+      await release.promise;
+      return run(...args);
+    });
+    const details = timeSeries(usageLookup(formatSqliteSessionFileMarker(scope)));
+    try {
+      await awaitGateBeforeSettlement(entered.promise, details, "Usage bypassed its reader");
+      await expect(withinTest(loadSessionTranscriptEvents(scope), signal)).resolves.toEqual(
+        expected,
+      );
+      expect(held).toHaveBeenCalledOnce();
+    } finally {
+      release.resolve();
+      await Promise.allSettled([details]);
+    }
+    await expect(details).resolves.toMatchObject({ points: [{ totalTokens: 17 }] });
+  });
 
   it("uses explicit usage artifacts and validates canonical targets in the worker", async () => {
     const root = state.statePath();

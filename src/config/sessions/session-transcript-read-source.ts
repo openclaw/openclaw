@@ -24,6 +24,8 @@ import {
 } from "./session-transcript-execution-read.js";
 import {
   historyLane,
+  usageDetailLane,
+  sessionStoreLane,
   prepareSessionStoreCandidatesInWorker,
   type SessionHistoryWorkerLane,
 } from "./session-transcript-worker-resources.js";
@@ -201,6 +203,6 @@ export async function withSessionTranscriptReadSource<T>(
     assertCaptured,
     undefined,
     signal,
-    lane ?? historyLane,
+    lane === usageDetailLane ? sessionStoreLane : (lane ?? historyLane),
   );
 }

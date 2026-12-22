@@ -38,6 +38,7 @@ import {
   clearDatabaseWorkerIdleRetirement,
   historyLane,
   sessionStoreLane,
+  usageDetailLane,
   pruneHistoryDatabases,
   refreshDatabaseWorkerPressureSubscription,
   rotateDatabaseWorkers,
@@ -226,7 +227,8 @@ export function retainSessionHistoryWorkerDatabase(
           !(options.readIdentity
             ? hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity)
             : hasSqliteDatabaseSchemaAdmissionForPath(readOptions.path));
-        const requestLane = cold ? sessionStoreLane : requestedLane;
+        const requestLane =
+          cold && requestedLane !== usageDetailLane ? sessionStoreLane : requestedLane;
         if (requestLane !== requestedLane) {
           clearDatabaseWorkerIdleRetirement(requestLane);
           requestLane.pending++;
@@ -395,7 +397,18 @@ export function retainSessionHistoryWorkerDatabase(
               },
               [],
               requestSignal,
-              readAdmissionOptions,
+              // Warm diagnostic snapshots retain identity and custody at dispatch, but must not
+              // reserve the schema-creation turn throughout a potentially long hydration.
+              requestLane === usageDetailLane &&
+                !cold &&
+                options.readIdentity &&
+                hasSqliteDatabaseSchemaAdmissionForIdentity(options.readIdentity) &&
+                getSqliteDatabaseAdmissionIdentityForPath(database.path)?.key ===
+                  options.readIdentity.key &&
+                getSqliteDatabaseAdmissionIdentityForPath(database.path)?.birthtime ===
+                  options.readIdentity.birthtime
+                ? { ...readAdmissionOptions, readIdentities: undefined }
+                : readAdmissionOptions,
             );
           });
           await retirement;

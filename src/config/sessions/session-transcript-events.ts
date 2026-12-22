@@ -9,7 +9,7 @@ import { runLockedSessionTranscriptRead } from "./session-transcript-execution-r
 import { getSessionTranscriptHydrationCaller } from "./session-transcript-hydration-caller.js";
 import { resolveSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import { withSessionTranscriptReadSource } from "./session-transcript-read-source.js";
-import { sessionStoreLane } from "./session-transcript-worker-resources.js";
+import { sessionStoreLane, usageDetailLane } from "./session-transcript-worker-resources.js";
 import {
   withSessionHistoryWorkerDatabase,
   type SessionHistoryWorkerDatabase,
@@ -50,40 +50,46 @@ export async function loadSessionTranscriptEvents(
     ...(scope.storePath ? { storePath: path.resolve(scope.storePath) } : {}),
     env: captureSessionTranscriptStorageEnvironment(scope.env ?? process.env),
   } satisfies SessionTranscriptReadScope;
-  return withSessionTranscriptReadSource(captured, async (durableSource) => {
-    const { resolved: target, expectedIdentity: identity } = durableSource;
-    if (!identity) {
-      return [];
-    }
-    const options = toDatabaseOptions(target);
-    const receipt = resolveSessionTranscriptReadFence(target);
-    const admission = receipt ? { ...receipt } : undefined;
-    const read = async (owner: SessionHistoryWorkerDatabase) => {
-      const assertCurrent = () => {
-        durableSource.assertCurrent();
-        owner.assertCurrent();
-      };
-      try {
-        const result = await owner.readTranscript({
-          caller,
-          target: captured,
-          resolvedScope: target,
-          admission,
-          expectedIdentity: identity,
-        });
-        assertCurrent();
-        if (result.kind !== "full") {
-          throw new Error("Transcript events received a bounded hydration result");
-        }
-        return result.snapshot.events;
-      } finally {
-        assertCurrent();
+  const lane = caller === "usage-diagnostic" ? usageDetailLane : undefined;
+  return withSessionTranscriptReadSource(
+    captured,
+    async (durableSource) => {
+      const { resolved: target, expectedIdentity: identity } = durableSource;
+      if (!identity) {
+        return [];
       }
-    };
-    return (
-      runLockedSessionTranscriptRead(options, () =>
-        withSessionHistoryWorkerDatabase(options, read, sessionStoreLane),
-      ) ?? read(durableSource.owner)
-    );
-  });
+      const options = toDatabaseOptions(target);
+      const receipt = resolveSessionTranscriptReadFence(target);
+      const admission = receipt ? { ...receipt } : undefined;
+      const read = async (owner: SessionHistoryWorkerDatabase) => {
+        const assertCurrent = () => {
+          durableSource.assertCurrent();
+          owner.assertCurrent();
+        };
+        try {
+          const result = await owner.readTranscript({
+            caller,
+            target: captured,
+            resolvedScope: target,
+            admission,
+            expectedIdentity: identity,
+          });
+          assertCurrent();
+          if (result.kind !== "full") {
+            throw new Error("Transcript events received a bounded hydration result");
+          }
+          return result.snapshot.events;
+        } finally {
+          assertCurrent();
+        }
+      };
+      return (
+        runLockedSessionTranscriptRead(options, () =>
+          withSessionHistoryWorkerDatabase(options, read, lane ?? sessionStoreLane),
+        ) ?? read(durableSource.owner)
+      );
+    },
+    undefined,
+    lane,
+  );
 }

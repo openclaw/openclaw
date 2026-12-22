@@ -382,6 +382,8 @@ export async function loadSessionLogs(
   });
 }
 
+class UsageRecordLimitError extends Error {}
+
 /** `countedOnly` drops copied history that its source transcript counts, as usage rollups do. */
 async function* readTranscriptRecords(
   filePath: string,
@@ -431,7 +433,10 @@ async function* readTranscriptRecords(
   }
   // Diagnostic history and durable scans decode archives without plaintext files.
   // Legacy JSONL transcripts predate the inherited-history marker, as in their rollup scan.
-  for await (const line of streamSessionTranscriptLines(filePath)) {
+  for await (const line of streamSessionTranscriptLines(filePath, {
+    bytes: 128 * 1024 * 1024,
+    error: () => new UsageRecordLimitError("Usage detail record exceeds 128 MiB"),
+  })) {
     try {
       const parsed: unknown = JSON.parse(line);
       if (isRecord(parsed)) {
@@ -449,7 +454,7 @@ async function* readTranscriptRecordsBestEffort(
   try {
     yield* readTranscriptRecords(filePath);
   } catch (error) {
-    if (parseSqliteSessionFileMarker(filePath)) {
+    if (error instanceof UsageRecordLimitError || parseSqliteSessionFileMarker(filePath)) {
       throw error;
     }
     // Diagnostic readers return the records available before a stream failure.
