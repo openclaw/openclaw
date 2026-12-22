@@ -268,9 +268,14 @@ Explicit IDs keep internal hyphens: `My--Prov_1--` becomes `my--prov-1`.
 OpenClaw lowercases the ID, replaces runs outside `a-z`, `0-9`, and `-` with
 one hyphen, and trims edge hyphens. Include at least one ASCII letter or digit.
 
-An unused explicit ID wins. Otherwise, OpenClaw reuses the ID or its lowest
-numbered suffix for the same base URL. If a different endpoint already uses
-the ID and no suffix matches, OpenClaw adds the first free suffix (`-2`, `-3`, …).
+An unused explicit ID takes precedence. OpenClaw reuses the requested ID for
+the same base URL. For Azure OpenAI and Azure AI Foundry, the same hostname
+is enough, even if the paths differ. Use a different explicit ID to keep
+deployments separate.
+
+Otherwise, OpenClaw reuses the lowest numbered suffix for the same base URL.
+If the ID is taken and no suffix matches, OpenClaw adds the first free suffix
+(`-2`, `-3`, and so on).
 
 In interactive setup you can also choose **Unknown (detect automatically)**, which tests the endpoint to find the compatibility mode.
 
