@@ -6,12 +6,12 @@ import { createBackgroundLayoutRef } from "../../../components/session-backgroun
 import { IconButton } from "../../../components/solid/icon-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { McpAppContextStrip } from "../../../components/solid/mcp-app-context-strip.tsx";
+import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import {
   composerInputHasFocus,
   preserveComposerActionTarget,
 } from "../../../lib/composer-input.ts";
 import { isGatewayMethodAdvertised } from "../../../lib/gateway-methods.ts";
-import { readComposerSkillReferences } from "../../../lib/chat/skill-references.ts";
 import type { createMcpAppCatalog } from "../../../lib/mcp-app-catalog.ts";
 import { handleNavigationClick } from "../../../lib/navigation-click.ts";
 import { projectGateway } from "../../../lib/reactive/application.ts";
@@ -143,9 +143,7 @@ export function renderChatComposerView(
   // draws over the pill. Without a resolved reference the draft is plain text.
   const slashArgsHintSpacer = createMemo(() => {
     const draft = context().visibleDraft;
-    const reference = context().slashArgsHint
-      ? readComposerSkillReferences(draft)[0]
-      : undefined;
+    const reference = context().slashArgsHint ? readComposerSkillReferences(draft)[0] : undefined;
     if (!reference) {
       return draft;
     }
