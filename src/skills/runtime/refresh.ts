@@ -216,11 +216,11 @@ async function settleSource({ key, source }: { key: string; source: Source }): P
 }
 
 function startScan(): Scan {
-  const selected = [...state.sources].filter(([, source]) => source.dirty);
-  const stalled = Promise.withResolvers<void>();
+  const selected = [...state.sources].filter(([, source]) => source.dirty && !source.scan);
+  let progress = trackProgress();
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
   let scanningWorkspace: string | undefined;
-  const scan: Scan = { progress: stalled.promise };
+  const scan: Scan = { progress: progress.promise };
   const work = runInDiscoveryContext(async () => {
     const resourceVersions = new Map(
       selected.map(([, source]) => [
@@ -367,7 +367,7 @@ function startScan(): Scan {
       });
     }
     finishScan();
-    if (!state.scan && [...state.sources.values()].some((source) => source.dirty)) {
+    if (!state.scan && [...state.sources.values()].some((source) => source.dirty && !source.scan)) {
       startScan();
     }
   }).finally(finishScan);
@@ -392,11 +392,20 @@ function startScan(): Scan {
     if (state.scan === scan) {
       state.scan = undefined;
     }
-    scan.progress = work;
-    stalled.resolve();
+    const released = progress;
+    progress = trackProgress();
+    scan.progress = progress.promise;
+    released.resolve();
   }
-  void work.then(stalled.resolve, stalled.reject);
-  stalled.promise.catch(() => {});
+  function trackProgress() {
+    const next = Promise.withResolvers<void>();
+    next.promise.catch(() => {});
+    return next;
+  }
+  void work.then(
+    () => progress.resolve(),
+    (error: unknown) => progress.reject(error),
+  );
   state.scan = scan;
   return scan;
 }
