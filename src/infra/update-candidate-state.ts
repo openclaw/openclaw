@@ -49,6 +49,7 @@ import {
 import { withStateInspectionCleanup } from "./update-candidate-state.process.js";
 import {
   collectRegisteredPaths,
+  configuredRecoveryAgents,
   collectSupplementalStateDatabasePaths,
   readSharedDatabaseVersion,
   readUpdatePluginMetadata,
@@ -144,11 +145,19 @@ export async function collectStateDatabasePaths(
       });
     }
   }
+  const canonical = configuredRecoveryAgents(input.config);
   for (const id of new Set(["main", ...directories])) {
-    queue(path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite"), {
-      role: "agent",
-      agentId: id,
-    });
+    const file = path.resolve(input.stateDir, "agents", id, "agent", "openclaw-agent.sqlite");
+    const existing = files.get(resolveUpdateCandidateStateIdentity(stateRoot, file));
+    queue(
+      file,
+      !canonical.has(id) && existing?.owners?.length
+        ? undefined
+        : {
+            role: "agent",
+            agentId: id,
+          },
+    );
   }
   return new Map(
     [...files.entries()].toSorted(([, a], [, b]) =>
@@ -218,7 +227,7 @@ export async function readUpdateCandidateStateInventoryInProcess(
     // Capture registrations and plugin records together; close before filesystem work.
     input.onProgress?.({ phase: "shared database inspection", path: shared });
     const metadata = tryInspectSqliteReadOnlyInProcess(shared, (db) => {
-      collectRegisteredPaths(db, shared, files);
+      collectRegisteredPaths(db, shared, files, input.config);
       return {
         pluginIndex: readUpdateCandidatePluginIndex(db),
         pluginMetadata: input.additionalPaths === undefined ? readUpdatePluginMetadata(db) : [],
@@ -232,7 +241,7 @@ export async function readUpdateCandidateStateInventoryInProcess(
       async (location) => {
         const db = openNodeSqliteDatabase(location, { readOnly: true });
         try {
-          collectRegisteredPaths(db, shared, files);
+          collectRegisteredPaths(db, shared, files, input.config);
           return measure(
             location,
             undefined,
@@ -666,7 +675,7 @@ export async function snapshotUpdateCandidateState(
             executeSqliteQuerySync(db, queries.deleteFrom(table));
           }
         }
-        for (const { stored, source } of collectRegisteredPaths(db, shared, files)) {
+        for (const { stored, source } of collectRegisteredPaths(db, shared, files, input.config)) {
           const rebound = targetPath(source);
           const reboundStored = path.relative(input.targetStateDir, rebound);
           const resolvedRebound = resolveOpenClawRegisteredAgentDatabasePath(shared, reboundStored);

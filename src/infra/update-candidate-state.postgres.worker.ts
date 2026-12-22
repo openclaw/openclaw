@@ -76,7 +76,7 @@ serveWorkerTasks<UpdatePostgresStateReply, UpdatePostgresStateTask>(
       // The existing owner admits the installed version without migrating or resealing it.
       return runEngineStoreReadSnapshot(db, () => {
         const files = new Map(entries);
-        const registered = collectRegisteredPaths(db, shared, files);
+        const registered = collectRegisteredPaths(db, shared, files, input.config);
         const held = input.includeRetainedAgentPaths
           ? readUpdateHeldAgentPaths(db, shared, files.values(), registered, input)
           : [];

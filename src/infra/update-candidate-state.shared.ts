@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
+import { listGatewayOwnedAgentIds } from "../agents/agent-roster.js";
 import type { OpenClawConfigWithLegacyRoster } from "../config/legacy.roster.js";
 import {
   INSTALLED_PLUGIN_INDEX_STATE_KEY,
@@ -23,6 +24,7 @@ import { readSqliteUserVersion } from "./sqlite-user-version.js";
 import {
   StateDatabaseDiscoverySchema,
   queueStateDatabaseSpelling,
+  recoveryOwner,
   resolveUpdateCandidateStateIdentity,
   type StateDatabaseDiscovery,
 } from "./update-candidate-paths.js";
@@ -101,10 +103,20 @@ type CandidateStateDatabase = Pick<
   DB,
   "agent_databases" | "agent_database_leases" | "state_leases"
 >;
+export function configuredRecoveryAgents(config: StateInput["config"]) {
+  return new Set([
+    "main",
+    ...listGatewayOwnedAgentIds(config),
+    ...Object.keys(config.agents?.entries ?? {}),
+    ...(config.agents?.list ?? []).map((agent) => agent.id),
+  ]);
+}
+
 export function collectRegisteredPaths(
   db: EngineConnection,
   shared: string,
   files: Map<string, StateDatabaseDiscovery>,
+  config: StateInput["config"],
 ) {
   // Raw registries can predate agent IDs; keep their paths without inventing ownership.
   const rows = tableExists(db, "agent_databases")
@@ -121,19 +133,48 @@ export function collectRegisteredPaths(
           .orderBy("path"),
       ).rows
     : [];
+  const stateDir = resolveOpenClawStateDirForDatabasePath(shared);
+  const configured = configuredRecoveryAgents(config);
+  // Only unregistered default folders can be inferred. Remember first valid registration
+  // across aliases so a second authoritative owner remains a conflict.
+  const inferred = new Set<string>();
+  for (const [identity, discovery] of files) {
+    const owner = discovery.owners?.[0];
+    if (
+      owner?.role === "agent" &&
+      discovery.owners?.length === 1 &&
+      !discovery.registeredPaths?.length &&
+      !configured.has(owner.agentId) &&
+      identity ===
+        resolveUpdateCandidateStateIdentity(
+          stateDir,
+          path.resolve(stateDir, "agents", owner.agentId, "agent", "openclaw-agent.sqlite"),
+        )
+    ) {
+      inferred.add(identity);
+    }
+  }
   return rows.map(({ path: stored, agent_id: agentId }) => {
     const source = resolveOpenClawRegisteredAgentDatabasePath(shared, stored);
+    const identity = resolveUpdateCandidateStateIdentity(stateDir, source);
+    let owner =
+      typeof agentId === "string" && agentId.length > 0
+        ? { role: "agent" as const, agentId }
+        : undefined;
+    const discovery = files.get(identity);
+    if (owner && discovery && inferred.has(identity)) {
+      if (recoveryOwner(owner).length) {
+        delete discovery.owners;
+        inferred.delete(identity);
+      } else {
+        owner = undefined;
+      }
+    }
     // Discover registrations from the exact private generation being inspected.
     // Spellings dedupe on one projection identity per database, but every raw
     // alias stays queued: released workers reported them all, and released
     // rollback baselines compare exact paths against the versions response.
-    queueStateDatabaseSpelling(
-      files,
-      resolveOpenClawStateDirForDatabasePath(shared),
-      source,
-      typeof agentId === "string" && agentId.length > 0 ? { role: "agent", agentId } : undefined,
-      stored,
-    );
+    queueStateDatabaseSpelling(files, stateDir, source, owner, stored);
     return { stored, source, agentId };
   });
 }
@@ -185,7 +226,7 @@ export async function readSharedDatabaseVersion(
 ) {
   const db = openNodeSqliteDatabase(location, { readOnly: true });
   try {
-    const registered = collectRegisteredPaths(db, shared, files);
+    const registered = collectRegisteredPaths(db, shared, files, input.config);
     await collectSupplementalStateDatabasePaths(
       input,
       files,
