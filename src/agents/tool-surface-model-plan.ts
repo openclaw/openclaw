@@ -21,6 +21,7 @@ import {
   copyToolSearchConfig,
   resolveToolSearchConfig,
   type ToolSearchLimitAdjustment,
+  withAgentToolSearch,
 } from "./tool-search-config.js";
 import {
   selectAgentToolSurfaceRuntimeConfig,
@@ -41,7 +42,7 @@ export function resolveAgentToolSurfacePlan(params: AgentToolSurfacePlanParams) 
     restrictions.some(
       (allow) => allow.length === 1 && normalizeToolPolicyName(allow[0] ?? "") === "message",
     );
-  const runtimeConfig = selectLiveRuntimeConfig(params.config);
+  const runtimeConfig = withAgentToolSearch(selectLiveRuntimeConfig(params.config), params.agentId);
   const modelProfile = params.runtimePlan
     ? params.runtimePlan.modelProfile
     : resolveBuiltInModelProfile(

@@ -2,6 +2,7 @@ import type { AgentToolSurfacePresentation } from "../../packages/gateway-protoc
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ToolSearchConfig as AuthoredToolSearchConfig } from "../config/types.tools.js";
 import { isCronRunSessionKey } from "../sessions/session-key-utils.js";
+import { readAgentConfigEntry } from "./agent-scope-config.js";
 import type { ModelProfileToolSearchDefaults } from "./model-profile.types.js";
 import { BASE_TOOL_SEARCH_DEFAULTS } from "./model-profiles/base.generated.js";
 import { MAX_TOOL_SEARCH_RESULTS, type ToolSearchConfig } from "./tool-search-protocol.js";
@@ -88,6 +89,22 @@ export function boundPreparedToolSearchConfig(config: ToolSearchConfig): ToolSea
   }
   Object.assign(snapshot, clampToolSearchLimits(maxSearchLimit, searchDefaultLimit));
   return freezeToolSearchConfig(snapshot);
+}
+
+export function withAgentToolSearch(
+  config: OpenClawConfig | undefined,
+  agentId?: string,
+): OpenClawConfig | undefined {
+  if (!config || !agentId) {
+    return config;
+  }
+  const enabled = readAgentConfigEntry(config, agentId)?.tools?.toolSearch;
+  if (enabled === undefined) {
+    return config;
+  }
+  const inherited = config.tools?.toolSearch;
+  const toolSearch = typeof inherited === "object" ? { ...inherited, enabled } : enabled;
+  return { ...config, tools: { ...config.tools, toolSearch } };
 }
 
 export function resolveToolSearchConfig(

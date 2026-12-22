@@ -19,6 +19,11 @@ replies without a Gateway restart.
 With only a few tools, Tool Search can cost more than it saves. Set
 `tools.toolSearch: false` to send all schemas directly.
 
+To send all allowed schemas directly for one agent, set
+`agents.entries.<id>.tools.toolSearch: false`. Set it to `true` to enable Tool Search
+even when it's off globally. Omit it to inherit the global behavior. This switch
+doesn't change permissions, global selectors or limits. Code Mode still takes precedence.
+
 Other runtimes:
 
 - **Codex harness** uses its own code mode, tool search, and deferred tools, independent of `tools.toolSearch`.
