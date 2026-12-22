@@ -101,5 +101,14 @@ export function selectProbeModel(params: {
       );
     })
     .toSorted((a, b) => probePriority(provider, a.id) - probePriority(provider, b.id))[0];
-  return fromCatalog ? { provider, model: fromCatalog.id } : null;
+  if (fromCatalog) {
+    return { provider, model: fromCatalog.id };
+  }
+  if (profile?.type === "api_key" && profile.setup && !profile.setup.replacement) {
+    const saved = parseModelRef(profile.setup.modelRef, DEFAULT_PROVIDER);
+    if (saved?.provider === provider) {
+      return saved;
+    }
+  }
+  return null;
 }

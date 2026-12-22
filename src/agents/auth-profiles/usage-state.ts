@@ -449,6 +449,13 @@ export function hasPermanentSignInFailure(stats?: ProfileUsageStats): boolean {
   );
 }
 
+export function hasRejectedSetupSignIn(store: AuthProfileStore, profileId: string): boolean {
+  return (
+    Boolean(store.profiles[profileId]?.setup) &&
+    hasPermanentSignInFailure(store.usageStats?.[profileId])
+  );
+}
+
 export function clearExpiredCooldowns(store: AuthProfileStore, now?: number): boolean {
   const usageStats = store.usageStats;
   if (!usageStats) {

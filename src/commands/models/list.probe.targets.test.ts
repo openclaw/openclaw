@@ -340,6 +340,25 @@ describe("buildProbeTargets", () => {
     expect((await plan({ cfg, agentId: "writer" })).targets[0]?.profileId).toBe("audio");
   });
 
+  it("rechecks only the saved setup account with its starter model when discovery fails", async () => {
+    mockStore = {
+      version: 1,
+      profiles: {
+        rejected: {
+          ...createApiKeyCredential("anthropic", "bad"),
+          setup: { modelRef: "anthropic/first", configJson: "{}", replacement: false },
+        },
+        other: createApiKeyCredential("anthropic", "other"),
+      },
+      usageStats: { rejected: { signInRejected: true } },
+    };
+    const result = await plan({ modelCandidates: [] });
+    expect(result.targets).toMatchObject([
+      { profileId: "rejected", model: { provider: "anthropic", model: "first" } },
+    ]);
+    expect(result.results).toMatchObject([{ profileId: "other", status: "no_model" }]);
+  });
+
   it("uses runtime auth and the first eligible catalog model for automatic local probes", async () => {
     emptyStore();
     loadModelCatalogMock.mockResolvedValueOnce([

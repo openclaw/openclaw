@@ -22,6 +22,7 @@ import type {
   AuthProfileCredential,
   PreparedAuthProfileStoreOwner,
 } from "../agents/auth-profiles/types.js";
+import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
 import {
@@ -51,6 +52,19 @@ export async function withPreparedSetupCredentialAccess(
     const credentialsRevision = getRuntimeAuthProfileStoreCredentialsRevision();
     const store = await loadAuthProfileStoreWithoutExternalProfilesAsync(ctx.agentDir);
     const credential = store.profiles[profileId];
+    const check = async (runtimeCredential?: SetupRuntimeCredential) => {
+      const result = await verify(runtimeCredential);
+      if (!result.ok && result.status === "auth") {
+        await recordSetupKeyCheck({
+          store,
+          profileId,
+          agentDir: ctx.agentDir,
+          rejected: true,
+          assertCurrent: () => throwIfSetupInferenceCancelled(params),
+        });
+      }
+      return result;
+    };
     const refInput =
       credential?.type === "api_key"
         ? (credential.keyRef ?? credential.key)
@@ -59,7 +73,7 @@ export async function withPreparedSetupCredentialAccess(
           : undefined;
     const ref = parseSecretRef(refInput, staged.config.secrets?.defaults);
     if (!credential || !ref) {
-      return await verify();
+      return await check();
     }
     const source = structuredClone(credential);
     const { prepareSecretsRuntimeSnapshot } = await import("../secrets/runtime.js");
@@ -105,7 +119,7 @@ export async function withPreparedSetupCredentialAccess(
     }
     const runtimeCredential = { source, materialized, credentialsRevision };
     return await withSetupCredentialAccess({ ...access, runtimeCredential }, () =>
-      verify(runtimeCredential),
+      check(runtimeCredential),
     );
   });
 }
@@ -162,6 +176,9 @@ export async function activateSavedSetupCredential(params: {
           );
         }
         prepared.store.profiles[params.profileId] = structuredClone(next);
+        if (!rollback) {
+          delete prepared.store.usageStats?.[params.profileId]?.signInRejected;
+        }
         return {
           save: true,
           store: prepared.store,

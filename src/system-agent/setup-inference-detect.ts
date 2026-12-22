@@ -5,6 +5,7 @@ import { normalizeOptionalAgentRuntimeId } from "../agents/agent-runtime-id.js";
 import { resolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
 import { resolveAgentDir } from "../agents/agent-scope.js";
 import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth-profiles/store-runtime.js";
+import { hasRejectedSetupSignIn } from "../agents/auth-profiles/usage-state.js";
 import { areRuntimeModelRefsEquivalent } from "../agents/model-runtime-aliases.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
@@ -241,11 +242,11 @@ async function listSavedSetupInferenceCandidates(
       modelRef,
       brandId: choice?.providerId ?? credential.provider,
       label: `Saved ${choice?.choiceLabel ?? credential.provider} sign-in`,
-      detail: credential.setup?.replacement
+      detail: saved?.replacement
         ? "Saved but inactive. Test this sign-in again, then choose whether to activate it."
-        : "Verify this saved sign-in to use it. No new sign-in is needed.",
+        : "Verify this saved sign-in to use it.",
       recommended: false,
-      credentials: true,
+      credentials: !hasRejectedSetupSignIn(store, profileId),
       ...(choice?.icon ? { icon: choice.icon } : {}),
       ...(choice?.website ? { website: choice.website } : {}),
     });

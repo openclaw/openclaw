@@ -630,9 +630,8 @@ describe("setup activation credentials and configuration", () => {
             : "401 invalid_api_key: fixture provider rejected the request",
         );
       });
-      expect(await setup.activate(codex ? "codex-cli" : "provider-auth")).toMatchObject({
-        ok: false,
-      });
+      const failure = await setup.activate(codex ? "codex-cli" : "provider-auth");
+      assert.ok(!failure.ok);
       expect(await fs.readFile(setup.configPath, "utf8")).toBe(setup.before);
       let kind: Parameters<typeof setup.activate>[0];
       if (codex) {
@@ -646,7 +645,10 @@ describe("setup activation credentials and configuration", () => {
         const saved = (await setup.detect()).candidates.find((candidate) =>
           candidate.kind.startsWith("saved-auth:"),
         );
-        expect(saved).toMatchObject({ modelRef, credentials: true });
+        expect(failure.status).toBe("auth");
+        expect(failure.error).not.toContain("Your sign-in is saved");
+        expect(saved).toMatchObject({ modelRef, credentials: false, recommended: false });
+        expect(saved?.detail).not.toContain("No new sign-in is needed");
         assert.ok(saved, "Setup did not offer the saved sign-in for retry");
         kind = saved.kind;
       }
@@ -658,7 +660,10 @@ describe("setup activation credentials and configuration", () => {
       if (codex) {
         expect(setup.run.mock.calls[1]?.[0].agentHarnessRuntimeOverride).toBe("codex");
       } else {
-        expect(setup.readProfile()?.[1]).toMatchObject(credential);
+        const profile = setup.readProfile();
+        assert.ok(profile);
+        expect(profile[1]).toMatchObject(credential);
+        expect(readAuthStore(setup.agentDir).usageStats?.[profile[0]]?.signInRejected).toBeFalsy();
       }
     },
   );

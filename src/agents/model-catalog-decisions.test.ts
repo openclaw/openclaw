@@ -89,6 +89,30 @@ function catalogRegistry(run: ProviderPluginCatalog["run"]) {
   return registry;
 }
 
+it("keeps setup rejection on the selected account even with a prepared API key", () => {
+  const key = apiKey("anthropic");
+  const chat = model("anthropic", "chat");
+  const preparedAuthStore = authStore(
+    {
+      failed: {
+        ...key,
+        setup: { modelRef: "anthropic/chat", configJson: "{}", replacement: false },
+      },
+      other: apiKey("anthropic", "working"),
+    },
+    { usageStats: { failed: { signInRejected: true } } },
+  );
+  const view = (pinnedProfileId: string) =>
+    decisions({
+      preparedAuthStore,
+      preparedRuntimeAuthModes: { anthropic: "api_key" },
+      snapshot: catalogSnapshot([chat]),
+      pinnedProfileId,
+    }).evaluateEntry(chat);
+  expect(view("failed")).toMatchObject({ availability: false, unavailableReason: "auth-failed" });
+  expectAvailable(view("other"), "other");
+});
+
 it("shares the audio key only with the model using its endpoint", () => {
   const profile = "openai:shared";
   const baseUrl = "https://chat.example.test/v1";

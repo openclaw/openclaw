@@ -114,6 +114,36 @@ async function updateOwnedAuthProfileUsage(
   return updated;
 }
 
+export async function recordSetupKeyCheck(params: {
+  store: AuthProfileStore;
+  profileId: string;
+  agentDir?: string;
+  rejected: boolean;
+  assertCurrent?: () => void;
+}) {
+  const { store, profileId, rejected } = params;
+  const profile = store.profiles[profileId];
+  if (profile?.type !== "api_key" || !profile.setup || profile.setup.replacement) {
+    return;
+  }
+  const credential = serializeAuthProfileCredential(profile);
+  await updateOwnedAuthProfileUsage(store, profileId, {
+    agentDir: params.agentDir,
+    assertCurrent: params.assertCurrent,
+    updater(current) {
+      if (!isDeepStrictEqual(current.profiles[profileId], credential)) {
+        return false;
+      }
+      current.usageStats ??= {};
+      current.usageStats[profileId] = {
+        ...current.usageStats[profileId],
+        signInRejected: rejected || undefined,
+      };
+      return true;
+    },
+  });
+}
+
 export function prepareAuthProfileModelProbe(params: {
   store: AuthProfileStore;
   profileId: string;

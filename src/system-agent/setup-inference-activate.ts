@@ -313,7 +313,9 @@ async function activateCandidate(
   const staged = await stageCandidate(ctx);
   const failure = (result: Extract<ActivateSetupInferenceResult, { ok: false }>) => ({
     ...result,
-    ...(ctx.effects.credentialsSaved ? { error: `Your sign-in is saved. ${result.error}` } : {}),
+    ...(ctx.effects.credentialsSaved && result.status !== "auth"
+      ? { error: `Your sign-in is saved. ${result.error}` }
+      : {}),
     disposition: "rejected-before-promotion" as const,
   });
   if ("error" in staged) {
