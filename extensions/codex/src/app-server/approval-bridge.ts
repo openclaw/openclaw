@@ -20,6 +20,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson, sliceUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { formatCodexDisplayText } from "../command-formatters.js";
+import { permissionHostRisks } from "./approval-host-risks.js";
 import {
   commandApprovalAllowedDecisions,
   commandApprovalCapabilities,
@@ -515,6 +516,7 @@ async function runOpenClawToolPolicyForApprovalRequest(params: {
   }
   const outcome = await params.paramsForRun.hostCapabilities.runBeforeToolCall({
     toolName: policyRequest.toolName,
+    requiresUnchangedParams: true,
     params: policyRequest.params,
     ...(cwd ? { nativeOperation: { cwd } } : {}),
     ...(params.context.approvalId ? { toolCallId: params.context.approvalId } : {}),
@@ -922,38 +924,11 @@ function sanitizePermissionPathValue(value: string): string {
   );
 }
 
-function permissionHostRisks(value: string): string[] {
-  const normalized = value.trim().toLowerCase();
-  if (!normalized.includes("*")) {
-    return [];
-  }
-  return isPrivateNetworkHostPattern(normalized)
-    ? ["wildcard hosts", "private-network wildcards"]
-    : ["wildcard hosts"];
-}
-
 function permissionPathRisks(value: string): string[] {
   const normalized = sanitizeCodexApprovalVisibleText(value);
   return normalized === "/" || normalized === "\\" || /^[A-Za-z]:[\\/]*$/.test(normalized)
     ? ["filesystem root"]
     : [];
-}
-
-function isPrivateNetworkHostPattern(value: string): boolean {
-  const normalized = value.toLowerCase();
-  const wildcardStripped = normalized.replace(/^\*\./, "");
-  if (
-    wildcardStripped === "localhost" ||
-    ["local", "internal", "lan", "home", "corp", "private"].some(
-      (suffix) => wildcardStripped === suffix || wildcardStripped.endsWith(`.${suffix}`),
-    )
-  ) {
-    return true;
-  }
-  return (
-    ["10.", "127.", "192.168.", "169.254."].some((prefix) => wildcardStripped.startsWith(prefix)) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(wildcardStripped)
-  );
 }
 
 function approvalResolutionMessage(outcome: AppServerApprovalOutcome): string {

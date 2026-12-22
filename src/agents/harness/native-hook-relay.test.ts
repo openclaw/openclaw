@@ -33,6 +33,11 @@ import {
 import { createAdmittedHostCapabilityTestFixture } from "./host-capability.test-support.js";
 import * as nativeHookRelayBridge from "./native-hook-relay-bridge.js";
 import { invokeNativeHookRelayBridge } from "./native-hook-relay-client.js";
+import {
+  invokeRelay,
+  registerAgentRelay,
+  registerRewriteTests,
+} from "./native-hook-relay-rewrites.test-support.js";
 import { nativeHookRelayState } from "./native-hook-relay-state.js";
 import * as nativeHookRelayStore from "./native-hook-relay-store.js";
 import type { NativeHookRelayBridgeRecord } from "./native-hook-relay-store.js";
@@ -54,18 +59,6 @@ import {
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-native-relay-policy-");
 
 const NATIVE_HOOK_RELAY_EXEC_PREFIX = process.platform === "win32" ? "" : "exec ";
-
-function invokeRelay(
-  relayId: string,
-  event: Parameters<typeof invokeNativeHookRelay>[0]["event"],
-  rawPayload: unknown,
-  options: Omit<
-    Parameters<typeof invokeNativeHookRelay>[0],
-    "provider" | "relayId" | "event" | "rawPayload"
-  > = {},
-) {
-  return invokeNativeHookRelay({ provider: "codex", relayId, event, rawPayload, ...options });
-}
 
 /** Array slot and toJSON tricks that serialize even though Object.values skips them. */
 function withHiddenArraySlot(first: number, hidden: number) {
@@ -104,16 +97,6 @@ async function rewriteMcpThroughCli(
     },
   );
   return JSON.parse(String(stdout.read())).hookSpecificOutput;
-}
-
-function registerAgentRelay(
-  overrides: Partial<Parameters<typeof registerNativeHookRelay>[0]> = {},
-) {
-  return registerRelay({
-    agentId: "agent-1",
-    sessionKey: "agent:main:session-1",
-    ...overrides,
-  });
 }
 
 function readTestNativeAgentId(rawPayload: unknown): string | undefined {
@@ -1973,6 +1956,8 @@ describe("native hook relay registry", () => {
     );
     expect(permissionDecision).toBe("deny");
   });
+
+  registerRewriteTests();
 
   it("denies a deferred approval that rewrites the fixed app-server command", async () => {
     initializeGlobalHookRunner(

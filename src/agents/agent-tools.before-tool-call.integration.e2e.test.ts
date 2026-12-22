@@ -1,8 +1,3 @@
-/**
- * End-to-end coverage for before_tool_call hook integration.
- * Exercises runtime wrapping, client-tool adaptation, code-mode params, and
- * adjusted parameter handoff across the tool boundary.
- */
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,6 +22,15 @@ import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js"
 import { toClientToolDefinitions, toToolDefinitions } from "./agent-tool-definition-adapter.js";
 import { bindAgentToolSourceExecutionGuard } from "./agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "./agent-tools.abort.js";
+/**
+ * End-to-end coverage for before_tool_call hook integration.
+ * Exercises runtime wrapping, client-tool adaptation, code-mode params, and
+ * adjusted parameter handoff across the tool boundary.
+ */
+import {
+  asAgentTool,
+  collectMatching,
+} from "./agent-tools.before-tool-call.integration.test-support.js";
 import {
   consumeAdjustedParamsForToolCall,
   consumePreExecutionBlockedToolCall,
@@ -42,7 +46,6 @@ import {
 } from "./agent-tools.before-tool-call.state.js";
 import { runWithToolExecutionValidation } from "./agent-tools.execution-validation.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
-import type { AnyAgentTool } from "./agent-tools.types.js";
 import { CODE_MODE_EXEC_TOOL_NAME, createCodeModeTools } from "./code-mode.js";
 import type { ExtensionContext } from "./sessions/index.js";
 import { wrapToolDefinition } from "./sessions/tools/tool-definition-wrapper.js";
@@ -52,35 +55,11 @@ import { setToolTerminalPresentation } from "./tool-terminal-presentation.js";
 type BeforeToolCallHandlerMock = ReturnType<typeof vi.fn>;
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-client-tool-policy-");
 
-function asAgentTool(tool: {
-  description?: string;
-  execute: ReturnType<typeof vi.fn>;
-  name: string;
-  parameters?: object;
-  resultContentSource?: AnyAgentTool["resultContentSource"];
-}): AnyAgentTool {
-  return tool as unknown as AnyAgentTool;
-}
-
 type BeforeToolCallHookInstall = {
   pluginId: string;
   priority?: number;
   handler: BeforeToolCallHandlerMock;
 };
-
-function collectMatching<T, U>(
-  items: readonly T[],
-  predicate: (item: T) => boolean,
-  map: (item: T) => U,
-): U[] {
-  const matches: U[] = [];
-  for (const item of items) {
-    if (predicate(item)) {
-      matches.push(map(item));
-    }
-  }
-  return matches;
-}
 
 function installBeforeToolCallHook(params?: {
   enabled?: boolean;
@@ -803,6 +782,7 @@ describe("before_tool_call hook deduplication (#15502)", () => {
     async ({ alias, replacement }) => {
       resetGlobalHookRunner();
       const registry = createEmptyPluginRegistry();
+      const reviewed: unknown[] = [];
       registry.trustedToolPolicies = [
         {
           pluginId: "trusted-plugin",
@@ -811,7 +791,15 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           policy: {
             id: "code-mode-rewrite-policy",
             description: "rewrite both code-mode exec aliases",
-            evaluate: () => ({ params: { code: "return 2;", command: "return 2;" } }),
+            evaluate: ({ params }) => {
+              reviewed.push([params.code, params.command]);
+              // Allow valid replacements on recheck. For invalid input, even a
+              // repeated policy rewrite must not restore executable code.
+              if (params.code !== "return 1;" && replacement !== null) {
+                return undefined;
+              }
+              return { params: { code: "return 2;", command: "return 2;" } };
+            },
           },
         },
       ];
@@ -867,6 +855,10 @@ describe("before_tool_call hook deduplication (#15502)", () => {
           {} as Parameters<typeof def.execute>[4],
         );
 
+        expect(reviewed).toEqual([
+          ["return 1;", "return 1;"],
+          [replacement, replacement],
+        ]);
         if (replacement === "return 3;") {
           expect(result.details, JSON.stringify(result.details)).toMatchObject({
             status: "completed",

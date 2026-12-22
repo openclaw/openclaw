@@ -11,6 +11,7 @@ import {
 } from "../../infra/system-run-approval-binding.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { PluginApprovalResolutions } from "../../plugins/types.js";
+import { mergeParamsWithApprovalOverrides } from "../agent-tools.before-tool-call.approval.js";
 import {
   cancelDeferredPluginToolApproval,
   requestDeferredPluginToolApproval,
@@ -164,8 +165,19 @@ async function resolveNativeHookRelayPreToolUseApproval(
   pendingApproval: NativeHookRelayPreToolUseApproval,
   signal?: AbortSignal,
 ): Promise<NativeHookRelayDeferredApprovalOutcome> {
+  const deferred = pendingApproval.deferredApproval;
+  const candidate = mergeParamsWithApprovalOverrides(deferred.baseParams, deferred.overrideParams);
+  if (nativeHookRelayParamsWereRewritten(pendingApproval.originalParamsFingerprint, candidate)) {
+    cancelDeferredPluginToolApproval(deferred);
+    return {
+      handled: true,
+      outcome: "denied",
+      reason:
+        "OpenClaw tool policy rewrote Codex app-server approval params; refusing original request.",
+    };
+  }
   const outcome = await nativeHookRelayDeferredToolApprovalRequester({
-    deferredApproval: pendingApproval.deferredApproval,
+    deferredApproval: deferred,
     signal,
   });
   if (outcome.blocked) {
