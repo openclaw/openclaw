@@ -1,5 +1,4 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
@@ -482,7 +481,7 @@ async function planFromExplanation(params: {
       nestedSteps.push({ step, segment });
       const wrapper = step.parentCommandId && exactWrappers.get(step.parentCommandId);
       if (wrapper) {
-        wrapper.nestedInlineEval ??= detectInlineEvalInSegments([segment]);
+        (wrapper.wrapperPayload ??= []).push(segment);
         if (step.id) {
           exactWrappers.set(step.id, wrapper);
         }
@@ -490,14 +489,13 @@ async function planFromExplanation(params: {
     }
   }
   const blockingRisk = hasBlockingRisk(params.explanation);
-  const unanalyzableRisk = findUnanalyzableRisk(params.explanation);
   const topLevelStep = topLevelSteps[0]?.step;
   const canFallBackToExactWrapper =
     topLevelSteps.length === 1 &&
     Boolean(
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
-      (!unanalyzableRisk || riskInsideStep(unanalyzableRisk, topLevelStep)),
+      !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
   if (!params.explanation.ok || (blockingRisk && !canFallBackToExactWrapper)) {
     return unanalyzablePlan({
@@ -543,7 +541,7 @@ async function planFromExplanation(params: {
 
 export async function planShellAuthorization(params: {
   command: string;
-  shell?: string;
+  shellArgv?: readonly string[];
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   platform?: string | null;
@@ -556,7 +554,7 @@ export async function planShellAuthorization(params: {
     });
   }
   try {
-    const explanation = await explainShellCommand(params.command, { shell: params.shell });
+    const explanation = await explainShellCommand(params.command, { shellArgv: params.shellArgv });
     return await planFromExplanation({
       command: params.command,
       explanation,
@@ -610,7 +608,7 @@ export async function planExecAuthorization(params: {
     if (inlineCommand && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
       const shellPlan = await planShellAuthorization({
         command: inlineCommand,
-        shell: argv[0],
+        shellArgv: argv,
         cwd: params.cwd,
         env: params.env,
       });

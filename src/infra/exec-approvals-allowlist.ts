@@ -766,14 +766,16 @@ async function evaluateAuthorizationPlan(params: {
         context,
       });
       match = evaluation.match;
-      satisfiedBy = await resolveSegmentSatisfaction({
-        match,
-        segment: candidate.sourceSegment,
-        effectiveArgv: evaluation.effectiveArgv,
-        context,
-        allowSkills,
-        skillBinTrust,
-      });
+      if (!candidate.sourceStep.hasSpecialAssignment || match) {
+        satisfiedBy = await resolveSegmentSatisfaction({
+          match,
+          segment,
+          effectiveArgv: evaluation.effectiveArgv,
+          context,
+          allowSkills,
+          skillBinTrust,
+        });
+      }
     } else if (
       candidate.trustMode !== "prompt-only" &&
       context.allowShellBuiltins &&
@@ -1216,7 +1218,7 @@ export async function resolveAllowAlwaysPatternEntries(params: {
 export async function evaluateShellAllowlistWithAuthorization(
   params: {
     command: string;
-    shell?: string;
+    shellArgv?: readonly string[];
     env?: NodeJS.ProcessEnv;
   } & ExecAllowlistContext,
 ): Promise<ExecAllowlistAnalysis> {

@@ -55,6 +55,11 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     String.raw`dash -xc 'PS4="trace-\$? "; true'`,
     "zsh -f -c 'HISTSIZE=6+1; true'",
     "zsh -f -c 'path=(bin); true'",
+    "zsh -f -o PROMPT_SUBST -xc 'PROMPT4=trace; true'",
+    "bash -ac 'BASH_ENV=/dev/null; true'",
+    "bash -o allexport -c 'ENV=/dev/null; true'",
+    "zsh -f -oALL_EXPORT -c 'BASH_ENV=/dev/null; true'",
+    "zsh -f --allexport -c 'ENV=/dev/null; true'",
     "HISTSIZE=6+1; true",
     "PATH=bin; bash -c true",
     "HOME=alternate; true",
@@ -94,6 +99,27 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   it("keeps ordinary locals eligible for the allowlist", async () => {
     const result = await evaluate("random='6+1'; home=$HOME; x=(one two); true");
     expect(result.allowlistSatisfied).toBe(true);
+  });
+
+  it.each([
+    "bash -c 'PROMPT4=trace; BASH_ENV=local; true'",
+    "bash -a +a -c 'BASH_ENV=local; true'",
+    "bash -o allexport +o allexport -c 'BASH_ENV=local; true'",
+    "bash -ac 'fruit=apple; true'",
+  ])("keeps ordinary values eligible across shell option changes: %s", async (command) => {
+    expect((await evaluate(command)).allowlistSatisfied).toBe(true);
+  });
+
+  it("limits a wrapper grant to the risks inside its arguments", async () => {
+    const cwd = makeExecApprovalsTempDir();
+    const options = {
+      cwd,
+      env: makePathEnv(cwd),
+      allowlist: [{ pattern: makeExecutable(cwd, "bash"), argPattern: "^-c true >/dev/null$" }],
+    };
+    const wrapper = "bash -c 'true >/dev/null'";
+    expect((await evaluate(wrapper, options)).allowlistSatisfied).toBe(true);
+    expect((await evaluate(`${wrapper}; RANDOM=2`, options)).allowlistSatisfied).toBe(false);
   });
 
   it.each(["\r", "\v", "\f"])(

@@ -69,8 +69,13 @@ function riskInsidePromptOnlyStep(risk: CommandRisk, explanation: CommandExplana
   );
 }
 
-export function findUnanalyzableRisk(explanation: CommandExplanation): CommandRisk | null {
-  return explanation.risks.find((entry) => UNANALYZABLE_RISKS.has(entry.kind)) ?? null;
+export function findUnanalyzableRisk(
+  explanation: CommandExplanation,
+  outside?: CommandStep,
+): CommandRisk | undefined {
+  return explanation.risks.find(
+    (entry) => UNANALYZABLE_RISKS.has(entry.kind) && (!outside || !riskInsideStep(entry, outside)),
+  );
 }
 
 export function hasBlockingRisk(

@@ -1634,6 +1634,38 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectOk(invoke.sendInvokeResult, "app-ok");
   });
 
+  it.runIf(process.platform !== "win32")(
+    "does not trust a special assignment through a skill's shell",
+    async () => {
+      approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
+      vi.stubEnv("PATH", "/bin:/usr/bin");
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: ["/bin/sh", "-c", "bash -c 'HOME=other; ls'"],
+        skillBinsCurrent: async () => [
+          { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
+        ],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
+    "checks automatic export on the transport shell",
+    async () => {
+      approvalsStore.saveExecApprovals(allowlistPolicy());
+      const invoke = await runLocal({
+        security: "allowlist",
+        ask: "on-miss",
+        command: ["/bin/bash", "-ac", "BASH_ENV=/dev/null; bash -c true"],
+      });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectApprovalRequired(invoke.sendNodeEvent, invoke.sendInvokeResult);
+    },
+  );
+
   it("keeps wrapped inline programs visible after a special assignment", async () => {
     setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
     approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));

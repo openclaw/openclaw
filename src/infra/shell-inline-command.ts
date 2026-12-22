@@ -348,6 +348,38 @@ export function isPowerShellInlineEncodedCommandFlag(token: string): boolean {
   return POWERSHELL_INLINE_ENCODED_COMMAND_FLAGS.has(normalizeLowercaseStringOrEmpty(token));
 }
 
+export function hasPosixAutoExportBeforeInlineCommand(argv: readonly string[]): boolean {
+  const shell = normalizeExecutableToken(argv[0] ?? "");
+  const normalizeOption = createPosixShellOptionNormalizer(argv);
+  let enabled = false;
+  for (let i = 1; i < argv.length;) {
+    const token = normalizeOption(argv[i] ?? "", i);
+    if (token === "--" || !/^[+-]/u.test(token)) {
+      break;
+    }
+    const advance = advancePosixInlineOptionScan(token, shell);
+    let flags = token;
+    let option: string | undefined;
+    const optionIndex = token.indexOf("o", 1);
+    if (token.startsWith("--")) {
+      option = token.slice(2);
+    } else if (optionIndex > 0) {
+      if (POSIX_SHELLS_WITH_ATTACHED_OPTION_VALUES.has(shell)) {
+        flags = token.slice(0, optionIndex);
+      }
+      option = advance > 1 ? argv[i + 1] : token.slice(optionIndex + 1);
+    }
+    if (/^[+-][^-]*a/u.test(flags) || option?.replaceAll("_", "").toLowerCase() === "allexport") {
+      enabled = token[0] === "-";
+    }
+    if (POSIX_INLINE_COMMAND_FLAGS.has(token) || parseCombinedCommandFlag(token, shell)) {
+      return enabled;
+    }
+    i += advance;
+  }
+  return false;
+}
+
 export function hasPosixInteractiveStartupBeforeInlineCommand(
   argv: readonly string[],
   flags: ReadonlySet<string>,

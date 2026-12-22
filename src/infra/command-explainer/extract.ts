@@ -8,6 +8,7 @@ import {
 } from "../command-analysis/risks.js";
 import { SOURCE_EXECUTABLES } from "../command-carriers.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
+import { hasPosixAutoExportBeforeInlineCommand } from "../shell-inline-command.js";
 import {
   extractShellWrapperCommand,
   extractShellWrapperInlineCommand,
@@ -63,7 +64,7 @@ type WalkState = {
   parse: BashCommandParser;
   wrapperPayloadDepth: number;
   spanBase: SpanBase;
-  shell: string;
+  shellArgv: readonly string[];
   outerWrapper?: RecordedCommandStep;
   parentCommandId?: string;
 };
@@ -291,6 +292,7 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "LISTMAX",
   "MAILCHECK",
   "OPTIND",
+  "PROMPT4",
   "RANDOM",
   "SAVEHIST",
   "SECONDS",
@@ -301,10 +303,14 @@ const ZSH_SPECIAL_TARGETS = new Set([
   "path",
 ]);
 
-function isSpecialAssignmentTarget(name: string, shell: string): boolean {
+function isSpecialAssignmentTarget(name: string, argv: readonly string[]): boolean {
   if (name === "PS4" || name === "PATH" || name === "HOME") {
     return true;
   }
+  if (name === "BASH_ENV" || name === "ENV") {
+    return hasPosixAutoExportBeforeInlineCommand(argv);
+  }
+  const shell = normalizeExecutableToken(argv[0] ?? "");
   if (shell === "dash") {
     return false;
   }
@@ -331,7 +337,7 @@ function recordStandaloneAssignment(
     (value?.type === "array" &&
       value.namedChildren.some((entry) => /^\s*\[[\s\S]*\]\+?=/u.test(entry.text))) ||
     node.descendantsOfType(["arithmetic_expansion", "expansion"]).length > 0;
-  if (!dynamic && !isSpecialAssignmentTarget(name.text, state.shell)) {
+  if (!dynamic && !isSpecialAssignmentTarget(name.text, state.shellArgv)) {
     return;
   }
   if (!dynamic && state.outerWrapper) {
@@ -457,7 +463,7 @@ function payloadBaseFromArguments(
   return null;
 }
 
-type WrapperPayload = { command: string; shell: string; spanBase: SpanBase };
+type WrapperPayload = { command: string; shellArgv: string[]; spanBase: SpanBase };
 
 function recordCommandRisks(
   parsed: CommandArgv,
@@ -503,7 +509,7 @@ function recordCommandRisks(
       if (spanBase) {
         wrapperPayload = {
           command: shellWrapperPayload,
-          shell: normalizeExecutableToken(shellExecutable),
+          shellArgv: transportArgv,
           spanBase,
         };
       }
@@ -670,7 +676,7 @@ function visitNode(
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
               parentCommandId: commandId,
-              shell: wrapperPayload.shell,
+              shellArgv: wrapperPayload.shellArgv,
               outerWrapper: state.outerWrapper ?? step,
             });
           } finally {
@@ -745,8 +751,8 @@ export async function explainShellCommand(
   source: string,
   {
     allowLiteralControlArguments = true,
-    shell,
-  }: { allowLiteralControlArguments?: boolean; shell?: string } = {},
+    shellArgv = [],
+  }: { allowLiteralControlArguments?: boolean; shellArgv?: readonly string[] } = {},
 ): Promise<CommandExplanation> {
   assertExplainableShellSource(source);
   const parse = await getBashParserForCommandExplanation();
@@ -763,7 +769,7 @@ export async function explainShellCommand(
     walk(source, tree.rootNode, output, "top-level", {
       allowLiteralControlArguments,
       parse,
-      shell: normalizeExecutableToken(shell ?? ""),
+      shellArgv,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,
     });

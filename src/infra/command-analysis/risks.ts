@@ -234,15 +234,20 @@ export function detectInlineEvalArgv(
   return detectInlineEvalArgvInternal(argv, new Set());
 }
 
+export function segmentsForInspection(
+  segments: readonly ExecCommandSegment[],
+): ExecCommandSegment[] {
+  return segments.flatMap((segment) =>
+    segment.wrapperPayload ? [segment, ...segment.wrapperPayload] : segment,
+  );
+}
+
 export function detectInlineEvalInSegments(
   segments: readonly ExecCommandSegment[],
 ): InterpreterInlineEvalHit | null {
-  for (const segment of segments) {
+  for (const segment of segmentsForInspection(segments)) {
     const effective = segment.resolution?.effectiveArgv ?? segment.argv;
-    const hit =
-      detectInlineEvalArgv(effective) ??
-      detectInlineEvalArgv(segment.argv) ??
-      segment.nestedInlineEval;
+    const hit = detectInlineEvalArgv(effective) ?? detectInlineEvalArgv(segment.argv);
     if (hit) {
       return hit;
     }

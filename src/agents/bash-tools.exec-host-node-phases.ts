@@ -12,7 +12,10 @@ import {
   describeInterpreterInlineEval,
   type InterpreterInlineEvalHit,
 } from "../infra/command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
+import {
+  detectInlineEvalInSegments,
+  segmentsForInspection,
+} from "../infra/command-analysis/risks.js";
 import { hasExactCommandDurableExecApproval } from "../infra/exec-approvals-allow-always.js";
 import {
   type ExecApprovalsFile,
@@ -695,9 +698,9 @@ export async function analyzeNodeApprovalRequirement(params: {
     authorizationPlan: autoReviewBindingEval.authorizationPlan,
     segmentSatisfiedBy: autoReviewBindingEval.segmentSatisfiedBy,
   });
-  const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
-    hasPosixShellStartupBeforeInlineCommand(segment.argv),
-  );
+  const autoReviewBlockedByShellStartup = segmentsForInspection(
+    autoReviewBindingEval.segments,
+  ).some((segment) => hasPosixShellStartupBeforeInlineCommand(segment.argv));
   return {
     analysisOk,
     allowlistSatisfied,

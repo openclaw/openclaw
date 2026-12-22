@@ -290,6 +290,39 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(callGatewayTool).not.toHaveBeenCalled();
   });
 
+  it("keeps a nested login shell on the human approval path", async () => {
+    const review = reviewer();
+    review.mockResolvedValue({ decision: "ask", risk: "medium", rationale: "review startup" });
+    const result = await tool(review).execute("nested-login", {
+      command: "bash -c 'RANDOM=2\nbash -lc true'",
+    });
+    expect(result.details.status).toBe("failed");
+    expect(review).not.toHaveBeenCalled();
+    expect(boundary.spawn).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(!python3).each([false, true])(
+    "rechecks the script inside a wrapper before approved dispatch (changed: %s)",
+    async (changed) => {
+      if (!python3) {
+        throw new Error("Python is required for the script fixture");
+      }
+      const script = path.join(root, "task.py");
+      fs.writeFileSync(script, "print(1)\n");
+      approve("allow-once", changed ? () => fs.writeFileSync(script, "print(2)\n") : undefined);
+      const result = await tool(reviewer(), "ask", [path.dirname(python3)]).execute("script", {
+        command: "bash -c 'RANDOM=2\npython3 task.py'",
+      });
+      expect(
+        vi
+          .mocked(callGatewayTool)
+          .mock.calls.some(([method]) => method === "exec.approval.waitDecision"),
+      ).toBe(true);
+      expect(result.details.status).toBe(changed ? "failed" : "completed");
+      expect(boundary.spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+    },
+  );
+
   it("requires strict inline approval inside a wrapper with a special assignment", async () => {
     saveExecApprovals({
       version: 1,

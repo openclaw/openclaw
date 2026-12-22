@@ -10,7 +10,10 @@ import type { NodePermissionDetails } from "../../packages/gateway-protocol/src/
 import { validateSystemRunExecutionContext } from "../../packages/gateway-protocol/src/system-run-execution-context.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { describeInterpreterInlineEval } from "../infra/command-analysis/inline-eval.js";
-import { detectInlineEvalInSegments } from "../infra/command-analysis/risks.js";
+import {
+  detectInlineEvalInSegments,
+  segmentsForInspection,
+} from "../infra/command-analysis/risks.js";
 import { createDedupeCache } from "../infra/dedupe.js";
 import {
   analyzeArgvCommand,
@@ -385,6 +388,7 @@ async function evaluateSystemRunPolicyPhase(
   let { analysisOk, allowlistSatisfied } = allowlistEvaluation;
   const strictInlineEval =
     agentExec?.strictInlineEval === true || cfg.tools?.exec?.strictInlineEval === true;
+  const inspectionSegments = segmentsForInspection(segments);
   const inlineEvalHit = strictInlineEval ? detectInlineEvalInSegments(segments) : null;
   const isWindows = process.platform === "win32";
   const cmdDetectionArgv = resolveShellWrapperTransportArgv(parsed.argv) ?? parsed.argv;
@@ -445,7 +449,7 @@ async function evaluateSystemRunPolicyPhase(
       effectivePolicy.autoReview)
   ) {
     const prepared = await prepareSystemRunExecutableIdentityBinding({
-      segments,
+      segments: inspectionSegments,
       cwd: parsed.cwd,
       env: parsed.env,
       shellCommand: parsed.shellPayload !== null,
@@ -457,7 +461,7 @@ async function evaluateSystemRunPolicyPhase(
   }
 
   if (!policy.allowed) {
-    const autoReviewBlockedByShellStartup = segments.some((segment) =>
+    const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
       hasPosixShellStartupBeforeInlineCommand(segment.argv),
     );
     const autoReviewEligibility = resolveUnpinnedAutoApprovalEligibility({

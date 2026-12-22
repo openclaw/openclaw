@@ -1,5 +1,6 @@
 import { normalizeStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { emitAgentEvent } from "../infra/agent-events.js";
+import { segmentsForInspection } from "../infra/command-analysis/risks.js";
 import { lookupCronRunExecSource } from "../infra/cron-run-exec-source.js";
 import { emitTrustedSecurityEvent } from "../infra/diagnostic-events.js";
 import {
@@ -118,9 +119,10 @@ export async function processGatewayAllowlist(
     agentId: params.agentId,
   });
   const fallbackSecurity = minSecurity(hostSecurity, askFallback);
+  const shell = process.platform === "win32" ? undefined : await getShellConfig();
   const allowlistEval = await evaluateShellAllowlistWithAuthorization({
     command: params.command,
-    shell: process.platform === "win32" ? undefined : (await getShellConfig()).shell,
+    shellArgv: shell && [shell.shell, ...shell.args],
     allowlist: approvals.allowlist,
     safeBins: params.safeBins,
     safeBinProfiles: params.safeBinProfiles,
@@ -329,7 +331,8 @@ export async function processGatewayAllowlist(
       ...(options.allowAlwaysDecision ? { allowAlwaysDecision: options.allowAlwaysDecision } : {}),
     });
   };
-  const hasHeredocSegment = allowlistEval.segments.some((segment) =>
+  const inspectionSegments = segmentsForInspection(allowlistEval.segments);
+  const hasHeredocSegment = inspectionSegments.some((segment) =>
     segment.argv.some((token) => token.startsWith("<<")),
   );
   const requiresHeredocApproval =
@@ -339,7 +342,12 @@ export async function processGatewayAllowlist(
   const requiresInlineEvalApproval = inlineEvalHit !== null;
   const requiresOpaqueProgramApproval =
     !durableApprovalSatisfied &&
-    (await opaqueProgramAsk(params, allowlistEval, hostSecurity, hostAsk));
+    (await opaqueProgramAsk(
+      params,
+      { ...allowlistEval, segments: inspectionSegments },
+      hostSecurity,
+      hostAsk,
+    ));
   const requiresAllowlistPlanApproval =
     hostSecurity === "allowlist" &&
     analysisOk &&
@@ -406,7 +414,7 @@ export async function processGatewayAllowlist(
   if (policyRequiresAsk || durableApprovalRequiresBinding) {
     const prepared = await prepareSystemRunMutableFileBinding({
       command: analysisOk
-        ? { kind: "segments", segments: allowlistEval.segments }
+        ? { kind: "segments", segments: inspectionSegments }
         : { kind: "shell", text: params.command },
       cwd: params.workdir,
       env: params.env,
@@ -493,8 +501,11 @@ export async function processGatewayAllowlist(
   const requiresAsk =
     policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
-    gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
-  const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>
+    gatewayEnforcedCommand?.ok === true &&
+    inspectionSegments.length === allowlistEval.segments.length
+      ? gatewayEnforcedCommand.command
+      : undefined;
+  const autoReviewBlockedByShellStartup = inspectionSegments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
   const dispatchEligibility = resolveUnpinnedAutoApprovalEligibility({
@@ -593,7 +604,7 @@ export async function processGatewayAllowlist(
     const canAutoReviewApprovalMiss =
       params.autoReview === true &&
       hostAsk !== "always" &&
-      Math.max(authorizationCandidates.length, allowlistEval.segments.length) <=
+      Math.max(authorizationCandidates.length, inspectionSegments.length) <=
         MAX_GATEWAY_AUTO_REVIEW_CANDIDATES &&
       !autoReviewBlockedByShellStartup &&
       !autoReviewBlockedByDispatchIdentity;
