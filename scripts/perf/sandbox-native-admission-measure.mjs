@@ -45,11 +45,17 @@ assert(["legacy", "current"].includes(values.layout));
 const backend = values.backend;
 const fixtureArm = values.layout === "current" ? "after" : "stable";
 assert(!values["legacy-source"] || (backend === "podman" && values.layout === "legacy"));
-const dockerHost = process.env.DOCKER_HOST;
+let dockerHost = process.env.DOCKER_HOST;
 if (backend === "docker") {
   assert(dockerHost?.startsWith("unix:///"), "Set DOCKER_HOST to the isolated test daemon");
-  assert(!dockerHost.includes("/opt/mattermost/"), "Production Docker is forbidden");
-  assert.notEqual(dockerHost, "unix:///var/run/docker.sock", "Use a task-owned Docker daemon");
+  const socket = await fs.realpath(dockerHost.slice("unix://".length));
+  assert((await fs.stat(socket)).isSocket(), "Docker endpoint is not a Unix socket");
+  assert(!socket.startsWith("/opt/mattermost/"), "Production Docker is forbidden");
+  for (const forbidden of ["/var/run/docker.sock", "/run/docker.sock"]) {
+    const resolved = await fs.realpath(forbidden).catch(() => path.resolve(forbidden));
+    assert.notEqual(socket, resolved, "Use a task-owned Docker daemon");
+  }
+  dockerHost = `unix://${socket}`;
   assert(values["docker-daemon-id"] && values["docker-data-root"]);
   assert(values["sandbox-image-archive"]);
 }
@@ -153,6 +159,22 @@ const execute = (bin, args, options = {}) =>
     ...options,
   }).then((x) => x.stdout);
 const engine = (args) => run(realEngine, [...engineArgs, ...args]);
+const engineInfo = JSON.parse(
+  engine(["info", "--format", backend === "docker" ? "{{json .}}" : "json"]),
+);
+if (backend === "podman") {
+  assert.equal(engineInfo.host.security.rootless, true);
+  assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
+  assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
+} else {
+  assert.equal(engineInfo.ID, values["docker-daemon-id"], "Unexpected Docker daemon");
+  assert.equal(
+    await fs.realpath(engineInfo.DockerRootDir),
+    await fs.realpath(values["docker-data-root"]),
+    "Unexpected Docker data root",
+  );
+}
+assert.equal(engine(["ps", "-aq", "--no-trunc"]).trim(), "", "Test engine must be empty");
 const json = (text) => {
   const results = parseJsonOutputValues(text);
   assert(results.length, "Missing JSON output");
@@ -520,21 +542,6 @@ try {
     const r = await fetch(`http://127.0.0.1:${mockPort}/health`);
     return r.status < 500;
   }, "mock provider");
-  const engineInfo = JSON.parse(
-    engine(["info", "--format", backend === "docker" ? "{{json .}}" : "json"]),
-  );
-  if (backend === "podman") {
-    assert.equal(engineInfo.host.security.rootless, true);
-    assert.equal(await fs.realpath(engineInfo.store.graphRoot), await fs.realpath(storageRoot));
-    assert.equal(await fs.realpath(engineInfo.store.runRoot), await fs.realpath(storageRunRoot));
-  } else {
-    assert.equal(engineInfo.ID, values["docker-daemon-id"], "Unexpected Docker daemon");
-    assert.equal(
-      await fs.realpath(engineInfo.DockerRootDir),
-      await fs.realpath(values["docker-data-root"]),
-      "Unexpected Docker data root",
-    );
-  }
   storeVerified = true;
   let imageArchiveSha256;
   if (values["sandbox-image-archive"]) {
