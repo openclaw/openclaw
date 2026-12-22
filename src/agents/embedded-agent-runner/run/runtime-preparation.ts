@@ -282,7 +282,12 @@ export async function prepareEmbeddedRunTransport(input: {
     initialThinkLevel = params.thinkingExplicit === false ? undefined : params.thinkLevel;
   } else {
     const requestedThinkLevel = resolveInitialThinkLevel({
-      requested: params.thinkLevel,
+      // The candidate planner may have resolved a default before the route hook ran.
+      // Carry explicit choices across model changes and resolve implicit ones on the target.
+      requested:
+        modelSelectionChangedByHook && params.thinkingExplicit === false
+          ? undefined
+          : params.thinkLevel,
       config: params.config,
       agentId: params.agentId,
       provider,

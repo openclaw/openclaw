@@ -238,7 +238,7 @@ it("preserves the pre-policy tier retry for live forks", async () => {
         Object.assign({}, body, { instructions: "wire" }),
       ),
     );
-    const saved = readSessionForkContext({ model, runId }).preparedRequest?.body;
+    const saved = readSessionForkContext({ modelId: model.id, model, runId }).preparedRequest?.body;
     const child = { input: [...parent.input, fx.inputMessage("follow up")] };
     applySessionForkRequest(
       child,

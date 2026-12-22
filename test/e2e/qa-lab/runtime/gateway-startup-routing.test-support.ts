@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { clearConfigCache, clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
+import { clearRuntimeConfigSnapshot } from "../../../../src/config/config.js";
 import { resetConfigOverrides } from "../../../../src/config/runtime-overrides.js";
 import { clearSessionStoreCacheForTest } from "../../../../src/config/sessions/store-writer-state.js";
 import { resetAgentEventsForTest } from "../../../../src/infra/agent-events.js";
@@ -10,7 +10,6 @@ import { captureEnv, deleteTestEnvValue, setTestEnvValue } from "../../../../src
 export function resetGatewayState(): void {
   resetConfigOverrides();
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   clearSessionStoreCacheForTest();
   resetAgentEventsForTest({ preserveListeners: true });
   resetSystemEventsForTest();

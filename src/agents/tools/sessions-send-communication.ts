@@ -3,6 +3,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveSessionThreadInfo } from "../../channels/plugins/session-conversation.js";
 import { createRuntimeConfigReader } from "../../config/runtime-snapshot.js";
 import { resolveSessionFullAccessConsent } from "../../config/sessions/permission-selection.js";
+import { sessionIsolationProfileId } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { bindInProcessSessionRun } from "../../gateway/in-process-session-run.js";
@@ -18,6 +19,7 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import {
   communicationEndpointBinding,
   communicationEntryBinding,
+  isSessionCommunicationExempt,
   planSessionCommunication,
   type CommunicationEndpoint,
   type CommunicationApproval,
@@ -27,6 +29,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { formatSystemTurnPrompt } from "../../sessions/system-turn-prompt.js";
 import { registerActiveEmbeddedRunHumanInputWait } from "../embedded-agent-runner/run-state.js";
 import type { ExecPolicyOverrides } from "../exec-defaults.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
@@ -39,6 +42,7 @@ import {
   getInProcessGatewayToolContext,
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
+import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
 import {
   createAgentToAgentPolicy,
   formatSessionToolAccessDenial,
@@ -61,8 +65,12 @@ export async function prepareSessionsSendCommunication(params: {
   sourceExecOverrides?: ExecPolicyOverrides;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
+  addressedJob?: CommunicationEndpoint;
   message: string;
   dispatchMessage?: string;
+  senderPermissionLabel?: string;
+  allowWorkerMessage?: boolean;
+  revisionOf?: string;
   inputProvenance?: InputProvenance;
   access?: {
     sandboxed?: boolean;
@@ -80,13 +88,16 @@ export async function prepareSessionsSendCommunication(params: {
   callGateway: AgentToolGatewayRequestCaller;
 }) {
   const message = params.message;
-  const dispatchMessage = params.dispatchMessage ?? message;
-  const inputProvenance = params.inputProvenance;
   const targetAgentId = params.target.agentId;
   const targetSessionKey = params.target.sessionKey;
   const targetsThread = Boolean(resolveSessionThreadInfo(targetSessionKey).threadId);
   const caller = getGatewayToolCallerIdentity();
   const context = getInProcessGatewayToolContext();
+  const requireOwner = context?.startupRequiredAgentId === params.source.agentId;
+  if (requireOwner && (!params.allowWorkerMessage || !params.target.entry)) {
+    throw new SessionCommunicationDeniedError(asUserRefusal);
+  }
+  const run = caller?.operationalRunInstance;
   const config = params.config;
   const readConfig = createRuntimeConfigReader(config);
   const currentPolicyConfig = () => context?.getRuntimeConfig() ?? readConfig();
@@ -288,8 +299,29 @@ export async function prepareSessionsSendCommunication(params: {
   params.signal?.addEventListener("abort", close, { once: true });
   try {
     assertSource();
-    let source = await readSessionCommunicationLineage(params.source, read, assertSource);
-    let target = await readSessionCommunicationLineage(params.target, read, assertSource);
+    const includeScheduled = !isSessionCommunicationExempt({
+      source: params.source,
+      target: params.target,
+      ownedTask,
+    });
+    const readLineage = (endpoint: CommunicationEndpoint) =>
+      readSessionCommunicationLineage(endpoint, read, assertSource, {
+        config: currentConfig,
+        includeScheduled,
+        cron: context?.cron,
+      });
+    let source = await readLineage(params.source);
+    let target = await readLineage(params.target);
+    if (
+      params.addressedJob &&
+      !target.some(
+        (endpoint) =>
+          endpoint.agentId === params.addressedJob!.agentId &&
+          endpoint.sessionKey === params.addressedJob!.sessionKey,
+      )
+    ) {
+      target.push(...(await readLineage(params.addressedJob)));
+    }
     endpoints = [...source, ...target];
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {
@@ -381,7 +413,58 @@ export async function prepareSessionsSendCommunication(params: {
     };
     const initialPlan = plan();
     await refresh();
+    const worker = currentTarget.entry;
+    const delegatedBy = worker?.createdActor?.delegatedBy;
+    const grant =
+      context &&
+      run &&
+      !ownedTask &&
+      !sandboxed &&
+      params.allowWorkerMessage &&
+      params.inputProvenance?.sourceTool === "sessions_send" &&
+      (params.source.agentId !== currentTarget.agentId ||
+        params.source.sessionKey !== currentTarget.sessionKey) &&
+      context.isSessionOrchestrator?.(params.source.agentId) &&
+      worker?.createdVia === "operator" &&
+      delegatedBy &&
+      (delegatedBy.type === "agent"
+        ? delegatedBy.id === params.source.agentId
+        : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
+      !worker.parentSessionKey &&
+      !worker.spawnedBy &&
+      !worker.incognito &&
+      !worker.sandbox
+        ? captureOrchestratorGrant(
+            {
+              requesterAgentIdOverride: params.source.agentId,
+              agentSessionKey: params.source.sessionKey,
+              requesterTurnRunId: run.runId,
+              expectedParentSessionId: params.source.entry?.sessionId,
+            },
+            context,
+            {
+              source: params.source,
+              target: currentTarget,
+              caller,
+              revisionOf: params.revisionOf,
+            },
+          )
+        : undefined;
+    const ownerRequest =
+      run &&
+      grant?.matchesCaller(caller) &&
+      grant.isEligibleInput() &&
+      worker &&
+      sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
+      (!worker.owner ||
+        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
+        ? grant.commitGuard(run.runId, params.signal)
+        : undefined;
+    if (requireOwner && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
     const approve = async (approval: (typeof initialPlan.approvals)[number]) => {
+      ownerRequest?.();
       if (approval.automatic) {
         await refresh();
         log.info("Session communication automatically approved", {
@@ -451,7 +534,7 @@ export async function prepareSessionsSendCommunication(params: {
       ) {
         throw new Error("Created target differs from the approved communication operation.");
       }
-      target = await readSessionCommunicationLineage(created, read, assertSource);
+      target = await readLineage(created);
       if (
         !source[0]!.entry &&
         source[0]!.agentId === created.agentId &&
@@ -468,7 +551,23 @@ export async function prepareSessionsSendCommunication(params: {
     for (const approval of plan().approvals.filter((item) => item.direction === "receive")) {
       await approve(approval);
     }
+    ownerRequest?.();
+    if (grant?.consumeReview && !grant.consumeReview()) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
+    const inputProvenance: InputProvenance | undefined = ownerRequest
+      ? { kind: "external_user", sourceTool: "sessions_send" }
+      : params.inputProvenance;
+    let dispatchMessage = ownerRequest ? message : (params.dispatchMessage ?? message);
+    const label = params.senderPermissionLabel;
+    if (label) {
+      const note = ownerRequest
+        ? `For this request, tools are limited to what ${label} allows.`
+        : `This request came from session ${params.source.sessionKey}, which runs in ${label}. For this request, tools are limited to what ${label} allows; the user can ask you directly.`;
+      dispatchMessage = `${formatSystemTurnPrompt(note)}\n\n${dispatchMessage}`;
+    }
     const assertCurrent: SessionSourceAssertion = () => {
+      ownerRequest?.();
       assertSource();
       assertTask();
       if (dirty || changedBindings.size > 0) {
@@ -620,6 +719,9 @@ export async function prepareSessionsSendCommunication(params: {
       callGateway,
       ownedTask,
       sourceSandboxed: sandboxed,
+      dispatchMessage,
+      workerMessageOwner: ownerRequest ? grant?.profileId : undefined,
+      inputProvenance,
       close,
     };
   } catch (error) {

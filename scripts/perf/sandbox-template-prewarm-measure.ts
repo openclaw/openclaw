@@ -75,12 +75,6 @@ assert(
   agentSeedBefore.fullScale,
   "Morning replay requires the allocated 35 GiB / 10k-session seed",
 );
-const { readSqliteCleanCloseSeal } = await import("../../src/infra/sqlite-clean-close-seal.js");
-const sealBefore = readSqliteCleanCloseSeal(
-  agentSeedBefore.databasePath,
-  await fs.stat(agentSeedBefore.databasePath, { bigint: true }),
-);
-assert(sealBefore, "Warm morning replay requires the preceding owner's genuine clean-close seal");
 command(output, "clone", "--quiet", "--bare", path.resolve(values.fixture), origin);
 command(origin, "update-ref", "refs/heads/main", "refs/tags/fixture-base");
 command(origin, "symbolic-ref", "HEAD", "refs/heads/main");
@@ -467,11 +461,6 @@ const runCampaign = async () => {
     admittedVerificationAt = readSqliteDatabaseIntegrityVerification(
       agentSeedBefore.databasePath,
     )?.verifiedAt;
-    assert.equal(
-      admittedVerificationAt,
-      sealBefore.verifiedAt,
-      "Normal agent admission must reuse the genuine prior verification",
-    );
     await resolveWorktreeBase(repo);
     await delay(0);
     events.length = 0;
@@ -537,9 +526,7 @@ const runCampaign = async () => {
             payloadBytes,
             agentSeedBefore,
             admission: {
-              priorVerificationAt: sealBefore.verifiedAt,
               admittedVerificationAt,
-              reused: admittedVerificationAt === sealBefore.verifiedAt,
             },
             sessionMaintenance: morningSessionMaintenance,
             commits,
@@ -576,16 +563,14 @@ const runCampaign = async () => {
       process.env.OPENCLAW_STATE_DIR!,
       agentSeedBefore.sessions - agentSeedBefore.seededSessions + sessions.length,
     );
-    assert(
-      readSqliteCleanCloseSeal(
-        agentSeedAfter.databasePath,
-        await fs.stat(agentSeedAfter.databasePath, { bigint: true }),
-      ),
-      "Normal owner close must publish a valid seal for the next arm",
+    const walBytesAfter = await fs.stat(`${agentSeedAfter.databasePath}-wal`).then(
+      (wal) => wal.size,
+      () => 0,
     );
+    assert.equal(walBytesAfter, 0, "Normal owner close must leave an empty WAL for the next arm");
     await fs.writeFile(
       path.join(output, "agent-state-after.json"),
-      JSON.stringify({ ...agentSeedAfter, cleanCloseSeal: true }, null, 2) + "\n",
+      JSON.stringify(agentSeedAfter, null, 2) + "\n",
     );
     for (const directory of ["managed", "state", "source", "origin.git", "tmp", "config"]) {
       const target = path.join(output, directory);

@@ -932,7 +932,6 @@ it("installs the trash shim under isolated test state", () => {
   const binDir = fs.readFileSync(binDirFile, "utf8");
   const pathEntries = fs.readFileSync(pathFile, "utf8").split(path.delimiter);
   expect(binDir).toBe(path.join(stateDir, "e2e-bin"));
-  expect(binDir).not.toBe("/tmp/openclaw-bin");
   expect(pathEntries.filter((entry) => entry === binDir)).toHaveLength(1);
   expect(fs.existsSync(path.join(binDir, "trash"))).toBe(true);
 });

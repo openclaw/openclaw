@@ -45,7 +45,10 @@ describe("openai completions transport requests", () => {
       {
         label: "object above byte limit",
         args: { path: "é".repeat(127_994) + "aa" },
-        error: { errorMessage: "Exceeded tool-call argument buffer limit" },
+        error: {
+          errorCode: "oversized_tool_call_arguments",
+          errorMessage: "Exceeded tool-call argument buffer limit",
+        },
       },
     ])("normalizes $label arguments at the response boundary", async ({ args, error }) => {
       let requests = 0;

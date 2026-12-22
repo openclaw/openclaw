@@ -69,12 +69,20 @@ const cli = (args) =>
     );
   });
 
-const firstLine = (text) =>
-  String(text ?? "")
+const FIRST_LINE_MAX = 300;
+const firstLine = (text) => {
+  const line = String(text ?? "")
     .split("\n")
-    .map((line) => line.trim())
-    .find(Boolean)
-    ?.slice(0, 300) ?? "";
+    .map((part) => part.trim())
+    .find(Boolean);
+  if (!line) {
+    return "";
+  }
+  const cap = /[\uDC00-\uDFFF]/.test(line[FIRST_LINE_MAX] ?? "")
+    ? FIRST_LINE_MAX - 1
+    : FIRST_LINE_MAX;
+  return line.slice(0, cap);
+};
 
 const LINK_WORDS =
   /\b(?:no (?:active )?connected account|not connected|composio link|connect(?:ion)? (?:required|not found)|link gmail)\b/i;

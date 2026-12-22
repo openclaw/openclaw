@@ -47,6 +47,7 @@ import {
 } from "./provider-model-shared.js";
 
 export { LiveModelCatalogHttpError, runLiveProviderCatalog };
+export { resolveOpenAICompatibleModelDefaults } from "../agents/bundled-model-identity-facts.js";
 export { fetchLiveProviderModelIds, getCachedLiveProviderModelRows };
 export {
   fetchLiveProviderModelRows,

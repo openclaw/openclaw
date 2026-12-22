@@ -735,11 +735,11 @@ async function runQaPerformanceCell(
           process.kill(gatewayPid, "SIGUSR1");
         }
         const deadline = Date.now() + 60_000;
+        const marker = `complete-${String(gatewayPid)}.json`;
         for (;;) {
-          candidateTransport?.sync();
-          const completed = (await fs.readdir(profileDir)).some((file) =>
-            file.startsWith("complete-"),
-          );
+          const completed = candidateTransport
+            ? candidateTransport.exists(path.join(profileDir, marker))
+            : (await fs.readdir(profileDir)).includes(marker);
           if (completed) {
             break;
           }

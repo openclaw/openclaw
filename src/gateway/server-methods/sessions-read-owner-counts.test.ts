@@ -202,13 +202,17 @@ it("counts caller-visible conversations once through direct and delegated work b
         hasActiveSubagentRun: true,
       });
       expect(delegated.ownerSessionCounts).toEqual(expected(8, 1));
+      const withWorkers = { excludeSubagents: false };
+      await expectCounts(8, 2, withWorkers);
       retainRun(grandchildRun);
       startRun(runIds[0], idle, "main");
       await expectCounts(8, 1);
+      await expectCounts(8, 3, withWorkers);
       clearAgentRunContext(runIds[0]);
       finishRun(childRun);
       await expectCounts(8, 1);
       finishRun(grandchildRun);
+      await expectCounts(8, 0, withWorkers);
       const selections = vi.spyOn(projection, "selectEntries");
       await expectCounts(8, 0);
       expect(
@@ -283,7 +287,7 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       await read(owner);
       const projection = getSessionRowProjection(context)!;
       const scans = vi.spyOn(projection, "readLinkedWorkParents");
-      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
       expect(scans).not.toHaveBeenCalled();
       const unrelated = mainScope("dashboard:ordinary");
       replaceSessionEntrySync(unrelated, profileEntry("ordinary", now, owner));
@@ -294,20 +298,20 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       });
       try {
         markReplyOperationExecutionStarted(topLevel);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
         expect(scans).not.toHaveBeenCalled();
       } finally {
         topLevel.complete();
         scans.mockRestore();
       }
       retainRun(run);
-      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
-      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+      expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 0, 1)]);
       const grace = now + 2 * 60 * 60 * 1_000;
       expect((await read(other)).activityExpiresAt).toBe(grace);
       expect((await read(owner)).activityExpiresAt).toBeUndefined();
       const clock = vi.spyOn(Date, "now").mockReturnValue(grace + 1);
-      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+      expect((await read(other)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
       clock.mockRestore();
       subagentRuns.delete(run.runId);
       const visible = mainScope("subagent:visible");
@@ -324,13 +328,13 @@ it("counts visible delegated execution, excludes paused work, and expires retain
       });
       try {
         retainRun(pause);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
         retainRun(run);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
         subagentRuns.delete(run.runId);
         subagentRuns.delete(pause.runId);
         startRun("visible-followup", visible.sessionKey);
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 1)]);
         const admin = identifiedClient(owner);
         admin.connect.scopes = ["operator.admin"];
         const result = await listSessions({
@@ -338,7 +342,7 @@ it("counts visible delegated execution, excludes paused work, and expires retain
           client: admin,
           request: { spawnedBy: parent, includeOwnerSessionCounts: true },
         });
-        expect(result.ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+        expect(result.ownerSessionCounts).toEqual([count(owner, 0, 1)]);
         clearAgentRunContext("visible-followup");
 
         const reply = createReplyOperation({
@@ -349,11 +353,11 @@ it("counts visible delegated execution, excludes paused work, and expires retain
         });
         try {
           markReplyOperationExecutionStarted(reply);
-          expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 1)]);
+          expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 1)]);
         } finally {
           reply.complete();
         }
-        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 1, 0)]);
+        expect((await read(owner)).ownerSessionCounts).toEqual([count(owner, 0, 0)]);
       } finally {
         clearAgentRunContext("visible-followup");
         subagentRuns.delete(pause.runId);

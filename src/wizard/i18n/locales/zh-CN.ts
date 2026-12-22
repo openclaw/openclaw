@@ -302,7 +302,7 @@ export const zh_CN = {
       localGateway: "Gateway：在本地运行，仅供这台机器使用（token 认证）。",
       applyPrompt: "回复 **yes**，我就会为你完成这些设置。",
       security:
-        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/security",
+        "请注意：你的智能体将获得这台机器的实际访问权限 — https://docs.openclaw.ai/gateway/security",
       afterSetup:
         "完成后：输入 `talk to agent`，就在这里认识你的智能体。频道是可选的：如果想从其他服务聊天，可以使用 `connect discord`、`connect slack`、`connect telegram`、`connect whatsapp`（或用 `channels` 查看完整列表）。",
       setupModelNext:
@@ -532,7 +532,7 @@ export const zh_CN = {
         "在 Linux 容器中会隐藏仅支持 brew 的技能安装项，因为官方镜像不包含 Homebrew。",
       containerBrewManual: "请使用预装 Homebrew 的自定义镜像，或手动安装这些依赖。",
       containerInstallsTitle: "容器技能安装",
-      docsLine: "文档：https://docs.openclaw.ai/skills",
+      docsLine: "文档：https://docs.openclaw.ai/tools/skills",
       enterEnv: "输入 {env}",
       homebrewCommand: "显示 Homebrew 安装命令？",
       homebrewInstallTitle: "Homebrew 安装",
@@ -1231,7 +1231,7 @@ export const zh_CN = {
       containerSystemdUnavailable:
         "此容器内没有 systemd 用户服务。OpenClaw 只会跳过后台服务安装；请以前台方式运行 Gateway，或使用你的容器 supervisor。",
       securityReminder:
-        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/security",
+        "在你的电脑上运行 agent 存在风险，请加固设置：https://docs.openclaw.ai/gateway/security",
       secretRefAuthFailed: "无法解析用于设置认证的 {field} SecretRef。",
       skipHealthNextTime: "下次也可跳过此探测：{command}",
       skipControlUi: "跳过 Control UI/TUI 提示。",

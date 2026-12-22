@@ -1,10 +1,4 @@
 .agent-chat__composer-shell,
-.chat-session-rail__composer {
-  container-name: chat-composer;
-  container-type: inline-size;
-}
-
-.agent-chat__composer-shell,
 .new-session-page__blocked-submit.agent-chat__composer-status {
   width: calc(100% - var(--chat-composer-side-inset, 36px));
   max-width: var(--chat-thread-max-width, 48rem);
@@ -12,6 +6,8 @@
 }
 
 .agent-chat__composer-shell {
+  container-name: chat-composer;
+  container-type: inline-size;
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -1209,6 +1205,25 @@
     & .chat-controls__effort-trigger {
       padding-inline: 4px;
     }
+
+    & .agent-chat__input-btn--attach,
+    & .chat-controls__permission-trigger,
+    & .context-ring,
+    & .chat-controls__model-trigger,
+    & .chat-controls__effort-trigger,
+    & .chat-send-btn--voice,
+    & .chat-send-btn--stop,
+    & .chat-send-btn--send {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    & .agent-chat__composer-actions {
+      position: relative;
+      z-index: 0;
+    }
   }
 
   .agent-chat__input.agent-chat__input--mobile-toolbar .chat-controls__permission-trigger {
@@ -1216,25 +1231,6 @@
     min-width: var(--chat-composer-control-size);
     padding-inline: 0;
     border-radius: var(--radius-full);
-  }
-
-  .agent-chat__input--mobile-toolbar .agent-chat__input-btn--attach,
-  .agent-chat__input--mobile-toolbar .chat-controls__permission-trigger,
-  .agent-chat__input--mobile-toolbar .context-ring,
-  .agent-chat__input--mobile-toolbar .chat-controls__model-trigger,
-  .agent-chat__input--mobile-toolbar .chat-controls__effort-trigger,
-  .agent-chat__input--mobile-toolbar .chat-send-btn--voice,
-  .agent-chat__input--mobile-toolbar .chat-send-btn--stop,
-  .agent-chat__input--mobile-toolbar .chat-send-btn--send {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-  }
-
-  .agent-chat__input--mobile-toolbar .agent-chat__composer-actions {
-    position: relative;
-    z-index: 0;
   }
 
   @media (max-width: 768px),
@@ -1253,20 +1249,17 @@
       --chat-mobile-row-permission-stroke: var(--chat-composer-icon-stroke);
       --chat-mobile-row-icon-padding: 0px;
       --chat-mobile-row-muted-opacity: 1;
-      --chat-mobile-row-plus-target-size: 36px;
       --chat-mobile-row-chevron-size: var(--chat-composer-chevron-size);
-      --chat-mobile-row-chip-gap: 2px;
-      --chat-mobile-row-chip-padding-inline: 6px;
       --chat-mobile-row-action-padding: var(--chat-mobile-row-icon-padding);
       --chat-mobile-row-action-gap: 4px;
       --chat-mobile-row-stop-icon-size: 18px;
       --chat-composer-control-size: var(--chat-mobile-row-target-size);
       --chat-composer-chip-height: var(--chat-mobile-row-target-size);
-      --chat-composer-chip-gap: var(--chat-mobile-row-chip-gap);
-      --chat-composer-chip-padding-inline: var(--chat-mobile-row-chip-padding-inline);
+      --chat-composer-chip-gap: 2px;
+      --chat-composer-chip-padding-inline: 6px;
       --chat-composer-footer-icon-size: var(--chat-mobile-row-icon-size);
       --chat-composer-menu-icon: var(--chat-mobile-row-icon-size);
-      --chat-composer-send-size: var(--chat-mobile-row-plus-target-size);
+      --chat-composer-send-size: 36px;
 
       & .agent-chat__composer-footer {
         justify-content: space-between;

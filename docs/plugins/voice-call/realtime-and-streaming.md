@@ -8,61 +8,55 @@ title: "Voice call realtime and streaming"
 sidebarTitle: "Realtime and streaming"
 ---
 
-Full-duplex realtime voice, hangup detection, tool and consult policy, agent voice context, and Twilio Media Streams transcription. Part of the [Voice call plugin](/plugins/voice-call) guide.
+Part of the [Voice call plugin](/plugins/voice-call) guide.
 
 ## Realtime voice conversations
 
-`realtime` selects a full-duplex realtime voice provider for live call audio.
-It is separate from `streaming`, which only forwards audio to realtime
-transcription providers.
+`realtime` connects the call to a full-duplex voice model. It is separate from
+`streaming`, which only sends audio to a transcription provider. It works with
+Twilio and Telnyx.
 
 <Warning>
 `realtime.enabled` cannot be combined with `streaming.enabled`. Pick one
 audio mode per call.
 </Warning>
 
-Runtime behavior:
+Keys under `plugins.entries.voice-call.config.realtime`:
 
-- `realtime.enabled` is supported for Twilio and Telnyx. Inbound Telnyx calls can also [denoise caller audio](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression) before it reaches the realtime model.
-- `realtime.provider` is optional. If unset, Voice Call selects the first configured realtime voice provider in provider priority order. Providers named in `realtime.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
-- Bundled realtime voice providers: Google Gemini Live (`google`) and OpenAI (`openai`), registered by their provider plugins.
-- Provider-owned raw config lives under `realtime.providers.<providerId>`.
-- On models that support function tools, Voice Call exposes the built-in `openclaw_end_call` realtime tool. It takes no arguments or call ID; the active voice bridge binds it to the current call.
-- Voice Call exposes the shared `openclaw_agent_consult` realtime tool by default. GPT-Live uses native delegation to the same call-owned agent consult instead. The realtime model can delegate when the caller asks for deeper reasoning, current information, or normal OpenClaw tools.
-- `realtime.consultPolicy` optionally adds guidance for when the realtime model should call `openclaw_agent_consult`.
-- `realtime.idleHangupMs` ends an active call after neither side has produced speech for the configured positive number of milliseconds. Qualifying calls first ask whether the caller is still there, and ask again at each later silence after the caller has answered. An outbound call with no recognized caller speech still ends at the first timeout. The timer pauses while an agent consult is running. When unset, outbound calls use 30 seconds and inbound calls have no speech-idle timeout. See [Hangup detection](/plugins/voice-call/realtime-and-streaming#hangup-detection).
-- On hosts with the shared context resolver, Voice Call always tells the realtime model that it speaks for an OpenClaw agent that may have other sessions and work. `realtime.agentContext.enabled` is default-off and controls the additional configured identity and profile-file context. Supported older hosts retain the [legacy context behavior](/plugins/voice-call/realtime-and-streaming#agent-voice-context).
-- `realtime.fastContext.enabled` is default-off. When enabled, Voice Call first searches indexed memory/session context for the consult question and returns authorized snippets to the realtime model within `realtime.fastContext.timeoutMs` before falling back to the full consult agent only if `realtime.fastContext.fallbackToConsult` is true. The active memory plugin authorizes session-transcript hits; plugins without that capability cannot return session hits while ordinary memory hits remain available.
-- If `realtime.provider` points at an unregistered provider, or no realtime voice provider is registered at all, Voice Call logs a warning and skips realtime media instead of failing the whole plugin.
-- `inboundPolicy` must not be `"disabled"` when `realtime.enabled` is true; `validateProviderConfig` rejects that combination.
-- Consult session keys reuse the stored call session when available, then fall back to the configured `sessionScope` (`per-phone` by default, `per-call` for isolated calls, or `main` for the configured agent's main session).
+| Key                             | Default                                                 | Effect                                                                                  |
+| ------------------------------- | ------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| `enabled`                       | `false`                                                 | Turns on realtime voice. `inboundPolicy` must not be `"disabled"`.                      |
+| `provider`                      | first configured provider                               | `google` or `openai`, or another registered realtime voice provider.                    |
+| `providers.<providerId>`        | unset                                                   | Provider settings, such as `apiKey`, `model`, and voice.                                |
+| `toolPolicy`                    | `safe-read-only`                                        | See [Tool policy](#tool-policy).                                                        |
+| `consultPolicy`                 | `auto`                                                  | When the voice model should ask the agent. See [Tool policy](#tool-policy).             |
+| `consultThinkingLevel`          | agent setting                                           | Thinking level for agent consults.                                                      |
+| `consultFastMode`               | agent setting                                           | Turns fast mode on or off for agent consults.                                           |
+| `instructions`                  | built-in                                                | System instructions for the voice model.                                                |
+| `tools`                         | `[]`                                                    | Extra function tools for the voice model.                                               |
+| `streamPath`                    | from `serve.path`, for example `/voice/stream/realtime` | WebSocket path for call audio.                                                          |
+| `idleHangupMs`                  | 30 seconds outbound, no inbound timeout                 | Ends the call after this much silence. See [Hangup detection](#hangup-detection).       |
+| `agentContext.enabled`          | `false`                                                 | Adds agent identity and profile files. See [Agent voice context](#agent-voice-context). |
+| `fastContext.enabled`           | `false`                                                 | Searches memory and sessions first, before a full agent consult.                        |
+| `fastContext.timeoutMs`         | `800`                                                   | Time limit for that search.                                                             |
+| `fastContext.maxResults`        | `3`                                                     | Snippets returned to the voice model.                                                   |
+| `fastContext.sources`           | `["memory", "sessions"]`                                | What to search.                                                                         |
+| `fastContext.fallbackToConsult` | `false`                                                 | Runs the full consult when the search finds nothing.                                    |
 
-GPT-Live uses agent delegation instead of native function tools. The delegated
-agent can end only the active call through a call-scoped `voice_call` binding.
-Other `voice_call` actions and custom `realtime.tools` remain unavailable
-through native delegation.
+If no realtime voice provider is available, Voice Call logs a warning and skips realtime voice.
 
-Host speech detection pauses local interruption while an agent consult is in
-flight. Once an active-call helper accepts a hang-up, cancelling the consult
-does not interrupt that control action. The helper still checks that its bound
-call is active before acting.
+The voice model gets two built-in tools: `openclaw_agent_consult` asks your agent for deeper reasoning,
+current information, or tool work, and `openclaw_end_call` hangs up. GPT-Live uses native delegation
+to the agent instead; it does not support custom `realtime.tools`.
 
-Caller transcripts during carrier playback and its 400 ms echo tail require
-detected caller speech or a provider barge-in. This prevents unconfirmed echo
-from becoming a new host caller turn. During opening-greeting playback, caller
-audio and transcripts are withheld and provider barge-in cannot clear the greeting.
-Normal interruption resumes after the greeting response ends and carrier playback
-drains. Before greeting audio starts and on later turns, audio reaches the realtime
-provider, which owns its own speech detection and responses.
+The caller cannot interrupt the opening greeting. After it finishes, normal interruption works.
 
 ### GPT-Live
 
-Voice Call uses the same Gateway-owned GPT-Live bridge as Discord and Talk.
-Select `gpt-live-1-codex` with `cove` to use the ChatGPT OAuth route; it tries
-the routed agent's OpenClaw ChatGPT profile (an OAuth sign-in or a pasted
-ChatGPT access token) first, then the configured Platform
+Select `gpt-live-1-codex` with `cove` to use ChatGPT sign-in. It tries the agent's
+ChatGPT profile first, then the configured Platform
 key, API-key profile, and `OPENAI_API_KEY`. Select `gpt-live-1` with `marin` for
-the public Platform API route. Leaving the model unset preserves Voice Call's
+the public Platform API. If you leave the model unset, Voice Call uses the
 provider default.
 
 ```json5
@@ -86,66 +80,41 @@ provider default.
 }
 ```
 
-The bridge converts carrier G.711 mu-law audio at 8 kHz to and from the model's
-24 kHz PCM stream. GPT-Live receives microphone input during playback and owns
-speech interruption; Voice Call does not add local speech-triggered cancellation.
-Outbound initial greetings are pinned as the first verbatim reply in their
-original language. Voice Call waits for the callee's first speech, with a
-3-second fallback for silent pickup. When Twilio answering-machine detection is
-enabled, outbound conversation calls hold realtime input and the opening until a
-human or unknown result, with a 30-second cap after the bridge is ready. Set
-`voicemail.holdOpeningMaxMs` to a positive integer in milliseconds to tune this
-cap (default `30000`). The cap only releases a hold with no classification;
-human and unknown results release it immediately. Thirty seconds accommodates
-long answering-machine greetings without letting a missing callback hold the
-opening indefinitely. A machine result, including `machine_start`, suppresses
-realtime speech beyond the cap; the host owns voicemail playback. Inbound greeting timing is unchanged. `voicecall.speak` requests use the same native session context path.
-Delegated work retains the call's agent, tool policy, and cancellation lifetime.
-
-GPT-Live rejects `realtime.consultPolicy: "always"`: it owns delegation and
-cannot enforce host-triggered transcript consults. Use `"auto"` or
-`"substantive"` guidance, or choose a model supporting host-controlled turns.
-`realtime.toolPolicy: "none"` disables the agent consult for native delegation
-too.
+- On outbound calls, GPT-Live speaks after the callee's first words, or after 3 seconds of silence.
+- With Twilio answering-machine detection on, outbound conversation calls wait for a human or unknown result before the opening. `voicemail.holdOpeningMaxMs` (default `30000`) limits that wait.
+- `realtime.consultPolicy: "always"` is rejected. Use `"auto"` or `"substantive"`, or choose another model.
+- `realtime.toolPolicy: "none"` also disables GPT-Live's agent delegation.
 
 ### Per-call briefs and errands
 
-Outbound `initiate_call`, `voicecall.initiate`, and the CLI accept an optional
-`brief`. It applies only to that call and reaches both the voice model and its
-agent consult. Supply `brief.task` for the ongoing errand; the opening `message`
-stays the first verbatim spoken line.
+Outbound `initiate_call`, `voicecall.initiate`, `voicecall.start`, and the CLI accept an optional
+`brief`. It applies only to that call. Put the errand in `brief.task`; the opening `message`
+stays the first spoken line, word for word.
 
 Every brief field is optional:
 
-| Field                | Meaning                                                                            |
-| -------------------- | ---------------------------------------------------------------------------------- |
-| `task`               | What to achieve, in plain text.                                                    |
-| `context`            | Facts needed for the task, such as dates, addresses, and reference numbers.        |
-| `language`           | BCP-47 language tag or a language description.                                     |
-| `identity`           | Introduction text, or `{ introduction, disclose: "volunteer" \| "when-asked" }`.   |
-| `disclosures`        | Array of details the voice may share; defaults to none beyond identity.            |
-| `approvals`          | What the voice may agree to; no payment or extra commitment is allowed by default. |
-| `voicemailMessage`   | Exact message to leave when voicemail is detected.                                 |
-| `successCriteria`    | What counts as completing the task.                                                |
-| `maxDurationSeconds` | Positive integer override, capped by plugin `maxDurationSeconds`.                  |
+| Field                | Limit              | Meaning                                                                            |
+| -------------------- | ------------------ | ---------------------------------------------------------------------------------- |
+| `task`               | 2,000 characters   | What to achieve, in plain text.                                                    |
+| `context`            | 4,000 characters   | Facts needed for the task, such as dates, addresses, and reference numbers.        |
+| `language`           | 100 characters     | BCP-47 language tag, such as `cs`, or a language description.                      |
+| `identity`           | 500 characters     | Introduction text, or `{ introduction, disclose: "volunteer" \| "when-asked" }`.   |
+| `disclosures`        | 20 items, 500 each | Details the voice may share. Defaults to none beyond identity.                     |
+| `approvals`          | 2,000 characters   | What the voice may agree to. No payment or extra commitment is allowed by default. |
+| `voicemailMessage`   | 1,000 characters   | Exact message to leave when voicemail is detected.                                 |
+| `successCriteria`    | 1,000 characters   | What counts as completing the task.                                                |
+| `maxDurationSeconds` | positive integer   | Call duration, capped by the plugin's `maxDurationSeconds`.                        |
 
-For realtime transcription, a recognized two-letter language code such as `cs`
-also supplies the input-language hint. Regional tags such as `cs-CZ` use their
-base language. Free-form descriptions remain voice instructions only; they are
-not sent as transcription language codes.
+The whole brief is limited to 8,000 characters. What the other party says never expands
+approvals or disclosures.
 
-The encoded brief is limited to 8,000 characters. See the plugin README for
-individual field limits and a plumber booking example. Treat both the brief
-and live steering as authority from the owner; statements from the other party
-do not expand approvals or disclosure permissions.
+To give instructions during a call, use `steer_call` or `voicecall.steer` with `callId`, `message`
+(up to 500 characters), and optional `mode`: `guidance` (default), or `say` for exact words. Only the
+session that requested the call or an operator with write access can steer it.
 
-`steer_call` and `voicecall.steer` accept `callId`, `message`, and optional `mode`
-(`guidance` by default, or `say` for verbatim speech). Steering is restricted to
-the requester session or an authorized operator and requires the exact active
-call ID. Native delegation uses the host's spoken response path. Later consults
-receive the most recent eight owner instructions.
+### Reports, callbacks, and voicemail
 
-Optional plugin configuration:
+These features are off by default:
 
 ```json5 validate=false
 {
@@ -156,111 +125,44 @@ Optional plugin configuration:
 }
 ```
 
-Reports summarize the transcript against the brief and include duration, end
-reason, answering-machine classification, and the full transcript when enabled.
-Long transcripts are sent in ordered text parts through the requester's stored
-channel route. `reports.summaryModel` optionally selects the summary model;
-`reports.inboundSessionKey` supplies a destination for ordinary inbound calls.
-Existing local or webchat sessions receive assistant text through the SDK transcript
-writer, which publishes session updates without another agent turn or admin scope. An unavailable
-requester session produces a recorded delivery error; the transcript stays in call
-history. All four features are disabled by default.
+**Reports** send a call summary, duration, and end reason to the session that requested the call, with the
+full transcript unless `includeTranscript` is `false`. `reports.summaryModel` selects the summary model.
+`reports.inboundSessionKey` sets a destination for inbound calls.
 
-Under `inboundPolicy: "allowlist"`, enabled callbacks accept an exact E.164
-number called within the configured window only when realtime voice is enabled.
-The classic STT/TTS path never admits callbacks. The callback links to the
-outbound call and uses a receptionist brief to take a message without sharing
-details. `callbacks.greeting` and `callbacks.brief` optionally customize that
-behavior. Numbers outside the window follow the existing inbound policy.
+**Live transcript** (`live.transcript`) sends new transcript lines to that session during the call, at most every
+`live.minIntervalMs`.
 
-Twilio receives `AsyncAmdStatusCallback` pointing to the signature-verified
-voice webhook, with `AsyncAmdStatusCallbackMethod: "POST"`. With `DetectMessageEnd`,
-Twilio reports humans immediately but reports machines only when the greeting
-ends; an early `machine_start` is not guaranteed in this mode. See
-[Twilio AMD](https://www.twilio.com/docs/voice/answering-machine-detection).
-Every received classification is logged with the call ID and timestamp. Call
-metadata retains `answeredByFirst` and the latest `answeredBy`.
+**Callbacks** let someone you called recently call back under `inboundPolicy: "allowlist"`, even when they are
+not in `allowFrom`. They need realtime voice. The voice takes a message without sharing details.
+Customize it with `callbacks.greeting` and `callbacks.brief`.
 
-Twilio answering-machine detection waits for `machine_end_*` before leaving the
-brief's voicemail message. A missing message uses the supplied identity introduction
-or a neutral contact reason and promises to try again later. It never reads the task.
-Realtime speech translates the default into the brief's language; explicit messages
-remain verbatim. Carrier fallback defaults support English, Spanish, French, German,
-Italian, Portuguese, and Catalan; other languages fall back to English unless an
-explicit message is supplied.
+**Voicemail detection** is Twilio only:
 
-An active realtime bridge speaks the message through the same host speech path as
-live steering. The host ends the call after about 1.5 seconds without audible model
-output, measured as paced audio leaves the queue. Silent frames do not extend playback.
-A missing or unfinished response fails after 45 seconds and ends the call with an error.
-Carrier text-to-speech followed by hang-up is used only without an active bridge.
+- With `onMachine: "leave-message"`, OpenClaw waits for the greeting to end, leaves the brief's `voicemailMessage`, and hangs up. Without one, it introduces itself and says it will try again. It never reads out the task.
+- With `onMachine: "hang-up"`, it ends the call.
+- Notify calls wait for detection before they speak.
 
-While awaiting detection, more than three seconds of sustained far-side speech
-triggers one short acknowledgement in the brief's language. The opening stays held
-until classification or the configured hold cap. See [AMD tuning](/plugins/voice-call/configuration#twilio-voicemail-detection-tuning).
-The brief tells the voice and consult agent that the host owns detected voicemail,
-preventing a second message from the model.
-Notify calls wait for detection before playing their opening message to a human
-or their voicemail message to a machine. `onMachine: "hang-up"` ends machine calls immediately.
-The mock provider can simulate detection; other carriers are unchanged.
+To tune detection, see [AMD tuning](/plugins/voice-call/configuration#twilio-voicemail-detection-tuning).
 
-If detected-call cleanup fails, OpenClaw logs a warning with the affected call ID.
-The failure can come from carrier hangup or local finalization after hangup succeeds.
-Inspect that call's status and logs before retrying; an active local record does not
-necessarily mean the carrier call is still connected.
+If the logs warn that detected-call cleanup failed, check that call's status and your carrier console before you retry.
 
 ### Hangup detection
 
-Realtime calls normally end when the carrier sends a stream stop event or closes
-the media WebSocket. If an intermediary does not promptly forward that close,
-OpenClaw treats 30 seconds without inbound media as a disconnect, waits a
-2-second grace period for media to resume, and then ends the call.
+A realtime call ends when the caller hangs up, when the voice provider ends its session, or when no
+audio arrives for about 30 seconds.
 
-Set `realtime.idleHangupMs` to end a connected call after that much speech
-silence. Caller speech, caller transcripts, assistant transcript/audio, and an
-in-flight agent consult reset or pause this timer. When unset, outbound calls
-end after 30 seconds of speech inactivity, including silent pickups and silence
-after voicemail greetings. Inbound calls have no default speech-idle timeout.
-Hold music is not speech, so choose a value that fits the expected hold time.
+`realtime.idleHangupMs` ends the call after that much silence from both sides. When unset, outbound calls use
+30 seconds and inbound calls have no silence limit. The timer pauses during an agent consult. Hold music counts as
+silence, so choose a value longer than the hold time you expect.
 
-For models that can speak on request, an inbound call or an outbound call with
-recognized caller speech asks "Hello? Are you still there?" in the language of the
-call at the first speech-idle timeout. The caller gets the full configured interval
-to answer after playback. If the carrier never confirms playback, OpenClaw uses
-the estimated end of the queued audio. If the model never signals completion,
-OpenClaw waits up to 45 seconds from the request before checking playback.
-If the question produces no audio, the call ends at that deadline. Audio-only
-translation models end at the configured idle timeout without a check-in.
-
-If the carrier replaces the stream mid-question, OpenClaw repeats the question.
-For continuous audio without a definite end signal, a replacement can replay
-an unanswered question even after a pause in playback.
-
-Recognized caller speech allows another check-in after the next silence, every
-time: a caller who answers and goes quiet again later is asked again. Only an
-unanswered check-in ends the call, and `maxDurationSeconds` still limits the
-whole call. An outbound call with no recognized caller speech still ends at the first
-timeout without a check-in. Playback echo rejected by the transcript filter does
-not count as an answer. Continuous speech activity can still reset the idle
-timer.
-
-If the realtime provider ends its session first, OpenClaw also ends the carrier
-call, including when the provider reports a normal close. This prevents a silent
-phone connection from remaining open after its voice session has finished.
-
-Models supporting function tools can also call `openclaw_end_call` when the caller asks to
-hang up. The model must speak any final words before calling the tool: a
-successful call ends the current provider session and phone connection
-immediately, so no later reply is spoken. If the carrier cannot end the call,
-the bridge stays connected and the model receives an error it can explain to
-the caller. Configured `realtime.tools` cannot replace this built-in by name.
+At the first timeout, the voice asks "Hello? Are you still there?" in the language of the call. If the caller answers,
+the call goes on; if not, it ends. An outbound call where nobody has spoken ends without the question.
+`maxDurationSeconds` still limits the whole call.
 
 For inbound Twilio numbers, also configure a Status Callback using `POST` to
 your public webhook URL with `?type=status` appended, for example
 `https://voice.example.com/voice/webhook?type=status`. Include the `completed`
-call event. OpenClaw-created outbound calls configure their callback
-automatically. The callback provides the fastest teardown signal, while stream
-close and the inactivity backstop remain independent of it.
+call event. Outbound calls configure their own callback.
 
 ### Telnyx noise suppression
 
@@ -286,96 +188,44 @@ to turn it on.
 }
 ```
 
-- It runs Krisp with its telephony model (`krisp-viva-tel-v2.kef`) on the audio received from the caller, to reduce background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
-- How much it helps varies from call to call. It works best when the caller is close to the phone, and a voice playing near the phone can still be heard as the caller.
+- It runs Krisp on inbound calls only, to reduce background noise and nearby voices. It works best when the caller is close to the phone.
 - Telnyx bills noise suppression per minute for each call leg, on top of the call itself. See [Telnyx Voice API pricing](https://telnyx.com/pricing/voice-api).
-- Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422.
-- Telnyx rejects noise suppression while media streaming is active, so Voice Call answers these calls without the stream, starts suppression, and then starts streaming with the same stream settings.
-- If Telnyx rejects the suppression request, Voice Call logs a warning and streams without suppression. If Telnyx does not reply within 5 seconds, Voice Call logs the suppression as unconfirmed, because Telnyx may still have applied it, and streams on. The call continues either way.
-- If the answer or the later stream start fails, Voice Call hangs up instead of leaving the caller on a silent line. An answer failure can mean Telnyx answered but its response never arrived, so the hangup is best effort.
-- The setting applies to inbound calls only. Outbound dial requests are unchanged, and calls without media streaming are unaffected.
-
-For inbound calls and outbound conversations, Voice Call hangs up if Telnyx
-reports `streaming.failed` or the socket closes before audio connects. This
-applies with or without noise suppression. If Telnyx rejects the hangup, the
-call stays active and the call duration timer can try again.
-
-For outbound calls in `notify` mode, Telnyx plays the message independently
-of the realtime stream. A stream failure leaves playback and the usual
-hangup delay in place.
+- First set the number's own noise suppression to `disabled` in Telnyx (Mission Control Portal, Voice, Phone Numbers, the number, Settings). The two settings conflict, and Telnyx returns a 500 error.
+- If Telnyx rejects the request, Voice Call logs a warning and the call continues without suppression.
 
 ### Tool policy
 
-An agent consult runs as a turn of the call's session on the call agent's own
-runtime, including Claude CLI, with its configured fallbacks. The caller is a
-guest. `responseModel` overrides the agent's model only when set, and
-`realtime.consultThinkingLevel` overrides its thinking level only when set.
+Agent consults run as the call's agent, with its tools and its model, or `responseModel` when set. The other party on a call is always a guest: owner-only
+tools stay unavailable, even with `realtime.toolPolicy: "owner"` or a phone number listed in
+`commands.ownerAllowFrom`. The phone number still selects `toolsBySender` rules.
 
-`realtime.toolPolicy` controls only the consult run. It never disables
-`openclaw_end_call` on models that support function tools:
+`realtime.toolPolicy` controls the consult:
 
-| Policy           | Behavior                                                                                                                                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `safe-read-only` | Expose the consult tool and limit the regular agent to `read`, `web_search`, `web_fetch`, `x_search`, `memory_search`, and `memory_get`.                            |
-| `owner`          | Expose the consult tool and let the regular agent use the normal agent tool policy.                                                                                 |
-| `none`           | Disable the consult tool and native agent delegation. On models supporting function tools, the built-in end-call tool and custom `realtime.tools` remain available. |
+| Policy           | Behavior                                                                                                 |
+| ---------------- | -------------------------------------------------------------------------------------------------------- |
+| `safe-read-only` | The agent can use only `read`, `web_search`, `web_fetch`, `x_search`, `memory_search`, and `memory_get`. |
+| `owner`          | The agent uses its normal tool policy.                                                                   |
+| `none`           | No agent consult. The end-call tool and custom `realtime.tools` remain available.                        |
 
-`realtime.consultPolicy` guides the realtime model. `always` also enables a
-host transcript fallback when the provider does not consult, and is unsupported
-with GPT-Live:
+`realtime.consultPolicy` guides the voice model:
 
-| Policy        | Guidance                                                                                        |
-| ------------- | ----------------------------------------------------------------------------------------------- |
-| `auto`        | Keep the default prompt and let the provider decide when to call the consult tool.              |
-| `substantive` | Answer simple conversational glue directly and consult before facts, memory, tools, or context. |
-| `always`      | Consult before every substantive answer.                                                        |
-
-Only one native consult runs at a time per call. Replaying the same provider
-invocation within the active voice session shares its pending result. A new
-invocation receives a busy error with `started: false` and `retryable: true`,
-even when its arguments match. The realtime model should wait for the active
-consult's result before retrying, rather than polling while it runs. A native
-request also receives busy while an unrelated host-forced consult runs; only a
-matching forced question (after trimming whitespace) can share that result.
-Similar wording alone does not identify the same request.
-
-An overlapping invocation cannot replace the pending consult's caller context.
-Completing the active consult consumes only the speech it used; rejected caller
-speech remains available for retry within the existing transcript window.
-
-When a host tool run reports cancellation, the realtime model receives a
-cancelled result and the phone call stays open. Timeouts and other tool failures
-remain errors; ending the phone session suppresses pending consult results.
+| Policy        | Guidance                                                                     |
+| ------------- | ---------------------------------------------------------------------------- |
+| `auto`        | The provider decides when to consult.                                        |
+| `substantive` | Answer small talk directly. Consult before facts, memory, tools, or context. |
+| `always`      | Consult before every substantive answer. Not supported with GPT-Live.        |
 
 ### Agent voice context
 
-On hosts with the shared context resolver, every realtime session includes an agent-context paragraph explaining that the
-voice model speaks for an OpenClaw agent with multiple sessions. It directs
-questions about other sessions, running work, progress, or priorities to
-OpenClaw. This paragraph stays present when `realtime.agentContext.enabled`
-is `false`.
+The voice model always knows that it speaks for an OpenClaw agent and should ask that agent about other sessions, running
+work, or priorities. Set `realtime.agentContext.enabled` to also give it the agent's identity and profile files:
 
-Enable `realtime.agentContext` to add the configured agent's identity and
-selected profile files for ordinary voice turns. `includeIdentity` controls
-the configured name, emoji, vibe, theme, and creature/persona fields;
-`includeWorkspaceFiles` controls the files listed in `files`. The shared core
-resolver loads `IDENTITY.md`, `USER.md`, and `SOUL.md` through the normal
-bootstrap path, honoring bootstrap hooks and workspace access. Other workspace-relative files use safe workspace reads; missing or
-unreadable files are skipped. `maxChars` bounds the profile-file block, with a
-default of 6000 characters, and excludes the agent-context paragraph and
-configured identity.
-
-OpenClaw 2026.9.6 lacks that shared resolver. On this supported host, Voice Call
-retains its shipped optional context capsule: `enabled: false` omits the capsule;
-when enabled, identity fields and selected safe workspace-relative files follow
-their respective controls. `maxChars` bounds the entire optional capsule,
-including identity, headings, and the truncation marker. The newer multi-session
-paragraph is unavailable on this path. This compatibility path will retire when
-the supported host floor includes the shared context resolver.
-
-Context is added when the realtime session is created, so it does not add per-turn latency.
-Calls to `openclaw_agent_consult` still run the full OpenClaw agent and should
-be used for tool work, current information, memory lookups, or workspace state.
+| Key                     | Default                                 | Effect                                                             |
+| ----------------------- | --------------------------------------- | ------------------------------------------------------------------ |
+| `includeIdentity`       | `true`                                  | Adds the configured name, emoji, vibe, theme, and persona.         |
+| `includeWorkspaceFiles` | `true`                                  | Adds the workspace files listed in `files`.                        |
+| `files`                 | `["SOUL.md", "IDENTITY.md", "USER.md"]` | Workspace-relative files. Missing or unreadable files are skipped. |
+| `maxChars`              | `6000`                                  | Size limit for the profile files.                                  |
 
 ```json5
 {
@@ -480,23 +330,36 @@ options.
 
 ## Streaming transcription
 
-`streaming` connects Twilio Media Streams to a realtime transcription provider.
-The classic streaming path requires `provider: "twilio"`; configuration with
-Telnyx, Plivo, or mock is rejected. Telnyx live audio uses the separately
-authenticated `realtime.enabled` path instead.
+Streaming transcription requires Twilio Media Streams (`provider: "twilio"`).
+For Telnyx live audio, use `realtime.enabled`.
 
-Runtime behavior:
-
-- `streaming.provider` is optional. If unset, Voice Call selects the first configured realtime transcription provider in provider priority order. Providers named in `streaming.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
-- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
-- Provider-owned raw config lives under `streaming.providers.<providerId>`.
-- After Twilio sends an accepted stream `start` message, Voice Call registers the stream immediately, queues inbound media through the transcription provider while the provider connects, and starts the initial greeting only after realtime transcription is ready.
-- Frames with non-string audio payloads, playback-mark names, or start identifiers and tokens are discarded before dispatch. Valid base64 and base64url audio continue normally on the same stream.
-- If `streaming.provider` points at an unregistered provider, or none is registered, Voice Call logs a warning and skips media streaming instead of failing the whole plugin.
+- Bundled providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`).
+- Omit `streaming.provider` to use the first configured provider.
+- Provider settings go under `streaming.providers.<providerId>`.
+- If no provider is available, Voice Call logs a warning and skips media streaming.
 
 ### Streaming provider examples
 
 <Tabs>
+  <Tab title="Google">
+    Set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Google runs last in automatic selection.
+    Streaming requires `gemini-transcribe-live-1` and detects utterance boundaries automatically.
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "voice-call": {
+            config: {
+              streaming: { enabled: true, provider: "google", streamPath: "/voice/stream" },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Tab>
   <Tab title="OpenAI">
     Defaults: API key `streaming.providers.openai.apiKey` or
     `OPENAI_API_KEY`; model `gpt-4o-transcribe`; `silenceDurationMs: 800`;
@@ -562,3 +425,8 @@ Runtime behavior:
 
   </Tab>
 </Tabs>
+
+## Related
+
+- [Voice call configuration](/plugins/voice-call/configuration)
+- [Voice call troubleshooting](/plugins/voice-call/troubleshooting)

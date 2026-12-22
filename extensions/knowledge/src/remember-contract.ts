@@ -3,7 +3,8 @@ import { text, id, Envelope, Evidence } from "./model.js";
 import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
-const REMEMBER_ITEMS_MAX = 20;
+export const REMEMBER_ATTRIBUTION_MAX_CHARS = 1000;
+export const REMEMBER_ITEMS_MAX = 20;
 
 const excerptGuidance =
   "Copy one continuous passage directly from the source, preserving capitalization.";
@@ -62,7 +63,7 @@ const documentLines = Type.Required(Type.Pick(Evidence, ["start_line", "end_line
 const attribution = Type.Union([
   Type.String({
     minLength: 1,
-    maxLength: 1000,
+    maxLength: REMEMBER_ATTRIBUTION_MAX_CHARS,
     description: "Speaker of the quoted user message.",
   }),
   Type.Object(

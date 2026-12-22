@@ -15,6 +15,11 @@ import type { ResourceLoader } from "./resource-loader.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsManager } from "./settings-manager.js";
 
+// Cold checkpoints read the deferred tool catalog the active transport will declare.
+export const agentSessionDeferredToolNames: unique symbol = Symbol(
+  "openclaw.agent-session.deferred-tool-names",
+);
+
 export const agentSessionRunWarmCompaction: unique symbol = Symbol(
   "openclaw.agent-session.run-warm-compaction",
 );

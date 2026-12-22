@@ -270,7 +270,7 @@ export function expectPalettePromptMode(palette: CommandPalette) {
   expect(input.hasAttribute("aria-activedescendant")).toBe(false);
   expect(input.closest("[inert]")).toBeNull();
   for (const searchElement of palette.querySelectorAll(
-    ".cmd-palette__filters, .cmd-palette__results, .cmd-palette__source-error, .cmd-palette__empty, .cmd-palette__no-results",
+    ".cmd-palette__filters, .cmd-palette__results, .cmd-palette__source-error, .cmd-palette__no-results",
   )) {
     expect(searchElement.closest('[inert][aria-hidden="true"]')).toBe(searchPanel);
   }

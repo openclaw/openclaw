@@ -1,6 +1,21 @@
 import { expect, it } from "vitest";
 import * as claude from "./anthropic.js";
 
+it.each([
+  ["haiku", claude.resolveClaudeHaiku55ModelIdentity],
+  ["sonnet", claude.resolveClaudeSonnet55ModelIdentity],
+  ["opus", claude.resolveClaudeOpus55ModelIdentity],
+] as const)("resolves only bounded 5.5 releases for %s", (family, resolve) => {
+  const id = `claude-${family}-5-5`;
+  expect(resolve({ id: family })).toBe(family === "haiku" ? id : undefined);
+  expect(resolve({ id: `${family}-5.5` })).toBe(id);
+  expect(resolve({ id: `anthropic/${id}-20260101` })).toBe(`${id}-20260101`);
+  expect(resolve({ id: `${id}0` })).toBeUndefined();
+  expect(resolve({ id: `${id}x` })).toBeUndefined();
+  const other = family === "opus" ? "sonnet" : "opus";
+  expect(resolve({ id: `claude-${other}-5-5` })).toBeUndefined();
+});
+
 it.each(["opus", "anthropic/claude-opus-4.8"])("supports in-history instructions for %s", (id) => {
   expect(claude.supportsClaudeInHistorySystemMessages({ id })).toBe(true);
   expect(
@@ -66,8 +81,31 @@ it.each([
   expect(claude.requiresClaudeDefaultSampling({ id })).toBe(expected.sampling);
 });
 
-it("resolves the Haiku 5.5 alias", () => {
-  expect(claude.resolveClaudeHaiku55ModelIdentity({ id: "haiku-5.5" })).toBe("claude-haiku-5-5");
+it.each([
+  "opus",
+  "anthropic/sonnet",
+  "opus-5.6",
+  "sonnet-5-6",
+  "global.anthropic.claude-opus-5-6",
+  "anthropic/claude-sonnet-5.6",
+])("uses the five always-on efforts for %s and its deployments", (id) => {
+  for (const ref of [{ id }, { id: "deployment", params: { canonicalModelId: id } }]) {
+    const profile = claude.resolveClaudeMessagesThinkingProfile(ref);
+    expect(profile?.levels.map((level) => level.id)).toEqual([
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+    expect(profile?.defaultLevel).toBe("medium");
+    expect(claude.requiresClaudeMandatoryAdaptiveThinking(ref)).toBe(true);
+    expect(claude.requiresClaudeBetweenToolsThinking(ref)).toBe(false);
+    expect(claude.supportsClaudeFastMode(ref)).toBe(false);
+    expect(claude.bindsClaudeThinkingPrefix(ref)).toBe(true);
+    expect(claude.rejectsClaudeAssistantPrefill(ref)).toBe(true);
+    expect(claude.requiresClaudeDefaultSampling(ref)).toBe(true);
+  }
 });
 
 it("keeps the Sonnet 5 family identity", () => {

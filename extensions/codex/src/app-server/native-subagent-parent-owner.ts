@@ -369,7 +369,7 @@ export async function registerNativeSubagentParent(
         }
         if (current.owners.size === 0) {
           current.turnIds.clear();
-          current.deliveryReceipts = new CodexNativeSubagentDeliveryReceipts();
+          current.deliveryReceipts = current.deliveryReceipts.retainUnresolved();
         }
         if (![...current.owners.values()].some((candidate) => !candidate.turnId)) {
           current.completedModelTurnsBeforeBinding = undefined;

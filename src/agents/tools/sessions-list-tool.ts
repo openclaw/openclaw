@@ -194,8 +194,9 @@ export function createSessionsListTool(opts?: {
         : readToolStringParam(params, "agentId");
       const search = readToolStringParam(params, "search");
       const archived = params.archived === "all" ? "all" : params.archived === true;
-      const relationship = readToolStringParam(params, "relationship", {
-        required: params.relationship !== undefined,
+      const profileParams = opts?.sessionReadAgentOnly ? {} : params;
+      const relationship = readToolStringParam(profileParams, "relationship", {
+        required: profileParams.relationship !== undefined,
       });
       if (relationship && !["owned", "created", "involving"].includes(relationship)) {
         throw new Error("relationship must be owned, created, or involving");
@@ -208,11 +209,11 @@ export function createSessionsListTool(opts?: {
           "relationship requires an authenticated requesting user; use an explicit ownerId or creatorId instead",
         );
       }
-      const ownerId = readToolStringParam(params, "ownerId", {
-        required: params.ownerId !== undefined,
+      const ownerId = readToolStringParam(profileParams, "ownerId", {
+        required: profileParams.ownerId !== undefined,
       });
-      const creatorId = readToolStringParam(params, "creatorId", {
-        required: params.creatorId !== undefined,
+      const creatorId = readToolStringParam(profileParams, "creatorId", {
+        required: profileParams.creatorId !== undefined,
       });
       const projectId = readToolStringParam(params, "projectId", {
         required: params.projectId !== undefined,

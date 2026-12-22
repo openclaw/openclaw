@@ -81,7 +81,7 @@ export function createAuditEventWriter(options: {
   let batchTimer: ReturnType<typeof setTimeout> | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let retryAttempt = 0;
-  let retryDelayMs = 0;
+  let retryStartedAt: number | undefined;
   let retryReported = false;
   let unknownBatch: { size: number; attempts: number } | undefined;
   let resolveReady!: () => void;
@@ -136,7 +136,7 @@ export function createAuditEventWriter(options: {
   };
   const resetRetry = () => {
     retryAttempt = 0;
-    retryDelayMs = 0;
+    retryStartedAt = undefined;
     retryReported = false;
   };
   const reportMaintenance = async (): Promise<AuditMaintenanceAttempt> => {
@@ -240,14 +240,15 @@ export function createAuditEventWriter(options: {
       }
     }
   };
-  const scheduleRetry = () => {
+  const scheduleRetry = (attemptStartedAt: number) => {
     recordAuditHealthAttempt("retrySchedules");
     const delayMs = Math.min(
       AUDIT_RETRY_MAX_DELAY_MS,
       AUDIT_RETRY_DELAY_MS * 2 ** Math.min(6, retryAttempt - 1),
     );
-    retryDelayMs += delayMs;
-    if (!retryReported && retryDelayMs >= AUDIT_RETRY_REPORT_MS) {
+    // Count the worker round trips as well as the wait until the next attempt.
+    retryStartedAt ??= attemptStartedAt;
+    if (!retryReported && performance.now() - retryStartedAt + delayMs >= AUDIT_RETRY_REPORT_MS) {
       retryReported = true;
       reportContention("audit event persistence delayed by worker retries");
     }
@@ -266,6 +267,7 @@ export function createAuditEventWriter(options: {
     }
     draining = true;
     let retry = false;
+    let attemptStartedAt = performance.now();
     try {
       if (maintenancePending) {
         maintenancePending = false;
@@ -277,6 +279,7 @@ export function createAuditEventWriter(options: {
           return;
         }
         resetRetry();
+        attemptStartedAt = performance.now();
       }
       if (shutdownExpired) {
         return;
@@ -331,7 +334,7 @@ export function createAuditEventWriter(options: {
       if (shutdownExpired) {
         finishStop();
       } else if (retry) {
-        scheduleRetry();
+        scheduleRetry(attemptStartedAt);
       } else if (queue.length > 0 || maintenancePending) {
         const coalesce =
           !stopped &&

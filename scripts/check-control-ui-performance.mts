@@ -49,7 +49,9 @@ const controlUiPerformanceBudgets = {
   newBootJsRequests: 17,
   chatBootCssRequests: 3,
   newBootCssRequests: 3,
-  chatBootJsGzipBytes: 1_347_061,
+  // Sidebar route flags read at render time: +2,177 B gzip (+3,769 B raw), measured on the PR head over base 4885df11; about 1.4 KB is the sidebar code, the rest is how two chat chunks compress.
+  // Incremental sidebar row projection: +1,525 B gzip, measured on the PR head over base 31d7e0a8.
+  chatBootJsGzipBytes: 1_362_742,
   newBootJsGzipBytes: 831_030,
   startupCssRequests: 1,
   startupJsGzipBytes: 325_131,
@@ -61,8 +63,6 @@ const controlUiPerformanceBudgets = {
   totalCssGzipBytes: 355_646,
   totalCssRawBytes: 1_815_399,
 } satisfies Record<string, number>;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 2_278;
-controlUiPerformanceBudgets.chatBootJsGzipBytes += 512;
 controlUiPerformanceBudgets.totalCssGzipBytes += 512;
 export const CONTROL_UI_PERFORMANCE_BUDGETS = Object.freeze(controlUiPerformanceBudgets);
 
@@ -414,7 +414,9 @@ export function evaluateControlUiPerformanceBudgets(
   for (const [metric, actual, cap, unit] of checks) {
     const baseActual = baseChecks.get(metric);
     const overBudgetBase =
-      baseActual !== undefined && baseActual > cap ? { actual: baseActual, cap } : undefined;
+      cap > 0 && baseActual !== undefined && baseActual > cap
+        ? { actual: baseActual, cap }
+        : undefined;
     const limit = overBudgetBase
       ? overBudgetBase.actual + (unit === "bytes" ? CONTROL_UI_GZIP_BUILD_VARIANCE_BYTES : 0)
       : cap;

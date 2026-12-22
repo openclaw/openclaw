@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { createDispatchEnvironmentFixtures } from "./placement-dispatch-test-fixtures.js";
-import { createRemoteExecPlacementSandbox } from "./placement-sandbox.js";
+import { createPlacementSandbox } from "./placement-sandbox.js";
 import { activePlacement } from "./placement-suite.test-support.js";
 import type { WorkerEnvironmentService } from "./service.js";
 
@@ -44,13 +44,15 @@ function nodeEnvironment() {
 }
 
 function sandboxFor(
-  environments: Parameters<typeof createRemoteExecPlacementSandbox>[0]["environments"],
+  environments: Parameters<typeof createPlacementSandbox>[0]["environments"],
   placement = remoteExecPlacement(),
+  nativeTools?: true,
 ) {
-  return createRemoteExecPlacementSandbox({
+  return createPlacementSandbox({
     environments,
     placement,
     workspaceDir: "/local/managed-worktree",
+    ...(nativeTools ? { nativeTools } : {}),
   });
 }
 
@@ -110,6 +112,66 @@ it.each([
     expect(resolveSshIdentity).not.toHaveBeenCalled();
   },
 );
+
+it("keeps the identity-only device sandbox for plugin harnesses", async () => {
+  const sandbox = await sandboxFor({ get: () => nodeEnvironment() });
+
+  expect(sandbox).toMatchObject({
+    placementExecutionMode: "remote-exec",
+    backendId: "node",
+    placementNodeId: "paired-node-1",
+  });
+  expect(sandbox.backend).toBeUndefined();
+  expect(sandbox.fsBridge).toBeUndefined();
+  expect(sandbox.tools.allow).toContain("exec");
+});
+
+it("attaches the node sandbox backend and filesystem bridge for native OpenClaw tools", async () => {
+  const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
+
+  const sandbox = await sandboxFor(
+    { get: () => nodeEnvironment(), openNodeSandboxProcess },
+    remoteExecPlacement(),
+    true,
+  );
+
+  expect(sandbox).toMatchObject({
+    placementExecutionMode: "remote-exec",
+    backendId: "node",
+    placementNodeId: "paired-node-1",
+    runtimeId: "remote-exec:worker:environment-1:7:11",
+    containerWorkdir: remoteWorkspaceDir,
+    backend: { id: "node", configLabel: "paired-node-1", workdirRoots: [remoteWorkspaceDir] },
+  });
+  expect(sandbox.tools).toEqual({});
+  expect(sandbox.fsBridge).toBeDefined();
+  expect(openNodeSandboxProcess).not.toHaveBeenCalled();
+});
+
+it("refuses worker-local inference only for the native OpenClaw node sandbox", async () => {
+  const environment = {
+    ...nodeEnvironment(),
+    profileSnapshot: { settings: { device: "paired-node-1", inference: "worker" } },
+  };
+  const openNodeSandboxProcess = vi.fn<WorkerEnvironmentService["openNodeSandboxProcess"]>();
+
+  await expect(sandboxFor({ get: () => environment })).resolves.toMatchObject({
+    backendId: "node",
+  });
+  await expect(
+    sandboxFor({ get: () => environment, openNodeSandboxProcess }, remoteExecPlacement(), true),
+  ).rejects.toThrow("dispatch the session to another cloud device or run it on the Gateway");
+  await expect(
+    createPlacementSandbox({
+      config: { cloudWorkers: { requiredProfile: environment.profileId } },
+      environments: { get: () => environment, openNodeSandboxProcess },
+      placement: remoteExecPlacement(),
+      workspaceDir: "/local/managed-worktree",
+      nativeTools: true,
+    }),
+  ).rejects.toThrow(`After an operator switches required profile "${environment.profileId}"`);
+  expect(openNodeSandboxProcess).not.toHaveBeenCalled();
+});
 
 it.each([
   { label: "POSIX root", workspaceDir: "/" },

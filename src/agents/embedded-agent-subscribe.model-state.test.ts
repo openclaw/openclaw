@@ -14,6 +14,7 @@ import { runAgentLoop, type AgentEvent } from "../plugin-sdk/agent-core.js";
 import { createEmbeddedRunContextRecoveryState } from "./embedded-agent-runner/run/context-recovery-state.js";
 import { createEmbeddedRunFailoverRetryController } from "./embedded-agent-runner/run/failover-retry-controller.js";
 import { createSubscribedSessionHarness as subscribe } from "./embedded-agent-subscribe.e2e-harness.js";
+import { createEnteredGate } from "./entered-gate.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import { recordSessionModelUsage } from "./sessions/session-model-usage.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
@@ -281,16 +282,14 @@ it.each(["error", "stop"] as const)(
 );
 
 it("accounts queued message_end delivery across a retry", async () => {
-  const deliveryStarted = createDeferred();
-  const releaseDelivery = createDeferred();
+  const deliveryGate = createEnteredGate();
   const secondCompleted = createDeferred();
   const admittedUsage: HistoryUsage[] = [];
   const onAgentEvent = vi.fn();
   const onModelUsage = vi.fn();
   const onBlockReplyFlush = vi.fn();
   const onBlockReply = vi.fn().mockImplementationOnce(() => {
-    deliveryStarted.resolve();
-    return releaseDelivery.promise;
+    return deliveryGate.hold();
   });
   const harness = createSubscribedSessionHarness({
     runId: "queued-usage-message_end",
@@ -333,7 +332,7 @@ it("accounts queued message_end delivery across a retry", async () => {
     },
   );
   try {
-    await Promise.race([deliveryStarted.promise, running]);
+    await Promise.race([deliveryGate.entered, running]);
     await Promise.race([secondCompleted.promise, running]);
     expect(onBlockReply).toHaveBeenCalledOnce();
     expect(onBlockReplyFlush).not.toHaveBeenCalled();
@@ -355,7 +354,7 @@ it("accounts queued message_end delivery across a retry", async () => {
       { stream: "usage", data: { outputTokens: 20 } },
     ]);
   } finally {
-    releaseDelivery.resolve();
+    deliveryGate.release();
     await running.finally(() => subscription.unsubscribe());
   }
   expect(onBlockReply).toHaveBeenCalledTimes(2);

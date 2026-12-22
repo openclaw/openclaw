@@ -35,13 +35,17 @@ import {
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
 import {
+  ACTIVITY_TIME_FILTERS,
   activityRowIdentity,
   defaultTimeFilter,
   projectSessionActivity,
   type SessionActivityFilters,
+  timeFilterDays,
 } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
+
+const ACTIVITY_SEARCH_DEBOUNCE_MS = 200;
 
 type SessionActivityViewProps = {
   filters: SessionActivityFilters;
@@ -213,14 +217,16 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? [{ key: "running", sessions: [] }, ...list().days]
       : list().days,
   );
-  const shownCount = createMemo(() =>
-    list().days.reduce(
-      (count, day) =>
-        count +
-        day.sessions.filter((row) => !props.runningExtras?.has(activityRowIdentity(row))).length,
-      0,
-    ),
-  );
+  const shownCount = createMemo(() => {
+    const extras = props.runningExtras;
+    let count = 0;
+    for (const { sessions } of list().days) {
+      count += extras?.size
+        ? sessions.filter((row) => !extras.has(activityRowIdentity(row))).length
+        : sessions.length;
+    }
+    return count;
+  });
   const onlineById = createMemo(
     () =>
       new Map(
@@ -255,8 +261,26 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       return online ? Object.assign({}, person, online, { count: person.count }) : person;
     }),
   );
+  let pendingSearch: { query: string; scope: string } | undefined;
+  const searchTimer = createTimeout(() => {
+    if (pendingSearch?.scope === scope()) {
+      changeFilters({});
+    }
+    pendingSearch = undefined;
+  }, ACTIVITY_SEARCH_DEBOUNCE_MS);
   function changeFilters(changes: Partial<SessionActivityFilters>) {
-    props.onFiltersChange({ ...props.filters, query: props.searchInputValue, ...changes });
+    const query = pendingSearch?.scope === scope() ? pendingSearch.query : props.searchInputValue;
+    pendingSearch = undefined;
+    searchTimer.cancel();
+    props.onFiltersChange({ ...props.filters, query, ...changes });
+  }
+  function changeSearch(query: string) {
+    if (!query) {
+      changeFilters({ query });
+      return;
+    }
+    pendingSearch = { query, scope: scope() };
+    searchTimer.schedule();
   }
   function selectTime(time: SessionActivityFilters["time"]) {
     changeFilters({ time });
@@ -291,7 +315,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       class="activity-feed__search"
       label={label()}
       value={props.searchInputValue}
-      onInput={(query) => changeFilters({ query })}
+      onInput={changeSearch}
     />
   );
   const feedbackRegion = () => (
@@ -372,7 +396,14 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         </For>
       ) : props.recentPending ? undefined : (
         <section class="activity-feed__empty" role="status">
-          {t("activityFeed.noSessions")}
+          {props.filters.query.trim() || props.filters.personId
+            ? t("activityFeed.noSessions")
+            : t(
+                props.filters.time === ACTIVITY_TIME_FILTERS.at(-1)
+                  ? "activityFeed.noSessionsInLongestPeriod"
+                  : "activityFeed.noSessionsInPeriod",
+                { days: String(timeFilterDays(props.filters.time)) },
+              )}
         </section>
       )}
       <Show when={props.recentPending}>{renderActivityLoading()}</Show>

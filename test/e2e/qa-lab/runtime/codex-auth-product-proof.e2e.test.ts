@@ -347,6 +347,17 @@ describe("Codex auth product proof", () => {
     { timeout: 180_000 },
     async ({ signal }) => {
       instance = await createAuthGateway();
+      const sessionKey = "hook:qa-codex-auth";
+      const config: OpenClawConfig = JSON.parse(await fs.readFile(instance.configPath, "utf8"));
+      await instance.state.writeConfig({
+        ...config,
+        hooks: {
+          ...config.hooks,
+          allowRequestSessionKey: true,
+          defaultSessionKey: sessionKey,
+          allowedSessionKeyPrefixes: [sessionKey],
+        },
+      });
 
       const requestLog = instance.state.path("codex-auth-app-server.jsonl");
       instance.env.OPENCLAW_QA_CODEX_AUTH_APP_SERVER_LOG = requestLog;
@@ -363,6 +374,8 @@ describe("Codex auth product proof", () => {
         {
           message: `Reply with ${PRODUCT_OUTPUT}.`,
           name: "Codex auth product proof",
+          sessionMode: "persistent",
+          sessionKey,
           deliver: false,
         },
         { Authorization: `Bearer ${instance.hookToken}` },
@@ -379,7 +392,8 @@ describe("Codex auth product proof", () => {
 
       await waitForRequest(appServerLog, requestLog, "turn/start", signal);
       expectRequestOrder(appServerLog.read(), "thread/start", "turn/start");
-      await waitForAssistantHistory(instance, PRODUCT_OUTPUT);
+      const reply = await waitForAssistantHistory(instance, PRODUCT_OUTPUT);
+      expect(reply.sessionKey).toBe(`agent:main:${sessionKey}`);
 
       const usageRequestLog = instance.state.path("codex-auth-usage-app-server.jsonl");
       const usageLog = createJsonlRequestTailer<AppServerLogEntry>(usageRequestLog);

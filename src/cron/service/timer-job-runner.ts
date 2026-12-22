@@ -40,6 +40,7 @@ import {
   type CronCoreRunOutcome,
   type CronRunProgress,
   resolveInterruptedRunProgress,
+  settledRestartSessionId,
   withPrimaryWebhookInterruption,
   withPrimaryWebhookTrace,
 } from "./timer-job-runner.interruption.js";
@@ -239,6 +240,8 @@ async function executeJobCoreWithTimeoutUnfinalized(
 ): Promise<CronCoreRunOutcome> {
   const runAbortController = new AbortController();
   const progress: CronRunProgress = {};
+  let hadPotentialSideEffects = false;
+  let reportEffect: (() => void) | undefined;
   let committedReminder: CronCoreRunOutcome | undefined;
   let commandSettlement: Promise<CronCoreRunOutcome> | undefined;
   const assertRunCurrent = async () => {
@@ -351,12 +354,13 @@ async function executeJobCoreWithTimeoutUnfinalized(
     onCancel: () => operatorCancellation.resolve(operatorCancellationMarker),
   });
   const jobTimeoutMs = resolveCronJobTimeoutMs(job);
-  const onIdleSourceAbort = () => {
+  const cancelRun = (reason: unknown) => {
     if (!runAbortController.signal.aborted) {
-      runAbortController.abort(opts?.idleAdmission?.signal.reason);
+      runAbortController.abort(reason);
       operatorCancellation.resolve(operatorCancellationMarker);
     }
   };
+  const onIdleSourceAbort = () => cancelRun(opts?.idleAdmission?.signal.reason);
   try {
     opts?.idleAdmission?.signal.addEventListener("abort", onIdleSourceAbort, { once: true });
     if (opts?.idleAdmission?.signal.aborted) {
@@ -423,6 +427,11 @@ async function executeJobCoreWithTimeoutUnfinalized(
       streamScheduleKey: opts?.streamScheduleKey,
       streamSourceIdentity: opts?.streamSourceIdentity,
       onExecutionStarted: trackExecution ? noteRunnerStarted : undefined,
+      onSessionAbort: cancelRun,
+      onPotentialSideEffects: () => {
+        hadPotentialSideEffects = true;
+        reportEffect?.();
+      },
       onExecutionPhase: trackExecution ? (watchdog?.notePhase ?? accumulateExecution) : undefined,
       onLaneWait: watchdog && deferTimeoutUntilExecutionStart ? noteLaneState : undefined,
       onReplyCommitted:
@@ -482,26 +491,56 @@ async function executeJobCoreWithTimeoutUnfinalized(
         );
       }
     });
+    let executionPending = true;
+    const executionSettlement = runPromise.then(
+      (result) => {
+        executionPending = false;
+        hadPotentialSideEffects ||= result.hadPotentialSideEffects === true;
+        return {
+          hadPotentialSideEffects,
+          usage: result.usage,
+          sessionId: result.sessionId,
+          sessionKey: result.sessionKey,
+        };
+      },
+      () => {
+        executionPending = false;
+        return { hadPotentialSideEffects };
+      },
+    );
     try {
       const first = await Promise.race([runPromise, timeout.promise, operatorCancellation.promise]);
-      if (first === operatorCancellationMarker) {
-        return {
-          ...(await createInterruptionOutcome(
-            "cancelled",
+      const cancelled = first === operatorCancellationMarker;
+      const completed = !cancelled && "status" in first;
+      const result = completed
+        ? first
+        : await createInterruptionOutcome(
+            cancelled ? "cancelled" : first,
             watchdog?.activeExecution() ?? untimedExecution,
-          )),
-          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
-          executionSettlement: runPromise,
-        };
-      }
-      const result =
-        "status" in first
-          ? first
-          : {
-              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-              executionSettlement: runPromise,
-            };
-      return { ...result, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
+            watchdog,
+          );
+      const pending = !completed && executionPending;
+      const effectReported =
+        pending &&
+        result.status === "error" &&
+        !result.hadPotentialSideEffects &&
+        !hadPotentialSideEffects
+          ? createDeferredCore()
+          : undefined;
+      reportEffect = effectReported?.resolve;
+      return {
+        ...result,
+        ...(cancelled && {
+          sessionId: settledRestartSessionId(result, progress.completedCoreResult),
+        }),
+        usage: result.usage ?? progress.completedCoreResult?.usage,
+        remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
+        ...(pending && { executionSettlement }),
+        ...(effectReported && { effectReported: effectReported.promise }),
+        ...((cancelled || result.status === "error") && hadPotentialSideEffects
+          ? { hadPotentialSideEffects: true }
+          : {}),
+      };
     } finally {
       watchdog?.dispose();
     }

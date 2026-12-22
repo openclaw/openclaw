@@ -297,17 +297,18 @@ it("settles other parked sessions when a writer changes before a failure receipt
     }
   }));
 
-it("revisits parked rows and discovers a wait after final delivery clears", () =>
+it.each(["final delivery", "a newer writer"])("revisits parked rows after %s clears", (blocker) =>
   withSessionRowProjectionState(async (create) => {
     const cfg = { agents: { entries: { main: {} } } };
     setRuntimeConfigSnapshot(cfg);
     const ordinary = seedProjectionRow("ordinary");
     const waiter = seedProjectionRow("waiter", {
       lifecycleRunId: "parked-run",
-      activeWriterRunId: "parked-run",
+      activeWriterRunId: blocker === "a newer writer" ? "successor" : "parked-run",
       lifecycleRevision: "parked-revision",
       endedAt: 100,
-      pendingFinalDelivery: { kind: "transport-only", createdAt: 100 },
+      pendingFinalDelivery:
+        blocker === "final delivery" ? { kind: "transport-only", createdAt: 100 } : undefined,
     });
     const projection = await create({ cfg, modelCatalog: [] });
     const context = createContext([], () => cfg);
@@ -339,6 +340,7 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     try {
       await replaceSessionEntry(waiter.target, {
         ...waiter.entry,
+        activeWriterRunId: blocker === "a newer writer" ? undefined : "parked-run",
         pendingFinalDelivery: undefined,
       });
       expect(await sweep()).toContain(waiter.scope.sessionKey);
@@ -352,4 +354,5 @@ it("revisits parked rows and discovers a wait after final delivery clears", () =
     expect(loadExactSessionEntry(waiter.target)?.entry.lastRunError).toContain(
       "no registered continuation",
     );
-  }));
+  }),
+);

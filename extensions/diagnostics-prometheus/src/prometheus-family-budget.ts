@@ -1,11 +1,13 @@
 export const PROMETHEUS_FAMILY_LIMITS = {
   openclaw_chat_history_requests_total: 128,
+  openclaw_chat_history_resets_total: 128,
   openclaw_chat_history_response_bytes_total: 128,
   openclaw_chat_send_phase_seconds: 128,
   openclaw_child_process_spawn_total: 128,
   openclaw_code_mode_worker_heap_bytes: 128,
   openclaw_code_mode_worker_memory_bytes: 128,
   openclaw_control_ui_document_duration_seconds: 128,
+  openclaw_control_ui_interaction_seconds: 64,
   openclaw_cron_list_requests_total: 128,
   openclaw_diagnostic_async_queue_dropped_total: 128,
   openclaw_diagnostic_async_queue_length: 128,

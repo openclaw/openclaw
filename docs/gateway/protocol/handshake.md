@@ -15,7 +15,7 @@ for permissions, see [Operator scopes](/gateway/operator-scopes).
 
 ## Handshake
 
-Gateway sends a pre-connect challenge:
+The Gateway sends a challenge first:
 
 ```json
 {
@@ -25,13 +25,9 @@ Gateway sends a pre-connect challenge:
 }
 ```
 
-Device-auth clients use the challenge `ts` as `connect.params.device.signedAt`.
-For WebSocket challenges, `ts` must be a non-negative integer. Clients that
-explicitly support Gateways from before `connect.challenge` existed may use local
-time only when no challenge arrives; a received challenge with an absent or
-malformed `ts` is invalid.
+Use `ts` as `connect.params.device.signedAt`. Treat a challenge without a valid non-negative integer `ts` as an error.
 
-Client replies with `connect`:
+Reply with `connect`:
 
 ```json
 {
@@ -66,34 +62,11 @@ Client replies with `connect`:
 }
 ```
 
-Clients may send small requests immediately after `connect` when their parameters
-do not depend on `hello-ok`. The Gateway queues up to 15 following frames, each at
-most 64 KiB, until hello delivery completes. It then dispatches them in receipt
-order under the connection's current authorization; responses may complete out of
-order. Authentication rejection closes the connection and discards queued frames.
-Clients must retire pending requests with that connection and wait for an accepted
-hello before enabling authenticated UI actions.
-
-This queue is existing protocol behavior. Using it changes neither the wire schema
-nor protocol version 4; clients that wait for hello continue to work. Protocol
-changes remain additive first, with an explicit version decision required for an
-incompatible change.
+You can send up to 15 more frames, each at most 64 KiB, right after `connect` without waiting for the reply. They run after sign-in, and responses can arrive out of order. If sign-in fails, they are discarded.
 
 ### Hello response
 
-The default connect deadline is 30 seconds, allowing authentication and profile
-preparation to finish on busy or slower hosts. It is a total deadline, not an idle
-timeout: progress does not extend it. The client connect watchdog and server
-preauth timeout share this default. Operators can override the server budget with
-`OPENCLAW_HANDSHAKE_TIMEOUT_MS`; configure connecting clients with the same budget.
-
-When the Gateway already holds a named canonical owner and its local-owner
-binding, initial connections and reconnects reuse those profile facts. Committed
-profile writes update the retained catalog; creating an owner, adopting a missing
-name, or restoring an absent binding still uses the profile writer. Merged or
-misbound owners require `openclaw doctor --fix` before reconnecting. Every
-connection retains its authentication, device authorization, role, and visibility
-checks.
+The Gateway closes the connection if the handshake takes longer than 30 seconds. To change this, set `OPENCLAW_HANDSHAKE_TIMEOUT_MS` on the Gateway and use the same timeout in your client.
 
 ```json
 {
@@ -120,100 +93,51 @@ checks.
 }
 ```
 
-`server`, `features`, `snapshot`, `policy`, and `auth` are all required by
-`HelloOkSchema` (`packages/gateway-protocol/src/schema/frames.ts`). `auth`
-reports the negotiated role and the current socket's effective authorization
-scopes even when no device token is issued (shape above). `deviceToken`, when
-present, is the primary reusable credential for the same device and role.
+`server`, `features`, `snapshot`, `policy` and `auth` are always present. `auth.scopes` is what this connection may do. `auth.deviceToken`, when present, is the credential to reuse for this device and role. See [Device tokens](/gateway/protocol/auth#device-tokens).
 
-The `session-approval-recipients-v1` hello capability allows authenticated people
-without global `operator.approvals` scope to request session approval replay with
-`includeApprovals: true`. The Gateway selects the creator, reviewer, and own-turn
-status recipients; this opt-in grants no review authority. Without that advertised
-capability, clients must keep approval opt-in limited to approvals-scoped operators
-and subscribe to the plain transcript for other readers.
+Optional fields:
 
-Optional hello fields:
+| Field                                                              | Use                                                                                                                                                                                                                                           |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server.commit`, `server.builtAt`                                  | Build of the running Gateway.                                                                                                                                                                                                                 |
+| `controlUiUrl`                                                     | Public Control UI address for shareable links. Missing when `gateway.publicOrigin` is unset or the UI is off. Grants no access.                                                                                                               |
+| `snapshot.appliedConfigHash`                                       | Config revision in use. If it differs from `config.get.configRevisionHash`, saved changes are not applied yet. To guard config writes, use `config.get.hash` instead.                                                                         |
+| `snapshot.controlUiIdentityUrl`                                    | HTTPS sign-in URL for trusted-proxy or Tailscale Serve identity. Use normal HTTPS trust, not a pin, and never send tokens or passwords to it. Discard it on disconnect.                                                                       |
+| `pluginSurfaceUrls`                                                | Map of surface name to URL. URLs can expire. Renew with `node.pluginSurface.refresh` (nodes) or `plugin.surface.refresh` (Control UI with `operator.read`), for example `{ surface: "canvas" }`. After `FORBIDDEN`, stop until you reconnect. |
+| `snapshot.authMode`, `snapshot.bindHost`, `snapshot.tailscaleMode` | How the Gateway is exposed, startup flags included. Only for `operator.admin`. Do not draw conclusions when they are missing.                                                                                                                 |
 
-| Field                             | Client use                                                                                                                                                                                                                                                                                   |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `server.commit`, `server.builtAt` | Running Gateway build provenance, captured at startup and omitted when unavailable. Visible to authenticated members; the Control UI shows it in **Settings → About**, separately from frontend details. Diagnostic/update RPC scopes are unchanged.                                         |
-| `controlUiUrl`                    | Credential-free public Control UI origin/base path for shareable links, independent of tunnels or dev servers. Omitted when `gateway.publicOrigin` is unset or the UI is disabled; grants no access.                                                                                         |
-| `snapshot.appliedConfigHash`      | Active runtime's accepted config revision. Compare with `config.get.configRevisionHash` to detect unapplied saved changes. `config.get.hash` instead guards authored root/include-file writes.                                                                                               |
-| `snapshot.controlUiIdentityUrl`   | HTTPS dashboard sign-in URL for trusted-proxy/Tailscale Serve identity. Use normal HTTPS trust, not native TLS pins; never send native connection tokens/passwords. Refresh on reconnect and discard on disconnect. Serve-route removal/replacement closes affected connections with `1012`. |
-| `pluginSurfaceUrls`               | Map of surface names to scoped, potentially expiring URLs. Renew with `{ surface: "canvas" }` through `node.pluginSurface.refresh` (nodes) or `plugin.surface.refresh` (Control UI with `operator.read`, including write/admin). Stop automatic renewal on `FORBIDDEN` until reconnect.      |
+### Reusing hello feature lists on reconnect
 
-Clients with `operator.admin` also receive the running Gateway's `authMode`,
-`bindHost`, and `tailscaleMode`. These include startup flags such as `--bind`
-and `--tailscale`, which the config file can't show. Older Gateways omit
-`bindHost` and `tailscaleMode`, so clients must not infer exposure from their
-absence.
+A client that keeps the feature lists in memory can avoid receiving them again:
+
+1. Add `hello-feature-catalog-v1` to `connect.params.caps`. The hello then includes `features.catalogRevision`.
+2. On reconnect, also send `hello-feature-catalog-v1:<revision>`.
+3. If the lists are unchanged, the hello has that revision, `features.catalogUnchanged: true` and empty `methods` and `events`. Use your stored lists. Take everything else from the new hello.
+
+If the revision does not match one you hold, reconnect without these tokens.
 
 ### Attachment limits
 
-`policy.attachments` is optional (older gateways omit it) and advertises
-the decoded-size ceilings chat attachments face on `chat.send`, `sessions.send`,
-and session-creation initial turns:
+`policy.attachments` gives the decoded size limits for `chat.send`, `sessions.send` and the first turn of a new session. It can be missing.
 
-| Field           | Meaning                                                                                             |
-| --------------- | --------------------------------------------------------------------------------------------------- |
-| `maxBytes`      | Largest decoded size accepted for a single attachment (`agents.defaults.mediaMaxMb`, default 20 MB) |
-| `maxImageBytes` | Largest decoded size accepted for a single image: `min(maxBytes, 6 MB agent-hydration cap)`         |
+| Field           | Meaning                                                          |
+| --------------- | ---------------------------------------------------------------- |
+| `maxBytes`      | Largest attachment (`agents.defaults.mediaMaxMb`, default 20 MB) |
+| `maxImageBytes` | Largest image: `maxBytes`, at most 6 MB                          |
 
-Validating before send:
-
-1. Check each file's decoded size against `maxImageBytes` for images and
-   `maxBytes` for everything else.
-2. Serialize the whole request and check its encoded size against
-   `policy.maxPayload`. `policy.attachments` is a per-attachment ceiling, never a
-   promise the frame fits: attachments travel as base64, so a 20 MB file is about
-   26.7 MB on the wire and exceeds the default 25 MiB frame limit on its own.
-3. Treat the server as authoritative for everything else. Accepted MIME types and
-   per-message handling are deliberately not advertised because they depend on
-   the entrypoint, the resolved model, and payload sniffing. The gateway can
-   return a typed rejection, while text-only model runs can omit additional
-   images after their offload cap and still complete the request.
-4. Re-read the values on every reconnect. They are a connection-time snapshot, so
-   a live `mediaMaxMb` edit reaches existing connections only after they reconnect.
+- Also check the whole encoded request against `policy.maxPayload`. Attachments travel as base64, so a 20 MB file is about 26.7 MB and exceeds the default 25 MiB frame limit.
+- File types are not advertised. The Gateway can still refuse a file or leave out extra images.
+- Read the limits again after each reconnect.
 
 ### Connection lifecycle and credentials
 
-`openclaw.setup.verify` checks active config/restart state before and after live
-inference. It returns `{ ok: false, status: "unavailable", error }` while saved
-settings are unapplied, restart work remains, or the verified runtime changes.
-Preserve the selected model and retry after application/restart. Standalone CLI
-verification tests saved configuration without requiring a running Gateway.
+**Gateway is starting.** `connect` can return a retryable `UNAVAILABLE` with `details.reason: "startup-sidecars"` and `retryAfterMs`. Wait and retry. A call to a plugin method that is not registered yet also returns a retryable `UNAVAILABLE`, with `details.method`.
 
-Retired APIs: use plugin surfaces instead of `canvasHostUrl`, `canvasCapability`,
-or `node.canvas.capability.refresh`; use `sessions.companion.ask` instead of
-`sessions.observer.ask`.
+**Lost response.** After a timeout or disconnect during a config write, follow [config-write reconciliation](/gateway/protocol/rpc-talk-config-and-agents#reconcile-a-config-write-after-a-lost-response).
 
-For a complete client flow after a timeout or disconnect, see
-[config-write reconciliation](/gateway/protocol/rpc-talk-config-and-agents#reconcile-a-config-write-after-a-lost-response).
+**Setup check.** `openclaw.setup.verify` returns `{ ok: false, status: "unavailable", error }` while saved settings or a restart are pending. Keep the selected model and retry afterwards.
 
-While the Gateway is preparing authentication and request state, `connect` can return a
-retryable `UNAVAILABLE` error with `details.reason: "startup-sidecars"` and
-`retryAfterMs`. Retry within your connection budget instead of treating it as
-a terminal handshake failure. Once that state is ready, authenticated clients can
-connect and read available sessions while background recovery continues. Writes
-retain their startup and per-agent recovery gates; node enrollment retains its
-startup-specific admission checks.
-
-When a device token is issued, `hello-ok.auth` adds it:
-
-```json validate=false
-{
-  "auth": {
-    "deviceToken": "…",
-    "role": "operator",
-    "scopes": ["operator.read"]
-  }
-}
-```
-
-Built-in QR/setup-code bootstrap is a mobile handoff path. A successful
-baseline setup-code connect returns a primary node token plus one bounded
-operator token:
+**Setup codes.** A QR or setup-code connection returns a node token plus one limited operator token:
 
 ```json validate=false
 {
@@ -232,142 +156,64 @@ operator token:
 }
 ```
 
-This operator handoff is bounded on purpose: enough to start the mobile
-operator loop and native setup, with `operator.write` satisfying Talk sessions
-and `operator.talk.secrets` covering Talk config reads, but no pairing-mutation scopes
-and no `operator.admin`. Broader
-pairing/admin access needs a separate approved pairing or token flow. Persist
-`hello-ok.auth.deviceTokens` only when bootstrap auth ran over a trusted
-transport (`wss://` or loopback/local pairing).
+See [Device tokens](/gateway/protocol/auth#device-tokens) for how to store them. Wider access needs a separate approval.
 
-Trusted local backend clients (`client.id: "gateway-client"`,
-`client.mode: "backend"`) may omit `device` on direct loopback connections when
-authenticating with the shared gateway token/password. This path is reserved
-for internal control-plane RPCs (e.g. subagent session updates) and avoids
-stale CLI/device pairing baselines blocking local backend work. The exception
-also applies when that backend supplies a signed device identity: it does not
-create a pairing record, so an unpaired identity receives no device token.
-Remote, browser-origin, node, and non-backend clients follow their normal pairing
-and scope-upgrade policies. Device-token authentication still validates the
-existing token's role and scopes before any local-backend pairing exception.
+**Retired methods.** Use plugin surfaces instead of `canvasHostUrl`, `canvasCapability` or `node.canvas.capability.refresh`. Use `sessions.companion.ask` instead of `sessions.observer.ask`.
 
 ### Worker role and closed protocol
 
-A Gateway-owned launcher starts the worker process through
-[`openclaw worker`](/cli/worker); it is not a manual registration command.
-Workers use a closed protocol through either the public
-`/__openclaw__/worker` WebSocket path on the main TLS endpoint or the dedicated
-loopback ingress reached through the gateway-owned, host-key-pinned SSH tunnel.
-The route selects worker mode before reading frames, so it never dispatches
-general auth, node events, operator RPCs, or plugin methods. Public admission
-shares the main per-client pre-auth budget and authentication rate limiter; its
-wire errors collapse credential and environment details to
-`admission-rejected`, while trusted gateway diagnostics retain the internal
-reason. A strict `connect` verifies a hash-at-rest, short-lived credential bound
-to the environment, bundle hash, owner epoch, RPC-set version, expiry, and one
-nullable session; it separately checks the current version and feature set.
-Success returns minimal `worker-hello-ok`; feature negotiation is independent of
-the general protocol version. Frames stay under 64 KiB, except a negotiated
-`worker.inference.start` frame may be up to 25 MiB. The closed allowlist contains
-`worker.heartbeat`, `worker.transcript.commit`, `worker.live-event`,
-`worker.inference.start`, and `worker.inference.cancel`.
+Cloud workers use a separate protocol on `/__openclaw__/worker`, or on a loopback port that the Gateway reaches through its own SSH tunnel. The Gateway starts them through [`openclaw worker`](/cli/worker). You cannot register a worker by hand, and a worker connection cannot call operator, node or plugin methods.
 
-Assistant messages in `worker.transcript.commit` may carry the live event's
-`itemId`. The Gateway binds it to its generated commit key, removes it before
-storage, and publishes the correlation only after the row commits. It is not
-provider replay data. This worker-only field travels between the exact
-builds admitted by the bundle, version, and feature checks above.
-
-Historical assistant messages in launch history, inference context, and transcript
-commits may omit `usage.cost` when no price was recorded. Missing cost remains
-unknown, not zero. Fresh inference terminal messages retain required cost fields;
-this history distinction does not enable older worker builds.
-
-For an identity-audited attached run, the live turn capability can record the
-credential, build, owner-epoch, and placement checks as one enforced admission
-receipt. The receipt contains none of the credential, build hashes, tokens,
-environment id, or session id. Worker operation rows and placement state remain
-their authoritative owners; successful connection is not an action-success
-receipt.
-
-Transcript commits use owner-epoch fencing, a gateway-owned session binding,
-base-leaf compare-and-swap, and durable sequence replay; the gateway generates
-transcript entry and parent IDs through the normal session writer. Ownership and
-expiry are rechecked on each RPC.
+A worker signs in with a short-lived credential, and its build must match the Gateway's. A refused worker sees only `admission-rejected`. The Gateway log has the reason.
 
 <a id="chat-input-custody-capability" />
 
 ### Server capabilities
 
-`hello-ok.features.capabilities` advertises supported contracts, not permissions.
-If a marker is absent, support is unknown: retain existing behavior rather than
-infer support from the protocol version or method list. Examples:
+`hello-ok.features.capabilities` lists what this Gateway supports. It does not grant permission. If an entry is missing, do not assume support from the protocol version or the method list.
 
-- `chat-input-custody-v1`: chat queue modes and exact input receipts; see
-  [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).
-- `chat-send-routing-contract`: chat send routing; see
-  [Session control](/gateway/protocol/rpc-session-control).
-- `ios-agent-finished-v1`: opt-in agent completion alerts for the [iOS app](/platforms/ios#agent-finished-alerts).
-- `control-ui-browser-focus`: bundled Control UI focus routing; omitted for
-  configured UI roots or a disabled Control UI.
+| Capability                       | Meaning                                                                                                                                                                            |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chat-input-custody-v1`          | Queue modes and exact input receipts. See [Chat input reconciliation](/gateway/protocol/rpc-session-control#chat-input-reconciliation).                                            |
+| `chat.send.requireIdle`          | Send only when the session is idle. See below.                                                                                                                                     |
+| `chat-send-routing-contract`     | See [Session control](/gateway/protocol/rpc-session-control).                                                                                                                      |
+| `session-approval-recipients-v1` | People without `operator.approvals` may subscribe with `includeApprovals: true` to see approvals they are part of. Without this entry, only clients with `operator.approvals` may. |
+| `ios-agent-finished-v1`          | [Agent completion alerts](/platforms/ios#agent-finished-alerts) for the iOS app.                                                                                                   |
+| `control-ui-browser-focus`       | The bundled Control UI can be focused.                                                                                                                                             |
+
+To send only when idle, set `requireIdle: true` with matching `sessionId` and `expectedSessionId`, and the active branch's `expectedLeafEntryId`. Omit queue modes and intents. A retryable `UNAVAILABLE` with `details.reason: "chat-session-busy"` means the message was not accepted. Send the same request with the same key later.
 
 ### Client capabilities
 
-Declare optional capabilities in `connect.params.caps`. Older Gateways ignore
-unsupported capability declarations.
+Declare what your client supports in `connect.params.caps`. Unknown entries are ignored. Capabilities do not grant permission.
 
-| Capability                 | Effect                                                                                                                                                                                 |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `hello-health-on-demand`   | Sends `snapshot.health: {}` instead of cached health; required snapshot fields, version counters, health RPCs, and events remain.                                                      |
-| `health-summary`           | Omits `agents` and `sessions` from health events and cached hello health. Other health fields remain; the `health` RPC retains full diagnostics.                                       |
-| `hello-presence-self`      | Sends only the connecting client's hello presence row. The presence event stream supplies the full roster, including the initial reset for `presence-deltas` clients.                  |
-| `tool-events`              | Accepts structured tool lifecycle events.                                                                                                                                              |
-| `inline-widgets`           | Renders hosted inline widget tool results.                                                                                                                                             |
-| `no-question-input`        | Cannot collect structured answers; `ask_user` refuses its calls, so the agent asks in ordinary text (used by the ACP bridge).                                                          |
-| `ultrafast`                | Accepts the explicit `"ultrafast"` value. Without it, session responses/events project it as Fast (`true`) for released decoders; stored selection and execution are unchanged.        |
-| `chat-only-assistant-text` | Renders assistant text from `chat`, omitting redundant assistant-text `agent` events. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).          |
-| `chat-queue-status`        | Shows pending inputs instead of successful queue acknowledgments. `pendingInputs.items[].stuck` marks an input queued behind a stuck turn. Refusals, drops, and errors remain visible. |
+| Capability                           | Effect                                                                                                                                                                              |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `hello-health-on-demand`             | Hello has `snapshot.health: {}`. Use the `health` method when you need it.                                                                                                          |
+| `health-summary`                     | Leaves `agents` and `sessions` out of health events and hello.                                                                                                                      |
+| `hello-presence-self`                | Hello has only your own presence row. The [presence stream](/gateway/protocol/presence#opt-in-presence-deltas) supplies the rest.                                                   |
+| `tool-events`                        | You accept structured tool events.                                                                                                                                                  |
+| `inline-widgets`                     | You can render inline widgets.                                                                                                                                                      |
+| `no-question-input`                  | You cannot collect structured answers. The agent asks in plain text.                                                                                                                |
+| `ultrafast`                          | You accept the value `"ultrafast"`. Without it, that setting is shown as Fast (`true`).                                                                                             |
+| `chat-only-assistant-text`           | You render assistant text from `chat` events, so matching `agent` events are left out. See [event families](/gateway/protocol/rpc-bootstrap-and-events#common-event-families).      |
+| `chat-queue-status`                  | You show pending inputs, so successful queue notices are left out. `pendingInputs.items[].stuck` marks an input behind a stuck turn.                                                |
+| `chat-history-compact-delta-v1`      | Leaves repeated session snapshots out of history updates.                                                                                                                           |
+| `chat-cursor-commands-on-demand`     | You fetch cursor commands with `chat.metadata`.                                                                                                                                     |
+| `chat-history-silent-reply`          | `sessionInfo.silentReplyRunId` marks a run that ended with a silent reply. Do not infer silence from `done`.                                                                        |
+| `chat-history-queue-observation`     | Adds the [pending inputs](/gateway/protocol/rpc-session-control#chat-input-reconciliation) of the whole queue to history.                                                           |
+| `long-operation-receipts-v1`         | You keep waiting for the final response after a [long-operation receipt](/gateway/protocol/transport#long-operation-receipts).                                                      |
+| `session-editor-attachment-warnings` | `sessions.fork` and `sessions.rewind` can return `editorAttachmentsIncomplete: true`. Tell the user that some attachments were not restored.                                        |
+| `model-run-output`                   | For `agent` with `modelRun: true`. If `hello-ok.features.events` also lists it, each `model-run-output` event (`{ requestId }`) means the run is alive, so restart your idle timer. |
+| `model-catalog-snapshot`             | Sends the model list after hello. See below.                                                                                                                                        |
 
-Clients advertising `session-editor-attachment-warnings` can receive
-`editorAttachmentsIncomplete: true` in `sessions.fork` and `sessions.rewind` results.
-Show the notice with the restored draft and its surviving attachments. The Gateway
-omits the field for other clients and for complete results. It restores stored files within the
-receiving composer’s file and frame limits. The current upload policy applies when
-the person sends the draft.
+Tools that need a client capability, such as `screen`, stay in the tool list on every turn. A call fails when the current client lacks the capability or has disconnected.
 
-For one-shot `agent` requests with `modelRun: true`, a client can declare
-`model-run-output` in `connect.params.caps`. If `hello-ok.features.events`
-lists `model-run-output`, the ordinary `accepted` response starts the idle
-window. Each subsequent `model-run-output` event carries only the original
-`{ requestId }` and renews that request’s wait. With an older Gateway, the
-original caller deadline applies.
+#### Model list after hello
 
-Advertise `chat-history-queue-observation` to receive the queue-wide
-[pending-input observation](/gateway/protocol/rpc-session-control#chat-input-reconciliation)
-with chat history and startup.
+Send `modelCatalog` with the `model-catalog-snapshot` capability to receive a `models.snapshot` event after hello. It has the same content and permissions as `models.list`, with `target`, `scope`, `catalog` and optional `revision`.
 
-Without the health/presence options, clients retain full cached hello health and
-presence. The Control UI advertises `hello-health-on-demand` and
-`hello-presence-self`; the presence stream avoids caching a roster across
-connections. Keep the `ultrafast` legacy projection while released decoders need it.
-
-Clients that negotiate `model-catalog-snapshot` and send `modelCatalog` receive an
-initial `models.snapshot` event after hello. This works for native apps and other
-operator clients as well as the browser Control UI; the Gateway uses the same
-`models.list` scope and session-access checks for each client. Clients that do not
-request a snapshot continue to load the catalog through `models.list`.
-
-Capabilities do not grant authorization. For tools that require client capabilities:
-
-- The session records the operator declaration on each operator turn; an empty
-  declaration replaces it with none. Channel turns, outbound sends, internal wakes
-  and restart resumes carry no declaration and retain it, so the session's tool
-  definitions stay the same when it alternates sources. Existing sessions acquire
-  it on their next operator turn; reset or deletion removes it.
-- Tools that require a client capability are listed on every turn. Execution
-  checks the current client's capabilities and, for attached-client tools, the
-  bound recipient's connection. For example, `screen` requires its requesting
-  Control UI to remain connected.
+If `connect.challenge.payload.capabilities` includes `model-catalog-revision`, you can send `connect.params.knownModelCatalogRevision`: an empty string to get a revision, or the revision you hold for the same target and scope. If nothing changed, the event has `unchanged: true` and no `catalog`. If you no longer have that list, call `models.list`.
 
 ### Node connect example
 
@@ -406,58 +252,35 @@ Capabilities do not grant authorization. For tools that require client capabilit
 
 ## Roles and scopes
 
-For the full operator scope model, approval-time checks, and shared-secret
-semantics, see [Operator scopes](/gateway/operator-scopes).
+| Role       | Client                                                                 |
+| ---------- | ---------------------------------------------------------------------- |
+| `operator` | CLI, UI or automation                                                  |
+| `node`     | A device that offers camera, screen, canvas or commands                |
+| `worker`   | A cloud worker on its [own protocol](#worker-role-and-closed-protocol) |
 
-Roles:
+Request only the scopes you need. See the [scope table](/gateway/operator-scopes#scope-levels) and the [scope for each method](/gateway/operator-scopes#method-scope-is-only-the-first-gate).
 
-- `operator`: control-plane client (CLI/UI/automation).
-- `node`: capability host (camera/screen/canvas/system.run).
-- `worker`: cloud execution host on the dedicated, closed worker protocol.
-
-Request the least privilege needed; `hello-ok.auth.scopes` reports the effective
-grants. Use the canonical [scope table](/gateway/operator-scopes#scope-levels)
-and [method-level checks](/gateway/operator-scopes#method-scope-is-only-the-first-gate).
-In particular:
-
-- `operator.write` also satisfies `operator.talk`; Talk secret reads require
-  `operator.talk.secrets` or admin. Use `talk.resolved.config.apiKey` for the
-  resolved secret, not source-shaped `talk.providers.<id>.apiKey`.
-- Reserved plugin RPC prefixes (`config.*`, `exec.approvals.*`, `wizard.*`,
-  `update.*`) require admin. Persistent `/config set` and `/config unset` also
-  require admin even when reached through lower-scoped `chat.send`.
-- [Pairing](/gateway/operator-scopes#node-pairing-approvals)
-  require additional scopes based on the declared commands.
-- Gateway `fs.listDir` needs write for workspace-contained host browsing and admin
-  when `nodeId` is present. Pass returned paths verbatim, including whitespace.
+- To use a Talk secret, read `talk.resolved.config.apiKey`, not `talk.providers.<id>.apiKey`.
+- `config.*`, `exec.approvals.*`, `wizard.*` and `update.*` need `operator.admin`. So do `/config set` and `/config unset` sent with `chat.send`.
+- Pass paths from `fs.listDir` back unchanged, whitespace included.
 
 ### Caps/commands/permissions (node)
 
-Nodes declare capability claims at connect time:
+A node declares these when it connects:
 
-- `caps`: high-level capability categories such as `camera`, `canvas`, `screen`,
-  `location`, `voice`, and `talk`.
-- `commands`: command allowlist for invoke.
-- `permissions`: granular toggles (e.g. `screen.record`, `camera.capture`).
+| Field         | Meaning                                                                         |
+| ------------- | ------------------------------------------------------------------------------- |
+| `caps`        | Categories such as `camera`, `canvas`, `screen`, `location`, `voice` and `talk` |
+| `commands`    | Commands the Gateway may invoke                                                 |
+| `permissions` | OS permission states, such as `screen.record` and `camera.capture`              |
 
-The Gateway treats these as **claims** and enforces server-side allowlists.
-Connected nodes can publish optional agent-visible plugin or MCP tool
-descriptors with `node.pluginTools.update` after a successful connect or
-reconnect. Headless node hosts restart to apply declarative MCP inventory
-changes. This update method is the only publication path; plugin tool descriptors are not accepted in
-`connect` params. Each descriptor must use a provider-safe tool `name` and name
-a `command` in the node's current command allowlist. Descriptors cannot claim the
-built-in `core` plugin ID. Names that collide with core tools or tools already
-assembled for the agent receive a node-prefixed alias. The Gateway trusts descriptor
-metadata from the paired node, filters descriptors outside the approved command
-surface, removes them when the node disconnects, and rejects operator attempts
-to mutate another node's catalog. Set `gateway.nodes.pluginTools.enabled: false`
-to ignore node-published descriptors.
+The Gateway still applies its own allowlists and [node pairing approval](/gateway/operator-scopes#node-pairing-approvals).
 
-Connected node hosts publish their complete skill replacement catalog with
-`node.skills.update`. This node-role method is the only node skill publication
-path; skills are not accepted in `connect` params. Each descriptor contains a
-safe name, description, and bounded `SKILL.md` content. The Gateway parses that
-content with the normal skills loader, includes it in agent skill snapshots
-while the node is connected, and removes it on disconnect. Set
-`gateway.nodes.allowSkills: false` to ignore node-published skills.
+After connecting, a node can publish more for agents to use. Both kinds disappear when the node disconnects.
+
+| Method                    | Publishes                                                                                                                                                                         | Turn off with                              |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------ |
+| `node.pluginTools.update` | Plugin or MCP tools. Each needs a `name` and a `command` from the node's approved commands, and cannot use the plugin ID `core`. A name that is already taken gets a node prefix. | `gateway.nodes.pluginTools.enabled: false` |
+| `node.skills.update`      | The node's full skill list, each with a name, description and `SKILL.md` content                                                                                                  | `gateway.nodes.allowSkills: false`         |
+
+A headless node host must restart to publish changes to its MCP configuration.

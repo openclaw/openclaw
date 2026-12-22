@@ -169,7 +169,7 @@ function resolveOpenRouterToolFamily(modelId: string) {
 const PROVIDER_ID = "openrouter";
 const OPENROUTER_FUSION_MODEL_ID = "openrouter/fusion";
 const OPENROUTER_CACHE_TTL_MODEL_FAMILY =
-  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?:2\.5|3))/;
+  /^(?:(?:anthropic|deepseek|moonshot(?:ai)?|x-ai|z-?ai)\/|google\/gemini-(?!(?:1|2\.0)[-.]|(?:pro|flash)(?:$|:|-vision|-1\.)))/;
 const MAX_PROMPT_MODEL_ID_DISPLAY_CHARS = 256;
 const OPENROUTER_USAGE_RESPONSE_MAX_BYTES = 1024 * 1024;
 

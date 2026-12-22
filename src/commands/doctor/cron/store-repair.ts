@@ -298,9 +298,18 @@ export async function backupCronStoreForDoctor(
     const { withSqliteReadOnlyInspection } =
       await import("../../../infra/sqlite-maintenance-inspection.js");
     repair.assertCurrent();
-    await withSqliteReadOnlyInspection(existing.path, repair.assertRowsUnchanged);
+    const matches = await withSqliteReadOnlyInspection(existing.path, (db) => {
+      try {
+        repair.assertRowsUnchanged(db);
+        return true;
+      } catch {
+        return false;
+      }
+    });
     repair.assertCurrent();
-    return { backupPath: existing.path, warnings: [] };
+    if (matches) {
+      return { backupPath: existing.path, warnings: [] };
+    }
   }
   const { backupDoctorSqliteDatabases } = await import("../../doctor-migration-backup.js");
   const backup = await backupDoctorSqliteDatabases({

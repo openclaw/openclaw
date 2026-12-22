@@ -39,6 +39,7 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigReferences,
 } from "./config-flow-steps.js";
+import { repairGoogleAdaptiveConfig } from "./google-adaptive-config-repair.js";
 import { preserveImplicitOpenAIPrimary } from "./implicit-openai-primary.js";
 import { applyLegacyDoctorMigrations } from "./legacy-config-compat.js";
 import { findDoctorLegacyConfigIssues } from "./legacy-config-issues.js";
@@ -50,6 +51,8 @@ export type AutomaticConfigRepairPlan = {
   snapshot: ConfigFileSnapshot;
   changes: string[];
   writeConfig: OpenClawConfig;
+  googleAdaptiveConfigMigrated?: boolean;
+  env?: NodeJS.ProcessEnv;
 };
 
 export function canPlanAutomaticConfigRepair(snapshot: ConfigFileSnapshot): boolean {
@@ -144,9 +147,12 @@ async function planConfigRepair(
     pluginContracts && preserveImplicitPrimary
       ? await preserveImplicitOpenAIPrimary(normalized, { env })
       : { config: normalized, changes: [] };
+  const googleAdaptive = pluginContracts
+    ? await repairGoogleAdaptiveConfig(primary.config, { env })
+    : { config: primary.config, changes: [] };
   const config = backupDiscovery
-    ? tryProjectRetiredHeartbeatConfig(primary.config)
-    : primary.config;
+    ? tryProjectRetiredHeartbeatConfig(googleAdaptive.config)
+    : googleAdaptive.config;
   if (!config) {
     return null;
   }
@@ -208,7 +214,14 @@ async function planConfigRepair(
   return {
     config,
     writeConfig,
-    changes: [...(additionalMigration?.changes ?? []), ...migration.changes, ...primary.changes],
+    ...(googleAdaptive.changes.length > 0 ? { googleAdaptiveConfigMigrated: true } : {}),
+    ...(env ? { env } : {}),
+    changes: [
+      ...(additionalMigration?.changes ?? []),
+      ...migration.changes,
+      ...primary.changes,
+      ...googleAdaptive.changes,
+    ],
     snapshot: {
       ...snapshot,
       sourceConfig: config,
@@ -300,6 +313,17 @@ export async function commitAutomaticConfigRepair(
         snapshot: currentSnapshot,
         nextConfig: plan.writeConfig,
       });
+      if (plan.googleAdaptiveConfigMigrated) {
+        const { maybeRepairCodexSessionRoutes } = await import("./codex-route-session-repair.js");
+        const sessionRepair = await maybeRepairCodexSessionRoutes({
+          cfg: plan.config,
+          preMigrationCfg: currentSnapshot.sourceConfig,
+          env: plan.env,
+          shouldRepair: true,
+          googleAdaptiveInheritedOnly: true,
+        });
+        changes.push(...sessionRepair.changes);
+      }
       if (changes.length > 0) {
         const { note } = await import("../../../../packages/terminal-core/src/note.js");
         note(changes.join("\n"), "Doctor changes");

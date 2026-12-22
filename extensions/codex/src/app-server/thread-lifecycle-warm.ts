@@ -35,6 +35,7 @@ import {
   getCodexInferenceThread,
   getCodexInferenceThreadQualification,
 } from "./inference-routing.js";
+import { isCodexThreadHeldByRetainedCommands } from "./native-process-authority.js";
 import { attestCodexThreadToolSurface } from "./plugin-thread-attestation.js";
 import {
   buildCodexPluginAppsConfigPatchFromPolicyContext,
@@ -50,6 +51,7 @@ import {
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadBackgroundCommandError,
   CodexThreadBindingConflictError,
   CodexThreadBusyError,
 } from "./thread-lifecycle-errors.js";
@@ -176,15 +178,21 @@ async function releaseCodexRetainedLiveThread(
 
 const CODEX_HANDOFF_RECHECK_MS = 1_000;
 
+type RetiredWriterRead = {
+  lastObservation: "unknown" | "read_pending" | "read_unavailable" | "thread_loaded";
+};
+
 async function confirmRetiredThreadUnloaded(
   options: CodexLiveThreadReleaseParams & { onHandoffCancelled?: () => void },
   client: CodexAppServerClient,
   signal: AbortSignal,
   unloadHint: Promise<void>,
   ownerExit: Promise<void>,
+  read: RetiredWriterRead,
 ): Promise<void> {
   let wake: Promise<"hint" | "exit"> = unloadHint.then(() => "hint");
   while (!signal.aborted && !client.getCloseError()) {
+    read.lastObservation = "read_pending";
     const response = await client
       .request(
         "thread/read",
@@ -199,14 +207,20 @@ async function confirmRetiredThreadUnloaded(
         return undefined;
       });
     if (!response) {
+      read.lastObservation = "read_unavailable";
       break;
     }
     if (response.thread.id !== options.threadId) {
       throw new Error("Codex returned another thread during retired-owner handoff");
     }
-    if (response.thread.status?.type === "notLoaded") {
+    const status = response.thread.status?.type;
+    if (status === "notLoaded") {
       return;
     }
+    read.lastObservation =
+      status === "idle" || status === "active" || status === "systemError"
+        ? "thread_loaded"
+        : "unknown";
     const reason = await raceWithTimeout(wake, CODEX_HANDOFF_RECHECK_MS, () => undefined, {
       signal,
       onAbort: (aborted) => {
@@ -236,12 +250,18 @@ export async function releaseCodexBoundLiveThread(
     changedClient && options.signal && options.onHandoffCancelled
       ? addAbortListener(options.signal, options.onHandoffCancelled)
       : undefined;
-  const waitForShutdown = (shutdown: Promise<void>) =>
+  const read: RetiredWriterRead = { lastObservation: "unknown" };
+  const waitForShutdown = (shutdown: Promise<void>, retired: CodexAppServerClient) =>
     options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
       raceWithTimeout(
         shutdown,
         CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
         () => {
+          embeddedAgentLog.debug("codex app-server retired writer shutdown timed out", {
+            lastObservation: retired.getCloseError()
+              ? "transport_closed_without_exit"
+              : read.lastObservation,
+          });
           options.onHandoffCancelled?.();
           throw new CodexAppServerStartupError(
             "timed_out",
@@ -329,11 +349,14 @@ export async function releaseCodexBoundLiveThread(
         protected: protectedWork,
         backgroundOnly: isCodexAppServerLiveThreadBackgroundOnly(client, options.threadId),
       });
-      throw new CodexThreadBusyError(
+      const message =
         options.resumeStart && !claimed && protectedWork
           ? `Codex thread ${options.threadId} still has background work after waiting for cleanup; stop its running work and retry.`
-          : `Codex thread ${options.threadId} is claimed by active work; stop it first.`,
-      );
+          : `Codex thread ${options.threadId} is claimed by active work; stop it first.`;
+      if (isCodexThreadHeldByRetainedCommands(client, options.threadId)) {
+        throw new CodexThreadBackgroundCommandError(message);
+      }
+      throw new CodexThreadBusyError(message);
     }
     released = await releaseCodexRetainedLiveThread({
       ...options,
@@ -376,10 +399,17 @@ export async function releaseCodexBoundLiveThread(
             ? AbortSignal.any([options.signal, readController.signal])
             : readController.signal;
           stopped.push(
-            confirmRetiredThreadUnloaded(options, client, signal, unloadHint.promise, ownerExit),
+            confirmRetiredThreadUnloaded(
+              options,
+              client,
+              signal,
+              unloadHint.promise,
+              ownerExit,
+              read,
+            ),
           );
         }
-        await waitForShutdown(Promise.race(stopped));
+        await waitForShutdown(Promise.race(stopped), client);
       } else if (released && threadClosed) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         await racePromiseWithAbortSignal(

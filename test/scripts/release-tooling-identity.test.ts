@@ -514,14 +514,13 @@ function qualificationFixture({
   fullRunId,
   fullRunAttempt,
   retainedTransport = false,
-  producerRunAttempt = "1",
 }: {
   workflowPath: string;
   fullRunId: string;
   fullRunAttempt: string;
   retainedTransport?: boolean;
-  producerRunAttempt?: string;
 }) {
+  const producerRunAttempt = "1";
   const sourceSha = retainedTransport ? SHA : OTHER_SHA;
   const producerRef = retainedTransport ? `release-ci/${SHA.slice(0, 12)}-100` : "main";
   const fullRef = `refs/heads/${producerRef}`;

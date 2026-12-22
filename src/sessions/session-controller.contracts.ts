@@ -53,6 +53,7 @@ import type {
   SessionControllerWatchdog,
 } from "./session-controller.watchdog.js";
 import type { SessionForkContextSnapshot } from "./session-fork-context.types.js";
+import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
 export type { ReplyMessageInjectionOutcome } from "../auto-reply/reply/message-injection-authority.js";
 
@@ -82,6 +83,7 @@ type ReplyOperationResult = Exclude<ControllerReplyOperationResult, { kind: "yie
 export type ReplyTurnKind = "visible" | "queued_followup";
 
 type ReplyMessageInjectionOwner = {
+  readonly ownerSettlement: Promise<void>;
   readonly backendIdentity: object;
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -106,7 +108,9 @@ type ReplyMessageInjectionOwner = {
     allowPendingUserInputAnswer?: false;
     assertCurrent?: () => void;
   }): ReplyMessageInjectionResolution;
+  recordSteerSource?(orchestratorProfileId?: string): void;
   recordAccepted(options?: { inboundAudio?: boolean }): void;
+  recordUserInput(recorder: UserTurnTranscriptRecorder): void;
   acceptUserReply(expectation: "required" | "result-required"): void;
   abort(): boolean;
 };
@@ -500,10 +504,14 @@ export type SessionControllerInput = {
   mailbox: SessionControllerMailbox;
   readonly custody: SessionControllerSourceCustody;
   readonly settlement: ReturnType<typeof createDeferredCore<void>>;
+  /** A steering source can retire before the turn that consumed its attachments. */
+  consumingTurnSettlement?: Promise<void>;
   sourceSessionId?: string;
   target?: SessionTarget;
   source?: FollowupRun;
   sourceAdapter?: SessionControllerSourceAdapter;
+  /** A person wrote this input, so it runs before waiting results and automation. */
+  fromPerson?: boolean;
   readonly continuationCaller?: Readonly<{
     deliveryRoute?: DeliveryContext;
     run<T>(run: () => Promise<T>): Promise<T>;
@@ -526,6 +534,8 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   steer?: {
+    timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
+    requestedAtSequence?: number;
     retry: (
       target: ReplyMessageInjectionTarget,
       assertCurrent: () => void,
@@ -585,6 +595,8 @@ export type SessionControllerMailbox = {
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;
+  /** People's inputs run in a row while something else waited. */
+  personStreak: number;
   preparing?: boolean;
   /** Why the last selection pass selected nothing and the input it refused, for wait diagnostics only. */
   selectionRefusal?: { reason: string; input: SessionControllerInput };
@@ -738,6 +750,7 @@ export type EmbeddedAgentQueueHandle = {
   isCompacting: () => boolean;
   supportsTranscriptCommitWait?: boolean;
   supportsQueueMessageImages?: boolean;
+  supportsQueueMessageAudio?: boolean;
   readonly supportsCrossProfileSteering?: boolean;
   cancel?: (reason?: "user_abort" | "restart" | "superseded") => void;
   abort: (reason?: "restart") => void;

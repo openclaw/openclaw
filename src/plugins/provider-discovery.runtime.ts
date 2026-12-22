@@ -6,12 +6,7 @@ import { shouldRejectHardlinkedPluginFiles } from "./hardlink-policy.js";
 import { loadManifestMetadataSnapshot } from "./manifest-contract-eligibility.js";
 import type { PluginManifestRecord } from "./manifest-registry.js";
 import { isJavaScriptModulePath } from "./native-module-require.js";
-import {
-  getPluginCache,
-  getPluginMetadataSnapshotCache,
-  type PluginCache,
-  withPluginCache,
-} from "./plugin-cache.js";
+import { getPluginMetadataSnapshotCache, withPluginCache } from "./plugin-cache.js";
 import { withProfile } from "./plugin-load-profile.js";
 import { preparePluginModule } from "./plugin-module-loader-cache.js";
 import { resolvePluginRuntimeArtifact } from "./plugin-runtime-artifact-resolution.js";
@@ -56,15 +51,6 @@ type ProviderDiscoveryEntryResult = {
   entryPluginIds: Set<string>;
   runtimeManifestCatalogProviders: Map<string, Set<string>>;
 };
-
-export class ProviderDiscoveryCacheMismatchError extends Error {
-  constructor(
-    readonly pluginCache: PluginCache,
-    cause: unknown,
-  ) {
-    super("Provider discovery entry belongs to another plugin cache", { cause });
-  }
-}
 
 function normalizeDiscoveryModule(value: ProviderDiscoveryModule): ProviderPlugin[] {
   const resolved =
@@ -309,21 +295,18 @@ function resolveProviderDiscoveryEntryPlugins(
     return { ...result, providers: [], complete: false };
   }
   const providers: ProviderPlugin[] = [];
-  const entryCache = getPluginMetadataSnapshotCache(metadataSnapshot);
   for (const manifest of entryRecords) {
     try {
       providers.push(
-        ...withPluginCache(entryCache, () => loadProviderDiscoveryProviders(manifest)),
+        ...withPluginCache(getPluginMetadataSnapshotCache(metadataSnapshot), () =>
+          loadProviderDiscoveryProviders(manifest),
+        ),
       );
     } catch (error) {
       if (
         params.prepareDiscoveryEntries === true &&
         error instanceof PluginSetupPreparationRequiredError
       ) {
-        // Preparation lands in the reader's cache; the reader reruns once in the snapshot's cache.
-        if (entryCache !== getPluginCache()) {
-          throw new ProviderDiscoveryCacheMismatchError(entryCache, error);
-        }
         throw error;
       }
       return { ...result, complete: false, entryPluginIds: manifestEntryPluginIds };

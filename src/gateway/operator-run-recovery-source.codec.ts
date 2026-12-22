@@ -5,7 +5,7 @@ import type { GatewayOperatorRoleDefinition } from "../config/types.gateway.js";
 import { GatewayOperatorRoleDefinitionSchema } from "../config/zod-schema.gateway-roles.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { userChannelAuthorizationReferenceSchema } from "../state/user-channel-authorization-reference.js";
-import { openClawIdRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
+import { operatorRecoveryPrincipalSchema } from "./openclaw-id/tunnel-principal-schema.js";
 
 const MAX_RECOVERY_SOURCE_BYTES = 65_536;
 const boundedString = z.string().min(1).max(4096);
@@ -20,7 +20,7 @@ const handshakeRecoverySnapshotSchema = z.strictObject({
   profileId: boundedString,
   version: z.literal(2).optional(),
   participationCeiling: boundSessionParticipationSchema.optional(),
-  openclawIdPrincipal: openClawIdRecoveryPrincipalSchema.optional(),
+  openclawIdPrincipal: operatorRecoveryPrincipalSchema.optional(),
   scopes: z.array(boundedString).max(64),
   assignedRole: boundedString.nullable(),
   githubLogin: boundedString.nullable(),
@@ -171,6 +171,30 @@ const queuedSourceSchema = z.discriminatedUnion("kind", [
   }),
 ]);
 
+// Main builds from 2026-12-18 recorded `requesterBound: true` in these
+// snapshots. Cron jobs and queued work saved then must still decode, so the
+// key is dropped before strict validation.
+function withoutRequesterBound(snapshot: unknown): unknown {
+  if (
+    !snapshot ||
+    typeof snapshot !== "object" ||
+    !("requesterBound" in snapshot) ||
+    snapshot.requesterBound !== true
+  ) {
+    return snapshot;
+  }
+  const { requesterBound: _, ...rest } = snapshot;
+  return rest;
+}
+
+function withoutSnapshotRequesterBound(source: unknown): unknown {
+  if (!source || typeof source !== "object" || !("snapshot" in source)) {
+    return source;
+  }
+  const snapshot = withoutRequesterBound(source.snapshot);
+  return snapshot === source.snapshot ? source : { ...source, snapshot };
+}
+
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
@@ -178,7 +202,7 @@ export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperat
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");
   }
-  const parsed = queuedSourceSchema.safeParse(value);
+  const parsed = queuedSourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Queued operator recovery source is invalid; submit a new request.");
   }
@@ -194,7 +218,7 @@ export function decodeGatewayOperatorRecoverySource(value: unknown): RestartReco
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     throw new Error("Restart recovery operator source exceeds its storage bound.");
   }
-  const parsed = sourceSchema.safeParse(value);
+  const parsed = sourceSchema.safeParse(withoutSnapshotRequesterBound(value));
   if (!parsed.success) {
     throw new Error("Restart recovery operator source is invalid; start a new user turn.");
   }
@@ -208,7 +232,9 @@ export function normalizeGatewayOperatorRecoverySnapshot(
   if (!json || Buffer.byteLength(json, "utf8") > MAX_RECOVERY_SOURCE_BYTES) {
     return undefined;
   }
-  const parsed = operatorRunRecoverySnapshotSchema.safeParse(JSON.parse(json));
+  const parsed = operatorRunRecoverySnapshotSchema.safeParse(
+    withoutRequesterBound(JSON.parse(json)),
+  );
   return parsed.success ? freezeJsonSnapshot(parsed.data) : undefined;
 }
 

@@ -120,6 +120,7 @@ describe("cron session preparation", () => {
         await expect(admission).rejects.toMatchObject({
           name: "CronSessionLifecycleClaimError",
           admissionDisposition: "session-conflict",
+          message: expect.stringContaining("(session state changed)"),
         });
       }
     },
