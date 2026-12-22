@@ -21,6 +21,7 @@ import { completeAgentOnboarding } from "../gateway/server-methods/agents-onboar
 import type { GatewayRequestHandlerOptions } from "../gateway/server-methods/types.js";
 import { reviveAgentDatabasesAfterConfigCommit } from "../gateway/server-reload-agent-databases.js";
 import { createGatewaySession } from "../gateway/session-create-service.js";
+import { prepareSessionMutationFacts } from "../gateway/session-sharing-preparation.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { readAgentDeletionJournalAsync } from "../state/agent-deletion-journal.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
@@ -363,9 +364,26 @@ it.each([
         admittedSessionId = undefined;
         prepareAgentChat.mockClear();
         onAgentReady.mockClear();
+        const other = await createGatewaySession({
+          cfg: config,
+          agentId: "main",
+          commandSource: "webchat",
+        });
+        if (!other.ok) {
+          throw new Error(other.error.message);
+        }
+        const turn = cleanup.adopt(
+          await prepareSessionMutationFacts({
+            cfg: config,
+            agentId: "main",
+            sessionKey: other.key,
+          }),
+          (facts) => facts.release(),
+        );
         applyInput.planIntegrity = (await reviewPlan()).planIntegrity;
         result = await applyTemplateAddForGateway(applyInput);
         expect(result, JSON.stringify(result)).toMatchObject({ status: "complete", sessionKey });
+        expect(turn.readCurrent(config).target.entry.sessionId).toBe(other.entry.sessionId);
         expect(await readAgentDeletionJournalAsync("fixture-first")).toBeUndefined();
       }
       if (outcome === "admitted-reviewed-chat-retry") {
