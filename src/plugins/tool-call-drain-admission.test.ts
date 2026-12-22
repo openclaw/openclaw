@@ -14,10 +14,12 @@ function createToolFixture(id: string, options: { activated?: boolean } = {}) {
   }
   const raw: AnyAgentTool = {
     name: "probe",
+    label: "Probe",
     description: "probe",
     parameters: { type: "object", properties: {} },
     execute: async () => ({
       content: [{ type: "text", text: instance.wrap(() => "served")() }],
+      details: undefined,
     }),
   };
   const entry: PluginToolRegistration = {
@@ -93,6 +95,7 @@ it("scopes one tool's retained admission to its exact owning instance", async ()
   });
   const raw: AnyAgentTool = {
     name: "probe",
+    label: "Probe",
     description: "probe",
     parameters: { type: "object", properties: {} },
     execute: async () => {
@@ -104,7 +107,7 @@ it("scopes one tool's retained admission to its exact owning instance", async ()
       } catch (error) {
         outcome = error instanceof Error ? error.message : String(error);
       }
-      return { content: [{ type: "text", text: outcome }] };
+      return { content: [{ type: "text", text: outcome }], details: undefined };
     },
   };
   const entry: PluginToolRegistration = {

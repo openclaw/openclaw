@@ -238,9 +238,13 @@ it("serves retained tools during quiescence and restores fresh calls after drain
   });
   const raw: AnyAgentTool = {
     name: "probe",
+    label: "Probe",
     description: "probe",
     parameters: { type: "object", properties: {} },
-    execute: async () => ({ content: [{ type: "text", text: instance.wrap(() => "served")() }] }),
+    execute: async () => ({
+      content: [{ type: "text", text: instance.wrap(() => "served")() }],
+      details: undefined,
+    }),
   };
   const entry: PluginToolRegistration = {
     pluginId: record.id,
