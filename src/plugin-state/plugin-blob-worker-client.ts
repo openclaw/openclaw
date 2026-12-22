@@ -54,7 +54,7 @@ async function execute<Key extends keyof PluginBlobWorkerOperations>(
           : scope.execute<Key>(command));
       },
       {
-        assertCurrent,
+        assertCurrent: preparation?.assertCurrent,
         createAdmission: (lifecycle) => {
           assertActive?.();
           return createAdmission(lifecycle);

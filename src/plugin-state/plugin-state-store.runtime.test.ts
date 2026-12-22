@@ -57,53 +57,6 @@ import {
   resetPluginStateStoreForTests,
 } from "./plugin-state-store.js";
 
-const replacementAdmission = vi.hoisted(() => ({
-  observe: undefined as ((stage: string) => void) | undefined,
-}));
-vi.mock("../infra/sqlite-worker-operation-admission.js", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("../infra/sqlite-worker-operation-admission.js")>();
-  return {
-    ...actual,
-    createSqliteWorkerOperationAdmission: (
-      admit: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[0],
-      ...args: [
-        attachment?: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[1],
-        prepare?: Parameters<typeof actual.createSqliteWorkerOperationAdmission>[2],
-      ]
-    ) =>
-      actual.createSqliteWorkerOperationAdmission(
-        (request, grant) => {
-          replacementAdmission.observe?.(request.stage);
-          admit(request, grant);
-        },
-        ...args,
-      ),
-  };
-});
-
-vi.mock("../infra/sqlite-worker-store.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../infra/sqlite-worker-store.js")>();
-  return {
-    ...actual,
-    createSqliteWorkerWriteAdmission: (
-      assertCurrent: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[0],
-      ...args: [
-        nativeLocations: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[1],
-        attachment?: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[2],
-        prepare?: Parameters<typeof actual.createSqliteWorkerWriteAdmission>[3],
-      ]
-    ) =>
-      actual.createSqliteWorkerWriteAdmission(
-        (request) => {
-          replacementAdmission.observe?.(request.stage);
-          assertCurrent(request);
-        },
-        ...args,
-      ),
-  };
-});
-
 const it = stateTest("plugin-state-store.runtime");
 function workerCommand(message: unknown) {
   const request = asOptionalRecord(message);
@@ -615,18 +568,19 @@ describe("plugin-state-store.runtime", () => {
     const store = previous.runtime.openKeyedStoreV2<string>(keyedOptions);
     const { comparison } = await store.observe!("key");
     await store.register("key", "current");
-    replacementAdmission.observe = (stage) => {
-      if (stage === "transaction") {
+    const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
+      if (request.stage === "transaction") {
         markPluginRegistryRetired(previous.registry.registry);
       }
-    };
+      admit(request, grant);
+    });
     try {
       await expect(
         store.compareAndApply!("key", comparison, { operation: "update", action: "keep" }),
       ).resolves.toMatchObject({ status: "conflict", current: { value: "current" } });
       await expect(store.lookup("key")).rejects.toThrow(/runtime is no longer active/u);
     } finally {
-      replacementAdmission.observe = undefined;
+      admission.mockRestore();
     }
   });
 
@@ -812,19 +766,20 @@ describe("plugin-state-store.runtime", () => {
       await store.register("key", "before");
       expect(await store.lookup("key")).toBe("before");
       const stages: string[] = [];
-      replacementAdmission.observe = (stage) => {
-        stages.push(stage);
-        if (stage === "commit") {
+      const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
+        stages.push(request.stage);
+        if (request.stage === "commit") {
           authority.current = false;
         }
-      };
+        admit(request, grant);
+      });
       try {
         await expect(store.register("key", "denied")).rejects.toMatchObject({
           code: "PLUGIN_STATE_WRITE_FAILED",
         });
         expect([...new Set(stages)]).toEqual(["transaction", "commit"]);
       } finally {
-        replacementAdmission.observe = undefined;
+        admission.mockRestore();
       }
       await expect(store.lookup("key")).rejects.toThrow("Action expired");
       authority.current = true;
@@ -849,7 +804,7 @@ describe("plugin-state-store.runtime", () => {
   });
 
   it.for(["keyed", "v2", "retained", "blob", "native"] as const)(
-    "settles transaction-admitted %s writes across managed replacement",
+    "settles admitted %s writes across managed replacement",
     async (kind, { state: _state }) => {
       const previous = setup(`settlement-${kind}`);
       const open = (runtime: typeof previous.runtime) => {
@@ -881,22 +836,20 @@ describe("plugin-state-store.runtime", () => {
       let successor: ReturnType<typeof open> | undefined;
       let queued: Promise<unknown> | undefined;
       let later: Promise<unknown> | undefined;
-      let replaced = false;
-      const replace = (stage: string) => {
-        if (stage === "transaction" && !replaced) {
-          replaced = true;
-          queued = old.write("queued", "denied");
-          void queued.catch(() => {});
-          markPluginRegistryRetired(previous.registry.registry);
-          successor = open(setup(previous.record.id).runtime);
-          later = successor.write("key", "B");
-          void later.catch(() => {});
-        }
-      };
-      replacementAdmission.observe = replace;
+      const posting = vi.spyOn(Worker.prototype, "postMessage");
+      posting.mockImplementationOnce(function (this: Worker, message, transferList) {
+        posting.mockRestore();
+        this.postMessage(message, transferList);
+        queued = old.write("queued", "denied");
+        void queued.catch(() => {});
+        markPluginRegistryRetired(previous.registry.registry);
+        successor = open(setup(previous.record.id).runtime);
+        later = successor.write("key", "B");
+        void later.catch(() => {});
+      });
       try {
         await expect(old.write("key", "A")).resolves.toBeUndefined();
-        expect(replaced).toBe(true);
+        expect(successor).toBeDefined();
         await expect(queued).rejects.toMatchObject({
           cause: expect.objectContaining({
             message: expect.stringMatching(/runtime is no longer active/u),
@@ -908,7 +861,7 @@ describe("plugin-state-store.runtime", () => {
         expect(await successor!.read("queued")).toBeUndefined();
         expect(await successor!.read("stale")).toBeUndefined();
       } finally {
-        replacementAdmission.observe = undefined;
+        posting.mockRestore();
         await Promise.allSettled([queued, later]);
       }
     },

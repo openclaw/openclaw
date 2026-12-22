@@ -27,11 +27,10 @@ type SentMessagePersistentStore = PluginStateKeyedStore<PersistedSentMessage>;
 type SentMessageBucket = {
   store: SentMessageStore;
   nextCleanupAt: number;
-  hydration?: Promise<void>;
 };
 
 type SentMessageState = {
-  bucketsByScope: Map<string, Promise<SentMessageBucket>>;
+  bucketsByScope: Map<string, Promise<SentMessageBucket> | SentMessageBucket>;
 };
 
 function openSentMessageStore(): SentMessagePersistentStore {
@@ -91,26 +90,24 @@ function getSentMessageBucket(scopeKey: string): Promise<SentMessageBucket> {
   const state = resolveGlobalSingleton<SentMessageState>(TELEGRAM_SENT_MESSAGES_STATE_KEY, () => ({
     bucketsByScope: new Map(),
   }));
-  const hydrate = async (bucket: SentMessageBucket) => {
-    bucket.hydration ??= readPersistedSentMessages(scopeKey, bucket.store).catch(
-      (error: unknown) => {
-        bucket.hydration = undefined;
-        logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
-      },
-    );
-    await bucket.hydration;
-    return bucket;
-  };
   const existing = state.bucketsByScope.get(scopeKey);
-  if (existing) {
-    return existing.then(hydrate);
+  if (existing instanceof Promise) {
+    return existing;
   }
-  const bucket = hydrate({
-    store: new Map(),
+  const bucket = existing ?? {
+    store: new Map<string, Map<string, number>>(),
     nextCleanupAt: Date.now() + CLEANUP_INTERVAL_MS,
-  });
-  state.bucketsByScope.set(scopeKey, bucket);
-  return bucket;
+  };
+  const ready = readPersistedSentMessages(scopeKey, bucket.store).then(
+    () => bucket,
+    (error: unknown) => {
+      state.bucketsByScope.set(scopeKey, bucket);
+      logVerbose(`telegram: failed to read sent-message cache: ${String(error)}`);
+      return bucket;
+    },
+  );
+  state.bucketsByScope.set(scopeKey, ready);
+  return ready;
 }
 
 async function persistSentMessage(

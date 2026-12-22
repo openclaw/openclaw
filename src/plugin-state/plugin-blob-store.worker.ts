@@ -1,8 +1,9 @@
 import type { EngineConnection } from "../infra/sql-connection.js";
+import { runOpenClawStateWriteTransaction } from "../state/openclaw-state-db.js";
 import type {
+  WorkerOperationContext,
   WorkerOperationHandlers,
   WorkerOperations,
-  WorkerWriteOperationContext,
 } from "../state/worker-operation-registry.js";
 import {
   pluginBlobClearInDatabase,
@@ -17,16 +18,19 @@ import { pluginBlobWorkerOperations } from "./plugin-blob-worker-contract.js";
 
 function write<Result>(
   type: keyof typeof pluginBlobWorkerOperations,
-  { open, stateOptions, writeAdmitted }: WorkerWriteOperationContext,
+  { open, stateOptions }: WorkerOperationContext,
   apply: (db: EngineConnection, env: NodeJS.ProcessEnv) => Result,
 ): Result {
   const options = stateOptions();
   const description = pluginBlobWorkerOperations[type];
   let opened = false;
   try {
-    open();
+    const database = open();
     opened = true;
-    return writeAdmitted(({ db }) => apply(db, options.env));
+    return runOpenClawStateWriteTransaction(({ db }) => apply(db, options.env), {
+      ...options,
+      database,
+    });
   } catch (error) {
     throw wrapPluginBlobError(
       error,
@@ -71,6 +75,6 @@ export const pluginBlobOperations = {
     ),
   "pluginBlob.clear": (input: Input<typeof pluginBlobClearInDatabase>, context) =>
     write("pluginBlob.clear", context, (db) => pluginBlobClearInDatabase(db, input)),
-} satisfies WorkerOperationHandlers<WorkerWriteOperationContext>;
+} satisfies WorkerOperationHandlers;
 
 export type PluginBlobWorkerOperations = WorkerOperations<typeof pluginBlobOperations>;

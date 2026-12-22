@@ -330,7 +330,7 @@ async function resolveRegistryEntry<T extends { id: string; expiresAt?: number }
   return entry;
 }
 
-export async function resolveDiscordComponentEntryWithPersistence(params: {
+export function resolveDiscordComponentEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
 }): Promise<DiscordComponentEntry | null | undefined> {
@@ -372,7 +372,7 @@ export async function resolveDiscordComponentEntryWithPersistence(params: {
   });
 }
 
-export async function resolveDiscordModalEntryWithPersistence(params: {
+export function resolveDiscordModalEntryWithPersistence(params: {
   id: string;
   consume?: boolean;
 }): Promise<DiscordModalEntry | null | undefined> {

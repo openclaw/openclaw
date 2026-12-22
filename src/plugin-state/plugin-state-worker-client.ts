@@ -124,12 +124,14 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           assertCurrent: ([entry]) => sessionEntryCurrent.assertCurrent(entry),
         }
       : sessionEntryCurrent;
-  const assertActionCurrent = () => {
-    assertActive?.();
-    assertCurrent?.();
-  };
+  const assertActionCurrent = assertCurrent
+    ? () => {
+        assertActive?.();
+        assertCurrent();
+      }
+    : assertActive;
   assertPluginActive?.();
-  assertActionCurrent();
+  assertActionCurrent?.();
   const databasePath =
     capturedContext?.admission.databasePath ?? resolveOpenClawStateSqlitePath(env ?? process.env);
   const description = pluginStateWorkerOperations[command.type];
@@ -169,7 +171,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     if (order?.ready) {
       await order.ready;
       assertPluginActive?.();
-      assertActionCurrent();
+      assertActionCurrent?.();
     }
     const readOperation =
       typedCommand.type === "pluginState.executeOperation" &&
@@ -270,7 +272,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
               throw error;
             }
             operationStarted = true;
-            assertActionCurrent();
+            assertActionCurrent?.();
           }
         }
         if (waitedForNamespace) {
@@ -290,7 +292,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           operationStarted = true;
           context.admission.assertCurrent();
           assertStateDatabaseReadAllowed(databasePath);
-          assertActionCurrent();
+          assertActionCurrent?.();
           const view = rows[0]!;
           const postgres = context.databaseEngineSelection?.effectiveEngines.state === "postgres";
           switch (typedCommand.type) {
@@ -436,7 +438,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
           },
         },
       );
-      assertActionCurrent();
+      assertActionCurrent?.();
       if (!reply) {
         return missing!();
       }
@@ -497,7 +499,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
     }
     const assertWriteCurrent = (request: SqliteWorkerAdmissionRequest) => {
       context.admission.assertCurrent();
-      assertActionCurrent();
+      assertActionCurrent?.();
       assertSessionEntriesCurrentAdmission(request, currentEntries);
     };
     const baseAdmission: SqliteWorkerAdmissionFactory =
@@ -541,7 +543,7 @@ async function executeAdmitted<Key extends keyof PluginStateWorkerOperations>(
       return existingOnly.missing();
     }
     if (isObservation?.(result)) {
-      assertActionCurrent();
+      assertActionCurrent?.();
     }
     return result;
   } catch (error) {

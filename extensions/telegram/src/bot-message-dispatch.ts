@@ -500,9 +500,6 @@ export const dispatchTelegramMessage = async (
   }
 
   const scheduleDmTopicLabel = async () => {
-    if (!isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
-      return;
-    }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;
     const labelSource = RawBody?.trim() || BodyForAgent?.trim();
     const userMessage = truncateUtf16Safe(
@@ -563,7 +560,9 @@ export const dispatchTelegramMessage = async (
       logVerbose(`auto-topic-label: failed: ${String(err)}`);
     }
   };
-  void scheduleDmTopicLabel();
+  if (isDmTopic && shouldLabelDmTopic && !dispatchContext.ctxPayload.CommandSource) {
+    void scheduleDmTopicLabel();
+  }
   if (statusReactionController) {
     finalizeStatusInBackground(
       turn.agentRunFailed ||

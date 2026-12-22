@@ -142,7 +142,7 @@ export function createPluginRuntimeResolver(state: PluginRegistryState) {
           scopedRuntime: registryParams.activateGlobalSideEffects === false,
           registration: true,
           currentRegistry: true,
-        })?.()
+        })
       ) {
         throw runtimeInactive();
       }
