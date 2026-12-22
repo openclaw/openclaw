@@ -134,6 +134,8 @@ export type UserProfileEmailBinding = {
 export type UserProfileAccessFacts = Readonly<{
   profileId: string;
   hasOpenClawIdIdentity?: boolean;
+  /** Linked to a sign-in other than OpenClaw ID; email links are separate. */
+  hasOtherIdentity?: boolean;
   openclawIdAccountIds?: readonly string[];
   emails: readonly string[];
   githubAccountIds?: readonly number[];
@@ -205,6 +207,8 @@ export type ProfileDisplayRow = Pick<
 > & {
   has_avatar: SqlBool;
   hasOpenClawIdIdentity?: boolean;
+  /** Linked to a sign-in other than OpenClaw ID; email links are separate. */
+  hasOtherIdentity?: boolean;
   invitePlaceholder?: boolean;
   openclawIdAccountIds?: readonly string[];
   githubAccountIds?: readonly number[];

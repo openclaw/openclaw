@@ -18,11 +18,12 @@ import {
   releaseSessionSourceAuthorities,
 } from "../config/sessions/session-source-authority.js";
 import { sameSessionTranscriptStorePath } from "../config/sessions/transcript-store-identity.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { observeDiagnosticsTimelinePhases } from "../infra/diagnostics-timeline.js";
+import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { readDatabasePathIdentitySync } from "../infra/sqlite-worker-identity.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { waitForAgentInputAdmission } from "../state/agent-database-preparation-context.js";
-import { listCanonicalUserChannelIdentities } from "../state/user-channel-identity-operations.js";
 import {
   isUserProfileCatalogReady,
   prepareUserProfileCatalog,
@@ -34,6 +35,7 @@ import { sanitizeChatSendMessageInput } from "./chat-input-sanitize.js";
 import { errorShapeFromError } from "./error-shape.js";
 import { resolveOpenClawIdOwnerAccount } from "./openclaw-id/owner-account.js";
 import {
+  isOpenClawIdMembershipReady,
   isOpenClawIdProfileMember,
   prepareOpenClawIdTunnelPrincipalLookup,
 } from "./openclaw-id/tunnel-principal.js";
@@ -160,24 +162,28 @@ export async function prepareSessionSystemTurnAuthority(
 }
 
 /** A role alone must not outlive OpenClaw ID access that was the person's only way in. */
-async function assertOpenClawIdAccessRemains(identity: PreparedUserProfileIdentity): Promise<void> {
-  const accounts = identity.readCurrentProfile().openclawIdAccountIds;
-  if (!accounts?.length) {
+async function assertOpenClawIdAccessRemains(
+  identity: PreparedUserProfileIdentity,
+  config: OpenClawConfig,
+): Promise<void> {
+  const { profile } = identity.readCurrentFacts();
+  const accounts = profile.openclawIdAccountIds;
+  if (!accounts?.length || profile.emails.length > 0 || profile.hasOtherIdentity) {
     return;
   }
-  await prepareOpenClawIdTunnelPrincipalLookup();
-  const { profile } = identity.readCurrentFacts();
+  if (config.gateway?.openclawId?.enabled) {
+    await prepareOpenClawIdTunnelPrincipalLookup().catch(() => {
+      throw new GatewayOperatorAccessUnavailableError();
+    });
+    if (!isOpenClawIdMembershipReady()) {
+      throw new GatewayOperatorAccessUnavailableError();
+    }
+  }
   const ownerAccount = resolveOpenClawIdOwnerAccount();
   if (
-    isOpenClawIdProfileMember(accounts) ||
-    (ownerAccount !== undefined && accounts.includes(ownerAccount)) ||
-    profile.emails.length > 0 ||
-    profile.githubLogin
+    !isOpenClawIdProfileMember(accounts) &&
+    (ownerAccount === undefined || !accounts.includes(ownerAccount))
   ) {
-    return;
-  }
-  const channels = await listCanonicalUserChannelIdentities(profile.profileId);
-  if (channels.length === 0) {
     throw new OperatorRefusalError("sign-in-ended");
   }
 }
@@ -224,7 +230,7 @@ export async function prepareSessionPrincipalRunAuthority(
     const bindSessionScope = recap || admitted !== undefined;
     if (!admitted) {
       if (identity) {
-        await assertOpenClawIdAccessRemains(identity);
+        await assertOpenClawIdAccessRemains(identity, getConfig());
         assertCurrent();
       }
       const facts = {
