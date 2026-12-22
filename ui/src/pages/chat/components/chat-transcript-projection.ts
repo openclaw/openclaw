@@ -122,9 +122,10 @@ export function projectChatTranscript(
     !searchFiltering
       ? activeSession.yieldWaitReasons
       : undefined;
-  const { runId, sessionKey, streamStartedAt: startedAt, historyState } = props;
+  const { runId, sessionKey, historyState } = props;
   const clock = historyState && matchingRunClock(historyState, runId);
-  const provisional = Boolean(historyState && (!clock || clock.provisional));
+  const owned = clock && !clock.provisional ? clock : null;
+  const startedAt = props.streamStartedAt;
   const chatItemsInput = {
     paneId: props.paneId,
     sessionKey: props.sessionKey,
@@ -146,8 +147,8 @@ export function projectChatTranscript(
     showReasoning,
     streamStartedAt: props.streamStartedAt,
     workingClock:
-      runId && startedAt && !props.initialTurnId
-        ? { sessionKey, runId, startedAt, provisional }
+      !props.initialTurnId && runId && startedAt
+        ? (owned ?? { sessionKey, runId, startedAt, provisional: Boolean(historyState) })
         : null,
     queue: props.queue,
     initialTurnId: props.initialTurnId,

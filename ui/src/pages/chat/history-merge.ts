@@ -505,7 +505,9 @@ export function setActiveChatRun(
   const queued = owner.chatQueue?.find((item) => (item.sendRunId ?? item.pendingRunId) === runId);
   const owned = validRunStart(ownedRunStart(owner, runId), queued?.createdAt, startedAt);
   const time = owned ?? validRunStart(rowStart);
-  owner.chatRunClock = time ? { sessionKey, runId, startedAt: time, provisional: !owned } : null;
+  owner.chatRunClock = time
+    ? { sessionKey, runId, startedAt: time, ...(!owned && { provisional: true }) }
+    : null;
   if (owner.chatRunId === runId) {
     return;
   }

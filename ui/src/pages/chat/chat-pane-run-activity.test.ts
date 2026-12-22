@@ -131,6 +131,32 @@ it("starts a fresh timer after anonymous work without an idle render", async () 
   await expectElapsed(container, "5s");
 });
 
+it("replaces a visible roster start with the accepted run start", async () => {
+  vi.spyOn(Date, "now").mockReturnValue(100_000);
+  const { state, pane, context } = createRefreshChatPane();
+  state.sessionKey = "main";
+  state.chatMessages = [{ role: "user", content: "Check the build", timestamp: 24_000 }];
+  state.sessionsResult = sessionsResult([
+    { ...activeHistory("live").sessionInfo!, startedAt: 25_000 },
+  ]);
+  const container = createApplicationContextProvider(context);
+  const render = () => {
+    pane.render();
+    renderChatPropsInto(container, expectDefined(pane.chatProps, "chat props"), context);
+  };
+  render();
+  await expectElapsed(container, "1m 15s");
+  state.chatRunId = "live";
+  state.chatRunClock = { sessionKey: "main", runId: "live", startedAt: 95_000 };
+  renderChatPropsInto(
+    container,
+    { ...expectDefined(pane.chatProps, "chat props"), messages: [...state.chatMessages] },
+    context,
+  );
+  render();
+  await expectElapsed(container, "5s");
+});
+
 it("projects the submitting turn ahead of a stale roster", () => {
   const { pane, state } = createRefreshChatPane();
   state.sessionKey = "main";

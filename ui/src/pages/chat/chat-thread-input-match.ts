@@ -36,6 +36,7 @@ export function sameChatItemsStructuralInput(
     previous.liveContextHandoff === next.liveContextHandoff &&
     previous.streamSegments === next.streamSegments &&
     previous.streamStartedAt === next.streamStartedAt &&
+    previous.workingClock?.startedAt === next.workingClock?.startedAt &&
     previous.workingClock?.provisional === next.workingClock?.provisional &&
     previous.reasoning?.runId === next.reasoning?.runId &&
     previous.showReasoning === next.showReasoning &&
