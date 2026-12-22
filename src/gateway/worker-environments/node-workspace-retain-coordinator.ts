@@ -351,6 +351,7 @@ export function createNodeWorkspaceRetainCoordinator(
           ) {
             currentTransport.acceptBundleStatus?.(node, {
               bundleHash: bundleStatusTarget.bundleHash,
+              protocolFeatures: bundleStatusTarget.protocolFeatures,
               status:
                 bundleStatus.status === "installed"
                   ? { status: "installed", version: bundleStatusTarget.openclawVersion }
