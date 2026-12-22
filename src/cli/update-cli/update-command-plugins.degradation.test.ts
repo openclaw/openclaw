@@ -285,9 +285,7 @@ describe("post-core plugin payload degradation", () => {
               expect.objectContaining({
                 pluginId: "fixture",
                 reason: "plugin-target-unavailable",
-                guidance: [
-                  "After the target is published or registry access recovers: Stop the Gateway, run `openclaw plugins update fixture`, then start the Gateway again, even if the update fails.",
-                ],
+                guidance: ["openclaw plugins update fixture"],
               }),
             ]);
           }

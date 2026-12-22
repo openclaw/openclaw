@@ -113,23 +113,24 @@ export function createPluginUpdateWarning(params: {
   env?: NodeJS.ProcessEnv;
 }): PluginUpdateWarning {
   const command = formatCliCommand(
-    params.kind === "load" ? "openclaw doctor --fix" : "openclaw update repair",
+    params.kind === "load"
+      ? "openclaw doctor --fix"
+      : params.pluginId
+        ? `openclaw plugins update ${params.pluginId}`
+        : "openclaw update repair",
     params.env,
   );
-  const updateHint =
+  const nextAction =
     params.pluginId && params.kind !== "load"
       ? formatOfflinePluginUpdateHint([params.pluginId], { purpose: "to retry", env: params.env })
-      : undefined;
-  const nextAction =
-    updateHint ??
-    `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
+      : `Run \`${command}\` to ${params.kind === "load" ? "check and repair the load problem" : "retry"}.`;
   return {
     ...(params.pluginId ? { pluginId: params.pluginId } : {}),
     reason: params.reason,
     message: params.pluginId
       ? `Plugin "${params.pluginId}" could not be ${params.kind === "load" ? "loaded" : "updated"}. ${nextAction}`
       : `Plugin updates could not complete. ${nextAction}`,
-    guidance: [updateHint ?? command],
+    guidance: [command],
   };
 }
 

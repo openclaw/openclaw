@@ -46,7 +46,6 @@ import {
 import { listPersistedBundledPluginLocationBridges } from "../../plugins/location-bridges.js";
 import { isTrustedOfficialPluginInstallRecord } from "../../plugins/official-external-install-records.js";
 import { VERSION_BOUND_RUNTIME_PLUGIN_IDS } from "../../plugins/official-runtime-plugins.js";
-import { formatOfflinePluginUpdateHint } from "../../plugins/offline-plugin-update-hint.js";
 import type { MissingPluginInstallPayload } from "../../plugins/payload-verification.js";
 import { pluginIndexWriteLeaseOptions } from "../../plugins/plugin-lifecycle-lease-identity.js";
 import {
@@ -62,6 +61,7 @@ import {
 } from "../../plugins/update-source.js";
 import { isClawHubTrustSkippedOutcome, type PluginUpdateOutcome } from "../../plugins/update.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
+import { formatCliCommand } from "../command-format.js";
 import { resolvePluginCapabilityConsentCliOptions } from "../plugin-capability-consent.js";
 import { withUpdateConfigWriteAuthority } from "./update-command-config.js";
 import {
@@ -458,9 +458,7 @@ async function updatePluginsAfterCoreUpdateWithLease(
       reason: unavailable ? "plugin-target-unavailable" : "retained-plugin-pin",
       message,
       guidance: unavailable
-        ? [
-            `After the target is published or registry access recovers: ${formatOfflinePluginUpdateHint([outcome.pluginId])}`,
-          ]
+        ? [formatCliCommand(`openclaw plugins update ${outcome.pluginId}`)]
         : ["Keep the pin if intentional; replacing it is an explicit operator choice."],
     });
     if (unavailable) {
