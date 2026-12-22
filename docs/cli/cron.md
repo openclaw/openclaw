@@ -560,7 +560,7 @@ If a returned job has no runtime state, human-readable `show` still displays the
 available job details, using `-` for unavailable run fields and `idle` for an
 enabled job with no recorded status.
 
-`automations show` also accepts an exact job name, matched without regard to case.
+`automations show` also accepts an exact job name or the full display name from `list`, matched without regard to case.
 Job IDs take precedence. When multiple jobs match the name, including disabled
 jobs, the command reports ambiguity and includes the matching jobs' full IDs,
 names, schedule summaries, enabled state, and status. Retry the same command
