@@ -9,11 +9,13 @@ import {
 } from "./discovery-worker-contract.js";
 
 const worker = vi.hoisted(() => ({
-  read: undefined as ((input: SkillsDiscoveryInput) => SkillsDiscoveryOutput) | undefined,
+  read: undefined as
+    | ((input: SkillsDiscoveryInput) => SkillsDiscoveryOutput | Promise<SkillsDiscoveryOutput>)
+    | undefined,
 }));
 vi.mock("../../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../infra/worker-task-server.js")>()),
-  serveWorkerTasks: (read: (input: SkillsDiscoveryInput) => SkillsDiscoveryOutput) => {
+  serveWorkerTasks: (read: NonNullable<typeof worker.read>) => {
     worker.read = read;
   },
 }));
@@ -28,6 +30,19 @@ vi.mock("../../plugins/plugin-metadata-snapshot.js", () => {
 // mock-isolation: Skill scans do not read or validate interactive preview bundles.
 vi.mock("../loading/plugin-skill-bundle.js", () => {
   throw new Error("Skill discovery must not load plugin skill preview readers");
+});
+// mock-isolation: Ordinary skill scans do not need status cards or registry links.
+vi.mock("../discovery/status-files.js", () => {
+  throw new Error("Skill scans must not load status readers");
+});
+
+// mock-isolation: Selection materialization needs instructions, not bundle validation.
+vi.mock("../library/bundle.js", () => {
+  throw new Error("Skill selection must not load manifest validation");
+});
+// mock-isolation: Selection and discovery do not validate protocol schemas.
+vi.mock("typebox", () => {
+  throw new Error("Skill selection must not load TypeBox");
 });
 
 const temporary = useAutoCleanupTempDirTracker(afterEach);
@@ -45,8 +60,9 @@ it("scans workspace and prepared plugin skills without loading metadata discover
   if (!worker.read) {
     throw new Error("Discovery worker did not register its task handler");
   }
-  const result = worker.read({
+  const result = await worker.read({
     kind: "scan",
+    nativeMode: "auto",
     path: "",
     requests: [
       {
@@ -94,7 +110,7 @@ it("scans workspace and prepared plugin skills without loading metadata discover
     ],
   });
 
-  const plan = worker.read({
+  const plan = await worker.read({
     kind: "plan",
     input: {
       workspaceDir,
@@ -117,6 +133,47 @@ it("scans workspace and prepared plugin skills without loading metadata discover
       roots: expect.arrayContaining([
         expect.objectContaining({ dir: skillRoot, source: "openclaw-extra", tier: "extra" }),
       ]),
+    },
+  });
+  const pin = {
+    skillId: "00000000-0000-4000-8000-000000000001",
+    revision: "a".repeat(64),
+    name: "selected-guide",
+    ownerProfileId: null,
+  };
+  const selectedDir = path.join(
+    workspaceDir,
+    "skill-library",
+    pin.skillId,
+    "revisions",
+    pin.revision,
+  );
+  await writeSkill({ dir: selectedDir, name: "guide", description: "Selected instructions" });
+  await expect(
+    worker.read({
+      kind: "library",
+      nativeMode: "off",
+      input: {
+        kind: "selection",
+        selections: [pin],
+        revisions: [{ description: "Selected instructions", slug: "guide" }],
+        stateDir: workspaceDir,
+      },
+    }),
+  ).resolves.toMatchObject({
+    kind: "library",
+    result: {
+      kind: "selection",
+      entries: [
+        {
+          skill: {
+            name: pin.name,
+            description: "Selected instructions",
+            filePath: path.join(selectedDir, "SKILL.md"),
+          },
+          librarySlug: "guide",
+        },
+      ],
     },
   });
 });

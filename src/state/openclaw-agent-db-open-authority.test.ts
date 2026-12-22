@@ -17,10 +17,12 @@ import {
   resolveOpenClawAgentSqlitePath,
   withOpenClawAgentDatabaseAsync,
 } from "./openclaw-agent-db.js";
+import { createOpenClawDatabaseMaintenanceScope } from "./openclaw-state-db-async-lifecycle.js";
 import { openOpenClawStateDatabase } from "./openclaw-state-db.js";
 
 const pending: Promise<unknown>[] = [];
 const releases: Array<() => void> = [];
+const maintenanceScopes: ReturnType<typeof createOpenClawDatabaseMaintenanceScope>[] = [];
 const realIntegrity = integrity.assertSqliteIntegrityInWorker;
 const wrongIndex = "CREATE INDEX idx_agent_cache_expiry ON cache_entries(key)";
 
@@ -28,6 +30,9 @@ const roots = useAgentDatabaseDirectories(async () => {
   releases.splice(0).forEach((release) => release());
   await Promise.allSettled(pending.splice(0));
   vi.restoreAllMocks();
+  for (const scope of maintenanceScopes.splice(0)) {
+    await scope.close();
+  }
 });
 
 function own<T>(work: Promise<T>): Promise<T> {
@@ -48,10 +53,12 @@ function fixture(repair = false) {
   agentLeases.invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
   const state = openOpenClawStateDatabase({ env: options.env });
   const leases = () => state.db.prepare("SELECT lease_id FROM agent_database_leases").all();
+  const scope = createOpenClawDatabaseMaintenanceScope({ sqliteIntegrityCheck: "full" });
+  maintenanceScopes.push(scope);
   const run = <T>(
     operation: Parameters<typeof withOpenClawAgentDatabaseAsync<T>>[1],
     guard?: () => void,
-  ) => own(withOpenClawAgentDatabaseAsync(options, operation, guard));
+  ) => own(scope.run(() => withOpenClawAgentDatabaseAsync(options, operation, guard)));
   return { options, pathname, state, leases, run, gate: holdIntegrity(pathname) };
 }
 
@@ -176,7 +183,6 @@ it.each(["integrity-shaped", "falsy", "native-failure"] as const)(
         db.exec("DELETE FROM memory_index_chunk_recall_metadata WHERE chunk_id='missing'"),
       );
     }
-    // Refusal neither quarantines the file nor lends stale authority to a fresh caller.
     await expect(
       f.run(
         () => "fresh",

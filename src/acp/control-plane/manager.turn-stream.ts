@@ -5,11 +5,48 @@ import type {
 } from "@openclaw/acp-core/runtime/types";
 import { runWithAgentToolSourceExecutionScope } from "../../agents/agent-tool-source-execution-guard.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import type { SessionControllerWatchdogAttempt } from "../../sessions/session-controller.watchdog.js";
 import { AcpRuntimeError } from "../runtime/errors.js";
+import { resolveAcpToolTerminalOutcome } from "../tool-status.js";
 import { normalizeAcpErrorCode } from "./manager.utils.js";
 import { normalizeText } from "./runtime-options.js";
 
-/** Mutable gate used to suppress late events after timeout/cancel races. */
+type AcpTurnOutputEvent = Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>;
+
+export function createAcpTurnProgressReporter(
+  watchdog: Pick<SessionControllerWatchdogAttempt, "progress" | "beginTool"> | undefined,
+  signal: AbortSignal,
+): (event: AcpTurnOutputEvent) => void {
+  const runningTools = new Map<string, () => void>();
+  const completedTools = new Set<string>();
+  return (event) => {
+    if (!watchdog || signal.aborted) {
+      return;
+    }
+    if (event.type === "text_delta") {
+      if (event.text.trim()) {
+        watchdog.progress("semantic", "acp:text");
+      }
+      return;
+    }
+    const toolCallId = event.toolCallId?.trim();
+    if (!toolCallId || completedTools.has(toolCallId)) {
+      return;
+    }
+    if (resolveAcpToolTerminalOutcome(event.status)) {
+      runningTools.get(toolCallId)?.();
+      runningTools.delete(toolCallId);
+      completedTools.add(toolCallId);
+      watchdog.progress("semantic", "acp:tool_completed");
+    } else if (event.status === "in_progress" && !runningTools.has(toolCallId)) {
+      runningTools.set(
+        toolCallId,
+        watchdog.beginTool({ toolCallId, toolName: `acp:${event.kind ?? "tool"}` }),
+      );
+    }
+  };
+}
+
 type AcpTurnEventGate = {
   open: boolean;
   pendingDelivery?: Promise<void>;
@@ -24,9 +61,7 @@ async function consumeAcpTurnEvents(params: {
   events: AsyncIterable<AcpRuntimeEvent>;
   eventGate: AcpTurnEventGate;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
-  onOutputEvent?: (
-    event: Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>,
-  ) => Promise<void> | void;
+  onOutputEvent?: (event: AcpTurnOutputEvent) => Promise<void> | void;
 }): Promise<AcpTurnStreamOutcome> {
   let streamError: AcpRuntimeError | null = null;
   let sawOutput = false;
@@ -38,7 +73,6 @@ async function consumeAcpTurnEvents(params: {
     }
     let forwardedEvent = event;
     if (event.type === "done") {
-      // Legacy runTurn adapters may omit status but retain the cancellation reason.
       terminalStatus =
         event.status ??
         (event.stopReason === "cancel" ||
@@ -85,7 +119,6 @@ function waitForQueuedEvents(): Promise<"pending"> {
   });
 }
 
-/** A pre-submission cancellation has a normal terminal event, not a failed prompt. */
 export async function emitCancelledAcpTurn(
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void,
 ): Promise<AcpTurnStreamOutcome> {
@@ -102,25 +135,20 @@ export async function consumeAcpTurnStream(params: {
   onCancellation?: () => Promise<void>;
   onPromptStarted?: (params: { authoritative: boolean }) => Promise<void> | void;
   onEvent?: (event: AcpRuntimeEvent) => Promise<void> | void;
-  onOutputEvent?: (
-    event: Extract<AcpRuntimeEvent, { type: "text_delta" | "tool_call" }>,
-  ) => Promise<void> | void;
+  onOutputEvent?: (event: AcpTurnOutputEvent) => Promise<void> | void;
 }): Promise<AcpTurnStreamOutcome> {
   if (params.turn.signal?.aborted) {
     await params.onCancellation?.();
     return await emitCancelledAcpTurn(params.onEvent);
   }
-  // Gateway admission can still close while runtime preparation is awaited.
   if (params.onBeforePrompt) {
     await params.onBeforePrompt();
   }
-  // The admission fence is asynchronous. Recheck after it, before calling the backend.
   if (params.turn.signal?.aborted) {
     await params.onCancellation?.();
     return await emitCancelledAcpTurn(params.onEvent);
   }
   if (params.runtime.startTurn) {
-    // Submission readiness and terminal cleanup are independent backend-owned turn boundaries.
     const startTurn = params.runtime.startTurn.bind(params.runtime);
     const { turn } = await runWithAgentToolSourceExecutionScope(params.source, async () => {
       params.source?.();
@@ -167,8 +195,6 @@ export async function consumeAcpTurnStream(params: {
     }).then(
       (outcome) => ({ kind: "events" as const, outcome }),
       async (error: unknown) => {
-        // Event delivery can fail before prompt readiness. Cancel its producer
-        // immediately, then retain the actor until backend cleanup completes.
         await turn.cancel({ reason: "turn-events-error" }).catch(() => {});
         await turn.closeStream({ reason: "turn-events-error" }).catch(() => {});
         await resultPromise;
@@ -180,14 +206,12 @@ export async function consumeAcpTurnStream(params: {
       const readiness = await Promise.race([readinessPromise, resultPromise]);
       if (readiness.kind === "prompt-start-error") {
         await turn.closeStream({ reason: "turn-prompt-start-error" }).catch(() => {});
-        // The canonical result settles only after backend persistence and client cleanup finish.
         const terminalOutcome = await resultPromise;
         if (terminalOutcome.kind === "result" && terminalOutcome.result.status === "completed") {
           throw readiness.error;
         }
       }
     } else {
-      // Third-party adapters predating readiness retain their existing output-based replay rules.
       await params.onPromptStarted?.({ authoritative: false });
     }
 
@@ -205,8 +229,6 @@ export async function consumeAcpTurnStream(params: {
     let eventOutcome = firstOutcome.kind === "events" ? firstOutcome.outcome : null;
     let closedTerminalStream = false;
     while (!eventOutcome) {
-      // Channel delivery can outlive the backend result. Only an idle event
-      // iterator may be closed; closeStream discards queued ACPX output.
       await params.eventGate.pendingDelivery?.catch(() => {});
       let eventsOutcome = await Promise.race([eventsPromise, waitForQueuedEvents()]);
       if (eventsOutcome === "pending") {

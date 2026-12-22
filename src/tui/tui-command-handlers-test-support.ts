@@ -9,7 +9,7 @@ import type { SessionInfo, TuiOptions, TuiStateAccess } from "./tui-types.js";
 export type LoadHistoryMock = ReturnType<typeof vi.fn> & (() => Promise<void>);
 type RunAuthFlow = NonNullable<Parameters<typeof createCommandHandlers>[0]["runAuthFlow"]>;
 type AbortActiveMock = ReturnType<typeof vi.fn> &
-  ((params?: { preferActive?: boolean }) => Promise<void>);
+  ((params?: { wholeSession?: boolean }) => Promise<void>);
 export type SelectableOverlay = {
   items?: Array<{ value: string; label?: string; description?: string }>;
   onSelect?: (item: { value: string; label?: string; description?: string }) => void;
@@ -91,7 +91,11 @@ export function createTuiCommandHandlersHarness(params?: {
   activeChatRunId?: string | null;
   pendingSubmit?: TuiPendingSubmit | null;
   activityStatus?: string;
-  opts?: Pick<TuiOptions, "local" | "timeoutMs">;
+  opts?: Pick<TuiOptions, "local" | "timeoutMs" | "message">;
+  takePendingAttachments?: Parameters<typeof createCommandHandlers>[0]["takePendingAttachments"];
+  restorePendingAttachments?: Parameters<
+    typeof createCommandHandlers
+  >[0]["restorePendingAttachments"];
   currentSessionId?: string | null;
   sessionGeneration?: number;
   currentAgentId?: string;
@@ -203,6 +207,7 @@ export function createTuiCommandHandlersHarness(params?: {
   const {
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,
@@ -242,6 +247,8 @@ export function createTuiCommandHandlersHarness(params?: {
     runAuthFlow,
     localCli: params?.localCli,
     requestExit,
+    takePendingAttachments: params?.takePendingAttachments,
+    restorePendingAttachments: params?.restorePendingAttachments,
     reopenQuestion: params?.reopenQuestion,
   });
 
@@ -249,6 +256,7 @@ export function createTuiCommandHandlersHarness(params?: {
     client,
     handleCommand,
     sendMessage,
+    sendInitialMessage,
     captureMessageAdmission,
     resolveMessageAdmission,
     reportBlockedMessageSubmit,

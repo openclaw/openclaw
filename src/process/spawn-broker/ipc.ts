@@ -1,13 +1,14 @@
 import type { SendHandle, Serializable } from "node:child_process";
 import { deserialize, serialize } from "node:v8";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
-import type { SpawnInitiation } from "../spawn-initiation.js";
 import { SpawnBrokerError } from "./protocol.js";
 
 const FRAME_BYTES = 1024 * 1024;
 export const MAX_PENDING_BYTES = 256 * 1024 * 1024;
 export const MAX_PENDING_MESSAGES = 1024;
 const FRAME_KIND = "openclaw-spawn-broker-frame";
+
+export class BrokerIpcAdmissionError extends SpawnBrokerError {}
 
 type IpcSender = (
   message: Serializable,
@@ -16,19 +17,28 @@ type IpcSender = (
 ) => void;
 type Frame = { kind: typeof FRAME_KIND; id: number; total: number; offset: number; bytes: Buffer };
 export type BrokerPublisher = (message: Serializable) => Promise<void>;
+export type BrokerSpawnInitiation = (
+  launch: () => void,
+  settlement?: Promise<unknown>,
+) => void | Promise<void>;
 
-/** Frame large inputs/results while bounding both native writes and retained payloads. */
 export function createBrokerSender(send: IpcSender) {
   let bytes = 0;
   let messages = 0;
   let sequence = 0;
   let previous = Promise.resolve();
-  const write = (message: Serializable, handle?: SendHandle, initiateSpawn?: SpawnInitiation) =>
+  const write = (
+    message: Serializable,
+    handle?: SendHandle,
+    initiateSpawn?: BrokerSpawnInitiation,
+  ) =>
     new Promise<void>((resolve, reject) => {
       try {
-        const launch = () => send(message, handle, (error) => (error ? reject(error) : resolve()));
+        const launch = () => {
+          send(message, handle, (error) => (error ? reject(error) : resolve()));
+        };
         if (initiateSpawn) {
-          initiateSpawn(launch);
+          void initiateSpawn(launch)?.catch(reject);
         } else {
           launch();
         }
@@ -38,7 +48,7 @@ export function createBrokerSender(send: IpcSender) {
     });
   const enqueue = <T>(size: number, operation: () => Promise<T>): Promise<T> => {
     if (bytes + size > MAX_PENDING_BYTES || messages >= MAX_PENDING_MESSAGES) {
-      return Promise.reject(new SpawnBrokerError("Spawn broker IPC capacity exceeded"));
+      return Promise.reject(new BrokerIpcAdmissionError("Spawn broker IPC capacity exceeded"));
     }
     bytes += size;
     messages += 1;
@@ -55,19 +65,20 @@ export function createBrokerSender(send: IpcSender) {
   const sender = (
     message: Serializable,
     handle?: SendHandle,
-    initiateSpawn?: SpawnInitiation,
+    initiateSpawn?: BrokerSpawnInitiation,
   ): Promise<void> => {
-    const payload = serialize(message);
+    const prepared = Buffer.isBuffer(message);
+    const payload = prepared ? message : serialize(message);
     const size = payload.byteLength;
     if (size > FRAME_BYTES && handle) {
       return Promise.reject(
-        new SpawnBrokerError("Spawn broker handle metadata exceeds one IPC frame"),
+        new BrokerIpcAdmissionError("Spawn broker handle metadata exceeds one IPC frame"),
       );
     }
     const id = ++sequence;
     const operation = async () => {
       if (size <= FRAME_BYTES) {
-        await write(message, handle, initiateSpawn);
+        await write(prepared ? deserialize(payload) : message, handle, initiateSpawn);
         return;
       }
       for (let offset = 0; offset < size; offset += FRAME_BYTES) {
@@ -78,7 +89,6 @@ export function createBrokerSender(send: IpcSender) {
           offset,
           bytes: payload.subarray(offset, offset + FRAME_BYTES),
         };
-        // Finish the request before its cancellation or later IPC messages can arrive.
         await write(frame, undefined, offset + FRAME_BYTES >= size ? initiateSpawn : undefined);
       }
     };
@@ -86,8 +96,6 @@ export function createBrokerSender(send: IpcSender) {
   };
   return Object.assign(sender, {
     reserve<T>(run: (publish: BrokerPublisher) => Promise<T>): Promise<T> {
-      // Prepay a frame before effects begin; later messages cannot consume its capacity.
-      // The launch owner awaits each publication before returning from its reservation.
       return enqueue(FRAME_BYTES, () =>
         run(async (message) => {
           if (serialize(message).byteLength > FRAME_BYTES) {
@@ -100,7 +108,6 @@ export function createBrokerSender(send: IpcSender) {
   });
 }
 
-/** Only the version-matched private peer can supply frames on this channel. */
 export function createBrokerReceiver() {
   let pending: { id: number; total: number; received: number; chunks: Buffer[] } | undefined;
   const clear = () => {
@@ -136,7 +143,6 @@ export function createBrokerReceiver() {
         if (frame.offset !== 0) {
           throw new SpawnBrokerError("Spawn broker receive capacity exceeded");
         }
-        // The serialized producer owns one assembly; a new message abandons its predecessor.
         pending = assembly = { id: frame.id, total: frame.total, received: 0, chunks: [] };
       }
       if (

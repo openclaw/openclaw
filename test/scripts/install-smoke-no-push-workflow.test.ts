@@ -32,6 +32,11 @@ const imageOutputs = {
   artifact_run_id: reference("steps.image_artifact.outputs", "run_id"),
 };
 const candidateScope = "needs.installer_smoke_candidate_payload.outputs";
+const dockerBuilder = {
+  name: "Set up Docker Buildx",
+  uses: "docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069",
+  with: { version: "v0.23.0" },
+};
 
 type WorkflowStep = {
   env?: Record<string, string>;
@@ -128,7 +133,6 @@ it("keeps schedule/manual orchestration read-only and delegates to the reusable 
       "${{ github.event_name == 'schedule' || inputs.run_bun_global_install_smoke }}",
     update_baseline_version: "${{ inputs.update_baseline_version || 'latest' }}",
   });
-  // The Bun-only lane is Full Release Validation only: never nightly or manual Install Smoke.
   expect(delegated.with).not.toHaveProperty("run_bun_only_runtime_smoke");
   expect(readFileSync(INSTALL_SMOKE, "utf8")).not.toContain("packages: write");
 });
@@ -242,7 +246,6 @@ installer_smoke_update installer_smoke_update_image root_dockerfile_image root_d
   expect(wrongRepository.stderr).toContain(
     "job.workflow_repository must exactly match github.repository",
   );
-  // The per-job resolver must work before any harness checkout exists.
   const validIdentity = runResolver("openclaw/openclaw", "c".repeat(40));
   expect(validIdentity.status, validIdentity.stderr).toBe(0);
   expect(readFileSync(identityOutput, "utf8")).toContain(`sha=${"c".repeat(40)}\n`);
@@ -323,6 +326,7 @@ it.each([
 
 it("builds one local target image and uploads provenance-bound bytes", () => {
   const producer = job("root_dockerfile_image");
+  expect(step(producer, dockerBuilder.name)).toEqual(dockerBuilder);
   expect(producer.permissions).toEqual({ contents: "read", packages: "read" });
   expect(producer.outputs).toMatchObject({
     ...imageOutputs,
@@ -577,6 +581,7 @@ it("binds independent installer producer-consumer pairs to immutable artifact tu
     const producerScope = `needs.${producerName}.outputs`;
     const consumerName = `installer_smoke_${group}`;
     const producer = job(producerName);
+    expect(step(producer, dockerBuilder.name)).toEqual(dockerBuilder);
     expect(producer.needs, producerName).toEqual(["preflight"]);
     expect(producer["timeout-minutes"], producerName).toBe(45);
     expect(producer.outputs, producerName).toEqual({
@@ -671,7 +676,7 @@ verify-upload`);
   });
   expect(step(bunConsumer, "Setup trusted release harness for Bun smoke")).toMatchObject({
     uses: "./.release-harness/.github/actions/setup-release-harness",
-    with: { "node-version": "24.22.1" },
+    with: { "node-version": "24.24.0" },
   });
   const bunVerify = step(bunConsumer, "Verify candidate payload contents");
   expect(bunVerify.env).toMatchObject({
@@ -682,7 +687,7 @@ verify-upload`);
   assertText(bunVerify.run).contains(`install-smoke-candidate-payload.mts verify
 --run-id "$PRODUCER_RUN_ID"
 --run-attempt "$PRODUCER_RUN_ATTEMPT"`);
-  expect(step(bunConsumer, "Install Bun for global smoke").run).toBe("npm install -g bun@1.4.4");
+  expect(step(bunConsumer, "Install Bun for global smoke").run).toBe("npm install -g bun@1.5.0");
   expect(step(bunConsumer, "Run Bun global install candidate-payload smoke")).toMatchObject({
     "working-directory": ".release-harness",
     env: {
@@ -769,6 +774,7 @@ pnpm install`);
 
 it("packages candidate code only in an isolated image and verifies the sealed payload", () => {
   const producer = job("installer_smoke_candidate_payload");
+  expect(step(producer, dockerBuilder.name)).toEqual(dockerBuilder);
   expect(producer.needs).toEqual(["preflight"]);
   expect(producer["timeout-minutes"]).toBe(75);
   expect(producer.outputs).toMatchObject({
@@ -783,9 +789,11 @@ it("packages candidate code only in an isolated image and verifies the sealed pa
     '[[ "$(git -C .release-harness rev-parse HEAD)" == "$EXPECTED_SHA" ]]',
   );
   const download = step(producer, "Download exact candidate source archive");
+  expect(download.run).toContain("curl --http1.1 --fail --location --silent --show-error");
   expect(download.run).toContain(
     '"https://codeload.github.com/${TARGET_REPOSITORY}/tar.gz/${TARGET_SHA}"',
   );
+  expect(step(producer, "Build pinned candidate packaging harness").run).toContain("--load");
   const packageStep = step(producer, "Package candidate only inside pinned harness");
   assertText(packageStep.run).contains(`--user node
 --cap-drop ALL

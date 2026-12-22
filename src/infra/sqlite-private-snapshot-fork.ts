@@ -18,6 +18,10 @@ function fingerprint(file: BigIntStats): string {
   return [file.dev, file.ino, file.birthtimeNs, file.ctimeNs, file.mtimeNs, file.size].join(":");
 }
 
+function walFingerprint(file: BigIntStats): string {
+  return [file.dev, file.ino, file.mtimeNs, file.size].join(":");
+}
+
 function readFile(pathname: string): BigIntStats | undefined {
   const file = fs.lstatSync(pathname, { bigint: true, throwIfNoEntry: false });
   if (!file) {
@@ -29,7 +33,6 @@ function readFile(pathname: string): BigIntStats | undefined {
   return file;
 }
 
-/** Only the retained read owner calls this, before lending its newly prepared image. */
 export function captureSqlitePrivateSnapshotFamily(
   pathname: string,
   root: string,
@@ -39,29 +42,26 @@ export function captureSqlitePrivateSnapshotFamily(
   }
   const main = readFile(pathname);
   const wal = readFile(`${pathname}-wal`);
-  // SQLite ignores WALs no larger than its 32-byte header. Read-only opens can
-  // create/remove these frame-free files without changing the owned main image.
   return main
-    ? { root, main: fingerprint(main), wal: wal && wal.size > 32n ? fingerprint(wal) : null }
+    ? { root, main: fingerprint(main), wal: wal && wal.size > 32n ? walFingerprint(wal) : null }
     : undefined;
 }
 
 export function readSqlitePrivateSnapshotFamily(value: unknown): SqlitePrivateSnapshotFamily {
-  const isFingerprint = (entry: unknown): entry is string =>
-    typeof entry === "string" && /^-?\d+(?::-?\d+){5}$/.test(entry);
+  const isFingerprint = (entry: unknown, pattern: RegExp): entry is string =>
+    typeof entry === "string" && pattern.test(entry);
   if (
     !isRecord(value) ||
     typeof value.root !== "string" ||
     !path.isAbsolute(value.root) ||
-    !isFingerprint(value.main) ||
-    (value.wal !== null && !isFingerprint(value.wal))
+    !isFingerprint(value.main, /^-?\d+(?::-?\d+){5}$/) ||
+    (value.wal !== null && !isFingerprint(value.wal, /^-?\d+(?::-?\d+){3}$/))
   ) {
     throw new Error("SQLite private fork requires its producer's captured family");
   }
   return { root: value.root, main: value.main, wal: value.wal };
 }
 
-/** Raw descriptors belong in the isolated child, never beside native SQLite handles. */
 export async function forkSqlitePrivateSnapshotInProcess(
   pathname: string,
   family: SqlitePrivateSnapshotFamily,
@@ -113,7 +113,6 @@ export async function forkSqlitePrivateSnapshotInProcess(
           fs.closeSync(opened.fd);
         }
       }
-      // This owned image has no writers; trust each rooted source through its copy.
       return publishPreparedCopy(directory);
     });
   } catch (error) {

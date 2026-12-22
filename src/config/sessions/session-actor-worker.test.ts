@@ -1,3 +1,5 @@
+import { serialize } from "node:v8";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { openNodeSqliteDatabase } from "../../infra/node-sqlite.js";
@@ -11,6 +13,7 @@ import type {
   SessionActorHotState,
   SessionActorPendingFinalDelivery,
 } from "./session-actor-contract.js";
+import { restoreSessionActorCommittedOutcome } from "./session-actor-receipt.js";
 import { withActor, type Fixture, type Mutation } from "./session-actor-worker.test-support.js";
 import { readPendingInput } from "./session-pending-input-operations.kernel.js";
 import type { PendingInputMutation } from "./session-pending-input-operations.types.js";
@@ -213,12 +216,9 @@ it.each(["matching", "stale"] as const)(
         kind: "rolled-back",
         error: { message: "Changed entry refused by live policy" },
       });
-      expect(snapshots[0]).toMatchObject({
-        snapshot:
-          revision === "matching"
-            ? { entryReference: initial.writeToken }
-            : { entry: initial.entry },
-      });
+      expect(snapshots.filter(Boolean)).toMatchObject([
+        { preimage: revision === "matching" ? true : { entry: initial.entry } },
+      ]);
       expect(f.nativeEntry()).toEqual(initial.entry);
     });
   },
@@ -287,7 +287,16 @@ it("installs native commits before reply, retains known commits after reply fail
     });
     expect(f.receipt()).toMatchObject({
       kind: "native-commit",
-      committed: { facts: { kind: "committed", receipt: committed.receipt } },
+      committed: {
+        facts: {
+          kind: "committed",
+          receipt: {
+            entryReference: true,
+            entryDelta: { values: [["updatedAt", 10]], removed: [] },
+            postimage: { entry: undefined },
+          },
+        },
+      },
     });
     expect(f.nativeEntry()?.updatedAt).toBe(10);
     delete f.hooks.afterTransaction;
@@ -403,7 +412,7 @@ it("evicts the least recently used settled actor and hydrates a new epoch after 
 it("adopts a run only under the exact lifecycle and current transaction and commit authority", () =>
   withActor(async (f) => {
     const initial = f.read();
-    const command: Mutation = {
+    const command = {
       type: "session.actor.adoptRun",
       input: {
         ...commandInput(initial, "adopt-first", "adoption"),
@@ -412,7 +421,7 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
         runId: "current-run",
         lifecycle: { abortedLastRun: false, startedAt: 2 },
       },
-    };
+    } satisfies Mutation;
     await f.prepare(command);
     expect(f.mutate(command).kind).toBe("committed");
     const adopted = f.read();
@@ -421,7 +430,14 @@ it("adopts a run only under the exact lifecycle and current transaction and comm
       abortedLastRun: false,
     });
     expectRollback(
-      f.mutate({ ...command, input: { ...command.input, expected: adopted.version } }),
+      f.mutate({
+        ...command,
+        input: {
+          ...command.input,
+          expected: adopted.version,
+          expectedState: { ...command.input.expectedState, abortedLastRun: true },
+        },
+      }),
       "Session actor lifecycle changed before its durable phase",
     );
     const live = f.read();
@@ -456,6 +472,7 @@ it.each([
         (mode.cold ? f.nativeEntry() : before?.entry) ?? { sessionId, updatedAt: 1 },
       );
       const lifecycle = { status: undefined, startedAt: 2 };
+      const content = "accepted bytes ".repeat(256);
       const turn = {
         agentId: "main",
         sessionKey: target.sessionKey,
@@ -466,7 +483,7 @@ it.each([
           messages: [
             {
               eventId: "accepted-message",
-              message: { role: "user", content: "accepted bytes", idempotencyKey: "accepted-once" },
+              message: { role: "user", content, idempotencyKey: "accepted-once" },
             },
           ],
         },
@@ -485,8 +502,19 @@ it.each([
         mode.phase === "acceptInput"
           ? { type: "session.actor.acceptInput", input }
           : { type: "session.actor.adoptRun", input: { ...input, sessionId } };
+      const grants: unknown[] = [];
+      f.hooks.admit = (stage, facts) => {
+        if (stage === "commit" && isRecord(facts) && facts.final === true) {
+          grants.push(facts.publication);
+        }
+      };
       await f.prepare(command);
-      const committed = expectCommitted(f.mutate(command));
+      const committed = restoreSessionActorCommittedOutcome(
+        expectCommitted(f.mutate(command)),
+        before,
+      );
+      expect(grants).toMatchObject([{ kind: "session-turn" }]);
+      expect(serialize(grants[0]).byteLength).toBeLessThan(1024);
       expect(committed.receipt.postimage).toEqual(f.read(target));
       expect(committed.receipt.postimage).toMatchObject({
         entry: { sessionId, startedAt: 2 },
@@ -500,7 +528,7 @@ it.each([
         {
           type: "message",
           id: "accepted-message",
-          message: { content: "accepted bytes" },
+          message: { content },
         },
       ]);
     }),

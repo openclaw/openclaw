@@ -1,4 +1,3 @@
-// Replays terminal output to authenticate completed TUI PTY evidence.
 import * as ansiSequences from "../../packages/terminal-core/src/ansi-sequences.js";
 import * as ansi from "../../packages/terminal-core/src/ansi.js";
 import {
@@ -16,8 +15,7 @@ function assertEvidence(condition: boolean, message: string) {
   }
 }
 
-// pi-tui queries cell pixels with CSI 16 t before rendering on image-capable terminals.
-const lifecycleCsiBody = /^(?:\?25[hl]|\?2004[hl]|>7u|\?u|c|16t|<u|>4;[02]m)$/u;
+const lifecycleCsiBody = /^(?:\?25[hl]|\?2004[hl]|\?5522(?:\$p|[hl])|>7u|\?u|c|16t|<u|>4;[02]m)$/u;
 const screenMutationCsiBody = /^(?:[02]?J|[02]?K)$/u;
 
 function assertAllowedCsi(screen: PtyTestScreen, value: string, controls: string[] = []) {
@@ -80,15 +78,24 @@ function assertAllowedOsc(body: string) {
   return target;
 }
 
-// Zero-width Program Status Protocol (OSC 7501) support query and run lifecycle reports.
 const programStatusPrefix = "\x1b]7501;";
 const programStatusBody = /^(?:\?|state=clear|state=(?:idle|working|done|error):app=openclaw)$/u;
+const clipboardOscPrefix = "\x1b]5522;";
+const clipboardOscBody = /^type=read(?::[a-zA-Z0-9._+=/-]+)*;[A-Za-z0-9+/=]*$/u;
 
 function isProgramStatusOsc(value: string) {
   return (
     value.startsWith(programStatusPrefix) &&
     value.endsWith("\x1b\\") &&
     programStatusBody.test(value.slice(programStatusPrefix.length, -2))
+  );
+}
+
+function isClipboardOsc(value: string) {
+  return (
+    value.startsWith(clipboardOscPrefix) &&
+    value.endsWith("\x1b\\") &&
+    clipboardOscBody.test(value.slice(clipboardOscPrefix.length, -2))
   );
 }
 
@@ -127,8 +134,6 @@ function replayTerminalState(
   }
   for (const segment of ansiSequences.iterateAnsiSegments(raw)) {
     if (segment.kind === "text") {
-      // pi-tui expands visible tabs and does not use literal HT/BS for output layout.
-      // Captured HT/BS bytes are invalid evidence, not terminal operations to replay.
       if (segment.value.includes("\t") || segment.value.includes("\b")) {
         return undefined;
       }
@@ -148,7 +153,7 @@ function replayTerminalState(
       synchronized = false;
       completedFrame = true;
       matchedFrame ||= framePredicate?.(screen) ?? false;
-    } else if (isProgramStatusOsc(segment.value)) {
+    } else if (isProgramStatusOsc(segment.value) || isClipboardOsc(segment.value)) {
       continue;
     } else if (segment.value.startsWith("\x1b]")) {
       const target = assertAllowedOsc(
@@ -206,7 +211,6 @@ export function synchronizedFrameRows(raw: string, dimensions: PtyTerminalDimens
   return [rows];
 }
 
-/** Links on the authenticated current screen, retaining row boundaries and erasures. */
 export function synchronizedFrameLinks(raw: string, dimensions: PtyTerminalDimensions) {
   const screen = parseTerminalState(raw, dimensions);
   const links: Array<{ row: number; target: string; text: string }> = [];

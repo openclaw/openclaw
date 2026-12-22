@@ -2,13 +2,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  nextEventLoopTurn,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
 import { resolveBootstrapContextForRun } from "../agents/bootstrap-files.js";
+import { waitForGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import * as worktreeGit from "../agents/worktrees/git.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { getRegistryWorktree } from "../agents/worktrees/registry.test-support.js";
@@ -33,6 +29,7 @@ import {
 import * as writerQueue from "../shared/store-writer-queue.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { runOpenClawAgentWriteAdmission } from "../state/openclaw-agent-write-admission.js";
+import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -235,12 +232,13 @@ it("shares source waiting through preparation and final binding without charging
     let waiting: { elapsedMs: number; advanced: boolean; release: () => Promise<void> } | undefined;
     const holdSource = async (elapsedMs: number) => {
       const gate = createRequestGate();
-      const settled = withProjectCheckoutLifecycle(project.repoRoot, {}, gate.pause);
-      holders.push({ release: gate.release, settled });
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered, settled, "Source holder did not acquire custody"),
-        signal,
+      const settled = withProjectCheckoutLifecycle(
+        project.repoRoot,
+        { context: captureOpenClawStateWorkerContext() },
+        gate.pause,
       );
+      holders.push({ release: gate.release, settled });
+      await waitForGate(gate.entered, settled, "Source holder did not acquire custody", signal);
       const release = async () => {
         gate.release();
         await settled;
@@ -261,7 +259,6 @@ it("shares source waiting through preparation and final binding without charging
         clock += held.elapsedMs;
         return;
       }
-      // The actual acquisition loop must remain pending after observing the elapsed wait.
       waiting = undefined;
       await held.release();
     });
@@ -409,7 +406,7 @@ it.for([
         { agentId: fixture.target.agentId, path: fixture.databasePath },
         held.pause,
       );
-      const queued = createDeferred<{ result: Promise<unknown> }>();
+      const queued = createTestCheckpoint<{ result: Promise<unknown> }>();
       const withCommit = fixture.prepared.withCommit!;
       fixture.prepared.withCommit = (bind) =>
         withCommit((...args) => {
@@ -424,17 +421,10 @@ it.for([
         });
       let binding: Promise<unknown> | undefined;
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(held.entered, writer, "Writer never entered"),
-          signal,
-        );
+        await waitForGate(held.entered, writer, "Writer never entered", signal);
         binding = fixture.bind().catch((error: unknown) => error);
-        const admission = await withinTest(
-          awaitGateBeforeSettlement(queued.promise, binding, "Bind never reached the writer"),
-          signal,
-        );
+        const admission = await queued.waitBefore(binding, "Bind never reached the writer", signal);
         fixture[cancellation].abort(new Error("Workspace preparation cancelled"));
-        // Cancel the queued write first; ownership reconciliation still settles after release.
         const error = await Promise.race([
           admission.result,
           nextEventLoopTurn().then(() => "cancelled write is still queued"),
@@ -489,16 +479,17 @@ it.for([false, true])(
           settled = true;
         });
       try {
-        await withinTest(
-          awaitGateBeforeSettlement(effect.entered, binding, "Binding never committed"),
-          signal,
-        );
+        await waitForGate(effect.entered, binding, "Binding never committed", signal);
         expect(loadSessionEntry(fixture.target)?.worktree?.id).toBe(fixture.prepared.worktree?.id);
         if (cancel) {
           fixture.caller.abort(new Error("Cancelled after binding committed"));
         }
         await expect(
-          withProjectCheckoutLifecycle(state.workspaceDir, { waitMs: 0 }, async () => {}),
+          withProjectCheckoutLifecycle(
+            state.workspaceDir,
+            { context: captureOpenClawStateWorkerContext(), waitMs: 0 },
+            async () => {},
+          ),
         ).rejects.toBeInstanceOf(ProjectCheckoutBusyError);
         expect(settled).toBe(false);
       } finally {

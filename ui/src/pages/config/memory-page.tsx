@@ -1,5 +1,5 @@
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { JSX } from "@solidjs/web";
-// The URL owns the active tab; Settings owners supply agent and configuration state.
 import {
   action,
   createMemo,
@@ -10,13 +10,18 @@ import {
   Show,
 } from "solid-js";
 import type { ControlUiSettingsSnapshot } from "../../../../src/plugin-sdk/control-ui-settings.js";
-import { pathForMemoryTab } from "../../app-route-paths.ts";
+import { pathForMemoryTab, routeSearch } from "../../app-route-paths.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../../app/context.ts";
-import { readGatewayOperatorAccess } from "../../app/operator-access.ts";
-import { ShellLayoutBoundary } from "../../app/shell-layout-traits-solid.tsx";
+import { hasOperatorReadAccess, readGatewayOperatorAccess } from "../../app/operator-access.ts";
+import { DocsLink, SettingsRow } from "../../components/solid/settings-ui.tsx";
 import { i18n } from "../../i18n/lib/translate.ts";
 import { registerSettingsEnglish } from "../../i18n/locales/en-settings.ts";
-import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { persistedConfigReceipt } from "../../lib/config/config-gateway-operations.ts";
+import {
+  currentConfigObject,
+  markConfigAwaitingApply,
+  resolveEditableSnapshotConfig,
+} from "../../lib/config/config-state-model.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
   loadPluginCatalog,
@@ -27,17 +32,11 @@ import { projectAgentSelection, projectGateway } from "../../lib/reactive/applic
 import { useApplication } from "../../lib/reactive/context.ts";
 import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { t, getLocale, registerEnglishCatalog } from "../../lib/reactive/i18n.ts";
+import { listen } from "../../lib/reactive/listener.ts";
 import { projectMutableSource } from "../../lib/reactive/projection.ts";
+import { runControlUiPluginAction } from "../../plugins/control-ui-actions.ts";
 import { ControlUiSettingsPresentation } from "../../plugins/control-ui-settings-view.solid.tsx";
-import {
-  resolveConfiguredDreaming,
-  resolveDreamingConfigPathSupport,
-  type DreamingConfigPathSupport,
-} from "../agents/memory/dreaming.ts";
-import { AgentMemoryPanel } from "../agents/memory/memory-panel.tsx";
-import { createCuratedSettingsEditor } from "./curated-settings-editor.ts";
-import { curatedSettingsPresentation } from "./curated-settings-presentation.ts";
-import { CuratedSettingsPanel } from "./curated-settings.tsx";
+import { pluginPageLocation } from "../../plugins/page-location.ts";
 import { memoryAddonPresentations } from "./memory-addon-presentation.ts";
 import {
   memoryTabForRoute,
@@ -58,16 +57,11 @@ import type { ConfigRouteData, ConfigRouteSource } from "./route-data.ts";
 
 registerEnglishCatalog(registerSettingsEnglish);
 
-/** Explicit-off sentinel; resolveSlotSelection maps it to an `off` selection. */
 const MEMORY_SLOT_OFF = "none";
 const MEMORY_SLOT_PATH = ["plugins", "slots", "memory"];
-// This compatible Dreaming placement is owned by Memory Core; the current engine
-// remains the config owner, including custom engines and same-ID overrides.
-const DREAMING_SETTINGS = curatedSettingsPresentation("memory-dreaming-settings");
 
 type GatewayClient = NonNullable<ApplicationContext["gateway"]["snapshot"]["client"]>;
 
-/** Object identity is the connection generation for both catalog and status reads. */
 type CatalogConnection = {
   client: GatewayClient | null;
   connected: boolean;
@@ -89,16 +83,31 @@ export type MemorySettingsPageProps = {
   buildEditor: () => JSX.Element;
 };
 
+function canSwitchToKnowledge(config: Record<string, unknown>, id: string, catalog: MemoryCatalog) {
+  const plugins = asNullableRecord(config.plugins);
+  const entry = asNullableRecord(asNullableRecord(plugins?.entries)?.knowledge);
+  const settings = asNullableRecord(entry?.config);
+  const knowledge = findMemoryPlugin(catalog, "knowledge");
+  return (
+    /^[a-z]/.test(id) &&
+    catalog.kind === "ready" &&
+    catalog.mutationAllowed &&
+    selectedEngineId(resolveMemoryEngineSelection(config)) === "memory-core" &&
+    pluginState(catalog, findMemoryPlugin(catalog, "memory-core")) === "enabled" &&
+    knowledge?.origin === "bundled" &&
+    pluginState(catalog, knowledge) !== "unknown" &&
+    entry?.enabled !== false &&
+    !(Array.isArray(plugins?.deny) && plugins.deny.includes("knowledge")) &&
+    settings?.writesEnabled !== false &&
+    settings?.operatorRead !== false
+  );
+}
+
 export function MemorySettingsPage(props: MemorySettingsPageProps) {
   const application = useApplication();
   const gateway = projectGateway(application.gateway);
   const agentSelection = projectAgentSelection(application.settingsAgentSelection);
   const runtime = projectRuntimeConfig(application.runtimeConfig);
-  const dreamingConfigOwner = createMemo(
-    () => resolveConfiguredDreaming(currentConfigObject(runtime.read().state)).pluginId,
-  );
-  // The accepted receipt serves synchronous mutation and plugin-settings policy.
-  // Rendering observes only the owner-issued read, never a second data cache.
   const initialCatalog: MemoryCatalog = { kind: "unavailable" };
   const catalogState: {
     value: MemoryCatalog;
@@ -154,6 +163,18 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     memoryAddonPresentations.map(({ id }) => [id, createMutation<boolean>()]),
   );
 
+  const [upgradeNotice, setUpgradeNotice] = createSignal<{
+    message: string;
+    blockedHash?: string;
+  }>();
+  const upgradeError = createMemo(() => {
+    const notice = upgradeNotice();
+    return notice?.blockedHash && notice.blockedHash !== runtime.read().state.configSnapshot?.hash
+      ? undefined
+      : notice;
+  });
+  const [switching, setSwitching] = createSignal(false);
+  let upgrade: AbortController | undefined;
   const [engineOutcome, setEngineOutcome] = createSignal<MemoryEngineOutcome | null>(null);
 
   const [addonOutcomes, setAddonOutcomes] = createStore<{
@@ -174,26 +195,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     publishSettings();
   }
 
-  const supportState: {
-    value: DreamingConfigPathSupport;
-    read: DreamingConfigPathSupport | Promise<DreamingConfigPathSupport>;
-  } = { value: "unknown", read: "unknown" };
-  const supportSource = projectMutableSource(supportState, (state) => state.read);
-  const support = createMemo(() => {
-    const read = supportSource.read();
-    // Each admitted read starts unknown without replacing the editable panel.
-    return createMemo<DreamingConfigPathSupport>(() => read, { loadingValue: "unknown" });
-  });
-
   let pagePluginGeneration: number | undefined = undefined;
 
   let pageCatalogRequest = 0;
-
-  let pageSupportPluginId: string | null = null;
-
-  let pageSupportProbe: {
-    pluginId: string;
-  } | null = null;
 
   const addonNoticeOperations = new Map<string, object>();
 
@@ -209,6 +213,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       retireMutationPresentation();
     }
     const connected = snapshot.phase === "connected";
+    const readable = connected && hasOperatorReadAccess(snapshot.hello?.auth ?? null);
     const bootId = snapshot.hello?.server?.bootId;
     const generation = snapshot.pluginCapabilities?.generation;
     const pluginsChanged = generation !== pagePluginGeneration;
@@ -218,7 +223,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       pageConnection.connected === connected &&
       pageConnection.bootId === bootId
     ) {
-      if (pluginsChanged && client && connected) {
+      if (pluginsChanged && client && readable) {
         refreshPluginReads(client, pageConnection);
       }
       return;
@@ -230,12 +235,16 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     };
     retireMutationPresentation();
     pageConnection = connection;
+    upgrade?.abort();
+    upgrade = undefined;
+    setSwitching(false);
+    setUpgradeNotice(undefined);
     setEngineOutcome(null);
     setAddonOutcomes((draft) => {
       draft.refreshWarnings = {};
     });
     retireSettingsReads();
-    if (!client || !connected) {
+    if (!client || !readable) {
       catalogState.value = { kind: "unavailable" };
       catalogState.read = catalogState.value;
       catalogSource.publish();
@@ -257,11 +266,7 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
   }
 
   function refreshPluginReads(client: GatewayClient, connection: CatalogConnection) {
-    // Publication supersedes reads, not the connection or a mutation waiting on its receipt.
     retireSettingsReads();
-    pageSupportPluginId = null;
-    pageSupportProbe = null;
-    syncSupport(application.runtimeConfig);
     void loadCatalog(client, connection);
   }
 
@@ -419,7 +424,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
       }
     })();
-    // Publish the configuration owner's admission before starting optimistic presentation.
     await Promise.resolve();
     await addonMutation.run(view, enabled, pending, retired);
   }
@@ -492,79 +496,24 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     await engineMutation.run(view, engineId, pending, retired);
   }
 
-  function syncSupport(runtimeConfig: ApplicationContext["runtimeConfig"]) {
-    const pluginId = resolveConfiguredDreaming(currentConfigObject(runtimeConfig.state)).pluginId;
-    let currentSupport = supportState.value;
-    if (pluginId !== pageSupportPluginId) {
-      pageSupportPluginId = pluginId;
-      currentSupport = "unknown";
-      supportState.value = "unknown";
-      supportState.read = "unknown";
-      supportSource.publish();
-    }
-    const connected = runtimeConfig.state.connected;
-    if (pageSupportProbe && (pageSupportProbe.pluginId !== pluginId || !connected)) {
-      pageSupportProbe = null;
-    }
-    if (currentSupport !== "unknown" || pageSupportProbe || !connected) {
-      return;
-    }
-    const probe = {
-      pluginId,
-    };
-    pageSupportProbe = probe;
-    const read = resolveDreamingConfigPathSupport(runtimeConfig, pluginId).then((resolved) =>
-      active && pageSupportProbe === probe ? resolved : supportState.value,
-    );
-    supportState.read = read;
-    supportSource.publish();
-    void read.then((resolvedSupport) => {
-      if (pageSupportProbe !== probe) {
-        return;
-      }
-      pageSupportProbe = null;
-      if (active) {
-        supportState.value = resolvedSupport;
-        supportState.read = resolvedSupport;
-        supportSource.publish();
-      }
-    });
-  }
-
-  const editCuratedSettings = createCuratedSettingsEditor(DREAMING_SETTINGS, {
-    read: () => currentConfigObject(application.runtimeConfig.state),
-    parameters: (config) => ({ configOwner: resolveConfiguredDreaming(config).pluginId }),
-    canEdit: () =>
-      active &&
-      !props.mutationDisabled &&
-      application.runtimeConfig.state.connected &&
-      application.gateway.snapshot.phase === "connected" &&
-      readGatewayOperatorAccess(application.gateway.snapshot).canAdmin,
-    patch: (path, value) => application.runtimeConfig.patchForm(path, value),
-    remove: (path) => application.runtimeConfig.removeFormValue(path),
-  });
-
-  function navigateTab(tab: MemoryTab) {
+  function navigateTab(tab: MemoryTab | "dreams") {
     application.navigate("memory", {
-      pathname: pathForMemoryTab(tab, application.basePath),
+      pathname: pathForMemoryTab(tab === "dreams" ? "overview" : tab, application.basePath),
     });
   }
   onSettled(() => {
     active = true;
     const unsubscribe = [
-      // Retire pending reads on every connection transition, even within one render.
       application.gateway.subscribe(() => syncGateway(application.gateway.snapshot)),
-      // Config receipts retire obsolete support probes before their results can settle.
-      runtime.subscribe(() => syncSupport(application.runtimeConfig)),
-      // Route receipts retire the plugin's settings scope before its pending reads settle.
       props.admittedRoute.subscribe(publishSettings),
     ];
     syncGateway(gateway.read().snapshot);
     return () => {
       retireMutationPresentation();
+      upgrade?.abort();
+      upgrade = undefined;
       active = false;
       pageConnection = null;
-      pageSupportProbe = null;
       addonNoticeOperations.clear();
       unsubscribe.forEach((stop) => stop());
     };
@@ -576,18 +525,247 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
     return next !== undefined ? { kind: "pinned", pluginId: next } : engineSelection();
   };
   const agentId = () => agentSelection.read().state.selectedId;
+  const offer = createMemo(() => {
+    const id = agentId();
+    const snapshot = gateway.read().snapshot;
+    return (
+      id &&
+      !upgradeError()?.blockedHash &&
+      readGatewayOperatorAccess(snapshot).canAdmin &&
+      application.runtimeConfig.canPatch &&
+      canSwitchToKnowledge(props.configObject, id, catalogSource.read().value)
+    );
+  });
+
+  function upgradeTitle() {
+    const error = upgradeError();
+    if (!error) {
+      return t("memoryPage.upgrade.title");
+    }
+    if (error.blockedHash) {
+      return t("memoryPage.upgrade.blocked");
+    }
+    return t(offer() ? "memoryPage.upgrade.unsuccessful" : "memoryPage.upgrade.check");
+  }
+
+  function upgradeDescription() {
+    if (switching()) {
+      return t("memoryPage.upgrade.pending");
+    }
+    const error = upgradeError();
+    if (error) {
+      return error.message;
+    }
+    return (
+      <>
+        <span>{t("memoryPage.upgrade.description")}</span>
+        <span>{t("memoryPage.upgrade.importDetails")}</span>
+        <span>
+          {t("memoryPage.upgrade.privateChats")}{" "}
+          <DocsLink url="https://docs.openclaw.ai/plugins/knowledge">
+            {t("memoryPage.upgrade.guide")}
+          </DocsLink>
+        </span>
+      </>
+    );
+  }
+
+  async function switchToKnowledge() {
+    const connection = pageConnection;
+    const id = agentId();
+    if (
+      !connection?.client ||
+      !id ||
+      !offer() ||
+      upgrade ||
+      !canDispatchPluginMutation(connection)
+    ) {
+      return;
+    }
+    const operation = new AbortController();
+    upgrade = operation;
+    setSwitching(true);
+    setUpgradeNotice(undefined);
+    const current = () => upgrade === operation;
+    const sameAgent = () => application.settingsAgentSelection.state.selectedId === id;
+    let failure: string | undefined;
+    let blockedHash: string | undefined;
+    const patchSettings = async (
+      client: GatewayClient,
+      baseHash: string,
+      memory: string | null,
+    ) => {
+      try {
+        const { hash } = await client.request<{ hash: string }>("config.patch", {
+          baseHash,
+          raw: JSON.stringify({ plugins: { slots: { memory } } }),
+        });
+        return { hash, status: "applied" } as const;
+      } catch (error) {
+        const receipt = persistedConfigReceipt(error);
+        if (!receipt) {
+          throw error;
+        }
+        return {
+          hash: receipt.ack.hash,
+          status: receipt.deferred ? "deferred" : "failed",
+        } as const;
+      }
+    };
+    try {
+      const { value } = await runPluginConfigMutation(
+        application.runtimeConfig,
+        connection.client,
+        async (client) => {
+          const snapshot = application.runtimeConfig.state.configSnapshot;
+          const config = resolveEditableSnapshotConfig(snapshot);
+          if (!config || !snapshot?.hash || !canSwitchToKnowledge(config, id, catalogState.value)) {
+            throw new Error(t("memoryPage.upgrade.failed"));
+          }
+          if (asNullableRecord(asNullableRecord(config.gateway)?.reload)?.mode === "off") {
+            blockedHash = snapshot.hash;
+            failure = t("memoryPage.upgrade.restart");
+            return null;
+          }
+          const { blocked } = await client.request<{
+            blocked: "paths" | "notes" | "sessions" | null;
+          }>("memory.knowledgeImport.check", {});
+          if (blocked !== null) {
+            blockedHash = snapshot.hash;
+            failure = t(
+              blocked === "paths"
+                ? "memoryPage.upgrade.paths"
+                : blocked === "sessions"
+                  ? "memoryPage.upgrade.sessions"
+                  : "memoryPage.upgrade.notes",
+            );
+            return null;
+          }
+          const previous = resolveMemoryEngineSelection(config);
+          const saved = await patchSettings(client, snapshot.hash, "knowledge");
+          if (saved.status === "deferred" && current()) {
+            markConfigAwaitingApply(application.runtimeConfig.state);
+          }
+          return { ...saved, restore: previous.kind === "pinned" ? previous.pluginId : null };
+        },
+        { canDispatch: () => current() && sameAgent() && canDispatchPluginMutation(connection) },
+      );
+      if (!value) {
+        return;
+      }
+      let applied = value.status === "applied";
+      if (value.status === "deferred" && current()) {
+        const { runtimeConfig } = application;
+        const pending = () =>
+          runtimeConfig.state.configNeedsApply && !runtimeConfig.state.configSnapshot?.applyFailed;
+        if (pending()) {
+          const settled = Promise.withResolvers<void>();
+          const stop = listen(operation.signal, "abort", () => settled.resolve());
+          const unsubscribe = runtimeConfig.subscribe(() => {
+            if (!pending()) {
+              settled.resolve();
+            }
+          });
+          try {
+            await settled.promise;
+          } finally {
+            unsubscribe();
+            stop();
+          }
+        }
+        const config = resolveEditableSnapshotConfig(runtimeConfig.state.configSnapshot);
+        if (
+          current() &&
+          (!config || selectedEngineId(resolveMemoryEngineSelection(config)) !== "knowledge")
+        ) {
+          return;
+        }
+        applied = !runtimeConfig.state.configNeedsApply;
+      }
+      let reason: string | undefined;
+      if (applied && current()) {
+        try {
+          await application.plugins.refresh();
+          await runControlUiPluginAction({
+            runtime: application.plugins,
+            id: "knowledge/import-memory",
+            placement: "memory",
+            agentId: id,
+            sessionKey: application.gateway.snapshot.sessionKey,
+            signal: operation.signal,
+            isCurrent: current,
+          });
+        } catch (error) {
+          reason =
+            error instanceof Error && error.name === "MemoryImportError"
+              ? formatUiError(error)
+              : t("memoryPage.upgrade.incomplete");
+        }
+      } else {
+        reason = t("memoryPage.upgrade.deferred");
+      }
+      if (!reason) {
+        if (current() && sameAgent() && activeTab(props.admittedRoute.read()) === "overview") {
+          const target = pluginPageLocation(
+            application.gateway.snapshot.hello?.controlUiTabs,
+            "knowledge",
+            { id: "overview", params: { agent: id, view: "scribes", scribe: "memory" } },
+            application.basePath,
+          );
+          application.navigate(target.route, target);
+        }
+        return;
+      }
+      failure = t("memoryPage.upgrade.importFailed", { reason });
+      if (value.hash) {
+        const restored = await runPluginConfigMutation(
+          application.runtimeConfig,
+          connection.client,
+          (client) => patchSettings(client, value.hash, value.restore),
+        );
+        failure = t(
+          restored.value.status === "applied"
+            ? "memoryPage.upgrade.restored"
+            : "memoryPage.upgrade.restorePending",
+          { reason },
+        );
+      }
+    } catch {
+      failure ??= t("memoryPage.upgrade.failed");
+    } finally {
+      if (current()) {
+        setUpgradeNotice(failure ? { message: failure, blockedHash } : undefined);
+      }
+      operation.abort();
+      if (upgrade === operation) {
+        upgrade = undefined;
+        setSwitching(false);
+      }
+    }
+  }
+
   function readSettingsSnapshot(panel: "overview" | "memories"): ControlUiSettingsSnapshot | null {
     const routeData = props.admittedRoute.read();
-    // Retained rendering must not reactivate a plugin after its tab's owner has moved on.
     if (!routeData || memoryTabForRoute(routeData, application.basePath) !== panel) {
       return null;
     }
-    // Read authority directly from each live owner.
     const selection = resolveMemoryEngineSelection(
       currentConfigObject(application.runtimeConfig.state) ?? {},
     );
     const id = selectedEngineId(selection);
-    const entry = findMemoryPlugin(catalogState.value, id);
+    const acceptedCatalog = catalogState.value;
+    const entry = findMemoryPlugin(acceptedCatalog, id);
+    const name = entry?.installed && entry.kind?.includes("memory") ? entry.name.trim() : undefined;
+    const duplicate =
+      name &&
+      acceptedCatalog.kind === "ready" &&
+      acceptedCatalog.plugins.some(
+        (other) =>
+          other.id !== id &&
+          other.installed &&
+          other.kind?.includes("memory") &&
+          other.name.trim() === name,
+      );
     return {
       agentId: application.settingsAgentSelection.state.selectedId,
       agentsLoading: application.agents.state.agentsLoading,
@@ -595,8 +773,9 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
       engine: {
         kind: selection.kind,
         id,
+        ...(name ? { label: duplicate && name !== id ? `${name} (${id})` : name } : {}),
         availability:
-          catalogState.value.kind === "ready" && id && !entry?.installed
+          acceptedCatalog.kind === "ready" && id && !entry?.installed
             ? "missing"
             : engineState(selection),
       },
@@ -610,7 +789,6 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
 
   function subscribeSettings(listener: () => void) {
     settingsListeners.add(listener);
-    // The plugin bridge must retire its request scope synchronously, before a batched render.
     const stops = [agentSelection, application.gateway, runtime, application.agents, i18n].map(
       (source) => source.subscribe(listener),
     );
@@ -641,61 +819,68 @@ export function MemorySettingsPage(props: MemorySettingsPageProps) {
         }
         onAddonChange={(pluginId, enabled) => void changeAddon(pluginId, enabled)}
         pluginsHref={props.pluginsHref}
-        memoryImportHref={props.memoryImportHref}
+        memoryImportHref={props.memoryImportHref + routeSearch({ agent: agentId() })}
         canImportMemory={readGatewayOperatorAccess(gateway.read().snapshot).canAdmin}
         overview={
-          <ShellLayoutBoundary traits={{ settingsPage: true }}>
-            <ControlUiSettingsPresentation
-              application={application}
-              placement={{ section: "memory", panel: "overview" }}
-              readSnapshot={() => readSettingsSnapshot("overview")}
-              subscribe={subscribeSettings}
-              navigate={navigateTab}
-              refreshAgents={() => {
-                void application.agents.ensureList();
-              }}
-            />
-          </ShellLayoutBoundary>
+          <div class="memory-page__overview">
+            <Show when={offer() || switching() || upgradeError()}>
+              <div class="settings-page">
+                <div class="settings-group memory-upgrade">
+                  <SettingsRow
+                    info
+                    stackedOnNarrow
+                    title={upgradeTitle()}
+                    description={upgradeDescription()}
+                    role={upgradeError() ? "alert" : "status"}
+                    control={
+                      <Show when={offer() || switching()}>
+                        <button
+                          type="button"
+                          class="btn primary"
+                          disabled={props.mutationDisabled || switching()}
+                          onClick={() => void switchToKnowledge()}
+                        >
+                          {t(
+                            switching()
+                              ? "memoryPage.upgrade.switching"
+                              : upgradeError()
+                                ? "memoryPage.upgrade.retry"
+                                : "memoryPage.upgrade.switch",
+                          )}
+                        </button>
+                      </Show>
+                    }
+                  />
+                </div>
+              </div>
+            </Show>
+            <Show when={!switching()}>
+              <ControlUiSettingsPresentation
+                application={application}
+                placement={{ section: "memory", panel: "overview" }}
+                readSnapshot={() => readSettingsSnapshot("overview")}
+                subscribe={subscribeSettings}
+                navigate={navigateTab}
+                refreshAgents={() => {
+                  void application.agents.ensureList();
+                }}
+              />
+            </Show>
+          </div>
         }
         memories={
-          <ShellLayoutBoundary traits={{ settingsPage: true }}>
-            <ControlUiSettingsPresentation
-              application={application}
-              placement={{ section: "memory", panel: "memories" }}
-              readSnapshot={() => readSettingsSnapshot("memories")}
-              subscribe={subscribeSettings}
-              navigate={navigateTab}
-              refreshAgents={() => {
-                void application.agents.ensureList();
-              }}
-            />
-          </ShellLayoutBoundary>
-        }
-        dreams={
-          <Show when={agentId()} keyed>
-            {(id) => {
-              const agentTarget = {
-                read: () => id,
-                subscribe: () => () => {},
-              };
-              return <AgentMemoryPanel initialAgentTarget={agentTarget} />;
+          <ControlUiSettingsPresentation
+            application={application}
+            placement={{ section: "memory", panel: "memories" }}
+            readSnapshot={() => readSettingsSnapshot("memories")}
+            subscribe={subscribeSettings}
+            navigate={navigateTab}
+            refreshAgents={() => {
+              void application.agents.ensureList();
             }}
-          </Show>
+          />
         }
         editor={activeTab() === "settings" ? props.buildEditor() : null}
-        dreamingSettings={
-          activeTab() === "settings" ? (
-            <CuratedSettingsPanel
-              presentation={DREAMING_SETTINGS}
-              parameters={{ configOwner: dreamingConfigOwner() }}
-              messageParameters={{ plugin: dreamingConfigOwner() }}
-              config={currentConfigObject(runtime.read().state)}
-              support={support()()}
-              disabled={props.mutationDisabled}
-              onPatch={editCuratedSettings}
-            />
-          ) : null
-        }
       />
     </openclaw-memory-settings>
   );

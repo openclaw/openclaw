@@ -5,7 +5,10 @@ import { isStateDatabaseMaintenanceContention } from "../../infra/gateway-state-
 import { resolveUpdateInstallRoot } from "../../infra/update-install-root.js";
 import type { PluginCohortRecoveryPair } from "../../infra/update-plugin-cohort-schema.js";
 import { UpdatePreMutationError } from "../../infra/update-pre-mutation-error.js";
-import { UpdateRequesterRevokedError } from "../../infra/update-requester-authority.js";
+import {
+  UpdateInterruptedError,
+  UpdateRequesterRevokedError,
+} from "../../infra/update-requester-authority.js";
 import type { UpdateRunPhasePatch } from "../../infra/update-run-mutation.types.js";
 import type { UpdateRunPhase, UpdateRunStep } from "../../infra/update-run-record.js";
 import type { UpdateRecoveryFence } from "../../infra/update-run-recovery.js";
@@ -21,6 +24,7 @@ import type { UpdateCommandOptions } from "./shared.js";
 import type { UpdateCommandExecutionGuards } from "./update-command-execution.types.js";
 import { captureUpdateCommandExecutorAuthority } from "./update-command-executor.js";
 import {
+  isMutableUpdateRecovering,
   recordMutableUpdateSignalPhase,
   retainMutableUpdateSignalWrite,
 } from "./update-command-mutable-signals.js";
@@ -44,7 +48,6 @@ export function createUpdateCommandExecutionGuards(
   opts: UpdateCommandOptions,
   root: string,
 ): UpdateCommandExecutionGuards;
-/** Pin the invocation across parent work and the separately bound Doctor child. */
 export function createUpdateCommandExecutionGuards(
   opts: UpdateCommandOptions,
   root: string,
@@ -84,7 +87,7 @@ export function createUpdateCommandExecutionGuards(
     run?.deadline?.remainingMs();
     run?.deadline?.signal.throwIfAborted();
     if (run?.interrupted) {
-      throw new UpdateRequesterRevokedError();
+      throw new UpdateInterruptedError();
     }
   };
   const assertCurrent = (phase?: "restore") => {
@@ -95,8 +98,6 @@ export function createUpdateCommandExecutionGuards(
     assertInvocation(phase);
   };
   const waitForCurrent = async () => {
-    // Only retry the read, never the mutation it protects. Keep cancellation and
-    // retained executor authority live while another process owns maintenance.
     const deadline = run?.deadline;
     const deadlineMs = Math.min(performance.now() + 30_000, deadline?.deadlineMs ?? Infinity);
     const signal = resolveCommandProcessSignal(deadline?.signal);
@@ -143,8 +144,12 @@ export function createUpdateCommandExecutionGuards(
     UpdateCommandExecutionGuards["captureWriteOptions"]
   > => {
     const assertAccepting = () => {
-      if (owner?.kind !== "package-compensation" && run?.interrupted) {
-        throw new UpdateRequesterRevokedError();
+      if (
+        owner?.kind !== "package-compensation" &&
+        run?.interrupted &&
+        !isMutableUpdateRecovering(run)
+      ) {
+        throw new UpdateInterruptedError();
       }
     };
     assertAccepting();
@@ -153,7 +158,6 @@ export function createUpdateCommandExecutionGuards(
     return {
       env: capturedEnv,
       context,
-      // Driver-only wait; these writes run in the worker, never on the Gateway event loop.
       busyTimeoutMs: run?.busyTimeoutMs ?? 120_000,
       assertAccepting,
       retainSettlement: (completion: Promise<void>) =>
@@ -188,8 +192,6 @@ export function createUpdateCommandExecutionGuards(
     onStateHandoff: () => {
       stateHandedOff = true;
     },
-    // Only the mutable-preparation owner calls this, immediately after enter().
-    // Never infer admission from a newly observed mutable run.executorFence.
     admitExecutor: (acquired: UpdateRecoveryFence) => {
       assertInvocation();
       if (!run || (executor && acquired !== executor)) {
@@ -203,12 +205,8 @@ export function createUpdateCommandExecutionGuards(
       run.executorFence = acquired;
       executor = acquired;
     },
-    // Forward admission already checked policy. Compensation retains native
-    // custody in a separate lease database while the source family is excluded.
     assertCurrent,
     waitForCurrent,
-    // This is not native authority. The Doctor caller must first bind its child
-    // through the real executor, which checks both retained and candidate owners.
     assertBoundChildCurrent: () => {
       assertForwardCurrent();
       if (
@@ -219,8 +217,6 @@ export function createUpdateCommandExecutionGuards(
       ) {
         throw new UpdateRequesterRevokedError();
       }
-      // Child binding owns native authority. Reuse only the installation fact
-      // captured while idle; calling the parent's effect fence here would refuse.
       assertInvocation(undefined, true);
     },
   };

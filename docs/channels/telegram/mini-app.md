@@ -7,38 +7,43 @@ title: "Telegram Control UI Mini App"
 sidebarTitle: "Control UI Mini App"
 ---
 
-Run the Control UI inside Telegram as a Mini App.
-
 <a id="dashboard-mini-app" />
 
 ## Control UI Mini App
 
-The Control UI Mini App opens the full [OpenClaw Control UI](/web/control-ui) as a Telegram WebApp. Run `/controlui` in a DM with the bot, then tap **Open Control UI**. The command is registered automatically when the Telegram plugin is active; there is no separate Mini App flag.
+The Control UI Mini App opens the full [OpenClaw Control UI](/web/control-ui) as a Telegram WebApp. Run `/controlui` in a DM with the bot, then tap **Open Control UI**. You do not need to turn it on in config.
 
-`/dashboard` creates or updates a session dashboard on Telegram, as it does on other channels. Use `/controlui` to open OpenClaw’s Control UI.
+To view one running [Portal](/gateway/portals) without loading the Control UI, send `/controlui portal <id>` in the same DM. Use the ID returned when the Portal opened, such as `p3000`, not a URL. The button works once for five minutes and only for the Telegram owner who requested it.
+
+The Portal needs a separate HTTPS origin reachable from your device. If the view stays blank or shows a browser error, tap the help bar above it, then **Open Portal**, to open it without embedding.
+
+If the link expires or the Portal restarts, check that it is running and send `/controlui portal <id>` again for a fresh button.
 
 Requirements:
 
-- `gateway.tailscale.mode: "serve"` or `"funnel"` for the published HTTPS Mini App URL.
+- An HTTPS `gateway.publicOrigin`, or `gateway.tailscale.mode: "serve"` or `"funnel"`, for the published Mini App URL.
 - Your numeric Telegram user ID must be in the selected account's effective `allowFrom` or in `commands.ownerAllowFrom`. Wildcards and usernames do not grant Mini App owner access.
 - Use a DM. In groups, `/controlui` replies with `open this in a DM with the bot` and sends no button.
-- Docker installs: Serve/Funnel modes require the gateway to bind loopback next to `tailscaled`, which bridge networking with published ports cannot satisfy. Run the gateway container with `network_mode: host` and mount the host `tailscaled` socket (`/var/run/tailscale`) plus the `tailscale` CLI into the container.
+- Docker installs: Serve/Funnel modes require the gateway to bind loopback next to `tailscaled`, which bridge networking cannot do. Run the gateway container with `network_mode: host` and mount the host `tailscaled` socket (`/var/run/tailscale`) plus the `tailscale` CLI into the container.
 
-If `/controlui` replies with `Restricted to the bot owner`, ask your OpenClaw administrator to add the numeric Telegram user ID shown in the reply to the selected bot account's `allowFrom` (for example, `channels.telegram.accounts.ops.allowFrom`) or to `commands.ownerAllowFrom` using a `telegram:<userId>` entry. Keep existing allowlist entries and retry `/controlui` after the configuration change takes effect. The administrator can also add the numeric ID to the Telegram members of an access group already referenced by that owner list.
+If `/controlui` replies with `Restricted to the bot owner`, ask your OpenClaw administrator to add the numeric Telegram user ID shown in the reply to the selected bot account's `allowFrom` (for example, `channels.telegram.accounts.ops.allowFrom`) or to `commands.ownerAllowFrom` using a `telegram:<userId>` entry. Then retry `/controlui`.
 
 <a id="upgrading-from-dashboard" />
 
 ## Upgrading from `/dashboard`
 
-Earlier releases, including OpenClaw 2026.8.x and 2026.9.1, used `/dashboard` to open the Telegram Mini App. Use `/controlui` after upgrading, and update saved instructions, shortcuts, and custom bot-menu descriptions that referred to the Mini App. `/dashboard` now creates or updates a session dashboard; it does not redirect to `/controlui`.
+OpenClaw 2026.9.1 and earlier opened the Mini App with `/dashboard`. That command now
+creates or updates a session dashboard. Use `/controlui` instead, and update saved
+shortcuts and bot-menu descriptions.
 
-The Gateway registers the new command in the bot menu when the Telegram account starts. The Mini App URL and Tailscale configuration stay the same. Request a fresh `/controlui` button; previous launch links are short-lived.
-
-After an upgrade, wildcard-only access groups no longer grant Control UI launch or Mini App authentication. Add an explicit numeric owner ID to restore access; usernames and wildcards remain insufficient.
+An access group that contains only a wildcard no longer grants Mini App access. Add
+your numeric Telegram user ID to restore it.
 
 ## Publish the Mini App
 
-Configure one of the supported Tailscale publishing modes:
+For an existing HTTPS reverse proxy or tunnel, set `gateway.publicOrigin` to its bare origin (for example, `https://gateway.example.com`). If `gateway.controlUi.allowedOrigins` is set, it must include this origin or `"*"`; otherwise the Mini App uses Tailscale Serve/Funnel.
+
+Alternatively, configure Tailscale publishing:
 
 ```json5
 {
@@ -50,16 +55,12 @@ Configure one of the supported Tailscale publishing modes:
 }
 ```
 
-OpenClaw automatically honors `gateway.controlUi.basePath` when building the Control UI and WebSocket URLs.
-
-When the Mini App opens, Telegram provides signed WebApp `initData`. OpenClaw verifies its signature with the selected bot account's token, rejects missing, invalid, expired, or replayed data, extracts the numeric Telegram user ID, and checks owner access again before handing off to the Control UI.
+Each launch is checked against Telegram's signature and the owner list.
 
 If `/controlui` cannot resolve a published HTTPS URL, it replies with:
 
 ```text
-Mini App needs an HTTPS gateway URL. Set `gateway.tailscale.mode: serve` or `funnel`, then retry /controlui.
+Mini App needs an HTTPS gateway URL. Configure an allowed HTTPS `gateway.publicOrigin` or Tailscale Serve/Funnel, then retry /controlui.
 ```
 
-Set one of the modes shown above, make sure Tailscale is running on the gateway host, and retry the command.
-
-The Mini App is a Tailscale-only v1 path and does not support Telegram Web iframe.
+The Mini App does not work in Telegram Web.

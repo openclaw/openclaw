@@ -1,9 +1,11 @@
-import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import {
+  findNormalizedProviderValue,
+  normalizeProviderId,
+} from "@openclaw/model-catalog-core/provider-id";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { listAgentEntriesWithSource, readAgentRosterProperty } from "../agents/agent-roster.js";
 import { resolveConfiguredProviderFallback } from "../agents/configured-provider-fallback.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { OpenClawConfigWithLegacyRoster } from "./legacy.roster.js";
 import { resolveAgentModelPrimaryValue } from "./model-input.js";
@@ -20,16 +22,16 @@ export function hasUtilityModelSeparationMigrationMarker(raw: unknown): boolean 
   );
 }
 
-/** The shipped implicit primary never excluded a separately configured utility model. */
+export const LEGACY_IMPLICIT_PRIMARY_MODEL_REF = "openai/gpt-6-astra";
+
 export function resolveLegacyImplicitPrimaryModelRef(cfg: OpenClawConfig): string {
-  const fallback = resolveConfiguredProviderFallback({
-    cfg,
-    defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
-  });
-  return fallback
-    ? `${fallback.provider}/${fallback.model}`
-    : `${DEFAULT_PROVIDER}/${DEFAULT_MODEL}`;
+  const legacyModelId = LEGACY_IMPLICIT_PRIMARY_MODEL_REF.slice("openai/".length);
+  const listsLegacyDefault = findNormalizedProviderValue(
+    cfg.models?.providers,
+    "openai",
+  )?.models?.some((model) => model?.id === legacyModelId);
+  const fallback = listsLegacyDefault ? null : resolveConfiguredProviderFallback({ cfg });
+  return fallback ? `${fallback.provider}/${fallback.model}` : LEGACY_IMPLICIT_PRIMARY_MODEL_REF;
 }
 
 function validModelParent(model: unknown): boolean {
@@ -101,7 +103,6 @@ function hasCatalogRoute(config: OpenClawConfig, primary: string): boolean {
 }
 
 function canPinLegacyPrimary(previous: OpenClawConfig, primary: string): boolean {
-  // Loaded configs have lost mixed env-template text; the writer owns the authored source.
   if (
     getConfigResolutionFacts(previous) !== null ||
     primary.includes("${") ||
@@ -109,7 +110,6 @@ function canPinLegacyPrimary(previous: OpenClawConfig, primary: string): boolean
   ) {
     return false;
   }
-  // Any dynamic row can become the selected fallback after a later environment change.
   return Object.values(previous.models?.providers ?? {}).every(
     (provider) =>
       !Array.isArray(provider?.models) ||
@@ -129,7 +129,6 @@ function deferSeparation(cfg: OpenClawConfigWithLegacyRoster): {
   return { config: { ...cfg, meta: { ...cfg.meta, migrations } }, changes: [] };
 }
 
-/** Preserve the previous config's implicit primary before separating utility selection. */
 export function materializeUtilityModelSeparation(
   cfg: OpenClawConfigWithLegacyRoster,
   previousConfig: unknown = cfg,
@@ -255,7 +254,6 @@ export function materializeUtilityModelSeparation(
   return { config, changes };
 }
 
-/** Utility provider preparation must not change an implicit route whose conversion is deferred. */
 export function resolveUtilityModelSeparationError(config: OpenClawConfig): string | undefined {
   if (hasUtilityModelSeparationMigrationMarker(config)) {
     return undefined;

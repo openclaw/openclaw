@@ -29,7 +29,6 @@ export class MeetingSessionCleanupTracker {
     if (state.setup) {
       return state.setup;
     }
-    // Install custody before invoking callbacks, including synchronous reentry.
     const setup = Promise.resolve()
       .then(prepare)
       .finally(() => {
@@ -62,7 +61,6 @@ export class MeetingSessionCleanupTracker {
     }
     const stopping = Promise.resolve()
       .then(async () => {
-        // Startup reports its own failure; cleanup still drains every adopted handle.
         await state.setup?.catch(() => undefined);
         const results = await Promise.allSettled(
           [...state.stops].map(async (stop) => {
@@ -117,7 +115,6 @@ export class MeetingSessionCleanupTracker {
           state.browserSettled = true;
         } else {
           state.browserLeft = await params.releaseBrowser();
-          // No owned tab means no browser cleanup to retry; preserve the leave diagnostic.
           state.browserSettled = state.browserLeft !== false || !params.hasBrowserTab();
         }
       } catch (error) {

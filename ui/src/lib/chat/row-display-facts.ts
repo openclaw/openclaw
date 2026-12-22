@@ -1,7 +1,7 @@
 import { ARTIFACT_DOWNLOAD_PATH } from "../../../../packages/gateway-protocol/src/artifact-download.ts";
 import * as json from "../snapshot-json.ts";
 import { readChatThreadMessageIdentity } from "./history-message-identity.ts";
-import { removePairingQrContent } from "./pairing-qr.ts";
+import { removePrivateChatDisplay } from "./private-command-display.ts";
 
 export const MAX_CHAT_THUMBNAILS = 32;
 export const MAX_CHAT_THUMBNAIL_BYTES = 8 * 1024 * 1024;
@@ -37,6 +37,12 @@ const linkSchema = json.object({
   ),
 });
 export const chatRowDisplaySchema = json.object({
+  recoveredMessage: json.optional(
+    json.object({
+      source: json.text,
+      message: json.unknown,
+    }),
+  ),
   links: json.optional(boundedRecord(linkSchema, 8, 4096)),
   images: json.optional(
     boundedRecord(
@@ -44,7 +50,6 @@ export const chatRowDisplaySchema = json.object({
         width: dimension,
         height: dimension,
         rendition: json.checked((value): value is 480 | 960 => value === 480 || value === 960),
-        // Browser-local display bytes, never a ticket or an authorization receipt.
         thumbnail: json.optional(
           json.checked((value): value is Blob => value instanceof Blob && isChatThumbnail(value)),
         ),
@@ -72,7 +77,6 @@ export type ChatDisplayFacts = {
   forRow: (messageId: string | null) => ChatRowDisplay | undefined;
 };
 
-/** Retain source identity, never signed transport URLs or embedded credentials. */
 export function chatDisplaySourceKey(source: string): string | undefined {
   if (source.length > 2048 || /^(?:data|blob):/u.test(source)) {
     return undefined;
@@ -97,7 +101,8 @@ export function chatImageDisplayKey(
     : JSON.stringify([image.artifactId ?? null, image.url ?? null, rendition]);
 }
 
-/** Display facts cannot outlive the transcript window they describe. */
+export const CHAT_ROW_DISPLAY_WINDOW = 80;
+
 export function projectChatRowDisplay(
   snapshot: RowDisplaySnapshot & { messages: unknown[] },
   start = 0,
@@ -106,9 +111,11 @@ export function projectChatRowDisplay(
     return undefined;
   }
   const rows: NonNullable<RowDisplaySnapshot["rowDisplay"]> = {};
-  for (const message of snapshot.messages.slice(Math.max(start, snapshot.messages.length - 80))) {
+  for (const message of snapshot.messages.slice(
+    Math.max(start, snapshot.messages.length - CHAT_ROW_DISPLAY_WINDOW),
+  )) {
     const id = readChatThreadMessageIdentity(message)?.id;
-    if (id && snapshot.rowDisplay[id] && removePairingQrContent(message) === message) {
+    if (id && snapshot.rowDisplay[id] && removePrivateChatDisplay(message) === message) {
       rows[id] = snapshot.rowDisplay[id]!;
     }
   }

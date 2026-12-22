@@ -1,5 +1,5 @@
 import { prepareReplyToolAuthority } from "../../auto-reply/reply/reply-tool-authority.js";
-import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event-policy.js";
+import { narrowSessionEventSettings } from "../../auto-reply/reply/session-event-policy-inheritance.js";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { readSessionControllerOperationState } from "../../sessions/session-controller.state.js";
@@ -15,10 +15,9 @@ import {
 } from "../harness/host-private-capabilities.js";
 import type { PreparedCliRunContext, RunCliAgentParams } from "./types.js";
 
-/** Capture the original CLI caller before native tool availability replaces its tool cap. */
 function prepareCliReplyToolAuthority(
   params: RunCliAgentParams,
-  workspace: { agentId: string; workspaceDir: string; cwd: string },
+  workspace: { agentId: string; workspaceDir: string; cwd: string; agentDir: string },
 ) {
   return prepareReplyToolAuthority(
     {
@@ -40,6 +39,7 @@ function prepareCliReplyToolAuthority(
         messageProvider: params.messageProvider,
         requesterOrigin: params.requesterOrigin,
         conversationId: params.conversationId,
+        messageThreadId: params.messageThreadId,
         conversationToolPolicy: params.conversationToolPolicy,
         senderIsOwner: params.senderIsOwner,
         gitContributorProfileId: params.gitContributorProfileId,
@@ -60,6 +60,7 @@ function prepareCliReplyToolAuthority(
         cwd: workspace.cwd,
         permissionMode: params.sessionEntry?.permissionMode,
         toolOverrides: params.toolOverrides ?? params.sessionEntry?.toolOverrides,
+        toolBindings: params.toolBindings,
         senderId: params.senderId ?? undefined,
         senderName: params.senderName ?? undefined,
         senderUsername: params.senderUsername ?? undefined,
@@ -75,17 +76,17 @@ function prepareCliReplyToolAuthority(
     captureReplyMessageJoinObservation({
       run: {
         ...workspace,
+        cwd: params.cwd,
         config: params.config,
-        agentDir: params.agentDir,
         sessionFile: params.sessionFile,
         authProfileId: params.authProfileId,
+        authProfileIdSource: params.authProfileIdSource,
       },
       sessionEntry: params.sessionEntry,
     }),
   );
 }
 
-/** Keep creator facts together while backend preparation translates the run's tool policy. */
 export function captureCliRunToolAuthority(
   params: RunCliAgentParams,
   workspace: Parameters<typeof prepareCliReplyToolAuthority>[1],
@@ -141,15 +142,16 @@ export function captureCliRunToolAuthority(
       const fingerprint = operation
         ? await operation.bindToolAuthorityRouteAsync(route)
         : await snapshot?.fingerprintAsync(route);
-      // Each question retains its original operation even if a later bind transfers the snapshot.
       const boundOperation = operation;
       assertSourceCurrent?.();
       const bind = (questionSessionKey: string, assertActive: () => void) => {
         const source = readSource();
-        source?.assertCurrent();
         const authority = createAgentQuestionAnswerAuthority({
           sessionKey: questionSessionKey,
           requesterProfileId: source?.profileId,
+          questionAnswerPrincipalKey: boundOperation
+            ? boundOperation.questionAnswerPrincipalKey
+            : snapshot?.questionAnswerPrincipalKey,
           fingerprint,
           prepareCaller: async (caller) =>
             prepareReplyToolAuthorityCallerRead(
@@ -165,7 +167,6 @@ export function captureCliRunToolAuthority(
               : snapshot?.project(caller, route),
           assertActive: () => {
             assertActive();
-            source?.assertCurrent();
             assertSourceCurrent?.();
             signal?.throwIfAborted();
             if (
@@ -175,7 +176,7 @@ export function captureCliRunToolAuthority(
                 boundOperation.toolAuthorityRoute.model !== route.model ||
                 boundOperation.toolAuthorityFingerprint !== fingerprint)
             ) {
-              throw new Error("question creator reply authority is no longer active");
+              throw new Error("The message turn has ended. Start a new turn to retry.");
             }
             assertActive();
           },
@@ -191,7 +192,6 @@ export function captureCliRunToolAuthority(
   };
 }
 
-/** Capture the original caller before CLI policy replaces its canonical tool allowlist. */
 function captureCliSessionEventSourcePolicy(
   params: RunCliAgentParams,
 ): NonNullable<PreparedCliRunContext["sessionEventSourcePolicy"]> {

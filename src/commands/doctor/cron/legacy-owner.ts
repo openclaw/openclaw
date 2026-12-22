@@ -1,4 +1,5 @@
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { note } from "../../../../packages/terminal-core/src/note.js";
 import { listAgentEntries } from "../../../agents/agent-scope-config.js";
 import {
   canDeferRehearsalCronMigration,
@@ -13,7 +14,6 @@ import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db
 import { loadLegacyCronRepairState } from "./legacy-repair.js";
 import { repairLegacyCronJobOwnersForDoctor, resolveStoredCronJobOwner } from "./store-repair.js";
 
-/** Runs under Doctor's config lock before retiring the source roster's owner marker. */
 export async function repairLegacyCronOwnersBeforeConfigWrite(params: {
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
@@ -28,8 +28,6 @@ export async function repairLegacyCronOwnersBeforeConfigWrite(params: {
   if (!legacyOwner) {
     return [];
   }
-  // Old update drivers can lose the source selector. Their cron-disabled copy
-  // may validate a canonical roster, but must not guess which jobs to reassign.
   if (await canDeferRehearsalCronMigration(source, params.snapshot.path, env)) {
     return [];
   }
@@ -74,10 +72,13 @@ export async function repairLegacyCronOwnersBeforeConfigWrite(params: {
     legacyOwner,
   );
   assertCurrent();
+  if (result.warnings?.length) {
+    note(result.warnings.join("\n"), "Doctor warnings");
+  }
   return result.changed > 0
     ? [
         `Preserved ownership for ${result.changed} legacy cron job(s); unassigned jobs retain ${legacyOwner}.`,
-        `Saved pre-repair cron backup: ${result.backupPath}`,
+        ...(result.backupPath ? [`Saved pre-repair cron backup: ${result.backupPath}`] : []),
       ]
     : [];
 }

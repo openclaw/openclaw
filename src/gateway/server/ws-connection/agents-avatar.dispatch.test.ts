@@ -1,4 +1,5 @@
 import { expect, it, vi } from "vitest";
+import { expectRpcFailure } from "../../rpc-frame.test-support.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
@@ -19,9 +20,6 @@ it("rejects avatar generation from a read-only WebSocket operator before invokin
     },
     client,
   );
-  expect(await harness.awaitResponseFrame("read-only-avatar")).toMatchObject({
-    ok: false,
-    error: { code: "FORBIDDEN" },
-  });
+  expectRpcFailure(await harness.awaitResponseFrame("read-only-avatar"), { code: "FORBIDDEN" });
   expect(generation).not.toHaveBeenCalled();
 });

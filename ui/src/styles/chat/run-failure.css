@@ -1,131 +1,111 @@
+/* Match the start of assistant text, including the reserved avatar column in shared chats. */
+.chat-group.chat-run-failure-row {
+  padding-inline-start: calc(var(--chat-group-inset) + var(--chat-avatar-gutter));
+}
+
+.chat-virtual-row:has(> .chat-retired-failure) {
+  --chat-virtual-row-minimum: 0px;
+}
+
 .chat-run-failure {
   display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  margin: 16px 0;
-  padding: 4px 0 4px 16px;
-  border-inline-start: 2px solid color-mix(in srgb, var(--warn) 55%, var(--border));
-  font-family: var(--font-body);
-  font-size: var(--control-ui-text-sm);
-  color: var(--text);
-}
-
-.chat-run-failure__icon {
-  display: inline-flex;
-  flex: 0 0 18px;
-  margin-top: 7px;
-  color: var(--warn);
-}
-
-.chat-run-failure__icon svg {
-  width: 18px;
-  height: 18px;
-}
-
-.chat-run-failure__content {
+  flex-direction: column;
   min-width: 0;
-  flex: 1;
-}
-
-.chat-run-failure__title {
-  font-weight: 600;
-}
-
-.chat-run-failure__repeat {
+  max-width: min(100%, 480px);
   color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-  white-space: nowrap;
+  font:
+    calc(14px * var(--control-ui-text-scale)) / 1.45 system-ui,
+    sans-serif;
 }
 
-.chat-run-failure__summary,
-.chat-run-failure__details p {
-  margin: 6px 0 0;
-  color: var(--muted);
-  line-height: 1.6;
-  overflow-wrap: anywhere;
-}
+.chat-run-failure--card {
+  width: 480px;
 
-.chat-run-failure__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 32px;
+  & .lazy-view-error__detail {
+    font: inherit;
+  }
+
+  & .chat-run-failure__body {
+    padding: 15px var(--space-4);
+    border: 1px solid var(--border);
+    border-radius: 13px;
+    background: transparent;
+  }
 }
 
 .chat-run-failure__heading {
   display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
+  align-items: flex-start;
+  gap: 6px;
 }
 
-.chat-run-failure__retry {
-  flex-shrink: 0;
+.chat-run-failure--card .chat-run-failure__heading {
+  color: var(--text);
+  font-size: calc(16px * var(--control-ui-text-scale));
+  font-weight: 620;
+  line-height: 1.35;
 }
 
-.chat-run-failure__copy {
-  display: inline-flex;
-  flex-shrink: 0;
+.chat-run-failure__icon {
+  flex: none;
+  inline-size: 1em;
+  block-size: 1em;
+  margin-block-start: calc((1lh - 1em) / 2);
+  color: var(--danger);
 }
 
-.chat-run-failure__copy .chat-copy-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  opacity: 0;
-  pointer-events: none;
+.chat-run-failure__title {
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
 }
 
-.chat-run-failure__copy svg {
-  width: 14px;
-  height: 14px;
+.chat-run-failure--card .chat-run-failure__title {
+  text-wrap: balance;
 }
 
-.chat-run-failure:hover .chat-copy-btn,
-.chat-run-failure:focus-within .chat-copy-btn,
-.chat-run-failure__copy .chat-copy-btn:is([data-copy-state="copied"], [data-copy-state="error"]) {
-  opacity: 1;
-  pointer-events: auto;
+.chat-run-failure__repeat {
+  flex: none;
 }
 
-@media (hover: none) {
-  .chat-run-failure__copy .chat-copy-btn {
-    width: 32px;
-    height: 32px;
-    opacity: 1;
-    pointer-events: auto;
+.chat-run-failure__description,
+.chat-run-failure__details {
+  margin: 7px 0 0;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+
+.chat-run-failure__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+  margin-block-start: var(--space-4);
+}
+
+.chat-run-failure__action {
+  font-size: var(--control-ui-text-sm);
+}
+
+@container chat-transcript (max-width: 560px) {
+  .chat-run-failure__action {
+    white-space: normal;
+    text-align: center;
+
+    &:not(:only-child) {
+      flex: 1 1 auto;
+    }
   }
 }
 
-.chat-run-failure__copy .chat-copy-btn[data-copy-state="copying"] {
-  opacity: 0;
-  pointer-events: none;
-}
+@media (pointer: coarse) {
+  .chat-run-failure__action {
+    min-height: 44px;
+    padding-inline: var(--space-4);
+  }
 
-.chat-run-failure__details {
-  margin-top: 12px;
-  color: var(--muted);
-  font-size: var(--control-ui-text-xs);
-}
-
-.chat-run-failure__details summary {
-  width: fit-content;
-  cursor: default;
-}
-
-.chat-run-failure__details pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  max-width: 100%;
-  max-height: 240px;
-  overflow: auto;
-  margin: 8px 0;
-  font-family: var(--mono);
+  @container chat-transcript (max-width: 560px) {
+    .chat-run-failure__action {
+      flex: 1 1 auto;
+    }
+  }
 }

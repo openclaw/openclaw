@@ -4,13 +4,15 @@ scenario:
   id: runtime-tool-apply-patch
   gatewayConfigPatch:
     tools:
+      fs:
+        workspaceOnly: true
       exec:
         applyPatch:
           workspaceOnly: true
   surface: runtime-tools
   runtimePairLane: core
   coverage:
-    secondary:
+    primary:
       - agent-runtime.tool-apply-patch
   objective: Verify OpenClaw and Codex execute valid workspace patches and reject workspace-escaping patches.
   successCriteria:

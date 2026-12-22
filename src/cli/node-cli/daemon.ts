@@ -1,6 +1,6 @@
 import { colorize } from "../../../packages/terminal-core/src/theme.js";
 import {
-  resolveDaemonInstallRuntimeInputs,
+  resolveDaemonInstallPlanInputs,
   resolveDaemonRuntimeBinDir,
 } from "../../commands/daemon-install-plan.shared.js";
 import { emitNodeRuntimeWarning } from "../../commands/daemon-install-runtime-warning.js";
@@ -14,8 +14,9 @@ import {
   resolveNodeWindowsTaskName,
   resolveNodeServiceIdentityEnvironment,
 } from "../../daemon/constants.js";
+import { resolveContainerHostServiceBlock } from "../../daemon/container-host.js";
+import { installDurableServiceCli } from "../../daemon/durable-service-entrypoint.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
-import { resolveDurableNodeEntrypoint } from "../../daemon/npx-service-install.js";
 import { resolveNodeProgramArguments } from "../../daemon/program-args.js";
 import {
   buildPlatformRuntimeLogHints,
@@ -97,10 +98,6 @@ function renderNodeServiceStartHints(): string[] {
   });
 }
 
-/**
- * User-level node services stop with the last SSH session unless lingering is enabled.
- * Diagnose this without changing the operator's login policy.
- */
 async function warnIfSystemdUserLingerDisabled(warn: (message: string) => void): Promise<void> {
   if (process.platform !== "linux") {
     return;
@@ -138,7 +135,8 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     fail(error instanceof Error ? error.message : String(error));
     return;
   }
-  const { host, port, contextPath, tls, tlsFingerprint, cloudflareAccess } = gatewayOptions;
+  const { host, port, contextPath, tls, tlsFingerprint, cloudflareAccess, gatewayTarget } =
+    gatewayOptions;
   if (port === null || !Number.isFinite(port) || port <= 0 || port > 65_535) {
     fail(
       opts.port !== undefined
@@ -170,6 +168,16 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     OPENCLAW_WRAPPER:
       process.env.OPENCLAW_WRAPPER ?? existingManagedCommand?.environment?.OPENCLAW_WRAPPER,
   };
+  const containerBlock = existingManagedCommand
+    ? undefined
+    : await resolveContainerHostServiceBlock({
+        service: "node",
+        wrapperPath: installEnv.OPENCLAW_WRAPPER,
+      });
+  if (containerBlock) {
+    fail(containerBlock.message, containerBlock.hints, "container-shares-host-manager");
+    return;
+  }
   let pinSnapshot;
   try {
     pinSnapshot = await withDaemonRuntimePinMigration(
@@ -252,23 +260,22 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
   const retainedRuntime = recordedRuntime?.status === "supported" ? recordedRuntime : undefined;
 
   const wrapperPath = installEnv.OPENCLAW_WRAPPER;
-  const { devMode, runtime, runtimePath } = await resolveDaemonInstallRuntimeInputs({
-    env: installEnv,
-    runtime: retainedRuntime?.runtime ?? runtimeRaw,
-    runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
-    runtimePath: restoredRuntimePath ?? retainedRuntime?.path,
-    pinnedRuntimePath,
-    devMode: restoreServiceCli ? false : undefined,
-    wrapperPath,
-    warn,
-  });
-  const cliEntrypoint =
-    restoreServiceCli?.entrypoint ??
-    (!devMode && !wrapperPath && runtime !== "standalone"
-      ? await resolveDurableNodeEntrypoint(installEnv)
-      : undefined);
+  const { devMode, runtime, runtimePath, cliEntrypoint, durableCliReplacement } =
+    await resolveDaemonInstallPlanInputs({
+      service: "node",
+      env: installEnv,
+      runtime: retainedRuntime?.runtime ?? runtimeRaw,
+      runtimeExplicit: opts.runtime !== undefined || opts.runtimePath !== undefined,
+      runtimePath: restoredRuntimePath ?? retainedRuntime?.path,
+      pinnedRuntimePath,
+      serviceCli: restoreServiceCli,
+      wrapperPath,
+      installDurableCli: true,
+      warn,
+    });
   const { programArguments, workingDirectory } = await resolveNodeProgramArguments({
     cliEntrypoint,
+    resumeSavedTarget: gatewayTarget?.kind === "openclaw-id",
     host,
     port,
     contextPath,
@@ -284,6 +291,10 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     runtimePath,
     wrapperPath,
   });
+  if (opts.authFromEnv && gatewayTarget?.kind === "openclaw-id") {
+    fail("OpenClaw ID nodes use their enrolled key, not --auth-from-env");
+    return;
+  }
   if (opts.authFromEnv) {
     programArguments.push("--auth-from-env");
   }
@@ -298,11 +309,14 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     env: installEnv,
     execPath: restoreServiceCli?.executable,
     runtime,
-    // Match the Gateway install path so supervised services keep the chosen
-    // runtime toolchain on PATH for sibling binaries when needed.
     extraPathDirs: resolveDaemonRuntimeBinDir(runtimePath),
   });
-  if (!opts.authFromEnv) {
+  if (gatewayTarget?.kind === "openclaw-id") {
+    delete environment.OPENCLAW_GATEWAY_TOKEN;
+    delete environment.OPENCLAW_GATEWAY_PASSWORD;
+    delete environment.CF_ACCESS_CLIENT_ID;
+    delete environment.CF_ACCESS_CLIENT_SECRET;
+  } else if (!opts.authFromEnv) {
     const savedGateway = (await loadNodeHostConfig(installEnv))?.gateway;
     const identity = savedGateway
       ? await loadDeviceIdentityIfPresentAsync({ env: installEnv })
@@ -336,39 +350,45 @@ export async function runNodeDaemonInstall(opts: NodeDaemonInstallOptions) {
     warnings,
     emit: (payload) => emit({ ...payload, message: installationMessage }),
     fail,
-    install: async () => {
-      await service.install({
-        runtimePinUpdate: {
-          expected: pinSnapshot,
-          pin: pinnedRuntimePath ? { runtime: runtimeRaw, path: pinnedRuntimePath } : undefined,
-          ...(opts.expectedRuntimePin !== undefined
-            ? {
-                requireDefinitionMatch: true as const,
-                ...(!restoreServiceCli && pinSnapshot.definition !== undefined
-                  ? { requireRunning: true as const }
-                  : {}),
-              }
-            : {}),
-        },
+    install: () =>
+      installDurableServiceCli({
         env: installEnv,
-        stdout,
+        replacement: durableCliReplacement,
+        verify: () => service.isLoaded({ env: process.env }),
         warn,
-        programArguments,
-        workingDirectory,
-        environment,
-        environmentValueSources: {
-          OPENCLAW_GATEWAY_TOKEN: "file",
-          OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
-          CF_ACCESS_CLIENT_ID: "file",
-          CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
-        },
-        description: "OpenClaw Node Host",
-        ...(restoreServiceCli
-          ? { workingDirectory: existingManagedCommand?.workingDirectory }
-          : {}),
-      });
-    },
-    // Failed installation must not carry a misleading linger warning (#107033).
+        install: (beforeMutation, beforeRecovery) =>
+          service.install({
+            beforeMutation,
+            beforeRecovery,
+            runtimePinUpdate: {
+              expected: pinSnapshot,
+              pin: pinnedRuntimePath ? { runtime: runtimeRaw, path: pinnedRuntimePath } : undefined,
+              ...(opts.expectedRuntimePin !== undefined
+                ? {
+                    requireDefinitionMatch: true as const,
+                    ...(!restoreServiceCli && pinSnapshot.definition !== undefined
+                      ? { requireRunning: true as const }
+                      : {}),
+                  }
+                : {}),
+            },
+            env: installEnv,
+            stdout,
+            warn,
+            programArguments,
+            workingDirectory,
+            environment,
+            environmentValueSources: {
+              OPENCLAW_GATEWAY_TOKEN: "file",
+              OPENCLAW_GATEWAY_PASSWORD: "file", // pragma: allowlist secret
+              CF_ACCESS_CLIENT_ID: "file",
+              CF_ACCESS_CLIENT_SECRET: "file", // pragma: allowlist secret
+            },
+            ...(restoreServiceCli
+              ? { workingDirectory: existingManagedCommand?.workingDirectory }
+              : {}),
+          }),
+      }),
     onVerified: () => warnIfSystemdUserLingerDisabled(warn),
   });
 }

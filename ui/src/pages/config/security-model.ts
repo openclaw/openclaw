@@ -1,32 +1,199 @@
 import { asNullableRecord as asConfigRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 
-export function extractQuickSettingsSecurity(root: Record<string, unknown>) {
-  const gateway = asConfigRecord(root.gateway);
-  const auth = asConfigRecord(gateway?.auth);
-  const tools = asConfigRecord(root.tools);
-  const exec = asConfigRecord(tools?.exec) ?? {};
-  const browser = asConfigRecord(root.browser);
-  let gatewayAuth = "unknown";
-  if (auth) {
-    const mode = typeof auth.mode === "string" ? auth.mode.trim() : "";
-    gatewayAuth = mode
-      ? mode
-      : auth.password
-        ? "password"
-        : auth.token
-          ? "token"
-          : auth.trustedProxy
-            ? "trusted-proxy"
-            : "none";
+type ExecSecurity = "deny" | "allowlist" | "full";
+type ExecAsk = "off" | "on-miss" | "always";
+export type ExecApprovalDefaults = { security: string; ask: string };
+
+export type GatewayNetworkAccess =
+  | {
+      kind:
+        | "unknown"
+        | "default"
+        | "loopback"
+        | "lan"
+        | "tailnet"
+        | "auto"
+        | "serve"
+        | "funnel"
+        | "reportedLoopback"
+        | "reportedAllInterfaces"
+        | "reportedServe"
+        | "reportedFunnel";
+    }
+  | { kind: "custom" | "via" | "reportedTailnet" | "reportedHost"; host: string };
+
+type SecurityLiveFacts = {
+  configLoaded?: boolean;
+  authMode?: string | null;
+  connectedHost?: string | null;
+  bindHost?: string | null;
+  tailscaleMode?: string | null;
+  execApprovalDefaults?: ExecApprovalDefaults | null;
+};
+
+const EXEC_SECURITY_ORDER: readonly string[] = [
+  "deny",
+  "allowlist",
+  "full",
+] satisfies ExecSecurity[];
+const EXEC_ASK_ORDER: readonly string[] = ["off", "on-miss", "always"] satisfies ExecAsk[];
+const REQUESTED_EXEC_DEFAULTS = { security: "full", ask: "off" } as const;
+
+const EXEC_MODE_POLICIES: Record<string, { security: ExecSecurity; ask: ExecAsk }> = {
+  deny: { security: "deny", ask: "off" },
+  allowlist: { security: "allowlist", ask: "off" },
+  ask: { security: "allowlist", ask: "on-miss" },
+  auto: { security: "allowlist", ask: "on-miss" },
+  full: { security: "full", ask: "off" },
+};
+
+function resolveGatewayAuth(root: Record<string, unknown>, live: SecurityLiveFacts): string {
+  if (live.authMode) {
+    return live.authMode;
   }
+  const auth = asConfigRecord(asConfigRecord(root.gateway)?.auth);
+  const mode = normalizeOptionalString(auth?.mode);
+  if (mode) {
+    return mode;
+  }
+  return auth?.password
+    ? "password"
+    : auth?.token
+      ? "token"
+      : auth?.trustedProxy
+        ? "trusted-proxy"
+        : "unknown";
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.toLowerCase().replace(/^\[|\]$/g, "");
+  return (
+    normalized === "localhost" ||
+    normalized === "::1" ||
+    normalized.startsWith("127.") ||
+    normalized.endsWith(".localhost")
+  );
+}
+
+function isTailnetAddress(host: string): boolean {
+  return (
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) ||
+    host.toLowerCase().startsWith("fd7a:115c:a1e0:")
+  );
+}
+
+function resolveReportedNetworkAccess(
+  bindHost: string,
+  tailscaleMode: string,
+  connectedHost?: string | null,
+): GatewayNetworkAccess {
+  if (tailscaleMode === "funnel") {
+    return { kind: "reportedFunnel" };
+  }
+  if (tailscaleMode === "serve") {
+    return { kind: "reportedServe" };
+  }
+  if (isLoopbackHost(bindHost)) {
+    const host = connectedHost?.trim();
+    return host && !isLoopbackHost(host) ? { kind: "via", host } : { kind: "reportedLoopback" };
+  }
+  if (bindHost === "0.0.0.0" || bindHost === "::") {
+    return { kind: "reportedAllInterfaces" };
+  }
+  return { kind: isTailnetAddress(bindHost) ? "reportedTailnet" : "reportedHost", host: bindHost };
+}
+
+function resolveNetworkAccess(
+  root: Record<string, unknown>,
+  live: SecurityLiveFacts,
+): GatewayNetworkAccess {
+  if (live.bindHost && live.tailscaleMode) {
+    return resolveReportedNetworkAccess(live.bindHost, live.tailscaleMode, live.connectedHost);
+  }
+  if (live.configLoaded === false) {
+    return { kind: "unknown" };
+  }
+  const gateway = asConfigRecord(root.gateway);
+  const tailscale = normalizeOptionalString(asConfigRecord(gateway?.tailscale)?.mode);
+  if (tailscale === "funnel" || tailscale === "serve") {
+    return { kind: tailscale };
+  }
+  const bind = normalizeOptionalString(gateway?.bind);
+  if (bind === "custom") {
+    const host = normalizeOptionalString(gateway?.customBindHost);
+    return host ? { kind: "custom", host } : { kind: "auto" };
+  }
+  if (bind === "lan" || bind === "tailnet" || bind === "auto") {
+    return { kind: bind };
+  }
+  const connectedHost = live.connectedHost?.trim();
+  if (connectedHost && !isLoopbackHost(connectedHost)) {
+    return { kind: "via", host: connectedHost };
+  }
+  return { kind: bind === "loopback" ? "loopback" : "default" };
+}
+
+function stricterSecurityOf(left: string, right: string): string {
+  const rightIndex = EXEC_SECURITY_ORDER.indexOf(right);
+  return rightIndex >= 0 && rightIndex < EXEC_SECURITY_ORDER.indexOf(left) ? right : left;
+}
+
+function widerAskOf(left: string, right: string): string {
+  const rightIndex = EXEC_ASK_ORDER.indexOf(right);
+  return rightIndex > EXEC_ASK_ORDER.indexOf(left) ? right : left;
+}
+
+export function resolveGatewayExecPolicy(
+  root: Record<string, unknown> | null,
+  host: ExecApprovalDefaults | null | undefined,
+): string {
+  if (!root || !host) {
+    return "unknown";
+  }
+  const exec = asConfigRecord(asConfigRecord(root.tools)?.exec) ?? {};
+  const mode = normalizeOptionalString(exec.mode) ?? "";
+  const modePolicy = EXEC_MODE_POLICIES[mode];
+  if (mode && !modePolicy) {
+    return mode;
+  }
+  const security =
+    modePolicy?.security ??
+    (normalizeOptionalString(exec.security) || REQUESTED_EXEC_DEFAULTS.security);
+  const ask = modePolicy?.ask ?? (normalizeOptionalString(exec.ask) || REQUESTED_EXEC_DEFAULTS.ask);
+  const effectiveSecurity = stricterSecurityOf(security, host.security);
+  const effectiveAsk = widerAskOf(ask, host.ask);
+  if (mode && effectiveSecurity === security && effectiveAsk === ask) {
+    return mode;
+  }
+  if (effectiveSecurity === "deny") {
+    return "deny";
+  }
+  if (effectiveSecurity === "allowlist" && effectiveAsk === "off") {
+    return "allowlist";
+  }
+  if (effectiveSecurity === "full" && effectiveAsk !== "always") {
+    return "full";
+  }
+  return EXEC_SECURITY_ORDER.includes(effectiveSecurity) ? "ask" : effectiveSecurity;
+}
+
+export function extractQuickSettingsSecurity(
+  root: Record<string, unknown>,
+  live: SecurityLiveFacts = {},
+) {
+  const tools = asConfigRecord(root.tools);
+  const browser = asConfigRecord(root.browser);
   const profile = tools?.profile;
-  const security = exec.security;
   return {
-    gatewayAuth,
-    execPolicy: typeof security === "string" && security.trim() ? security.trim() : "allowlist",
+    gatewayAuth: resolveGatewayAuth(root, live),
+    gatewayAuthReported: Boolean(live.authMode && live.bindHost && live.tailscaleMode),
+    networkAccess: resolveNetworkAccess(root, live),
+    execPolicy: resolveGatewayExecPolicy(
+      live.configLoaded === false ? null : root,
+      live.execApprovalDefaults,
+    ),
     browserEnabled: browser?.enabled !== false,
-    browserEnabledOverridden: browser !== null && Object.hasOwn(browser, "enabled"),
     toolProfile: typeof profile === "string" ? profile.trim() : "",
-    toolProfileOverridden: tools !== null && Object.hasOwn(tools, "profile"),
   };
 }

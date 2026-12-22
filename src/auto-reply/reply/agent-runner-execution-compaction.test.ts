@@ -71,20 +71,36 @@ describe("executeAgentTurn: compaction events", () => {
       isCompactionNotice: true,
     });
   });
-  it("warns about degraded compaction even when ordinary notices are disabled", async () => {
-    const onCompactionNoticePayload = vi.fn();
-    mockCompaction({}, { qualityDegraded: true });
-    const result = await executeTestTurn(undefined, { onCompactionNoticePayload });
-    expect(result.kind).toBe("success");
-    expect(onCompactionNoticePayload).toHaveBeenCalledOnce();
-    expectBlockReplyCall(onCompactionNoticePayload, 0, {
-      text: expect.stringContaining("Older details, exact identifiers, or pending requests"),
-      isCompactionNotice: true,
-    });
-    expectBlockReplyCall(onCompactionNoticePayload, 0, {
-      text: expect.stringContaining("/new or a larger model"),
-    });
-  });
+  it.each([
+    { summaryRefused: undefined, text: "/new or a larger model" },
+    { summaryRefused: true, text: "Context trimmed because the summarizer refused" },
+    {
+      summaryRefused: undefined,
+      historyDropped: true,
+      text: "Older conversation history was not in view",
+    },
+  ])(
+    "warns about degraded compaction only with notices enabled ($text)",
+    async ({ summaryRefused, historyDropped, text }) => {
+      const degraded = { qualityDegraded: true, summaryRefused, historyDropped };
+      const silent = vi.fn();
+      mockCompaction({}, degraded);
+      const result = await executeTestTurn(undefined, { onCompactionNoticePayload: silent });
+      expect(result.kind).toBe("success");
+      expect(silent).not.toHaveBeenCalled();
+
+      const notified = vi.fn();
+      mockCompaction({}, degraded);
+      await executeTestTurn(
+        { followupRun: createNotifyUserRun() },
+        { onCompactionNoticePayload: notified },
+      );
+      expect(notified.mock.calls.map(([payload]) => payload.text)).toEqual([
+        "🧹 Compacting context...",
+        expect.stringContaining(text),
+      ]);
+    },
+  );
   it("keeps compaction notices silent by default", async () => {
     const onBlockReply = vi.fn();
     mockCompaction({ backend: "codex-app-server" }, { backend: "codex-app-server" });
@@ -243,8 +259,6 @@ describe("executeAgentTurn: compaction events", () => {
     );
 
     expect(result.kind).toBe("success");
-    // Internal callbacks (Control UI etc.) and the user-channel notifyUser
-    // notices are independent audiences; both must fire when opted in.
     expect(onCompactionStart).toHaveBeenCalledTimes(1);
     expect(onCompactionEnd).toHaveBeenCalledTimes(1);
     expect(onBlockReply).toHaveBeenCalledTimes(2);

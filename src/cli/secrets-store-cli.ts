@@ -261,7 +261,6 @@ export function registerSecretStoreCli(secrets: Command): void {
         if (options.value !== undefined && options.valueFile !== undefined) {
           throw new SecretStoreCliFailure(2, "Use only one of --value or --value-file.");
         }
-        // Secret argv values leak through shell history and process listings.
         if (kind === "secret" && options.value !== undefined) {
           throw new SecretStoreCliFailure(
             2,

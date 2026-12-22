@@ -1,5 +1,3 @@
-/** Bounded receipt projection across admission, owner-native, and generic decision facts. */
-
 import type {
   DecisionReceiptDisplayV1,
   DecisionReceiptV1,
@@ -70,7 +68,6 @@ function parseDecisionCursor(value: string | undefined): DecisionCursor | undefi
   if (!Number.isSafeInteger(occurredAt) || !Number.isSafeInteger(rowId)) {
     return null;
   }
-  // Retired source cursors stay syntactically valid, but never alias a retained owner.
   if (match[1] === "t" || match[1] === "f") {
     return { retired: true };
   }
@@ -365,7 +362,6 @@ export function presentExecutionDecisionReceiptsInDatabase(
     });
     remainingLimit -= 1;
     if (remainingLimit === 0 && stages.some((stage) => stage.count > 0)) {
-      // The shipped first successor remains the approval cursor even when that owner is empty.
       nextDecisionCursor = formatDecisionCursor("approval");
     }
   }

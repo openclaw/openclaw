@@ -12,7 +12,7 @@ import {
 } from "./evidence-summary.js";
 import type { QaProviderMode } from "./model-selection.js";
 import type { RuntimeId } from "./runtime-id.js";
-import type { RuntimeParityResult } from "./runtime-parity.js";
+import type { RuntimeParityResult } from "./runtime-parity.types.js";
 import type { QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaScorecardChannelDriver } from "./scorecard-taxonomy.js";
 
@@ -246,9 +246,6 @@ export function findQaSuiteSummaryAccountingError(summary: unknown): string | un
   }
   const evidenceEntries = readQaSuiteEvidenceEntries(summary);
   if (evidenceEntries && evidenceEntries.length > 0) {
-    // Evidence rows are producer checks, not scenarios: one passing scenario may
-    // legitimately contain blocked and passing checks. Validate only facts that
-    // can contradict the aggregate without assuming one row per scenario.
     for (const [index, entry] of evidenceEntries.entries()) {
       const status = readQaSuiteEvidenceEntryStatus(entry);
       if (!isQaSuiteEvidenceOutcomeStatus(status)) {
@@ -325,9 +322,6 @@ function assertQaSuiteSummaryHasExecutedScenarios(
       );
     }) === true;
 
-  // Optional skips are not execution: only a real scenario, evidence result,
-  // or positive legacy count may clear a zero-work suite. Unverified skips
-  // remain blocking, including package runs that expose evidence entries only.
   if (
     (canonicalOutcomes &&
       (canonicalOutcomes.length === 0 ||
@@ -337,7 +331,6 @@ function assertQaSuiteSummaryHasExecutedScenarios(
           )))) ||
     total === 0 ||
     scenarios?.length === 0 ||
-    // A tolerated blocking result cannot authenticate a campaign that never completed a scenario.
     (requireExecutedScenario && !hasCompletedScenario) ||
     (!hasCompletedScenario &&
       !hasBlockingUnknownOrFailedScenario &&
@@ -425,12 +418,9 @@ function readQaSuiteScenarioCountFromSummary(
       : entries
         ? entries.filter((entry) => matchesStatus(readQaSuiteEvidenceEntryStatus(entry))).length
         : null;
-  // Canonical v3 outcomes own scheduled instances, including unresolved ones.
-  // Optional aggregates cannot hide them; v2 rows remain lower-level checks.
   if (evidence?.schemaVersion === 3) {
     return Math.max(evidenceCount ?? 0, counted ?? 0, scenarioCount ?? 0);
   }
-  // Legacy raw evidence is a fallback only when neither aggregate is available.
   if (counted !== null || scenarioCount !== null) {
     return Math.max(counted ?? 0, scenarioCount ?? 0);
   }
@@ -476,8 +466,6 @@ export async function readQaSuiteFailedOrSkippedScenarioCountFromFile(
           isQaSuiteReportOnlyOptionalScenario(scenario, optionalScenarioNames),
         ).length
       : 0;
-    // Optional skips may offset only their independently verified scenario results.
-    // Declared failures and count disagreements stay fail-closed.
     return Math.max(
       readQaSuiteScenarioCountFromSummary(payload, "failed") ?? 0,
       blockingScenarioCount - reportOnlyOptionalSkips,

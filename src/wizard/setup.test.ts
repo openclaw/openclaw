@@ -16,14 +16,17 @@ import { createConfigFileSnapshot } from "../config/io.snapshot-shared.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewaySshRemotePort } from "../gateway/connection-details.js";
+import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { PluginCompatibilityNotice } from "../plugins/status.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { createCanonicalAgentConfigFixture } from "../test-utils/config-roster.js";
+import { expectCallCount, expectNoCalls } from "../test-utils/mock-call-assertions.js";
 import type { WizardPrompter, WizardSelectParams } from "./prompts.js";
 import {
   expectSavedSetupCredential,
   modelConfigWithApiKey,
   openAiAuthProfile,
+  registerSetupCompletionTests,
 } from "./setup.credentials.test-support.js";
 import { createGatewayPasswordRefConfig } from "./setup.finalize.fixtures.test-support.js";
 import { runSetupWizard } from "./setup.js";
@@ -242,7 +245,11 @@ vi.mock("../plugins/provider-auth-choice-preference.js", () => ({
   resolvePreferredProviderForAuthChoice: async () => "demo-provider",
 }));
 
-vi.mock("../commands/auth-choice.model-check.js", () => ({ warnIfModelConfigLooksOff }));
+vi.mock("../commands/auth-choice.model-check.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../commands/auth-choice.model-check.js")>()),
+  resolveDefaultModelAuthStatus: async () => ({ status: "unconfigured" }),
+  warnIfModelConfigLooksOff,
+}));
 
 vi.mock("../plugins/provider-auth-choices.js", () => ({
   resolveManifestProviderAuthChoice: () => undefined,
@@ -502,9 +509,31 @@ describe("runSetupWizard", () => {
     ensureOnboardingConfig.mockClear();
   });
 
-  it("exits successfully after the auto-launched TUI returns", async () => {
-    finalizeSetupWizard.mockResolvedValueOnce({ launchedTui: true });
-    await expect(runWizard({}, createRuntime({ throwsOnExit: true }))).rejects.toThrow("exit:0");
+  registerSetupCompletionTests({
+    finalizeSetupWizard,
+    runSearchSetupFlow,
+    runWizard,
+    createRuntime,
+    readInitialConfig,
+  });
+
+  it("leaves the saved configuration alone when the existing agent needs migration", async () => {
+    const stateDir = await makeCaseDir("old-agent-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    const agentDir = path.join(stateDir, "agents", "main", "agent");
+    await fs.mkdir(agentDir, { recursive: true });
+    {
+      using db = openNodeSqliteDatabase(path.join(agentDir, "openclaw-agent.sqlite"));
+      db.exec(
+        "CREATE TABLE schema_meta(meta_key TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);" +
+          "INSERT INTO schema_meta VALUES ('primary','agent',43,'main'); PRAGMA user_version=43",
+      );
+    }
+    readExistingModel();
+    const prompter = buildWizardPrompter();
+    await runWizard({ mode: "local" }, createRuntime(), prompter);
+    expect(persistedWizardConfigs()).toEqual([]);
+    expect(prompter.outro).toHaveBeenCalledWith(expect.stringContaining("doctor --fix"));
   });
 
   const configuredRemoteProbeArgs = {
@@ -631,9 +660,7 @@ describe("runSetupWizard", () => {
     await runWizard({ nonInteractive: true }, createRuntime({ throwsOnExit: true }), prompter);
 
     expect(persistedWizardConfigs().at(-1)?.telemetry).toBeUndefined();
-    expect(prompter.select).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Help make OpenClaw better?" }),
-    );
+    expect(prompter.select).not.toHaveBeenCalled();
   });
 
   it.each(["target change", "back"] as const)(
@@ -652,8 +679,10 @@ describe("runSetupWizard", () => {
         );
       }
       const setupChoices: Array<"import" | "quickstart"> = ["import", "quickstart"];
+      const hasImport = ({ options }: WizardSelectParams<unknown>) =>
+        options.some(({ value }) => value === "import");
       const select = vi.fn(async (params: WizardSelectParams<unknown>) => {
-        if (params.message === "Setup mode") {
+        if (hasImport(params)) {
           return setupChoices.shift();
         }
         return "__skip__";
@@ -664,9 +693,7 @@ describe("runSetupWizard", () => {
 
       await runWizard({ flow: undefined }, createRuntime(), prompter);
 
-      expect(select.mock.calls.filter(([params]) => params.message === "Setup mode")).toHaveLength(
-        2,
-      );
+      expect(select.mock.calls.filter(([params]) => hasImport(params))).toHaveLength(2);
       expect(runSetupMigrationImport).toHaveBeenCalledOnce();
       if (outcome === "target change") {
         expect(prompter.note).toHaveBeenCalledWith(
@@ -698,7 +725,7 @@ describe("runSetupWizard", () => {
       opts: expect.objectContaining({ importSource: "~/.hermes" }),
     });
     expect(prompter.select).toHaveBeenCalledOnce();
-    expectCall(prompter.select, { message: "Help make OpenClaw better?", initialValue: false });
+    expectCall(prompter.select, { initialValue: false });
   });
 
   it("rejects an agent name when the import supplies an authored roster", async () => {
@@ -732,28 +759,6 @@ describe("runSetupWizard", () => {
     expect(runtime.exit).toHaveBeenCalledWith(1);
     expect(ensureOnboardingConfig).not.toHaveBeenCalled();
     expect(prompter.text).not.toHaveBeenCalled();
-  });
-
-  it("does not reuse imported verification after changing the model", async () => {
-    runSetupMigrationImport.mockResolvedValueOnce({
-      kind: "verified-inference",
-      modelRef: "openai/gpt-5.6-sol",
-    });
-    const imported = modelConfig("anthropic/claude-sonnet-4-6");
-    readImportedConfig(imported);
-    await runWizard(
-      { importFrom: "hermes", authChoice: "demo-provider" },
-      createRuntime(),
-      buildWizardPrompter({ confirm: vi.fn(async () => false) }),
-    );
-    expect(applyAuthChoice).toHaveBeenCalledOnce();
-    expect(verifySetupInferenceConfig).not.toHaveBeenCalled();
-  });
-
-  it("fails fast if the auth choice prompt returns nothing", async () => {
-    promptAuthChoiceGrouped.mockImplementationOnce(async () => undefined as never);
-
-    await expect(runWizard({ authChoice: undefined })).rejects.toThrow("auth choice is required");
   });
 
   it.each([false, true])(
@@ -800,22 +805,6 @@ describe("runSetupWizard", () => {
       }
     },
   );
-
-  it("continues onboarding when search-provider installation fails", async () => {
-    const config: OpenClawConfig = { agents: { defaults: { workspace: "/tmp/workspace" } } };
-    runSearchSetupFlow.mockResolvedValueOnce({
-      outcome: "install-failed",
-      config,
-      providerId: "brave",
-      reason: "failed",
-    });
-    readInitialConfig(config);
-
-    await expect(runWizard({ skipSearch: undefined })).resolves.toBeUndefined();
-
-    expect(runSearchSetupFlow).toHaveBeenCalledOnce();
-    expect(finalizeSetupWizard).toHaveBeenCalledOnce();
-  });
 
   it("persists the optional memory choice before classic setup finalization", async () => {
     runMemorySetupFlow.mockImplementationOnce(async (config) => ({
@@ -935,9 +924,7 @@ describe("runSetupWizard", () => {
       expect.stringContaining("Multiple provider credential flags"),
     );
     expect(runtime.exit).toHaveBeenCalledWith(1);
-    expect(prepareAuthChoice).not.toHaveBeenCalled();
-    expect(ensureOnboardingConfig).not.toHaveBeenCalled();
-    expect(replaceConfigFile).not.toHaveBeenCalled();
+    expectNoCalls(prepareAuthChoice, ensureOnboardingConfig, replaceConfigFile);
   });
 
   it("re-prompts for auth when applyAuthChoice requests retry selection", async () => {
@@ -958,39 +945,12 @@ describe("runSetupWizard", () => {
 
     await runWizard({ authChoice: undefined });
 
-    expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
-    expect(applyAuthChoice).toHaveBeenCalledTimes(2);
+    expectCallCount(2, promptAuthChoiceGrouped, applyAuthChoice);
     const retry = applyAuthChoice.mock.calls[1]?.[0];
     expect(retry?.authChoice).toBe("demo-provider-two");
     expect(retry?.config.plugins?.entries).toEqual({ "demo-provider-plugin": { enabled: true } });
     expect(retry?.config.agents?.entries).toEqual({ main: {} });
     expect(retry?.config.agents?.defaults?.workspace).toBe("/tmp/openclaw-workspace");
-  });
-
-  it("shows plugin compatibility notices for an existing valid config", async () => {
-    buildPluginCompatibilitySnapshotNotices.mockReturnValue([
-      {
-        pluginId: "legacy-plugin",
-        code: "hook-only",
-        compatCode: "hook-only-plugin-shape",
-        severity: "info",
-        message: "Legacy fixture notice",
-      },
-    ]);
-    readInitialConfig({ gateway: {} });
-
-    const prompter = buildWizardPrompter();
-    await runWizard({}, createRuntime(), prompter);
-    const noteTitles = vi.mocked(prompter.note).mock.calls.map((call) => call?.[1]);
-    expect(noteTitles).toContain("Plugin compatibility");
-    expect(noteTitles).toContain("Existing config detected");
-    expect(prompter.select).not.toHaveBeenCalledWith(
-      expect.objectContaining({ message: "Config handling" }),
-    );
-    expect(prompter.note).toHaveBeenCalledWith(
-      expect.stringContaining("legacy-plugin"),
-      "Plugin compatibility",
-    );
   });
 
   it("resolves gateway.auth.password SecretRef for local setup probe", async () => {
@@ -1134,8 +1094,7 @@ describe("runSetupWizard", () => {
     try {
       await runWizard({ authChoice: "demo-provider" }, createRuntime(), prompter);
 
-      expect(applyAuthChoice).toHaveBeenCalledTimes(2);
-      expect(promptAuthChoiceGrouped).toHaveBeenCalledTimes(2);
+      expectCallCount(2, applyAuthChoice, promptAuthChoiceGrouped);
       expect(verifySetupInferenceConfig).toHaveBeenCalledTimes(3);
       const selected = expectSavedSetupCredential(
         verifiedConfig(2),
@@ -1156,4 +1115,3 @@ describe("runSetupWizard", () => {
     }
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -2,10 +2,11 @@ import type { ProviderRuntimeModel } from "openclaw/plugin-sdk/plugin-entry";
 import { expect, it } from "vitest";
 import { createProviderDynamicModelContext as createContext } from "../test-support/provider-model-test-helpers.js";
 import {
-  isGoogleNativeVideoModelId,
+  isGoogleGeminiTextModelId,
   isGoogleTextGenerationModelId,
   isModernGoogleModel,
   resolveGoogleGeminiForwardCompatModel,
+  splitGoogleThinkingLevelModelId,
 } from "./provider-models.js";
 
 const google = "google";
@@ -78,15 +79,27 @@ it.each<[string, string, ProviderRuntimeModel[], Partial<ProviderRuntimeModel>]>
   [vertex, pro, [template(cli, retiredPro)], { api: cli, reasoning: false }],
   [
     google,
-    "gemini-4-argon-preview-11-02",
-    [template(google, "gemini-4-argon", reasoningModel)],
+    "gemini-4-carbon-preview-11-02",
+    [template(google, "gemini-4-carbon", reasoningModel)],
     reasoningModel,
+  ],
+  [
+    google,
+    "gemini-helium-preview-12-18",
+    [template(google, "gemini-helium", reasoningModel)],
+    { ...reasoningModel, api: "google-interactions" },
+  ],
+  [
+    cli,
+    "gemini-helium",
+    [template(google, "gemini-helium", reasoningModel)],
+    { api: directApi, ...reasoningModel },
   ],
   [
     google,
     "google/gemini-3-pro-preview",
     [template(google, pro)],
-    { id: "google/gemini-3.1-pro-preview", api: directApi, reasoning: true },
+    { id: "google/gemini-3.1-pro-preview", api: "google-interactions", reasoning: true },
   ],
   [
     cli,
@@ -165,20 +178,42 @@ it("resolves Gemini latest aliases from current Google templates", () => {
 
   for (const id of ["gemini-pro-latest", "gemini-flash-latest", "gemini-flash-lite-latest"]) {
     expectResolution(google, id, models, {
-      api: id === "gemini-pro-latest" ? directApi : "google-interactions",
+      api: "google-interactions",
       reasoning: true,
     });
   }
 });
 
-it.each(["gemini-4-flash", "gemini-4.1-flash-lite-preview"])(
-  "routes forward-compatible Flash %s through Interactions",
+it.each(["gemini-4-flash", "gemini-4.1-flash-lite-preview", "gemini-4.1-pro-preview"])(
+  "routes forward-compatible Gemini %s through Interactions",
   (id) => {
-    expectResolution(google, id, [template(google, "gemini-4-argon")], {
+    expectResolution(google, id, [template(google, "gemini-4-carbon")], {
       api: "google-interactions",
     });
   },
 );
+
+it.each([
+  ["gemini-4-neon-medium", "gemini-4-neon", "medium"],
+  ["google/gemini-4-hydrogen-xhigh", "gemini-4-hydrogen", "xhigh"],
+  ["gemini-3.8-flash-low", "gemini-3.8-flash", "low"],
+])("does not send thinking-level id %s to Google", (id, baseModelId, thinkingLevel) => {
+  expect(
+    resolveModel(google, id, [template(google, "gemini-4-carbon"), template(google, flash)]),
+  ).toBeUndefined();
+  expect(splitGoogleThinkingLevelModelId(id)).toEqual({ baseModelId, thinkingLevel });
+});
+
+it("keeps Antigravity's own -low/-high model ids", () => {
+  expectResolution(
+    antigravity,
+    "gemini-3-pro-high",
+    [template(antigravity, "gemini-3-pro-high", antigravityModel)],
+    {
+      api: antigravityApi,
+    },
+  );
+});
 
 it.each([cli, vertex, antigravity])("keeps %s Flash on its existing transport", (provider) => {
   const api = provider === vertex ? "google-vertex" : provider === cli ? cli : antigravityApi;
@@ -255,6 +290,8 @@ it.each([
   ["gemini-2.5-pro", true],
   ["gemini-3.7-flash", true],
   ["gemini-4-argon", true],
+  ["gemini-helium", true],
+  ["gemini-helium-preview-12-18", true],
   ["gemini-1.5-pro", false],
   ["gemini-pro-latest", true],
   ["gemini-flash-latest", true],
@@ -267,6 +304,8 @@ it.each([
 it("keeps non-chat Gemini surfaces out of text discovery and forward compatibility", () => {
   for (const modelId of [
     "gemini-3.1-flash-image",
+    "gemini-nano-banana-2.1",
+    "gemini-nano-banana-3",
     "gemini-3.1-flash-tts-preview",
     "gemini-3.1-flash-live-preview",
     "gemini-2.5-flash-preview-native-audio-dialog",
@@ -276,9 +315,13 @@ it("keeps non-chat Gemini surfaces out of text discovery and forward compatibili
   }
 });
 
-it("classifies only ordinary Gemini generation ids for native video", () => {
-  expect(isGoogleNativeVideoModelId("models/gemini-flash-latest")).toBe(true);
-  for (const modelId of ["tunedModels/gemini-2.5-flash", "gemini-2.5-computer-use-preview"]) {
-    expect(isGoogleNativeVideoModelId(modelId), modelId).toBe(false);
+it("classifies only ordinary Gemini generation ids as Gemini text models", () => {
+  expect(isGoogleGeminiTextModelId("models/gemini-flash-latest")).toBe(true);
+  for (const modelId of [
+    "tunedModels/gemini-2.5-flash",
+    "gemini-2.5-computer-use-preview",
+    "gemma-4-26b-a4b-it",
+  ]) {
+    expect(isGoogleGeminiTextModelId(modelId), modelId).toBe(false);
   }
 });

@@ -60,9 +60,12 @@ function makeCatalog(
   host: { hostId: string; label: string; kind: string; nodeId?: string },
   options: {
     canContinue?: boolean;
+    continuationUnavailableReason?: string;
     status?: string;
     archived?: boolean;
     sourceHomeId?: string;
+    sessionKey?: string;
+    previewImageDigest?: string;
     shareRoute?: typeof SHARE_ROUTE;
   } = {},
 ) {
@@ -83,6 +86,248 @@ function makeCatalog(
 }
 
 suite.define(() => {
+  it("continues from a Visitor owned Beam cold link without shared catalog privileges", async () => {
+    await suite.withPage({ viewport: { width: 1280, height: 720 } }, async ({ page }) => {
+      const fullId = "a".repeat(32);
+      const handoffReason =
+        "This Beam is a read-only snapshot. Its authenticated original publisher must run beam handoff before you can continue here.";
+      const snapshotPage = {
+        previewImage: {
+          name: "diagram.png",
+          mimeType: "image/png",
+          digest: "sha256:" + "0".repeat(64),
+          data: "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEElEQVR4nGNQCGiAIwZkDgBemgeBLDSLhAAAAABJRU5ErkJggg==",
+        },
+        hostId: "gateway",
+        label: "Owned synthetic Beam",
+        threadId: fullId,
+        items: [
+          { type: "userMessage", text: "My synthetic published question." },
+          { type: "agentMessage", text: "My owned Beam is readable without operator.read." },
+        ],
+      };
+      const gateway = await installMockGateway(page, {
+        operatorScopes: ["operator.sessions.write"],
+        featureMethods: [
+          ...featureMethods,
+          "sessions.catalog.route",
+          "beam.owned.list",
+          "beam.owned.read",
+          "beam.owned.continue",
+          "beam.owned.resolve",
+        ],
+        methodResponses: {
+          "sessions.catalog.route": {
+            catalogId: "beam",
+            routeSegment: "beam",
+            methods: {
+              list: "beam.owned.list",
+              read: "beam.owned.read",
+              continue: "beam.owned.continue",
+              resolve: "beam.owned.resolve",
+            },
+          },
+          "sessions.catalog.list": { catalogs: [] },
+          "beam.owned.list": {
+            catalogs: [
+              makeCatalog(
+                "beam",
+                "Beam",
+                fullId,
+                "Owned synthetic Beam",
+                { hostId: "gateway", label: "Beamed sessions", kind: "gateway" },
+                {
+                  shareRoute: SHARE_ROUTE,
+                  previewImageDigest: "sha256:" + "0".repeat(64),
+                  canContinue: false,
+                  continuationUnavailableReason: handoffReason,
+                },
+              ),
+            ],
+          },
+          "beam.owned.continue": {
+            sessionKey: "agent:main:publisher-continuation",
+            entry: { sharingRole: "owner" },
+          },
+          "beam.owned.resolve": { sessionKey: "agent:main:publisher-continuation" },
+          "beam.owned.read": snapshotPage,
+        },
+      });
+      await page.goto(new URL("beam/owned-synthetic-beam-aaaaaaaaaaaa", suite.server.baseUrl).href);
+      const thread = page.locator(visiblePane).locator(".chat-thread");
+      const transcriptReply = exactText(thread, "My owned Beam is readable without operator.read.");
+      await transcriptReply.waitFor();
+      const attachment = thread.getByRole("figure", { name: "diagram.png" });
+      const openImage = attachment.getByRole("button", { name: "Open image diagram.png" });
+      await openImage.waitFor();
+      expect(await attachment.evaluate((figure) => figure.closest(".chat-group") === null)).toBe(
+        true,
+      );
+      expect(
+        await transcriptReply.evaluate(
+          (reply, figure) =>
+            Boolean(
+              figure && reply.compareDocumentPosition(figure) & Node.DOCUMENT_POSITION_FOLLOWING,
+            ),
+          await attachment.elementHandle(),
+        ),
+      ).toBe(true);
+      expect(
+        await openImage.locator("img").evaluate(async (img) => {
+          if (!(img instanceof HTMLImageElement)) {
+            throw new Error("Expected a screenshot image");
+          }
+          await img.decode();
+          return img.naturalWidth;
+        }),
+      ).toBe(4);
+      await openImage.click();
+      const viewer = page.getByRole("dialog", { name: "Image preview: diagram.png" });
+      await viewer.waitFor();
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        viewer.getByRole("button", { name: "Download image" }).click(),
+      ]);
+      expect(download.suggestedFilename()).toBe("diagram.png");
+      await page.keyboard.press("Escape");
+      await viewer.waitFor({ state: "hidden" });
+      await exactText(page, handoffReason).waitFor();
+      expect(await page.locator(`${visiblePane} textarea`).isDisabled()).toBe(true);
+      await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/before.png" });
+      const file = {
+        name: "brief.pdf",
+        sizeBytes: 8,
+        mimeType: "application/pdf",
+        digest: "sha256:" + "f".repeat(64),
+      };
+      await gateway.setMethodResponse("beam.owned.read", { ...snapshotPage, attachments: [file] });
+      await gateway.emitGatewayEvent("sessions.catalog.routes.changed", { generation: 1 });
+      const downloadPdf = thread.getByRole("button", { name: "Download brief.pdf" });
+      await downloadPdf.waitFor();
+      await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/with-pdf.png" });
+      expect(
+        (await gateway.getRequests("beam.owned.read")).map((request) => request.params),
+      ).not.toContainEqual(
+        expect.objectContaining({ downloadAttachmentDigest: expect.any(String) }),
+      );
+      await gateway.setMethodResponse("beam.owned.read", {
+        ...snapshotPage,
+        downloadedAttachment: { digest: file.digest, data: "JVBERi0xLjA=" },
+      });
+      const [pdfDownload] = await Promise.all([page.waitForEvent("download"), downloadPdf.click()]);
+      expect(pdfDownload.suggestedFilename()).toBe(file.name);
+      expect((await gateway.getRequests("beam.owned.read")).at(-1)?.params).toMatchObject({
+        threadId: fullId,
+        downloadAttachmentDigest: file.digest,
+      });
+      await gateway.setMethodResponse("beam.owned.read", snapshotPage);
+      await gateway.setMethodResponse("beam.owned.list", {
+        catalogs: [
+          makeCatalog(
+            "beam",
+            "Beam",
+            fullId,
+            "Owned synthetic Beam",
+            { hostId: "gateway", label: "Beamed sessions", kind: "gateway" },
+            { shareRoute: SHARE_ROUTE, canContinue: true },
+          ),
+        ],
+      });
+      await openImage.click();
+      await viewer.waitFor();
+      await gateway.emitGatewayEvent("sessions.catalog.routes.changed", { generation: 2 });
+      await viewer.waitFor({ state: "hidden" });
+      await exactText(page, "My owned Beam is readable without operator.read.").waitFor();
+      expect(await attachment.count()).toBe(0);
+      expect(await downloadPdf.count()).toBe(0);
+      expect(await page.locator(`${visiblePane} textarea`).isDisabled()).toBe(false);
+      expect((await gateway.getRequests("beam.owned.list")).length).toBeGreaterThan(0);
+      expect((await gateway.getRequests("beam.owned.read")).at(-1)?.params).toMatchObject({
+        catalogId: "beam",
+        threadId: fullId,
+      });
+      expect(await gateway.getRequests("sessions.catalog.read")).toHaveLength(0);
+      await page.reload();
+      await exactText(page, "My owned Beam is readable without operator.read.").waitFor();
+      const composer = page.locator(`${visiblePane} .agent-chat__composer-combobox > textarea`);
+      await composer.fill("Continue my published conversation");
+      await page.screenshot({ path: ".openclaw/tmp/beam-talk-proof/after.png" });
+      await composer.press("Enter");
+      const adoption = await gateway.waitForRequest("beam.owned.continue");
+      expect(adoption.params).toMatchObject({
+        catalogId: "beam",
+        hostId: "gateway",
+        threadId: fullId,
+      });
+      expect(await gateway.getRequests("sessions.catalog.continue")).toHaveLength(0);
+      const sent = await gateway.waitForRequest("chat.send");
+      expect(sent.params).toMatchObject({
+        sessionKey: "agent:main:publisher-continuation",
+        message: "Continue my published conversation",
+      });
+      await waitForChat(page, "main/publisher-continuation");
+      await gateway.emitChatFinal({
+        runId: (sent.params as { idempotencyKey: string }).idempotencyKey,
+        sessionKey: "agent:main:publisher-continuation",
+        text: "Your published conversation continues here.",
+      });
+      await exactText(
+        page.locator(visiblePane).locator("p"),
+        "Your published conversation continues here.",
+      ).waitFor();
+      expect(await composer.isDisabled()).toBe(false);
+      await gateway.setMethodResponse("beam.owned.list", {
+        catalogs: [
+          makeCatalog(
+            "beam",
+            "Beam",
+            fullId,
+            "Owned synthetic Beam",
+            { hostId: "gateway", label: "Beamed sessions", kind: "gateway" },
+            {
+              shareRoute: SHARE_ROUTE,
+              canContinue: true,
+              sessionKey: "agent:main:publisher-continuation",
+            },
+          ),
+        ],
+      });
+      await gateway.setSessionsListResponse({
+        sessions: [
+          {
+            key: "agent:main:publisher-continuation",
+            sessionId: "publisher-continuation-session",
+            updatedAt: Date.now(),
+            kind: "direct",
+            sharingRole: "owner",
+            visibility: "draft",
+          },
+        ],
+      });
+      const firstSends = await gateway.getRequests("chat.send");
+      expect(firstSends).toHaveLength(1);
+      expect(await gateway.getRequests("beam.owned.continue")).toHaveLength(1);
+      await page.goto(new URL("beam/owned-synthetic-beam-aaaaaaaaaaaa", suite.server.baseUrl).href);
+      await expect
+        .poll(async () => (await paneStates(page.locator(visiblePane)))[0]?.sessionKey)
+        .toBe("agent:main:publisher-continuation");
+      await composer.fill("And continue with my next message");
+      await composer.press("Enter");
+      await expect.poll(async () => (await gateway.getRequests("chat.send")).length).toBe(1);
+      const reopenedSends = await gateway.getRequests("chat.send");
+      expect(reopenedSends[0]?.params).toMatchObject({
+        sessionKey: "agent:main:publisher-continuation",
+        message: "And continue with my next message",
+      });
+      expect(
+        [...firstSends, ...reopenedSends].map(
+          ({ params }) => (params as { sessionKey?: string }).sessionKey,
+        ),
+      ).toEqual(["agent:main:publisher-continuation", "agent:main:publisher-continuation"]);
+      expect(await gateway.getRequests("beam.owned.continue")).toHaveLength(0);
+      expect(await gateway.getRequests("beam.owned.resolve")).toHaveLength(1);
+    });
+  });
   it.each(["Riley"])(
     "keeps external transcript authors independent of viewer %s",
     async (viewer) => {
@@ -138,7 +383,6 @@ suite.define(() => {
         await page.goto(`${suite.server.baseUrl}chat`);
         for (const catalogId of catalogIds) {
           await exactText(page, `${catalogId} shared transcript`).click();
-          // Every catalog has the same transcript; wait for the clicked pane before reading it.
           const pane = page.locator(visiblePane);
           const sessionKey = `agent:main:catalog:${catalogId}:gateway:shared`;
           await expect
@@ -294,7 +538,6 @@ suite.define(() => {
           .toContain("other native thread");
         await composer().fill("other retained draft");
 
-        // Same source, different route owner: no intervening ordinary session may hide a key collision.
         await navigate("main");
         await exactText(activePane, "main native transcript").waitFor();
         await assertOwner("main");
@@ -329,7 +572,6 @@ suite.define(() => {
         await waitForChat(page, "main", search);
         await assertOwner("main");
 
-        // Ordinary Gateway publication and transport reconnect must retain each pane's owner.
         const instanceId = await evaluateControlUiContext(
           page,
           (context) => context.gateway.snapshot.client?.instanceId,
@@ -395,7 +637,6 @@ suite.define(() => {
         defaultAgentId: "research",
         featureMethods,
         methodResponses: {
-          // Beam rows live in the plugin catalog, not the native session store.
           "sessions.describe": { session: null },
           "agents.list": {
             agents: [
@@ -472,7 +713,6 @@ suite.define(() => {
       await transcript.waitFor();
       await assertCatalogOwner();
       expect(new URL(page.url())).toMatchObject({ pathname: prettyPath, search: "" });
-      // Both previously shared IDs and stale names retain their transcript after a rename.
       for (const reference of ["0123456789ab", "old-title-0123456789ab"]) {
         await page.goto(new URL(`/openclaw/beam/${reference}`, suite.server.baseUrl).href);
         await transcript.waitFor();

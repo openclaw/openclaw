@@ -12,6 +12,7 @@ import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
 import { withLoopbackTestServer } from "../commands/loopback-server.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
+import { restoreMocksAndGlobals } from "../test-utils/mock-cleanup.js";
 import { createTrackedTempDirs } from "../test-utils/tracked-temp-dirs.js";
 import { verifyDeviceSignature } from "./device-identity.js";
 import { startProxy, stopProxy } from "./net/proxy/proxy-lifecycle.js";
@@ -35,10 +36,7 @@ import {
 } from "./push-apns.js";
 import { mockApnsRelayFetch, mockApnsRelayIdentity } from "./push-apns.relay.test-support.js";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+afterEach(restoreMocksAndGlobals);
 
 const testAuthPrivateKey = generateKeyPairSync("ec", {
   namedCurve: "prime256v1",
@@ -100,9 +98,9 @@ function expectNoProperties(record: unknown, keys: string[]) {
   }
 }
 
-function requireSendRequest(send: ReturnType<typeof vi.fn>, label = "APNs send request") {
+function requireSendRequest(send: ReturnType<typeof vi.fn>) {
   expect(send).toHaveBeenCalledTimes(1);
-  return requireRecord(send.mock.calls[0]?.[0], label);
+  return requireRecord(send.mock.calls[0]?.[0], "APNs send request");
 }
 
 function requirePayload(sendRequest: Record<string, unknown>) {
@@ -318,13 +316,19 @@ describe("push APNs send semantics", () => {
     const readControl = () => {
       throw new Error("approval must not read lifecycle controls");
     };
+    const isCurrent = async () => true;
     Object.defineProperties(approval, {
       signal: { enumerable: true, get: readControl },
-      isCurrent: { enumerable: true, get: readControl },
+      isCurrent: alert
+        ? { enumerable: true, value: isCurrent }
+        : { enumerable: true, get: readControl },
     });
     const result = await invoke(approval);
     const sent = requireSendRequest(fixture.send);
-    expectNoProperties(sent, ["signal", "isCurrent"]);
+    expectNoProperties(sent, alert ? ["signal"] : ["signal", "isCurrent"]);
+    if (alert) {
+      expect(sent.isCurrent).toBe(isCurrent);
+    }
     expect(sent).toMatchObject({ pushType, timeoutMs: MAX_TIMER_TIMEOUT_MS });
     const payload = requirePayload(sent);
     expect(payload.aps).toEqual(
@@ -369,6 +373,36 @@ describe("push APNs send semantics", () => {
     const aps = requireRecord(requirePayload(requireSendRequest(send)).aps, "APNs aps payload");
     expect(requireRecord(aps.alert, "APNs alert").title).toBe("Approval required");
   });
+
+  it.each([sendApnsExecApprovalAlert, sendApnsPluginApprovalAlert])(
+    "rejects stale approval authority on direct and relay sends",
+    async (sendApproval) => {
+      const direct = createDirectApnsSendFixture("ios-node-revoked");
+      mockApnsRelayIdentity();
+      const fetchMock = vi.fn<typeof fetch>();
+      vi.stubGlobal("fetch", fetchMock);
+      const approval = {
+        approvalId: "approval-revoked",
+        gatewayDeviceId: "gateway-device-123",
+        title: "Review plugin action",
+        description: "Synthetic approval",
+        isCurrent: async () => false,
+      };
+      await expect(sendApproval({ ...direct, ...approval })).rejects.toThrow(
+        "APNs send invalidated",
+      );
+      await expect(
+        sendApproval({
+          ...approval,
+          nodeId: "ios-node-revoked",
+          registration: relayRegistration("ios-node-revoked"),
+          relayConfig: { baseUrl: "https://relay.example.test", timeoutMs: 1000 },
+        }),
+      ).rejects.toThrow("APNs send invalidated");
+      expect(direct.send).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
 
   it.each(["topic", "ownership"])("rejects invalid direct %s before sending", async (invalid) => {
     const fixture = createDirectApnsSendFixture("ios-node-invalid-topic");

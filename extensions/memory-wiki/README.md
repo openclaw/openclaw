@@ -2,7 +2,7 @@
 
 Persistent wiki compiler and Obsidian-friendly knowledge vault for **OpenClaw**.
 
-This plugin is separate from the active memory plugin. The active memory plugin still handles recall, promotion, and dreaming. `memory-wiki` compiles durable knowledge into a navigable markdown vault with repeatable indexes, provenance, structured claim/evidence metadata, and optional Obsidian CLI workflows.
+The active memory plugin handles recall. `memory-wiki` compiles durable knowledge into a navigable markdown vault with repeatable indexes, provenance, structured claim/evidence metadata, and optional Obsidian CLI workflows.
 
 When the active memory plugin exposes shared recall, agents can use `memory_search` with `corpus=all` to search durable memory and the compiled wiki in one pass, then fall back to `wiki_search` / `wiki_get` when wiki-specific ranking or provenance matters.
 
@@ -36,13 +36,11 @@ Put config under `plugins.entries.memory-wiki.config`:
     enabled: true,
     useOfficialCli: true,
     vaultName: "OpenClaw Wiki",
-    openAfterWrites: false,
   },
 
   bridge: {
     enabled: false,
     readMemoryArtifacts: true,
-    indexDreamReports: true,
     indexDailyNotes: true,
     indexMemoryRoot: true,
     followMemoryEvents: true,
@@ -55,8 +53,6 @@ Put config under `plugins.entries.memory-wiki.config`:
 
   ingest: {
     autoCompile: true,
-    maxConcurrentJobs: 1,
-    allowUrlIngest: true,
   },
 
   search: {
@@ -69,7 +65,6 @@ Put config under `plugins.entries.memory-wiki.config`:
   },
 
   render: {
-    preserveHumanBlocks: true,
     createBacklinks: true, // writes managed ## Related blocks with sources, backlinks, and related pages
     createDashboards: true,
   },
@@ -198,6 +193,10 @@ openclaw wiki obsidian daily
 openclaw wiki status --agent support
 openclaw wiki search "refund policy" --agent support
 ```
+
+Wiki search ignores sentence-final periods in query terms, so `gateway port.` can
+find a page containing those words without the final period. Internal dots in
+identifiers such as `config.yaml` remain part of the term.
 
 ChatGPT imports preserve active-branch message text, including pasted JSON.
 Serialized image parts are omitted; serialized text parts are decoded as text.

@@ -1,7 +1,9 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
+import { isLoopbackIpAddress } from "@openclaw/net-policy/ip";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { extractEmbeddingUsage } from "../../packages/llm-core/src/usage-cost.js";
 import { resolveAzureApiVersionRequestTarget } from "../../packages/memory-host-sdk/src/host/azure-api-version-request.js";
 import { readEmbeddingVectors } from "../../packages/memory-host-sdk/src/host/embedding-vectors.js";
 import {
@@ -9,7 +11,6 @@ import {
   debugEmbeddingsLog,
   embeddingResponseLogMeta,
 } from "../../packages/memory-host-sdk/src/host/embeddings-debug.js";
-import { extractEmbeddingUsage } from "../../packages/memory-host-sdk/src/host/embeddings-remote-fetch.js";
 import { withRemoteHttpResponse } from "../../packages/memory-host-sdk/src/host/remote-http.js";
 import {
   createProviderHttpError,
@@ -24,6 +25,7 @@ import { redactProviderResponseErrorText } from "../agents/provider-request-head
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { normalizeResolvedSecretInputString } from "../config/types.secrets.js";
 import { readResponseTextPrefix } from "../infra/http-body.js";
+import { normalizeHostname } from "../infra/net/hostname.js";
 import { fetchWithRuntimeDispatcher } from "../infra/net/runtime-fetch.js";
 import type { SsrFPolicy } from "../infra/net/ssrf.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
@@ -35,16 +37,17 @@ import {
   EMBEDDING_DEADLINE_CONTROL,
   type EmbeddingInput,
   type EmbeddingProvider,
-  type EmbeddingProviderAdapter,
   type EmbeddingProviderCallOptions,
-  type EmbeddingProviderCreateOptions,
+} from "./embedding-provider-runtime-types.js";
+import type {
+  EmbeddingProviderAdapter,
+  EmbeddingProviderCreateOptions,
 } from "./embedding-provider-types.js";
 
 const EMBEDDING_ERROR_BODY_MAX_BYTES = 8 * 1024;
 const EMBEDDING_ERROR_BODY_MAX_CHARS = 1_000;
 const EMBEDDING_ERROR_TRUNCATED_SUFFIX = "... [truncated]";
 
-/** Normalized OpenAI-compatible embedding client configuration. */
 type OpenAICompatibleEmbeddingClient = {
   providerId: string;
   baseUrl: string;
@@ -111,8 +114,6 @@ function normalizeDimensions(value: number): number {
   return value;
 }
 
-// Servers that ignore `dimensions` return the model's native size instead of failing.
-// Accepting those vectors would index them under an identity that records the requested size.
 function assertRequestedDimensions(
   vectors: number[][],
   dimensions: number | undefined,
@@ -234,7 +235,6 @@ async function resolveConfiguredProviderApiKey(params: {
   const agentDir =
     params.options.agentDir?.trim() ||
     (agentId ? resolveAgentDir(params.options.config, agentId) : undefined);
-  // Without an owned auth store, a configured string retains its literal meaning.
   if (!agentDir) {
     return apiKey;
   }
@@ -247,8 +247,6 @@ async function resolveConfiguredProviderApiKey(params: {
     agentDir,
   };
   const store = await resolveScopedAuthProfileStoreAsync(authParams);
-  // Only explicit profile bindings enter model auth. General discovery would
-  // replace literal/runtime-resolved keys with unrelated profile or env credentials.
   const auth = await resolveProviderEntryApiKeyAuth({ ...authParams, store });
   return auth ? auth.apiKey : apiKey;
 }
@@ -287,6 +285,11 @@ function resolveConfiguredProvider(
   return isOpenAICompatibleProviderConfig(configuredProviderId, config)
     ? { providerId: configuredProviderId, config }
     : undefined;
+}
+
+function isLoopbackBaseUrl(baseUrl: string): boolean {
+  const hostname = normalizeHostname(URL.parse(baseUrl)?.hostname ?? "");
+  return hostname === "localhost" || isLoopbackIpAddress(hostname);
 }
 
 function embeddingInputToText(input: EmbeddingInput): string {
@@ -341,7 +344,6 @@ async function createEmbeddingHttpError(
   return error;
 }
 
-// The caller owns the deadline; Undici's defaults must not cut short a slow batch.
 const fetchWithCallerDeadline: typeof fetchWithRuntimeDispatcher = (url, init) =>
   fetchWithRuntimeDispatcher(url, {
     ...init,
@@ -429,15 +431,12 @@ async function postEmbeddingRequest(params: {
       },
     });
   } catch (error) {
-    throw callOptions?.signal?.aborted
-      ? error
-      : attachLocalServiceDiagnostics(error, localServiceLease);
+    throw await attachLocalServiceDiagnostics(error, localServiceLease, callOptions?.signal);
   } finally {
     localServiceLease?.release();
   }
 }
 
-/** Creates a normalized OpenAI-compatible embedding client from runtime config. */
 async function createOpenAICompatibleEmbeddingClient(
   options: EmbeddingProviderCreateOptions,
 ): Promise<OpenAICompatibleEmbeddingClient> {
@@ -450,7 +449,6 @@ async function createOpenAICompatibleEmbeddingClient(
   const remoteBaseUrl = normalizeOptionalString(options.remote?.baseUrl);
   const providerBaseUrl = normalizeOptionalString(configuredProvider?.baseUrl);
   const baseUrl = normalizeBaseUrl(remoteBaseUrl ?? providerBaseUrl);
-  // The embedding SDK also loads the provider registry; keep this shared policy edge lazy.
   const {
     embeddingProviderOwnsDestination,
     resolveEmbeddingEndpointUrl,
@@ -515,10 +513,10 @@ async function createOpenAICompatibleEmbeddingClient(
   };
 }
 
-/** Embedding provider adapter for OpenAI-compatible remote embedding APIs. */
 export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter = {
   id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
   transport: "remote",
+  resolveIndexModel: normalizeModel,
   create: async (options) => {
     const client = await createOpenAICompatibleEmbeddingClient(options);
     const embedBatch: EmbeddingProvider["embedBatch"] = async (inputs, callOptions) => {
@@ -542,7 +540,6 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       ...(client.documentInputType ? { documentInputType: client.documentInputType } : {}),
       ...(cacheHeaders ? { headers: cacheHeaders } : {}),
     };
-    // Older indexes included declared auth headers not recognized by the sensitive-name filter.
     const legacyHeaders =
       client.authHeaderName &&
       Object.hasOwn(client.headers, client.authHeaderName) &&
@@ -566,6 +563,7 @@ export const openAICompatibleEmbeddingProviderAdapter: EmbeddingProviderAdapter 
       runtime: {
         id: OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID,
         inlineBatchTimeoutMs: 10 * 60_000,
+        ...(isLoopbackBaseUrl(client.baseUrl) ? { inlineIndexConcurrency: 1 } : {}),
         cacheKeyData,
         ...(legacyHeaders
           ? {

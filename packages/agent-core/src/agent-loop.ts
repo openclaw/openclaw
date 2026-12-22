@@ -1,6 +1,11 @@
 import type { AssistantMessage, ToolResultMessage } from "@openclaw/llm-core";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { createStreamedSteeringConfig, getSteeringAtCheckpoint } from "./agent-loop-steering.js";
+import { guardToolRepeatBatch } from "./agent-loop-repeat-batch.js";
+import {
+  commitInputMessages,
+  createStreamedSteeringConfig,
+  getSteeringAtCheckpoint,
+} from "./agent-loop-steering.js";
 import {
   prepareToolCallExecution,
   prepareResolvedToolCall,
@@ -13,12 +18,6 @@ import {
   type ExecutedToolCallOutcome,
 } from "./agent-loop-tool-execution.js";
 import {
-  resetToolLoopRecovery,
-  advanceToolLoopRecovery,
-  completeToolLoopInterventionBatch,
-  appendToolLoopRecoveryNote,
-} from "./agent-loop-tool-recovery.js";
-import {
   emitToolResultMessage,
   emitToolExecutionStart,
   emitToolExecutionEnd,
@@ -27,24 +26,16 @@ import {
   type AsyncToolBatchScheduling,
   type ExecutedToolCallBatch,
 } from "./agent-stream-response.js";
+import { TranscriptNotContinuableError } from "./errors.js";
 import {
-  REPEATED_TOOL_ERROR_CODE,
-  REPEATED_TOOL_ERROR_MESSAGE,
-  TranscriptNotContinuableError,
-} from "./errors.js";
-import {
-  commitInternalToolTurnInput,
   getInternalBeforeRequest,
   getInternalToolTurnInputScope,
   getInternalSteeringQueueObserver,
-  takeInternalToolBatchLifecycle,
   type InternalBeforeRequestHook,
-  type InternalToolBatchLifecycle,
 } from "./internal-hooks.js";
-import { isOpenClawSystemUpdateMessage, orderSystemUpdateMessages } from "./operator-messages.js";
+import { isOpenClawSystemUpdateMessage } from "./operator-messages.js";
 import { resolveAgentReasoningOption } from "./reasoning.js";
 import type { AgentCoreStreamRuntimeDeps } from "./runtime-deps.js";
-import { admittedEntryIds, admittedIds, toToolBatchCalls } from "./tool-batch-admission.js";
 import {
   combineExecutedToolBatches,
   drainToolCallGroup,
@@ -65,11 +56,20 @@ import {
 } from "./tool-call-outcome.js";
 import { captureAgentToolInputScope } from "./tool-execution-context.js";
 import {
+  TOOL_REPEAT_LIMIT_CODE,
+  createToolRepeatState,
+  createToolRepeatStopResult,
+  formatToolRepeatStopMessage,
+  resetToolRepeatState,
+  type ToolRepeatState,
+  type ToolRepeatVerdict,
+} from "./tool-repeat-guard.js";
+import {
   appendInterruptedTurnMessage,
   createFailureMessage,
   isTurnHandoffAbort,
 } from "./turn-interruption.js";
-import { isActiveTurnTainted, toolResultTaintsTurn, withAssistantTurnTaint } from "./turn-taint.js";
+import { createLoopTurnTaint } from "./turn-taint.js";
 import type {
   AgentContext,
   AgentLoopConfig,
@@ -77,18 +77,10 @@ import type {
   AgentMessage,
   AgentToolCall,
   StreamFn,
-  ToolLoopIntervention,
-  ToolLoopRecoveryState,
-  ToolLoopWarning,
 } from "./types.js";
 
-/** Callback used by synchronous loop runners to publish agent lifecycle events. */
 export type { AgentEventSink } from "./agent-stream-response.js";
 
-const TOOL_LOOP_RECOVERY_TERMINATED_MESSAGE =
-  "OpenClaw stopped this run because tool-loop recovery encountered another critical loop. No blocked tool action was executed.";
-
-/** Run a prompt-started loop and emit events through a caller-owned sink. */
 export async function runAgentLoop(
   prompts: AgentMessage[],
   context: AgentContext,
@@ -99,39 +91,23 @@ export async function runAgentLoop(
   runtime?: AgentCoreStreamRuntimeDeps,
 ): Promise<AgentMessage[]> {
   const newMessages: AgentMessage[] = [];
-  const recoveryState = config.toolLoopRecoveryState ?? { criticalToolLoopSeen: false };
+  const repeatState = config.toolRepeatState ?? createToolRepeatState();
   const state = { context: { ...context, messages: [...context.messages] } };
   const promptContext = prompts.filter(isOpenClawSystemUpdateMessage);
   const inputPrompts = prompts.filter((message) => !isOpenClawSystemUpdateMessage(message));
   await emit({ type: "agent_start" });
   await emit({ type: "turn_start" });
-  for (const prompt of inputPrompts) {
-    if (config.consumeQueuedMessageCancellation?.(prompt)) {
-      continue;
-    }
-    await emit({ type: "message_start", message: prompt });
-    if (config.consumeQueuedMessageCancellation?.(prompt)) {
-      continue;
-    }
-    state.context.messages.push(prompt);
-    newMessages.push(prompt);
-    if (prompt.role === "user") {
-      resetToolLoopRecovery(recoveryState);
-    }
-    // Acceptance precedes fallible publication so continuation cannot reuse the prior input.
-    commitInternalToolTurnInput(config.completesToolTurn);
-    await emit({ type: "message_end", message: prompt });
-  }
+  await commitInputMessages(inputPrompts, state.context, config, emit, newMessages, signal, () =>
+    resetToolRepeatState(repeatState),
+  );
   if (inputPrompts.length > 0 && newMessages.length === 0) {
-    // A drained queue batch can be cancelled while turn_start listeners settle.
-    // Close without a provider call so cancelled input cannot become an empty continuation.
     await emit({ type: "agent_end", messages: [] });
     return [];
   }
   return runLoop(
     state,
     newMessages,
-    { ...config, toolLoopRecoveryState: recoveryState },
+    { ...config, toolRepeatState: repeatState },
     signal,
     emit,
     streamFn,
@@ -141,7 +117,6 @@ export async function runAgentLoop(
   );
 }
 
-/** Continue an existing loop context and emit only newly produced messages. */
 export async function runAgentLoopContinue(
   context: AgentContext,
   config: AgentLoopConfig,
@@ -160,10 +135,6 @@ export async function runAgentLoopContinue(
   return runAgentLoop([], context, config, emit, signal, streamFn, runtime);
 }
 
-/**
- * Own one replaceable context slot so this async frame does not retain earlier
- * contexts after a next-turn hook replaces them.
- */
 async function runLoop(
   state: { context: AgentContext },
   newMessages: AgentMessage[],
@@ -180,14 +151,9 @@ async function runLoop(
   let firstTurn = true;
   let prepareContinuation: AgentLoopTurnUpdate["prepareContinuation"];
   let turnOpen = true;
-  let turnTainted = isActiveTurnTainted(state.context.messages);
-  const toolLoopRecoveryState = initialConfig.toolLoopRecoveryState ?? {
-    criticalToolLoopSeen: false,
-  };
-  const initialSteering = getSteeringAtCheckpoint(config);
-  let pendingMessages: AgentMessage[] = Array.isArray(initialSteering)
-    ? initialSteering
-    : await initialSteering;
+  const turnTaint = createLoopTurnTaint(state.context.messages);
+  const toolRepeatState = initialConfig.toolRepeatState ?? createToolRepeatState();
+  let pendingMessages: AgentMessage[] = [];
   const stopIfAborted = async (): Promise<boolean> => {
     if (!signal?.aborted) {
       return false;
@@ -195,15 +161,12 @@ async function runLoop(
     if (runtime?.isLocalError?.(signal.reason)) {
       throw signal.reason;
     }
-    // Persist an aborted assistant outcome so session post-processing does not
-    // compact or continue from the preceding toolUse message.
-    const abortedMessage = withAssistantTurnTaint(
+    const abortedMessage = turnTaint.markAssistant(
       createFailureMessage(
         config.model,
         signal.reason instanceof Error ? signal.reason : new Error("Agent run aborted"),
         true,
       ),
-      turnTainted,
     );
     newMessages.push(abortedMessage);
     if (!turnOpen) {
@@ -221,31 +184,21 @@ async function runLoop(
     return true;
   };
 
-  const commitPendingMessages = async () => {
-    const messagesToInject = orderSystemUpdateMessages(pendingMessages);
+  const commitPendingMessages = () => {
+    const messagesToInject = pendingMessages;
     pendingMessages = [];
-    let injectedMessage = false;
-    for (const message of messagesToInject) {
-      if (config.consumeQueuedMessageCancellation?.(message)) {
-        continue;
-      }
-      await emit({ type: "message_start", message });
-      if (config.consumeQueuedMessageCancellation?.(message)) {
-        continue;
-      }
-      if (message.role === "user") {
-        turnTainted = false;
-        resetToolLoopRecovery(toolLoopRecoveryState);
-      }
-      state.context.messages.push(message);
-      newMessages.push(message);
-      if (!isOpenClawSystemUpdateMessage(message)) {
-        commitInternalToolTurnInput(config.completesToolTurn);
-      }
-      await emit({ type: "message_end", message });
-      injectedMessage = true;
-    }
-    return injectedMessage;
+    return commitInputMessages(
+      messagesToInject,
+      state.context,
+      config,
+      emit,
+      newMessages,
+      signal,
+      () => {
+        turnTaint.reset();
+        resetToolRepeatState(toolRepeatState);
+      },
+    );
   };
   while (true) {
     let hasMoreToolCalls = firstTurn || !prepareContinuation;
@@ -262,38 +215,22 @@ async function runLoop(
         firstTurn = false;
       }
 
-      if (pendingMessages.length > 0) {
-        const injectedMessage = await commitPendingMessages();
-        if (!injectedMessage && !hasMoreToolCalls) {
-          // The entire drained batch was cancelled before transcript commit.
-          // Re-evaluate the loop instead of issuing an empty provider continuation.
-          continue;
-        }
-      }
-
+      const injectedMessage = pendingMessages.length > 0 && (await commitPendingMessages());
       if (await stopIfAborted()) {
         return newMessages;
+      }
+      if (!injectedMessage && !hasMoreToolCalls) {
+        continue;
       }
 
       if (prepareContinuation) {
         const prepare = prepareContinuation;
-        const update = await prepare(state.context);
+        const update = (await prepare(state.context)) ?? state.context;
         state.context = {
           ...state.context,
           systemPrompt: update.systemPrompt,
           tools: update.tools,
         };
-        if (await stopIfAborted()) {
-          return newMessages;
-        }
-      }
-
-      const queuedContext =
-        getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
-      if (promptContext.length > 0 || queuedContext.length > 0) {
-        pendingMessages = [...promptContext, ...queuedContext];
-        promptContext = [];
-        await commitPendingMessages();
         if (await stopIfAborted()) {
           return newMessages;
         }
@@ -310,31 +247,49 @@ async function runLoop(
         }
       }
 
+      if (!injectedMessage) {
+        const steering = getSteeringAtCheckpoint(config);
+        pendingMessages = Array.isArray(steering) ? steering : await steering;
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
+      const queuedContext =
+        getInternalSteeringQueueObserver(config.getSteeringMessages)?.drainContext?.() ?? [];
+      if (promptContext.length > 0 || queuedContext.length > 0) {
+        pendingMessages = [...promptContext, ...queuedContext];
+        promptContext = [];
+        await commitPendingMessages();
+        if (await stopIfAborted()) {
+          return newMessages;
+        }
+      }
+
       const toolPlan: ToolPlanState = { executionStarted: false };
       const streamedSteering = createStreamedSteeringConfig(config);
       const streamed = await streamAgentResponse(
         state.context,
-        config,
+        turnTaint.streamConfig(config),
         signal,
         emit,
         newMessages,
-        async (assistantMessage, toolCalls, executionSignal, toolEmit, scheduling) => {
-          const batch = await executeToolCalls(
+        (assistantMessage, toolCalls, executionSignal, toolEmit, scheduling) =>
+          executeToolCalls(
             state.context,
             assistantMessage,
             streamedSteering.config,
             executionSignal,
             toolEmit,
-            toolLoopRecoveryState,
+            toolRepeatState,
             toolPlan,
             toolCalls,
             scheduling,
             scheduling.hasUnobservedAsyncToolResults,
             runtime?.isLocalError,
-          );
-          return batch;
-        },
-        (message) => withAssistantTurnTaint(message, turnTainted),
+          ),
+        turnTaint.markAssistant,
         streamFn,
         runtime,
       );
@@ -357,7 +312,7 @@ async function runLoop(
               streamedSteering.getTerminalConfig(),
               signal,
               emit,
-              toolLoopRecoveryState,
+              toolRepeatState,
               toolPlan,
               remainingToolCalls,
               undefined,
@@ -370,7 +325,7 @@ async function runLoop(
         ? combineExecutedToolBatches(config, message, batches)
         : undefined;
       const toolResults = executedToolBatch?.messages ?? [];
-      turnTainted ||= toolResults.some(toolResultTaintsTurn);
+      turnTaint.observeTools(toolResults);
       hasMoreToolCalls =
         streamed.continuationRequired ||
         (message.stopReason === "stop" &&
@@ -392,10 +347,7 @@ async function runLoop(
       if (executedToolBatch?.fatal) {
         throw executedToolBatch.fatal.error;
       }
-      if (
-        message.stopReason === "aborted" &&
-        (!executedToolBatch?.terminateRun || signal?.aborted)
-      ) {
+      if (message.stopReason === "aborted" && (!executedToolBatch?.repeatStop || signal?.aborted)) {
         if (signal?.aborted && runtime?.isLocalError?.(signal.reason)) {
           throw signal.reason;
         }
@@ -408,15 +360,11 @@ async function runLoop(
       if (await stopIfAborted()) {
         return newMessages;
       }
-      if (executedToolBatch?.terminateRun) {
-        const repeatedToolError =
-          executedToolBatch.intervention?.detector === "repeated_tool_error";
-        const reason = repeatedToolError
-          ? (executedToolBatch.intervention?.reason ?? REPEATED_TOOL_ERROR_MESSAGE)
-          : TOOL_LOOP_RECOVERY_TERMINATED_MESSAGE;
+      if (executedToolBatch?.repeatStop) {
+        const reason = formatToolRepeatStopMessage(executedToolBatch.repeatStop);
         const terminalMessage = {
           ...createFailureMessage(config.model, new Error(reason), false),
-          ...(repeatedToolError ? { errorCode: REPEATED_TOOL_ERROR_CODE } : {}),
+          errorCode: TOOL_REPEAT_LIMIT_CODE,
           content: [{ type: "text" as const, text: reason }],
         };
         state.context.messages.push(terminalMessage);
@@ -485,7 +433,6 @@ async function runLoop(
         return newMessages;
       }
       if (nextTurnSnapshot?.stop) {
-        // The old owner is about to close; commit accepted steering before re-admission.
         await commitPendingMessages();
         await emit({ type: "agent_end", messages: newMessages });
         return newMessages;
@@ -494,7 +441,6 @@ async function runLoop(
 
     pendingMessages = (await config.getFollowUpMessages?.()) || [];
     if (pendingMessages.length === 0) {
-      // Recheck after the awaited follow-up drain so agent_end cannot strand an accepted steer.
       const finalSteering = getSteeringAtCheckpoint(config);
       pendingMessages = Array.isArray(finalSteering) ? finalSteering : await finalSteering;
     }
@@ -513,7 +459,7 @@ async function executeToolCalls(
   config: AgentLoopConfig,
   signal: AbortSignal | undefined,
   emit: AgentEventSink,
-  toolLoopRecoveryState: ToolLoopRecoveryState,
+  toolRepeatState: ToolRepeatState,
   toolPlan: ToolPlanState,
   toolCalls = assistantMessage.content.filter((c) => c.type === "toolCall"),
   scheduling?: AsyncToolBatchScheduling,
@@ -533,40 +479,22 @@ async function executeToolCalls(
     signal,
     emit,
     resolved: new Map(),
-    validated: new Map(),
     onParallelStarted: scheduling?.onParallelStarted,
     onTerminalLoop: scheduling?.onTerminalLoop,
     hasUnobservedAsyncToolResults,
     isLocalError,
     toolPlan,
-    toolLoopRecoveryState,
     waitForPrevious: scheduling?.waitForPrevious,
   };
-  if (config.beforeToolBatch) {
-    for (const toolCall of toolCalls) {
-      if (signal?.aborted) {
-        // Cancellation during an early async resolver must not stall behind
-        // the remaining resolvers. Skipped calls stay uncached and complete
-        // through the executors' normal aborted-call lifecycle.
-        break;
-      }
-      batch.validated.set(toolCall, await validateToolCallForBatchAdmission(batch, toolCall));
-    }
-    const calls = toToolBatchCalls(toolCalls, batch.validated);
-    if (!signal?.aborted) {
-      const admission = await config.beforeToolBatch(
-        { assistantMessage, calls, context: currentContext, toolLoopRecoveryState },
-        signal,
-      );
-      if (admission?.intervention) {
-        return await completeToolLoopInterventionBatch(batch, {
-          toolCalls,
-          intervention: admission.intervention,
-          terminal: advanceToolLoopRecovery(batch, admission.intervention),
-        });
-      }
-      batch.lifecycle = admission ? takeInternalToolBatchLifecycle(admission) : undefined;
-      batch.warnings = admission?.warnings;
+  if (config.toolRepeatGuard !== false) {
+    const stopped = await guardToolRepeatBatch(
+      batch,
+      toolCalls,
+      toolRepeatState,
+      resolveToolCallTool,
+    );
+    if (stopped) {
+      return stopped;
     }
   }
   let hasSequentialToolCall = false;
@@ -582,13 +510,12 @@ async function executeToolCalls(
       }
     }
   }
-  const sequential = config.toolExecution === "sequential" || hasSequentialToolCall;
+  const sequential =
+    config.toolExecution === "sequential" ||
+    hasSequentialToolCall ||
+    getInternalSteeringQueueObserver(config.getSteeringMessages)?.hasPendingInput?.() === true;
   if (sequential && scheduling) {
     await scheduling.waitForPrevious();
-  }
-  if (signal?.aborted) {
-    // This batch was admitted before its predecessor failed, but cannot launch now.
-    batch.lifecycle?.releaseSkippedCalls?.(admittedIds(toolCalls, batch.validated));
   }
   return executeToolCallGroups(batch, toolCalls, sequential);
 }
@@ -600,14 +527,12 @@ export type ToolBatchContext = {
   signal: AbortSignal | undefined;
   emit: AgentEventSink;
   resolved: Map<AgentToolCall, ResolvedToolCallOutcome>;
-  validated: Map<AgentToolCall, ValidatedToolCallOutcome>;
-  lifecycle?: InternalToolBatchLifecycle;
-  warnings?: ToolLoopWarning[];
+  repeatNotes?: ToolRepeatVerdict[];
+  repeatBlocks?: Map<AgentToolCall, ToolRepeatVerdict>;
   onParallelStarted?: () => void;
   onTerminalLoop?: () => void;
   hasUnobservedAsyncToolResults: boolean;
   toolPlan: ToolPlanState;
-  toolLoopRecoveryState: ToolLoopRecoveryState;
   waitForPrevious?: () => Promise<void>;
   isLocalError?: AgentCoreStreamRuntimeDeps["isLocalError"];
 };
@@ -622,8 +547,6 @@ async function executeToolCallGroups(
   let steeringMessages: AgentMessage[] = [];
   let cursor = 0;
   let fatal: ExecutedToolCallBatch["fatal"];
-  let intervention: ToolLoopIntervention | undefined;
-  let terminalIntervention = false;
 
   while (cursor < toolCalls.length) {
     if (sequential && batch.toolPlan.executionStarted && !batch.signal?.aborted) {
@@ -631,7 +554,6 @@ async function executeToolCallGroups(
       steeringMessages = Array.isArray(steering) ? steering : await steering;
     }
     if (steeringMessages.length > 0) {
-      batch.lifecycle?.releaseSkippedCalls?.(admittedIds(toolCalls.slice(cursor), batch.validated));
       break;
     }
 
@@ -649,9 +571,6 @@ async function executeToolCallGroups(
       return finalized;
     };
     try {
-      // Sequential groups commit before preparing the next call. Parallel groups
-      // prepare together, then commit in source order after their started work settles.
-      const groupStart = cursor;
       try {
         while (cursor < toolCalls.length) {
           const toolCall = toolCalls[cursor++];
@@ -669,10 +588,6 @@ async function executeToolCallGroups(
         }
       } catch (error) {
         fatal = mergeToolExecutionFailure(fatal, error);
-        // Nothing in this group launched; release its prefix, failing call, and tail.
-        batch.lifecycle?.releaseSkippedCalls?.(
-          admittedIds(toolCalls.slice(groupStart), batch.validated),
-        );
         throw error;
       }
 
@@ -685,51 +600,21 @@ async function executeToolCallGroups(
         ordered[index] = "kind" in entry ? undefined : entry;
       }
 
-      // Rejected calls also launch, so a sequential validation failure commits here too.
       const launched =
         steeringMessages.length > 0
           ? undefined
-          : await launchParallelToolCalls(entries, batch.lifecycle, batch.toolPlan);
+          : await launchParallelToolCalls(entries, batch.toolPlan);
       fatal = launched?.rejected ? { error: launched.rejected.error } : undefined;
-      if (!fatal && launched?.blocked?.intervention.detector === "repeated_tool_error") {
-        // A known veto can close sampling now; its artifacts still wait for earlier work.
-        advanceToolLoopRecovery(batch, launched.blocked.intervention);
-      }
       started = launched?.started ?? [];
       const startedIndices = new Set(started.map(({ index }) => index));
-      // Streamed batches serialize admission until source execution begins.
-      // Parallel bodies may overlap; exclusive tools retain the gate until finalization.
-      if (!sequential && launched?.started.length && !launched.rejected && !launched.blocked) {
+      if (!sequential && launched?.started.length && !launched.rejected) {
         batch.onParallelStarted?.();
       }
-      try {
-        for (const { index, entry, outcome } of launched?.completed ?? []) {
-          await settle(index, entry, outcome);
-        }
-      } catch (error) {
-        fatal = mergeToolExecutionFailure(fatal, error);
-        // Pre-start completions retain admission; committed validation rejections do not.
-        batch.lifecycle?.releaseSkippedCalls?.([
-          ...admittedIds(
-            entries
-              .filter(
-                (entry, index) =>
-                  !startedIndices.has(index) &&
-                  (batch.validated.get(entry.toolCall)?.kind === "prepared" ||
-                    index >= (launched?.rejected?.index ?? entries.length)),
-              )
-              .map(({ toolCall }) => toolCall),
-            batch.validated,
-          ),
-          ...admittedIds(toolCalls.slice(cursor), batch.validated),
-        ]);
-        throw error;
+      for (const { index, entry, outcome } of launched?.completed ?? []) {
+        await settle(index, entry, outcome);
       }
       const skippedIndex =
-        steeringMessages.length > 0
-          ? 0
-          : (launched?.rejected?.index ??
-            (launched?.blocked ? launched.blocked.index + 1 : entries.length));
+        steeringMessages.length > 0 ? 0 : (launched?.rejected?.index ?? entries.length);
       if (steeringMessages.length > 0) {
         for (const entry of entries) {
           if ("kind" in entry) {
@@ -737,101 +622,42 @@ async function executeToolCallGroups(
           }
         }
       }
-      if (steeringMessages.length > 0 || fatal || launched?.blocked) {
-        // Unlaunched rejected calls are released with the prepared calls they accompany.
-        const skippedIds = [
-          ...admittedEntryIds(
-            entries.filter(
-              (_entry, index) =>
-                index >= (launched?.blocked?.index ?? skippedIndex) && !startedIndices.has(index),
-            ),
-          ),
-          ...admittedIds(toolCalls.slice(cursor), batch.validated),
-        ];
-        batch.lifecycle?.releaseSkippedCalls?.(skippedIds);
-      }
       for (let index = skippedIndex; index < entries.length; index++) {
         const entry = entries[index];
         if (!entry || !("kind" in entry) || startedIndices.has(index) || ordered[index]) {
           continue;
         }
-        // A sequential admission failure retains preparation until its synthetic
-        // transcript commits; parallel and steering skips release before outcome hooks.
         if (!sequential) {
           entry.execution.dispose();
         }
         ordered[index] = await completeUnstartedToolCall(batch, entry.toolCall, {
           reason: fatal ? "admission" : "steering",
-          intervention: launched?.blocked?.intervention,
           args: entry.execution.args,
           startEmitted: true,
           hideFromChannelProgress: hidesToolCallFromChannelProgress(batch, entry.toolCall),
         });
       }
       if (launched) {
-        // A later admission rejection cannot settle the batch before its active prefix.
         const settled = await Promise.allSettled(
           started.map(async ({ index, entry, outcome }) => settle(index, entry, await outcome)),
         );
         started = [];
-        const firstFailure = !fatal;
         fatal = mergeRejectedToolOutcomes(fatal, settled);
-        if (firstFailure && fatal && cursor < toolCalls.length) {
-          batch.lifecycle?.releaseSkippedCalls?.(
-            admittedIds(toolCalls.slice(cursor), batch.validated),
-          );
-        }
       }
       try {
-        if (batch.lifecycle?.observeOutcome) {
-          await batch.waitForPrevious?.();
-        }
-        for (let finalized of ordered) {
+        for (const finalized of ordered) {
           if (finalized) {
-            if (
-              (finalized.intervention || finalized.loopOutcome) &&
-              !fatal &&
-              !batch.signal?.aborted &&
-              !steeringMessages.length
-            ) {
-              let observedIntervention = finalized.intervention;
-              if (
-                !observedIntervention &&
-                finalized.loopOutcome &&
-                !batch.toolPlan.terminalIntervention
-              ) {
-                observedIntervention = batch.lifecycle?.observeOutcome?.(
-                  finalized.loopOutcome,
-                  batch.toolLoopRecoveryState,
-                );
-              }
-              if (observedIntervention) {
-                terminalIntervention = advanceToolLoopRecovery(batch, observedIntervention);
-                intervention =
-                  batch.toolPlan.terminalIntervention ?? intervention ?? observedIntervention;
-                if (!terminalIntervention) {
-                  finalized = appendToolLoopRecoveryNote(finalized, observedIntervention);
-                }
-              }
-            }
             messages.push(await emitToolResultMessage(finalized, batch.emit));
             finalizedCalls.push(finalized);
           }
         }
       } catch (error) {
-        const releaseTail = !fatal && steeringMessages.length === 0 && cursor < toolCalls.length;
         fatal = mergeToolExecutionFailure(fatal, error);
-        if (releaseTail) {
-          batch.lifecycle?.releaseSkippedCalls?.(
-            admittedIds(toolCalls.slice(cursor), batch.validated),
-          );
-        }
         throw error;
       }
     } catch (error) {
       thrown = mergeToolExecutionFailure(fatal, error);
     } finally {
-      // A local persistence failure cannot release another accepted tool while it still runs.
       thrown =
         (await drainToolCallGroup(
           started,
@@ -847,31 +673,11 @@ async function executeToolCallGroups(
     if (thrown) {
       throw thrown.error;
     }
-    if (intervention || steeringMessages.length > 0 || fatal || batch.signal?.aborted) {
+    if (steeringMessages.length > 0 || fatal || batch.signal?.aborted) {
       break;
     }
   }
 
-  if (intervention) {
-    const remaining = toolCalls.slice(cursor);
-    batch.lifecycle?.releaseSkippedCalls?.(admittedIds(remaining, batch.validated));
-    const tail = await completeToolLoopInterventionBatch(batch, {
-      toolCalls: remaining,
-      intervention,
-      terminal: terminalIntervention,
-    });
-    const completed = resolveToolBatchTermination(finalizedCalls);
-    return {
-      ...tail,
-      messages: [...messages, ...tail.messages],
-      terminate:
-        terminalIntervention ||
-        (completed.terminate && (tail.messages.length === 0 || tail.terminate)),
-      terminalToolCallIds: [...completed.terminalToolCallIds, ...tail.terminalToolCallIds],
-    };
-  }
-
-  // Steering accepted while tools ran must outrank the stop hook in either mode.
   if (!fatal && !batch.signal?.aborted && steeringMessages.length === 0) {
     const steering = getSteeringAtCheckpoint(batch.config);
     steeringMessages = Array.isArray(steering) ? steering : await steering;
@@ -898,7 +704,6 @@ async function executeToolCallGroups(
     messages,
     steeringMessages,
     ...resolveToolBatchTermination(finalizedCalls),
-    terminateRun: false,
     ...(fatal ? { fatal } : {}),
   };
 }
@@ -934,7 +739,13 @@ async function prepareToolCallEntry(
       assistantMessage: batch.assistantMessage,
       pendingInput:
         inputQueue && subscribeInput
-          ? { hasPending: () => inputQueue.peek().length > 0, subscribe: subscribeInput }
+          ? {
+              hasPending: (kind) =>
+                kind === "wait" && inputQueue.hasPendingInput
+                  ? inputQueue.hasPendingInput()
+                  : inputQueue.peek().length > 0,
+              subscribe: subscribeInput,
+            }
           : undefined,
       toolCall: preparation.toolCall,
       hasUnobservedAsyncToolResults:
@@ -946,6 +757,7 @@ async function prepareToolCallEntry(
     batch.signal,
     batch.emit,
     batch.isLocalError,
+    batch.config.toolInterruptions,
   );
   return execution.kind === "immediate"
     ? await finalizeExecutedToolCall(batch, preparation, execution.outcome, preparation.args)
@@ -972,17 +784,12 @@ async function resolveToolCallTool(
         },
         batch.signal,
       );
-      // Keep execution and lifecycle/audit identity aligned with the original model call.
       if (resolvedTool && resolvedTool.name !== toolCall.name) {
         throw new Error(
           `Deferred tool resolver returned "${resolvedTool.name}" for requested "${toolCall.name}"`,
         );
       }
       tool = resolvedTool;
-      if (tool) {
-        // Make the recovered tool visible to later provider continuations in this run.
-        batch.currentContext.tools = [...(batch.currentContext.tools ?? []), tool];
-      }
     }
     resolution = { kind: "resolved", ...(tool ? { tool } : {}) };
   } catch (error) {
@@ -999,12 +806,14 @@ async function prepareToolCall(
   batch: ToolBatchContext,
   toolCall: AgentToolCall,
 ): Promise<PreparedToolCall | ImmediateToolCallOutcome> {
-  const cachedValidation = batch.validated.get(toolCall);
   if (batch.signal?.aborted) {
-    // Cached validation does not authorize pre-execution hooks after cancellation.
     return immediateToolCallError("Operation aborted");
   }
-  const validation = cachedValidation ?? (await validateToolCallForBatchAdmission(batch, toolCall));
+  const repeat = batch.repeatBlocks?.get(toolCall);
+  if (repeat) {
+    return { kind: "immediate", isError: true, result: createToolRepeatStopResult(repeat) };
+  }
+  const validation = await validateToolCall(batch, toolCall);
   if (validation.kind === "immediate") {
     return validation;
   }
@@ -1040,7 +849,7 @@ async function prepareToolCall(
   }
 }
 
-async function validateToolCallForBatchAdmission(
+async function validateToolCall(
   batch: ToolBatchContext,
   toolCall: AgentToolCall,
 ): Promise<ValidatedToolCallOutcome> {
@@ -1052,10 +861,8 @@ async function validateToolCallForBatchAdmission(
   }
   const tool = resolution.tool;
   if (!tool) {
-    return immediateToolCallError(`Tool ${toolCall.name} not found`);
+    return immediateToolCallError(`Tool ${toolCall.name} not found`, "unknown-tool");
   }
 
   return prepareResolvedToolCall(tool, toolCall);
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

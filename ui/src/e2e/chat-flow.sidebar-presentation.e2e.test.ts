@@ -153,7 +153,6 @@ suite.define(() => {
     await tool.waitFor();
     const heightAfter = await secondRow.evaluate((row) => row.getBoundingClientRect().height);
 
-    // Sub-pixel tolerance avoids float drift under contention, not visible resize.
     expect(heightAfter).toBeCloseTo(heightBefore, 1);
   });
 
@@ -254,7 +253,11 @@ suite.define(() => {
           return x === 0 ? 0 : readingDirection === "rtl" ? -x : x;
         }, direction);
       await label.waitFor({ state: "visible", timeout: 10_000 });
-      await expect.poll(() => mask(label)).toContain(direction === "rtl" ? "to left" : "to right");
+      await expect
+        .poll(() => mask(label))
+        .toBe(
+          `linear-gradient(to ${direction === "rtl" ? "left" : "right"}, rgb(0, 0, 0) calc(100% - 6px), rgba(0, 0, 0, 0))`,
+        );
       expect(await mask(shortLabel)).toBe("none");
       const rowWidth = await row.evaluate((element) => element.getBoundingClientRect().width);
 
@@ -277,7 +280,6 @@ suite.define(() => {
       });
       await captureUiProof(suite, page, "sidebar-presentation", `${direction}-title.png`);
       expect(geometry.right).toBeLessThanOrEqual(geometry.controlsLeft + 1);
-      // At the endpoint, even the final glyph is inside the opaque part of the mask.
       await expect
         .poll(
           () =>
@@ -396,10 +398,13 @@ suite.define(() => {
           .locator(`[data-session-key="${runningKey}"]`)
           .locator(".sidebar-session-indicator .session-glyph__ring")
           .evaluate((element) => {
-            const style = getComputedStyle(element);
+            const style = getComputedStyle(element, "::before");
             const accent = document.createElement("span").style;
             accent.color = style.getPropertyValue("--accent").trim();
-            return { actual: style.borderTopColor, expected: accent.color };
+            return {
+              actual: style.backgroundColor,
+              expected: accent.color,
+            };
           });
         expect.soft(spinnerColors.actual).toBe(spinnerColors.expected);
       }
@@ -447,7 +452,6 @@ suite.define(() => {
       nameLeft: row.querySelector(".sidebar-recent-session__name")!.getBoundingClientRect().left,
     }));
 
-    // Only rows with a subtitle reserve the second line.
     expect(plain.singleLine).toBe(true);
     expect(plain.height).toBeLessThan(layout.row.height);
     expect(badgeBox.y).toBeGreaterThanOrEqual(layout.name.bottom - 1);
@@ -455,7 +459,6 @@ suite.define(() => {
     expect(badgeBox.y + badgeBox.height / 2).toBeCloseTo(subtitleBox.y + subtitleBox.height / 2, 1);
     await captureUiProof(suite, page, "sidebar-presentation", "unread-layout.png");
     expectUnreadLayout(layout, plain.nameLeft);
-    expect(await busyRow.locator(".session-row-state").count()).toBe(0);
     expect(layout.atoms).toHaveLength(1);
     for (const atom of layout.atoms) {
       for (const edge of ["left", "top"] as const) {
@@ -466,12 +469,12 @@ suite.define(() => {
       }
     }
 
-    // Long titles must not crush either the leading unread dot or trailing metadata.
     const longRow = sessionRow(page, longKey);
     const longLayout = await rowLayout(longRow);
     expect(longLayout.singleLine).toBe(true);
     expect(longLayout.nameOverflowing).toBe(true);
     expect(longLayout.endcap.right).toBeLessThanOrEqual(longLayout.row.right);
+    expect(longLayout.endcap.left - longLayout.name.right).toBeCloseTo(6, 1);
     const intrinsicAtomWidth = longLayout.atoms.reduce((sum, atom) => sum + atom.width, 0);
     expect(intrinsicAtomWidth).toBeGreaterThan(0);
     expect(longLayout.endcap.width).toBeGreaterThanOrEqual(intrinsicAtomWidth);

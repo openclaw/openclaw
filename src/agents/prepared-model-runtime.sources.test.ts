@@ -22,10 +22,12 @@ import * as ambientAuth from "./agent-auth-discovery.js";
 import * as modelDiscovery from "./agent-model-discovery.js";
 import { resolveAuthProfileDatabaseOwnerId } from "./auth-profiles/sqlite.js";
 import { resolveModelAsync } from "./embedded-agent-runner/model.js";
+import * as staticCatalog from "./embedded-agent-runner/model.static-catalog.js";
 import { modelDefinition } from "./model-auth.fixtures.test-support.js";
 import { createPreparedModelCatalogProviderNormalizer } from "./model-catalog-provider-normalizer.js";
 import { resetModelsJsonReadyCacheForTest } from "./models-config-state.test-support.js";
-import { ensureOpenClawModelsJson, planOpenClawModelsJsonSource } from "./models-config.js";
+import { planOpenClawModelsJsonSourceWithInput } from "./models-config.core.js";
+import { ensureOpenClawModelsJson } from "./models-config.js";
 import * as modelsPlan from "./models-config.plan.js";
 import * as implicitCatalog from "./models-config.providers.implicit.js";
 import * as catalogAuth from "./plugin-model-catalog-auth.js";
@@ -36,9 +38,9 @@ import {
 } from "./plugin-model-catalog.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
+import * as runtimeFacts from "./prepared-model-runtime.facts.js";
 import {
   prepareConfiguredRuntimeFactsBatch,
-  prepareWorkspaceBuildGroup,
   type PreparedConfiguredModelRegistries,
 } from "./prepared-model-runtime.facts.js";
 import {
@@ -47,7 +49,10 @@ import {
 } from "./prepared-model-runtime.full-catalog.js";
 import * as inboundRegistry from "./prepared-model-runtime.inbound-registry.js";
 import { discardPreparedPluginGeneration } from "./prepared-model-runtime.plugin-lifetime.js";
-import { prepareAgentCatalogSource } from "./prepared-model-runtime.scoped-catalog.js";
+import {
+  prepareAgentCatalogSource,
+  prepareScopedReadOnlyModelCatalog,
+} from "./prepared-model-runtime.scoped-catalog.js";
 import { AuthStorage } from "./sessions/auth-storage.js";
 import { ModelRegistry } from "./sessions/model-registry.js";
 
@@ -172,7 +177,96 @@ function persistedFixture() {
   return { ...prepared, catalogs };
 }
 
+function mockCatalogDiscovery(
+  facts: PreparedModelRuntimeAgentFacts,
+  credentials: AgentCredentialMap,
+) {
+  facts.credentials = credentials;
+  facts.templateAuthStorage = AuthStorage.inMemory(credentials);
+  vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
+    store: facts.authStore,
+    credentials,
+    selectedProfileIds: new Map(),
+    authStorage: facts.templateAuthStorage,
+  });
+  vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});
+  vi.spyOn(inboundRegistry, "prepareWorkspacePluginRegistries").mockResolvedValue({
+    inboundPluginRegistry: undefined,
+    runtimePluginRegistry: undefined,
+    primaryRegistry: undefined,
+  });
+  vi.spyOn(implicitCatalog, "prepareImplicitProviderStaticCatalog").mockResolvedValue({
+    entries: [],
+    providers: [],
+  });
+}
+
 describe("prepared catalog source composition", () => {
+  it.each([true, false])(
+    "limits static fallback discovery only for scoped reads (scoped=%s)",
+    async (scoped) => {
+      const { facts, generation } = persistedFixture();
+      await using cache = createPluginCache();
+      bindPluginMetadataSnapshotCache(generation.pluginMetadataSnapshot, cache);
+      facts.input = {
+        ...facts.input,
+        config: {
+          ...facts.input.config,
+          agents: { defaults: { modelPolicy: { allow: [`${providerId}/*`] } } },
+        },
+      };
+      mockCatalogDiscovery(facts, { "auth-only": { type: "api_key", key: "synthetic-key" } });
+      const prepareGroup = runtimeFacts.prepareWorkspaceBuildGroup;
+      vi.spyOn(runtimeFacts, "prepareWorkspaceBuildGroup").mockImplementation(
+        (inputs, mode, options) =>
+          prepareGroup(
+            inputs,
+            mode,
+            options,
+            undefined,
+            undefined,
+            generation.pluginMetadataSnapshot,
+          ),
+      );
+      const fallback = vi
+        .spyOn(staticCatalog, "loadBundledProviderStaticCatalogContextModels")
+        .mockResolvedValue([]);
+
+      const snapshot = await prepareScopedReadOnlyModelCatalog(
+        facts.input,
+        scoped ? ["requested"] : [],
+      );
+
+      expect(snapshot.entries.some((entry) => entry.provider === providerId)).toBe(true);
+      expect(fallback).toHaveBeenCalledTimes(1);
+      const providers = fallback.mock.calls[0]?.[0]?.providerIds;
+      if (scoped) {
+        expect(providers?.toSorted()).toEqual(["auth-only", providerId, "requested"]);
+      } else {
+        expect(providers).toBeUndefined();
+      }
+    },
+  );
+
+  it("leaves acquired provider inventory to its live owner while preserving authored and static rows", async () => {
+    const { facts, generation } = persistedFixture();
+    const registries: PreparedConfiguredModelRegistries = new Map();
+    const cold = await prepareBatch({ facts, generation }, { registries });
+    expect(
+      cold.catalogs.get(facts.input)!.templateModelRegistry.find(providerId, "persisted-only"),
+    ).toBeDefined();
+
+    const owned = await prepareBatch(
+      { facts, generation },
+      { registries, ownedCatalogProviders: new Map([[facts.input, [providerId]]]) },
+    );
+    const registry = owned.catalogs.get(facts.input)!.templateModelRegistry;
+    expect(registry.find(providerId, "persisted-only")).toBeUndefined();
+    expect(registry.getAll().map(({ id }) => id)).toEqual(
+      expect.arrayContaining(["authored-only", "configured-only", "curated-only"]),
+    );
+  });
+
   it.each([true, false])(
     "admits persisted-only models only with current credentials (%s)",
     async (authenticated) => {
@@ -184,24 +278,8 @@ describe("prepared catalog source composition", () => {
       const credentials: AgentCredentialMap = authenticated
         ? { [providerId]: { type: "api_key", key: "synthetic-key" } }
         : {};
-      facts.credentials = credentials;
-      facts.templateAuthStorage = AuthStorage.inMemory(credentials);
-      vi.spyOn(modelDiscovery, "discoverAuthStorageFacts").mockResolvedValue({
-        store: facts.authStore,
-        credentials,
-        authStorage: facts.templateAuthStorage,
-      });
-      vi.spyOn(ambientAuth, "prepareAmbientAgentCredentialsForDiscovery").mockResolvedValue({});
-      vi.spyOn(inboundRegistry, "prepareWorkspacePluginRegistries").mockResolvedValue({
-        inboundPluginRegistry: undefined,
-        runtimePluginRegistry: undefined,
-        primaryRegistry: undefined,
-      });
-      vi.spyOn(implicitCatalog, "prepareImplicitProviderStaticCatalog").mockResolvedValue({
-        entries: [],
-        providers: [],
-      });
-      const prepared = await prepareWorkspaceBuildGroup(
+      mockCatalogDiscovery(facts, credentials);
+      const prepared = await runtimeFacts.prepareWorkspaceBuildGroup(
         [facts.input],
         "static",
         {},
@@ -275,7 +353,7 @@ describe("prepared catalog source composition", () => {
         ensureOpenClawModelsJson(facts.input.config, facts.input.agentDir, options),
       ).resolves.toEqual({});
       await expect(
-        planOpenClawModelsJsonSource(facts.input.config, facts.input.agentDir, options),
+        planOpenClawModelsJsonSourceWithInput(facts.input.config, facts.input.agentDir, options),
       ).resolves.toMatchObject({ modelsJsonContents, pluginCatalogs: catalogs });
       sql.expectIdle();
     } finally {
@@ -344,7 +422,6 @@ describe("prepared catalog source composition", () => {
         },
       ],
     });
-    // Single-provider static hooks answer under the canonical id and every runtime alias.
     const providerStaticModels = [providerId, aliasId].flatMap((provider) =>
       staticConfig.models.map((row) => ({
         ...row,

@@ -1,10 +1,7 @@
 import { sha256HexPrefixCore } from "../infra/crypto-digest.js";
-import type {
-  PersistedUserTurnMessage,
-  UserTurnTranscriptAnnotation,
-} from "./user-turn-transcript.types.js";
+import type { PersistedUserTurnMessage } from "./user-turn-input.types.js";
+import type { UserTurnTranscriptAnnotation } from "./user-turn-transcript.types.js";
 
-/** Native annotation extends the admitted message without replacing any source facts. */
 export function prepareUserTurnTranscriptAnnotation(
   message: PersistedUserTurnMessage,
   annotation: UserTurnTranscriptAnnotation,
@@ -39,7 +36,6 @@ export function prepareUserTurnTranscriptAnnotation(
   }
   const metadata = message["__openclaw"] ?? {};
   const previous = readUserTurnTranscriptAnnotation(message, runId);
-  // A replay starts a new native turn while retaining the exact admitted input.
   const replacesOwnAttempt = Boolean(
     previous?.mirrorIdentity &&
     previous.mirrorOrigin === fields.mirrorOrigin &&
@@ -57,7 +53,6 @@ export function prepareUserTurnTranscriptAnnotation(
   return { ...message, __openclaw: { ...metadata, ...fields } };
 }
 
-/** A saved annotation belongs only to its exact admitted run; its bytes still need validation. */
 export function readUserTurnTranscriptAnnotation(
   message: PersistedUserTurnMessage,
   runId: string,

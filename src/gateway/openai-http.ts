@@ -23,8 +23,7 @@ import {
   IMAGE_ONLY_USER_MESSAGE,
   renderConversationToolCall,
 } from "./agent-prompt.js";
-import { sendInvalidRequest, sendJson, sendUnauthorized, setSseHeaders } from "./http-common.js";
-import { assertGatewayHttpRequestCurrent } from "./http-request-authority.js";
+import { sendInvalidRequest, sendJson, setSseHeaders } from "./http-common.js";
 import { rejectDisabledGatewayUpload } from "./http-upload-policy.js";
 import {
   authorizeOpenAiCompatibleHttpSession,
@@ -52,6 +51,7 @@ import { resolveOpenAiChatCompletionsLimits } from "./openai-compatible-input-li
 import { extractImageUrls, resolveImagesForRequest } from "./openai-http-images.js";
 import { applyToolChoice, resolveChatToolChoice } from "./openai-tool-choice.js";
 import { authorizeGatewaySessionCreation } from "./operator-role-policy.js";
+import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 import { areGatewayUploadsEnabled, GATEWAY_UPLOADS_DISABLED_MESSAGE } from "./upload-policy.js";
 
 const OpenAiChatCompletionRequestSchema = z.object({
@@ -159,7 +159,6 @@ function writeAssistantToolCallsIncrementalChunks(
       ],
     });
 
-    // Empty arguments still produce a delta after the tool identity frame.
     let start = 0;
     do {
       const end = avoidTrailingHighSurrogateBreak(
@@ -308,8 +307,6 @@ function buildAgentPrompt(
       normalizedRole === "assistant" ? extractAssistantToolCalls(msg.tool_calls) : [];
     const assistantToolCallsSummary = assistantToolCalls.map(renderConversationToolCall).join("\n");
 
-    // Keep the image-only placeholder scoped to the active user turn so we don't
-    // mention historical image-only turns whose bytes are intentionally not replayed.
     const baseMessageContent =
       normalizedRole === "user" &&
       !content &&
@@ -322,7 +319,6 @@ function buildAgentPrompt(
       .join("\n");
     const name = normalizeOptionalString(msg.name) ?? "";
     const toolCallId = normalizeOptionalString(msg.tool_call_id) ?? "";
-    // Empty output completes a named call; absent or malformed content does not.
     const isToolResult =
       normalizedRole === "tool" &&
       Boolean(role === "function" ? name : toolCallId) &&
@@ -376,7 +372,7 @@ export async function handleOpenAiHttpRequest(
   if (!handled) {
     return handled !== false;
   }
-  const { payload, abortController, senderIsOwner } = handled;
+  const { payload, abortController } = handled;
   const hasMedia = (payload.messages ?? []).some((message) => {
     const content = asOptionalObjectRecord(message)?.content;
     return (
@@ -449,9 +445,11 @@ export async function handleOpenAiHttpRequest(
   }
   const creationAuth = authorizeGatewaySessionCreation({
     cfg: getRuntimeConfig(),
-    ...(handled.requestAuth.operatorRoleActor
-      ? { actor: handled.requestAuth.operatorRoleActor }
-      : { profileId: handled.requestAuth.authenticatedUserProfile?.profileId }),
+    client: createSyntheticPluginRuntimeClient({
+      authenticatedUserProfile: handled.requestAuth.authenticatedUserProfile,
+      operatorRoleActor: handled.requestAuth.operatorRoleActor,
+      openclawIdPrincipal: handled.requestAuth.openclawIdPrincipal,
+    }),
     agentId,
   });
   if (creationAuth) {
@@ -464,7 +462,7 @@ export async function handleOpenAiHttpRequest(
     agentId,
     sessionKey,
     requestAuth: handled.requestAuth,
-    senderIsOwner,
+    senderIsOwner: handled.grant.owner,
   });
   if (!sessionAuth.allowed) {
     sendJson(res, 403, { error: { message: sessionAuth.message, type: "forbidden" } });
@@ -491,13 +489,11 @@ export async function handleOpenAiHttpRequest(
   }
   let images: ImageContent[];
   try {
-    assertGatewayHttpRequestCurrent(handled.requestAuth);
     images = await resolveImagesForRequest(
       activeTurnContext,
       limits,
       abortController.signal,
       () => {
-        assertGatewayHttpRequestCurrent(handled.requestAuth);
         if (hasMedia && !areGatewayUploadsEnabled(getRuntimeConfig())) {
           throw new Error(GATEWAY_UPLOADS_DISABLED_MESSAGE);
         }
@@ -505,10 +501,6 @@ export async function handleOpenAiHttpRequest(
     );
   } catch (err) {
     if (abortController.signal.aborted) {
-      return true;
-    }
-    if (handled.requestAuth.hasCurrentClientAuthority?.() === false) {
-      sendUnauthorized(res);
       return true;
     }
     if (rejectDisabledGatewayUpload(res, hasMedia)) {
@@ -519,7 +511,6 @@ export async function handleOpenAiHttpRequest(
     return true;
   }
 
-  // Preparation can yield across a runtime policy publication, including the last image.
   if (rejectDisabledGatewayUpload(res, hasMedia)) {
     return true;
   }
@@ -541,10 +532,10 @@ export async function handleOpenAiHttpRequest(
       images,
       clientTools: toolChoice.tools,
       modelOverride,
-      sessionKey,
+      agentId,
+      sessionKey: sessionAuth.sessionKey,
       runId,
       messageChannel,
-      senderIsOwner,
       requestAuth: handled.requestAuth,
       operatorScopes: handled.operatorScopes,
       abortSignal: abortController.signal,

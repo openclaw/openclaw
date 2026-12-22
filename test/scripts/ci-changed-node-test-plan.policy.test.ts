@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -15,6 +15,32 @@ import {
 } from "./ci-changed-node-test-plan.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+it("selects smoke for the runtime transfer and its admission owners", () => {
+  const source = readFileSync("scripts/ci-qa-runtime.mts", "utf8");
+  const dependencies = [...source.matchAll(/from ["'](\.\/[^"']+)["']/gu)].flatMap((match) =>
+    match[1] ? [path.posix.join("scripts", match[1])] : [],
+  );
+  for (const file of [
+    "scripts/ci-qa-runtime.mts",
+    "scripts/lib/bundled-plugin-paths.mjs",
+    "scripts/lib/bundled-plugin-source-utils.mts",
+    "scripts/lib/dist-artifact-lock.mts",
+    "scripts/lib/javascript-statements.mjs",
+    "scripts/lib/managed-child-process.mts",
+    "scripts/lib/optional-bundled-clusters.mjs",
+    "scripts/lib/record-shared.mjs",
+    "scripts/lib/repo-root.mjs",
+    "scripts/lib/root-package-bundled-plugin-excludes.mjs",
+    "scripts/run-node-watch-paths.mts",
+    "scripts/runtime-postbuild-shared.mjs",
+    "src/shared/non-packaged-plugin-dirs.ts",
+    ...dependencies,
+  ]) {
+    expect(affectsQa([file]), file).toBe(true);
+    expect(affectsQa([file], { skipExtensionTests: true }), file).toBe(true);
+  }
+});
 function expectImpact(select: (paths: string[]) => boolean, expected: boolean, paths: string[]) {
   for (const file of paths) {
     expect(select([file]), file).toBe(expected);
@@ -66,6 +92,25 @@ it("classifies build-artifact and QA smoke impact by changed surface", () => {
   expectImpact(affectsQa, false, ["extensions/discord/src/index.ts"]);
 });
 
+it("skips only extension test files for ordinary PR smoke selection", () => {
+  const extensionTests = [
+    "extensions/telegram/src/monitor.polling-stop.test.ts",
+    "extensions/matrix/src/matrix/monitor/auto-join.test.ts",
+    "extensions/qa-lab/src/codex-native-hook-pressure.e2e.test.ts",
+  ];
+  const select = (paths: string[]) => affectsQa(paths, { skipExtensionTests: true });
+  expectImpact(affectsQa, true, extensionTests);
+  expectImpact(select, false, extensionTests);
+  expect(select(extensionTests)).toBe(false);
+  expect(select([...extensionTests, "extensions/telegram/src/monitor.ts"])).toBe(true);
+  expectImpact(select, true, [
+    "extensions/qa-lab/src/ci-smoke-plan.test-support.ts",
+    "qa/example.test.ts",
+    ".github/actions/setup-node-env/action.yml",
+    "scripts/lib/ci-qa-smoke-scope.mts",
+  ]);
+});
+
 it("keeps the built native-host proof selected when its test changes", () => {
   const changedPath = "extensions/browser/src/browser/extension-install.native-host.e2e.test.ts";
   expect(affectsBuild([changedPath])).toBe(true);
@@ -86,6 +131,10 @@ it.each([
   [
     ["src/foo.ts", "scripts/run-vitest.mts", "scripts/run-vitest.mjs"],
     "global execution or resolution input: scripts/run-vitest.mts",
+  ],
+  [
+    ["scripts/lib/vitest-node-args.mts"],
+    "global execution or resolution input: scripts/lib/vitest-node-args.mts",
   ],
   [null, "missing changed paths"],
 ] satisfies [string[] | null, string][])(

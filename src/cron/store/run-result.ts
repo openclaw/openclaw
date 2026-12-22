@@ -11,7 +11,6 @@ import type { CronEvent, CronJob } from "../types.js";
 import type { CronRunHistoryWrite } from "./run-history.types.js";
 import type { CronRunFinalizationOutcome } from "./runtime-worker.types.js";
 
-/** The persisted terminal fact and the published event describe the same result. */
 export function cronRunResultEvent(
   job: CronJob,
   result: Omit<CronRunFinalizationOutcome, "errorReason">,
@@ -24,18 +23,28 @@ export function cronRunResultEvent(
     status: quiet ? "skipped" : result.status,
     completionStatus: quiet ? "failed" : result.completionStatus,
     error: quiet ? "queued manual run skipped: trigger condition not met" : result.error,
-    summary: quiet ? undefined : result.summary,
+    summary: quiet
+      ? undefined
+      : result.job.state.restartResume
+        ? ["Resumed after restart.", result.summary].filter(Boolean).join("\n")
+        : result.summary,
     result: quiet ? undefined : result.result,
     diagnostics: result.diagnostics,
+    ...(result.status === "error" && result.agentTerminal
+      ? { agentTerminal: result.agentTerminal }
+      : {}),
     delivered: result.deliveryState.delivered,
     deliveryStatus: result.deliveryState.status,
     deliveryError: result.deliveryState.error,
     deliverySuppressionReason: result.deliveryState.deliverySuppressionReason,
-    failureNotificationDelivery: failureNotificationDeliveryFromJobState(job),
+    failureNotificationDelivery:
+      job.state.lastFailureNotificationId !== result.job.state.lastFailureNotificationId
+        ? failureNotificationDeliveryFromJobState(job)
+        : undefined,
     delivery: result.delivery,
     sessionId: result.sessionId,
     sessionKey: result.sessionKey,
-    runId: result.request?.runId,
+    runId: result.request?.runId ?? result.taskRunId,
     runAtMs: result.startedAt,
     durationMs: Math.max(0, result.endedAt - result.startedAt),
     nextRunAtMs: job.state.nextRunAtMs,

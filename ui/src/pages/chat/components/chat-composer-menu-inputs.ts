@@ -1,40 +1,27 @@
-import type { ToolsEffectiveEntry, ToolsEffectiveResult } from "../../../api/types.ts";
-import { formatUiExternalText } from "../../../lib/format-error.ts";
+import {
+  mcpDiscoveryNotice,
+  toolsForServer,
+  type McpToolEntry,
+} from "../../../lib/config/mcp-server-status.ts";
 import { i18nRevision } from "../../../lib/reactive/i18n.ts";
 import { readOwnEntry } from "../../../lib/sessions/tool-overrides.ts";
 import type { ChatComposerPlusMenuView } from "../composer-capability-types.ts";
 import type { ChatComposerPlusMenuContentProps } from "./chat-composer-plus-menu.types.ts";
 
-type McpToolEntry = ToolsEffectiveEntry & { mcpServer: string; mcpToolName: string };
-export const toolsForServer = (
-  result: ToolsEffectiveResult | null,
-  serverName: string,
-): McpToolEntry[] =>
-  (result?.groups ?? [])
-    .flatMap((group) => group.tools)
-    .filter(
-      (tool): tool is McpToolEntry =>
-        tool.source === "mcp" && tool.mcpServer === serverName && Boolean(tool.mcpToolName),
-    );
-const MCP_DISCOVERY_NOTICE_IDS = new Set([
-  "mcp-not-yet-connected",
-  "mcp-not-yet-listed",
-  "mcp-stale-catalog",
-]);
-export function mcpDiscoveryNotice(
-  result: ToolsEffectiveResult | null,
-  serverName: string,
-): string | undefined {
-  const notice = result?.notices?.find(
-    (entry) => MCP_DISCOVERY_NOTICE_IDS.has(entry.id) && entry.servers?.includes(serverName),
-  );
-  return notice ? formatUiExternalText(notice.message) || undefined : undefined;
-}
+export { mcpDiscoveryNotice, toolsForServer };
 
-export function labelsForMcpTools(tools: readonly McpToolEntry[]): ReadonlyMap<string, string> {
+export function labelsForMcpTools(
+  tools: readonly McpToolEntry[],
+  savedNames: readonly string[] = [],
+): ReadonlyMap<string, string> {
   const labels = new Map<string, string>(
     tools.map((tool) => [tool.mcpToolName, tool.label?.trim() || tool.mcpToolName]),
   );
+  for (const name of savedNames) {
+    if (!labels.has(name)) {
+      labels.set(name, name);
+    }
+  }
   let changed: boolean;
   do {
     changed = false;
@@ -42,7 +29,6 @@ export function labelsForMcpTools(tools: readonly McpToolEntry[]): ReadonlyMap<s
     for (const label of labels.values()) {
       counts.set(label, (counts.get(label) ?? 0) + 1);
     }
-    // A raw fallback can collide with another friendly label, so resolve that chain too.
     for (const [name, label] of labels) {
       if (label !== name && (counts.get(label) ?? 0) > 1) {
         labels.set(name, name);
@@ -62,7 +48,6 @@ export const isToolDenied = (
       false)
     : tool.deniedBySession === true;
 
-/** Snapshot rendered values, not mutable DTO identities or action callbacks. */
 export function menuRenderInputs(
   menu: ChatComposerPlusMenuContentProps,
   view: ChatComposerPlusMenuView,

@@ -4,10 +4,18 @@ import {
   assertMemoryAudienceCurrent,
   assertMemoryAudienceSession,
 } from "../plugins/memory-audience.js";
+import { readSessionForkSource } from "../sessions/input-provenance.js";
 import { normalizeDeliveryContext } from "../utils/delivery-context.shared.js";
+import { readWebchatMcpRequester } from "./agent-bundle-mcp-webchat-requester.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "./agent-scope.js";
+import { hasLanceDbImportSource } from "./knowledge-memory-scribe.js";
+import { isMemoryScribeSelection } from "./knowledge-scribe-scope.js";
 import { modelKey } from "./model-ref-shared.js";
-import type { OpenClawToolsOptions } from "./openclaw-tools.types.js";
+import type { OpenClawToolsOptions, OpenClawToolsWithListing } from "./openclaw-tools.types.js";
+import {
+  captureUserMessageExcerptResolver,
+  selectLatestAuthorMessages,
+} from "./tools/user-message-excerpt.js";
 import { resolveWorkspaceRoot } from "./workspace-dir.js";
 
 export type OpenClawPluginToolOptions = Pick<
@@ -38,10 +46,12 @@ export type OpenClawPluginToolOptions = Pick<
   | "senderIsOwner"
   | "memoryAudience"
   | "memoryFlush"
+  | "getCurrentUserMessages"
   | "conversationReadOrigin"
   | "requesterAgentIdOverride"
   | "sessionId"
   | "conversationRecall"
+  | "skillLibraryAuthoring"
   | "oneShotCliRun"
   | "sandboxBrowserBridgeUrl"
   | "allowHostBrowserControl"
@@ -53,8 +63,26 @@ export type OpenClawPluginToolOptions = Pick<
   | "sandbox"
   | "abortSignal"
   | "pluginExecutionSkillsSnapshot"
+  | "resolveSessionExec"
   | "pluginExecutionAuthority"
-> & { activeProjectKeys?: readonly string[]; approvalReviewerDeviceId?: string };
+> & {
+  pluginToolSandbox?: {
+    context: NonNullable<OpenClawToolsOptions["sandbox"]>;
+    pluginId: string;
+    toolName: string;
+  };
+  recordedInputProvenance?: OpenClawToolsOptions["inputProvenance"];
+  activeProjectKeys?: readonly string[];
+  approvalReviewerDeviceId?: string;
+  runtimePluginToolOwnerId?: string;
+};
+
+export type ToolFactoryOptions = OpenClawToolsOptions &
+  Pick<OpenClawPluginToolOptions, "recordedInputProvenance" | "pluginToolSandbox"> & {
+    existingToolNames?: ReadonlySet<string>;
+  };
+
+export type ListedFactoryOptions = ToolFactoryOptions & OpenClawToolsWithListing;
 
 export function resolveOpenClawPluginToolInputs(params: {
   options?: OpenClawPluginToolOptions;
@@ -67,6 +95,31 @@ export function resolveOpenClawPluginToolInputs(params: {
   if (options?.memoryAudience) {
     assertMemoryAudienceSession(options.memoryAudience, sessionKey);
   }
+  const scribe = options?.toolBindings?.knowledge_scribe;
+  const audience = options?.memoryAudience;
+  const config = resolvedConfig ?? options?.config ?? {};
+  const selected = isMemoryScribeSelection(scribe) && scribe.sources.includes("lancedb");
+  const canRead =
+    audience?.kind === "owner-private" &&
+    !options?.sandboxed &&
+    !options?.sandbox?.enabled &&
+    !options?.pluginToolSandbox;
+  const toolBindings = selected
+    ? {
+        ...options?.toolBindings,
+        knowledge_memory_import_expects_lancedb: hasLanceDbImportSource(config),
+        ...(canRead
+          ? {
+              knowledge_memory_import_lancedb: {
+                read: async (cursor?: string, signal?: AbortSignal) => {
+                  const { readLanceDbImportPage } = await import("./knowledge-memory-import.js");
+                  return readLanceDbImportPage(config, audience.agentId, cursor, signal);
+                },
+              },
+            }
+          : {}),
+      }
+    : options?.toolBindings;
   const { sessionAgentId } = resolveSessionAgentIds({
     sessionKey,
     config: resolvedConfig,
@@ -87,8 +140,6 @@ export function resolveOpenClawPluginToolInputs(params: {
           ...(modelProvider && modelId ? { modelRef: modelKey(modelProvider, modelId) } : {}),
         }
       : undefined;
-  // Delivery context is normalized once here so plugin tools receive the same
-  // channel/account/thread shape as gateway-delivered agent tools.
   const deliveryContext = normalizeDeliveryContext({
     channel: options?.agentChannel,
     to: options?.agentTo ?? options?.currentMessagingTarget ?? options?.currentChannelId,
@@ -96,6 +147,8 @@ export function resolveOpenClawPluginToolInputs(params: {
     threadId: options?.agentThreadId,
   });
 
+  const getCurrentUserMessages = options?.getCurrentUserMessages;
+  const forkSource = readSessionForkSource(options?.inputProvenance);
   return {
     context: {
       config: options?.config,
@@ -109,13 +162,23 @@ export function resolveOpenClawPluginToolInputs(params: {
       sessionKey,
       sessionId: options?.sessionId,
       runId: options?.runId,
-      inputProvenance: options?.inputProvenance,
+      inputProvenance: options?.inputProvenance ?? options?.recordedInputProvenance,
+      ...(forkSource
+        ? {
+            backgroundRun: {
+              sourceSessionKey: forkSource,
+              ...(options?.runtimePluginToolOwnerId
+                ? { ownerPluginId: options.runtimePluginToolOwnerId }
+                : {}),
+            },
+          }
+        : {}),
       approvalReviewerDeviceIds: options?.approvalReviewerDeviceIds
         ? [...options.approvalReviewerDeviceIds]
         : options?.approvalReviewerDeviceId
           ? [options.approvalReviewerDeviceId]
           : undefined,
-      toolBindings: options?.toolBindings,
+      toolBindings,
       activeProjectKeys: options?.activeProjectKeys,
       conversationRecall: options?.conversationRecall,
       activeModel,
@@ -134,9 +197,17 @@ export function resolveOpenClawPluginToolInputs(params: {
       deliveryContext,
       nativeChannelId: options?.nativeChannelId,
       requesterSenderId: options?.requesterSenderId ?? undefined,
+      requesterProfile: readWebchatMcpRequester({ sessionKey })?.initiatingProfile,
       senderIsOwner: options?.senderIsOwner,
       memoryAudience: options?.memoryAudience,
-      memoryFlush: options?.memoryFlush,
+      memoryFlush: options?.memoryFlush && { flushId: options.memoryFlush.flushId },
+      resolveUserMessageExcerpt: options?.memoryFlush
+        ? options.memoryFlush.resolveUserMessageExcerpt
+        : getCurrentUserMessages &&
+          ((excerpt: string) =>
+            captureUserMessageExcerptResolver(selectLatestAuthorMessages(getCurrentUserMessages()))(
+              excerpt,
+            )),
       assertMemoryAudienceCurrent: options?.memoryAudience
         ? () => assertMemoryAudienceCurrent(options.memoryAudience!)
         : undefined,

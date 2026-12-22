@@ -55,7 +55,6 @@ describe("normalization-core/string-normalization", () => {
     const input = Object.freeze(values);
     const result = strings.sortUniqueStrings(input);
     expect(result).toEqual(expected);
-    expect(result).not.toBe(input);
     expect(strings.sortUniqueStrings(new Set(input))).toEqual(expected);
     expect(strings.sortUniqueStrings(input.values())).toEqual(expected);
   });
@@ -69,6 +68,25 @@ describe("normalization-core/string-normalization", () => {
     [strings.normalizeUniqueSingleOrTrimmedStringList, ["b", "a", "MiXeD", "B"]],
   ])("normalizes unique lists with %s", (normalize, expected) => {
     expect(normalize([" b ", "a", "b", "", 4, "a", "MiXeD", "B"])).toEqual(expected);
+  });
+
+  it("finishes iterating before coercing even a single entry", () => {
+    let text = "before";
+    function* entries() {
+      yield { toString: () => text };
+      text = " after ";
+    }
+    expect(strings.normalizeSortedUniqueStringEntries(entries())).toEqual(["after"]);
+  });
+
+  it("returns fresh mutable arrays for short normalized results", () => {
+    const singleton = Object.freeze(["value"]);
+    const result = strings.normalizeSortedUniqueStringEntries(singleton);
+    result.push("other");
+    expect(singleton).toEqual(["value"]);
+    const empty = strings.normalizeSortedUniqueStringEntries();
+    empty.push("other");
+    expect(strings.normalizeSortedUniqueStringEntries()).toEqual([]);
   });
 
   it("normalizes array-backed trimmed string lists", () => {

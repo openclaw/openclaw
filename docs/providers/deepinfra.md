@@ -6,149 +6,73 @@ read_when:
 title: "DeepInfra"
 ---
 
-DeepInfra routes requests to popular open source and frontier models behind a
-single OpenAI-compatible endpoint and API key. Most OpenAI SDKs work against
-it by switching the base URL.
+[DeepInfra](https://deepinfra.com/) serves open source and frontier models
+behind one OpenAI-compatible endpoint and API key. Follow
+[OpenAI-compatible providers](/providers/openai-compatible) for install, auth,
+and config; DeepInfra-specific values are below.
 
-## Install plugin
+| Property        | Value                                                   |
+| --------------- | ------------------------------------------------------- |
+| Provider id     | `deepinfra`                                             |
+| Package         | `@openclaw/deepinfra-provider`                          |
+| Auth env var    | `DEEPINFRA_API_KEY` (Dashboard / Keys on deepinfra.com) |
+| Onboarding flag | `--auth-choice deepinfra-api-key`                       |
+| Direct CLI flag | `--deepinfra-api-key <key>`                             |
+| API             | OpenAI-compatible                                       |
+| Base URL        | `https://api.deepinfra.com/v1/openai`                   |
+| Default model   | `deepinfra/deepseek-ai/DeepSeek-V4-Flash`               |
 
-```bash
-openclaw plugins install @openclaw/deepinfra-provider
-```
+## Surfaces
 
-Installation applies to a running Gateway automatically; otherwise it takes effect
-on the next startup. See [Apply changes and inspect](/plugins/manage-plugins#apply-changes-and-inspect).
+| Surface                  | Default model                      | OpenClaw config/tool                                  |
+| ------------------------ | ---------------------------------- | ----------------------------------------------------- |
+| Chat / model provider    | `deepseek-ai/DeepSeek-V4-Flash`    | `agents.defaults.model`                               |
+| Image generation/editing | `black-forest-labs/FLUX-1-schnell` | `image_generate`, `agents.defaults.mediaModels.image` |
+| Media understanding      | `moonshotai/Kimi-K2.6` for images  | inbound image understanding                           |
+| Speech-to-text           | `openai/whisper-large-v3-turbo`    | inbound audio transcription                           |
+| Text-to-speech           | `hexgrad/Kokoro-82M`               | `tts.provider: "deepinfra"`                           |
+| Video generation         | `Pixverse/Pixverse-T2V`            | `video_generate`, `agents.defaults.mediaModels.video` |
+| Memory embeddings        | `BAAI/bge-m3`                      | `memory.search.provider: "deepinfra"`                 |
 
-## Get an API key
+With `DEEPINFRA_API_KEY` set, the chat, image, and video lists refresh from DeepInfra
+(cached five minutes). The defaults above do not change. Reranking, classification, and
+object detection models are not supported.
 
-1. Sign in at [deepinfra.com](https://deepinfra.com/)
-2. Go to Dashboard / Keys and generate a key, or use the auto-created one
+If video generation fails because `baseUrl` targets `/v1/inference`, or your config still has
+`nativeBaseUrl`, run `openclaw doctor --fix`. For a custom endpoint, set an OpenAI-compatible `baseUrl` yourself.
 
-## CLI setup
+## Models
 
-```bash
-openclaw onboard --deepinfra-api-key <key>
-```
+Any model on deepinfra.com works as `deepinfra/<provider>/<model>`, for example
+`deepinfra/deepseek-ai/DeepSeek-V4-Pro`, `deepinfra/zai-org/GLM-5.2`,
+`deepinfra/moonshotai/Kimi-K2.6`,
+`deepinfra/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B`,
+`deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B`, or
+`deepinfra/Qwen/Qwen3-Max`. Use `/models deepinfra` or
+`openclaw models list --provider deepinfra` for the current list.
 
-Or set the environment variable:
+Without credentials, OpenClaw shows its bundled list. If a refresh fails, the last
+list stays.
 
-```bash
-export DEEPINFRA_API_KEY="<your-deepinfra-api-key>" # pragma: allowlist secret
-```
+## Thinking
 
-## Config snippet
-
-```json5
-{
-  env: { vars: { DEEPINFRA_API_KEY: "<your-deepinfra-api-key>" } }, // pragma: allowlist secret
-  agents: {
-    defaults: {
-      model: { primary: "deepinfra/deepseek-ai/DeepSeek-V4-Flash" },
-    },
-  },
-}
-```
-
-## Supported surfaces
-
-Chat, image generation, and video generation refresh their model catalogs
-live from `https://api.deepinfra.com/v1/openai/models?sort_by=openclaw&filter=with_meta`
-once `DEEPINFRA_API_KEY` is configured. Live discovery expands the list of
-selectable models; the default model per surface stays the static value
-below. Other surfaces use static catalogs until they move onto the same
-live catalog.
-
-| Surface                  | Default model                                                                  | OpenClaw config/tool                                  |
-| ------------------------ | ------------------------------------------------------------------------------ | ----------------------------------------------------- |
-| Chat / model provider    | `deepseek-ai/DeepSeek-V4-Flash` (live catalog adds more chat models)           | `agents.defaults.model`                               |
-| Image generation/editing | `black-forest-labs/FLUX-1-schnell` (live catalog adds more `image-gen` models) | `image_generate`, `agents.defaults.mediaModels.image` |
-| Media understanding      | `moonshotai/Kimi-K2.6` for images                                              | inbound image understanding                           |
-| Speech-to-text           | `openai/whisper-large-v3-turbo`                                                | inbound audio transcription                           |
-| Text-to-speech           | `hexgrad/Kokoro-82M`                                                           | `tts.provider: "deepinfra"`                           |
-| Video generation         | `Pixverse/Pixverse-T2V` (live catalog adds more `video-gen` models)            | `video_generate`, `agents.defaults.mediaModels.video` |
-| Memory embeddings        | `BAAI/bge-m3`                                                                  | `memory.search.provider: "deepinfra"`                 |
-
-DeepInfra also exposes reranking, classification, object-detection, and other
-native model types. OpenClaw has no provider contract for those categories
-yet, so this plugin does not register them.
-
-## Available models
-
-OpenClaw discovers DeepInfra models dynamically once a key is configured. Use
-`/models deepinfra` or `openclaw models list --provider deepinfra` to see the
-current list.
-
-Any model on [deepinfra.com](https://deepinfra.com/) works with the
-`deepinfra/` prefix:
-
-```text
-deepinfra/deepseek-ai/DeepSeek-V4-Flash
-deepinfra/deepseek-ai/DeepSeek-V4-Pro
-deepinfra/zai-org/GLM-5.2
-deepinfra/moonshotai/Kimi-K2.6
-deepinfra/nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B
-deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B
-...and many more
-```
+For `deepinfra/nvidia/NVIDIA-Nemotron-3.5-Super-VL`, `/think off` turns
+[reasoning off](https://docs.deepinfra.com/chat/reasoning). Not every
+model supports that.
 
 ## Prompt caching
 
-For the native `https://api.deepinfra.com/v1/openai` endpoint, OpenClaw sends a
-stable `prompt_cache_key` for related requests to improve automatic prefix cache
-reuse. An explicit request cache key takes precedence over the session ID.
-Setting `cacheRetention: "none"` suppresses this routing hint; it does not disable
-DeepInfra's automatic cache. Custom endpoints retain their configured behavior.
-OpenClaw does not enable paid cache retention automatically. See
+DeepInfra caches prompts automatically, and OpenClaw sends a hint to improve reuse.
+`cacheRetention: "none"` stops the hint but not the cache. OpenClaw does not enable
+paid cache retention. See
 [DeepInfra prompt caching](https://docs.deepinfra.com/chat/prompt-caching).
 
 ## Price estimates
 
-Chat discovery keeps model membership, order, tags, and limits from DeepInfra's
-agent projection. Prices come separately from the anonymous native
-[`/models/list`](https://docs.deepinfra.com/api-reference/models/models-list)
-catalog. The plugin converts cents per token to USD per million tokens, applies
-the advertised numeric discount once, and uses the native cached-input ratio.
-Both requests share the existing five-minute live-catalog cache and run
-concurrently only for configured chat discovery. Image and video discovery do
-not request chat prices.
+Chat price estimates come from DeepInfra's public model list. Costs you configure win.
 
-Schedules qualified by pricing prose, a nonempty pricing table, or a scheduled
-discount expiry remain unknown; OpenClaw does not guess context tiers or parse
-promotion dates. A declared generic cache-write rate also remains unsupported
-because its numeric semantics are not documented. Explicit 5-minute/1-hour
-retention and priority/flex rates are separate contracts and are not included in
-standard estimates. See DeepInfra's [prompt caching](https://docs.deepinfra.com/chat/prompt-caching)
-and [cache retention](https://docs.deepinfra.com/chat/prompt-cache-retention) docs.
-
-Missing or unsupported individual price schedules use the required runtime
-zero-cost placeholder, which means unknown, not verified free billing. A failed
-metadata or native pricing request marks chat discovery unavailable and retains
-the last successful catalog for the same provider configuration and credentials.
-A successful empty model response clears discovered chat models even when pricing
-is unavailable. Live discovery
-does not append bundled models absent from the response. Without credentials,
-the bundled catalog remains available without fetching. Explicitly configured
-models and costs remain authoritative; onboarding does not pin provider prices.
-
-The plugin's public `buildDeepInfraProvider` API keeps its advisory default:
-it retains bundled choices and uses unknown price estimates when discovery fails.
-OpenClaw's registered catalog hook explicitly selects `discoveryMode: "strict"`
-so failed or empty acquisitions reach the shared publication owner unchanged.
-
-Hosted publication uses the same native parser. It preserves metadata without
-cost for unsupported or absent schedules, retains declared zero prices, and
-leaves the previous hosted catalog intact if the native feed fails validation.
-These updates follow the shared
-[hosted catalog publication lifecycle](/concepts/models#hosted-catalog-updates).
-
-## Notes
-
-- Model refs are `deepinfra/<provider>/<model>` (for example `deepinfra/Qwen/Qwen3-Max`).
-- Default chat model: `deepinfra/deepseek-ai/DeepSeek-V4-Flash`
-- Base URL: `https://api.deepinfra.com/v1/openai`
-- Video generation uses the OpenAI-compatible async endpoint `https://api.deepinfra.com/v1/openai/videos` (submit, then poll). A configured `baseUrl` is honored. `openclaw doctor --fix` migrates legacy `nativeBaseUrl` or `/v1/inference` values on `api.deepinfra.com` to `baseUrl` automatically; custom native endpoints are retired with a doctor notice and need a manually configured OpenAI-compatible `baseUrl`. Video generation fails with an actionable error (before sending any request) while `baseUrl` still targets the retired `/v1/inference` surface.
-
-## Related
-
-- [Model providers](/concepts/model-providers)
-- [All providers](/providers/index)
+- A zero cost means unknown, not free.
+- Not estimated: conditional pricing, cache-write rates,
+  [cache retention](https://docs.deepinfra.com/chat/prompt-cache-retention), and
+  priority or flex rates.
+- Image and video models have no price estimate.

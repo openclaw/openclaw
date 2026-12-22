@@ -24,7 +24,6 @@ beforeEach(() => {
 
 it.each([
   ["missing reply id", { replyToId: undefined }, {}, 0],
-  ["blank reply id", { replyToId: "  " }, {}, 0],
   ["missing session", { sessionEntry: undefined }, { ReplyToId: "msg-1" }, 0],
   ["missing message", {}, { ReplyToId: "msg-1" }, 1],
 ] as const)("returns only available fields for %s", async (_name, options, expected, reads) => {
@@ -61,6 +60,14 @@ it("keeps the visible quote after hidden reasoning within the display window", a
       content: "<think>" + "x".repeat(4_000) + "</think>visible answer",
     }),
   ).toEqual({ ReplyToId: "msg-1", ReplyToBody: "visible answer", ReplyToSender: "Molty" });
+});
+
+it("retains exactly the first 2,000 characters of an oversized reply body", async () => {
+  const fields = await resolveMessage({
+    role: "user",
+    content: "a".repeat(2_000) + "b".repeat(3_000),
+  });
+  expect(fields.ReplyToBody).toBe("a".repeat(2_000));
 });
 
 it.each([

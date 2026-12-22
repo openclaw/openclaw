@@ -3,11 +3,13 @@ import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { Type } from "typebox";
+import { attachInternalToolResultContentSource } from "../../../packages/agent-core/src/internal-hooks.js";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
 import { createMediaAssistantTextCoercer } from "../../media-understanding/assistant-text.js";
 import { providerSupportsNativePdfDocument } from "../../media-understanding/defaults.js";
+import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
@@ -59,14 +61,13 @@ import {
   prepareToolAuthProfileStore,
 } from "./model-config.helpers.js";
 import { anthropicAnalyzePdf, geminiAnalyzePdf } from "./pdf-native-providers.js";
+import { buildPdfExtractionContext, parsePageRange, resolvePdfInputs } from "./pdf-tool.helpers.js";
 import {
-  buildPdfExtractionContext,
   coercePdfModelConfig,
-  parsePageRange,
-  resolvePdfInputs,
+  type PdfToolActiveModel,
+  resolvePdfModelConfigForTool,
   resolvePdfToolMaxTokens,
-} from "./pdf-tool.helpers.js";
-import { type PdfToolActiveModel, resolvePdfModelConfigForTool } from "./pdf-tool.model-config.js";
+} from "./pdf-tool.model-config.js";
 
 const coercePdfAssistantText = createMediaAssistantTextCoercer("PDF");
 
@@ -108,12 +109,12 @@ export function createPdfTool(options?: {
   agentId?: string;
   agentDir?: string;
   authProfileStore?: AuthProfileStore;
-  authProfileStoreSource?: boolean;
   workspaceDir?: string;
   cwd?: string;
   preparedModelRuntime?: PreparedModelRuntimeSnapshot;
   sandbox?: MediaToolSandbox;
   fsPolicy?: ToolFsPolicy;
+  mediaHostReadAllowed?: boolean;
   activeModel?: PdfToolActiveModel;
 }): AnyAgentTool | null {
   const agentDir = options?.agentDir?.trim();
@@ -128,7 +129,6 @@ export function createPdfTool(options?: {
   const resolveInitialModelConfig = (authStore: AuthProfileStore | undefined) =>
     resolvePdfModelConfigForTool({
       cfg: options?.config,
-      agentDir,
       workspaceDir: options?.workspaceDir,
       authStore,
       activeModel: options?.activeModel,
@@ -178,12 +178,10 @@ export function createPdfTool(options?: {
     const password = typeof record.password === "string" ? record.password : undefined;
 
     let pdfModelConfig = registrationPdfModelConfig;
-    const authProfileStoreSource = options?.authProfileStoreSource;
     if (!pdfModelConfig) {
       const authStore = await prepareToolAuthProfileStore(options);
       signal?.throwIfAborted();
       assertResourcesOpen?.();
-      operatorAuthority?.assertCurrent();
       pdfModelConfig = resolveInitialModelConfig(authStore);
     }
     if (!pdfModelConfig) {
@@ -206,10 +204,9 @@ export function createPdfTool(options?: {
       resolvedInput: string;
       rewrittenFrom?: string;
     }> = [];
+    let loadedRemotePdf = false;
 
     for (const pdfRaw of pdfInputs) {
-      // Stop before starting the next sequential download when the run was
-      // aborted, so a dead run cannot keep pulling remote PDFs.
       signal?.throwIfAborted();
       const trimmed = normalizeMediaReferenceSource(pdfRaw);
       const refInfo = classifyMediaReferenceSource(trimmed, { allowDataUrl: false });
@@ -232,6 +229,7 @@ export function createPdfTool(options?: {
         workspaceDir: options?.workspaceDir,
         cwd: options?.cwd,
         fsPolicy: options?.fsPolicy,
+        mediaHostReadAllowed: options?.mediaHostReadAllowed,
         sandbox: sandboxConfig,
       });
       if (resolvedPath === null) {
@@ -248,9 +246,13 @@ export function createPdfTool(options?: {
           : {
               localRoots,
               ...(options?.workspaceDir ? { workspaceDir: options.workspaceDir } : {}),
-              ...(isHttpUrl ? { readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS } : {}),
+              ...(isHttpUrl
+                ? {
+                    readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                    bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
+                  }
+                : {}),
               ssrfPolicy: remoteMediaSsrfPolicy,
-              // An aborted run must disconnect its in-flight download.
               ...(signal ? { requestInit: { signal } } : {}),
             }),
       });
@@ -264,6 +266,7 @@ export function createPdfTool(options?: {
         resolvedInput: resolvedPath,
         ...(rewrittenFrom ? { rewrittenFrom } : {}),
       });
+      loadedRemotePdf ||= isHttpUrl;
     }
 
     let extractionCache: PdfExtractedContent[] | undefined;
@@ -273,8 +276,6 @@ export function createPdfTool(options?: {
       }
       const extractedAll: PdfExtractedContent[] = [];
       for (const pdf of loadedPdfs) {
-        // Extraction is sequential and can be CPU-heavy. Do not start the next
-        // document after the owning agent run has been cancelled.
         signal?.throwIfAborted();
         const extracted = await extractPdfContent({
           ...(signal ? { signal } : {}),
@@ -292,7 +293,6 @@ export function createPdfTool(options?: {
       return extractionCache;
     };
 
-    // Do not issue a paid PDF-model call for an already-aborted run.
     signal?.throwIfAborted();
     const {
       config: requestedConfig,
@@ -325,7 +325,6 @@ export function createPdfTool(options?: {
           },
           { abortSignal: signal },
         );
-        // The execution owns even a late acquisition before setup can admit cleanup work.
         onAcquired(lease);
         runtimeLease = lease;
         return lease.snapshot;
@@ -341,13 +340,11 @@ export function createPdfTool(options?: {
         : await prepareToolAuthProfileStore({
             agentDir: runtimeAgentDir,
             authProfileStore,
-            authProfileStoreSource,
           });
       signal?.throwIfAborted();
       assertResourcesOpen?.();
       const committedPdfModelConfig = resolvePdfModelConfigForTool({
         cfg: preparedRuntime.config,
-        agentDir: runtimeAgentDir,
         ...(runtimeWorkspaceDir ? { workspaceDir: runtimeWorkspaceDir } : {}),
         authStore: runtimeAuthProfileStore,
         activeModel,
@@ -368,8 +365,8 @@ export function createPdfTool(options?: {
         modelOverride,
         operatorAuthority,
         abortSignal: signal,
-        run: async (provider, modelId) => {
-          let modelForAuthorization: ModelRef | undefined;
+        run: async (provider, modelId, configuredDefault) => {
+          let modelForAuthorization: (ModelRef & { configuredDefault: boolean }) | undefined;
           let modelExecution: ReturnType<typeof bindOperatorModelExecution>;
           let modelSignal = signal;
           const assertModelCurrent = () => {
@@ -390,8 +387,11 @@ export function createPdfTool(options?: {
                 modelForAuthorization.model !== logicalRef?.model
               ) {
                 modelExecution?.release();
-                modelForAuthorization = logicalRef;
-                const execution = bindOperatorModelExecution(operatorAuthority, logicalRef);
+                modelForAuthorization = logicalRef && { ...logicalRef, configuredDefault };
+                const execution = bindOperatorModelExecution(
+                  operatorAuthority,
+                  modelForAuthorization,
+                );
                 modelExecution = execution;
                 if (execution) {
                   onAcquired({
@@ -449,7 +449,6 @@ export function createPdfTool(options?: {
               );
             }
 
-            // Encode only native requests, once across retries, after checking cancellation.
             assertModelCurrent();
             const pdfs = (nativePdfs ??= loadedPdfs.map(({ buffer }) => ({
               base64: buffer.toString("base64"),
@@ -463,6 +462,7 @@ export function createPdfTool(options?: {
                   : undefined;
             if (analyzePdf) {
               const text = await analyzePdf({
+                model,
                 apiKey,
                 modelId,
                 prompt: promptRaw,
@@ -512,8 +512,8 @@ export function createPdfTool(options?: {
             effectiveExtractions,
             explicitSelectionLimit,
             model,
+            loadedRemotePdf,
           );
-          // A run cancelled mid-dispatch must not buy another provider call.
           assertModelCurrent();
           const completion = trackAsyncWork(() =>
             completeWithPreparedSimpleCompletionModel({
@@ -554,7 +554,13 @@ export function createPdfTool(options?: {
       const pdfDetails = buildMediaReferenceDetails(loadedPdfs, "pdf");
 
       const text = [...truncationNotices, result.text].join("\n");
-      return buildTextToolResult({ ...result, text }, { native: result.native, ...pdfDetails });
+      const toolResult = buildTextToolResult(
+        { ...result, text },
+        { native: result.native, ...pdfDetails },
+      );
+      return loadedRemotePdf
+        ? attachInternalToolResultContentSource(toolResult, "network")
+        : toolResult;
     };
     return await (runtimeLease ? runtimeLease.run(analyze) : analyze());
   };
@@ -590,7 +596,6 @@ export function createPdfTool(options?: {
             : operatorAuthority.signal
           : signal;
         capturedOperator.assertInvocationCurrent?.();
-        operatorAuthority?.assertCurrent();
         const suppliedClaim = options?.preparedModelRuntime
           ? acquirePreparedModelRuntimeSnapshotInvocation(options.preparedModelRuntime)
           : undefined;
@@ -606,7 +611,6 @@ export function createPdfTool(options?: {
             },
             () => {
               capturedOperator.assertInvocationCurrent?.();
-              operatorAuthority?.assertCurrent();
               suppliedClaim?.assertOpen();
               executionSignal?.throwIfAborted();
             },

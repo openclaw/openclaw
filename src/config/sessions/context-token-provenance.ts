@@ -36,7 +36,6 @@ function isExactProducerSelection(params: SessionContextSelection): boolean {
   );
 }
 
-/** Returns a persisted effective resolution only for its exact producing selection. */
 function resolveMatchingPersistedResolution(params: SessionContextSelection): number | undefined {
   if (params.entry?.contextTokensSource !== "resolved-v1") {
     return undefined;
@@ -46,7 +45,6 @@ function resolveMatchingPersistedResolution(params: SessionContextSelection): nu
     : undefined;
 }
 
-/** Returns persisted telemetry only when it belongs to the current producing selection. */
 export function resolveTrustedSessionContextTokens(
   params: SessionContextSelection,
 ): number | undefined {
@@ -54,9 +52,6 @@ export function resolveTrustedSessionContextTokens(
   if (contextTokens === undefined) {
     return undefined;
   }
-  // Locked sessions own their native window, including rows created before
-  // context-window provenance was persisted. A known selection mismatch is a
-  // different owner, while missing identity remains a supported legacy state.
   if (params.entry?.modelSelectionLocked === true) {
     const entryProvider = normalizeLowercaseStringOrEmpty(params.entry?.modelProvider);
     const entryModel = normalizeLowercaseStringOrEmpty(params.entry?.model);
@@ -76,7 +71,6 @@ export function resolveTrustedSessionContextTokens(
   return isExactProducerSelection(params) ? contextTokens : undefined;
 }
 
-/** Projects the context window owned by the current session selection. */
 export function resolveProjectedSessionContextTokens(
   params: SessionContextSelection & {
     resolvedContextTokens: number | null | undefined;
@@ -90,10 +84,6 @@ export function resolveProjectedSessionContextTokens(
     resolvedContextTokens === undefined && authoredContextTokens === undefined
       ? resolveMatchingPersistedResolution(params)
       : undefined;
-  // An authored effective cap owns the current selection. Otherwise current
-  // model capacity only constrains telemetry from that exact producer tuple.
-  // When synchronous model resolution is unavailable, preserve the last
-  // matching effective resolution instead of publishing an unknown window.
   const currentContextTokens =
     authoredContextTokens !== undefined
       ? resolvedContextTokens === undefined
@@ -107,7 +97,6 @@ export function resolveProjectedSessionContextTokens(
     : currentContextTokens;
 }
 
-/** Only publish a last-run prompt budget for the current session selection and cap. */
 export function resolveProjectedSessionContextBudgetStatus(params: {
   entry:
     | Pick<SessionEntry, "sessionId" | "contextBudgetStatus" | "liveModelSwitchPending">

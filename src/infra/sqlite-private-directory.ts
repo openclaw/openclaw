@@ -1,10 +1,14 @@
-// Creates private SQLite staging directories without pulling higher-level runtime modules.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { resolveStateDir } from "../config/state-dir.js";
 import { resolveRequiredOsHomeDir } from "./home-dir.js";
 import { markPrivateDirectoryCreationRefused } from "./private-directory-creation.js";
+import {
+  hasSqliteSnapshotCapacityCode,
+  SqliteSnapshotCapacityError,
+} from "./sqlite-snapshot-capacity-error.js";
 import { resolvePreferredOpenClawTmpDir } from "./tmp-openclaw-dir.js";
 import { createPrivateWindowsDirectory } from "./windows-private-directory.js";
 
@@ -21,8 +25,20 @@ export async function createPrivateSqliteDirectory(directoryPath: string): Promi
 export function resolvePrivateSqliteSnapshotStagingRoot(
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  // Shipped update drivers already give their candidate helpers a private TMPDIR.
-  // Keep disposable inspection images there, not beside retained recovery backups.
+  try {
+    return resolveSnapshotStagingRoot(env);
+  } catch (error) {
+    if (error instanceof Error && hasSqliteSnapshotCapacityCode(error)) {
+      throw new SqliteSnapshotCapacityError(
+        `SQLite snapshot staging root is unavailable: ${error.message}; free disk space/quota`,
+        { cause: error },
+      );
+    }
+    throw error;
+  }
+}
+
+function resolveSnapshotStagingRoot(env: NodeJS.ProcessEnv): string {
   const updateTmp = env.OPENCLAW_UPDATE_IN_PROGRESS === "1" ? env.TMPDIR?.trim() : undefined;
   if (updateTmp && path.isAbsolute(updateTmp)) {
     return resolvePreferredOpenClawTmpDir({
@@ -36,10 +52,29 @@ export function resolvePrivateSqliteSnapshotStagingRoot(
   const cacheRoot =
     [env.XDG_CACHE_HOME?.trim(), appData].find((root) => root && path.isAbsolute(root)) ??
     path.join(resolveRequiredOsHomeDir(env), platformRoot);
-  return resolvePreferredOpenClawTmpDir({
+  const stateDir = resolveStateDir(env);
+  const installation = createHash("sha256").update(stateDir).digest("hex").slice(0, 24);
+  fsSync.mkdirSync(cacheRoot, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
+  const admittedRoot = resolvePreferredOpenClawTmpDir({
     preferredDir: path.join(cacheRoot, "openclaw"),
     tmpdir: () => cacheRoot,
   });
+  const [enclosing = "", ...inside] = path.relative(admittedRoot, stateDir).split(path.sep);
+  const namespace =
+    inside.length > 0 && /^sqlite-[a-f0-9]{24}$/u.test(enclosing)
+      ? enclosing
+      : `sqlite-${installation}`;
+  const directory = path.join(admittedRoot, namespace);
+  fsSync.mkdirSync(directory, { recursive: true, mode: SQLITE_DIRECTORY_MODE });
+  const stat = fsSync.lstatSync(directory);
+  if (
+    !stat.isDirectory() ||
+    (process.getuid && stat.uid !== process.getuid()) ||
+    (process.platform !== "win32" && (stat.mode & 0o077) !== 0)
+  ) {
+    throw new Error("SQLite snapshot namespace must be a private user-owned directory");
+  }
+  return directory;
 }
 
 export async function createPrivateSqliteTempDirectory(

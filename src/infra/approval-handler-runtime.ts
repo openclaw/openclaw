@@ -132,7 +132,6 @@ export function createChannelApprovalNativeRuntimeAdapter<
   };
 }
 
-/** Adapts a strongly typed channel native approval spec into the erased runtime contract. */
 export function createChannelApprovalNativeRuntimeAdapterAsync<
   TPendingPayload,
   TPreparedTarget,
@@ -280,9 +279,6 @@ type ChannelApprovalHandlerLifecycleSpec<
   onStopped?: () => Promise<void> | void;
 };
 
-/**
- * Adapter contract used by core to run a channel's native approval delivery lifecycle.
- */
 export type ChannelApprovalHandlerAdapter<
   TPendingEntry,
   TPreparedTarget,
@@ -334,7 +330,6 @@ type ChannelApprovalHandlerAdapterAsync<
   };
 };
 
-/** Creates a channel approval handler with synchronous availability callbacks. */
 export function createChannelApprovalHandler<
   TPendingEntry,
   TPreparedTarget,
@@ -353,7 +348,6 @@ export function createChannelApprovalHandler<
   return createChannelApprovalHandlerAsync(adapter);
 }
 
-/** Creates the shared approval handler runtime from channel-specific content and transport hooks. */
 function createChannelApprovalHandlerAsync<
   TPendingEntry,
   TPreparedTarget,
@@ -404,7 +398,6 @@ function createChannelApprovalHandlerAsync<
   });
 }
 
-/** Builds a shared approval handler from a plugin approval capability, or null when unsupported. */
 export async function createChannelApprovalHandlerFromCapability(params: {
   capability?: Pick<
     ChannelApprovalCapability,
@@ -449,8 +442,6 @@ export async function createChannelApprovalHandlerFromCapability(params: {
   const getRequestContext = (request: ApprovalRequest) => {
     let context = requestContexts.get(request.request);
     if (!context) {
-      // Normalization can replace the wrapper; the payload keeps one admitted
-      // config snapshot through selection, delivery, and cleanup.
       context = createContext();
       requestContexts.set(request.request, context);
     }
@@ -499,7 +490,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
           entry,
         });
     }
-    for (const wrapped of active) {
+    for (const [index, wrapped] of active.entries()) {
       try {
         const entryContext = { ...context, entry: wrapped.entry, phase: outcome.phase };
         if (wrapped.binding !== undefined) {
@@ -519,6 +510,7 @@ export async function createChannelApprovalHandlerFromCapability(params: {
               request,
               approvalKind,
               payload: result.payload,
+              remainingEntries: active.slice(index + 1).map((pending) => pending.entry),
             });
             break;
           case "delete":
@@ -602,8 +594,6 @@ export async function createChannelApprovalHandlerFromCapability(params: {
           return null;
         }
         const entryContext = { ...getRequestContext(request), entry, request, approvalKind };
-        // Stop may race delivery or binding. Never bind after stop, and clean up
-        // unbound delivery effects through cancelDelivered rather than unbindPending.
         const binding = stopped
           ? undefined
           : await nativeRuntime.interactions?.bindPending?.({

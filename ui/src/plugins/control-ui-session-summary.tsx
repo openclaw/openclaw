@@ -28,6 +28,7 @@ import { normalizeMessage } from "../lib/chat/message-normalizer.ts";
 import { formatSenderLabel } from "../lib/chat/sender-label.ts";
 import { projectGateway } from "../lib/reactive/application.ts";
 import { projectProgressCard } from "../lib/reactive/domain-keyed.ts";
+import { formatDateTimeMs, formatTimeMs } from "../lib/reactive/format.ts";
 import { registerEnglishCatalog, t } from "../lib/reactive/i18n.ts";
 import { projectSource } from "../lib/reactive/projection.ts";
 import { sessionProgressCardsForGateway } from "../lib/session-progress-cards.ts";
@@ -45,7 +46,7 @@ import "../styles/plugin-session-summary.css";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
 
-export type PluginSessionSummaryProps = {
+type PluginSessionSummaryProps = {
   session: BoardGetParams | null;
   gateway: ApplicationGateway | null;
   presented: boolean;
@@ -64,7 +65,6 @@ type SummaryScope = {
 function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
   const [read, setRead] = createSignal<Promise<ChatHistoryResult | null> | null>(null);
   const history = createMemo(() => read() ?? null);
-  // The stable progress card keeps metadata from the last accepted history read.
   const [metadata, setMetadata] = createStore<{
     sessionInfo: ChatHistoryResult["sessionInfo"];
     known: boolean;
@@ -105,7 +105,6 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
           hasActiveRun={metadata.sessionInfo?.hasActiveRun === true}
           runtime={{
             hasActiveSubagentRun: metadata.sessionInfo?.hasActiveSubagentRun,
-            // Retained history must not retain a stale activity claim while its replacement waits.
             known: latest(() => metadata.known) && Boolean(metadata.sessionInfo),
             connected: true,
             lastRunError: metadata.sessionInfo?.lastRunError,
@@ -125,7 +124,6 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
     });
     const pending = readHistory();
     void setRead(pending);
-    // The coordinator serializes admitted reads; the boundary presents their errors.
     return pending.then(
       () => undefined,
       () => undefined,
@@ -146,7 +144,6 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
       return null;
     }
     if ("kind" in result && result.kind === "reset") {
-      // Retire the wire cursor without discarding metadata from the last successful read.
       cursor = undefined;
       previous = null;
       result = await request();
@@ -188,6 +185,9 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
         return;
       }
       const changed = readSessionChangedEvent(event.payload);
+      if (event.event === "sessions.changed" && changed?.reason === "activity-summary") {
+        return;
+      }
       if (
         changed &&
         current() &&
@@ -220,7 +220,6 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
       if (!selectedText) {
         return [];
       }
-      // Select the visible assistant phase before normalization drops block signatures.
       const preview = normalizeMessage({ role: message.role, content: selectedText });
       const text = preview.content
         .flatMap((block) => (block.type === "text" && block.text ? [block.text] : []))
@@ -320,8 +319,11 @@ function SessionHistory(props: PluginSessionSummaryProps, scope: SummaryScope) {
                     <strong class="plugin-session-summary__role">{message().label}</strong>
                     <Show when={message().time}>
                       {(time) => (
-                        <time datetime={time().toISOString()} title={time().toLocaleString()}>
-                          {time().toLocaleTimeString(undefined, {
+                        <time
+                          datetime={time().toISOString()}
+                          title={formatDateTimeMs(time().getTime())}
+                        >
+                          {formatTimeMs(time().getTime(), {
                             hour: "numeric",
                             minute: "2-digit",
                           })}
@@ -395,7 +397,6 @@ function PluginSessionSummaryContent(props: PluginSessionSummaryProps) {
     const state = projectGateway(current);
     let connection = new AbortController();
     const stop = current.subscribe(() => {
-      // Retire while the owner publishes; Solid may only see the final reconnected snapshot.
       if (current.snapshot.phase !== "connected") {
         connection.abort();
       } else if (connection.signal.aborted) {

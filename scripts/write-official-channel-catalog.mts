@@ -1,4 +1,3 @@
-// Builds the generated official channel catalog from publishable channel plugins.
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -32,7 +31,6 @@ type ChannelDocsSource = "official" | "external" | "bundled" | "built-in";
 type ChannelDocsEntry = { id: string; docsPath: string; source: ChannelDocsSource };
 type CompleteChannelDocsEntry = ChannelDocsEntry & { label: string; summary: string };
 
-/** Generated official channel catalog committed for source and packaged runtime consumers. */
 const OFFICIAL_CHANNEL_CATALOG_SOURCE_RELATIVE_PATH =
   "scripts/lib/official-external-channel-catalog.json";
 const OFFICIAL_CHANNEL_DOCS_INDEX_RELATIVE_PATH = "docs/channels/index.md";
@@ -73,9 +71,7 @@ function readRepositoryPackageJsons(repoRoot: string) {
           ? JSON.parse(fs.readFileSync(pluginManifestPath, "utf8"))
           : undefined,
       });
-    } catch {
-      // Invalid package metadata must not prevent unrelated channels from being generated.
-    }
+    } catch {}
   }
   return packageJsons;
 }
@@ -278,8 +274,6 @@ export function buildOfficialChannelCatalog(params: CatalogParams = {}): {
     }
   }
 
-  // Repository packages deliberately replace same-id external seeds when a
-  // channel moves in tree. Duplicates within either ownership class are errors.
   const entriesByChannelId = new Map(seedEntriesByChannelId);
   for (const [channelId, entry] of repositoryEntriesByChannelId) {
     entriesByChannelId.set(channelId, entry);

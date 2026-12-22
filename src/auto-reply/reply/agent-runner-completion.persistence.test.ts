@@ -158,7 +158,6 @@ it.for(["ready", "late", "abandoned"] as const)(
       await withinTest(started.promise, signal);
       if (timing !== "late") {
         finishModel();
-        // Let the model's promise continuations offer their result before accounting starts.
         await new Promise<void>((resolve) => {
           setImmediate(resolve);
         });
@@ -223,7 +222,6 @@ it.each([
       afterRead() {
         if (armed) {
           armed = false;
-          // Cache-only invalidation does not revoke the unchanged scoped write token.
           for (let index = 0; index < count; index += 1) {
             invalidations += 1;
             invalidate();
@@ -237,6 +235,7 @@ it.each([
     expect(observer.count("session.actor.read")).toBe(stage === "initial" ? 1 : 2);
     expect(observer.count("session.actor.completeTurn")).toBe(1);
     const stored = fixture.read();
+    expect(stored?.archivedAt).toBeUndefined();
     expect(stored).toMatchObject({
       inputTokens: 120,
       outputTokens: 8,
@@ -258,7 +257,6 @@ it.each(["unrelated-error", "writer-replaced"] as const)(
       afterRead() {
         reads += 1;
         if (failure === "unrelated-error") {
-          // Identical text must not turn an unrelated failure into a retry signal.
           throw new Error("Session actor changed before its read could publish");
         }
         if (failure === "writer-replaced" && reads === 1) {
@@ -284,7 +282,6 @@ it.each(["unrelated-error", "writer-replaced"] as const)(
         : "Session actor changed before its read could publish",
     );
     await replacement;
-    // Replacement is rejected at admission before another worker read can execute.
     expect(reads).toBe(1);
     expect(observer.commands).not.toContain("session.actor.completeTurn");
     expect(fixture.read()?.pendingFinalDelivery).toBeUndefined();
@@ -382,3 +379,32 @@ it("rechecks the live reply operation at the final commit boundary", async () =>
   expect(beforeCommit).toHaveBeenCalledOnce();
   expect(fixture.read()).toEqual(before);
 });
+
+it.each(["ordinary", "followup"] as const)(
+  "persists a stale Access repair for the next %s turn",
+  async (lane) => {
+    const fixture = await createFixture();
+    const model = "synthetic-access-model";
+    const entry = await fixture.patch({
+      providerOverride: "openai",
+      modelOverride: model,
+      modelProvider: "openai",
+      model,
+      cyberAccessProgram: "daybreak_blue",
+    });
+    fixture.context.activeSessionEntry = entry;
+    fixture.context.followupRun.run.provider = "openai";
+    fixture.context.followupRun.run.model = model;
+    fixture.context.followupRun.run.cyberAccessProgram = "daybreak_blue";
+    fixture.context.execution.resolved = { provider: "openai", model };
+    if (fixture.turn.session.kind === "session") {
+      fixture.turn.session.publish(entry);
+    }
+    await fixture.account(lane, {
+      model,
+      cyberAccessProgram: "standard",
+      cyberAccessProgramRepair: { previous: "daybreak_blue", program: "standard" },
+    });
+    expect(fixture.read()?.cyberAccessProgram).toBe("standard");
+  },
+);

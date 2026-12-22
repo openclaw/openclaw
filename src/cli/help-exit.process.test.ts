@@ -112,11 +112,8 @@ async function runCliProcess(params: {
     nodeExecutable:
       params.forbidTlsImport || params.failRunMainImport ? resolveTestNodeExecPath() : undefined,
     nodeArgs: [
-      // Prepared entrypoints still load source-checkout plugins; keep the same TSX loader.
       "--import",
       "tsx",
-      // Node runs later sync customization hooks first. Install test guards after
-      // TSX so they own the requested specifier instead of TSX's resolved result.
       ...preloads,
       params.entry ? fileURLToPath(params.entry) : "src/entry.ts",
       ...params.args,
@@ -124,12 +121,6 @@ async function runCliProcess(params: {
     env: {
       ...process.env,
       HOME: fixture.root,
-      // CI shard runners export NODE_COMPILE_CACHE; in a source checkout entry.ts
-      // then respawns a detached grandchild that shares this child's stdio pipes.
-      // If the deadlock guard SIGKILLs the parent, the orphan keeps the pipes open
-      // and the process wait never settles, turning any slow child into a blind vitest
-      // timeout with no diagnostics. Keep these children single-process; the
-      // compile-cache respawn contract has dedicated entry.compile-cache coverage.
       NODE_DISABLE_COMPILE_CACHE: "1",
       NODE_ENV: undefined,
       NODE_OPTIONS: undefined,
@@ -274,8 +265,9 @@ describe("CLI help process exit", () => {
   });
 });
 
-it("does not scaffold a selected profile before option validation", async () => {
+it("does not scaffold profile state before option validation", async () => {
   const profile = "rejected-profile";
+  const fixture = await createHelpProcessFixture();
   const result = await runCliProcess({
     args: [
       "onboard",
@@ -289,12 +281,19 @@ it("does not scaffold a selected profile before option validation", async () => 
     entry: preparedCliEntry,
     expectedExitCode: 1,
     pristineHome: true,
+    fixture,
+    env: { OPENCLAW_HOME: fixture.root },
   });
 
   expect(result.stderr).toContain("--gateway-port must be an integer between 1 and 65535.");
-  await expect(fs.access(path.join(result.root, `.openclaw-${profile}`))).rejects.toMatchObject({
-    code: "ENOENT",
-  });
+  const profileDir = path.join(result.root, `.openclaw-${profile}`);
+  const entries = await fs.readdir(profileDir, { withFileTypes: true });
+  expect(entries.map((entry) => [entry.name, entry.isDirectory()])).toEqual([["logs", true]]);
+  const logs = await fs.readdir(path.join(profileDir, "logs"), { withFileTypes: true });
+  const logName = /^openclaw-rejected--profile-\d{4}-\d{2}-\d{2}\.log$/u;
+  expect(
+    logs.filter((entry) => !entry.isFile() || !logName.test(entry.name)).map((entry) => entry.name),
+  ).toEqual([]);
 });
 
 it.each(
@@ -336,13 +335,8 @@ it.each(
     ok: false,
     error: { type: "cli_error", message },
   });
-  if (provider === "autoqa-no-such-provider") {
-    expect(result.stderr).toContain("[openclaw] The CLI command failed.");
-    expect(result.stderr).toContain("[openclaw] For help, run `openclaw doctor`.");
-    expect(result.stderr).not.toContain(message);
-  } else {
-    expect(result.stderr).toContain(message);
-  }
+  expect(result.stderr).toContain(message);
+  expect(result.stderr).not.toContain("[openclaw] The CLI command failed.");
 });
 
 it.runIf(process.platform !== "win32")(
@@ -459,8 +453,6 @@ describe("JSON console style process output", () => {
   );
 
   it("preserves structured entry startup tracing across a normal respawn", async () => {
-    // Gateway status skips warning-only respawn. A missing call method exercises
-    // startup respawn without contacting a Gateway.
     const result = await runCliProcess({
       args: ["gateway", "call"],
       expectedExitCode: 1,

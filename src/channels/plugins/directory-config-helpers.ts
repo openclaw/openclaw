@@ -60,7 +60,6 @@ export function collectNormalizedDirectoryIds(params: {
   sources: Iterable<unknown>[];
   normalizeId: (entry: string) => string | null | undefined;
 }): string[] {
-  // Arbitrary source helpers accept strings only; allowFrom helpers also stringify ids.
   return uniqueStrings(
     params.sources.flatMap((source) =>
       collectDirectoryIds(source, params.normalizeId, normalizeOptionalString),
@@ -88,8 +87,6 @@ export function listInspectedDirectoryEntriesFromSources<InspectedAccount>(
   },
 ): ChannelDirectoryEntry[] {
   const account = params.inspectAccount(params.cfg, params.accountId);
-  // Missing optional accounts produce an empty directory instead of forcing
-  // setup callers to special-case unconfigured channel state.
   if (!account) {
     return [];
   }

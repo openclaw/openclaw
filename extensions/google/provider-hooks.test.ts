@@ -10,7 +10,13 @@ describe("GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn", () => {
     ["google-vertex", "gemma-4-26b-a4b-it", "low", { thinkingLevel: "MINIMAL" }],
     ["google-vertex", "gemma-4-26b-a4b-it", "off", undefined],
     ["google-vertex", "gemini-2.5-flash", "adaptive", { thinkingBudget: -1 }],
-    ["google-vertex", "gemini-3-flash-preview", "adaptive", undefined],
+    ["google-vertex", "gemini-2.5-pro", "adaptive", { thinkingBudget: -1 }],
+    ["google-vertex", "gemini-2.5-flash-lite", "adaptive", { thinkingBudget: -1 }],
+    ["google-vertex", "gemini-3-flash-preview", "adaptive", { thinkingLevel: "MEDIUM" }],
+    ["google", "gemini-helium", "off", { thinkingLevel: "MINIMAL" }],
+    ["google", "gemini-4-helium", "minimal", { thinkingLevel: "MINIMAL" }],
+    ["google-vertex", "gemini-helium", "adaptive", { thinkingLevel: "MEDIUM" }],
+    ["google-vertex", "gemini-helium", "high", { thinkingLevel: "HIGH" }],
     ["google-gemini-cli", "gemini-3-pro-preview", "high", { thinkingLevel: "HIGH" }],
     ["other", "gemma-4-26b-a4b-it", "high", { thinkingBudget: -1 }],
   ] as const)("normalizes %s %s at %s", (provider, modelId, thinkingLevel, expected) => {
@@ -35,12 +41,38 @@ describe("GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn", () => {
       | undefined;
     expect(capturedConfig?.thinkingConfig).toEqual(expected);
   });
+
+  it.each([
+    ["google-interactions", { fastMode: true }, "priority"],
+    ["google-interactions", { fastMode: () => true }, "priority"],
+    ["google-interactions", { fastMode: false }, undefined],
+    ["google-interactions", { fastMode: true, serviceTier: "flex" }, "flex"],
+    ["google-generative-ai", { fastMode: true }, undefined],
+  ] as const)("maps %s Fast params %o to service_tier %s", (api, extraParams, expected) => {
+    const capture = createCapturedThinkingConfigStream();
+    const wrapped = GOOGLE_GEMINI_PROVIDER_HOOKS.wrapStreamFn({
+      provider: "google",
+      modelId: "gemini-2.5-flash",
+      extraParams,
+      streamFn: capture.streamFn,
+    });
+    const baseUrl = "https://generativelanguage.googleapis.com/v1beta";
+    void wrapped(
+      { api, provider: "google", id: "gemini-2.5-flash", baseUrl } as never,
+      { messages: [] } as never,
+      {},
+    );
+    expect((capture.getCapturedPayload() as { service_tier?: unknown })?.service_tier).toBe(
+      expected,
+    );
+  });
 });
 
 describe("GOOGLE_GEMINI_PROVIDER_HOOKS.classifyFailoverReason", () => {
   it.each([
     { provider: "google", code: "UNAVAILABLE", expected: "overloaded" },
     { provider: "google-vertex", code: "DEADLINE_EXCEEDED", expected: "timeout" },
+    { provider: "google", code: "malformed_response", expected: "timeout" },
     { provider: "google-antigravity", code: "INTERNAL", expected: "server_error" },
     { provider: "google-vertex", code: "INSUFFICIENT_QUOTA", expected: undefined },
   ] as const)("classifies $provider $code as $expected", ({ provider, code, expected }) => {

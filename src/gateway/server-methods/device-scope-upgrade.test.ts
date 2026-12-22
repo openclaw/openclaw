@@ -22,6 +22,7 @@ vi.mock("../operator-role-policy.js", () => ({
 }));
 
 import { scopeUpgradeHandlers } from "./device-scope-upgrade.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 
 const GUEST_ROLE = {
   sessions: { others: "view" },
@@ -229,14 +230,10 @@ describe("device scope upgrade role ceiling", () => {
 
     const { respond } = await runUpgradeHandler("device.scopes.requestUpgrade", { scopes });
 
-    expect(respond).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({
-        code: "INVALID_REQUEST",
-        message: expect.stringContaining(message),
-      }),
-    );
+    expectRpcError(respond, {
+      code: "INVALID_REQUEST",
+      message: expect.stringContaining(message),
+    });
     expect(requestDevicePairingMock).not.toHaveBeenCalled();
   });
 });

@@ -1,21 +1,19 @@
 /* @vitest-environment jsdom */
 
-import { expectDefined } from "@openclaw/normalization-core";
-import { createSignal, flush } from "solid-js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanupSolid, mountSolid } from "../../../test-helpers/mount-solid.ts";
-import { createDreamingViewState, type DreamingViewState } from "./dreaming.ts";
+import { cleanupSolid } from "../../../test-helpers/mount-solid.ts";
 import {
-  renderDreamingView,
-  createDreamingViewProps,
-  installDreamingViewTestTranslations,
+  renderMemoryWikiPanelView,
+  createMemoryWikiPanelViewProps,
+  installMemoryWikiPanelViewTestTranslations,
 } from "./view.test-helpers.ts";
-import { renderDreaming } from "./view.tsx";
+import { renderMemoryWikiPanel } from "./view.tsx";
+import { createMemoryWikiPanelViewState, type WikiPagePreview } from "./wiki-resources.ts";
 
-type DreamingProps = Parameters<typeof renderDreaming>[0];
+type MemoryWikiPanelProps = Parameters<typeof renderMemoryWikiPanel>[0];
 
-let viewState = createDreamingViewState();
-const restoreTranslations = installDreamingViewTestTranslations();
+let viewState = createMemoryWikiPanelViewState();
+const restoreTranslations = installMemoryWikiPanelViewTestTranslations();
 
 afterAll(() => restoreTranslations());
 afterEach(() => {
@@ -23,91 +21,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const setDreamSubTab = (tab: DreamingViewState["activeSubTab"]) => (viewState.activeSubTab = tab);
-
-const setDreamDiarySubTab = (tab: DreamingViewState["activeDiarySubTab"]) =>
-  (viewState.activeDiarySubTab = tab);
-
-const setDreamAdvancedWaitingSort = (sort: DreamingViewState["advancedWaitingSort"]) =>
-  (viewState.advancedWaitingSort = sort);
-
-function buildProps(
-  overrides?: Partial<DreamingProps>,
-  statusOverrides?: Partial<ReturnType<DreamingProps["readStatusData"]>>,
-): DreamingProps {
-  const status: ReturnType<DreamingProps["readStatusData"]> = {
-    shortTermCount: 47,
-    promotedCount: 12,
-    phases: {
-      light: {
-        enabled: true,
-        cron: "0 * * * *",
-        limit: 20,
-        managedCronPresent: true,
-        lookbackDays: 2,
-        nextRunAtMs: Date.parse("2026-04-05T11:30:00Z"),
-      },
-      deep: {
-        enabled: true,
-        cron: "30 * * * *",
-        limit: 10,
-        managedCronPresent: true,
-        minScore: 0,
-        minRecallCount: 3,
-        minUniqueQueries: 3,
-        recencyHalfLifeDays: 14,
-        nextRunAtMs: Date.parse("2026-04-05T12:00:00Z"),
-      },
-      rem: {
-        enabled: false,
-        cron: "0 4 * * *",
-        limit: 10,
-        managedCronPresent: false,
-        lookbackDays: 7,
-        minPatternStrength: 0.75,
-      },
-    },
-    shortTermEntries: [
-      {
-        key: "memory:memory/2026-04-05.md:1:2",
-        path: "memory/2026-04-05.md",
-        startLine: 1,
-        endLine: 2,
-        snippet: "Emma prefers shorter, lower-pressure check-ins.",
-        recallCount: 2,
-        dailyCount: 1,
-        groundedCount: 1,
-        totalSignalCount: 3,
-        lightHits: 1,
-        remHits: 1,
-        phaseHitCount: 2,
-      },
-    ],
-    promotedEntries: [
-      {
-        key: "memory:memory/2026-04-04.md:4:5",
-        path: "memory/2026-04-04.md",
-        startLine: 4,
-        endLine: 5,
-        snippet: "Use the Happy Together calendar for flights.",
-        recallCount: 3,
-        dailyCount: 2,
-        groundedCount: 4,
-        totalSignalCount: 9,
-        lightHits: 0,
-        remHits: 0,
-        phaseHitCount: 0,
-        promotedAt: "2026-04-05T04:00:00.000Z",
-      },
-    ],
-    nextCycle: "4:00 AM",
-    timezone: "America/Los_Angeles",
-    ...statusOverrides,
-  };
-  return createDreamingViewProps(viewState, {
-    readStatusData: () => status,
-    dreamDiaryContent:
-      "# Dream Diary\n\n<!-- openclaw:dreaming:diary:start -->\n\n---\n\n*April 5, 2026, 3:00 AM*\n\nThe repository whispered of forgotten endpoints tonight.\n\n<!-- openclaw:dreaming:diary:end -->",
+function buildProps(overrides?: Partial<MemoryWikiPanelProps>): MemoryWikiPanelProps {
+  return createMemoryWikiPanelViewProps(viewState, {
     wikiImportInsights: {
       sourceType: "chatgpt",
       totalItems: 2,
@@ -228,9 +143,18 @@ function buildProps(
   });
 }
 
-function renderInto(props: DreamingProps): HTMLDivElement {
+function loadedPreview(page: WikiPagePreview) {
+  const request = { page, source: { read: page } };
+  return { request, page, readKey: request.source, readPage: () => page };
+}
+
+function renderView(overrides?: Partial<MemoryWikiPanelProps>) {
+  return renderInto(buildProps(overrides));
+}
+
+function renderInto(props: MemoryWikiPanelProps): HTMLDivElement {
   const container = document.createElement("div");
-  renderDreamingView(props, container);
+  renderMemoryWikiPanelView(props, container);
   return container;
 }
 
@@ -251,323 +175,144 @@ function textItems(container: Element, selector: string): Array<string | undefin
   return [...container.querySelectorAll(selector)].map((node) => node.textContent?.trim());
 }
 
-describe("dreaming view", () => {
+describe("memoryWikiPanel view", () => {
   beforeEach(() => {
-    viewState = createDreamingViewState();
+    viewState = createMemoryWikiPanelViewState();
   });
 
-  it("retains diary controls and focus across same-tab snapshot refreshes", () => {
-    setDreamSubTab("diary");
-    const initial = buildProps();
-    let update!: (next: DreamingProps) => void;
-    const { container } = mountSolid(() => {
-      const [props, setProps] = createSignal(initial);
-      update = setProps;
-      return renderDreaming({
-        ...initial,
-        get viewState() {
-          return props().viewState;
-        },
-        get dreamDiaryContent() {
-          return props().dreamDiaryContent;
-        },
-        readDiary: () => props().dreamDiaryContent,
-      });
-    });
-    flush();
-    const diary = expectElement(container, ".dreams-diary");
-    const day = container.querySelector<HTMLButtonElement>(".dreams-diary__day-chip");
-    expect(day).toBeInstanceOf(HTMLButtonElement);
-    day?.focus();
-    expect(document.activeElement).toBe(day);
-
-    update({
-      ...initial,
-      viewState: { ...initial.viewState },
-      dreamDiaryContent:
-        initial.dreamDiaryContent?.replace(
-          "The repository whispered of forgotten endpoints tonight.",
-          "A refreshed dream is still on the same diary day.",
-        ) ?? null,
-    });
-    flush();
-
-    expect(container.querySelector(".dreams-diary")).toBe(diary);
-    expect(container.querySelector(".dreams-diary__day-chip")).toBe(day);
-    expect(document.activeElement).toBe(day);
-    expect(container.textContent).toContain("A refreshed dream is still on the same diary day.");
-
-    update({ ...initial, viewState: { ...initial.viewState, activeSubTab: "scene" } });
-    flush();
-    expect(diary.isConnected).toBe(false);
-    expectElement(container, ".dreams__lobster");
-  });
-
-  it("renders the active dream scene chrome and selects another view", () => {
-    vi.spyOn(Date, "now").mockReturnValue(0);
-    viewState.dreamIndex = 0;
-    const onViewStateChange = vi.fn();
-    const container = renderInto(buildProps({ onViewStateChange }));
-
-    expectElement(container, ".dreams__lobster svg");
-
-    // The sleeper is the seeded pet cameo: eyes closed, pupils hidden.
-    const closedEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-closed");
-    expect(closedEyes?.style.opacity).toBe("1");
-    const openEyes = container.querySelector<SVGGElement>(".dreams__lobster .lob-eye-open");
-    expect(openEyes?.style.display).toBe("none");
-    expect(
-      container.querySelector<HTMLElement>(".dreams__lobster")?.getAttribute("style"),
-    ).toContain("--lob-shell:");
-
-    expect(textItems(container, ".dreams__z")).toEqual(["z", "z", "Z"]);
-
-    expectElement(container, ".dreams__moon");
-
-    const phases = [...container.querySelectorAll(".dreams__phase")].map((phase) => ({
-      name: phase.querySelector(".dreams__phase-name")?.textContent?.trim(),
-      off: phase.classList.contains("dreams__phase--off"),
-    }));
-    expect(phases).toEqual([
-      { name: "Light", off: false },
-      { name: "Deep", off: false },
-      { name: "Rem", off: true },
+  it("lists every imported topic with its rows and what needs a look", () => {
+    viewState.openReviewPanel = "insights";
+    const container = renderView();
+    expect(textItems(container, ".memory-review__cluster-heading")).toEqual([
+      "Travel · 1 conversation · 1 signal",
+      "Health · 1 conversation · 1 sensitive",
     ]);
-    expect(container.querySelector(".dreams__phase--off .dreams__phase-next")?.textContent).toBe(
-      "off",
-    );
-
-    const tabs = [...container.querySelectorAll(".dreams-hub-tabs .hub-tab")];
-    expect(tabs.map((node) => node.textContent?.trim())).toEqual(["Scene", "Diary", "Advanced"]);
-    expect(container.querySelector("#dreams-tab-scene")?.hasAttribute("active")).toBe(true);
-    container
-      .querySelector("#dreams-tab-diary")
-      ?.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
-    expect(viewState.activeSubTab).toBe("diary");
-    expect(onViewStateChange).toHaveBeenCalledOnce();
-    expectElement(container, ".dreams__bubble");
-    const text = container.querySelector(".dreams__bubble-text");
-    expect(text?.textContent).toBe("consolidating memories…");
-    const label = container.querySelector(".dreams__status-label");
-    expect(label?.textContent).toBe("Dreaming Active");
-    const detail = container.querySelector(".dreams__status-detail span");
-    expect(detail?.textContent?.trim().replace(/\s+/g, " ")).toBe(
-      "12 promoted · next sweep 4:00 AM · America/Los_Angeles",
-    );
-  });
-
-  it("renders idle and unavailable scene states", () => {
-    const idleContainer = renderInto(buildProps({ active: false }));
-    expect(idleContainer.querySelector(".dreams__bubble")).toBeNull();
-    expect(idleContainer.querySelector(".dreams__status-label")?.textContent).toBe("Dreaming Idle");
-    expectElement(idleContainer, ".dreams--idle");
-
-    const unknownPhaseContainer = renderInto(buildProps(undefined, { phases: undefined }));
-    const statuses = [...unknownPhaseContainer.querySelectorAll(".dreams__phase")].map((phase) => ({
-      status: phase.querySelector(".dreams__phase-next")?.textContent?.trim(),
-      off: phase.classList.contains("dreams__phase--off"),
-    }));
-    expect(statuses).toEqual([
-      { status: "—", off: false },
-      { status: "—", off: false },
-      { status: "—", off: false },
-    ]);
-
-    const errorContainer = renderInto(buildProps({ statusError: "patch failed" }));
-    expect(errorContainer.querySelector(".dreams__controls-error")?.textContent?.trim()).toBe(
-      "patch failed",
-    );
-  });
-
-  it("renders imported memory topics inside the diary tab", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("insights");
-    const onViewStateChange = vi.fn();
-    const container = renderInto(buildProps({ onViewStateChange }));
-    const subtabs = [...container.querySelectorAll(".dream-diary-hub-tabs .hub-tab")].map(
-      (tab) => ({
-        label: tab.textContent?.trim(),
-        active: tab.hasAttribute("active"),
-      }),
-    );
-    expect(subtabs).toEqual([
-      { label: "Dreams", active: false },
-      { label: "Imported Insights", active: true },
-      { label: "Memory Wiki", active: false },
-    ]);
-    container
-      .querySelector("#dream-diary-tab-wiki")
-      ?.dispatchEvent(new MouseEvent("click", { detail: 1, bubbles: true }));
-    expect(viewState.activeDiarySubTab).toBe("wiki");
-    expect(onViewStateChange).toHaveBeenCalledOnce();
-    expect(compactText(container.querySelector(".dreams-diary__date"))).toBe(
-      "Travel · 1 chats · 1 signals",
-    );
-    expect(compactText(container.querySelector(".dreams-diary__para"))).toBe(
-      "Imported chats clustered around travel.",
-    );
-    const insight = container.querySelector(".dreams-diary__insight-card");
-    expect(insight?.querySelector(".dreams-diary__insight-title")?.textContent).toBe(
+    const items = container.querySelectorAll("[data-import-page]");
+    expect(items[0]?.querySelector(".settings-row__title")?.textContent).toBe(
       "BA flight receipts process",
     );
-    expect(compactText(insight?.querySelector(".dreams-diary__insight-badge") ?? null)).toBe(
-      "low risk",
-    );
-    expect(insight?.querySelector(".dreams-diary__insight-line")?.textContent).toBe(
+    expect(compactText(items[0]?.querySelector(".settings-status") ?? null)).toBe("low risk");
+    expect(items[0]?.querySelector(".settings-row__desc")?.textContent).toBe(
       "Use the BA request-a-receipt flow first.",
     );
-    expect(compactText(insight?.querySelector(".dreams-diary__insight-actions .btn") ?? null)).toBe(
-      "Details",
-    );
-    expect(compactText(container.querySelector(".dreams-diary__explainer"))).toBe(
-      "These are imported insights clustered from external history; use them to review what imports surfaced before any of it graduates into durable memory.",
-    );
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
+    expect(compactText(items[1]?.querySelector(".settings-status") ?? null)).toBe("needs review");
+    expect(container.textContent).toContain("1 digest was withheld pending review.");
+    expect(container.textContent).not.toContain("Potentially useful signals");
   });
 
-  it("renders sensitive imported insight summaries and review badges", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("insights");
-    viewState.diaryPage = 1;
-
-    const container = renderInto(buildProps());
-
-    expect(compactText(container.querySelector(".dreams-diary__date"))).toBe(
-      "Health · 1 chats · 1 sensitive",
-    );
-    expect(compactText(container.querySelector(".dreams-diary__para"))).toBe(
-      "Imported chats clustered around health. 1 digest was withheld pending review.",
-    );
-    expect(compactText(container.querySelector(".dreams-diary__insight-badge"))).toBe(
-      "needs review",
-    );
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
-  });
-
-  it("shows a truncation hint when the wiki preview only contains the first chunk", async () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("insights");
-    const container = document.createElement("div");
-    const previewPage = {
-      title: "BA flight receipts process",
-      path: "sources/chatgpt-2026-04-10-alpha.md",
-      content: "# ChatGPT Export: BA flight receipts process",
-      totalLines: 6001,
-      truncated: true,
-    };
+  it("expands an imported chat into its signals and page action", () => {
+    viewState.openReviewPanel = "insights";
+    viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
     const onOpenWikiPage = vi.fn(async () => {});
-    const rerender = () => renderDreamingView(props, container);
-    const props: DreamingProps = buildProps({
-      onOpenWikiPage,
-      onViewStateChange: rerender,
-    });
-    rerender();
-
-    const openSourceButton = container.querySelectorAll<HTMLButtonElement>(
-      ".dreams-diary__insight-actions .btn",
-    )[1];
-    expect(openSourceButton).toBeInstanceOf(HTMLButtonElement);
-    if (!(openSourceButton instanceof HTMLButtonElement)) {
-      throw new Error("Expected imported source button");
-    }
-    openSourceButton.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-
+    const container = renderView({ onOpenWikiPage });
+    const detail = expectElement(container, ".memory-review__wiki-detail");
+    expect(detail.textContent).toContain("Potentially useful signals");
+    expect(detail.textContent).toContain("prefers direct airline receipts");
+    expect(detail.textContent).toContain("Import details");
+    detail.querySelector<HTMLButtonElement>(".btn")?.click();
     expect(onOpenWikiPage).toHaveBeenCalledWith("sources/chatgpt-2026-04-10-alpha.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
-    rerender();
-    expect(compactText(container.querySelector(".dreams-diary__preview-hint"))).toBe(
+  });
+
+  it("shows a truncation hint when the wiki preview only contains the first chunk", () => {
+    viewState.openReviewPanel = "insights";
+    viewState.expandedInsightCards = { "sources/chatgpt-2026-04-10-alpha.md": true };
+    const props = buildProps({
+      wikiPreview: loadedPreview({
+        title: "BA flight receipts process",
+        path: "sources/chatgpt-2026-04-10-alpha.md",
+        content: "# ChatGPT Export: BA flight receipts process",
+        totalLines: 6001,
+        truncated: true,
+      }),
+    });
+    const container = renderInto(props);
+    expect(compactText(container.querySelector(".memory-wiki__preview-hint"))).toBe(
       "Showing the first chunk of this page (6001 total lines).",
     );
     expect(container.querySelector("openclaw-modal-dialog")).not.toBeNull();
-    expect(container.querySelector(".dreams-diary__preview-backdrop")).toBeNull();
 
     const closePreviewButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-diary__preview-footer .btn",
+      ".memory-wiki__preview-footer .btn",
     );
     expect(closePreviewButton).toBeInstanceOf(HTMLButtonElement);
-    expect(container.querySelector(".dreams-diary__preview-header button")).toBeNull();
+    expect(container.querySelector(".memory-wiki__preview-header button")).toBeNull();
     expect(
       closePreviewButton?.closest("openclaw-modal-actions")?.parentElement?.lastElementChild,
     ).toBe(closePreviewButton?.closest("openclaw-modal-actions"));
     closePreviewButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     expect(props.onCloseWikiPreview).toHaveBeenCalledOnce();
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
   });
 
-  it("renders the wiki overview inside the diary tab", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("wiki");
-    const container = renderInto(buildProps());
-    expect(compactText(container.querySelector(".dreams-diary__date"))).toBe(
-      "Vault · 2 pages · 2 claim rows · 1 open question · 1 contradiction",
+  it("renders the wiki overview as one vault line and section rows", () => {
+    viewState.openReviewPanel = "wiki";
+    const container = renderView();
+    expect(compactText(container.querySelector(".memory-review__bounded"))).toBe(
+      "2 pages · 2 claim rows · 1 open question · 1 contradiction",
     );
-    expect(compactText(container.querySelectorAll(".dreams-diary__para").item(0))).toBe(
-      "Full vault breakdown: Sources · 1 page; Syntheses · 1 page.",
+    expect(compactText(container.querySelector(".memory-review__cluster-heading"))).toBe(
+      "Syntheses: 1 page · 2 claim rows · 1 open question on 1 page · 1 contradiction",
     );
-    expect(compactText(container.querySelectorAll(".dreams-diary__para").item(1))).toContain(
-      "Selected section: Syntheses: 1 page · 2 claim rows · 1 open question on 1 page · 1 contradiction.",
+    const item = expectElement(container, "[data-wiki-page='syntheses/travel-system.md']");
+    expect(item.querySelector(".settings-row__title")?.textContent).toBe("Travel system");
+    expect(item.querySelector(".settings-row__desc")?.textContent).toBe(
+      "Recurring travel admin friction across imported chats.",
     );
-    const insight = container.querySelector(".dreams-diary__insight-card");
-    expect(insight?.querySelector(".dreams-diary__insight-title")?.textContent).toBe(
-      "Travel system",
-    );
-    expect(compactText(insight?.querySelector(".dreams-diary__insight-badge") ?? null)).toBe(
-      "synthesis",
-    );
-    expect(compactText(insight?.querySelector(".dreams-diary__insight-actions .btn") ?? null)).toBe(
-      "Details",
-    );
-    expect(insight?.querySelector(".dreams-diary__insight-list strong")?.textContent).toBe(
-      "Claims",
-    );
-    expect(compactText(container.querySelector(".dreams-diary__explainer"))).toBe(
-      "This is the compiled memory wiki surface the system can search and reason over; use it to inspect actual memory pages, claims, open questions, and contradictions rather than raw imported source chats.",
-    );
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
   });
 
-  it("keeps non-report wiki overview card clicks on details", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("wiki");
+  it("offers native Knowledge navigation even without curated Wiki cards", () => {
+    viewState.openReviewPanel = "wiki";
+    const onOpenKnowledge = vi.fn();
+    const props = buildProps({ onOpenKnowledge });
+    const populated = {
+      ...props.wikiOverview!,
+      totalItems: 0,
+      totalPages: 318,
+      clusters: [],
+      pageCounts: { synthesis: 0, entity: 0, concept: 0, source: 308, report: 10 },
+      totalClaims: 0,
+      totalQuestions: 0,
+      totalContradictions: 0,
+    };
+    const container = renderInto({
+      ...props,
+      wikiOverview: populated,
+      readOverview: () => populated,
+    });
+    expect(container.textContent).toContain("318 pages");
+    expect(container.textContent).toContain("No overview cards yet");
+    expect(container.textContent).not.toContain("No compiled wiki pages yet");
+    const form = container.querySelector<HTMLFormElement>('form[role="search"]')!;
+    const input = form.querySelector<HTMLInputElement>('input[type="search"]')!;
+    input.value = "Quartzmeadow";
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    expect(onOpenKnowledge).toHaveBeenCalledWith("Quartzmeadow");
+    [...container.querySelectorAll("button")]
+      .find((b) => b.textContent === "Browse Knowledge")!
+      .click();
+    expect(onOpenKnowledge).toHaveBeenLastCalledWith();
+  });
+
+  it("keeps non-report wiki overview rows on details", () => {
+    viewState.openReviewPanel = "wiki";
     const container = document.createElement("div");
-    const rerender = () => renderDreamingView(props, container);
-    const props: DreamingProps = buildProps({ onViewStateChange: rerender });
+    const rerender = () => renderMemoryWikiPanelView(props, container);
+    const props: MemoryWikiPanelProps = buildProps({ onViewStateChange: rerender });
     rerender();
 
-    const card = expectElement(container, "[data-wiki-page='syntheses/travel-system.md']");
-    card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expectElement(container, "[data-wiki-page='syntheses/travel-system.md'] button").dispatchEvent(
+      new MouseEvent("click", { bubbles: true }),
+    );
 
-    expect(textItems(container, ".dreams-diary__insight-list strong")).toContain("Page details");
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
+    expect(textItems(container, ".memory-review__wiki-list > strong")).toContain("Page details");
+    expect(textItems(container, ".memory-review__wiki-list > strong")).toContain("Claims");
   });
 
-  it("opens report wiki overview cards on primary click", async () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("wiki");
-    const previewPage = {
-      title: "Weekly stock report",
-      path: "reports/weekly-stock.md",
-      content: "# Weekly stock report\n\nSummary content.",
-      totalLines: 2,
-      truncated: false,
-    };
+  it("opens report wiki overview rows on primary click", () => {
+    viewState.openReviewPanel = "wiki";
     const onOpenWikiPage = vi.fn(async () => {});
     const container = document.createElement("div");
-    const rerender = () => renderDreamingView(props, container);
-    const props: DreamingProps = buildProps({
+    const rerender = () => renderMemoryWikiPanelView(props, container);
+    const props: MemoryWikiPanelProps = buildProps({
       onOpenWikiPage,
       onViewStateChange: rerender,
       wikiOverview: {
@@ -613,47 +358,30 @@ describe("dreaming view", () => {
     });
     rerender();
 
-    const card = expectElement(container, "[data-wiki-page='reports/weekly-stock.md']");
-    card.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    await Promise.resolve();
-    await Promise.resolve();
-
+    expectElement(container, "[data-wiki-page='reports/weekly-stock.md'] button").dispatchEvent(
+      new MouseEvent("click", { bubbles: true }),
+    );
     expect(onOpenWikiPage).toHaveBeenCalledWith("reports/weekly-stock.md");
-    const request = { page: previewPage, source: { read: previewPage } };
-    props.wikiPreview = {
-      request,
-      page: previewPage,
-      readKey: request.source,
-      readPage: () => previewPage,
-    };
+    props.wikiPreview = loadedPreview({
+      title: "Weekly stock report",
+      path: "reports/weekly-stock.md",
+      content: "# Weekly stock report\n\nSummary content.",
+      totalLines: 2,
+      truncated: false,
+    });
     rerender();
-    expect(textItems(container, ".dreams-diary__insight-list strong")).not.toContain(
+    expect(textItems(container, ".memory-review__wiki-list > strong")).not.toContain(
       "Page details",
     );
-    expect(compactText(container.querySelector(".dreams-diary__preview-title"))).toBe(
+    expect(compactText(container.querySelector(".memory-wiki__preview-title"))).toBe(
       "Weekly stock report",
     );
-    expect(compactText(container.querySelector(".dreams-diary__preview-body"))).toBe(
+    expect(compactText(container.querySelector(".memory-wiki__preview-body"))).toBe(
       "# Weekly stock report Summary content.",
     );
-
-    const closePreviewButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-diary__preview-footer .btn",
-    );
-    expect(closePreviewButton).toBeInstanceOf(HTMLButtonElement);
-    expect(container.querySelector(".dreams-diary__preview-header button")).toBeNull();
-    expect(
-      closePreviewButton?.closest("openclaw-modal-actions")?.parentElement?.lastElementChild,
-    ).toBe(closePreviewButton?.closest("openclaw-modal-actions"));
-    closePreviewButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(props.onCloseWikiPreview).toHaveBeenCalledOnce();
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
   });
 
-  it("shows a memory-wiki enablement CTA when wiki subtabs are selected but the plugin is disabled", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("wiki");
+  it("shows one memory-wiki enablement row when the plugin is disabled", () => {
     const onOpenConfig = vi.fn();
     const container = renderInto(
       buildProps({
@@ -661,348 +389,14 @@ describe("dreaming view", () => {
         onOpenConfig,
       }),
     );
-    expect(container.querySelector(".dreams-diary__empty-text")?.textContent).toBe(
-      "Memory Wiki is not enabled",
+    const row = [...container.querySelectorAll(".settings-row")].find((node) =>
+      node.textContent?.includes("Memory wiki is not enabled"),
     );
-    expect(
-      [...container.querySelectorAll(".dreams-diary__empty-hint")].map((node) => compactText(node)),
-    ).toEqual([
-      "Imported Insights and Memory Wiki are provided by the bundled memory-wiki plugin.",
-      "Enable plugins.entries.memory-wiki.enabled = true, then reload this tab.",
-    ]);
-
-    const configButton = container.querySelector<HTMLButtonElement>(
-      ".dreams-diary__empty-actions .btn",
+    expect(compactText(row?.querySelector(".settings-row__desc") ?? null)).toBe(
+      "Imported insights and the memory wiki come from the bundled memory-wiki plugin. Enable plugins.entries.memory-wiki.enabled = true, then refresh.",
     );
-    expect(configButton).toBeInstanceOf(HTMLButtonElement);
-    configButton!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    expect(container.querySelector("[aria-controls='memory-review-wiki']")).toBeNull();
+    row?.querySelector<HTMLButtonElement>(".btn")?.click();
     expect(onOpenConfig).toHaveBeenCalledTimes(1);
-    setDreamDiarySubTab("dreams");
-    setDreamSubTab("scene");
   });
-
-  it("renders dream diary with parsed entry on diary tab", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("dreams");
-    const container = renderInto(buildProps());
-    const title = container.querySelector(".dreams-diary__title");
-    expect(title?.textContent).toBe("Dream Diary");
-
-    expectElement(container, ".dreams-diary__entry");
-    const date = container.querySelector(".dreams-diary__date");
-    expect(date?.textContent).toBe("April 5, 2026, 3:00 AM");
-    const body = container.querySelector(".dreams-diary__para");
-    expect(body?.textContent?.trim()).toBe(
-      "The repository whispered of forgotten endpoints tonight.",
-    );
-    setDreamSubTab("scene");
-  });
-
-  it("renders dream diary markdown through the sanitized markdown pipeline", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("dreams");
-    const container = renderInto(
-      buildProps({
-        dreamDiaryContent: [
-          "# Dream Diary",
-          "",
-          "---",
-          "",
-          "*April 8, 2026*",
-          "",
-          "**Bold** and *italic*",
-        ].join("\n"),
-      }),
-    );
-
-    const body = container.querySelector(".dreams-diary__para");
-    expect(body?.querySelector("strong")?.textContent).toBe("Bold");
-    expect(body?.querySelector("em")?.textContent).toBe("italic");
-    setDreamSubTab("scene");
-  });
-
-  it("flattens structured backfill diary entries into plain prose", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("dreams");
-    const container = renderInto(
-      buildProps({
-        dreamDiaryContent: [
-          "# Dream Diary",
-          "",
-          "<!-- openclaw:dreaming:diary:start -->",
-          "",
-          "---",
-          "",
-          "*January 1, 2026*",
-          "",
-          "<!-- openclaw:dreaming:backfill-entry day=2026-01-01 source=memory/2026-01-01.md -->",
-          "",
-          "What Happened",
-          "1. Always use Happy Together for flights.",
-          "",
-          "Reflections",
-          "1. Stable preferences were made explicit.",
-          "",
-          "Candidates",
-          "- likely_durable: Happy Together rule",
-          "",
-          "Possible Lasting Updates",
-          "- Use Happy Together for flights.",
-          "",
-          "<!-- openclaw:dreaming:diary:end -->",
-        ].join("\n"),
-      }),
-    );
-    const prose = [...container.querySelectorAll(".dreams-diary__para")].map((node) =>
-      node.textContent?.trim(),
-    );
-    expect(prose).toEqual([
-      "Always use Happy Together for flights.",
-      "Stable preferences were made explicit.",
-      "Happy Together rule",
-      "Use Happy Together for flights.",
-    ]);
-    expect(container.querySelector(".dreams-diary__panel-title")).toBeNull();
-    setDreamSubTab("scene");
-  });
-
-  it.each([
-    { tab: "dreams", labels: ["1/2", "1/1"] },
-    { tab: "insights", labels: ["Travel", "Health"] },
-    { tab: "wiki", labels: ["Syntheses", "Concepts"] },
-  ] as const)("keeps $tab navigation inside the sticky diary controls", ({ tab, labels }) => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab(tab);
-    const props = buildProps({
-      dreamDiaryContent: [
-        "# Dream Diary",
-        "---",
-        "*January 1, 2026*",
-        "An earlier dream.",
-        "---",
-        "*January 2, 2026*",
-        ...Array.from({ length: 12 }, (_, index) => `Long diary paragraph ${index + 1}.`),
-      ].join("\n\n"),
-      onViewStateChange: vi.fn(),
-    });
-    const wikiOverview = props.wikiOverview;
-    if (wikiOverview) {
-      const firstCluster = expectDefined(wikiOverview.clusters[0], "first memory wiki cluster");
-      props.wikiOverview = {
-        ...wikiOverview,
-        truncated: false,
-        clusters: [
-          ...wikiOverview.clusters,
-          { ...firstCluster, key: "concept", label: "Concepts" },
-        ],
-      };
-    }
-
-    const container = renderInto(props);
-    const stickyChrome = expectElement(container, ".dreams-diary__chrome");
-    const navigation = expectElement(stickyChrome, ".dreams-diary__daychips");
-    const buttons = [...navigation.querySelectorAll<HTMLButtonElement>(".dreams-diary__day-chip")];
-
-    expect(buttons.map((button) => compactText(button))).toEqual(labels);
-    expect(container.querySelector("#dream-diary-panel .dreams-diary__daychips")).toBeNull();
-
-    buttons[1]?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
-    expect(viewState.diaryPage).toBe(1);
-    expect(props.onViewStateChange).toHaveBeenCalledOnce();
-  });
-
-  it("renders diary empty, error, and removed-navigation states", () => {
-    setDreamSubTab("diary");
-    setDreamDiarySubTab("dreams");
-    const emptyContainer = renderInto(buildProps({ dreamDiaryContent: null }));
-    expect(emptyContainer.querySelectorAll(".dreams-diary__empty")).toHaveLength(1);
-    expect(emptyContainer.querySelector(".dreams-diary__empty-text")?.textContent).toBe(
-      "No dreams yet",
-    );
-    expect(emptyContainer.querySelector(".dreams-diary__empty-hint")?.textContent).toBe(
-      "Dreams will appear here after the first dreaming cycle runs.",
-    );
-
-    const errorContainer = renderInto(
-      buildProps({
-        readDiary: () => {
-          throw new Error("read failed");
-        },
-      }),
-    );
-    expect(errorContainer.querySelector(".dreams-diary__error")?.textContent).toBe("read failed");
-
-    const container = renderInto(buildProps());
-    expect(container.querySelector(".dreams-diary__page")).toBeNull();
-    expect(container.querySelector(".dreams-diary__nav-btn")).toBeNull();
-    setDreamSubTab("scene");
-  });
-
-  it("renders operator actions and evidence lists on the advanced tab", () => {
-    setDreamSubTab("advanced");
-    setDreamAdvancedWaitingSort("recent");
-    const container = renderInto(buildProps());
-    expect(container.querySelector(".dreams-advanced__title")?.textContent).toBe(
-      "Daily Log Review",
-    );
-    const actionButtons = [...container.querySelectorAll(".dreams-advanced__actions button")].map(
-      (node) => node.textContent?.trim(),
-    );
-    expect(actionButtons).toEqual([
-      "Dedupe Diary",
-      "Repair Dream Cache",
-      "Backfill",
-      "Reset",
-      "Clear Replayed",
-    ]);
-    const sortButtons = [...container.querySelectorAll(".dreams-advanced__sort-btn")].map((node) =>
-      node.textContent?.trim(),
-    );
-    expect(sortButtons).toEqual(["Most recent", "Strongest support"]);
-    const sectionTitles = [...container.querySelectorAll(".dreams-advanced__section-title")].map(
-      (node) => node.textContent?.trim(),
-    );
-    expect(sectionTitles).toEqual([
-      "From the Daily Log",
-      "Waiting for Promotion",
-      "Recent Promotions",
-    ]);
-    expect(compactText(container.querySelector(".dreams-advanced__summary"))).toBe(
-      "1 from daily log · 47 waiting · 12 promoted today",
-    );
-    expect(
-      container.querySelector(".dreams-advanced__item .dreams-advanced__snippet")?.textContent,
-    ).toBe("Emma prefers shorter, lower-pressure check-ins.");
-    setDreamAdvancedWaitingSort("recent");
-    setDreamSubTab("scene");
-  });
-
-  it("sorts waiting entries by strongest support without swapping datasets", () => {
-    setDreamSubTab("advanced");
-    const shortTermEntries = [
-      {
-        key: "memory:recent-low-signal",
-        path: "memory/2026-04-05.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Recent but low signal",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 1,
-        lightHits: 0,
-        remHits: 0,
-        phaseHitCount: 0,
-        lastRecalledAt: "2026-04-06T12:00:00.000Z",
-      },
-      {
-        key: "memory:older-high-signal",
-        path: "memory/2026-04-01.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Older but strongly supported",
-        recallCount: 5,
-        dailyCount: 4,
-        groundedCount: 0,
-        totalSignalCount: 9,
-        lightHits: 2,
-        remHits: 1,
-        phaseHitCount: 3,
-        lastRecalledAt: "2026-04-01T12:00:00.000Z",
-      },
-    ];
-
-    setDreamAdvancedWaitingSort("recent");
-    let container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const recentOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(recentOrder).toEqual(["memory:recent-low-signal", "memory:older-high-signal"]);
-
-    setDreamAdvancedWaitingSort("signals");
-    container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const signalOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(signalOrder).toEqual(["memory:older-high-signal", "memory:recent-low-signal"]);
-    expect(new Set(signalOrder)).toEqual(new Set(recentOrder));
-
-    setDreamAdvancedWaitingSort("recent");
-    setDreamSubTab("scene");
-  });
-
-  it("treats malformed waiting-entry timestamps as oldest in both sort modes", () => {
-    setDreamSubTab("advanced");
-    const shortTermEntries = [
-      {
-        key: "memory:valid-recent",
-        path: "memory/2026-04-06.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Valid recent timestamp",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 3,
-        lightHits: 1,
-        remHits: 0,
-        phaseHitCount: 1,
-        lastRecalledAt: "2026-04-06T12:00:00.000Z",
-      },
-      {
-        key: "memory:malformed-time",
-        path: "memory/2026-04-05.md",
-        startLine: 1,
-        endLine: 1,
-        snippet: "Malformed timestamp",
-        recallCount: 1,
-        dailyCount: 0,
-        groundedCount: 0,
-        totalSignalCount: 3,
-        lightHits: 1,
-        remHits: 0,
-        phaseHitCount: 1,
-        lastRecalledAt: "not-a-timestamp",
-      },
-    ];
-
-    setDreamAdvancedWaitingSort("recent");
-    let container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const recentOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(recentOrder).toEqual(["memory:valid-recent", "memory:malformed-time"]);
-
-    setDreamAdvancedWaitingSort("signals");
-    container = renderInto(
-      buildProps(undefined, {
-        shortTermEntries,
-        promotedEntries: [],
-      }),
-    );
-    const signalOrder = [...container.querySelectorAll("[data-entry-key]")].map((node) =>
-      node.getAttribute("data-entry-key"),
-    );
-    expect(signalOrder).toEqual(["memory:valid-recent", "memory:malformed-time"]);
-
-    setDreamAdvancedWaitingSort("recent");
-    setDreamSubTab("scene");
-  });
-
-  // Toggle lives in the route header, not inside the dreaming view.
 });

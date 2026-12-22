@@ -2,7 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  observeSqliteReadSql,
+  trackSqliteStatementExecutions,
+} from "../../../test/helpers/sqlite-statement-execution-counter.js";
+import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import { listUsageCountedTranscriptStats } from "../../infra/session-cost-usage-collection.test-support.js";
 import { openOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly-open.js";
 import {
@@ -43,6 +47,7 @@ import { appendTranscriptEventsInTransaction as appendEvents } from "./session-a
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { markCanonicalSessionValidationPending } from "./session-canonical-key.js";
 import { readSessionEntryList } from "./session-entry-list.worker.js";
+import { readSessionTranscriptMaintenance } from "./session-transcript-maintenance-read.js";
 import { promptReport } from "./system-prompt-report.test-support.js";
 import type { SessionEntry } from "./types.js";
 
@@ -116,9 +121,12 @@ function expectCached<T>(read: () => T, previous: T) {
   expect(parseSessionEntryCalls).not.toHaveBeenCalled();
 }
 
-function listingEntries(scope: SessionScope, clone = false) {
+function listingEntries(scope: SessionScope) {
   return new Map(
-    listSessionEntriesCore({ ...scope, clone }).map(({ sessionKey, entry }) => [sessionKey, entry]),
+    listSessionEntriesCore({ ...scope, clone: false }).map(({ sessionKey, entry }) => [
+      sessionKey,
+      entry,
+    ]),
   );
 }
 
@@ -161,7 +169,6 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
     modelOverride: "previous-model",
   };
   const database = openOpenClawAgentDatabase(scope);
-  // Persist the previous writer's shape, not a current upsert that could add defaults.
   insertRaw(requireNativeSqliteDatabase(database.db), scope.sessionKey, previousEntry);
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   parseSessionEntryCalls.mockClear();
@@ -190,6 +197,46 @@ it("reopens pre-device-folder entries through the codec, full accessor, and list
   });
   expect(continued!.updatedAt).toBeGreaterThanOrEqual(previousEntry.updatedAt);
   expect(continued?.deviceFolder).toBeUndefined();
+});
+it("reads archived and pinned windows with a single scan of session nodes", () => {
+  const { scope, put } = createFixture("agent:main:archived");
+  const database = openOpenClawAgentDatabase(scope);
+  for (const name of ["archived", "pinned", "active", "excluded"]) {
+    const key = `agent:main:${name}`;
+    put(key, { sessionId: name, previousSessionId: `previous-${name}` });
+    database.db
+      .prepare(
+        "INSERT INTO session_windows (session_id, session_key, created_at, updated_at) VALUES (?, ?, 1, 1)",
+      )
+      .run(`history-${name}`, key);
+  }
+  database.db
+    .prepare("UPDATE session_nodes SET archived_at = 1 WHERE session_key IN (?, ?)")
+    .run(scope.sessionKey, "agent:main:excluded");
+  database.db
+    .prepare("UPDATE session_nodes SET pinned_at = 1 WHERE session_key = ?")
+    .run("agent:main:pinned");
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  expect(readReferencedSessionIds(database, new Set(["agent:main:excluded"]))).toEqual(
+    new Set([
+      "archived",
+      "pinned",
+      "active",
+      "previous-archived",
+      "previous-pinned",
+      "previous-active",
+      "history-archived",
+      "history-pinned",
+    ]),
+  );
+  const reads = observe.queries.filter((sql) => sql.includes("session_nodes"));
+  expect(reads).toHaveLength(1);
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${reads[0]}`).all();
+  expect(plan.filter((row) => /SCAN session_nodes\b/i.test(String(row.detail)))).toHaveLength(1);
+  expect(plan).toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/SEARCH session_windows\b/i) }),
+  );
 });
 it("reads retained candidate windows freshly and honors owner exclusions", () => {
   const scope = createSessionScope("reference-window-candidates");
@@ -289,6 +336,38 @@ it.each(["plugin-owned-state", "promoted-slots"] as const)(
   },
 );
 
+it("looks up a plugin cleanup target and folded session IDs before reading plugin state", () => {
+  const { scope, put } = createFixture("agent:main:key");
+  const pluginExtensions = { fixture: { state: { active: true } } };
+  put(scope.sessionKey, { sessionId: "selected", pluginExtensions });
+  put("agent:main:alias", { sessionId: "AGENT:MAIN:\u212Aey", pluginExtensions });
+  put("agent:main:unrelated", { sessionId: "other", pluginExtensions });
+  const database = openOpenClawAgentDatabase(scope);
+  const observe = observeSqliteReadSql(requireNodeSqlite().StatementSync.prototype);
+  using _ = { [Symbol.dispose]: observe.restore };
+  const result = readSessionEntryList({
+    kind: "session-entry-list",
+    database: { agentId: scope.agentId, path: database.path },
+    scope: {
+      ...scope,
+      includeParticipants: false,
+      cleanup: { mode: "plugin-owned-state", sessionKey: " AGENT:main:KEY ", slotKeys: [] },
+    },
+  });
+  expect(result.entries.map(({ sessionKey }) => sessionKey)).toEqual([
+    "agent:main:alias",
+    scope.sessionKey,
+  ]);
+  const discovery = observe.queries.find(
+    (sql) => /json_type\(/i.test(sql) && sql.includes("session_nodes"),
+  );
+  expect(discovery).toBeDefined();
+  const plan = database.db.prepare(`EXPLAIN QUERY PLAN ${discovery}`).all();
+  expect(plan).not.toContainEqual(
+    expect.objectContaining({ detail: expect.stringMatching(/^SCAN session_nodes\b/i) }),
+  );
+});
+
 it("omits saved prompts from usage inventory while preserving full transcript reads", async () => {
   const scope = createSessionScope("usage-inventory");
   const sessionId = "usage-inventory";
@@ -371,7 +450,6 @@ it("does not revalidate session nodes after a same-connection transcript write",
   const scope = await seed("transcript-write", sessionEntry("first", "before"));
   const sibling = { ...scope, sessionKey: `${scope.sessionKey}-sibling` };
   await upsertSessionEntryCore(sibling, sessionEntry("second", "sibling"));
-  // Seed maintenance must settle before measuring a same-connection cache write.
   await closeOpenClawAgentDatabasesAsync(scope.env.OPENCLAW_STATE_DIR);
   openOpenClawAgentDatabase(scope);
   const first = listingEntries(scope);
@@ -512,6 +590,19 @@ it("omits saved prompts from metadata reads and transcript batches", async () =>
     (sql) => (/(?:from|join)\s+"session_nodes"/i.test(sql) ? "entries" : null),
   );
   using _ = { [Symbol.dispose]: queries.restore };
+  const maintenance = () =>
+    readSessionTranscriptMaintenance(
+      openOpenClawAgentDatabase(scope),
+      { ...scope, storePath: resolveOpenClawAgentSqlitePath(scope), sessionId: sessionKey },
+      { operation: "version" },
+    );
+  expect(maintenance()).toMatchObject({
+    lifecycleRevision: "original",
+    appendParentId: null,
+    version: { rawSeq: null },
+  });
+  expect(queries.textBytes.entries).toBeLessThan(2048);
+  queries.textBytes.entries = 0;
   expect(read("list")).toEqual(expected);
   expect(queries.textBytes.entries).toBeLessThan(2048);
   queries.textBytes.entries = 0;
@@ -530,9 +621,13 @@ it("omits saved prompts from metadata reads and transcript batches", async () =>
   expect(read(undefined, sessionKey.replace("agent:", "AGENT:"))).toEqual(read());
   await patchSessionEntryCore(scope, (entry) => {
     expect(entry.skillsSnapshot?.prompt).toBe(savedPrompt);
-    return { label: "renamed" };
+    return { label: "renamed", lifecycleRevision: "replacement" };
   });
   expect(read()).toMatchObject({ label: "renamed", skillsSnapshot: { prompt: savedPrompt } });
+  expect(maintenance()).toMatchObject({
+    lifecycleRevision: "replacement",
+    appendParentId: "second",
+  });
 });
 
 it("validates a folded sibling before selecting or preparing the exact opaque target", async () => {
@@ -556,14 +651,24 @@ it("validates a folded sibling before selecting or preparing the exact opaque ta
     expect(() => listSessionEntriesReadOnly({ ...listing, projection })).toThrow(
       "non-canonical persisted row",
     );
-    await expect(
+    expect(() =>
       readSessionEntryList({
         kind: "session-entry-list",
         database: { agentId: database.agentId, path: database.path },
         scope: { ...listing, projection },
       }),
-    ).rejects.toThrow("non-canonical persisted row");
+    ).toThrow("non-canonical persisted row");
   }
+  expect(() =>
+    readSessionEntryList({
+      kind: "session-entry-list",
+      database: { agentId: database.agentId, path: database.path },
+      scope: {
+        ...scope,
+        cleanup: { mode: "plugin-owned-state", sessionKey, slotKeys: [] },
+      },
+    }),
+  ).toThrow("non-canonical persisted row");
   const shouldAppend = vi.fn(() => true);
   await expect(
     persistSessionTranscriptTurn(
@@ -652,7 +757,6 @@ it("preserves delivery JSON semantics, retained windows, and invalid-row failure
       projection,
     );
   expect(read("delivery").every((result) => result.ok)).toBe(true);
-  // Admitted readers preserve raw metadata parsing; cold admission still rejects uncertified rows.
   cases.forEach((stored, index) => setJson(keys[index]!, stored));
   expect(read("delivery")).toEqual([
     ...cases.map((stored, index) => {

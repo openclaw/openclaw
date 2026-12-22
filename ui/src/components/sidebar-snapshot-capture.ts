@@ -3,8 +3,8 @@ import { parseSidebarEntry } from "../app-navigation.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import { loadSettings } from "../app/settings.ts";
 import type { AuthenticatedUser } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import { presenceViewerLastActivity, profilePresenceViewer } from "../lib/presence-users.ts";
+import { navigationDestination } from "../plugins/navigation-sections.ts";
 import { readSidebarBrandPresentation, type AppSidebarRenderHost } from "./app-sidebar-render.tsx";
 import type { SidebarVisibleSections } from "./app-sidebar-session-projection.ts";
 import type { SidebarRecentSession } from "./app-sidebar-session-types.ts";
@@ -34,14 +34,10 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
   if (!host.connected || !context) {
     return false;
   }
-  if (host.navigationView === "pages") {
-    const pages = host.navigationCatalog.dashboards;
-    return pages?.loading === false && (pages.readSucceeded === true || pages.error !== null);
-  }
   const sessions = context.sessions;
   const rootsSettled =
     !sessions.state.loading &&
-    (Boolean(host.sessionData.sessionMutationError ?? sessions.state.error) ||
+    (Boolean(host.sessionData.sessionListError ?? sessions.state.error) ||
       (sessions.canonicalListReady &&
         Boolean(sessions.presentation.result) &&
         !sessions.presentation.resultCached));
@@ -59,20 +55,26 @@ export function isSidebarSnapshotSettled(host: AppSidebarRenderHost): boolean {
   ) {
     return false;
   }
-  const people = resolveSidebarOnline(host).users;
   if (
-    people.some((person) => person.identity?.type === "profile") &&
+    host.navigationView === "online" &&
+    host.navigationVisible &&
+    !host.navigationCollapsed &&
+    resolveSidebarOnline(host).users.some((person) => person.identity?.type === "profile") &&
     host.sessionData.ownerCounts.counts === null &&
     host.sessionData.ownerCounts.error === null
   ) {
     return false;
   }
   if (host.sidebarAgentsMode === "roster") {
-    const roster = rosterActivityStore(context).snapshot;
-    return (
+    if (host.sessionData.rosterLoadFailed) {
+      return true;
+    }
+    const roster = host.sessionData.rosterSnapshot;
+    return Boolean(
+      roster &&
       (roster.membershipReady || roster.error !== null) &&
       !roster.loading &&
-      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe
+      roster.involvingMe === host.sidebarSessionOwnerFilter().involvingMe,
     );
   }
   if (hasSidebarListFilter(host)) {
@@ -89,36 +91,33 @@ export function captureSidebarSnapshotModel(
   rows: SidebarRecentSession[],
   sections: SidebarVisibleSections["sections"],
 ): SidebarSnapshotModel | null {
+  const windowKeys = host.scroll?.windowKeys();
+  if (!windowKeys || host.sessionOrganizer.draggingSession) {
+    return null;
+  }
   const bootRoster = context.sessions.captureBootRoster();
   const agents = context.agents.state.agentsList;
   if (!bootRoster || !agents) {
     return null;
   }
   const zone = host.reconciledSidebarZone(rows);
-  const roster = rosterActivityStore(context).snapshot;
+  const ownerId = host.sessionOwnerFilterId;
+  const roster = host.sessionData.rosterSnapshot;
   if (
     host.sidebarSnapshot ||
-    (host.navigationView === "pages" &&
-      host.navigationCatalog.dashboards?.readSucceeded !== true) ||
-    host.sessionData.sessionMutationError !== null ||
+    host.sessionData.sessionListError !== null ||
     context.sessions.state.error !== null ||
-    host.sessionData.ownerCounts.error !== null ||
-    (host.sidebarAgentsMode === "roster" && roster.error !== null) ||
+    (host.navigationView === "online" && host.sessionData.ownerCounts.error !== null) ||
+    (host.sidebarAgentsMode === "roster" && roster?.error !== null) ||
     (context.plugins.registryStatus !== "complete" && !host.sidebarPluginSnapshot)
   ) {
     return null;
   }
   const online = sidebarOnlineOrder(host);
-  const plugins = [...zone.pluginTabs].map(([key, tab]) => ({
-    key,
-    pluginId: tab.pluginId,
-    id: tab.id,
-    label: tab.label,
-    icon: tab.icon,
-  }));
-  for (const { key, pluginId, value } of host.pluginNavigation()) {
-    plugins.push({ key, pluginId, id: value.page.id, label: value.label, icon: value.icon });
-  }
+  const plugins = [
+    ...Array.from(zone.pluginTabs, ([key, tab]) => ({ ...tab, key })),
+    ...host.pluginNavigation().map(navigationDestination),
+  ];
   const presentation = (row: SidebarRecentSession) => ({
     childrenDisplayMode: host.sessionProjection.children.capture(row.key),
     snapshotSubtitle: row.snapshot
@@ -131,18 +130,10 @@ export function captureSidebarSnapshotModel(
       mainKey: agents.mainKey,
       scope: agents.scope,
     },
-    // The read receipt is not a display change.
     roster: { ...bootRoster, result: { ...bootRoster.result, ts: 0 } },
     mode: host.sidebarAgentsMode,
     grouping: host.effectiveSessionsGrouping(),
     navigationView: host.navigationView,
-    pages: snapshotSessions(
-      (host.navigationCatalog.dashboards?.result?.sessions ?? []).map((row) =>
-        host.getSessionNavigationState().toSidebarSession(row),
-      ),
-      presentation,
-    ),
-    pageScopeId: context.agentSelection.state.scopeId,
     pinnedSessions: snapshotSessions(
       zone.sidebarEntries.flatMap((value) => {
         const entry = parseSidebarEntry(value);
@@ -151,6 +142,13 @@ export function captureSidebarSnapshotModel(
       }),
       presentation,
     ),
+    ...(ownerId && {
+      ownerScopedPinKeys: zone.entries.flatMap((entry) =>
+        entry.type === "session" && !entry.rail && !isIncognitoSessionKey(entry.key)
+          ? [entry.key]
+          : [],
+      ),
+    }),
     entries: zone.sidebarEntries.filter((value) => {
       const entry = parseSidebarEntry(value);
       return (
@@ -160,7 +158,7 @@ export function captureSidebarSnapshotModel(
     }),
     issuesCount: snapshotIssuesCount(context.sidebarAttention.entries),
     ...snapshotSections(sections, host.collapsedSessionSections, presentation),
-    cards: roster.cards,
+    cards: roster?.cards ?? [],
     collapsedAgentIds:
       loadSettings(context.gateway.connection.gatewayUrl).sidebarCollapsedAgentIds ?? [],
     plugins,
@@ -179,8 +177,10 @@ export function captureSidebarSnapshotModel(
     offlineUsers: (host.peopleView?.directory()?.result?.profiles ?? [])
       .filter((profile) => !profile.mergedInto)
       .map(profilePresenceViewer),
-    ownerId: host.sessionOwnerFilterId,
+    ownerId,
     involvingMe: host.sessionInvolvingMeFilterActive,
+    windowKeys: windowKeys.filter((key) => !isIncognitoSessionKey(key)),
+    rowFloor: host.scroll?.rowFloor() ?? 32,
     footer: displayUser(context.gateway.snapshot.selfUser),
     brand: readSidebarBrandPresentation(host),
   });

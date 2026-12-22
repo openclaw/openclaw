@@ -1,6 +1,5 @@
 import fs from "node:fs/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
-// Whatsapp connection-owner lease serializes auth-backed Baileys sockets across processes.
 import {
   acquireFileLock,
   FILE_LOCK_STALE_ERROR_CODE,
@@ -20,7 +19,10 @@ export class WhatsAppConnectionOwnerBusyError extends Error {
     public readonly authDir: string,
     options?: ErrorOptions,
   ) {
-    super("Another process owns this WhatsApp connection.", options);
+    super(
+      "WhatsApp connection is locked. If no other process is using it, run openclaw doctor for recovery steps.",
+      options,
+    );
     this.name = "WhatsAppConnectionOwnerBusyError";
   }
 }
@@ -102,8 +104,6 @@ async function acquireOwnerLease(params: {
   const resolvedOwnerPath = resolveUserPath(params.authDir);
   await fs.mkdir(resolvedOwnerPath, { recursive: true });
   const ownerPath = await fs.realpath(resolvedOwnerPath);
-  // Reserve before awaiting the filesystem so concurrent callers cannot use the
-  // underlying file lock's intentionally re-entrant mode for two sockets.
   const processOwner = await reserveProcessOwner({
     authDir: params.authDir,
     ownerPath,
@@ -121,8 +121,6 @@ async function acquireOwnerLease(params: {
         fileLock = await acquireFileLock(ownerPath, {
           retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 },
           stale: OWNER_LOCK_STALE_MS,
-          // The shared lock wrapper reclaims only a definitely dead PID and removes
-          // the exact unchanged sidecar. Live or ambiguous owners remain fail-closed.
           staleRecovery: "remove-if-unchanged",
         });
         break;
@@ -164,17 +162,13 @@ async function acquireOwnerLease(params: {
   };
 }
 
-/** Gateway owner waits for a bounded standalone lookup to finish before startup. */
 export async function acquireWhatsAppGatewayConnectionOwner(
   authDir: string,
   signal?: AbortSignal,
 ): Promise<WhatsAppConnectionOwnerLease> {
-  // Gateway lifecycle stops an account before restarting it. A timed-out incumbent
-  // must keep same-auth restarts blocked; handoff would permit concurrent sockets.
   return await acquireOwnerLease({ authDir, retries: 150, signal, waitForLocalOwner: true });
 }
 
-/** Standalone lookup fails quickly when a gateway already owns the account. */
 export async function acquireWhatsAppStandaloneConnectionOwner(
   authDir: string,
 ): Promise<WhatsAppConnectionOwnerLease> {

@@ -4,34 +4,42 @@ import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
   prepareSqliteQuerySync,
+  runSqliteDeferredTransactionSync,
   runSqliteImmediateTransactionSync,
   tableExists,
 } from "openclaw/plugin-sdk/sqlite-worker-runtime";
 import { Check } from "typebox/value";
+import { parseKeywordQuery } from "./keyword-query.js";
 import { observeLifecycleGuards } from "./lifecycle.js";
-import { SEARCH_HIGHLIGHT_MAX_BYTES } from "./limits.js";
+import {
+  COMPACT_SNIPPET_CHARS,
+  COMPACT_SNIPPET_LEAD_IN,
+  SEARCH_HIGHLIGHT_MAX_BYTES,
+} from "./limits.js";
 import { effectiveRecord, mergeRedirects, referenceIds } from "./merge.js";
 import type { LoadedRecord } from "./model.js";
 import { expandTypes } from "./ontology.js";
 import { queryFreshness } from "./query-freshness.js";
+import { KEYWORD_STOPWORDS } from "./recall-keyword.js";
 import {
   SearchInput,
   LookupInput,
   type SearchOutput,
   type LookupOutput,
+  type WorkerSearchHit,
 } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
 import type { ScanResult } from "./scan-result.js";
 import type { StorageTables } from "./storage-tables.js";
 import { temporalPredicate } from "./temporal-query.js";
 import { activeNow } from "./temporal.js";
+import { snippetBounds } from "./text-window.js";
 
 type Snapshot = ScanResult;
 type Hit = SearchOutput["hits"][number];
 const normalize = (value: string) =>
   value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
-/** Operational safeguards, NOT a rebuildable projection. Observing withdrawal is irreversible here. */
 export function observeWithdrawals(db: DatabaseSync, records: LoadedRecord[], binding: string) {
   observeLifecycleGuards(db, records, binding);
   const insert = prepareSqliteQuerySync<{ id: string }>(db, (param) =>
@@ -40,7 +48,6 @@ export function observeWithdrawals(db: DatabaseSync, records: LoadedRecord[], bi
       .values({ binding, id: param((r) => r.id) })
       .onConflict((oc) => oc.doNothing()),
   );
-  // A duplicate/invalid record cannot safely clear an existing withdrawal either.
   for (const r of records) {
     if (r.lifecycle === "withdrawn") {
       insert(r);
@@ -56,9 +63,6 @@ export function withdrawnIds(db: DatabaseSync, binding: string): Set<string> {
   );
 }
 
-/** Remove unavailable dependencies transitively; do not leak a hidden endpoint through its edge/prose.
- * A reference to a merged page counts as a reference to its survivor, and returned records carry
- * those references already resolved (see effectiveRecord). */
 export function eligible(data: Snapshot, withdrawn = new Set<string>(), historical = true) {
   const counts = new Map<string, number>();
   for (const r of data.records) {
@@ -77,7 +81,6 @@ export function eligible(data: Snapshot, withdrawn = new Set<string>(), historic
       )
       .map((r) => [r.id, r]),
   );
-  // A withdrawal tombstone on a merged page stops its redirect too.
   const redirects = mergeRedirects(data.records),
     target = (id: string) => (withdrawn.has(id) ? id : (redirects.get(id) ?? id));
   let changed = true;
@@ -112,6 +115,60 @@ const coverage = (data: Snapshot) => ({
     ? "Some authorized source material has validation issues. Invalid, ambiguous, withdrawn and dependent records are excluded; inspect Activity & issues. Results do not establish a complete vault inventory."
     : "Current eligible scoped records only. Ranked search is not exhaustive vault listing.",
 });
+function passageMatchOffset(
+  source: string,
+  marked: string,
+  marker: string,
+  terms: ReadonlySet<string>,
+) {
+  const first = marked.indexOf(marker);
+  let best = first;
+  let bestCoverage = 1;
+  let markupLength = 0;
+  const lastMatch = new Map<string, number>();
+  const openingWords = new Set<string>();
+  const span = COMPACT_SNIPPET_CHARS - COMPACT_SNIPPET_LEAD_IN;
+  const openingEnd = Math.max(first + span, snippetBounds(source, 0, COMPACT_SNIPPET_CHARS).end);
+  for (let open = first; open !== -1;) {
+    const textStart = open + marker.length;
+    const close = marked.indexOf(marker, textStart);
+    if (close === -1) {
+      return first;
+    }
+    const start = open - markupLength;
+    const end = start + close - textStart;
+    const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
+    if (end <= openingEnd) {
+      openingWords.add(term);
+      bestCoverage = openingWords.size;
+      if (bestCoverage === terms.size) {
+        return first;
+      }
+    }
+    if (terms.has(term)) {
+      lastMatch.delete(term);
+      lastMatch.set(term, start);
+      let anchor = start;
+      for (const [word, at] of lastMatch) {
+        if (end - at <= span) {
+          anchor = at;
+          break;
+        }
+        lastMatch.delete(word);
+      }
+      if (lastMatch.size > bestCoverage) {
+        bestCoverage = lastMatch.size;
+        best = anchor;
+        if (bestCoverage === terms.size) {
+          break;
+        }
+      }
+    }
+    markupLength += 2 * marker.length;
+    open = marked.indexOf(marker, close + marker.length);
+  }
+  return best;
+}
 function hit(
   r: LoadedRecord,
   field: Hit["snippet"]["field"],
@@ -121,18 +178,7 @@ function hit(
 ): Hit {
   const value =
     field === "body" ? r.body : field === "title" ? r.title : (r.metadata.aliases ?? []).join("\n");
-  let start = Math.max(0, at - 100),
-    end = Math.min(value.length, start + 480);
-  // Do not split UTF-16 surrogate pairs at the snippet boundaries.
-  if (start && /[\uDC00-\uDFFF]/.test(value[start] ?? "")) {
-    start--;
-  }
-  if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end] ?? "")) {
-    end--;
-  }
-  if (end - start > 480) {
-    end--;
-  }
+  const { start, end } = snippetBounds(value, Math.max(0, at - 100), 480);
   const bodyStart = r.raw.length - r.body.length;
   const line = (offset: number) => r.raw.slice(0, bodyStart + offset).split("\n").length;
   const { metadata, body: _body, raw: _raw, hash, ...record } = r;
@@ -174,7 +220,6 @@ export function exactLookup(
   }
   const query = normalize(input.query),
     historical = input.lifecycle !== undefined && input.lifecycle !== "active";
-  // A current lookup of a merged page's ID resolves to the page it was merged into.
   const redirects = mergeRedirects(data.records),
     asked = input.query.trim();
   const redirectedFrom =
@@ -217,7 +262,6 @@ export function exactLookup(
     coverage: coverage(data),
     ...(redirectedFrom ? { redirectedFrom } : {}),
   };
-  // Several current pages of one type answering to one name are a merge candidate, not a choice to make.
   const pages = matches.filter((h) => h.record.kind === "page");
   if (
     result.outcome === "ambiguous" &&
@@ -236,91 +280,199 @@ export function exactLookup(
   return result;
 }
 
-/** Deliberately literal modes, never raw FTS syntax/SQL/regex. Punctuation is token separation. */
-export function keywordExpression(input: SearchInput): string {
+export function keywordExpression(input: SearchInput, mode = input.mode): string {
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
   }
-  const tokens = input.query.match(/[\p{L}\p{N}\p{M}]+/gu) ?? [];
-  if (!tokens.length || tokens.length > 64) {
+  let tokens = parseKeywordQuery(input.query);
+  if (!tokens) {
     throw new Error("Keyword search requires 1–64 word tokens. Use exact lookup for a name or ID.");
   }
-  return input.mode === "phrase"
-    ? `"${tokens.join(" ")}"`
-    : tokens.map((t) => `"${t}"`).join(input.mode === "any" ? " OR " : " AND ");
+  if (input.mode === undefined) {
+    const content = tokens.filter((word) => !KEYWORD_STOPWORDS.has(word.toLowerCase()));
+    if (!content.length) {
+      return '""';
+    }
+    if (mode === "any" || mode === "all") {
+      tokens = content;
+    }
+  }
+  const spellingsOf = (t: string) => [...new Set([t, t.normalize("NFC"), t.normalize("NFD")])];
+  if (mode === "phrase") {
+    const alternatives = [
+      ...new Set(
+        [tokens, tokens.map((t) => t.normalize("NFC")), tokens.map((t) => t.normalize("NFD"))].map(
+          (words) => `"${words.join(" ")}"`,
+        ),
+      ),
+    ];
+    return alternatives.length === 1 ? alternatives[0]! : `(${alternatives.join(") OR (")})`;
+  }
+  return tokens
+    .map((t) => {
+      const forms = spellingsOf(t);
+      return forms.length === 1 ? `"${forms[0]!}"` : `(${forms.map((f) => `"${f}"`).join(" OR ")})`;
+    })
+    .join(mode === "any" ? " OR " : " AND ");
 }
 
-/** Bring the scope's FTS table to exactly `records`. Rows are tracked by record
- * ID and content hash, so a change re-indexes only the records that changed;
- * the indexed set is always exactly the eligible records passed in. */
+const FTS_COLUMNS =
+  "id UNINDEXED, title, aliases, body, tokenize='porter unicode61 remove_diacritics 2'";
+const LEGACY_TABLES = [
+  "keyword_fts_v1_",
+  "keyword_rows_v1_",
+  "keyword_history_fts_v1_",
+  "keyword_history_rows_v1_",
+];
+
+function keywordCorpora(data: Snapshot, withdrawn: Set<string>) {
+  const active = eligible(data, withdrawn, false),
+    historical = eligible(data, withdrawn, true);
+  const byId = new Map(historical.map((r) => [r.id, r])),
+    now = new Map(active.map((r) => [r.id, r])),
+    targets = new Map<string, LoadedRecord>();
+  for (const r of historical) {
+    const visited = new Set<string>();
+    let next = r.lifecycle === "superseded" ? r.metadata.superseded_by : undefined;
+    while (next !== undefined && !visited.has(next)) {
+      visited.add(next);
+      const target = now.get(next);
+      if (target) {
+        targets.set(r.id, target);
+        break;
+      }
+      const step = byId.get(next);
+      next = step?.lifecycle === "superseded" ? step.metadata.superseded_by : undefined;
+    }
+  }
+  return { active, historical, targets, history: historical.filter((r) => targets.has(r.id)) };
+}
+
+function syncFts(db: DatabaseSync, table: string, rows: string, records: LoadedRecord[]) {
+  const wanted = new Map(records.map((r) => [r.id, r]));
+  const remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`),
+    untrack = db.prepare(`DELETE FROM ${rows} WHERE id=?`);
+  for (const row of db.prepare(`SELECT id,hash,fts_rowid FROM ${rows}`).all()) {
+    const r = wanted.get(String(row.id));
+    if (r && r.hash === row.hash) {
+      wanted.delete(r.id);
+      continue;
+    }
+    remove.run(row.fts_rowid!);
+    untrack.run(row.id!);
+  }
+  const insert = db.prepare(`INSERT INTO ${table}(id,title,aliases,body) VALUES (?,?,?,?)`),
+    track = db.prepare(`INSERT INTO ${rows} VALUES (?,?,?)`);
+  for (const r of wanted.values()) {
+    track.run(
+      r.id,
+      r.hash,
+      insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body).lastInsertRowid,
+    );
+  }
+}
+
 function reconcileKeywordIndex(
   db: DatabaseSync,
   data: Snapshot,
   records: LoadedRecord[],
+  history: LoadedRecord[],
   binding: string,
   generation: string,
 ) {
-  const suffix = digest(binding),
-    table = `keyword_fts_v1_${suffix}`,
-    rows = `keyword_rows_v1_${suffix}`;
+  const suffix = digest(binding);
+  const tables = [
+    { table: `keyword_fts_v2_${suffix}`, rows: `keyword_rows_v2_${suffix}`, records },
+    {
+      table: `keyword_history_fts_v2_${suffix}`,
+      rows: `keyword_history_rows_v2_${suffix}`,
+      records: history,
+    },
+  ] as const;
   const snapshot = digest(
     JSON.stringify([
+      FTS_COLUMNS,
       generation,
       data.ontology?.fingerprint,
       records.map((r) => [r.id, r.path, r.hash, r.revision]),
+      history.map((r) => [r.id, r.path, r.hash, r.revision]),
     ]),
   );
-  const tracked = tableExists(db, rows);
-  db.exec(
-    `CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING fts5(id UNINDEXED, title, aliases, body, tokenize='unicode61 remove_diacritics 2')`,
+  const untracked = tables.filter(
+    ({ table, rows }) => !tableExists(db, rows) || !tableExists(db, table),
   );
-  db.exec(
-    `CREATE TABLE IF NOT EXISTS ${rows} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, fts_rowid INTEGER NOT NULL) STRICT`,
-  );
-  // An index built before row tracking has unknown contents: start it over once,
-  // and forget its recorded snapshot so this call repopulates it.
-  if (!tracked) {
-    db.exec(`DELETE FROM ${table}`);
-    db.prepare("DELETE FROM keyword_state_v1 WHERE binding=?").run(binding);
-  }
   const state = db.prepare("SELECT * FROM keyword_state_v1 WHERE binding=?").get(binding);
-  let indexedAt = String(state?.indexed_at ?? new Date().toISOString());
-  if (state?.snapshot !== snapshot) {
-    const wanted = new Map(records.map((r) => [r.id, r]));
-    const remove = db.prepare(`DELETE FROM ${table} WHERE rowid=?`),
-      untrack = db.prepare(`DELETE FROM ${rows} WHERE id=?`);
-    for (const row of db.prepare(`SELECT id,hash,fts_rowid FROM ${rows}`).all()) {
-      const r = wanted.get(String(row.id));
-      if (r && r.hash === row.hash) {
-        wanted.delete(r.id);
-        continue;
-      }
-      remove.run(row.fts_rowid!);
-      untrack.run(row.id!);
-    }
-    const insert = db.prepare(`INSERT INTO ${table}(id,title,aliases,body) VALUES (?,?,?,?)`),
-      track = db.prepare(`INSERT INTO ${rows} VALUES (?,?,?)`);
-    for (const r of wanted.values()) {
-      track.run(
-        r.id,
-        r.hash,
-        insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body).lastInsertRowid,
-      );
-    }
-    indexedAt = new Date().toISOString();
-    const indexed = { snapshot, indexed_at: indexedAt };
-    executeSqliteQuerySync(
+  let indexedAt = String(state?.indexed_at ?? "");
+  if (untracked.length || state?.snapshot !== snapshot) {
+    indexedAt = runSqliteImmediateTransactionSync(
       db,
-      getNodeSqliteKysely<StorageTables>(db)
-        .insertInto("keyword_state_v1")
-        .values({ binding, ...indexed })
-        .onConflict((oc) => oc.column("binding").doUpdateSet(indexed)),
+      () => {
+        for (const prefix of LEGACY_TABLES) {
+          db.exec(`DROP TABLE IF EXISTS ${prefix}${suffix}`);
+        }
+        for (const entry of tables) {
+          const { table, rows, records: wanted } = entry;
+          db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS ${table} USING fts5(${FTS_COLUMNS})`);
+          db.exec(
+            `CREATE TABLE IF NOT EXISTS ${rows} (id TEXT PRIMARY KEY, hash TEXT NOT NULL, fts_rowid INTEGER NOT NULL) STRICT`,
+          );
+          if (untracked.includes(entry)) {
+            db.exec(`DELETE FROM ${table}`);
+            db.exec(`DELETE FROM ${rows}`);
+          }
+          syncFts(db, table, rows, wanted);
+        }
+        const updatedAt = new Date().toISOString();
+        const updated = { snapshot, indexed_at: updatedAt };
+        executeSqliteQuerySync(
+          db,
+          getNodeSqliteKysely<StorageTables>(db)
+            .insertInto("keyword_state_v1")
+            .values({ binding, ...updated })
+            .onConflict((oc) => oc.column("binding").doUpdateSet(updated)),
+        );
+        return updatedAt;
+      },
+      { operationLabel: "knowledge.keyword.reconcile" },
     );
   }
-  return { table, snapshot, indexedAt };
+  return { table: tables[0].table, historyTable: tables[1].table, snapshot, indexedAt };
 }
 
-/** Verification reconciles the same index without running a synthetic ranked search. */
+function completeMatchOrder(corpus: string, allTerms?: string): string {
+  return allTerms ? `rowid IN (SELECT rowid FROM ${corpus} WHERE ${corpus} MATCH ?) DESC,` : "";
+}
+
+function followReplacements(
+  db: DatabaseSync,
+  corpus: string,
+  expression: string,
+  history: Map<string, LoadedRecord>,
+  targets: Map<string, LoadedRecord>,
+  direct: () => Set<string>,
+  allTerms?: string,
+) {
+  const matched = db
+    .prepare(
+      `SELECT id FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY ${completeMatchOrder(corpus, allTerms)}bm25(${corpus},0,8,6,1),id`,
+    )
+    .all(expression, ...(allTerms ? [allTerms] : []))
+    .map((row) => String(row.id));
+  if (!matched.length) {
+    return [];
+  }
+  const seen = direct(),
+    out: { record: LoadedRecord; via: LoadedRecord }[] = [];
+  for (const id of matched) {
+    const record = targets.get(id)!;
+    if (!seen.has(record.id)) {
+      seen.add(record.id);
+      out.push({ record, via: history.get(id)! });
+    }
+  }
+  return out;
+}
+
 export function verifyKeywordIndex(
   db: DatabaseSync,
   data: Snapshot,
@@ -329,31 +481,74 @@ export function verifyKeywordIndex(
   withdrawn = new Set<string>(),
 ): Set<string> | null {
   try {
-    return runSqliteImmediateTransactionSync(
-      db,
-      () => {
-        const { table } = reconcileKeywordIndex(
-          db,
-          data,
-          eligible(data, withdrawn, false),
-          binding,
-          generation,
-        );
-        return new Set(
-          db
-            .prepare(`SELECT id FROM ${table}`)
-            .all()
-            .map((r) => String(r.id)),
-        );
-      },
-      { operationLabel: "knowledge.keyword.verify" },
+    const { active, history } = keywordCorpora(data, withdrawn);
+    const { table } = reconcileKeywordIndex(db, data, active, history, binding, generation);
+    return new Set(
+      db
+        .prepare(`SELECT id FROM ${table}`)
+        .all()
+        .map((r) => String(r.id)),
     );
   } catch {
     return null;
   }
 }
 
-/** Called only inside the storage authority/identity fence, using the latest validated snapshot. */
+const TEMP_CORPUS_CACHE_MAX = 4;
+const tempCorpusCaches = new WeakMap<DatabaseSync, Map<string, string>>();
+
+function tempTableExists(db: DatabaseSync, name: string): boolean {
+  try {
+    db.prepare(`SELECT 1 FROM temp.${name} LIMIT 0`).get();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function cachedTemporaryCorpus(
+  db: DatabaseSync,
+  cache: Map<string, string>,
+  kind: "records" | "history",
+  binding: string,
+  snapshot: string,
+  records: LoadedRecord[],
+): string {
+  const key = digest(
+    JSON.stringify([kind, binding, snapshot, records.map((r) => [r.id, r.revision, r.hash])]),
+  );
+  const cached = cache.get(key);
+  if (cached) {
+    if (tempTableExists(db, cached)) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
+    cache.delete(key);
+  }
+  const prefix = kind === "records" ? "keyword_query_v2_" : "keyword_history_query_v2_";
+  const name = `${prefix}${key.slice(0, 24)}`;
+  db.exec(`DROP TABLE IF EXISTS temp.${name}`);
+  db.exec(`CREATE VIRTUAL TABLE temp.${name} USING fts5(${FTS_COLUMNS})`);
+  const insert = db.prepare(`INSERT INTO temp.${name}(id,title,aliases,body) VALUES (?,?,?,?)`);
+  for (const r of records) {
+    insert.run(r.id, r.title, (r.metadata.aliases ?? []).join("\n"), r.body);
+  }
+  cache.set(key, name);
+  while (cache.size > TEMP_CORPUS_CACHE_MAX) {
+    const oldest = cache.entries().next().value;
+    if (!oldest) {
+      break;
+    }
+    const [oldestKey, oldestName] = oldest;
+    cache.delete(oldestKey);
+    if (oldestName !== name) {
+      db.exec(`DROP TABLE IF EXISTS temp.${oldestName}`);
+    }
+  }
+  return name;
+}
+
 export function keywordSearch(
   db: DatabaseSync,
   data: Snapshot,
@@ -361,8 +556,10 @@ export function keywordSearch(
   binding: string,
   generation: string,
   withdrawn = new Set<string>(),
+  minScore?: number,
+  includeMatchOffset = false,
 ): SearchOutput {
-  const expression = keywordExpression(input),
+  const strictExpression = keywordExpression(input),
     offset = input.offset ?? 0,
     limit = input.limit ?? 20;
   const base = {
@@ -372,67 +569,102 @@ export function keywordSearch(
     freshness: queryFreshness(data.checkedAt),
     coverage: coverage(data),
   };
-  const records = eligible(
-      data,
-      withdrawn,
-      input.lifecycle !== undefined && input.lifecycle !== "active",
-    ),
+  const current = (input.lifecycle ?? "active") === "active",
+    { active, historical, targets, history } = keywordCorpora(data, withdrawn),
+    records = current ? active : historical,
     selected = filtered(data, records, input);
+  const selectedIds = new Set(selected.map((r) => r.id)),
+    ranked = current ? history.filter((r) => selectedIds.has(targets.get(r.id)!.id)) : [];
   try {
-    return runSqliteImmediateTransactionSync(
+    const { table, historyTable, snapshot, indexedAt } = reconcileKeywordIndex(
+      db,
+      data,
+      records,
+      history,
+      binding,
+      generation,
+    );
+    const existingCache = tempCorpusCaches.get(db);
+    let stagedCache: Map<string, string> | undefined;
+    const tempCache = () => (stagedCache ??= new Map(existingCache));
+    const output = runSqliteDeferredTransactionSync(
       db,
       (): SearchOutput => {
-        const { table, snapshot, indexedAt } = reconcileKeywordIndex(
-          db,
-          data,
-          records,
-          binding,
-          generation,
-        );
-        // BM25 statistics must come only from the searched corpus. The scope table
-        // holds exactly the eligible records, so an unfiltered search queries it
-        // directly; a filtered search ranks within a copy of just its subset.
-        const corpus = selected.length === records.length ? table : "keyword_query_v1";
-        if (corpus !== table) {
-          db.exec("DROP TABLE IF EXISTS temp.keyword_query_v1");
-          db.exec(
-            "CREATE VIRTUAL TABLE temp.keyword_query_v1 USING fts5(id UNINDEXED, title, aliases, body, tokenize='unicode61 remove_diacritics 2')",
-          );
-          const insertQuery = db.prepare(
-            `INSERT INTO temp.keyword_query_v1 SELECT id,title,aliases,body FROM ${table} WHERE id=?`,
-          );
-          for (const r of selected) {
-            insertQuery.run(r.id);
-          }
-        }
-        // Unpredictable delimiters checked against the corpus prevent authored marker injection.
-        let marker: string;
-        do {
-          marker = randomUUID();
-        } while (
+        const corpus =
+            selected.length === records.length
+              ? table
+              : cachedTemporaryCorpus(db, tempCache(), "records", binding, snapshot, selected),
+          historyCorpus =
+            !current || ranked.length === 0 || ranked.length === history.length
+              ? historyTable
+              : cachedTemporaryCorpus(db, tempCache(), "history", binding, snapshot, ranked);
+        let marker = "\u001f";
+        while (
           selected.some((r) =>
             [r.title, r.body, ...(r.metadata.aliases ?? [])].some((v) => v.includes(marker)),
           )
+        ) {
+          marker = marker === "\u001f" ? "\u001e" : randomUUID();
+        }
+        const passageTerms = new Set(
+          marker.length === 1 && input.mode !== "phrase"
+            ? (parseKeywordQuery(input.query) ?? []).map(normalize)
+            : [],
         );
-        const total = Number(
-          db.prepare(`SELECT count(*) AS n FROM ${corpus} WHERE ${corpus} MATCH ?`).get(expression)!
-            .n,
+        const fieldExpression = keywordExpression(
+          input,
+          input.mode === "phrase" ? "phrase" : "any",
         );
+        const matched = `FROM ${corpus} WHERE ${corpus} MATCH ?`;
+        const count = db.prepare(`SELECT count(*) AS n ${matched}`);
+        let expression = strictExpression;
+        let total = Number(count.get(expression)!.n);
+        let preferAllTerms: string | undefined;
+        if (
+          input.mode === undefined &&
+          total === 0 &&
+          fieldExpression !== expression &&
+          !(
+            ranked.length &&
+            db
+              .prepare(`SELECT 1 FROM ${historyCorpus} WHERE ${historyCorpus} MATCH ? LIMIT 1`)
+              .get(expression)
+          )
+        ) {
+          expression = fieldExpression;
+          base.queryMode = "any";
+          total = Number(count.get(expression)!.n);
+          const allTerms = keywordExpression(input, "all");
+          if (allTerms !== strictExpression && allTerms !== expression) {
+            preferAllTerms = allTerms;
+          }
+        }
+        // Public scores negate SQLite's BM25. Filter before slicing so a lower-scoring
+        // complete match cannot hide an eligible partial match on the next page.
+        const score = `bm25(${corpus},0,8,6,1)`;
+        const eligibleRows = minScore === undefined ? matched : `${matched} AND ${score} <= ?`;
+        const bindings = minScore === undefined ? [expression] : [expression, -minScore];
+        if (minScore !== undefined) {
+          total = Number(db.prepare(`SELECT count(*) AS n ${eligibleRows}`).get(...bindings)!.n);
+        }
         const rows = db
-          .prepare(`SELECT id,bm25(${corpus},0,8,6,1) AS score,
+          .prepare(`SELECT id,${score} AS score,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},1,?,'') END AS title,
       CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},2,?,'') END AS aliases,
-      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,'') END AS body
-      FROM ${corpus} WHERE ${corpus} MATCH ? ORDER BY score,id LIMIT ? OFFSET ?`)
-          .all(marker, marker, marker, expression, limit, offset);
+      CASE WHEN length(CAST(body AS BLOB))<=${SEARCH_HIGHLIGHT_MAX_BYTES} THEN highlight(${corpus},3,?,?) END AS body
+      ${eligibleRows}
+      ORDER BY ${completeMatchOrder(corpus, preferAllTerms)}score,id LIMIT ? OFFSET ?`)
+          .all(
+            marker,
+            marker,
+            marker,
+            passageTerms.size > 1 ? marker : "",
+            ...bindings,
+            ...(preferAllTerms ? [preferAllTerms] : []),
+            limit,
+            offset,
+          );
         const byId = new Map(selected.map((r) => [r.id, r]));
-        // FTS5 highlight/snippet enumeration becomes quadratic with many repeated
-        // instances. Full-record matching and BM25 stay authoritative; large bodies
-        // use an explicitly labelled opening excerpt, not an approximate token match.
-        const fieldExpression = keywordExpression({
-          ...input,
-          mode: input.mode === "phrase" ? "phrase" : "any",
-        });
         const columnMatch = db.prepare(
           `SELECT 1 FROM ${corpus} WHERE id=? AND ${corpus} MATCH ? LIMIT 1`,
         );
@@ -450,35 +682,80 @@ export function keywordSearch(
             String(row[field]).includes(marker),
           );
           const field = fields.includes("body") ? "body" : (fields[0] ?? "title");
-          return hit(
-            byId.get(String(row.id))!,
-            field,
-            Math.max(0, String(row[field]).indexOf(marker)),
-            fields,
-            -Number(row.score),
-          );
+          const record = byId.get(String(row.id))!;
+          const marked = String(row[field]);
+          const passage = field === "body" && record.body.length > 480 && passageTerms.size > 1;
+          const at = passage
+            ? passageMatchOffset(record.body, marked, marker, passageTerms)
+            : Math.max(0, marked.indexOf(marker));
+          const result: WorkerSearchHit = hit(record, field, at, fields, -Number(row.score));
+          if (
+            includeMatchOffset &&
+            passage &&
+            result.snippet.start === 0 &&
+            at > COMPACT_SNIPPET_LEAD_IN
+          ) {
+            result.compactMatchOffset = at;
+            if (
+              result.snippet.text.includes("<!--") &&
+              record.body.includes("-->", result.snippet.end - 2)
+            ) {
+              result.compactCommentContinues = true;
+            }
+          }
+          return result;
         });
-        if (corpus !== table) {
-          db.exec("DROP TABLE temp.keyword_query_v1");
+        const followed =
+          ranked.length && minScore === undefined
+            ? followReplacements(
+                db,
+                historyCorpus,
+                expression,
+                new Map(ranked.map((r) => [r.id, r])),
+                targets,
+                () => {
+                  const ids = db.prepare(`SELECT id FROM ${corpus} WHERE ${corpus} MATCH ?`);
+                  return new Set(ids.all(expression).map((r) => String(r.id)));
+                },
+                preferAllTerms,
+              )
+            : [];
+        const from = Math.max(0, offset - total);
+        for (const { record, via } of followed.slice(from, from + limit - hits.length)) {
+          const result = hit(record, "body", 0, ["superseded"], null);
+          result.snippet.matchLocated = false;
+          result.via = {
+            id: via.id,
+            title: via.title,
+            path: via.path,
+            revision: via.revision,
+            hash: via.hash,
+          };
+          hits.push(result);
         }
+        const combined = total + followed.length;
         return {
           ...base,
           freshness: queryFreshness(data.checkedAt, indexedAt),
           hits,
           resultCount: hits.length,
-          total,
-          nextOffset: offset + limit < total ? offset + limit : null,
+          total: combined,
+          nextOffset: offset + limit < combined ? offset + limit : null,
           index: {
             state: "ready",
             lag: false,
             snapshot,
             message:
-              "Indexed from the current reconciled scope. Higher BM25 scores rank first; compare scores only within this query and snapshot.",
+              "Indexed from the current reconciled scope. Relaxed searches prefer matches on all non-stopwords, then rank by BM25. Compare scores only within this query and snapshot.",
           },
         };
       },
       { operationLabel: "knowledge.keyword.search" },
     );
+    if (stagedCache) {
+      tempCorpusCaches.set(db, stagedCache);
+    }
+    return output;
   } catch {
     return {
       ...base,

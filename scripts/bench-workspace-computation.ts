@@ -1,14 +1,10 @@
-// Synthetic owner-boundary benchmark; each source runs in an isolated Node process.
-// Reconcile additions: --scenarios reconcile --sizes 3000 --changed-files 2000
-// --added-files 2000 --runs 5 --warmup 1. Repeat with --sampling-interval 32768
-// for allocation evidence; keep timing and sampled-allocation runs separate.
 import assert from "node:assert/strict";
 import { createHook, executionAsyncId } from "node:async_hooks";
 import { execFile, fork } from "node:child_process";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
-import { createWriteStream, writeSync } from "node:fs";
+import { createWriteStream } from "node:fs";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import type { HeapProfiler } from "node:inspector";
@@ -31,7 +27,7 @@ import { startBenchmarkIntervalDelay } from "./lib/benchmark-interval-delay.ts";
 import { createBuildSmokeEnv } from "./lib/build-smoke-env.mts";
 import { stopChild } from "./lib/gateway-bench-child.ts";
 import { startGatewayBenchDiagnostics } from "./lib/gateway-bench-diagnostics.ts";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "./lib/gateway-bench-profile.ts";
+import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "./lib/gateway-bench-profile.ts";
 
 const exec = promisify(execFile);
 const diagnostics = channel("openclaw.worker.task");
@@ -145,8 +141,6 @@ function startMainCallbackMeasurement() {
     after: (id) => finish(id, performance.now()),
   });
   hook.enable();
-  // The already-running continuation has no matching before event. Its direct
-  // work ends when the caller constructs its pending operation, before awaiting.
   const initialStart = performance.now();
   return {
     finishInitialSlice: () => {
@@ -467,18 +461,13 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
   const fixture = JSON.parse(await fs.readFile(fixturePath, "utf8")) as Fixture;
   const baselineBuild = fixture.scenario === "baseline-build";
   const startup = fixture.scenario === "startup";
-  // Checkpoint GC runs must also work without allocation sampling, whose
-  // start/stop cycle forces collections between measured operations.
   const traceGc =
     fixture.scenario === "checkpoint" || startup || baselineBuild || fixture.samplingInterval > 0;
   const inspector = traceGc ? new Session() : undefined;
   inspector?.connect();
   const markGc = (phase: string, profilePath?: string) => {
     if (inspector) {
-      writeSync(
-        1,
-        `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
-      );
+      writeGatewayGcTraceMarker(phase, profilePath);
     }
   };
   if (inspector) {
@@ -524,6 +513,11 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
         "src/gateway/worker-environments/workspace-reconcile.ts",
       )
     : undefined;
+  const comparison = reconciliation
+    ? await importOwner<
+        typeof import("../src/gateway/worker-environments/workspace-manifest-comparison.js")
+      >(fixture.source, "src/gateway/worker-environments/workspace-manifest-comparison.ts")
+    : undefined;
   const baseRaw =
     staging || reconciliation
       ? await fs.readFile(path.join(fixture.root, "base.json"), "utf8")
@@ -538,13 +532,16 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
           typeof import("../src/gateway/worker-environments/workspace-manifest.js")
         >(fixture.source, "src/gateway/worker-environments/workspace-manifest.ts")
       : undefined;
-  // Uploads already retain raw manifests and decoded facts. Keep their parsing
-  // outside the measured comparison, with independent facts for each caller.
   const comparisons = parser
-    ? Array.from({ length: fixture.concurrency }, () => ({
-        base: parser.parseWorkerWorkspaceManifest(baseRaw, fixture.baseRef),
-        current: parser.parseWorkerWorkspaceManifest(currentRaw, fixture.currentRef),
-      }))
+    ? Array.from({ length: fixture.concurrency }, () => {
+        const base = parser.parseWorkerWorkspaceManifest(baseRaw, fixture.baseRef);
+        const current = parser.parseWorkerWorkspaceManifest(currentRaw, fixture.currentRef);
+        return {
+          base,
+          current,
+          reconciliation: comparison?.prepareWorkspaceReconciliation(base, current),
+        };
+      })
     : undefined;
   const checkpointOwner =
     fixture.scenario === "checkpoint" || startup || baselineBuild
@@ -933,7 +930,7 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
             };
           }
           if (reconcile) {
-            const { current, base } = comparisons![lane]!;
+            const { current } = comparisons![lane]!;
             let committedRef: string | undefined;
             let began = false;
             const result = await reconcile.applyStagedWorkerWorkspace({
@@ -941,8 +938,8 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
               stagingRoot: path.join(fixture.root, `payload-${lane}`),
               baseManifestRef: fixture.baseRef,
               currentManifestRef: fixture.currentRef,
-              base,
-              current,
+              ...comparisons![lane]!,
+              reconciliation: comparisons![lane]!.reconciliation!,
               acceptance: { kind: "reconcile" },
               journal: {
                 load: async () => undefined,
@@ -1021,7 +1018,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
         inspector && fixture.samplingInterval > 0
           ? summarizeAllocation((await inspector.post("HeapProfiler.stopSampling")).profile)
           : undefined;
-      // Give the histogram's already-due sample a turn before reading it.
       await delay(15);
       histogram.disable();
       const intervalDelayMs = summarize(stopIntervalDelay());
@@ -1046,7 +1042,6 @@ async function childMain(fixturePath: string, reopening: boolean): Promise<void>
         diagnostics: collectedDiagnostics,
       };
       process.send?.({ type: "measured", value });
-      // Keep validation outside both the timed operation and the external probes.
       assert.equal(await nextCommand(), "verify");
       const evidence = await Promise.all(results.map((verify) => verify()));
       process.send?.({ type: "verified", evidence });
@@ -1074,7 +1069,6 @@ async function nextCommand(): Promise<unknown> {
 }
 
 async function externalRss(pid: number): Promise<number | null> {
-  // Keep platform sampling outside the measured process and off the HTTP probe loop.
   if (process.platform === "win32") {
     return null;
   }
@@ -1090,8 +1084,6 @@ async function runSource(
 ): Promise<SourceResult> {
   const baselineBuild = fixture.scenario === "baseline-build";
   if (["checkpoint", "startup", "baseline-build"].includes(fixture.scenario) && !reopening) {
-    // Each child owns a fresh synthetic database/projection; source files persist
-    // to avoid bulk fixture generation inside the measurement window.
     await fs.rm(path.join(fixture.root, "state"), { recursive: true, force: true });
   }
   const fixturePath = path.join(fixture.root, "fixture.json");
@@ -1213,7 +1205,6 @@ async function runSource(
         child.send("run");
         measured = await receive();
       } catch (error) {
-        // Close a failed owner before joining probes that may still await its response.
         await stopChild(child);
         throw error;
       } finally {

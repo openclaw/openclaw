@@ -112,7 +112,6 @@ async function publicationStageSource(
     baseManifestRef: `sha256:${sha256(baseManifestRaw)}`,
     currentManifestRef: `sha256:${sha256(currentManifestRaw)}`,
     readVerifiedContent: async (entry: WorkerWorkspaceManifestEntry) => {
-      // Keep only metadata between passes; never retain the complete blob inventory.
       const content =
         inline.get(entry.path) ??
         (await readGitHubRepositoryPublicationBlob(stagingRoot, entry.path.slice("blobs/".length)));
@@ -131,7 +130,7 @@ async function publicationStageSource(
 export async function buildWorkspaceStageInput(
   params: WorkspaceStageInput,
   assertBeforeMutation?: () => void,
-): Promise<null> {
+): Promise<string[] | null> {
   const stagedResultRef = requireWorkerResultStorageRef(params.stagedResultRef);
   const source =
     "publication" in params
@@ -145,8 +144,6 @@ export async function buildWorkspaceStageInput(
               });
             }),
         };
-  // A rejected baseline is not recoverable guest output. Only the current path
-  // rejection below can cross the existing worker error-code boundary as such.
   const base = parseWorkerWorkspaceManifest(
     bufferView(source.baseManifestRaw).toString("utf8"),
     source.baseManifestRef,
@@ -166,11 +163,11 @@ export async function buildWorkspaceStageInput(
     throw error;
   }
   const compared = parseChangedWorkspaceResult(base, current);
-  // Deletions are represented by the authenticated manifests and need no blob.
-  await writeWorkspaceGitInput({
+  return await writeWorkspaceGitInput({
     assertBeforeMutation,
     inputPath: params.inputPath,
     ref: stagedResultRef,
+    result: params.blobsOnly ? "blobs" : undefined,
     entries: compared.entries,
     existingObjects: "publication" in params ? undefined : new Map(params.existingObjects),
     message: stagedResultMessage({ ...source, gitHistory: params.gitHistory }),
@@ -181,7 +178,6 @@ export async function buildWorkspaceStageInput(
         : undefined),
     readVerifiedContent: source.readVerifiedContent,
   });
-  return null;
 }
 
 export async function buildWorkspaceTreeInput(
@@ -191,6 +187,7 @@ export async function buildWorkspaceTreeInput(
   const source = params.source;
   await writeWorkspaceGitInput({
     ...params,
+    result: "tree",
     assertBeforeMutation,
     readVerifiedContent: async (entry) =>
       source.tree === undefined

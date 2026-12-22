@@ -18,7 +18,6 @@ import {
 import { isRetiredManagedHandoffLeasePayload } from "./update-managed-service-handoff-schema.js";
 
 type Rows = ReturnType<typeof createManagedHandoffLeaseRows>;
-/** Live row, lineage and process authority over the receiver's existing store. */
 export function createManagedHandoffMutationReader(
   deps: Pick<Rows, "row" | "handle" | "sameRow" | "currentLegacyParent"> &
     Pick<
@@ -85,8 +84,6 @@ export function createManagedHandoffMutationReader(
     if (!/^[a-f0-9-]{36}-(?:lineage-[a-f0-9]{64}|command)$/.test(childName)) {
       return [];
     }
-    // Mirrors keep the exact recorded child name. Its restricted alphabet has
-    // no LIKE wildcard; no payload or childLineageDigest bytes are rewritten.
     return executeSqliteQuerySync(
       db,
       leaseQueries(db)
@@ -133,8 +130,6 @@ export function createManagedHandoffMutationReader(
     parents: readonly ManagedHandoffParent[],
     receivers: readonly ManagedHandoffLease[],
   ) {
-    // Share only this synchronous assertion's snapshot, retaining distinct
-    // parent and receiver roles even when they name the same full lease.
     const unique = <T>(leases: readonly T[]) =>
       leases.filter(
         (lease, index) => leases.findIndex((other) => isDeepStrictEqual(other, lease)) === index,

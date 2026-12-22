@@ -1,26 +1,14 @@
-/**
- * Real placement recovery and shared-state worker reads; synthetic remote-exec owners.
- * Run the same script with each owner revision, alternating base/candidate order:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/placement-recovery-reads-bench.ts \
- *   --state-dir "$PWD/.local/recovery-base" \
- *   --retained 10000 --active 16 --iterations 3200 --warmup 128
- * Repeat separately with --allocations; sampled timings are not CPU evidence.
- * Each iteration is one session recovery inside a real reconcileActive sweep.
- * Fixture creation and unchanged-state checks are outside measurement. Main-thread
- * allocation is sampled including collected objects; process CPU includes workers.
- * No Gateway RPC, model, provider network, or remote worker runs. The freshly created
- * state directory is removed after all database readers close, including on failure.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, readFile, rm } from "node:fs/promises";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { hostname, loadavg } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import type { WorkerEnvironmentRecord } from "../../src/gateway/worker-environments/environment-record.js";
 import type { PlacementRecoveryDeps } from "../../src/gateway/worker-environments/placement-recovery-contract.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -86,7 +74,6 @@ try {
     sessionKey: `agent:main:synthetic-${index}`,
     agentId: "main",
   });
-  // Bulk fixture preparation precedes all measured readers and owner publications.
   state.runOpenClawStateWriteTransaction(
     ({ db }) => {
       ensureLocal(db, identity(0), 1000);
@@ -122,6 +109,7 @@ try {
       preparation: null,
       provisionOperationId: `synthetic-provision-${index}`,
       resourceReceipt: null,
+      retention: null,
       nodeSetupId: null,
       nodeDeviceId: null,
       sharedHost: false,
@@ -174,6 +162,8 @@ try {
       get: (id) => environments.get(id),
       reconcileOnce: async () => {},
       reconcileEnvironment: unexpected,
+      ensureRetainedRunning: unexpected,
+      recoverDisconnectedNode: unexpected,
       fenceWorkerTurnForRecovery: unexpected,
       supportsProviderExecutionMode: (_providerId, mode) => mode === "remote-exec",
       startTunnel: unexpected,
@@ -214,12 +204,7 @@ try {
   const memoryBefore = process.memoryUsage();
   const loadBefore = loadavg();
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const mainCpuBefore = process.threadCpuUsage();
   const processCpuBefore = process.cpuUsage();
@@ -233,9 +218,7 @@ try {
   const profile = values.allocations
     ? (await inspector.post("HeapProfiler.stopSampling")).profile
     : undefined;
-  const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-  const allocatedBytes = profile ? allocated(profile.head) : undefined;
+  const allocatedBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   assert.deepEqual(await placements.listAsync(), before);
   assert.deepEqual(await readProjection(activeIds, { current: true }), projectionBefore);
   console.log(

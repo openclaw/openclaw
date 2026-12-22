@@ -5,9 +5,9 @@ import { prepareTtsPreferences } from "../../tts/tts-preferences.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { isReplyPayloadStatusNotice, type ReplyPayload } from "../reply-payload.js";
 import { maybeApplyTtsToReplyPayload } from "./dispatch-from-config.payloads.js";
-import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-agent-turn-preparation.js";
 import type { ReplyDispatchKind } from "./reply-dispatcher.types.js";
 import { beginReplyOperationFinalizationWork } from "./reply-run-finalization-lease.js";
+import type { AdmittedFollowupTurn, FollowupRunnerParams } from "./reply-turn-admission.types.js";
 
 export function createFollowupSpeechPreparer({
   turn,
@@ -35,11 +35,10 @@ export function createFollowupSpeechPreparer({
       accountId:
         route === "origin" ? turn.queued.originatingAccountId : turn.queued.run.agentAccountId,
     };
-    if (!shouldAttemptTtsPayload(context)) {
+    if (!(await shouldAttemptTtsPayload(context))) {
       return payload;
     }
     turn.operation.abortSignal.throwIfAborted();
-    turn.queued.operatorAuthority?.assertCurrent();
     const finish = beginReplyOperationFinalizationWork(turn.operation, RUN_STALE_TAKEOVER_MS);
     let prepared = payload;
     try {
@@ -58,7 +57,6 @@ export function createFollowupSpeechPreparer({
       finish();
     }
     turn.operation.abortSignal.throwIfAborted();
-    turn.queued.operatorAuthority?.assertCurrent();
     return prepared;
   };
 }

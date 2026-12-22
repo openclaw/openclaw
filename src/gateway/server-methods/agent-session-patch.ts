@@ -16,6 +16,8 @@ import {
   isSubagentSessionKey,
   parseAgentSessionKey,
 } from "../../routing/session-key.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.js";
+import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
 import {
   deliveryContextFromSession,
   sessionDeliveryOrigin,
@@ -41,7 +43,6 @@ export async function buildAgentSessionPatch(params: {
   canonicalSessionKey: string;
   storePath: string;
   expectedExistingSessionId?: string;
-  hasRestoredCronContinuation: boolean;
   resetPolicy: ReturnType<typeof import("../../config/sessions.js").resolveSessionResetPolicy>;
   now: number;
   requestedSessionId?: string;
@@ -56,7 +57,6 @@ export async function buildAgentSessionPatch(params: {
   fallbackSessionId?: string;
   touchInteraction: boolean;
 }) {
-  // Re-evaluate each read; callers retain admission and concurrent-rotation fencing.
   const lifecycleTimestamps = params.freshEntry
     ? await resolveSessionLifecycleTimestampsAsync({
         entry: params.freshEntry,
@@ -67,7 +67,6 @@ export async function buildAgentSessionPatch(params: {
     : undefined;
   const skipImplicitExpiry =
     params.expectedExistingSessionId !== undefined ||
-    params.hasRestoredCronContinuation ||
     params.freshEntry?.modelSelectionLocked === true ||
     (params.resetPolicy.configured !== true && hasProviderOwnedSession(params.freshEntry));
   const freshness: SessionFreshness | undefined = params.freshEntry
@@ -80,11 +79,12 @@ export async function buildAgentSessionPatch(params: {
           policy: params.resetPolicy,
         })
     : undefined;
-  const requestedSessionMatchesEntry = Boolean(
-    params.requestedSessionId && params.freshEntry?.sessionId?.trim() === params.requestedSessionId,
+  const targetSessionId = params.requestedSessionId ?? params.expectedExistingSessionId;
+  const targetsCurrentSession = Boolean(
+    targetSessionId && params.freshEntry?.sessionId?.trim() === targetSessionId,
   );
   const terminalCheck =
-    params.isSystemGatewayRun || requestedSessionMatchesEntry
+    params.isSystemGatewayRun || targetsCurrentSession
       ? undefined
       : resolveTerminalMainSessionTranscriptRegistryCheck({
           entry: params.freshEntry,
@@ -97,7 +97,6 @@ export async function buildAgentSessionPatch(params: {
   const failedSession =
     params.freshEntry?.status === "failed" && Boolean(params.freshEntry.sessionId?.trim());
   const needsMetadata = failedSession || terminalCheck !== undefined;
-  // Transcript facts can change independently of the session row.
   const metadata =
     params.freshEntry && needsMetadata
       ? await readSessionTranscriptAnchorsAsync(
@@ -124,9 +123,21 @@ export async function buildAgentSessionPatch(params: {
     Boolean(params.freshEntry?.sessionId) &&
     params.visibleRequest &&
     isRecoverableTerminalSessionStatus(params.freshEntry?.status);
+  const activeOperation = getSessionControllerOperation(
+    params.canonicalSessionKey,
+    captureSessionTarget({
+      storeScope: params.storePath,
+      sessionKey: params.canonicalSessionKey,
+      agentId: params.sessionAgentId,
+    }),
+  );
+  const deferImplicitRollover =
+    freshness?.fresh === false &&
+    activeOperation?.phase !== "queued" &&
+    activeOperation?.sessionId === params.freshEntry?.sessionId;
   const canReuseSession =
     Boolean(params.freshEntry?.sessionId) &&
-    ((freshness?.fresh ?? false) || recoverableTerminalSession) &&
+    ((freshness?.fresh ?? false) || deferImplicitRollover) &&
     !(failedSession && !metadata?.present) &&
     !terminalMainTranscriptNewerThanRegistry;
   const usableRequestedSessionId =
@@ -244,22 +255,17 @@ export async function buildAgentSessionPatch(params: {
     ...(params.touchInteraction
       ? {
           lastInteractionAt: params.now,
-          // Clear at human-turn admission, before the model may declare a new
-          // status. Later lifecycle writes must not erase a same-turn declaration.
           agentStatus: undefined,
         }
       : {}),
     ...(shouldClearRotatedState ? { resumeAfterRestart: undefined } : {}),
     delivery,
     ...(labelValue ? { label: labelValue } : {}),
-    // An operator-supplied key is an explicit name: keep it instead of generating
-    // a dashboard title later, matching the semantics of a Control UI rename.
     ...(explicitSessionDisplayName ? { displayName: explicitSessionDisplayName } : {}),
     ...(freshSpawnedBy ? { spawnedBy: freshSpawnedBy } : {}),
     groupId: nextGroup.groupId,
     groupChannel: nextGroup.groupChannel,
     space: nextGroup.groupSpace,
-    // Plugin ownership is creation-only; existing sessions keep their original owner.
     ...(params.freshEntry === undefined && params.pluginOwnerId
       ? { pluginOwnerId: params.pluginOwnerId }
       : {}),

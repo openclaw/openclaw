@@ -1,6 +1,8 @@
 import os from "node:os";
 import path from "node:path";
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
+import { resolveAgentDir } from "../../agents/agent-scope-config.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveOsHomeDir } from "../../infra/home-dir.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import {
@@ -12,15 +14,27 @@ import type { Skill } from "./skill-contract.js";
 import { resolveSkillSource } from "./source.js";
 import { tryRealpath } from "./symlink-targets.js";
 
+const AGENT_SKILLS_DIR_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u;
+
+export function resolveAgentSkillsRoot(params: {
+  config: OpenClawConfig;
+  agentId: string;
+  dirName: string;
+  env?: NodeJS.ProcessEnv;
+}): string {
+  if (!AGENT_SKILLS_DIR_NAME.test(params.dirName)) {
+    throw new Error(`Agent skills directory "${params.dirName}" must be one folder name.`);
+  }
+  return path.join(resolveAgentDir(params.config, params.agentId, params.env), params.dirName);
+}
+
 export function resolvePluginSkillsDir(): string {
-  // Generated links follow the active state scope; managed skill reads keep their source root.
   const stateDir = hasActivePluginInstallRoots()
     ? resolveActivePluginInstallRoots().stateDir
     : CONFIG_DIR;
   return path.join(stateDir, "plugin-skills");
 }
 
-/** Workspace sync excludes repository internals and installed dependencies at every depth. */
 export function shouldSyncSkillPath(filePath: string): boolean {
   const name = path.basename(filePath);
   return name !== ".git" && name !== "node_modules";
@@ -51,7 +65,6 @@ function resolveCompactHomePrefixes(): string[] {
     .flatMap(compactHomePrefixesForHome);
 }
 
-/** Compact prompt-facing skill paths while preserving managed paths that `~` cannot reach. */
 export function compactPromptSkills(skills: Skill[]): Skill[] {
   const prefixes = resolveCompactHomePrefixes();
   if (prefixes.length === 0) {
@@ -61,7 +74,6 @@ export function compactPromptSkills(skills: Skill[]): Skill[] {
   const tildeRoots = resolvePromptTildeRoots();
   return skills.map((skill) => ({
     ...skill,
-    // Learned skills live under each agent's state folder, which `~` may not reach.
     filePath: shouldPreservePromptSkillPath(
       skill.filePath,
       resolveSkillSource(skill) === "openclaw-workshop" ||

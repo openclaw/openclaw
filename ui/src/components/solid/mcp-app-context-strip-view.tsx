@@ -97,21 +97,16 @@ export function McpAppContextStripView(
       }
     })();
     const result = complete.then(() => null);
-    // Detached strips still consume their admitted operation's late failure.
     void result.catch(() => {});
     setRemoval({ current, result });
     await Promise.resolve();
     if (!current()) {
       return complete;
     }
-    // The alert reads the operation outcome independently of the optimistic flag.
     return presentRemoval(entry.viewId, current, complete).catch(() => {});
   }
   return (
     <section class="mcp-app-context" aria-label={t("mcpApp.contextTitle")}>
-      <div class="mcp-app-context__header" title={t("mcpApp.contextDescription")}>
-        <Icon name="puzzle" /> {t("mcpApp.contextTitle")}
-      </div>
       <For each={props.entries}>
         {(entry) => (
           <div class="mcp-app-context__items">
@@ -130,6 +125,11 @@ export function McpAppContextStripView(
                     {thumbnail ? (
                       <img
                         src={thumbnail}
+                        class={{
+                          "mcp-app-context__icon":
+                            content.type === "resource_link" &&
+                            content.icons?.some((icon) => icon.src === thumbnail) === true,
+                        }}
                         alt={title()}
                         referrerpolicy="no-referrer"
                         loading="lazy"

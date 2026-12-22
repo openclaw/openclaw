@@ -2,12 +2,12 @@
 
 import { expectDefined } from "@openclaw/normalization-core";
 import { Virtualizer } from "@tanstack/virtual-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   handleMarkdownCodeBlockClick,
   renderMarkdownCodeBlock,
 } from "../../../components/markdown-code-blocks.ts";
-import { flush } from "../../../test-helpers/solid-settle.ts";
+import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { createTestTranscript, stubAnimationFrames } from "../chat-view.test-helpers.ts";
 import { saveChatSessionScrollPosition } from "../scroll.ts";
@@ -32,19 +32,24 @@ import {
   setTranscriptViewport,
   transcriptContainer,
 } from "./chat-transcript-fixture.test-support.tsx";
-import { readConnectedTranscriptRows } from "./chat-transcript-geometry.ts";
+import {
+  isTranscriptRangeCommitted,
+  measureTranscriptRow,
+  readConnectedTranscriptRows,
+  resolveTranscriptScrollMargin,
+} from "./chat-transcript-geometry.ts";
 import { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import { TranscriptRowRefs } from "./chat-transcript-row-refs.ts";
+import { ChatSessionVirtualizerHost } from "./chat-transcript-virtualizer-host.ts";
 import {
   flushDeferredRowPrune,
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
   requireElement,
   resizeObservers,
   threadProps,
   transcriptDomState,
   transcriptRows,
   transcriptSize,
+  useTranscriptDom,
 } from "./chat-transcript.test-support.ts";
 
 function measureRows(container: HTMLElement, height: number) {
@@ -61,8 +66,7 @@ function railState(viewport: HTMLElement) {
   };
 }
 
-beforeEach(installTranscriptDomMocks);
-afterEach(resetTranscriptTestDom);
+useTranscriptDom();
 
 it("reserves only the matching width and appearance, including text scale, width policy and recovery", () => {
   const context = createInitializationContext();
@@ -72,13 +76,19 @@ it("reserves only the matching width and appearance, including text scale, width
     chatMessageMaxWidth: "48rem",
   };
   const theme = { ...context.theme, settings, resolvedMode: "light" as const };
-  let cachedKey: string | undefined;
-  const widgetLayout: ChatWidgetLayout = {
-    read: (key) => {
-      cachedKey ??= key;
-      return key === cachedKey ? 300 : undefined;
+  let cachedKey: PropertyKey | undefined;
+  const heights = new Proxy<Record<string, number>>(
+    {},
+    {
+      get: (_target, key) => {
+        cachedKey ??= key;
+        return key === cachedKey ? 300 : undefined;
+      },
     },
-    readRows: () => undefined,
+  );
+  const widgetLayout: ChatWidgetLayout = {
+    read: (key) => heights[key],
+    readRows: () => heights,
     write: vi.fn(),
     writeRows: vi.fn(),
     invalidateRow: vi.fn(),
@@ -133,9 +143,41 @@ it("reserves only the matching width and appearance, including text scale, width
   expect(reserve()).toBe(0);
   vi.stubGlobal("innerHeight", viewportHeight);
   expect(reserve()).toBe(300);
-  // A repeated expansion counter cannot admit a footprint from another recovered message.
   cachedKey = undefined;
   expect(reserve(2)).toBe(0);
+});
+
+it("does not read viewport geometry without admitted row footprints", () => {
+  const cache: ChatMessageCache = new Map();
+  const target = { sessionKey: "agent:main:no-footprints" };
+  cacheChatSessionSnapshot(cache, {}, target, {
+    messages: [],
+    sessionId: "one",
+    pagination: { hasMore: false },
+  });
+  const layout = new TranscriptLayoutOwner(() => {});
+  layout.configureRows(
+    threadProps("no-footprints", target.sessionKey, [], {
+      widgetLayout: createChatWidgetLayout()(cache, {}, target),
+    }),
+    "gutter",
+    false,
+  );
+  layout.rows = [{ key: "notice", revision: "notice-v1" }];
+  layout.rowWidth = 768;
+  layout.paneWidth = 1100;
+  const originalHeight = Object.getOwnPropertyDescriptor(window, "innerHeight")!;
+  Object.defineProperty(window, "innerHeight", {
+    configurable: true,
+    get: () => {
+      throw new Error("Unneeded viewport geometry read");
+    },
+  });
+  try {
+    expect(layout.rowMinimum(0)).toBe(0);
+  } finally {
+    Object.defineProperty(window, "innerHeight", originalHeight);
+  }
 });
 
 it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "raw-output"])(
@@ -282,14 +324,21 @@ it.each(["chat-bubble-activity", "", "code-block-expand", "code-block-wrap", "ra
 it("measures newly committed rows before observer registration using fractional layout height", () => {
   const container = transcriptContainer();
   container.innerHTML =
-    '<div class="chat-virtual-row" data-index="0" data-virtual-row-key="fractional" style="height: 100.375px"></div>';
+    '<div class="chat-virtual-row" data-index="0" data-virtual-row-key="fractional" style="height: 100.375px"></div>' +
+    '<div class="chat-virtual-row" data-index="1" data-virtual-row-key="prepared" data-prepared-row="true" style="height: 999px"></div>';
   const row = requireElement(container, ".chat-virtual-row");
+  const prepared = requireElement(container, '[data-virtual-row-key="prepared"]');
+  const getStyle = globalThis.getComputedStyle;
+  vi.spyOn(globalThis, "getComputedStyle").mockImplementation((element, pseudo) => {
+    expect(element).not.toBe(prepared);
+    return getStyle(element, pseudo);
+  });
   vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 50.1875));
   const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
-    count: 1,
+    count: 2,
     estimateSize: () => 100,
     getScrollElement: () => container,
-    getItemKey: () => "fractional",
+    getItemKey: (index) => (index === 0 ? "fractional" : "prepared"),
     measureElement: () => 100,
     observeElementRect: (_, callback) => {
       callback({ width: 800, height: 600 });
@@ -306,6 +355,7 @@ it("measures newly committed rows before observer registration using fractional 
   // eslint-disable-next-line no-underscore-dangle -- TanStack requires adapter updates to bind observed elements.
   virtualizer._willUpdate();
   virtualizer.getVirtualItems();
+  virtualizer.resizeItem(1, 87.625);
   const rowRefs = new TranscriptRowRefs(virtualizer, {
     isCurrentRow: () => true,
     beforeMeasure: () => {},
@@ -313,15 +363,54 @@ it("measures newly committed rows before observer registration using fractional 
   });
   try {
     rowRefs.forKey("fractional")(row);
+    rowRefs.forKey("prepared")(prepared);
     const commit = readConnectedTranscriptRows(container, virtualizer, rowRefs.elements);
     expect(virtualizer.elementsCache.size).toBe(0);
     expect(virtualizer.itemSizeCache.has("fractional")).toBe(false);
     expect([commit?.(), virtualizer.itemSizeCache.get("fractional")]).toEqual([true, 100.375]);
+    expect(virtualizer.itemSizeCache.get("prepared")).toBe(87.625);
+    const box = { blockSize: 120.375, inlineSize: 800 };
+    const receipt: ResizeObserverEntry = {
+      target: prepared,
+      borderBoxSize: [box],
+      contentBoxSize: [box],
+      devicePixelContentBoxSize: [box],
+      contentRect: new DOMRect(0, 0, 800, 120.375),
+    };
+    expect(measureTranscriptRow(prepared, undefined, virtualizer)).toBe(87.625);
+    expect(measureTranscriptRow(prepared, receipt, virtualizer)).toBe(87.625);
+    prepared.setAttribute("data-preparing-row", "true");
+    expect(measureTranscriptRow(prepared, receipt, virtualizer)).toBe(120.375);
     expect(readConnectedTranscriptRows(container, virtualizer, rowRefs.elements)?.()).toBe(false);
   } finally {
     rowRefs.clear();
     dispose();
   }
+});
+
+it("settles retained rows only after their measured size commits", () => {
+  const container = transcriptContainer();
+  const row = document.createElement("div");
+  row.dataset.rowSize = "258.5625";
+  row.dataset.preparedRow = "true";
+  container.append(row);
+  const virtualizer = new Virtualizer<HTMLDivElement, HTMLElement>({
+    count: 1,
+    estimateSize: () => 258.5625,
+    getScrollElement: () => container,
+    getItemKey: () => "fractional",
+    initialRect: { width: 800, height: 600 },
+    scrollToFn: () => {},
+    observeElementRect: () => {},
+    observeElementOffset: () => {},
+  });
+  virtualizer.elementsCache.set("fractional", row);
+
+  expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(true);
+  row.dataset.rowSize = "256";
+  expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(false);
+  row.remove();
+  expect(isTranscriptRangeCommitted(container, virtualizer)).toBe(false);
 });
 
 it("keeps fractional observer sizes as the sole skipped-row sizing input", async () => {
@@ -337,7 +426,7 @@ it("keeps fractional observer sizes as the sole skipped-row sizing input", async
     renderRows(rows);
     expect(transcriptSize(container)).toBe(401.5);
     for (const row of transcriptRows(container)) {
-      expect(row.style.containIntrinsicBlockSize).toBe("100.375px");
+      expect(row.dataset.rowSize).toBe("100.375");
     }
   } finally {
     transcript.dispose();
@@ -350,21 +439,37 @@ it.each([false, true])(
     const flushFrames = stubAnimationFrames();
     transcriptDomState.measuredRowHeight = 1200;
     const rows = contentRows(1, "reply", "Reply");
-    const { container, transcript, renderRows } = await mountTestTranscript("coalesced-end", rows);
+    const { container, transcript, renderRows, session } = await mountTestTranscript(
+      "coalesced-end",
+      rows,
+    );
     try {
+      if (!(session instanceof ChatSessionVirtualizerHost)) {
+        throw new Error("Expected the session virtualizer owner");
+      }
       setTranscriptViewport(container, 1200);
-      // Native scrolling clamps without invoking the JavaScript geometry getter under test.
       container.scrollTo = (options?: ScrollToOptions | number) => {
         if (typeof options === "object") {
           container.scrollTop = Math.max(0, Math.min(options.top ?? container.scrollTop, 600));
         }
       };
       container.scrollTop = 600;
-      // JSDOM does not emit the browser's scroll read-back that settles initial compensation.
       container.dispatchEvent(new Event("scroll"));
       flushFrames();
       renderRows(rows);
+      measureRows(container, 1200);
       flushFrames();
+      await waitForSolid(() => {
+        flushFrames();
+        expect(session.initialRange.pending).toBe(false);
+        expect(session.initialRange.preparingEnd).toBe(false);
+        expect(session.virtualizer.isScrolling).toBe(false);
+      });
+      const row = requireElement(container, ".chat-virtual-row");
+      expect(row.dataset.rowSize).toBe("1200");
+      expect(transcriptSize(container)).toBe(1200);
+      expect(requireElement(container, ".chat-thread-inner").style.visibility).toBe("");
+      expect(container.scrollTop).toBe(600);
       const readHeight = vi.fn(() => 1200);
       Object.defineProperty(container, "scrollHeight", {
         configurable: true,
@@ -376,7 +481,6 @@ it.each([false, true])(
       flushFrames();
       expect(readHeight).not.toHaveBeenCalled();
 
-      const row = requireElement(container, ".chat-virtual-row");
       for (let index = 0; index < 4; index++) {
         emitTranscriptResize(row, 800, 1240 + index);
         renderRows(rows);
@@ -525,7 +629,6 @@ it("remeasures panes from a plain owner geometry commit while preserving hidden 
       render: () => render(renderChatThread(props, transcript), panel),
     };
   };
-  // Detail precedes main in DOM order, but must not steal its observation or scrolling.
   const detailPane = makePane("detail");
   const mainPane = makePane("main", viewportChanged);
   const { transcript: detail, panel: detailPanel } = detailPane;
@@ -621,4 +724,14 @@ it("keeps rendering rows after a hide-transition zero rect", async () => {
   expect(transcriptRows(container).length).toBeGreaterThan(0);
   expect(transcriptSize(container)).toBe(visibleSize);
   transcript.dispose();
+});
+
+it("resolves the scroll margin from the layout owner's copied padding", () => {
+  const viewport = document.createElement("div");
+  viewport.style.paddingTop = "26px";
+  const computed = vi.spyOn(window, "getComputedStyle");
+  // Resize observers run after other writes; computing style here forced a recalc.
+  expect(resolveTranscriptScrollMargin(viewport, 40)).toBe(66);
+  expect(computed).not.toHaveBeenCalled();
+  computed.mockRestore();
 });

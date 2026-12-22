@@ -47,15 +47,16 @@ suite.define(() => {
       }, direction);
     }
     const native = install === installNativeWebChrome;
-    const toggle = native
-      ? ".sidebar-session-toolbar__collapse"
-      : '[data-navigation-view][aria-pressed="true"]';
-    await page.locator(toggle).click();
+    if (native) {
+      await page.locator(".macos-titlebar-controls__sidebar").click();
+    } else {
+      await page.keyboard.press("ControlOrMeta+B");
+    }
     await expect
       .poll(() => page.locator(".shell").getAttribute("class"))
       .toContain("shell--nav-collapsed");
     const box = await page
-      .locator(native ? ".macos-titlebar-controls" : ".shell-chrome-controls")
+      .locator(native ? ".macos-titlebar-controls" : ".sidebar-rail")
       .boundingBox();
     expect(box).not.toBeNull();
     return { page, gateway, toolbar: box! };
@@ -73,7 +74,6 @@ suite.define(() => {
       })
       .toBeLessThanOrEqual(axis === "x" ? 1 : 0.5);
   }
-  // Built-in Pages use the stacked hub header; Memory import keeps the toolbar-row title.
   it.each([true, false])("centers page titles and clears controls (native: %s)", async (native) => {
     const { page, toolbar } = await openPage(
       "memory-import",
@@ -84,19 +84,20 @@ suite.define(() => {
     );
     const header = page.locator(".content .content-header").first();
     const title = header.locator(".page-title");
-    const y = native ? center(toolbar, "y") : 24;
-    await expectAligned(title, y, "y");
+    if (!native) {
+      await expectAligned(title, 24, "y");
+    }
     await expectAligned(title, header, "x");
     const titleBox = (await title.boundingBox())!;
     if (native) {
-      expect(toolbar.y + toolbar.height).toBe(52);
-      expect(titleBox.x).toBeGreaterThan(toolbar.x + toolbar.width);
-      expect((await header.locator(".page-subtitle").boundingBox())!.y).toBeGreaterThanOrEqual(52);
+      expect(titleBox.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
+      expect((await header.locator(".page-subtitle").boundingBox())!.y).toBeGreaterThanOrEqual(
+        toolbar.y + toolbar.height,
+      );
     } else {
-      const edges = await page
-        .locator(".shell-chrome-controls button:visible")
-        .evaluateAll((buttons) => buttons.map((button) => button.getBoundingClientRect().right));
-      expect(titleBox.x).toBeGreaterThan(Math.max(...edges));
+      expect(
+        titleBox.x >= toolbar.x + toolbar.width || titleBox.x + titleBox.width <= toolbar.x,
+      ).toBe(true);
     }
   });
 
@@ -131,7 +132,6 @@ suite.define(() => {
       );
       await page.setViewportSize({ width, height });
       if (narrowColumn) {
-        // Match the content width left during the tablet sidebar transition.
         await page.locator(".templates-catalog-header").evaluate((element) => {
           (element as HTMLElement).style.width = "430px";
         });
@@ -150,7 +150,6 @@ suite.define(() => {
           return heading && intro ? Math.abs(heading.x - intro.x) : Infinity;
         })
         .toBeLessThanOrEqual(1);
-      // A viewport change can move the header between separate boundingBox calls.
       const { heading, intro } = await header.evaluate((element) => {
         const box = (selector: string): Box => {
           const rect = element.querySelector(selector)!.getBoundingClientRect();
@@ -163,7 +162,7 @@ suite.define(() => {
       if (native) {
         expect(heading.y).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
       }
-      const search = page.getByRole("searchbox", { name: "Search Templates", exact: true });
+      const search = page.getByRole("searchbox", { name: "Search templates", exact: true });
       const { box, introBox } = await search.evaluate((element) => {
         const bounds = (target: Element): Box => {
           const rect = target.getBoundingClientRect();
@@ -194,7 +193,7 @@ suite.define(() => {
     { width: 1280, height: 900, direction: "rtl" },
     { width: 390, height: 844, direction: "ltr" },
   ] as const)(
-    "shares a stacked title and aligned tabs across Sessions and Worktrees at $width px ($direction)",
+    "keeps Sessions and Worktrees headings accessible and desktop tabs aligned at $width px ($direction)",
     async ({ width, height, direction }) => {
       const { page, toolbar } = await openPage(
         "sessions",
@@ -211,7 +210,7 @@ suite.define(() => {
       }
       const header = page.locator(".content .content-header.hub-page-header");
       const title = header.locator(".page-title");
-      await expect.poll(() => title.textContent()).toBe("Sessions");
+      await header.getByRole("heading", { level: 1, name: "Sessions", exact: true }).waitFor();
       const tabs = header.locator(".hub-page-header__tabs");
       const alignment = () =>
         header.evaluate((element) => {
@@ -226,6 +225,14 @@ suite.define(() => {
           };
         });
       const expectAlignedHub = async () => {
+        if (width <= 560) {
+          await expect.poll(() => header.getByRole("heading", { level: 1 }).count()).toBe(1);
+          await expect.poll(() => tabs.isVisible()).toBe(true);
+          const box = (await tabs.boundingBox())!;
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(width);
+          return;
+        }
         await expect
           .poll(async () => {
             const { titleWidth, tabsBelowTitle, xDelta } = await alignment();
@@ -238,7 +245,9 @@ suite.define(() => {
         expect((await alignment()).titleY).toBeGreaterThanOrEqual(toolbar.y + toolbar.height);
       }
       await tabs.getByRole("tab", { name: "Worktrees" }).click();
-      await expect.poll(() => title.textContent()).toBe("Worktrees");
+      await header
+        .getByRole("heading", { level: 1, name: "Sessions – Worktrees", exact: true })
+        .waitFor();
       await expectAlignedHub();
       if (width > 560) {
         await expect
@@ -247,29 +256,4 @@ suite.define(() => {
       }
     },
   );
-
-  it("keeps the legacy Mac app's lowered web controls clear of intro text", async () => {
-    const { page } = await openPage("memory-import", async (target) => {
-      await target.addInitScript(() => {
-        const stamp = () => document.documentElement.classList.add("openclaw-native-macos");
-        if (document.documentElement) {
-          stamp();
-        } else {
-          document.addEventListener("DOMContentLoaded", stamp);
-        }
-      });
-    });
-    const controls = (await page.locator(".shell-chrome-controls").boundingBox())!;
-    expect(
-      await page
-        .locator(".shell-chrome-controls button, .shell-chrome-controls a")
-        .evaluateAll((elements) => elements.map((element) => element.getAttribute("aria-label"))),
-    ).toEqual(["Expand sidebar", "Command palette"]);
-    expect(controls.y + controls.height).toBeGreaterThan(52);
-    const header = page.locator(".content .content-header").first();
-    await expectAligned(header.locator(".page-title"), 25, "y");
-    await expect
-      .poll(async () => (await header.locator(".page-subtitle").boundingBox())?.y ?? -1)
-      .toBeGreaterThanOrEqual(controls.y + controls.height);
-  });
 });

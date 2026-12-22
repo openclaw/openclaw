@@ -14,11 +14,10 @@ function usageCostTotals(totalTokens: number, totalCost = 0) {
     cacheReadCost: 0,
     cacheWriteCost: 0,
     missingCostEntries: 0,
+    cacheUnmeasuredInput: 0,
   };
 }
 
-// Deterministic year of daily activity so the settings profile heatmap,
-// streaks, and stat strip render with a lively fixture in the mock harness.
 export function buildProfileUsageMocks(baseTime: number) {
   const daily: CostUsageSummary["daily"] = [];
   const sessionCount = 48_212;
@@ -67,7 +66,6 @@ export function buildProfileUsageMocks(baseTime: number) {
             totals: usageCostTotals(lifetimeTokens, lifetimeTokens / 1e9),
             sessionCount,
             daily,
-            // The synthetic history uses one shared activity pattern for its unassigned sessions.
             sessionActivity: [
               {
                 dates: daily.filter((day) => day.totalTokens > 0).map((day) => day.date),

@@ -5,7 +5,12 @@ import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/
 import chalk from "chalk";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { SESSION_LIST_SOURCES } from "../../packages/gateway-protocol/src/schema/sessions-list.js";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { isVerbose } from "../globals.js";
+import {
+  StateDatabaseAdmissionPendingError,
+  isStateDatabaseAdmissionRefusal,
+} from "../infra/gateway-state-owner-errors.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { redactSensitiveText } from "../logging/redact.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
@@ -52,7 +57,6 @@ const SESSION_LIST_FILTERS = [
   "archived",
 ] as const;
 
-/** Request shape only: never log search text, identities, paths, or arbitrary caller tags. */
 export function summarizeSessionListForWsLog(input: unknown): Record<string, unknown> {
   const params = isRecord(input) ? input : {};
   return {
@@ -76,8 +80,6 @@ function collectWsRestMeta(meta?: Record<string, unknown>, durationMs?: number):
     return restMeta;
   }
   for (const [key, value] of Object.entries(meta)) {
-    // Core frame fields are rendered elsewhere; this loop only emits extra
-    // metadata so logs stay compact and stable.
     if (value === undefined) {
       continue;
     }
@@ -95,7 +97,6 @@ function collectWsRestMeta(meta?: Record<string, unknown>, durationMs?: number):
   return restMeta;
 }
 
-/** Returns true when a frame can produce console output or required timing state. */
 function shouldLogWs(direction: "in" | "out", kind: string): boolean {
   if (isVerbose()) {
     return wsLog.isEnabled("info");
@@ -108,7 +109,6 @@ function shouldLogWs(direction: "in" | "out", kind: string): boolean {
   return (recordsTiming || readsTiming) && wsLog.isEnabled("info");
 }
 
-/** Compacts long ids while keeping enough entropy for log correlation. */
 function shortId(value: string): string {
   const s = value.trim();
   if (UUID_RE.test(s)) {
@@ -120,7 +120,6 @@ function shortId(value: string): string {
   return `${sliceUtf16Safe(s, 0, 12)}…${sliceUtf16Safe(s, -4)}`;
 }
 
-/** Formats and redacts arbitrary values before they are written to gateway logs. */
 export function formatForLog(value: unknown): string {
   try {
     if (value instanceof Error) {
@@ -154,6 +153,21 @@ export function formatForLog(value: unknown): string {
   }
 }
 
+export function formatRequestHandlerErrorForLog(error: unknown): string {
+  if (isStateDatabaseAdmissionRefusal(error) && error.holderPid !== undefined) {
+    const name =
+      error instanceof StateDatabaseAdmissionPendingError
+        ? "StateDatabaseAdmissionPendingError"
+        : "StateDatabaseOfflineMaintenanceError";
+    return sanitizeForLog(redactSensitiveText(`${name}: ${error.message}`, WS_LOG_REDACT_OPTIONS));
+  }
+  return formatForLog(error);
+}
+
+export function formatPeerTextForLog(value: string): string {
+  return sanitizeForLog(formatForLog(value)).replace(/[\u2028\u2029]/gu, "");
+}
+
 function redactLogText(text: string): string {
   const redacted = redactSensitiveText(text, WS_LOG_REDACT_OPTIONS);
   return redacted.length > LOG_VALUE_LIMIT
@@ -178,7 +192,6 @@ function renderSingleErrorForLog(error: Error): string {
   return parts.filter(Boolean).join(": ").trim();
 }
 
-/** Extracts small, non-sensitive fields from agent event payloads for WS logs. */
 export function summarizeAgentEventForWsLog(payload: unknown): Record<string, unknown> {
   if (!payload || typeof payload !== "object") {
     return {};
@@ -289,7 +302,6 @@ export function logWs(
   let durationMs: number | undefined;
   if (direction === "in" && kind === "req" && inflightKey) {
     wsInflightSince.set(inflightKey, Date.now());
-    // Unanswered requests must stay bounded in every log style.
     pruneMapToMaxSize(wsInflightSince, MAX_WS_INFLIGHT_TIMINGS);
   } else if (direction === "out" && kind === "res" && inflightKey) {
     const startedAt = wsInflightSince.get(inflightKey);

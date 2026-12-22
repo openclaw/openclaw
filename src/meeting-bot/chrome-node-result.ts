@@ -8,7 +8,6 @@ type MeetingChromeNodeStartResult<Health> = {
   browser?: Health;
 };
 
-/** Unwraps the node.invoke envelope while keeping result validation transport-generic. */
 export function parseMeetingChromeNodeResult<Health>(
   raw: unknown,
   invalidMessage: string,

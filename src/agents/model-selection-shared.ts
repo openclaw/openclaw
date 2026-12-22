@@ -1,7 +1,6 @@
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
+import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { stripSelfProviderModelPrefix } from "@openclaw/model-catalog-core/provider-model-id-normalization";
-/**
- * Shared model-selection resolution, alias, allowlist, and visibility logic.
- */
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalString,
@@ -11,52 +10,63 @@ import {
   computeModelPolicyAllowlist,
   hasExplicitModelPolicyAllow,
 } from "../config/model-policy-allowlist-migration.js";
-import { parseModelPolicyWildcardRef } from "../config/model-policy-ref.js";
+import {
+  modelPolicyWildcardMatches,
+  parseModelPolicyWildcardRef,
+} from "../config/model-policy-ref.js";
+import { projectOmlxModelDefaults } from "../config/omlx-model-defaults.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasUtilityModelSeparationMigrationMarker } from "../config/utility-model-separation-migration.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { loadManifestMetadataSnapshot } from "../plugins/manifest-contract-eligibility.js";
 import { getActivePluginRegistryWorkspaceDirFromState } from "../plugins/runtime-state.js";
 import { dedupeByKey, indexFirstByKey } from "../shared/dedupe-by-key.js";
+import { modelKey } from "../shared/model-key.js";
 import { resolveAgentConfig, resolveAgentModelConfigForRuntime } from "./agent-scope-config.js";
 import { resolveConfiguredProviderFallback } from "./configured-provider-fallback.js";
-import { hasExactConfiguredProviderModelRef } from "./configured-provider-model.js";
+import {
+  hasConfiguredProviderModelRef,
+  resolveConfiguredSelfPrefixedModelId,
+} from "./configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import { configuredModelCatalogEntry } from "./model-catalog-entry.js";
-import { findModelCatalogEntry } from "./model-catalog-lookup.js";
+import {
+  createCapturedModelLookup,
+  findModelCatalogEntry,
+  findModelInCatalog,
+} from "./model-catalog-lookup.js";
 import { overlayCatalogMetadata } from "./model-catalog-metadata.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelFallbackRouteResolution } from "./model-fallback.types.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import {
-  createConfiguredProviderCatalogModelIdNormalizer,
-  normalizeConfiguredProviderCatalogModelId,
-  type ModelManifestNormalizationContext,
-  type ModelRef,
-  modelKey,
-  normalizeModelRef,
-  normalizeProviderId,
-} from "./model-ref-shared.js";
+import type { ModelManifestNormalizationContext, ModelRef } from "./model-ref-shared.js";
 import {
   createModelAliasScope,
   type EffectiveModelAlias,
+  findIndexedModelAlias,
   findModelAliasCandidate,
+  type ModelAliasIndex,
   preferLiteralPrimary,
   providerAliasKey,
 } from "./model-selection-alias-scope.js";
-import { findNormalizedProviderValue, parseModelRef } from "./model-selection-normalize.js";
+import {
+  createConfiguredProviderCatalogModelIdNormalizer,
+  findNormalizedProviderValue,
+  normalizeConfiguredProviderCatalogModelId,
+  normalizeModelRef,
+  parseModelRef,
+} from "./model-selection-normalize.js";
 import {
   warnDisallowedConfiguredModel,
   warnUnqualifiedConfiguredModel,
   warnUnresolvedConfiguredModel,
 } from "./model-selection-warnings.js";
 import { createModelCatalogIdentityKeyResolver } from "./openai-model-routes.js";
+import { ToolAuthorizationError } from "./tool-input-error.js";
 import { readUtilityModelSetting } from "./utility-model-setting.js";
 
 export { resolvePrimaryStringValue as normalizeModelSelection } from "@openclaw/normalization-core/string-coerce";
 
-// Shared model-selection helpers for config aliases, allowlists, provider
-// inference, and configured catalog rows used by CLI and runtime selectors.
 const OPENROUTER_COMPAT_FREE_ALIAS = "openrouter:free";
 type ModelManifestPlugins = ModelManifestNormalizationContext["manifestPlugins"];
 type ModelSelectionParams = NonNullable<Parameters<typeof normalizeModelRef>[2]> & {
@@ -67,12 +77,7 @@ type ModelSelectionParams = NonNullable<Parameters<typeof normalizeModelRef>[2]>
 type ConfiguredModelSelectionParams = ModelSelectionParams & { cfg: OpenClawConfig };
 type ParseModelRefParams = ModelSelectionParams & { raw: string };
 
-export type ModelAliasIndex = {
-  byAlias: Map<string, { alias: string; ref: ModelRef }>;
-  byProviderAlias?: Map<string, { alias: string; ref: ModelRef }>;
-  byKey: Map<string, string[]>;
-  disabledKeys?: Set<string>;
-};
+export type { ModelAliasIndex } from "./model-selection-alias-scope.js";
 
 type ModelManifestPluginContext = {
   peek: () => ModelManifestPlugins;
@@ -148,7 +153,6 @@ function createModelManifestPluginContext(params: {
   return {
     peek: () => manifestPlugins,
     get: () => (params.allowManifestNormalization === false ? params.manifestPlugins : get()),
-    // Disabling model-ID transforms does not let aliases rewrite a declared provider.
     getAliasScope: get,
   };
 }
@@ -189,8 +193,6 @@ function buildEffectiveModelAliases(
   if (candidates.length === 0) {
     return { aliases: [], disabledKeys: new Set() };
   }
-  // One alias index must use one manifest generation. Skip discovery only when
-  // every candidate is a default-provider identity transform.
   const useStaticDefaultProviderAliases =
     params.allowManifestNormalization !== false &&
     candidates.every((candidate) => isStaticDefaultProviderAliasCandidate(candidate, params.cfg)) &&
@@ -209,6 +211,7 @@ function buildEffectiveModelAliases(
       allowManifestNormalization: useStaticDefaultProviderAliases
         ? false
         : params.allowManifestNormalization,
+      allowShortenedConfiguredRef: false,
       allowPluginNormalization: useStaticDefaultProviderAliases
         ? false
         : params.allowPluginNormalization,
@@ -217,9 +220,9 @@ function buildEffectiveModelAliases(
     if (!ref) {
       continue;
     }
-    const key = modelKey(ref.provider, ref.model);
-    // Reinsert replacements so agent-owned aliases win duplicate-alias lookup
-    // while an omitted agent alias leaves the inherited record untouched.
+    // These refs are already resolved. Shortening a literal namespace here lets
+    // an alias or an agent override replace a different configured model.
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     aliasesByKey.delete(key);
     aliasesByKey.set(
       key,
@@ -238,12 +241,10 @@ function buildEffectiveModelAliases(
   };
 }
 
-// Metadata follows literal rows, even when display keys collapse provider-prefixed IDs.
 function modelCatalogEntryKey(entry: Pick<ModelCatalogEntry, "provider" | "id">): string {
   return JSON.stringify([entry.provider.trim(), entry.id.trim()]);
 }
 
-/** One scope ranks exact IDs ahead of folded matches; ambiguity remains a match. */
 function createModelProviderMatcher(raw: string) {
   const model = raw.trim();
   const foldedModel = normalizeLowercaseStringOrEmpty(model);
@@ -267,7 +268,6 @@ function createModelProviderMatcher(raw: string) {
   };
 }
 
-/** Infer a unique provider for a bare model from configured model rows. */
 export function inferUniqueProviderFromConfiguredModels(
   params: {
     cfg: OpenClawConfig;
@@ -283,7 +283,7 @@ export function inferUniqueProviderFromConfiguredModels(
     const matcher = createModelProviderMatcher(params.model);
     for (const key of Object.keys(models ?? {})) {
       const ref = key.trim();
-      if (!ref.includes("/") || ref.endsWith("/*")) {
+      if (!ref.includes("/") || parseModelPolicyWildcardRef(ref)) {
         continue;
       }
       const parsed = parseModelRef(ref, DEFAULT_PROVIDER, {
@@ -319,7 +319,6 @@ export function inferUniqueProviderFromConfiguredModels(
   return matches.size === 1 ? matches.values().next().value : undefined;
 }
 
-/** Infer a unique provider for a bare model from a provider catalog. */
 function inferUniqueProviderFromCatalog(params: {
   catalog: readonly ModelCatalogEntry[];
   model: string;
@@ -332,7 +331,6 @@ function inferUniqueProviderFromCatalog(params: {
   return matches.size === 1 ? matches.values().next().value : undefined;
 }
 
-/** Resolve the provider used when a model string omits provider/id syntax. */
 export function resolveBareModelDefaultProvider(
   params: {
     cfg: OpenClawConfig;
@@ -391,8 +389,9 @@ function resolveConfiguredOpenRouterCompatFreeRef(
   return null;
 }
 
-/** Resolve OpenRouter compatibility aliases such as openrouter:auto/free. */
-function resolveConfiguredOpenRouterCompatAlias(params: ParseModelRefParams): ModelRef | null {
+export function resolveConfiguredOpenRouterCompatAlias(
+  params: ParseModelRefParams,
+): ModelRef | null {
   const normalized = normalizeLowercaseStringOrEmpty(params.raw);
   if (normalized === "openrouter:auto") {
     return normalizeModelRef("openrouter", "auto", params);
@@ -455,6 +454,8 @@ function findExactConfiguredProviderRefParts(params: {
 function normalizeExactConfiguredProviderRef(
   parts: ExactConfiguredProviderRefParts,
   params: {
+    cfg?: OpenClawConfig;
+    allowShortenedConfiguredRef?: boolean;
     allowManifestNormalization?: boolean;
   } & ModelManifestNormalizationContext,
 ): ModelRef {
@@ -462,7 +463,13 @@ function normalizeExactConfiguredProviderRef(
   const provider = normalizeLowercaseStringOrEmpty(configuredProvider);
   return {
     provider,
-    model: normalizeConfiguredProviderCatalogModelId(provider, modelRaw.trim(), params),
+    model:
+      resolveConfiguredSelfPrefixedModelId({
+        cfg: params.cfg,
+        provider,
+        model: modelRaw,
+        allowShortened: params.allowShortenedConfiguredRef,
+      }) ?? normalizeConfiguredProviderCatalogModelId(provider, modelRaw, params),
   };
 }
 
@@ -470,6 +477,7 @@ function resolveExactConfiguredProviderRef(
   params: {
     cfg?: OpenClawConfig;
     raw: string;
+    allowShortenedConfiguredRef?: boolean;
     allowManifestNormalization?: boolean;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
@@ -490,12 +498,10 @@ function buildModelAliasIndexWithManifestContext(
   for (const { alias, ref, qualifiedOnly } of aliases) {
     const aliasKey = normalizeLowercaseStringOrEmpty(alias);
     const match = { alias, ref };
-    const key = modelKey(ref.provider, ref.model);
+    const key = buildModelCatalogRef(ref.provider, ref.model);
     if (!qualifiedOnly) {
       byAlias.set(aliasKey, match);
     }
-    // Bare aliases retain their existing last-wins behavior. Provider-qualified
-    // aliases stay scoped so duplicate display names cannot select another provider.
     byProviderAlias.set(providerAliasKey(ref.provider, alias), match);
     byKey.set(key, [alias]);
   }
@@ -503,7 +509,6 @@ function buildModelAliasIndexWithManifestContext(
   return { byAlias, byProviderAlias, byKey, disabledKeys };
 }
 
-/** Build lookup maps from user-facing aliases to normalized model refs. */
 export function buildModelAliasIndex(params: ConfiguredModelSelectionParams): ModelAliasIndex {
   return buildModelAliasIndexWithManifestContext({
     ...params,
@@ -521,7 +526,9 @@ function applyModelCatalogMetadata(params: {
   metadata: ModelCatalogMetadata;
 }): ModelCatalogEntry {
   const configuredEntry = params.metadata.configuredByKey.get(modelCatalogEntryKey(params.entry));
-  const alias = params.metadata.aliasByKey.get(modelKey(params.entry.provider, params.entry.id));
+  const alias = params.metadata.aliasByKey.get(
+    buildModelCatalogRef(params.entry.provider, params.entry.id),
+  );
   if (!configuredEntry && !alias) {
     return params.entry;
   }
@@ -540,49 +547,42 @@ function applyModelCatalogMetadata(params: {
 export function resolveModelRefFromString(
   params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
 ): { ref: ModelRef; alias?: string } | null {
+  return resolveModelRefWithAliasIndex(params);
+}
+
+export function resolveModelRefWithConfiguredAliases(
+  params: ConfiguredModelSelectionParams & { raw: string },
+): { ref: ModelRef; alias?: string } | null {
+  return resolveModelRefWithAliasIndex(params, () => buildModelAliasIndex(params));
+}
+
+function resolveModelRefWithAliasIndex(
+  params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
+  buildAliasIndex?: () => ModelAliasIndex,
+): { ref: ModelRef; alias?: string } | null {
   const { model } = splitTrailingAuthProfile(params.raw);
   if (!model) {
     return null;
   }
-  const slash = model.indexOf("/");
-  const aliasIndex = hasExactConfiguredProviderModelRef(params.cfg, model)
+  const allowShortenedConfiguredRef = params.allowShortenedConfiguredRef ?? true;
+  const aliasIndex = hasConfiguredProviderModelRef(params.cfg, model, allowShortenedConfiguredRef)
     ? undefined
-    : params.aliasIndex;
-  const aliasKey = normalizeLowercaseStringOrEmpty(model);
-  const aliasMatch =
-    aliasIndex?.byAlias.get(aliasKey) ??
-    (slash > 0
-      ? (aliasIndex?.byProviderAlias?.get(
-          providerAliasKey(model.slice(0, slash), params.raw.trim().slice(slash + 1)),
-        ) ??
-        aliasIndex?.byProviderAlias?.get(
-          providerAliasKey(model.slice(0, slash), model.slice(slash + 1)),
-        ))
-      : undefined);
+    : (params.aliasIndex ?? buildAliasIndex?.());
+  const aliasMatch = aliasIndex && findIndexedModelAlias(aliasIndex, params.raw, model);
   if (aliasMatch) {
     return { ref: aliasMatch.ref, alias: aliasMatch.alias };
   }
   const parsed = parseModelRefWithCompatAlias({
     ...params,
+    allowShortenedConfiguredRef,
     raw: model,
   });
   return parsed ? { ref: parsed } : null;
 }
 
-/**
- * Keep discovery and activation labels aligned: resolve aliases, but preserve
- * literal catalog namespaces that the completion resolver strips.
- */
 export function resolveConfiguredRouteModelLabel(params: {
-  /** The authored primary/utility ref, or undefined when none is configured. */
   configuredRef: string | undefined;
-  /** The resolved selection for the same config (provider + model id). */
   resolved: ModelRef;
-  /**
-   * The auth profile the selection already separated. Only a suffix matching
-   * this exact profile is dropped, so a literal catalog `@` suffix (e.g.
-   * `local-utility/tiny@experimental`) is preserved.
-   */
   profileId?: string;
 }): string {
   const configuredRef = params.configuredRef?.trim();
@@ -590,22 +590,15 @@ export function resolveConfiguredRouteModelLabel(params: {
     configuredRef && params.profileId && configuredRef.endsWith(`@${params.profileId}`)
       ? configuredRef.slice(0, configuredRef.length - params.profileId.length - 1)
       : (configuredRef ?? "");
-  // Preserve an authored namespace only when it resolves to the same model.
-  // Otherwise the concrete selection, rather than a mutable alias, owns identity.
-  const strippedConfiguredModel = stripSelfProviderModelPrefix(
-    params.resolved.provider,
-    configuredModel,
-  );
-  const model =
-    configuredModel && strippedConfiguredModel === params.resolved.model
-      ? configuredModel
-      : params.resolved.model;
-  return modelKey(params.resolved.provider, model);
+  const { provider, model } = params.resolved;
+  const suffix = stripSelfProviderModelPrefix(provider, configuredModel);
+  return suffix !== configuredModel && suffix === model
+    ? configuredModel
+    : modelKey(provider, model);
 }
 
-/** Prepare implicit provider selection without promoting the agent's utility route. */
 export function resolveConfiguredPrimaryProviderFallback(
-  params: ConfiguredModelSelectionParams & { defaultModel: string | undefined },
+  params: ConfiguredModelSelectionParams,
 ): ModelRef | null {
   const utility = readUtilityModelSetting(params.cfg, params.agentId);
   const excludedModel =
@@ -616,14 +609,13 @@ export function resolveConfiguredPrimaryProviderFallback(
           aliasIndex: buildModelAliasIndex(params),
         })?.ref
       : undefined;
-  return resolveConfiguredProviderFallback({ ...params, excludedModel });
+  return resolveConfiguredProviderFallback({ cfg: params.cfg, excludedModel });
 }
 
-/** Resolve the default configured model ref, including aliases and fallback provider rows. */
 export function resolveConfiguredModelRef(
-  params: ConfiguredModelSelectionParams & { defaultModel: string },
+  params: ConfiguredModelSelectionParams,
   modelRuntime: "native" | "acp" = "native",
-): ModelRef {
+): ModelRef | undefined {
   const agentEntry = params.agentId ? resolveAgentConfig(params.cfg, params.agentId) : undefined;
   const agentModel = resolveAgentModelConfigForRuntime(agentEntry, modelRuntime);
   const rawModel =
@@ -649,12 +641,10 @@ export function resolveConfiguredModelRef(
       ].map(normalizeLowercaseStringOrEmpty),
     );
     const hasPossibleAlias =
-      !hasExactConfiguredProviderModelRef(params.cfg, modelWithoutProfile) &&
+      !hasConfiguredProviderModelRef(params.cfg, modelWithoutProfile, true) &&
       listModelAliasCandidates(params.cfg, params.agentId).some((candidate) =>
         aliasKeys.has(normalizeLowercaseStringOrEmpty(candidate.alias)),
       );
-    // Resolving alias targets can require workspace manifests. Keep ordinary
-    // primary selection on the static path when it cannot match an alias.
     const aliasCandidates = hasPossibleAlias
       ? buildEffectiveModelAliases({
           ...params,
@@ -669,8 +659,6 @@ export function resolveConfiguredModelRef(
       ? (exactAliasCandidate ?? strippedAliasCandidate)
       : undefined;
     if (profileAliasCandidate) {
-      // Auth-profile suffixes are not part of alias matching; resolve the alias
-      // target while preserving the provider/model semantics of the key.
       return profileAliasCandidate.ref;
     }
     if (!exactAliasCandidate && qualifiedProvider && qualifiedModel) {
@@ -691,6 +679,8 @@ export function resolveConfiguredModelRef(
     });
     if (exactConfiguredPrimary) {
       return normalizeExactConfiguredProviderRef(exactConfiguredPrimary, {
+        cfg: params.cfg,
+        allowShortenedConfiguredRef: true,
         allowManifestNormalization: params.allowManifestNormalization,
         manifestPlugins: manifestPluginContext.get(),
       });
@@ -743,8 +733,6 @@ export function resolveConfiguredModelRef(
             params.agentId,
           ))
       ) {
-        // Non-default provider rows may normalize through plugin manifests. Avoid
-        // that heavier lookup unless the cheap configured pass was ambiguous.
         inferredProviderManifestPlugins = manifestPluginContext.get();
         inferredProvider =
           inferUniqueProviderFromConfiguredModels({
@@ -770,7 +758,6 @@ export function resolveConfiguredModelRef(
       }
     }
 
-    // Bare defaults still use prepared runtime hooks without starting manifest discovery.
     const useManifest = trimmed.includes("/") || manifestPluginContext.peek() !== undefined;
     const resolved = resolveModelRefFromString({
       ...params,
@@ -783,20 +770,14 @@ export function resolveConfiguredModelRef(
     }
 
     if (modelRuntime !== "acp") {
-      warnUnresolvedConfiguredModel(trimmed, params.defaultProvider, params.defaultModel);
+      warnUnresolvedConfiguredModel(trimmed);
     }
   }
-  return (
-    resolveConfiguredPrimaryProviderFallback(params) ?? {
-      provider: params.defaultProvider,
-      model: params.defaultModel,
-    }
-  );
+  return resolveConfiguredPrimaryProviderFallback(params) ?? undefined;
 }
 
 type ModelPolicyPreparationParams = ConfiguredModelSelectionParams & {
   catalog: ModelCatalogEntry[];
-  /** Authored text is resolved here; selected tuples retain their exact identity. */
   defaultModel?: string | ModelRef;
 };
 
@@ -807,7 +788,6 @@ type AllowedModelSet = {
   allows: (ref: ModelRef) => boolean;
 };
 
-/** Build explicit model override authorization without widening it for automatic fallbacks. */
 export function buildAllowedModelSet(
   params: {
     cfg: OpenClawConfig;
@@ -826,8 +806,6 @@ function prepareModelPolicy(params: ModelPolicyPreparationParams) {
   const policyAliasAgentId =
     visibility.configPath === AGENT_MODEL_POLICY_ALLOW_CONFIG_PATH ? requestedAgentId : undefined;
   const policyAliasIndex = buildModelAliasIndex({ ...params, agentId: policyAliasAgentId });
-  // Inherited policy aliases keep their owner's scope; selection and display
-  // aliases still honor the selected agent's overrides.
   const selectionAliasIndex =
     params.agentId && policyAliasAgentId !== params.agentId
       ? buildModelAliasIndex(params)
@@ -911,6 +889,7 @@ function buildAllowedModelSetFromPrepared(
       raw,
       defaultProvider,
       aliasIndex: policyAliasIndex,
+      allowShortenedConfiguredRef: false,
     })?.ref;
   };
   if (allowAny) {
@@ -950,25 +929,23 @@ function buildAllowedModelSetFromPrepared(
     if (!parsed) {
       return;
     }
+    const entry = { provider: parsed.provider, id: parsed.model };
+    const uncataloged =
+      !catalogIdentities.has(resolveModelCatalogIdentityKey(entry)) &&
+      !findModelInCatalog(catalog, parsed.provider, parsed.model);
+    if (uncataloged && findModelInCatalog(inventory, parsed.provider, parsed.model)) {
+      return;
+    }
     const key = modelKey(parsed.provider, parsed.model);
     allowedKeys.add(key);
     exactAllowedIdentities.add(addAllowedCatalogRef(parsed));
-    const syntheticKey = modelCatalogEntryKey({ provider: parsed.provider, id: parsed.model });
+    const syntheticKey = modelCatalogEntryKey(entry);
 
-    if (
-      !catalogIdentities.has(
-        resolveModelCatalogIdentityKey({ provider: parsed.provider, id: parsed.model }),
-      ) &&
-      !findModelCatalogEntry(catalog, { provider: parsed.provider, modelId: parsed.model }) &&
-      !syntheticCatalogEntries.has(syntheticKey)
-    ) {
-      // Config can allow a model before it appears in live provider catalogs.
-      // Synthetic entries keep UI/model switchers aligned with that allowlist.
-      const alias = metadata.aliasByKey.get(key);
+    if (uncataloged && !syntheticCatalogEntries.has(syntheticKey)) {
+      const alias = metadata.aliasByKey.get(buildModelCatalogRef(parsed.provider, parsed.model));
       syntheticCatalogEntries.set(syntheticKey, {
-        id: parsed.model,
+        ...entry,
         name: parsed.model,
-        provider: parsed.provider,
         ...(alias ? { alias } : {}),
       });
     }
@@ -995,7 +972,6 @@ function buildAllowedModelSetFromPrepared(
       const provider = normalizeProviderId(ref.provider);
       return (
         exactAllowedIdentities.has(modelCatalogEntryKey({ provider, id: ref.model })) ||
-        // Wildcard catalog expansion uses display keys; it cannot authorize resolved tuples.
         (visibility.providerWildcards.has(provider) &&
           isModelKeyAllowedBySet(wildcardModelKeys, `${provider}/${ref.model}`))
       );
@@ -1009,7 +985,6 @@ type ResolveAllowedModelRefResult =
       error: string;
     };
 
-/** Status of a candidate model against catalog and configured allowlist state. */
 export function getModelRefStatus(
   params: Parameters<typeof buildAllowedModelSet>[0] & { ref: ModelRef },
 ) {
@@ -1028,7 +1003,6 @@ export function getModelRefStatus(
   };
 }
 
-/** Resolve a requested model string only if it is allowed by the supplied status check. */
 export function resolveAllowedModelRefFromAliasIndex(
   params: {
     cfg: OpenClawConfig;
@@ -1097,7 +1071,7 @@ function hasConfiguredModelRefsNeedingManifestLookup(
   return listConfiguredModelMaps(cfg, agentId).some((models) =>
     Object.keys(models ?? {}).some((keyRaw) => {
       const key = keyRaw.trim();
-      if (!key || key.endsWith("/*")) {
+      if (!key || parseModelPolicyWildcardRef(key)) {
         return false;
       }
       const slashIndex = key.indexOf("/");
@@ -1124,10 +1098,9 @@ function resolveConfiguredModelManifestPlugins(params: {
   return resolveManifestPluginsForModelIdNormalization(params, false);
 }
 
-/** Build catalog entries from configured provider model rows. */
 export function buildConfiguredModelCatalog(params: {
   cfg: OpenClawConfig;
-  catalog?: readonly ModelCatalogEntry[];
+  catalog?: readonly ModelCatalogEntry[] | ReadonlyMap<string, ModelCatalogEntry>;
   workspaceDir?: string;
   manifestPlugins?: ModelManifestPlugins;
 }): ModelCatalogEntry[] {
@@ -1138,26 +1111,24 @@ export function buildConfiguredModelCatalog(params: {
 
   const manifestPlugins = resolveConfiguredModelManifestPlugins(params);
   const normalizeModelId = createConfiguredProviderCatalogModelIdNormalizer({ manifestPlugins });
-  const resolveModelCatalogIdentityKey = createModelCatalogIdentityKeyResolver();
-  const capturedByIdentity = params.catalog?.length
-    ? indexFirstByKey(params.catalog, resolveModelCatalogIdentityKey)
-    : undefined;
+  const findCaptured = createCapturedModelLookup(params.catalog);
   const catalog: ModelCatalogEntry[] = [];
   for (const [providerRaw, provider] of Object.entries(providers)) {
     const providerId = normalizeProviderId(providerRaw);
     if (!providerId) {
       continue;
     }
-    for (const model of provider.models ?? []) {
+    for (const model of projectOmlxModelDefaults(
+      providerId,
+      provider,
+      params.cfg.models?.mode !== "replace",
+    ).models ?? []) {
       const rawId = normalizeOptionalString(model?.id) ?? "";
       const id = rawId ? normalizeModelId(providerId, rawId) : "";
       if (!id) {
         continue;
       }
-      // Provider defaults are fallbacks; only a model-level pin overrides its captured route.
-      const accepted = capturedByIdentity?.get(
-        resolveModelCatalogIdentityKey({ provider: providerId, id }),
-      );
+      const accepted = findCaptured?.(providerId, id);
       catalog.push(
         configuredModelCatalogEntry({
           provider: providerId,
@@ -1281,17 +1252,12 @@ export function parseConfiguredModelVisibilityEntries(params: {
 }
 
 export function isModelKeyAllowedBySet(allowedKeys: ReadonlySet<string>, key: string): boolean {
-  if (allowedKeys.has(key)) {
-    return true;
-  }
-  let separator = key.indexOf("/");
-  while (separator > 0) {
-    if (allowedKeys.has(`${key.slice(0, separator + 1)}*`)) {
-      return true;
-    }
-    separator = key.indexOf("/", separator + 1);
-  }
-  return false;
+  return (
+    allowedKeys.has(key) ||
+    [...allowedKeys].some(
+      (allowed) => allowed.endsWith("*") && modelPolicyWildcardMatches(allowed, key),
+    )
+  );
 }
 
 export type ModelVisibilityPolicy = {
@@ -1325,8 +1291,6 @@ export type ModelVisibilityPolicy = {
 export function dedupeModelCatalogEntries(
   entries: readonly ModelCatalogEntry[],
 ): ModelCatalogEntry[] {
-  // Preserve the first occurrence after precedence merging while removing
-  // provider/id duplicates from configured and auth-backed catalogs.
   return dedupeByKey(entries, modelCatalogEntryKey);
 }
 
@@ -1347,6 +1311,7 @@ export function createModelVisibilityPolicyWithFallbacks(
     input: string | ModelRef | null | undefined,
     retained: boolean,
     aliasIndex: ModelAliasIndex,
+    allowShortenedConfiguredRef = true,
   ): ModelRef | undefined => {
     if (
       !input ||
@@ -1356,7 +1321,12 @@ export function createModelVisibilityPolicyWithFallbacks(
     }
     const ref =
       typeof input === "string"
-        ? resolveModelRefFromString({ ...params, raw: input, aliasIndex })?.ref
+        ? resolveModelRefFromString({
+            ...params,
+            raw: input,
+            aliasIndex,
+            allowShortenedConfiguredRef,
+          })?.ref
         : input;
     if (!ref) {
       return undefined;
@@ -1373,7 +1343,7 @@ export function createModelVisibilityPolicyWithFallbacks(
   };
   const exactConfiguredKeys = new Set<string>();
   for (const raw of visibility.exactModelRefs) {
-    const resolved = addConfiguredRef(raw, false, policyAliasIndex);
+    const resolved = addConfiguredRef(raw, false, policyAliasIndex, false);
     if (resolved) {
       exactConfiguredKeys.add(modelKey(resolved.provider, resolved.model));
     }
@@ -1383,8 +1353,6 @@ export function createModelVisibilityPolicyWithFallbacks(
   }
   addConfiguredRef(prepared.defaultRef, true, selectionAliasIndex);
   for (const fallback of params.fallbackModels) {
-    // Configured fallbacks remain available for automatic failover and catalog
-    // retention, but are not user-selectable overrides unless policy also allows them.
     addConfiguredRef(fallback, true, selectionAliasIndex);
   }
   const policy: ModelVisibilityPolicy = {
@@ -1412,7 +1380,6 @@ export function createModelVisibilityPolicyWithFallbacks(
       );
     },
     resolveSelection: (ref) => {
-      // Exact-only policies retain their automatic default, without granting a manual override.
       const configuredDefault =
         visibility.exactModelRefs.length > 0 && wildcardModelKeys.size === 0
           ? prepared.defaultRef
@@ -1427,6 +1394,7 @@ export function createModelVisibilityPolicyWithFallbacks(
               manifestPlugins: params.manifestPlugins,
             }) ??
             normalizeModelRef(ref.provider, ref.model, {
+              cfg: params.cfg,
               allowManifestNormalization: params.allowManifestNormalization,
               allowPluginNormalization: params.allowPluginNormalization,
               manifestPlugins: params.manifestPlugins,
@@ -1437,6 +1405,11 @@ export function createModelVisibilityPolicyWithFallbacks(
           current.model === configuredDefault.model)
       ) {
         return current;
+      }
+      if (params.fallbackModels.length === 0) {
+        throw new ToolAuthorizationError(
+          `Configured model "${modelKey(current.provider, current.model)}" is not allowed by ${visibility.configPath ?? "modelPolicy.allow"} and model fallback is disabled. Update the configured model or ${visibility.repairConfigPath}.`,
+        );
       }
       const fallback = allowed.allowedCatalog.find((entry) =>
         allowed.allows({ provider: entry.provider, model: entry.id }),
@@ -1474,4 +1447,3 @@ export function createModelVisibilityPolicyWithFallbacks(
   };
   return policy;
 }
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

@@ -1,12 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { asOptionalRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
+import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
 import { readMessageWorkContext } from "../../chat/work-context.js";
 import { assertModelSelectionUnlocked } from "../../sessions/model-overrides.js";
 import { isIncognitoSessionKey } from "../../shared/incognito-session-key.js";
+import { forkCliHistoryBoundary } from "./cli-history-boundary.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
-import type { SessionMessageCutMutationResult } from "./session-accessor.types.js";
+import type {
+  SessionEditorMediaRef,
+  SessionMessageCutMutationResult,
+} from "./session-accessor.types.js";
 import { findSessionTranscriptHeader } from "./session-entry-codec.js";
-import { preserveSqliteSameKeySessionRolloverLineage } from "./session-entry-lineage.js";
+import { buildSessionForkSource } from "./session-entry-lineage.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "./session-entry-projection.js";
 import { buildSessionCreationStamp } from "./session-entry-provenance.js";
 import { inheritSessionSelection } from "./session-entry-selection.js";
 import { extractEditorText } from "./session-message-cut-content.js";
@@ -14,7 +20,7 @@ import type {
   SessionMessageCutIntent,
   SessionMessageCutResult,
 } from "./session-message-cut.types.js";
-import { createSessionTranscriptHeader, readInheritedThrough } from "./transcript-header.js";
+import { createSessionTranscriptHeader } from "./transcript-header.js";
 import {
   isSessionTranscriptLeafControl,
   scanSessionTranscriptTree,
@@ -26,9 +32,7 @@ import { MIN_READABLE_SESSION_VERSION } from "./version.js";
 
 type MessageCut = {
   status: "cut";
-  editorText?: string;
-  editorAttachments?: Array<{ mimeType: string; data: string }>;
-  editorMediaRefs?: Array<{ path: string; contentType: string }>;
+  message: Record<string, unknown>;
   parentId: string | null;
   prefix: TranscriptEvent[];
 };
@@ -42,13 +46,251 @@ export type SessionMessageCutPlan =
       result: Extract<SessionMessageCutResult, { status: "created" }>;
     };
 
-/** Shared history selection and identity policy; the backend owns the atomic install. */
+export type SessionMessageCutInPlacePlan =
+  | Exclude<SessionMessageCutResult, { status: "created" }>
+  | {
+      status: "prepared";
+      leafEvent: TranscriptEvent;
+      leafTargetId: string | null;
+      result: Extract<SessionMessageCutResult, { status: "created" }>;
+    };
+
+type SessionMessageCutTarget = {
+  eventType: string | null;
+  messageRole: string | null;
+  repointTargetId: string | null;
+  onActivePath: boolean;
+};
+
+export type SessionMessageCutReader = {
+  readTarget(entryId: string): SessionMessageCutTarget | undefined;
+  readEditorMessage(entryId: string): Record<string, unknown> | undefined;
+  isBranchTip(entryId: string): boolean;
+  selectedCompactions(targetId: string | null): { count: number; degraded: boolean } | undefined;
+  canonicalBranchPathSeqs?(leafEventId: string): readonly number[] | undefined;
+  activeLeafEventId(): string | null;
+  tailEventId(): string | null;
+  allocateEventId(): string;
+};
+
+export function summarizeSelectedCompactions<T>(
+  events: Iterable<T>,
+  eventType: (event: T) => unknown,
+  isDegraded?: (event: T) => boolean,
+) {
+  let count = 0;
+  let degraded = false;
+  for (const event of events) {
+    const type = eventType(event);
+    if (type === "reset") {
+      count = 0;
+    } else if (type === "compaction") {
+      count++;
+      degraded ||= isDegraded?.(event) === true;
+    }
+  }
+  return { count, degraded };
+}
+
+export function isDegradedCompactionEvent(event: unknown): boolean {
+  const record = asRecord(event);
+  return (
+    record?.type === "compaction" &&
+    parseCompactionDetails(record.details)?.qualityDegraded === true
+  );
+}
+
+export function createMemorySessionMessageCutReader(
+  events: readonly unknown[],
+): SessionMessageCutReader {
+  const tree = scanSessionTranscriptTree(events);
+  const activeIds = new Set(
+    selectSessionTranscriptTreePathNodes(tree, tree.leafId).map((node) => node.id),
+  );
+  let controlId: string | undefined;
+  const allocateEventId = () => {
+    for (; controlId === undefined;) {
+      const candidate = randomUUID().slice(0, 8);
+      if (!tree.byId.has(candidate)) {
+        controlId = candidate;
+      }
+    }
+    return controlId;
+  };
+  const resolve = (targetId: string | null) =>
+    scanSessionTranscriptTree([
+      ...events,
+      { type: "leaf", id: allocateEventId(), parentId: tree.nodes.at(-1)?.id ?? null, targetId },
+    ]);
+  return {
+    readTarget(entryId) {
+      const node = tree.byId.get(entryId);
+      if (!node) {
+        return undefined;
+      }
+      const record = asRecord(node.entry);
+      const role = asRecord(record?.message)?.role;
+      return {
+        eventType: typeof record?.type === "string" ? record.type : null,
+        messageRole: typeof role === "string" ? role : null,
+        onActivePath: activeIds.has(entryId),
+        repointTargetId: node.parentId,
+      };
+    },
+    readEditorMessage: (entryId) => asRecord(asRecord(tree.byId.get(entryId)?.entry)?.message),
+    isBranchTip(entryId) {
+      const node = tree.byId.get(entryId);
+      return (
+        node !== undefined &&
+        !isSessionTranscriptLeafControl(node.entry) &&
+        resolve(entryId).leafId === entryId &&
+        selectSessionTranscriptTreeTipNodes(tree).some((tip) => tip.id === entryId)
+      );
+    },
+    selectedCompactions(targetId) {
+      const selected = resolve(targetId);
+      return selected.leafId === targetId
+        ? summarizeSelectedCompactions(
+            selectSessionTranscriptTreePathNodes(selected, targetId),
+            ({ entry }) => asRecord(entry)?.type,
+            ({ entry }) => isDegradedCompactionEvent(entry),
+          )
+        : undefined;
+    },
+    activeLeafEventId: () => tree.leafId,
+    tailEventId: () => tree.nodes.at(-1)?.id ?? null,
+    allocateEventId,
+  };
+}
+
 export function planSessionMessageCut(
-  currentEntry: SessionEntry | undefined,
+  entry: SessionEntry | undefined,
   events: readonly TranscriptEvent[],
+  params: SessionMessageCutIntent & { mode: "fork" },
+  sourceRepositoryWorkspaceId?: string,
+  hasDegradedCompaction?: (prefix: readonly TranscriptEvent[]) => boolean,
+): SessionMessageCutPlan {
+  const refusal = refuseUnselectableMessageCut(entry, params, sourceRepositoryWorkspaceId);
+  if (refusal) {
+    return refusal;
+  }
+  const currentEntry = entry!;
+  const cut = resolveForkPrefix(events, params.entryId);
+  if (cut.status !== "cut") {
+    return cut;
+  }
+  if (
+    currentEntry.repositoryWorkspaceId &&
+    (!params.repositoryWorkspaceId ||
+      params.repositoryWorkspaceId === currentEntry.repositoryWorkspaceId)
+  ) {
+    throw new Error("Repository session fork requires its own prepared workspace");
+  }
+  if (settledWorkspaceConflicts(currentEntry, params)) {
+    return { status: "conflict" };
+  }
+  const nextSessionId = randomUUID();
+  const header = createSessionTranscriptHeader({
+    cwd: readTranscriptHeaderCwd(events),
+    sessionId: nextSessionId,
+    version: findSessionTranscriptHeader(events)?.version ?? MIN_READABLE_SESSION_VERSION,
+    inheritedThrough: [readLastEventId(cut.prefix)].filter((id): id is string => id !== null),
+  });
+  return {
+    status: "prepared",
+    header,
+    events: [header, ...cut.prefix],
+    result: {
+      status: "created",
+      key: params.targetKey,
+      entry: buildMessageCutSessionEntry(
+        currentEntry,
+        params,
+        nextSessionId,
+        hasDegradedCompaction
+          ? hasDegradedCompaction(cut.prefix)
+          : cut.prefix.some((event) => isDegradedCompactionEvent(event)),
+      ),
+      ...readMessageCutEditorFields(cut.message),
+    },
+  };
+}
+
+export function planInPlaceSessionMessageCut(
+  entry: SessionEntry | undefined,
+  reader: SessionMessageCutReader,
+  params: SessionMessageCutIntent & { mode: "rewind" | "switch" },
+  sourceRepositoryWorkspaceId?: string,
+): SessionMessageCutInPlacePlan {
+  const refusal = refuseUnselectableMessageCut(entry, params, sourceRepositoryWorkspaceId);
+  if (refusal) {
+    return refusal;
+  }
+  const currentEntry = entry!;
+  const target = reader.readTarget(params.entryId);
+  if (!target) {
+    return { status: "missing-entry" };
+  }
+  let message: Record<string, unknown> | undefined;
+  let repointTargetId: string | null;
+  if (params.mode === "switch") {
+    if (target.eventType === "leaf" || !reader.isBranchTip(params.entryId)) {
+      return { status: "not-branch-tip" };
+    }
+    if (reader.activeLeafEventId() === params.entryId) {
+      return { status: "already-active" };
+    }
+    repointTargetId = params.entryId;
+  } else {
+    if (target.eventType !== "message" || target.messageRole !== "user") {
+      return { status: "not-user-message" };
+    }
+    if (!target.onActivePath) {
+      return { status: "off-active-path" };
+    }
+    repointTargetId = target.repointTargetId;
+  }
+  const compactions = reader.selectedCompactions(repointTargetId);
+  if (!compactions) {
+    return { status: params.mode === "switch" ? "not-branch-tip" : "off-active-path" };
+  }
+  if (settledWorkspaceConflicts(currentEntry, params)) {
+    return { status: "conflict" };
+  }
+  if (params.mode === "rewind") {
+    message = reader.readEditorMessage(params.entryId);
+  }
+  return {
+    status: "prepared",
+    leafTargetId: repointTargetId,
+    leafEvent: {
+      type: "leaf",
+      id: reader.allocateEventId(),
+      parentId: reader.tailEventId(),
+      timestamp: new Date().toISOString(),
+      targetId: repointTargetId,
+      billsDisplaced: true,
+    },
+    result: {
+      status: "created",
+      key: params.targetKey,
+      entry: buildMessageCutSessionEntry(
+        currentEntry,
+        params,
+        currentEntry.sessionId,
+        compactions.degraded,
+        compactions.count,
+      ),
+      ...readMessageCutEditorFields(message),
+    },
+  };
+}
+
+function refuseUnselectableMessageCut(
+  currentEntry: SessionEntry | undefined,
   params: SessionMessageCutIntent,
   sourceRepositoryWorkspaceId?: string,
-): SessionMessageCutPlan {
+): Exclude<SessionMessageCutResult, { status: "created" }> | undefined {
   if (!currentEntry?.sessionId) {
     return { status: "missing-session" };
   }
@@ -65,72 +307,51 @@ export function planSessionMessageCut(
   ) {
     throw new Error("Repository workspace changed before session fork");
   }
-  // Local cuts rotate transcript identity and clear harness ownership. Locked
-  // history must instead stay with its native owner, even without an upstream link.
   assertModelSelectionUnlocked(
     currentEntry,
     "Session history changes are unavailable while model selection is locked.",
   );
-  const cut = params.mode === "switch" ? undefined : resolveMessageCut(events, params.entryId);
-  if (cut && cut.status !== "cut") {
-    return cut;
-  }
-  if (params.mode === "switch") {
-    const tipStatus = validateBranchTip(events, params.entryId);
-    if (tipStatus) {
-      return { status: tipStatus };
-    }
-  }
-  if (
-    params.mode === "fork" &&
-    currentEntry.repositoryWorkspaceId &&
-    (!params.repositoryWorkspaceId ||
-      params.repositoryWorkspaceId === currentEntry.repositoryWorkspaceId)
-  ) {
-    throw new Error("Repository session fork requires its own prepared workspace");
-  }
+  return undefined;
+}
 
-  const nextSessionId = randomUUID();
-  const header = createSessionTranscriptHeader({
-    cwd: readTranscriptHeaderCwd(events),
-    sessionId: nextSessionId,
-    version: findSessionTranscriptHeader(events)?.version ?? MIN_READABLE_SESSION_VERSION,
-    // A fork copies a prefix of the counted active path. Rewind and switch copy the whole
-    // tree: the source counts its active path, and its own inherited paths stay inherited.
-    inheritedThrough:
-      params.mode === "fork" && cut
-        ? [readLastEventId(cut.prefix)].filter((id): id is string => id !== null)
-        : [
-            ...new Set(
-              [
-                ...readInheritedThrough(findSessionTranscriptHeader(events)),
-                scanSessionTranscriptTree(events).leafId,
-              ].filter((id): id is string => typeof id === "string"),
-            ),
-          ],
-  });
-  const nextEvents =
-    params.mode === "fork" && cut
-      ? [header, ...cut.prefix]
-      : [
-          header,
-          ...events.filter((event) => !isSessionHeader(event)),
-          {
-            type: "leaf",
-            id: uniqueEntryId(events),
-            parentId: readLastEventId(events),
-            timestamp: new Date().toISOString(),
-            targetId: params.mode === "switch" ? params.entryId : (cut?.parentId ?? null),
-          },
-        ];
-  // Rotating transcript identity fences stale live managers: later snapshot-replace writes
-  // target the old session and cannot erase this leaf repoint from the active session.
+function settledWorkspaceConflicts(
+  currentEntry: SessionEntry,
+  params: SessionMessageCutIntent,
+): boolean {
+  const workspace = params.settledLocalWorkspace;
+  return Boolean(
+    workspace &&
+    (params.mode === "fork" ||
+      currentEntry.worktree?.id !== workspace.worktreeId ||
+      currentEntry.sessionId !== workspace.sessionId ||
+      (currentEntry.lifecycleRevision ?? null) !== workspace.lifecycleRevision),
+  );
+}
+
+function buildMessageCutSessionEntry(
+  currentEntry: SessionEntry,
+  params: SessionMessageCutIntent,
+  sessionId: string,
+  compactionQualityDegraded: boolean,
+  compactionCount?: number,
+): SessionEntry {
   const forked = params.mode === "fork";
-  const cutEntry: SessionEntry = {
-    // Rewind keeps retired history references so cleanup cannot orphan old transcripts.
+  const workspace = params.settledLocalWorkspace;
+  const lifecycleRevision = randomUUID();
+  return {
     ...(forked ? inheritSessionSelection(currentEntry) : currentEntry),
-    sessionId: nextSessionId,
-    lifecycleRevision: forked ? randomUUID() : currentEntry.lifecycleRevision,
+    ...(forked ? { cliHistoryBoundary: forkCliHistoryBoundary(currentEntry, sessionId) } : {}),
+    sessionId,
+    lifecycleRevision,
+    localWorkspaceHandoff: workspace
+      ? {
+          worktreeId: workspace.worktreeId,
+          fromSessionId: workspace.sessionId,
+          toSessionId: sessionId,
+          lifecycleRevision: workspace.lifecycleRevision,
+          projectionRevision: workspace.projectionRevision,
+        }
+      : undefined,
     updatedAt: Date.now(),
     systemSent: false,
     abortedLastRun: false,
@@ -140,20 +361,16 @@ export function planSessionMessageCut(
     endedAt: undefined,
     runtimeMs: undefined,
     status: undefined,
-    inputTokens: undefined,
-    outputTokens: undefined,
-    cacheRead: undefined,
-    cacheWrite: undefined,
-    estimatedCostUsd: undefined,
+    ...SESSION_RUN_USAGE_CLEAR_PATCH,
+    idleSummary: undefined,
     totalTokens: undefined,
     totalTokensFresh: undefined,
     totalTokensVersion: undefined,
-    // A rotated transcript cannot resume provider/runtime identity from the old tail.
-    // Clear transcript-derived accounting too so the next turn rebuilds canonical state.
     contextTokens: undefined,
     contextTokensSource: undefined,
     contextBudgetStatus: undefined,
-    compactionCount: undefined,
+    compactionCount,
+    compactionQualityDegraded: compactionQualityDegraded ? true : undefined,
     transcriptByteCompactionLatch: undefined,
     memoryFlush: undefined,
     cliSessionBindings: undefined,
@@ -168,68 +385,49 @@ export function planSessionMessageCut(
     abortCutoffTimestamp: undefined,
     ...(forked
       ? {
-          forkSource: {
-            sessionKey: params.canonicalSourceKey,
-            sessionId: currentEntry.sessionId,
-            entryId: params.entryId,
-          },
+          forkSource: buildSessionForkSource(
+            { sessionKey: params.canonicalSourceKey, entry: currentEntry },
+            params.entryId,
+          ),
           parentSessionKey: params.canonicalSourceKey,
+          ...(currentEntry.communication
+            ? { communication: { ...currentEntry.communication } }
+            : {}),
           ...(currentEntry.visibility === "draft" ? { visibility: "draft" as const } : {}),
+          ...params.forkWorkspace,
+          ...(params.creation ? buildSessionCreationStamp(params.creation) : {}),
+          ...(params.repositoryWorkspaceId
+            ? { repositoryWorkspaceId: params.repositoryWorkspaceId }
+            : {}),
         }
-      : {}),
-    ...(params.mode === "fork" ? params.forkWorkspace : {}),
-    ...(params.mode === "fork" && params.creation
-      ? buildSessionCreationStamp(params.creation)
-      : {}),
-    ...(params.mode === "fork" && params.repositoryWorkspaceId
-      ? { repositoryWorkspaceId: params.repositoryWorkspaceId }
       : {}),
     ...(currentEntry.incognito === true || isIncognitoSessionKey(params.canonicalSourceKey)
       ? { incognito: true as const }
       : {}),
   };
-  // Rewind and branch switch keep the session key, so Usage keeps the retired window in its family.
-  const nextEntry = forked
-    ? cutEntry
-    : preserveSqliteSameKeySessionRolloverLineage({
-        next: cutEntry,
-        previous: currentEntry,
-        sessionKey: params.targetKey,
-      });
+}
+
+function readMessageCutEditorFields(message: Record<string, unknown> | undefined) {
+  if (!message) {
+    return {};
+  }
+  const editorText = readMessageWorkContext(message)?.text ?? extractEditorText(message.content);
+  const { attachments, incomplete } = extractEditorAttachments(message.content);
+  const metadata = asRecord(message["__openclaw"]);
+  const media = metadata?.media;
+  const revision = asRecord(metadata?.chatSendRuntime)?.recordingRevision;
+  const editorMediaRefs = extractEditorMediaRefs(media, revision);
   return {
-    status: "prepared",
-    header,
-    events: nextEvents,
-    result: {
-      status: "created",
-      key: params.targetKey,
-      entry: nextEntry,
-      ...(cut?.editorText ? { editorText: cut.editorText } : {}),
-      ...(cut?.editorAttachments ? { editorAttachments: cut.editorAttachments } : {}),
-      ...(cut?.editorMediaRefs ? { editorMediaRefs: cut.editorMediaRefs } : {}),
-    },
+    ...(editorText ? { editorText } : {}),
+    ...(attachments.length ? { editorAttachments: attachments } : {}),
+    ...(incomplete || (Array.isArray(media) && media.length > (editorMediaRefs?.length ?? 0))
+      ? { editorAttachmentsIncomplete: true }
+      : {}),
+    ...(editorMediaRefs ? { editorMediaRefs } : {}),
   };
 }
 
-function validateBranchTip(
-  events: readonly TranscriptEvent[],
-  entryId: string,
-): "missing-entry" | "not-branch-tip" | "already-active" | undefined {
-  const tree = scanSessionTranscriptTree(events);
-  const target = tree.byId.get(entryId);
-  if (!target) {
-    return "missing-entry";
-  }
-  if (isSessionTranscriptLeafControl(target.entry)) {
-    return "not-branch-tip";
-  }
-  if (!selectSessionTranscriptTreeTipNodes(tree).some((node) => node.id === entryId)) {
-    return "not-branch-tip";
-  }
-  return tree.leafId === entryId ? "already-active" : undefined;
-}
-
-function resolveMessageCut(
+function resolveForkPrefix(
   events: readonly TranscriptEvent[],
   entryId: string,
 ): MessageCut | Exclude<SessionMessageCutMutationResult, { status: "created" }> {
@@ -251,59 +449,60 @@ function resolveMessageCut(
   const prefix: TranscriptEvent[] = [];
   for (const node of activePath.slice(0, targetIndex)) {
     const entry = asRecord(node.entry);
-    // Spread (not Object.assign) so a parsed own `__proto__` key stays an inert
-    // data property instead of rebinding the copy's prototype.
     prefix.push(
       entry && entry.parentId !== node.parentId
         ? { ...entry, parentId: node.parentId }
         : node.entry,
     );
   }
-  const editorAttachments = extractEditorAttachments(message.content);
-  const editorMediaRefs = extractEditorMediaRefs(message);
   return {
     status: "cut",
-    editorText: readMessageWorkContext(message)?.text ?? extractEditorText(message.content),
-    ...(editorAttachments ? { editorAttachments } : {}),
-    ...(editorMediaRefs ? { editorMediaRefs } : {}),
+    message,
     parentId: target.parentId,
     prefix,
   };
 }
 
-// Gateway-written inline images are already size-capped at send time; these bounds
-// only keep a corrupted transcript from ballooning the rewind/fork response.
 const EDITOR_ATTACHMENT_LIMIT = 10;
 const EDITOR_ATTACHMENT_MAX_BASE64_CHARS = Math.ceil((5 * 1024 * 1024) / 3) * 4;
 
-function extractEditorAttachments(
-  content: unknown,
-): Array<{ mimeType: string; data: string }> | undefined {
-  if (!Array.isArray(content)) {
-    return undefined;
+function extractEditorAttachments(content: unknown) {
+  const attachments: Array<{ mimeType: string; data: string }> = [];
+  let incomplete = false;
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      const image = asRecord(block);
+      if (image?.type !== "image") {
+        continue;
+      }
+      if (attachments.length === EDITOR_ATTACHMENT_LIMIT) {
+        incomplete = true;
+        break;
+      }
+      if (
+        typeof image.data !== "string" ||
+        image.data.length > EDITOR_ATTACHMENT_MAX_BASE64_CHARS ||
+        !image.data.trim() ||
+        typeof image.mimeType !== "string" ||
+        !image.mimeType.startsWith("image/")
+      ) {
+        incomplete = true;
+        continue;
+      }
+      attachments.push({ mimeType: image.mimeType, data: image.data });
+    }
   }
-  const attachments = content.flatMap((block) => {
-    const record = asRecord(block);
-    return record?.type === "image" &&
-      typeof record.data === "string" &&
-      record.data.trim() &&
-      record.data.length <= EDITOR_ATTACHMENT_MAX_BASE64_CHARS &&
-      typeof record.mimeType === "string" &&
-      record.mimeType.startsWith("image/")
-      ? [{ mimeType: record.mimeType, data: record.data }]
-      : [];
-  });
-  return attachments.length > 0 ? attachments.slice(0, EDITOR_ATTACHMENT_LIMIT) : undefined;
+  return { attachments, incomplete };
 }
 
 function extractEditorMediaRefs(
-  message: Record<string, unknown>,
-): Array<{ path: string; contentType: string }> | undefined {
-  const media = asRecord(message["__openclaw"])?.media;
+  media: unknown,
+  revision: unknown,
+): SessionEditorMediaRef[] | undefined {
   if (!Array.isArray(media)) {
     return undefined;
   }
-  const refs = media.flatMap((entry) => {
+  const refs = media.flatMap<SessionEditorMediaRef>((entry) => {
     const record = asRecord(entry);
     const mediaUrl = typeof record?.url === "string" ? record.url.trim() : undefined;
     const mediaPath =
@@ -315,8 +514,23 @@ function extractEditorMediaRefs(
           ? mediaUrl
           : "";
     const contentType = record?.contentType;
-    return mediaPath && typeof contentType === "string" && contentType.startsWith("image/")
-      ? [{ path: mediaPath, contentType }]
+    return mediaPath && typeof contentType === "string" && contentType.trim()
+      ? [
+          {
+            path: mediaPath,
+            contentType,
+            ...(typeof record?.fileName === "string" ? { fileName: record.fileName } : {}),
+            ...(record?.origin === "file" || record?.origin === "paste"
+              ? { origin: record.origin }
+              : {}),
+            ...(record?.nativeAudio === true && record.audioUpload !== true
+              ? {
+                  nativeAudio: true as const,
+                  ...(typeof revision === "string" ? { recordingRevision: revision } : {}),
+                }
+              : {}),
+          },
+        ]
       : [];
   });
   return refs.length > 0 ? refs : undefined;
@@ -334,19 +548,4 @@ function readTranscriptHeaderCwd(events: readonly TranscriptEvent[]): string | u
 function readLastEventId(events: readonly TranscriptEvent[]): string | null {
   const id = asRecord(events.findLast((event) => !isSessionHeader(event)))?.id;
   return typeof id === "string" && id.trim() ? id : null;
-}
-
-function uniqueEntryId(events: readonly TranscriptEvent[]): string {
-  const ids = new Set(
-    events.flatMap((event) => {
-      const id = asRecord(event)?.id;
-      return typeof id === "string" ? [id] : [];
-    }),
-  );
-  for (;;) {
-    const id = randomUUID().slice(0, 8);
-    if (!ids.has(id)) {
-      return id;
-    }
-  }
 }

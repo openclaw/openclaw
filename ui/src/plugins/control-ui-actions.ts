@@ -1,8 +1,35 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
-import type { ControlUiAction, ControlUiSession } from "../../../src/plugin-sdk/control-ui.js";
+import type {
+  ControlUiAction,
+  ControlUiDraftProposal,
+  ControlUiSession,
+} from "../../../src/plugin-sdk/control-ui.js";
 import type { PluginSessionMenuAction } from "../components/session-menu-solid.tsx";
+import { i18n } from "../i18n/lib/translate.ts";
+import type { ComposerTasks } from "../lib/chat/composer-tasks.runtime.ts";
+import { formatUiError } from "../lib/format-error.ts";
 import type { ControlUiPluginCapability } from "./control-ui-capability.ts";
 import { scopeControlUiHost } from "./control-ui-scope.ts";
+
+export type ComposerMenuAction = {
+  key: string;
+  pluginId: string;
+  pluginName: string;
+  label: string;
+  icon: import("../components/icon-data.ts").IconName;
+  disabled: boolean;
+  running: boolean;
+  run: () => void;
+};
+export type BindComposerActionMenu = (read: () => readonly ComposerMenuAction[]) => () => void;
+
+export type ControlUiComposerDraft = {
+  draft: string;
+  getDraft?: () => string;
+  onDraftChange: (next: string) => void;
+  tasks: () => ComposerTasks | null;
+  loadTasks: () => Promise<ComposerTasks>;
+};
 
 export function pluginSessionMenuActions(
   runtime: ControlUiPluginCapability,
@@ -40,16 +67,15 @@ export async function runControlUiPluginAction(
     id: string;
     placement: ControlUiAction["placement"];
     session?: ControlUiSession;
+    composer?: ControlUiComposerDraft;
     signal: AbortSignal;
     isCurrent?: () => boolean;
+    retry?: () => void;
+    phase?: "run" | "attach";
   },
 ): Promise<void> {
-  const retry =
-    params.placement === "session"
-      ? "Reopen the session menu."
-      : "Try again from the current view.";
   if (params.placement === "session" && !params.session) {
-    throw new Error(`This session is no longer available. ${retry}`);
+    throw new Error(i18n.t("pluginUi.actionSessionUnavailable"));
   }
   const entry = params.runtime
     .registrations("actions")
@@ -57,7 +83,13 @@ export async function runControlUiPluginAction(
       (candidate) => candidate.key === params.id && candidate.value.placement === params.placement,
     );
   if (!entry) {
-    throw new Error(`This plugin action is no longer active. ${retry}`);
+    throw new Error(
+      i18n.t(
+        params.placement === "session"
+          ? "pluginUi.actionInactiveSession"
+          : "pluginUi.actionInactiveView",
+      ),
+    );
   }
   const signal = AbortSignal.any([params.signal, entry.signal]);
   const check = () => {
@@ -72,16 +104,76 @@ export async function runControlUiPluginAction(
     agentId: params.agentId ?? params.session?.agentId,
     session: params.session ? structuredClone(params.session) : undefined,
   };
-  const state = entry.value.resolve?.(context);
-  // A resolver can synchronously withdraw its registration or remove the view.
-  check();
-  if (state?.hidden || state?.disabled) {
-    throw new Error(`This plugin action is currently unavailable. ${retry}`);
-  }
-  await entry.value.run({
+  const composer = params.placement === "composer" ? params.composer : undefined;
+  const state = entry.value.resolve?.({
     ...context,
-    host: scopeControlUiHost(entry.host, signal, params.isCurrent),
-    signal,
+    draft: composer && (composer.getDraft?.() ?? composer.draft),
   });
+  check();
+  const invoke = params.phase === "attach" ? entry.value.attach : entry.value.run;
+  if (!invoke) {
+    return;
+  }
+  if (state?.hidden || (state?.disabled && params.phase !== "attach")) {
+    throw new Error(
+      i18n.t(
+        params.placement === "session"
+          ? "pluginUi.actionUnavailableSession"
+          : "pluginUi.actionUnavailableView",
+      ),
+    );
+  }
+  const checkComposer = () => {
+    if (signal.aborted || params.isCurrent?.() === false) {
+      throw new Error("This plugin UI view has ended.");
+    }
+  };
+  const tasks: ReturnType<ComposerTasks["start"]>[] = [];
+  const owner = composer ? await composer.loadTasks() : undefined;
+  try {
+    await invoke({
+      ...context,
+      host: scopeControlUiHost(entry.host, signal, params.isCurrent),
+      signal,
+      composer: composer &&
+        owner && {
+          get draft() {
+            checkComposer();
+            return composer.getDraft?.() ?? composer.draft;
+          },
+          setDraft: (text: string) => {
+            checkComposer();
+            composer.onDraftChange(text);
+          },
+          startTask: ({ title, startedAt }: { title: string; startedAt?: number }) => {
+            checkComposer();
+            const task = owner.start({
+              title,
+              startedAt,
+              signal,
+              actionKey: entry.key,
+              retry: params.retry,
+            });
+            tasks.push(task);
+            return task;
+          },
+          propose: async (text: string, proposal: ControlUiDraftProposal) => {
+            checkComposer();
+            return owner.offer(text, proposal, signal);
+          },
+        },
+    });
+  } catch (error) {
+    const latest = tasks.at(-1);
+    if (!latest) {
+      throw error;
+    }
+    if (latest.signal.aborted) {
+      return;
+    }
+    if (!latest.fail(formatUiError(error))) {
+      throw error;
+    }
+  }
   check();
 }

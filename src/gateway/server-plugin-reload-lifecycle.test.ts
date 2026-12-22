@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
-import { PluginHostCleanupTimeoutError } from "../plugins/host-hook-cleanup-timeout.js";
+import type { DiagnosticEventPayload } from "../infra/diagnostic-events.js";
+import {
+  onInternalDiagnosticEvent,
+  waitForDiagnosticEventsDrained,
+} from "../infra/diagnostic-events.js";
+import { createDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
 import {
   PluginRuntimeApplicationError,
   projectPluginRuntimeFailure,
 } from "../plugins/lifecycle.js";
+import { capturePluginForcedRetirementObserver } from "../plugins/plugin-forced-retirement-observer.js";
 import { PluginInstance } from "../plugins/plugin-instance.js";
 import { createTestRegistry } from "../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -17,14 +23,13 @@ import {
   flushReload,
   closeTestConfigReloaders,
 } from "./config-reload.test-support.js";
-import { PluginAdmittedWorkTimeoutError } from "./server-plugin-reload-cleanup.js";
+import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 import { createPluginReloadLifecycle } from "./server-plugin-reload-lifecycle.js";
 
 type Ports = Parameters<ReturnType<typeof createPluginReloadLifecycle>["run"]>[0];
 function fixture() {
   const order: string[] = [];
   const lifecycle = createPluginReloadLifecycle("original");
-  // Ports expose a read-only view; cases that need no unavailable plugins clear this owner.
   const unavailablePluginIds = new Set(["missing"]);
   const ports: Ports = {
     previousReloadStatus: undefined,
@@ -267,11 +272,9 @@ it.for([false, true])(
           committed: false,
         },
         {
-          cause: new PluginAdmittedWorkTimeoutError(
-            new Set(["codex"]),
+          cause: new PluginAdmittedWorkDeferredError(
+            "plugin codex has retained work; the previous plugin generation stays active",
             [instance],
-            new PluginHostCleanupTimeoutError("fixture drain"),
-            60000,
           ),
         },
       );
@@ -381,3 +384,61 @@ it.each([false, true])(
     });
   },
 );
+
+it("traces one reload root and links each call force-retired by it", async () => {
+  const events: Extract<DiagnosticEventPayload, { type: "diagnostic.phase.completed" }>[] = [];
+  const stop = onInternalDiagnosticEvent((event) => {
+    if (event.type === "diagnostic.phase.completed") {
+      events.push(event);
+    }
+  });
+  try {
+    const f = fixture();
+    const lifecycle = createPluginReloadLifecycle("operation", "reload");
+    const call = createDiagnosticTraceContext();
+    await lifecycle.run(f.ports, async (facts) => {
+      facts.phase = "dispose";
+      facts.committed = true;
+      const observe = capturePluginForcedRetirementObserver();
+      observe?.("plugin", call);
+      observe?.("other", call);
+    });
+    await waitForDiagnosticEventsDrained();
+  } finally {
+    stop();
+  }
+  const [root, interrupted, other] = events;
+  expect(events).toHaveLength(3);
+  expect(root).toMatchObject({
+    name: "gateway.plugin_reload",
+    details: {
+      root: true,
+      trigger: "reload",
+      outcome: "applied",
+      pluginIds: "plugin",
+      interruptedCalls: 2,
+    },
+  });
+  expect(interrupted).toMatchObject({
+    name: "gateway.plugin_reload.interrupted_call",
+    details: {
+      pluginId: "plugin",
+      linkTraceId: root?.trace?.traceId,
+      linkSpanId: root?.trace?.spanId,
+    },
+  });
+  expect(other).toMatchObject({ details: { pluginId: "other" } });
+  expect(interrupted?.trace?.traceId).not.toBe(root?.trace?.traceId);
+});
+
+it("does no reload tracing work when nothing consumes diagnostic phases", async () => {
+  const f = fixture();
+  const lifecycle = createPluginReloadLifecycle("operation", "reload");
+  let observer: ReturnType<typeof capturePluginForcedRetirementObserver> | null = null;
+  await lifecycle.run(f.ports, async (facts) => {
+    facts.phase = "dispose";
+    facts.committed = true;
+    observer = capturePluginForcedRetirementObserver();
+  });
+  expect(observer).toBeUndefined();
+});

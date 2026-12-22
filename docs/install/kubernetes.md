@@ -6,17 +6,19 @@ read_when:
 title: "Kubernetes"
 ---
 
-A minimal starting point for running OpenClaw on Kubernetes, not a production-ready deployment. It covers the core resources and is meant to be adapted to your environment.
+Run OpenClaw on Kubernetes with Kustomize. These manifests are a minimal starting point, not a production deployment. Adapt them to your cluster. There is no Helm chart.
 
-## Why not Helm
-
-OpenClaw is a single container with some config files. The interesting customization is in agent content (Markdown files, skills, config overrides), not infrastructure templating. Kustomize handles overlays without the overhead of a Helm chart. Layer a Helm chart on top of these manifests if your deployment grows more complex.
+<a id="why-not-helm" />
 
 ## What you need
 
 - A running Kubernetes cluster (AKS, EKS, GKE, k3s, kind, OpenShift, etc.)
 - `kubectl` connected to your cluster
 - An API key for at least one model provider
+
+<a id="step-by-step" />
+<a id="1-deploy" />
+<a id="2-access-the-gateway" />
 
 ## Quick start
 
@@ -30,13 +32,18 @@ kubectl port-forward svc/openclaw 18789:18789 -n openclaw
 open http://127.0.0.1:18789
 ```
 
-`deploy.sh` creates token auth by default. Retrieve the generated gateway token for the Control UI:
+The Control UI asks for the Gateway token that `deploy.sh` generated:
 
 ```bash
 kubectl get secret openclaw-secrets -n openclaw -o jsonpath='{.data.OPENCLAW_GATEWAY_TOKEN}' | base64 -d
 ```
 
-For local debugging, `./scripts/k8s/deploy.sh --show-token` prints the token after deploy.
+The script stores the API key and token in a Kubernetes Secret. If the Secret exists, it keeps the token and any other provider keys.
+
+| Flag              | Does                                                                  |
+| ----------------- | --------------------------------------------------------------------- |
+| `--create-secret` | Creates or updates only the Secret. Run `deploy.sh` again afterwards. |
+| `--show-token`    | Prints the token after the deploy. For local testing only.            |
 
 ## Local testing with Kind
 
@@ -49,37 +56,7 @@ If you do not have a cluster, create one locally with [Kind](https://kind.sigs.k
 
 Then deploy as usual with `./scripts/k8s/deploy.sh`.
 
-## Step by step
-
-### 1) Deploy
-
-**Option A: API key in environment (one step)**
-
-```bash
-# Export the key for the provider you configured. Use ANTHROPIC_API_KEY,
-# GEMINI_API_KEY, OPENAI_API_KEY, or OPENROUTER_API_KEY.
-export ANTHROPIC_API_KEY="..."
-./scripts/k8s/deploy.sh
-```
-
-The script creates a Kubernetes Secret with the API key and an auto-generated gateway token, then deploys. If the Secret already exists, it preserves the current gateway token and any provider keys not being changed.
-
-**Option B: create the secret separately**
-
-```bash
-export <PROVIDER>_API_KEY="..."
-./scripts/k8s/deploy.sh --create-secret
-./scripts/k8s/deploy.sh
-```
-
-Add `--show-token` to either command to print the token to stdout for local testing.
-
-### 2) Access the gateway
-
-```bash
-kubectl port-forward svc/openclaw 18789:18789 -n openclaw
-open http://127.0.0.1:18789
-```
+<a id="file-structure" />
 
 ## What gets deployed
 
@@ -92,21 +69,26 @@ Namespace: openclaw (configurable via OPENCLAW_NAMESPACE)
 └── Secret/openclaw-secrets    # Gateway token + API keys
 ```
 
-Keep `replicas: 1` and the provided `Recreate` strategy so replacements stop the
-old pod before starting another Gateway against the same state. The PVC must
-use persistent local or block storage with a local filesystem, not an NFS, SMB,
-or CIFS share. `ReadWriteOnce` alone guarantees neither that storage choice nor
-one pod at a time. See [SQLite storage requirements](/install/docker/networking-and-storage#storage-and-persistence).
+Everything lives in one namespace. The container runs as UID 1000 with a read-only root
+filesystem and no capabilities.
 
-The Deployment checks `/readyz` for startup and traffic readiness with a five-minute startup budget, and `/healthz` for liveness. Every check asserts the JSON check contract rather than the status code alone, because the Control UI answers unknown paths with a catch-all `200`; a status-only check would pass forever against an image whose check route does not exist yet.
+<Warning>
+Keep `replicas: 1` and the `Recreate` strategy. Two Gateways must never use the same state.
+Use block or local storage for the PVC, not NFS, SMB, or CIFS. See
+[storage requirements](/install/docker/networking-and-storage#storage-and-persistence).
+</Warning>
 
-`/startupz` is the better traffic-admission check because it ignores channel health, so one failing channel account cannot evict an otherwise healthy Gateway from Service endpoints. It requires an image built from `2026.8.1` or newer, the release that introduced it, which is newer than the tag pinned above. After pinning such an image, switch the startup and readiness checks to `/startupz` and keep `/readyz` for monitoring that should include channel-account health.
+### Health checks
+
+The Deployment uses `/readyz` for startup and readiness, and `/healthz` for liveness. With
+`/readyz`, one failing channel account can take the Gateway out of service. If your image is
+`2026.8.1` or newer, use `/startupz` for startup and readiness instead.
 
 ## Customization
 
 ### Agent instructions
 
-Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy:
+Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy. If the Gateway has already started once, also delete the saved copy; see [Gateway config](#gateway-config).
 
 ```bash
 ./scripts/k8s/deploy.sh
@@ -116,21 +98,58 @@ Edit the `AGENTS.md` in `scripts/k8s/manifests/configmap.yaml` and redeploy:
 
 Edit `openclaw.json` in `scripts/k8s/manifests/configmap.yaml`. See [Gateway configuration](/gateway/configuration) for the full reference.
 
-The init container seeds `openclaw.json` and workspace `AGENTS.md` only when each file is missing from the PVC. The persisted copy is the source of truth after first boot: changes made through OpenClaw (`onboard`, `channels add`, `doctor --fix`, Control UI) survive pod restarts, and updating the ConfigMap does not overwrite an existing PVC copy. To intentionally reseed a file from an updated ConfigMap, delete the persisted copy and restart:
+The ConfigMap is used only on the first start. After that, `openclaw.json` and `AGENTS.md` on the PVC are the ones in use, and redeploying does not change them. To replace one with the ConfigMap version, delete it and restart:
 
 ```bash
 kubectl exec -n openclaw deploy/openclaw -- rm /home/node/.openclaw/openclaw.json
 kubectl rollout restart -n openclaw deploy/openclaw
 ```
 
-Keep `openclaw.json.last-good` and the `openclaw.json.bak*` backups when reseeding.
-A valid replacement does not need a `meta` block: `openclaw doctor --fix` keeps
-it, and the Gateway promotes it to last-good after it starts successfully.
-Truncated or invalid configs still use backup recovery. If recovery replaces a
-file, the warning names the saved `openclaw.json.clobbered.*` original and explains
-how to copy it back after correcting the reported problem.
+This discards changes you made through OpenClaw, such as added channels. Keep
+`openclaw.json.last-good` and the `openclaw.json.bak*` files. If the new file is not valid,
+OpenClaw restores a backup and the log says where it saved yours.
 
-Deployments created from the previous template applied ConfigMap edits on every pod start (and discarded any config changes made through OpenClaw). If you relied on that flow, use the reseed commands above after ConfigMap edits.
+The same applies to `/home/node/.openclaw/workspace/AGENTS.md`.
+
+### Temporary storage
+
+`/tmp` must keep the sticky bit (mode `1777`), so keep the `gateway-tmp` setup if you change
+the volumes. `fsGroup` alone does not set it.
+
+If your platform assigns its own UIDs, change the UID, GID, and `fsGroup` of the init
+container and the Gateway together. If the init container fails, read its log:
+
+```bash
+kubectl logs -n openclaw deploy/openclaw -c init-config
+```
+
+### Private storage after a PVC remount
+
+Kubernetes can loosen file permissions when it mounts a volume. When the Gateway starts, it
+makes its own private files private again.
+
+If startup still reports `Client credential directory is unsafe`:
+
+1. Stop the Gateway.
+2. Check the state directory, `client/credentials.sqlite` inside it, and the
+   `<stateDir>.update-captures` directory beside it.
+3. The Gateway UID must own the credential directories (`0700`) and files (`0600`). Fix only
+   those paths. Do not run a recursive `chmod` or `chown` over the state.
+
+Do not share one Gateway's state between workloads. Several Gateways can use one PVC only
+with separate directories, each owned by its own UID.
+
+**Copies of state from before a repair.** Doctor saves these to
+`/home/node/.openclaw.update-captures`, which the default manifest does not mount. The
+Gateway works without them. To keep them, mount a second writable directory there, owned by
+the Gateway UID.
+
+<Warning>
+The default manifest stores state at the root of the PVC. If you change the mount to a new
+subdirectory, OpenClaw starts empty and your data is hidden. Before you change the layout,
+stop the Gateway, take a [verified backup](/install/backups), and move the complete state
+directory. `state/` holds only the shared database, not all state.
+</Warning>
 
 ### Add providers
 
@@ -168,24 +187,24 @@ Edit the `image` field in `scripts/k8s/manifests/deployment.yaml`:
 image: ghcr.io/openclaw/openclaw:2026.7.1-2-slim
 ```
 
-Images from `2026.8.1` onward need a [writable cache location](/install/kubernetes#architecture-notes); the shipped manifest provides it through `XDG_CACHE_HOME`. When upgrading an older deployment, apply that environment entry along with the image change.
+<a id="architecture-notes" />
 
-The official image entrypoint runs Doctor before the Gateway, but this manifest's
-explicit `command` bypasses it. Before upgrading an existing PVC, back up its
-state, scale the Deployment to zero, wait for its pods to terminate, and run the
-new image's `openclaw doctor --fix --non-interactive` in a one-off pod or Job with
-the same state/config mounts. Restore one replica only after Doctor succeeds.
-See [container upgrade and recovery](/install/docker#upgrading-container-images).
+Images from `2026.8.1` onward need a writable cache. The manifest sets `XDG_CACHE_HOME` to
+`/home/node/.openclaw/.cache`. If your deployment does not have this setting, add it with
+the new image.
+
+To upgrade, back up the state, scale the Deployment to zero, and wait for the pod to stop.
+Then change the image and scale back to one. See
+[container upgrades](/install/docker#upgrading-container-images).
 
 ### Expose beyond port-forward
 
-The default manifests bind the gateway to loopback inside the pod. That works with `kubectl port-forward`, but not with a Kubernetes `Service` or Ingress path that needs to reach the pod IP directly.
+By default, the Gateway listens only on loopback inside the pod, so only
+`kubectl port-forward` reaches it. To use an Ingress or load balancer:
 
-To expose the gateway through an Ingress or load balancer:
-
-- Change the gateway bind in `scripts/k8s/manifests/configmap.yaml` from `loopback` to a non-loopback bind that matches your deployment model.
-- Keep gateway auth enabled and use a proper TLS-terminated entrypoint.
-- Configure the Control UI for remote access using the supported web security model (for example HTTPS/Tailscale Serve and explicit allowed origins when needed).
+- Change `gateway.bind` from `loopback` to `lan`. On an existing deployment, change it in the persisted config.
+- Keep Gateway authentication on and use HTTPS.
+- Add your public address to `gateway.controlUi.allowedOrigins`. See [Gateway security](/gateway/security).
 
 ## Re-deploy
 
@@ -193,7 +212,7 @@ To expose the gateway through an Ingress or load balancer:
 ./scripts/k8s/deploy.sh
 ```
 
-This applies all manifests and restarts the pod to pick up any config or secret changes.
+This applies all manifests and restarts the pod.
 
 ## Teardown
 
@@ -201,46 +220,22 @@ This applies all manifests and restarts the pod to pick up any config or secret 
 ./scripts/k8s/deploy.sh --delete
 ```
 
-For the default `openclaw` namespace, this deletes the namespace and everything in it, including the PVC.
+<Warning>
+Every option below deletes the PVC. Whether the data itself is deleted depends on your
+storage reclaim policy (`Delete` or `Retain`). Back up first.
+</Warning>
 
-For a custom namespace, `--delete` removes only OpenClaw resources and preserves the namespace and unrelated workloads:
+| Command                                        | Deletes                                                       |
+| ---------------------------------------------- | ------------------------------------------------------------- |
+| `--delete` in the default `openclaw` namespace | The namespace and everything in it                            |
+| `--delete` in a custom namespace               | Only the OpenClaw resources                                   |
+| `--delete-resources`                           | Only the OpenClaw resources, in any namespace                 |
+| `--delete-namespace`                           | The namespace and everything in it, including other workloads |
+
+For a custom namespace, set it on every command:
 
 ```bash
 OPENCLAW_NAMESPACE=my-namespace ./scripts/k8s/deploy.sh --delete
-```
-
-Use `--delete-resources` to request this scoped teardown explicitly in any namespace. Both scoped modes delete the OpenClaw Deployment, Service, PVC, ConfigMap, and generated Secret. Deleting the PVC removes OpenClaw's claim and access to its persisted data; whether the backing volume and data are deleted depends on the PersistentVolume or StorageClass reclaim policy (`Delete` or `Retain`).
-
-To delete a custom namespace and every workload in it, explicitly opt in:
-
-```bash
-OPENCLAW_NAMESPACE=my-namespace ./scripts/k8s/deploy.sh --delete-namespace
-```
-
-This also deletes unrelated workloads and the PVC.
-
-## Architecture notes
-
-- The gateway binds to loopback inside the pod by default, so the included setup is for `kubectl port-forward`.
-- No cluster-scoped resources; everything lives in a single namespace.
-- Security hardening: `readOnlyRootFilesystem`, `drop: ALL` capabilities, non-root user (UID 1000).
-- Writable cache: the Gateway stages private SQLite snapshots under `XDG_CACHE_HOME` (default `~/.cache`). The manifest points it at `/home/node/.openclaw/.cache` on the PVC because the root filesystem is read-only. Keep an equivalent writable cache location if you customize the mounts.
-- The default config keeps the Control UI on the safer local-access path: loopback bind plus `kubectl port-forward` to `http://127.0.0.1:18789`.
-- If you move beyond localhost access, use the supported remote model: HTTPS/Tailscale plus the appropriate gateway bind and Control UI origin settings.
-- Secrets are generated in a temp directory and applied directly to the cluster; no secret material is written to the repo checkout.
-
-## File structure
-
-```text
-scripts/k8s/
-├── deploy.sh                   # Creates namespace + secret, deploys via kustomize
-├── create-kind.sh              # Local Kind cluster (auto-detects docker/podman)
-└── manifests/
-    ├── kustomization.yaml      # Kustomize base
-    ├── configmap.yaml          # openclaw.json + AGENTS.md
-    ├── deployment.yaml         # Pod spec with security hardening
-    ├── pvc.yaml                # 10Gi persistent storage
-    └── service.yaml            # ClusterIP on 18789
 ```
 
 ## Related

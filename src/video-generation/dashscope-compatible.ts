@@ -24,9 +24,10 @@ import {
   DASHSCOPE_WAN_VIDEO_SIZE_BY_GEOMETRY,
 } from "./dashscope-wan-models.js";
 import { normalizeVideoGenerationDuration } from "./duration-support.js";
+import type { VideoGenerationRequest } from "./provider-types.js";
 import type {
   GeneratedVideoAsset,
-  VideoGenerationRequest,
+  VideoGenerationProviderCapabilities,
   VideoGenerationResult,
   VideoGenerationSourceAsset,
 } from "./types.js";
@@ -70,13 +71,13 @@ type DashscopeVideoGenerationResponse = {
 
 type DashscopeWanVideoMode = "t2v" | "i2v" | "r2v";
 
-function resolveDashscopeWanVideoModel(req: VideoGenerationRequest): string {
-  const model = req.model.trim();
-  if (
-    /^wan[^/]*-t2v(?:-|$)/u.test(model) &&
-    req.inputImages?.length === 1 &&
-    !req.inputVideos?.length
-  ) {
+function resolveDashscopeWanVideoModel(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): string {
+  const model = requestedModel.trim();
+  if (/^wan[^/]*-t2v(?:-|$)/u.test(model) && inputImageCount === 1 && !inputVideoCount) {
     const sibling = model.replace("-t2v", "-i2v");
     if (DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[sibling]?.modes?.includes("imageToVideo")) {
       return sibling;
@@ -85,8 +86,12 @@ function resolveDashscopeWanVideoModel(req: VideoGenerationRequest): string {
   return model;
 }
 
-function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWanVideoMode {
-  const model = req.model.trim().toLowerCase();
+function resolveDashscopeWanVideoMode(
+  requestedModel: string,
+  inputImageCount: number,
+  inputVideoCount: number,
+): DashscopeWanVideoMode {
+  const model = requestedModel.trim().toLowerCase();
   if (model.includes("-i2v")) {
     return "i2v";
   }
@@ -96,14 +101,41 @@ function resolveDashscopeWanVideoMode(req: VideoGenerationRequest): DashscopeWan
   if (model.includes("-t2v")) {
     return "t2v";
   }
-  if ((req.inputVideos?.length ?? 0) > 0 || (req.inputImages?.length ?? 0) > 1) {
+  if (inputVideoCount > 0 || inputImageCount > 1) {
     return "r2v";
   }
-  return (req.inputImages?.length ?? 0) === 1 ? "i2v" : "t2v";
+  return inputImageCount === 1 ? "i2v" : "t2v";
 }
 
 function isDashscopeWan27Model(model: string): boolean {
   return model.trim().toLowerCase().startsWith("wan2.7");
+}
+
+export function resolveDashscopeWanVideoModelCapabilities(
+  model: string,
+  inputImageCount = 1,
+): VideoGenerationProviderCapabilities {
+  const declared = DASHSCOPE_WAN_VIDEO_CATALOG_BY_MODEL[model.trim()]?.capabilities;
+  if (declared) {
+    return declared;
+  }
+  const imageRoles = (inputVideoCount: number): readonly string[] => {
+    const resolvedModel = resolveDashscopeWanVideoModel(model, inputImageCount, inputVideoCount);
+    const mode = resolveDashscopeWanVideoMode(resolvedModel, inputImageCount, inputVideoCount);
+    if (mode === "i2v") {
+      return ["first_frame"];
+    }
+    if (mode === "r2v") {
+      return isDashscopeWan27Model(resolvedModel)
+        ? ["first_frame", "reference_image"]
+        : ["reference_image"];
+    }
+    return [];
+  };
+  return {
+    imageToVideo: { enabled: true, supportedImageRoles: imageRoles(0) },
+    videoToVideo: { enabled: true, supportedImageRoles: imageRoles(1) },
+  };
 }
 
 function assertDashscopeWanVideoInputs(params: {
@@ -147,11 +179,13 @@ export function buildDashscopeVideoGenerationInput(params: {
   const input: Record<string, unknown> = {
     prompt: params.req.prompt,
   };
-  const mode = resolveDashscopeWanVideoMode(params.req);
+  const mode = resolveDashscopeWanVideoMode(
+    params.req.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
+  );
   assertDashscopeWanVideoInputs({ ...params, mode });
   const wan27 = isDashscopeWan27Model(params.req.model);
-  // Model Studio allows 20 MB for Wan 2.5/2.6 I2V and Wan 2.7 media images;
-  // older or unlisted generations use the conservative 10 MB limit.
   const maxImageMb = /^wan2\.[567](?:-|$)/iu.test(params.req.model) ? 20 : 10;
   const assertImageWithinLimit = (bytes: number) => {
     if (bytes > maxImageMb * 1024 * 1024) {
@@ -219,14 +253,16 @@ export function buildDashscopeVideoGenerationParameters(
   resolutionToSize: Record<string, string> = DEFAULT_VIDEO_RESOLUTION_TO_SIZE,
 ): Record<string, unknown> | undefined {
   const parameters: Record<string, unknown> = {};
-  const mode = resolveDashscopeWanVideoMode(req);
+  const mode = resolveDashscopeWanVideoMode(
+    req.model,
+    req.inputImages?.length ?? 0,
+    req.inputVideos?.length ?? 0,
+  );
   const wan27 = isDashscopeWan27Model(req.model);
   const requestedSize = req.size?.trim();
   const sizeGeometry = requestedSize
     ? resolveDashscopeWanVideoSizeGeometry(requestedSize)
     : undefined;
-  // Wan 2.6 I2V and all Wan 2.7 models use resolution tiers. Wan 2.6 T2V/R2V
-  // use exact dimensions in `size`; folding these together causes API rejection.
   if (wan27 || mode === "i2v") {
     const resolution = req.resolution?.trim() || sizeGeometry?.resolution;
     if (resolution) {
@@ -277,8 +313,6 @@ function resolveDashscopeWanVideoSizeGeometry(
   return undefined;
 }
 
-// DashScope may return videos in results[] or a top-level output.video_url.
-// De-dupe so downstream downloads produce one asset per unique URL.
 export function extractDashscopeVideoUrls(payload: DashscopeVideoGenerationResponse): string[] {
   const urls = [
     ...(payload.output?.results?.map((entry) => entry.video_url).filter(Boolean) ?? []),
@@ -299,7 +333,6 @@ function createDashscopeBodyReadOptions(params: {
   };
 }
 
-// Successful response bodies remain caller-owned, outside request retries.
 async function fetchDashscopeGuardedResponse(params: {
   providerLabel: string;
   stage: "poll" | "download";
@@ -353,8 +386,6 @@ async function fetchDashscopeGuardedResponse(params: {
             bodyTimeoutMs: params.bodyReadOptions.timeoutMs,
             onBodyTimeout: (timeout) => {
               const error = params.bodyReadOptions.onTimeout(timeout);
-              // The same deadline also owns retry backoff; never sleep after
-              // response-body timeout has exhausted the operation budget.
               retryController.abort(error);
               return error;
             },
@@ -426,8 +457,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
     if (status === "SUCCEEDED") {
       return payload;
     }
-    // DashScope reports missing or expired task IDs as UNKNOWN, not PENDING;
-    // waiting cannot recover them and hides the actionable provider outcome.
     if (status === "UNKNOWN") {
       const reason = payload.output?.message?.trim() || payload.message?.trim();
       throw new Error(
@@ -436,8 +465,6 @@ export async function pollDashscopeVideoTaskUntilComplete(params: {
         }`,
       );
     }
-    // Terminal failure statuses carry provider messages; nonterminal statuses
-    // continue until the shared operation deadline or max poll attempts wins.
     if (status === "FAILED" || status === "CANCELED") {
       throw new Error(
         payload.output?.message?.trim() ||
@@ -468,7 +495,11 @@ export async function runDashscopeVideoGenerationTask(params: {
   dispatcherPolicy?: Parameters<typeof postJsonRequest>[0]["dispatcherPolicy"];
   defaultTimeoutMs?: number;
 }): Promise<VideoGenerationResult> {
-  const model = resolveDashscopeWanVideoModel({ ...params.req, model: params.model });
+  const model = resolveDashscopeWanVideoModel(
+    params.model,
+    params.req.inputImages?.length ?? 0,
+    params.req.inputVideos?.length ?? 0,
+  );
   const req = { ...params.req, model };
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const deadline = createProviderOperationDeadline({
@@ -568,8 +599,6 @@ function resolveDashscopeVideoDownloadTimeoutMs(
   return downloadTimeoutMs;
 }
 
-// Downloads task result URLs into generated video assets. The byte limit comes
-// from OpenClaw media config so provider URLs cannot overfill memory.
 export async function downloadDashscopeGeneratedVideos(params: {
   providerLabel: string;
   urls: string[];
@@ -586,8 +615,6 @@ export async function downloadDashscopeGeneratedVideos(params: {
   }
   const defaultTimeoutMs = params.defaultTimeoutMs ?? DEFAULT_VIDEO_GENERATION_TIMEOUT_MS;
   const downloadLabel = `${params.providerLabel} generated video download`;
-  // Numeric budgets and lazy resolvers share one absolute deadline across URLs.
-  // Continue consulting a caller resolver so it can fail closed after headers.
   let deadline = params.deadline;
   const resolveTimeoutMs = () => {
     const timeoutMs = resolveDashscopeVideoDownloadTimeoutMs(
@@ -620,14 +647,11 @@ export async function downloadDashscopeGeneratedVideos(params: {
     try {
       const contentType = normalizeMimeType(result.response.headers.get("content-type"));
       if (contentType === "binary/octet-stream") {
-        // Keep DashScope's stricter binary alias policy without waiting on a capture tee.
         const error = new Error(`${downloadLabel}: malformed video response`);
         void result.response.body?.cancel(error).catch(() => undefined);
         throw error;
       }
 
-      // The shared reader resolves the remaining budget at body consumption and
-      // cancels before release even when the resolver throws or capture holds a tee.
       buffer = await readProviderBinaryResponse(result.response, downloadLabel, "video", {
         ...bodyReadOptions,
         maxBytes: params.maxBytes,

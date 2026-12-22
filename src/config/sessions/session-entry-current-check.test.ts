@@ -9,6 +9,7 @@ import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveDatabasePathKey } from "../../infra/sqlite-worker-identity.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
+  openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
@@ -86,7 +87,6 @@ it.each<{ change: string; patch: Partial<InternalSessionEntry>; current: boolean
     replaceSessionEntrySync(scope, initial);
     await closeOpenClawAgentDatabaseByPathAsync(scope.storePath, scope.agentId);
     let changed = false;
-    // Delay delivery, not the read: the writer commits after the worker selected its snapshot.
     // oxlint-disable-next-line typescript/unbound-method -- forwarding preserves the worker receiver.
     const emit = Worker.prototype.emit;
     const spy = vi.spyOn(Worker.prototype, "emit").mockImplementation(function (
@@ -170,6 +170,8 @@ it("keeps prepared entry authority current through native and worker writes with
   };
   const expectCurrent = async (check: Prepared, current: boolean) => {
     const sql = observeHostDataSql();
+    const stat = vi.spyOn(fs, "statSync");
+    const realpath = vi.spyOn(fs.realpathSync, "native");
     try {
       if (current) {
         expect(() => check.source()).not.toThrow();
@@ -180,7 +182,11 @@ it("keeps prepared entry authority current through native and worker writes with
       }
       await expect(check.isCurrent()).resolves.toBe(current);
       expect(sql.queries).toEqual([]);
+      expect(stat).not.toHaveBeenCalled();
+      expect(realpath).not.toHaveBeenCalled();
     } finally {
+      stat.mockRestore();
+      realpath.mockRestore();
       sql.restore();
     }
   };
@@ -190,12 +196,10 @@ it("keeps prepared entry authority current through native and worker writes with
     beginOtherAgentDeletion(env);
     await expectCurrent(generation, true);
     await expectCurrent(policy, true);
-    // Borrowed snapshots may be frozen; caller edits cannot change retained policy either way.
     Reflect.set(policy.entry!, "execNode", "caller-local-edit");
     await expectCurrent(policy, true);
     const released = await policy.source.prepareSessionSource();
     await released.release?.();
-    // A mutation borrows the selected entry; finishing it does not revoke its caller.
     await expectCurrent(policy, true);
 
     replaceSessionEntrySync(scope, { ...initial, displayName: "Native metadata edit" });
@@ -208,7 +212,6 @@ it("keeps prepared entry authority current through native and worker writes with
     await expectCurrent(policy, true);
     await expectCurrent(generation, true);
 
-    // Final effect guards must observe revocation after awaited owner work.
     await patchSessionEntryCore(scope, () => ({ execNode: "replacement-node" }), {
       skipMaintenance: true,
     });
@@ -238,14 +241,6 @@ it("keeps prepared entry authority current through native and worker writes with
       skipMaintenance: true,
     });
     await expectCurrent(lifecycle, false);
-    const unreadable = await capture();
-    const moved = `${scope.storePath}.unavailable`;
-    fs.renameSync(scope.storePath, moved);
-    try {
-      await expectCurrent(unreadable, false);
-    } finally {
-      fs.renameSync(moved, scope.storePath);
-    }
     const latest = await capture();
     latest.release();
     await expectCurrent(latest, false);
@@ -256,6 +251,69 @@ it("keeps prepared entry authority current through native and worker writes with
     }
   }
 });
+
+it.skipIf(process.platform === "win32").each(["before preparation", "during preparation"] as const)(
+  "refuses a guarded entry write after database replacement %s",
+  async (phase) => {
+    const scope = makeScope("entry-current-replacement-", "agent:main:entry-current");
+    const original = { sessionId: "selected", updatedAt: 1 };
+    replaceSessionEntrySync(scope, original);
+    const database = openOpenClawAgentDatabase({
+      agentId: scope.agentId,
+      path: scope.storePath,
+      env: scope.env,
+    });
+    const check = await captureSessionEntryCurrentCheckAsyncInternal(scope);
+    const foreignPath = `${scope.storePath}.foreign`;
+    const originalPath = `${scope.storePath}.original`;
+    const foreign = openOpenClawAgentDatabase({
+      agentId: scope.agentId,
+      path: foreignPath,
+      env: scope.env,
+    });
+    replaceSessionEntrySync(
+      { ...scope, storePath: foreignPath },
+      { ...original, label: "foreign" },
+    );
+    let replaced = false;
+    const replace = () => {
+      fs.renameSync(scope.storePath, originalPath);
+      fs.renameSync(foreignPath, scope.storePath);
+      replaced = true;
+    };
+    try {
+      if (phase === "before preparation") {
+        replace();
+      }
+      await expect(
+        patchSessionEntryCore(
+          scope,
+          async () => {
+            if (!replaced) {
+              replace();
+            }
+            await Promise.resolve();
+            return { label: "must not persist" };
+          },
+          { workerGuard: { source: check.source }, skipMaintenance: true },
+        ),
+      ).rejects.toThrow(/identity|target changed|selected session changed/i);
+      expect(replaced).toBe(true);
+      for (const opened of [database, foreign]) {
+        const row = opened.db
+          .prepare("SELECT entry_json FROM session_nodes WHERE session_key = ?")
+          .get(scope.sessionKey);
+        expect(String(row?.entry_json)).not.toContain("must not persist");
+      }
+    } finally {
+      check.release();
+      if (replaced) {
+        fs.renameSync(scope.storePath, foreignPath);
+        fs.renameSync(originalPath, scope.storePath);
+      }
+    }
+  },
+);
 
 it("revokes absent entry authority when a managed write creates its missing database", async () => {
   const scope = makeScope("entry-current-missing-database-", "agent:main:entry-current");
@@ -393,7 +451,6 @@ it.each([true, false])(
       );
       expectConversationCurrentWithoutSql(check, true);
 
-      // Another node can win the route while the selected entry stays byte-identical.
       await replaceSessionEntry(competitor, conversationEntry("competitor", 20));
       expectConversationCurrentWithoutSql(check, false);
       await expect(check.isCurrent()).resolves.toBe(false);
@@ -402,7 +459,6 @@ it.each([true, false])(
         target: { canonicalKey: competitor.sessionKey, storeKeys: [competitor.sessionKey] },
         archiveTranscript: false,
       });
-      // Deleting the winner exposes the older candidate; retaining only the winner loses it.
       expectConversationCurrentWithoutSql(check, true);
 
       await replaceSessionEntry(scope, conversationEntry("replacement", 30));
@@ -540,7 +596,6 @@ it.each([
       } else {
         await replaceSessionEntry(foreign, conversationEntry("foreign", 30));
       }
-      // Exercise the publication owner directly, without platform path-currentness guards.
       assertBinding(foreign.sessionKey);
       expectConversationCurrentWithoutSql(check, false);
       await expect(check.isCurrent()).resolves.toBe(false);

@@ -1,5 +1,6 @@
 import type { HumanMention, SessionPermissionMode } from "@openclaw/gateway-protocol";
 import type { MediaKind } from "@openclaw/media-core/constants";
+import type { ChatAppContextAttachment } from "../../../../packages/gateway-protocol/src/chat-app-context.js";
 import type { ChatWorkContext } from "../../../../packages/gateway-protocol/src/chat-work-context.js";
 import type { NodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
 import type {
@@ -12,6 +13,7 @@ import type { MessageClientSource } from "../../../../src/chat/message-client-so
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
 import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
+import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
 import type { BrowserTabTarget } from "../../components/browser/browser-target.ts";
 import type { IconName } from "../../components/icon-data.ts";
@@ -29,9 +31,9 @@ export type BrowserAnnotationAttachment = {
 
 export type ChatSelectionSource = {
   text: string;
+  quoteText?: string;
   messageId?: string;
   entryId?: string;
-  /** UTF-16 offsets in the source bubble’s concatenated DOM text nodes. */
   start: number;
   end: number;
 };
@@ -39,6 +41,7 @@ export type ChatSelectionSource = {
 export type ChatSelectionAnnotation = ChatSelectionSource & {
   comment: string;
   sessionKey: string;
+  destinationSessionKey?: string;
 };
 
 export type ChatAttachment = {
@@ -47,14 +50,15 @@ export type ChatAttachment = {
   previewUrl?: string;
   mimeType: string;
   origin?: "paste" | "file";
+  recordedAudio?: true;
+  recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
-  /** UI-local context that must remain coupled to its annotated screenshot. */
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
+  workContext?: ChatWorkContext;
 };
 
-// Shared payload contract: draft and outbox storage must not import each other's runtime.
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
   "id" | "dataUrl" | "previewUrl"
@@ -85,11 +89,11 @@ export type DurableDraftModelSelection = {
   agentRuntime?: string;
   thinkingLevel: string;
   cyberAccessProgram?: CyberAccessProgram;
-  daybreakAccessProgram?: Exclude<CyberAccessProgram, "standard">;
 };
 
 export type DurableComposerDraft = {
   revision: number;
+  attachmentVersion?: string;
   text: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
@@ -97,8 +101,8 @@ export type DurableComposerDraft = {
   modelSelection?: DurableDraftModelSelection;
   permissionMode?: SessionPermissionMode;
   attachments: DurableComposerDraftAttachment[];
+  goalAttachments?: DurableComposerDraftAttachment[];
   questionDrafts?: DurableQuestionDraft[];
-  /** Context-only comments have no uploaded file payload. */
   selectionAnnotations?: ChatSelectionAnnotation[];
 };
 
@@ -114,9 +118,14 @@ export type ChatReplyTarget = {
   sourceMessageId?: string | null;
 };
 
-export type ChatGoalDraftMode = { sessionId?: string } & (
-  | { action: "start" }
-  | { action: "edit"; goalId: string; previousDraft: string }
+export type ChatInputDraft = {
+  chatMessage: string;
+  chatMentions?: readonly HumanMention[];
+};
+
+export type ChatGoalDraftMode<Draft = ChatInputDraft> = { sessionId?: string } & (
+  | { action: "start"; fromCommand?: true }
+  | { action: "edit"; goalId: string; previousDraft: Draft }
 );
 
 export type ChatGoalDraft = { sessionId?: string } & (
@@ -124,15 +133,10 @@ export type ChatGoalDraft = { sessionId?: string } & (
   | { action: "edit"; goalId: string; objective: string }
 );
 
-export type ChatGoalAction = "pause" | "resume" | "clear";
+type ChatGoalAction = "pause" | "resume" | "clear";
+export type ChatGoalActionHandler = (goalId: string, action: ChatGoalAction, note?: string) => void;
 
-export type ChatGoalRecovery = {
-  pending: boolean;
-  goalId?: string;
-  action?: ChatGoalAction | "edit" | "replace" | "complete" | "block";
-  retired?: "expired" | "invalid";
-  onCheck: () => Promise<boolean>;
-};
+export type ChatGoalPending = { goalId: string; action: ChatGoalMutationAction["action"] };
 
 export type ChatComposerMemoryFallback = {
   incognito?: boolean;
@@ -162,65 +166,82 @@ export type ChatGuardianNotice = {
 
 export type { ToolApprovalReview } from "../../../../src/shared/tool-approval-reviews.js";
 
-export type ChatQueueDisplayItem = ChatQueueItem & { serverQueued?: true };
+export type ChatQueueDisplayItem = ChatQueueItem & {
+  serverQueued?: true;
+  removing?: boolean;
+  cancelled?: true;
+};
 
 export type ChatQueueItem = {
   id: string;
-  /** Captured local storage identity; never a server credential. */
   storageScope?: string;
-  /** UI question associated with this input; delivery and retry stay outbox-owned. */
   asyncQuestionItemId?: string;
+  appContext?: ChatAppContextAttachment[];
   workContext?: ChatWorkContext;
   workContextUnavailable?: true;
   text: string;
   mentions?: readonly HumanMention[];
   createdAt: number;
-  /** Stable arrival position; only an explicit reorder moves an existing input. */
   orderKey?: number;
-  /** Immutable bytes belong to this queued input; routing belongs to the outbox metadata. */
   attachmentPayload?: { key: string; recoveryScope: string; tabId: string };
   attachmentStorageError?: "capacity" | "unavailable" | "missing";
   attachments?: ChatAttachment[];
   refreshSessions?: boolean;
-  /** Transcript id of the replied-to message; Gateway hydrates reply context. */
   replyToId?: string;
   localCommandArgs?: string;
   localCommandName?: string;
+  widgetPrompt?: true;
   pendingRunId?: string;
+  offlineTarget?: "captured" | "guarded";
+  displayTargetRunId?: string | null;
+  waitingForInjection?: true;
   sendAttempts?: number;
   sendError?: string;
   sendRunId?: string;
-  /** One-send override retained with the durable row for reconnect and retry. */
+  retryAbortedAttempt?: string;
+  retryLifecycleRevision?: string | null;
+  supersededFailureRunId?: string;
   queueMode?: QueueMode;
-  /** Admission intent and its original issue time survive transport retries together. */
   intent?: ChatSendIntent;
-  /** For structured admissions, preserve the originally selected session incarnation. */
   sessionId?: string;
   expectedLeafEntryId?: string | null;
   sendState?:
-    // Process-local submission handoff; durable custody remains waiting-idle.
     | "submitting"
     | "waiting-model"
     | "waiting-idle"
     | "executing-command"
     | "sending"
     | "waiting-reconnect"
-    // Provider review requires a new operator decision even if delivery has prior attempts.
     | "held"
     | "failed";
   sendSubmittedAtMs?: number;
   sendRequestStartedAtMs?: number;
   sessionKey?: string;
+  // The wire destination is distinct from the shipped durable bucket address.
+  routingSessionKey?: string;
   agentId?: string;
   sender?: SenderIdentity;
 };
 
+export type ChatCompaction = {
+  kind: "compaction";
+  key: string;
+  compactionId?: string;
+  phase: "active" | "complete";
+  label: string;
+  tokensBefore?: number;
+  tokensAfter?: number;
+  durationMs?: number;
+  timestamp: number;
+  runId?: string;
+};
+
 export type ChatItem =
+  | ChatCompaction
   | {
       kind: "message";
       key: string;
       message: unknown;
-      /** A distinct input remains a presentation boundary before execution starts. */
       startsTurn?: true;
     }
   | {
@@ -231,30 +252,41 @@ export type ChatItem =
       icon?: IconName;
       label?: string;
       modelChange?: { from: string; to: string };
+      /** The turn after the change got a bounded history; what it was sent. */
+      handoffDetail?: string;
+      /** Inline prompt sizes before the change and on its first reply ("182.4k → 24.1k tokens"). */
+      handoffMetric?: string;
+      /** Visible detail under the line, such as a fallback's reason. */
+      description?: string;
+      sentenceCase?: true;
       startsTurn?: true;
       boundaryId?: string;
       tone?: "danger";
-      /** Informational source-owned event eligible for timeline folding. */
       systemEvent?: "info";
-      /** Collapse the body behind a disclosure; the label line stays visible. */
       collapsedBody?: true;
       showTimestamp?: true;
-      /** Structural only: separates a handed-off run from its resumption. Never rendered. */
       handoffBoundary?: true;
-      /** A background skill review's changes; rendered as a native row instead of `text`. */
+      activityBoundary?: true;
       skillChanges?: SkillWorkshopChangeNotice;
+      pluginNotice?: {
+        pluginId: string;
+        type: string;
+        version: number;
+        messageId: string;
+        data: Record<string, unknown>;
+      };
+      failure?: true;
+      files?: string;
       runError?: RunFailureNotice;
-      /** Total identical failures represented by the latest display notice. */
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
-      /** Retained cancelled input that may be dismissed. */
+      helperSessionKey?: string;
       retiredPendingInput?: { id: string; preview: string };
     }
   | {
       kind: "divider";
       key: string;
-      compaction?: "active" | "complete";
-      compactionId?: string;
+      fallback?: { phase: "active" | "restored"; source: unknown };
       systemEvent?: "info";
       label: string;
       icon?: IconName;
@@ -271,20 +303,15 @@ export type ChatItem =
       isStreaming: boolean;
       replyToSender?: SenderIdentity;
       replyToMessage?: MessageGroup["replyToMessage"];
+      replyPreviousMessageId?: string;
       runId?: string;
       boundaryId?: string;
     }
   | {
       kind: "reading-indicator";
       key: string;
-      /** When this status began on the browser clock; no later than `request.askedAt`. */
       startedAt: number;
-      /** The run handed off and is idle; its subagents are what is still working. */
       waitingOn?: "subagents";
-      /**
-       * Set while waiting on or resuming a handoff: when its request was asked,
-       * on the transcript's clock, and its handed-off runs, oldest first.
-       */
       request?: { askedAt: number; runIds: readonly string[] };
       runId?: string;
       boundaryId?: string;
@@ -299,12 +326,10 @@ export type SystemEventGroup = {
 };
 
 export type ChatStreamSegment = {
-  /** Input observed when live commentary first arrived; omitted for history replay. */
   afterUserSendId?: string;
   text: string;
   ts: number;
   runId?: string;
-  /** Hidden durable replacement; cumulative text still owns the prefix baseline. */
   persisted?: true;
   toolCallId?: string;
   itemId?: string;
@@ -320,11 +345,6 @@ export function streamSegmentUsesAccumulatedText(
   return !streamSegmentHasItemId(segment);
 }
 
-/** Advance the accumulated-text tracker only when the segment genuinely
-    extends it. A standalone (itemId-less) preamble whose text is not part of
-    the cumulative run text must not become the prefix baseline: the next
-    cumulative snapshot would fail the startsWith check and re-render every
-    earlier segment's text. */
 export function advanceAccumulatedStreamText(
   previousText: string | null,
   text: string,
@@ -355,28 +375,27 @@ export function accumulatedStreamText(
   return accumulated;
 }
 
-/** A group of consecutive messages from the same role (Slack-style layout) */
 export type MessageGroup = {
+  compaction?: ChatCompaction;
+  startsActivityGroup?: true;
   kind: "group";
   key: string;
   role: string;
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   replyToSender?: SenderIdentity;
   replyToMessage?: { message: unknown; key: string };
-  /** Reply context: more than one person speaks in the conversation. */
+  replyPreviousMessageId?: string;
   replyShared?: true;
-  /** Assistant reply context: the user prompt that opened this turn. */
   replyTurnSource?: { message: unknown; key: string };
-  /** Assistant reply context: the prompt that started this run, resolving reply_to_current. */
   replyCurrentSource?: { message: unknown; key: string };
   messages: Array<{
     message: unknown;
     key: string;
     replyTarget?: NormalizedMessage["replyTarget"];
-    /** Rendered reply content, excluding assistant thinking tags. */
     hasVisibleContent: boolean;
   }>;
   visibleContent: "none" | "text" | "non-text";
@@ -400,12 +419,13 @@ export type MessageImageSource = {
 };
 
 export type MessageContentItem =
+  | import("./automation-creation-card.ts").AutomationCreationCardBlock
   | import("../../../../src/shared/plugin-inline-view.js").PluginInlineViewBlock
+  | import("../../../../src/shared/template-install-notice.js").TemplatePluginInstallNotice
   | ClawHubRecommendation
   | {
       type: "image";
       sources: MessageImageSource[];
-      /** Canonical image blocks consume a persisted inline-layout slot, even if empty. */
       inlineSlot?: true;
       expiresAtMs?: number;
     }
@@ -428,6 +448,7 @@ export type MessageContentItem =
     }
   | {
       type: "attachment";
+      nativeAudio?: boolean;
       attachment: {
         url: string;
         kind: Exclude<MediaKind, "sticker" | "unknown">;
@@ -471,6 +492,7 @@ export type NormalizedMessage = {
   senderLabel?: string | null;
   senderSession?: { sessionKey?: string; agentId?: string; label?: string } | null;
   sender?: SenderIdentity;
+  suggestedBy?: SenderIdentity;
   sourceClients?: MessageClientSource[];
   audioAsVoice?: boolean;
   replyPreview?: { text: string; senderLabel?: string | null };
@@ -492,6 +514,8 @@ export type ToolOutputMetadata = {
   captureTruncated?: true;
 };
 
+export type LiveToolOutput = { text: string; omittedChars: number };
+
 export type ToolCard = {
   id: string;
   callId?: string;
@@ -501,34 +525,44 @@ export type ToolCard = {
   args?: unknown;
   inputText?: string;
   outputText?: string;
-  /** Result identity stays distinct from the assistant call after presentation grouping. */
+  liveOutput?: LiveToolOutput;
   resultMessageId?: string;
-  /** Gateway display projection omitted content; the durable result may still be complete. */
+  subagentCollectionErrors?: number;
+  recordedStopName?: string;
   outputTruncated?: boolean;
-  /** Bounded external preview; does not authorize full-message recovery. */
   catalogTruncated?: boolean;
   toolOutput?: ToolOutputMetadata;
-  /** Structured tool result details (e.g. the edit tool's precomputed diff). */
   details?: unknown;
-  /** Monotonic edit counts while a live tool call is still receiving input. */
   liveDiffStat?: { added: number; removed: number };
-  /** Producer-reported process exit code, when the result supplies one. */
   exitCode?: number;
+  bridgeDispatchStarted?: boolean;
   isError?: boolean;
-  /** Prepared presentation facts; never replace the raw execution fields above. */
   activity?: AgentActivityItem;
-  /** True when the card comes from the live tool stream of the current run. */
   live?: boolean;
-  /** True once a result landed, including historical results with empty output. */
   completed?: boolean;
   messageId?: string;
-  /** UI-local preview identity for results without a call or transcript id. */
   previewRevision?: string;
-  /** Tab actions can identify a route without a previewable page URL. */
   browserTab?: BrowserTabTarget;
   preview?:
-    | (NonNullable<ReturnType<typeof extractCanvasFromText>> & { surface: "assistant_message" })
-    | (BrowserTabTarget & { kind: "browser-tab"; url: string; title?: string });
+    | (NonNullable<ReturnType<typeof extractCanvasFromText>> & {
+        surface: "assistant_message";
+        inputViewId?: string;
+      })
+    | {
+        kind: "canvas";
+        surface: "assistant_message";
+        render: "input";
+        viewId: string;
+        title: string;
+        input: WidgetInputPreview;
+        url?: never;
+        sandbox?: never;
+        mcpApp?: never;
+        boardWidgetName?: never;
+        preferredHeight?: never;
+        className?: never;
+        style?: never;
+      };
 };
 
 export type ToolCardOutcome =
@@ -541,7 +575,8 @@ export type ToolCardOutcome =
   | "unknown";
 
 export type ChatGoalMutationAction = { goalId: string } & (
-  | { action: ChatGoalAction }
+  | { action: Exclude<ChatGoalAction, "resume"> }
+  | { action: "resume"; note?: string }
   | { action: "edit"; objective: string }
   | { action: "replace"; objective: string; expectedRunId: string; expectedGoalUpdatedAt: number }
 );

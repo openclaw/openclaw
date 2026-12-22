@@ -1,5 +1,16 @@
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  chmodSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -23,8 +34,10 @@ import {
   pullRequestTitleFromCommitSubject,
   releaseNoteReferences,
   releasePullRequestReferencesToSuppress,
-  releaseProvenanceMarkers,
+  recoverIssue217632,
   recoverUnavailablePullRequests,
+  recoverUnavailableIssues,
+  loadHistoricalIssueSnapshot,
   renderedContributionRecordReferences,
   resolvedReleasePullRequests,
   standardRevertedHash,
@@ -32,17 +45,18 @@ import {
   validateReleaseProvenanceOverrides,
   withoutExcludedContributionRecords,
 } from "../../.agents/skills/openclaw-changelog-update/scripts/verify-release-notes.mjs";
+import { validateCandidateChangelogProvenance } from "../../scripts/lib/release-candidate-changelog.mts";
 import { splitChangelog, writeReleaseChangelog } from "../../scripts/lib/release-changelog.mjs";
 import { renderGithubReleaseNotes } from "../../scripts/render-github-release-notes.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-function createReleaseNotesFixtureLines(): string[] {
+function createReleaseNotesFixtureLines(version = "2026.7.1"): string[] {
   return [
     "# Changelog",
     "",
-    "## 2026.7.1",
+    `## ${version}`,
     "",
     "### Highlights",
     "",
@@ -70,15 +84,53 @@ function commitAll(cwd: string, message: string, extraEnv: Record<string, string
   return git(cwd, ["rev-parse", "HEAD"]);
 }
 
-function seedRepository(
+function initRepository(prefix: string, branch?: string) {
+  const cwd = tempDirs.make(prefix);
+  git(cwd, ["init", "-q", ...(branch ? ["-b", branch] : [])]);
+  return cwd;
+}
+
+function prepareRepository(
   prefix: string,
   branch?: string,
   changelog = createReleaseNotesFixtureLines().join("\n"),
 ) {
-  const cwd = tempDirs.make(prefix);
-  git(cwd, ["init", "-q", ...(branch ? ["-b", branch] : [])]);
+  const cwd = initRepository(prefix, branch);
   writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
+  return { cwd, changelog };
+}
+
+function seedRepository(prefix: string, branch?: string, notes?: string) {
+  const { cwd, changelog } = prepareRepository(prefix, branch, notes);
   return { cwd, base: commitAll(cwd, "chore: baseline"), changelog };
+}
+
+function seedSplitRepository(
+  prefix: string,
+  version: string,
+  options: { branch?: string; message?: string } = {},
+) {
+  const cwd = initRepository(prefix, options.branch);
+  git(cwd, ["config", "commit.gpgsign", "false"]);
+  writeFileSync(join(cwd, "CHANGELOG.md"), createReleaseNotesFixtureLines(version).join("\n"));
+  splitChangelog({ rootDir: cwd });
+  git(cwd, ["add", "."]);
+  git(cwd, ["commit", "-qm", options.message ?? "docs: seed changelog"]);
+  return { cwd, target: git(cwd, ["rev-parse", "HEAD"]) };
+}
+
+function importLinearCommits(cwd: string, base: string, subjects: string[]) {
+  const commits = subjects.map((subject, index) =>
+    [
+      "commit refs/heads/main",
+      "committer OpenClaw Test <test@openclaw.invalid> 1700000000 +0000",
+      "data " + Buffer.byteLength(subject),
+      subject,
+      ...(index === 0 ? ["from " + base] : []),
+      "",
+    ].join("\n"),
+  );
+  execFileSync("git", ["fast-import", "--quiet"], { cwd, input: commits.join("\n") + "\ndone\n" });
 }
 
 const verifier = resolve(
@@ -100,6 +152,19 @@ function git(cwd: string, args: string[], extraEnv: Record<string, string> = {})
   }).trim();
 }
 
+type VerifierOptions = {
+  base?: string | null;
+  version?: string;
+  target?: string;
+  mainRef?: string | null;
+  manifest?: string;
+  extraArgs?: string[];
+  write?: boolean;
+  json?: boolean;
+  preload?: string;
+  env?: NodeJS.ProcessEnv;
+};
+
 function runVerifier(
   cwd: string,
   {
@@ -113,18 +178,7 @@ function runVerifier(
     json = true,
     preload,
     env = {},
-  }: {
-    base?: string | null;
-    version?: string;
-    target?: string;
-    mainRef?: string | null;
-    manifest?: string;
-    extraArgs?: string[];
-    write?: boolean;
-    json?: boolean;
-    preload?: string;
-    env?: NodeJS.ProcessEnv;
-  } = {},
+  }: VerifierOptions = {},
 ) {
   return spawnSync(
     process.execPath,
@@ -146,16 +200,295 @@ function runVerifier(
   );
 }
 
+function installGithubCli(dir: string, script: string) {
+  const gh = join(dir, "gh");
+  writeFileSync(gh, script);
+  chmodSync(gh, 0o755);
+}
+
+function runWithGithub(cwd: string, options: VerifierOptions) {
+  return runVerifier(cwd, {
+    manifest: join(cwd, "manifest.json"),
+    ...options,
+    env: { ...options.env, PATH: `${cwd}:${process.env.PATH}` },
+  });
+}
+
+function readManifest(cwd: string) {
+  return JSON.parse(readFileSync(join(cwd, "manifest.json"), "utf8"));
+}
+
+function readReleaseEntry(cwd: string) {
+  return readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8");
+}
+
+function expectFailure(result: ReturnType<typeof runVerifier>, error: string) {
+  expect(result.status).not.toBe(0);
+  expect(result.stderr).toContain(error);
+}
+
+function expectCleanSuccess(result: ReturnType<typeof runVerifier>) {
+  expect(result.stderr).toBe("");
+  expect(result.status, result.stdout).toBe(0);
+}
+
 describe("release-note verification", () => {
-  it("rejects an off-branch generation target before release-note discovery", () => {
-    const cwd = tempDirs.make("openclaw-off-branch-notes-");
-    git(cwd, ["init", "-q", "-b", "main"]);
-    git(cwd, ["config", "commit.gpgsign", "false"]);
-    writeFileSync(join(cwd, "CHANGELOG.md"), createReleaseNotesFixtureLines().join("\n"));
+  it.each([
+    { localAhead: false, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "release/2026.7.1", accepted: true },
+    { localAhead: true, branch: "refs/remotes/origin/release/2026.7.1", accepted: false },
+  ])(
+    "checks selected release history: $branch, local ahead=$localAhead",
+    ({ localAhead, branch, accepted }) => {
+      const { cwd, base } = seedRepository("openclaw-pushed-branch-", "main");
+      splitChangelog({ rootDir: cwd });
+      const target = commitAll(cwd, "chore: candidate");
+      git(cwd, ["branch", "release/2026.7.1", localAhead ? target : base]);
+      git(cwd, ["update-ref", "refs/remotes/origin/release/2026.7.1", localAhead ? base : target]);
+      const result = runVerifier(cwd, {
+        base: target,
+        target,
+        extraArgs: ["--release-branch", branch],
+      });
+      if (accepted) {
+        expect(result.status, result.stderr || result.stdout).toBe(0);
+      } else {
+        expectFailure(result, "is not reachable from canonical release branch");
+      }
+    },
+  );
+
+  it.each(["missing", "docs-mirror"])(
+    "verifies pinned initial 11.4 notes with %s working-tree notes",
+    (state) => {
+      const version = "2026.11.4";
+      const { cwd, base } = seedRepository(
+        "openclaw-pinned-source-",
+        undefined,
+        createReleaseNotesFixtureLines(version).join("\n"),
+      );
+      splitChangelog({ rootDir: cwd });
+      expect(runVerifier(cwd, { base, version }).status).toBe(0);
+      const sourceRef = commitAll(cwd, "docs: initial release record");
+      git(cwd, ["tag", "initial-source"]);
+      const entry = join(cwd, `CHANGELOG/${version}.md`);
+      const initial = readFileSync(entry, "utf8");
+      if (state === "missing") {
+        rmSync(entry);
+      } else {
+        writeFileSync(
+          entry,
+          `## ${version}\n\n<!-- openclaw-docs-mirror-v1 {} -->\nReader prose.\n`,
+        );
+      }
+      const before = git(cwd, ["diff"]);
+      const defaults = runVerifier(cwd, { base, version, write: false });
+      expectFailure(
+        defaults,
+        state === "missing" ? "Missing changelog release section" : "docs-publication workflow",
+      );
+      for (const alias of ["notes-link", "root-link"]) {
+        const link = join(cwd, alias);
+        symlinkSync(alias === "root-link" ? cwd : join(cwd, "CHANGELOG"), link, "dir");
+        for (const flag of ["--manifest", "--github-snapshot"]) {
+          const output = join(
+            link,
+            ...(alias === "root-link" ? ["CHANGELOG"] : []),
+            `${version}.md`,
+          );
+          const rejected = runVerifier(cwd, {
+            base,
+            version,
+            write: false,
+            extraArgs: ["--source-ref", "initial-source", flag, output],
+          });
+          expectFailure(rejected, "source artifact must not be an output path");
+        }
+        rmSync(link);
+      }
+      expect(git(cwd, ["diff"])).toBe(before);
+      const preload = join(cwd, "move-source-tag.mjs");
+      writeFileSync(
+        preload,
+        `import cp from 'node:child_process';
+import { syncBuiltinESMExports } from 'node:module';
+const original = cp.execFileSync;
+cp.execFileSync = function(command, args, options) {
+  const result = original.call(this, command, args, options);
+  if (command === 'git' && args.includes('initial-source^{commit}')) {
+    original.call(this, 'git', ['update-ref', 'refs/tags/initial-source', '${base}']);
+  }
+  return result;
+};
+syncBuiltinESMExports();
+`,
+      );
+      const manifest = join(cwd, "proposal.json");
+      const result = runVerifier(cwd, {
+        base,
+        target: base,
+        version,
+        manifest,
+        write: false,
+        extraArgs: ["--source-ref", "initial-source"],
+        preload,
+      });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      for (const output of [
+        JSON.parse(result.stdout),
+        JSON.parse(readFileSync(manifest, "utf8")),
+      ]) {
+        expect(output.changelogSource).toEqual({
+          ref: sourceRef,
+          sourcePath: `CHANGELOG/${version}.md`,
+          recordPath: `CHANGELOG/records/${version}.md`,
+          format: "initial",
+        });
+        expect(output.errors ?? []).toEqual([]);
+      }
+      expect(git(cwd, ["diff"])).toBe(before);
+      expect(git(cwd, ["rev-parse", "initial-source"])).toBe(base);
+      expect(git(cwd, ["show", `${sourceRef}:CHANGELOG/${version}.md`])).toContain("0 unique PRs");
+      writeFileSync(entry, initial);
+      const restored = runVerifier(cwd, { base, target: base, version, write: false });
+      expect(restored.status, restored.stderr || restored.stdout).toBe(0);
+      expect(JSON.parse(restored.stdout)).not.toHaveProperty("changelogSource");
+    },
+  );
+
+  it.each([
+    { args: ["--source-ref", "absent"], error: "Needed a single revision" },
+    { args: ["--source-ref", "-bad"], error: "Invalid changelog Git ref" },
+    { args: ["--source-ref", "HEAD:CHANGELOG.md"], error: "Needed a single revision" },
+    { args: ["--source-ref"], error: "missing value" },
+    { args: ["--source-ref", "HEAD", "--version"], error: "missing value for --version" },
+    {
+      args: ["--source-ref", "HEAD", "--version", "2026.11.4"],
+      error: "Missing changelog release section",
+    },
+    { args: ["--source-ref", "HEAD", "--version", "../bad"], error: "Invalid changelog version" },
+    { args: ["--source-ref", "HEAD", "--write-ledger"], error: "cannot be combined" },
+  ])("rejects invalid pinned source invocation $args", ({ args, error }) => {
+    const { cwd } = seedRepository("openclaw-source-ref-invalid-");
+    const before = git(cwd, ["status", "--porcelain"]);
+    const result = runVerifier(cwd, { write: false, extraArgs: args });
+    expectFailure(result, error);
+    expect(git(cwd, ["status", "--porcelain"])).toBe(before);
+  });
+
+  it("rejects a selected immutable docs mirror even with initial working-tree notes", () => {
+    const { cwd, changelog } = seedRepository("openclaw-source-ref-mirror-");
+    writeFileSync(join(cwd, "CHANGELOG.md"), changelog + "\n<!-- openclaw-docs-mirror-v1 {} -->\n");
+    commitAll(cwd, "docs: mirror");
+    writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
+    const result = runVerifier(cwd, { write: false, extraArgs: ["--source-ref", "HEAD"] });
+    expectFailure(result, "docs-publication workflow");
+    expect(readFileSync(join(cwd, "CHANGELOG.md"), "utf8")).toBe(changelog);
+  });
+
+  it.each(["--manifest", "--github-snapshot"])(
+    "rejects %s overwriting pinned-source artifact paths",
+    (flag) => {
+      const { cwd } = seedRepository("openclaw-source-ref-output-");
+      splitChangelog({ rootDir: cwd });
+      commitAll(cwd, "docs: split");
+      const before = git(cwd, ["status", "--porcelain"]);
+      const expectRejectedOutput = (output: string) => {
+        const result = runVerifier(cwd, {
+          write: false,
+          extraArgs: ["--source-ref", "HEAD", flag, output],
+        });
+        expectFailure(result, "source artifact must not be an output path");
+      };
+      for (const file of [
+        "CHANGELOG.md",
+        "CHANGELOG/2026.7.1.md",
+        "CHANGELOG/records/2026.7.1.md",
+      ]) {
+        expectRejectedOutput(join(cwd, file));
+      }
+      expect(git(cwd, ["status", "--porcelain"])).toBe(before);
+      for (const alias of [symlinkSync, linkSync]) {
+        const output = join(cwd, "alias.json");
+        alias(join(cwd, "CHANGELOG.md"), output);
+        expectRejectedOutput(output);
+        rmSync(output);
+      }
+      expect(git(cwd, ["status", "--porcelain"])).toBe(before);
+    },
+  );
+
+  it("preserves concurrent edits during ledger generation", () => {
+    const artifact = "CHANGELOG/2026.7.1.md";
+    const { cwd, base } = seedRepository("openclaw-notes-concurrent-");
     splitChangelog({ rootDir: cwd });
-    git(cwd, ["add", "."]);
-    git(cwd, ["commit", "-qm", "docs: seed changelog"]);
-    const base = git(cwd, ["rev-parse", "HEAD"]);
+    const initialized = runVerifier(cwd, { base });
+    expect(initialized.status, initialized.stderr).toBe(0);
+    const before = new Map(
+      ["CHANGELOG.md", "CHANGELOG/2026.7.1.md", "CHANGELOG/records/2026.7.1.md"].map((file) => [
+        file,
+        readFileSync(join(cwd, file), "utf8"),
+      ]),
+    );
+    const edited = before
+      .get(artifact)!
+      .replace("- One.", "- Operator edit made during discovery.");
+    const preload = join(cwd, "edit-during-discovery.mjs");
+    writeFileSync(
+      preload,
+      `import childProcess from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const original = childProcess.execFileSync;
+let edited = false;
+childProcess.execFileSync = function(command, args, options) {
+  if (!edited && command === 'git' && args.includes('log')) {
+    edited = true;
+    writeFileSync(${JSON.stringify(join(cwd, artifact))}, ${JSON.stringify(edited)});
+  }
+  return original.call(this, command, args, options);
+};
+syncBuiltinESMExports();
+`,
+    );
+    const result = runVerifier(cwd, { base, preload });
+    expectFailure(result, "changed during release-note generation");
+    for (const [file, contents] of before) {
+      expect(readFileSync(join(cwd, file), "utf8")).toBe(file === artifact ? edited : contents);
+    }
+  });
+
+  it.each([false, true])("explains shallow history recovery (%s)", (canonicalMain) => {
+    const origin = initRepository("openclaw-shallow-release-origin-", "main");
+    git(origin, ["config", "commit.gpgsign", "false"]);
+    writeFileSync(join(origin, "CHANGELOG.md"), createReleaseNotesFixtureLines().join("\n"));
+    commitAll(origin, "chore: baseline");
+    git(origin, ["tag", "--no-sign", "v2026.7.1"]);
+    commitAll(origin, "chore: candidate");
+
+    const cloneParent = tempDirs.make("openclaw-shallow-release-clone-");
+    const cwd = join(cloneParent, "repo");
+    git(cloneParent, ["clone", "-q", "--depth=1", "--no-tags", `file://${origin}`, cwd]);
+    git(cwd, ["fetch", "-q", "--depth=1", "origin", "tag", "v2026.7.1"]);
+
+    const result = runVerifier(cwd, {
+      base: canonicalMain ? "HEAD" : "v2026.7.1",
+      target: "HEAD",
+      version: canonicalMain ? "2026.7.1" : "2026.7.2-beta.1",
+      mainRef: canonicalMain ? "v2026.7.1" : null,
+      write: false,
+    });
+
+    expectFailure(
+      result,
+      "this checkout is shallow; fetch complete history (for example, git fetch --unshallow origin) and retry",
+    );
+  });
+
+  it("rejects an off-branch generation target before release-note discovery", () => {
+    const { cwd, target: base } = seedSplitRepository("openclaw-off-branch-notes-", "2026.7.1", {
+      branch: "main",
+    });
     git(cwd, ["branch", "release/2026.7.1", base]);
     writeFileSync(join(cwd, "off-branch.txt"), "wrong worktree\n");
     git(cwd, ["add", "off-branch.txt"]);
@@ -167,25 +500,12 @@ describe("release-note verification", () => {
       extraArgs: ["--release-branch", "release/2026.7.1"],
     });
 
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain(
-      "is not reachable from canonical release branch release/2026.7.1",
-    );
+    expectFailure(result, "is not reachable from canonical release branch release/2026.7.1");
     expect(readdirSync(join(cwd, ".git"))).not.toContain("openclaw-release-cache");
   });
 
   it("initializes a missing target section before writing its contribution record", () => {
-    const cwd = tempDirs.make("openclaw-initial-release-notes-");
-    git(cwd, ["init", "-q"]);
-    git(cwd, ["config", "commit.gpgsign", "false"]);
-    writeFileSync(
-      join(cwd, "CHANGELOG.md"),
-      createReleaseNotesFixtureLines().join("\n").replace("2026.7.1", "2026.6.11"),
-    );
-    splitChangelog({ rootDir: cwd });
-    git(cwd, ["add", "."]);
-    git(cwd, ["commit", "-qm", "docs: seed changelog"]);
-    const target = git(cwd, ["rev-parse", "HEAD"]);
+    const { cwd, target } = seedSplitRepository("openclaw-initial-release-notes-", "2026.6.11");
     const version = "2026.7.1-beta.1";
 
     const result = runVerifier(cwd, { base: target, target, version });
@@ -207,7 +527,7 @@ describe("release-note verification", () => {
     const version = "2026.8.35";
     const tag = `v${version}`;
     const regularStableVersion = "2026.9.5";
-    const changelog = createReleaseNotesFixtureLines().join("\n").replace("2026.7.1", version);
+    const changelog = createReleaseNotesFixtureLines(version).join("\n");
     writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
     git(cwd, ["add", "CHANGELOG.md"]);
     git(cwd, ["commit", "-qm", "initial"]);
@@ -221,12 +541,10 @@ describe("release-note verification", () => {
       repository: "openclaw/openclaw",
       regularStableVersion,
     }).body;
-    const gh = join(bin, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      bin,
       `#!${process.execPath}\nprocess.stdout.write(${JSON.stringify(JSON.stringify({ id: 1, body }))});\n`,
     );
-    chmodSync(gh, 0o755);
 
     const result = runVerifier(cwd, {
       version,
@@ -250,21 +568,15 @@ describe("release-note verification", () => {
     { previous: "2026.7.1-beta.2", divergent: false },
     { previous: "2026.6.11", divergent: true },
     { previous: "2026.7.1-beta.2", divergent: true },
+    { previous: "2026.6.11", divergent: false, candidateVersion: "2026.7.1" },
+    { previous: "2026.6.11", divergent: true, candidateVersion: "2026.7.1" },
   ])(
-    "freezes npm beta $previous (divergent=$divergent) and reuses it after publication",
-    ({ previous, divergent }) => {
-      const cwd = tempDirs.make("openclaw-npm-beta-notes-");
-      git(cwd, ["init", "-q"]);
-      git(cwd, ["config", "commit.gpgsign", "false"]);
-      const version = "2026.7.1-beta.3";
-      writeFileSync(
-        join(cwd, "CHANGELOG.md"),
-        `## ${version}\n\n### Highlights\n\n### Changes\n\n### Fixes\n`,
-      );
-      splitChangelog({ rootDir: cwd });
-      git(cwd, ["add", "."]);
-      git(cwd, ["commit", "-qm", "docs: prepare delta"]);
-      const target = git(cwd, ["rev-parse", "HEAD"]);
+    "freezes published $previous (divergent=$divergent, candidate=$candidateVersion) and reuses it after publication",
+    ({ previous, divergent, candidateVersion }) => {
+      const version = candidateVersion ?? "2026.7.1-beta.3";
+      const { cwd, target } = seedSplitRepository("openclaw-npm-beta-notes-", version, {
+        message: "docs: prepare delta",
+      });
       if (divergent) {
         git(cwd, ["checkout", "-qb", "shipped"]);
         writeReleaseChangelog({
@@ -289,7 +601,7 @@ describe("release-note verification", () => {
       const env = { PATH: `${cwd}:${process.env.PATH}`, TEST_NPM_BETA: previous };
       const result = runVerifier(cwd, { base: null, version, target, manifest, env });
       expect(result.status, result.stderr || result.stdout).toBe(0);
-      const capturedBase = divergent ? target : `v${previous}`;
+      const capturedBase = `v${previous}`;
       expect(JSON.parse(readFileSync(manifest, "utf8"))).toMatchObject({
         base: capturedBase,
         target,
@@ -301,9 +613,13 @@ describe("release-note verification", () => {
         expect(record).toContain(`Shipped baseline exclusions: v${previous} (0 PRs).`);
       }
       const publishedEnv = { ...env, TEST_NPM_BETA: version };
-      const refused = runVerifier(cwd, { base: "npm-beta", version, target, env: publishedEnv });
-      expect(refused.status).not.toBe(0);
-      expect(refused.stderr).toContain("reuse the previously captured --base tag");
+      const refused = runVerifier(cwd, {
+        base: candidateVersion ? "npm-stable" : "npm-beta",
+        version,
+        target,
+        env: publishedEnv,
+      });
+      expectFailure(refused, "reuse the previously captured --base tag");
       const recovery = runVerifier(cwd, {
         base: `v${previous}`,
         version,
@@ -342,8 +658,7 @@ describe("release-note verification", () => {
       mainRef: null,
       json: false,
     });
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("docs-publication workflow");
+    expectFailure(result, "docs-publication workflow");
     expect(readFileSync(entryPath, "utf8")).toBe(mirror);
     expect(readFileSync(recordPath, "utf8")).toBe(record);
     expect(readFileSync(join(cwd, "CHANGELOG.md"), "utf8")).toBe(index);
@@ -352,9 +667,18 @@ describe("release-note verification", () => {
   it("credits human maintainers but excludes automation identities", () => {
     expect(isEligibleHandle("human-contributor")).toBe(true);
     expect(isEligibleHandle("steipete")).toBe(true);
-    expect(isEligibleHandle("steipete-oai")).toBe(false);
-    expect(isEligibleHandle("hugin-bot")).toBe(false);
-    expect(isEligibleHandle("roboclaw-bot")).toBe(false);
+    expect(isEligibleHandle("copilot-contributor")).toBe(true);
+    for (const handle of [
+      "steipete-oai",
+      "hugin-bot",
+      "roboclaw-bot",
+      "tideclaw-bot",
+      "Copilot",
+      "copilot",
+      "COPILOT",
+    ]) {
+      expect(isEligibleHandle(handle)).toBe(false);
+    }
   });
 
   it("accepts only canonical commit PR suffixes", () => {
@@ -379,6 +703,175 @@ describe("release-note verification", () => {
     ).toBe(target);
   });
 
+  it.each([true, false])(
+    "fetches legacy closing PRs only when missing (already recorded: %s)",
+    (recorded) => {
+      const notes = [
+        ...createReleaseNotesFixtureLines(),
+        "### Complete contribution record",
+        "#### Pull requests",
+        ...(recorded ? ["- **PR #21** Thanks @writer."] : []),
+        "#### Linked issues",
+        "- #20",
+      ].join("\n");
+      const { cwd, base } = seedRepository("openclaw-release-notes-legacy-lookup-", "main", notes);
+      splitChangelog({ rootDir: cwd });
+      const issue = {
+        __typename: "Issue",
+        number: 20,
+        title: "Playback issue",
+        author: { __typename: "User", login: "reporter" },
+        closedByPullRequestsReferences: { nodes: [{ number: 21 }] },
+      };
+      const pr = {
+        __typename: "PullRequest",
+        number: 21,
+        title: "fix: playback",
+        author: { __typename: "User", login: "writer" },
+        mergedAt: "2020-01-01T00:00:00Z",
+        mergeCommit: { oid: base },
+        closingIssuesReferences: { nodes: [{ number: 20 }] },
+      };
+      installGithubCli(
+        cwd,
+        `#!${process.execPath}
+const query = process.argv.find((arg) => arg.startsWith("query="));
+const aliases = [...query.matchAll(/(n\\d+): repository/g)].map((match) => match[1]).sort();
+require("node:fs").appendFileSync("reference-requests", aliases.join(",") + "\\n");
+const nodes = ${JSON.stringify({ n20: issue, n21: pr })};
+const data = Object.fromEntries(aliases.map((alias) => [alias, { issueOrPullRequest: nodes[alias] }]));
+console.log(JSON.stringify({ data }));
+`,
+      );
+      const result = runWithGithub(cwd, {
+        base,
+        target: base,
+        extraArgs: ["--seed-ref", base, "--no-github-snapshot"],
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(readFileSync(join(cwd, "reference-requests"), "utf8").trim().split("\n")).toEqual(
+        recorded ? ["n20,n21"] : ["n20", "n21"],
+      );
+      expect(readManifest(cwd).pullRequests).toMatchObject([
+        { number: 21, thanks: ["writer", "reporter"] },
+      ]);
+    },
+  );
+
+  it("batches merge metadata, skips carrier lookups, and replays a warm snapshot", () => {
+    const { cwd, base } = seedRepository("openclaw-release-notes-batched-", "main");
+    const count = 237;
+    importLinearCommits(
+      cwd,
+      base,
+      Array.from(
+        { length: count },
+        (_, index) => "chore: merged contribution (#" + (1000 + index) + ")",
+      ),
+    );
+    git(cwd, ["branch", "release"]);
+    writeFileSync(join(cwd, "playback.txt"), "fixed\n");
+    const original = commitAll(
+      cwd,
+      "fix: original playback (#2000)\n\nCo-authored-by: Original Helper <helper@example.invalid>",
+    );
+    const merges = Object.fromEntries(
+      git(cwd, ["log", "--format=%H %s", base + ".." + original])
+        .split("\n")
+        .map((line) => [line.match(/\(#(\d+)\)$/)?.[1], line.slice(0, 40)]),
+    );
+    git(cwd, ["checkout", "-q", "release"]);
+    const legacy = commitAll(cwd, "chore: older merge with a contextual issue (#3000)");
+    merges[4000] = legacy;
+    git(cwd, ["cherry-pick", "-x", original]);
+    git(cwd, [
+      "commit",
+      "--amend",
+      "-qm",
+      "fix: carry playback\n\n(cherry picked from commit " +
+        original +
+        ")\nCo-authored-by: Release Helper <carrier@example.invalid>",
+    ]);
+    const target = git(cwd, ["rev-parse", "HEAD"]);
+    splitChangelog({ rootDir: cwd });
+    writeFileSync(
+      join(cwd, "gh"),
+      `#!${process.execPath}
+const fs = require("node:fs");
+const query = process.argv.find((arg) => arg.startsWith("query=")).slice(6);
+const data = {};
+const merges = ${JSON.stringify(merges)};
+const references = [...query.matchAll(/(n\\d+): repository/g)];
+if (references.length) fs.appendFileSync("requests", "metadata " + references.length + "\\n");
+for (const [, alias] of references) {
+  const number = Number(alias.slice(1));
+  const oid = merges[number];
+  data[alias] = { issueOrPullRequest: oid ? {
+    __typename: "PullRequest", number, title: "chore: merged contribution", baseRefName: "main",
+    mergedAt: "2020-01-01T00:00:00Z", author: { __typename: "User", login: "writer" },
+    mergeCommit: { oid, message: number === 2000 ? "Co-authored-by: Original Helper <helper@example.invalid>" : "", authors: {
+      nodes: number === 2000 ? [{ email: "helper@example.invalid", user: { login: "original-helper" } }] : [],
+      pageInfo: { hasNextPage: false },
+    } },
+    closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } },
+  } : { __typename: "Issue", number, title: "Context only" } };
+}
+for (const [, alias, hash] of query.matchAll(/(c\\d+): repository[\\s\\S]*?object\\(expression: "([0-9a-f]+)"\\)/g)) {
+  if (!query.includes("associatedPullRequests")) throw Error("unexpected commit metadata lookup");
+  const next = query.includes('after: "more"');
+  fs.appendFileSync("requests", (next ? "fallback page " : "fallback ") + hash + "\\n");
+  data[alias] = { object: { associatedPullRequests: {
+    nodes: next ? [{ number: 4000, mergedAt: "2020-01-01T00:00:00Z", mergeCommit: { oid: hash } }] : [],
+    pageInfo: { hasNextPage: !next, endCursor: next ? null : "more" },
+  } } };
+}
+console.log(JSON.stringify({ data }));
+`,
+      { mode: 0o755 },
+    );
+    const run = () => runWithGithub(cwd, { base, target, mainRef: original });
+    const cold = run();
+    expect(cold.status, cold.stderr || cold.stdout).toBe(0);
+    const requests = readFileSync(join(cwd, "requests"), "utf8");
+    expect(requests.trim().split("\n")).toEqual([
+      "metadata 100",
+      "metadata 100",
+      "metadata 39",
+      "fallback " + legacy,
+      "fallback page " + legacy,
+      "metadata 1",
+    ]);
+    const manifest = readManifest(cwd);
+    expect(manifest.schemaVersion).toBe(3);
+    expect(manifest.pullRequests).toHaveLength(count + 2);
+    expect(manifest.pullRequests).toEqual(
+      expect.arrayContaining([expect.objectContaining({ number: 4000 })]),
+    );
+    expect(
+      manifest.pullRequests.find(({ number }: { number: number }) => number === 2000)?.thanks,
+    ).toEqual(["writer", "original-helper"]);
+    const warm = run();
+    expect(warm.status, warm.stderr || warm.stdout).toBe(0);
+    expect(JSON.parse(warm.stdout).githubSnapshot.misses).toBe(0);
+    expect(readFileSync(join(cwd, "requests"), "utf8")).toBe(requests);
+  });
+
+  it("fails before querying an unbounded set of ambiguous commits", () => {
+    const { cwd, base } = seedRepository("openclaw-release-notes-bounded-", "main");
+    importLinearCommits(
+      cwd,
+      base,
+      Array.from({ length: 501 }, (_, index) => "chore: standalone change " + index),
+    );
+    splitChangelog({ rootDir: cwd });
+    writeFileSync(join(cwd, "gh"), "#!/bin/sh\necho unexpected-github-request >&2\nexit 1\n", {
+      mode: 0o755,
+    });
+    const result = runVerifier(cwd, { base, env: { PATH: cwd + ":" + process.env.PATH } });
+    expectFailure(result, "501 commit fallbacks (limit 500)");
+    expect(result.stderr).not.toContain("unexpected-github-request");
+  });
+
   it("reports deleted contextual references without rendering or crediting them", () => {
     const { cwd, base } = seedRepository("openclaw-release-notes-deleted-ref-", "main");
     git(cwd, [
@@ -390,9 +883,8 @@ describe("release-note verification", () => {
       "#155121 took a similar approach and was closed by its author.",
     ]);
     const target = git(cwd, ["rev-parse", "HEAD"]);
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      cwd,
       `#!${process.execPath}
 const query = process.argv.find((arg) => arg.startsWith("query="))?.slice(6) ?? "";
 const data = {};
@@ -415,19 +907,11 @@ console.log(JSON.stringify({ data, errors }));
 process.exitCode = errors.length ? 1 : 0;
 `,
     );
-    chmodSync(gh, 0o755);
     splitChangelog({ rootDir: cwd });
-    const manifestPath = join(cwd, "manifest.json");
-    const result = runVerifier(cwd, {
-      base,
-      target,
-      manifest: manifestPath,
-      extraArgs: ["--no-github-snapshot"],
-      env: { PATH: `${cwd}:${process.env.PATH}` },
-    });
+    const result = runWithGithub(cwd, { base, target, extraArgs: ["--no-github-snapshot"] });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stderr).toBe("unavailable contextual references (GitHub NOT_FOUND): #155121\n");
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    const manifest = readManifest(cwd);
     expect(manifest.schemaVersion).toBe(3);
     expect(manifest.unavailableReferences).toEqual([
       { number: 155121, commits: [target.slice(0, 12)] },
@@ -441,27 +925,497 @@ process.exitCode = errors.length ? 1 : 0;
     expect(record).not.toContain("155121");
   });
 
-  it("sorts and deduplicates unavailable contextual references", () => {
-    const hash = "b".repeat(40);
-    expect(
-      classifyUnavailableContextualReferences({
-        unresolved: [155121, 155120, 155119],
-        notFound: new Set([155120, 155121]),
-        activeCommits: [
-          { hash, subject: "fix: source", body: "#155121 #155121 #155120" },
-          { hash: "a".repeat(40), subject: "fix: follow-up", body: "#155121" },
-        ],
-        protectedReferences: new Set(),
-        highestResolved: 156166,
-      }),
-    ).toEqual({
-      unavailable: [
-        { number: 155120, commits: ["bbbbbbbbbbbb"] },
-        { number: 155121, commits: ["aaaaaaaaaaaa", "bbbbbbbbbbbb"] },
+  it.each([
+    "carrier",
+    "merge",
+    "live",
+    "unstructured",
+    "other issue",
+    "inactive",
+    "conflict",
+    "shipped beta",
+    "unshipped beta",
+    "wrong shipped merge",
+  ])("bounds the audited #217632 record: %s", (mode) => {
+    const merge = "2cc4e69e3caa6a1e69eb0106bd21c734f00728e7";
+    const carrier = "70749eaee8f4cb9c6b7de83952fa63a72ceeac9f";
+    const hash = mode === "merge" ? merge : carrier;
+    const nodes = new Map<number, object>([
+      [
+        217674,
+        {
+          __typename: "PullRequest",
+          number: 217674,
+          mergedAt: "2026-12-10T19:56:05Z",
+          mergeCommit: {
+            oid: mode === "conflict" || mode === "wrong shipped merge" ? carrier : merge,
+          },
+        },
       ],
-      stillUnresolved: [155119],
-    });
+    ]);
+    if (mode === "live") {
+      nodes.set(217632, { __typename: "Issue", number: 217632 });
+    }
+    const shipped = mode === "shipped beta" || mode === "wrong shipped merge";
+    const closingPr = nodes.get(217674);
+    if (shipped || mode === "unshipped beta") {
+      nodes.delete(217674);
+    }
+    const recover = () =>
+      recoverIssue217632(
+        {
+          nodes,
+          notFound: new Set(
+            mode === "unstructured" ? [] : [mode === "other issue" ? 217631 : 217632],
+          ),
+        },
+        {
+          target: hash,
+          targetTimestamp: Date.parse(
+            mode === "merge" ? "2026-12-10T19:56:04Z" : "2026-12-12T02:50:11Z",
+          ),
+          activeCommits: [
+            { hash: mode === "inactive" ? "unproven" : hash, pullRequests: [217674] },
+          ],
+        },
+        {
+          channel: shipped || mode === "unshipped beta" ? "beta" : "stable",
+          shippedPullRequests: new Set(shipped ? [217674] : []),
+          lookup: (number: number) => (number === 217674 ? closingPr : undefined),
+        },
+      );
+    if (mode === "carrier" || mode === "merge" || mode === "shipped beta") {
+      expect(recover()).toMatchObject({
+        recordedThanks: ["RizulChauhan"],
+        historicalProvenance: {
+          number: 217632,
+          pullRequest: 217674,
+          mergeCommit: merge,
+          coveredCommit: hash,
+        },
+      });
+    } else if (mode === "conflict" || mode === "wrong shipped merge") {
+      expect(recover).toThrow("could not verify the in-range closing PR #217674");
+    } else {
+      expect(recover()).toBeUndefined();
+    }
   });
+
+  it.each([
+    "source",
+    "late",
+    "adaptation",
+    "adaptation-missing",
+    "adaptation-conflicting",
+    "adaptation-ambiguous",
+    "cumulative",
+    "cumulative-wrong-record",
+    "cumulative-conflicting-origin",
+    "proxy",
+    "mixed-transport",
+    "unrelated",
+    "no-evidence",
+    "forbidden",
+    "rate",
+    "transport",
+    "later-conflict",
+    "snapshot-collision",
+    "manifest-collision",
+    "symlink-collision",
+  ])("recovers historical issues through collector passes without masking failures: %s", (mode) => {
+    const { cwd, base, changelog } = seedRepository("release-historical-issue-", "main");
+    const cumulative = mode.startsWith("cumulative");
+    writeFileSync(join(cwd, "prior.txt"), "prior release");
+    const historicalBase = cumulative ? commitAll(cwd, "chore: beta base") : base;
+    writeFileSync(join(cwd, "product.txt"), "original");
+    const merge = commitAll(
+      cwd,
+      "fix: preserve delivery (#123)" + (mode === "late" ? "" : "\n\nCloses #122."),
+    );
+    let covered = merge;
+    if (mode.startsWith("adaptation") || cumulative) {
+      git(cwd, ["checkout", "-qb", "release", historicalBase]);
+      writeFileSync(join(cwd, "product.txt"), "adapted");
+      covered = commitAll(
+        cwd,
+        cumulative
+          ? "fix: preserve delivery (#123)\n\n(cherry picked from commit " +
+              merge +
+              ")" +
+              (mode === "cumulative-conflicting-origin" ? "\nSource commit: " + base : "")
+          : "fix: preserve delivery (#123)\n\nSource commit: " +
+              merge +
+              (mode === "adaptation-missing"
+                ? ""
+                : "\nSource PR: https://github.com/openclaw/openclaw/pull/123") +
+              (mode === "adaptation-conflicting" ? "\nSource commit: " + base : ""),
+      );
+    }
+    writeFileSync(
+      join(cwd, "CHANGELOG.md"),
+      changelog +
+        "\n" +
+        contributionRecord(historicalBase, mode === "cumulative-wrong-record" ? base : covered, [
+          "- **PR #123** Related #122. Thanks @writer and @reporter.",
+        ]),
+    );
+    if (cumulative) {
+      const prior = readFileSync(join(cwd, "CHANGELOG.md"), "utf8").replace(
+        "## 2026.7.1",
+        "## 2026.7.1-beta.1",
+      );
+      writeFileSync(
+        join(cwd, "CHANGELOG.md"),
+        changelog +
+          "\n" +
+          prior.replace("# Changelog\n", "") +
+          "\n## 2026.6.1\n\n### Complete contribution record\n\n" +
+          `This audited record covers the complete ${base}..${base} history: 1 merged PR.\n` +
+          "\n#### Pull requests\n",
+      );
+    }
+    if (mode === "adaptation-ambiguous") {
+      writeFileSync(join(cwd, "product.txt"), "second adaptation");
+      commitAll(
+        cwd,
+        "fix: preserve delivery (#123)\n\nSource commit: " +
+          merge +
+          "\nSource PR: https://github.com/openclaw/openclaw/pull/123",
+      );
+    }
+    const target = commitAll(cwd, "docs: freeze contribution record");
+    splitChangelog({ rootDir: cwd });
+    const pr = {
+      __typename: "PullRequest",
+      number: 123,
+      title: "fix: preserve delivery",
+      baseRefName: "main",
+      mergedAt: "2026-01-01T00:00:00Z",
+      mergeCommit: { oid: merge },
+      author: { __typename: "User", login: "writer" },
+      closingIssuesReferences: { nodes: [{ number: 122 }], pageInfo: { hasNextPage: false } },
+    };
+    const issue = {
+      __typename: "Issue",
+      number: 122,
+      title: "Lost delivery",
+      author: { __typename: "User", login: "reporter" },
+      closedByPullRequestsReferences: {
+        nodes: [{ number: 123 }],
+        pageInfo: { hasNextPage: false },
+      },
+    };
+    const evidencePath = join(cwd, "historical.json");
+    const evidenceBytes = JSON.stringify({
+      schemaVersion: 1,
+      repository: "openclaw/openclaw",
+      base: historicalBase,
+      target: covered,
+      responses: {
+        [JSON.stringify([
+          "graphql",
+          "-f",
+          'query=query { n122: repository(owner: "openclaw", name: "openclaw") { issueOrPullRequest(number: 122) { __typename } } n123: repository(owner: "openclaw", name: "openclaw") { issueOrPullRequest(number: 123) { __typename } } }',
+        ])]: {
+          data: { n122: { issueOrPullRequest: issue }, n123: { issueOrPullRequest: pr } },
+        },
+      },
+    });
+    writeFileSync(evidencePath, evidenceBytes);
+    writeFileSync(
+      join(cwd, "gh"),
+      [
+        "#!" + process.execPath,
+        'const fs = require("node:fs"), mode = process.env.RECOVERY_CASE;',
+        'const query = process.argv.find(arg => arg.startsWith("query="))?.slice(6) ?? "";',
+        "const data = {}, errors = [];",
+        "const pr = " + JSON.stringify(pr) + ";",
+        'if (mode.startsWith("adaptation")) pr.closingIssuesReferences.nodes = [];',
+        'const other = { ...pr, number: 124, title: "fix: context #122", author: { __typename: "User", login: "other" }, closingIssuesReferences: { nodes: [], pageInfo: { hasNextPage: false } } };',
+        'let calls = 0; if (fs.existsSync("calls")) calls = Number(fs.readFileSync("calls", "utf8"));',
+        'if (query.includes("issueOrPullRequest")) { calls++; fs.writeFileSync("calls", String(calls)); }',
+        'for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: mode === "unrelated" ? [pr, other] : [pr], pageInfo: { hasNextPage: false } } } };',
+        "for (const [, alias] of query.matchAll(/(n\\d+): repository/g)) {",
+        '  data[alias] = { issueOrPullRequest: alias === "n123" ? pr : alias === "n124" && mode === "unrelated" ? other : null };',
+        '  if (alias === "n122") errors.push({ type: "NOT_FOUND", path: [alias, "issueOrPullRequest"], message: "Missing issue" });',
+        "}",
+        'if (query.includes("issueOrPullRequest")) {',
+        '  if (["forbidden", "rate"].includes(mode)) errors.push({ type: mode === "forbidden" ? "FORBIDDEN" : "RATE_LIMITED", path: ["n123", "issueOrPullRequest"], message: "Denied" });',
+        '  if (mode === "later-conflict" && calls >= 3) { errors.length = 0; data.n122 = { issueOrPullRequest: { __typename: "Issue", number: 122, title: "Changed", author: { __typename: "User", login: "someone-else" } } }; }',
+        '  if (mode === "transport") { errors.length = 0; console.error("authentication failed"); process.exitCode = 1; }',
+        "}",
+        'if (mode === "proxy" && errors.length) { console.error("octopool: graphql delegated to personal token"); console.error("error: GraphQL request failed"); }',
+        'if (mode === "mixed-transport" && errors.length) console.error("ECONNRESET");',
+        "console.log(JSON.stringify({ data, errors }));",
+        "process.exitCode ||= errors.length ? 1 : 0;",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const alias = join(cwd, "evidence-alias.json");
+    if (mode === "symlink-collision") {
+      symlinkSync(evidencePath, alias);
+    }
+    const result = runWithGithub(cwd, {
+      base,
+      target,
+      mainRef: merge,
+      manifest:
+        mode === "manifest-collision"
+          ? evidencePath
+          : mode === "symlink-collision"
+            ? alias
+            : join(cwd, "manifest.json"),
+      extraArgs: [
+        ...(mode === "no-evidence"
+          ? []
+          : [
+              "--historical-issue-snapshot",
+              evidencePath,
+              "--historical-issue-snapshot-sha256",
+              createHash("sha256").update(evidenceBytes).digest("hex"),
+            ]),
+        ...(mode === "snapshot-collision"
+          ? ["--github-snapshot", evidencePath, "--refresh-github-snapshot"]
+          : []),
+      ],
+      env: { RECOVERY_CASE: mode },
+    });
+    expect(readFileSync(evidencePath, "utf8")).toBe(evidenceBytes);
+    if (!["source", "late", "adaptation", "cumulative", "proxy", "unrelated"].includes(mode)) {
+      expect(result.status, result.stderr).not.toBe(0);
+      return;
+    }
+    expect(result.status, result.stderr).toBe(0);
+    const manifest = readManifest(cwd);
+    expect(manifest.pullRequests[0]).toMatchObject({
+      number: 123,
+      thanks: ["writer", "reporter"],
+      relatedReferences: [122],
+    });
+    if (mode === "unrelated") {
+      expect(manifest.pullRequests[1]).toMatchObject({
+        number: 124,
+        thanks: ["other"],
+        relatedReferences: [],
+      });
+    }
+    expect(manifest.recoveredIssues).toMatchObject([
+      {
+        number: 122,
+        historicalIdentity: issue.author,
+        snapshot: { base: historicalBase, target: covered },
+        pullRequest: 123,
+        mergeCommit: merge,
+        coveredCommit: covered,
+      },
+    ]);
+    const [snapshotFile] = readdirSync(join(cwd, ".git/openclaw-release-cache"));
+    assert(snapshotFile, "collector must persist a live GitHub snapshot");
+    const liveSnapshot = JSON.parse(
+      readFileSync(join(cwd, ".git/openclaw-release-cache", snapshotFile), "utf8"),
+    );
+    expect(liveSnapshot.target).toBe(target);
+    expect(JSON.stringify(liveSnapshot)).not.toContain("historicalProvenance");
+    expect(JSON.stringify(liveSnapshot)).not.toContain('"login":"reporter"');
+  });
+
+  it.each([
+    "covered",
+    "no-evidence",
+    "no-not-found",
+    "no-issue",
+    "wrong-type",
+    "no-author",
+    "ambiguous",
+    "partial-issue",
+    "partial-pr",
+    "missing-pr",
+    "wrong-pr-author",
+    "wrong-merge",
+    "no-reciprocal",
+    "no-live-reciprocal",
+    "conflicting-pr",
+    "no-row",
+    "no-reference",
+    "no-credit",
+    "wrong-record-base",
+    "uncovered",
+    "not-in-source",
+    "outside-history",
+    "live",
+    "changed-author",
+    "changed-type",
+  ])("bounds historical issue recovery and identity: %s", (mode) => {
+    const base = "a".repeat(40),
+      merge = "b".repeat(40),
+      target = "c".repeat(40);
+    const issue = {
+      __typename: mode === "wrong-type" ? "PullRequest" : "Issue",
+      number: 122,
+      title: "Lost delivery",
+      author: mode === "no-author" ? null : { __typename: "User", login: "reporter" },
+      closedByPullRequestsReferences: {
+        nodes: [{ number: 123 }, ...(mode === "ambiguous" ? [{ number: 124 }] : [])],
+        pageInfo: { hasNextPage: mode === "partial-issue" },
+      },
+    };
+    const pr = {
+      __typename: "PullRequest",
+      number: 123,
+      title: "fix: delivery",
+      baseRefName: "main",
+      mergedAt: "2026-01-01T00:00:00Z",
+      mergeCommit: { oid: merge },
+      author: { __typename: "User", login: "writer" },
+      closingIssuesReferences: {
+        nodes: mode === "no-reciprocal" ? [] : [{ number: 122 }],
+        pageInfo: { hasNextPage: mode === "partial-pr" },
+      },
+    };
+    const evidenceNodes = new Map<number, typeof issue | typeof pr>([
+      [122, issue],
+      [123, pr],
+    ]);
+    if (mode === "no-issue") {
+      evidenceNodes.delete(122);
+    }
+    if (mode === "conflicting-pr") {
+      evidenceNodes.set(124, { ...pr, number: 124 });
+    }
+    const livePr = structuredClone(pr);
+    if (mode === "wrong-pr-author") {
+      livePr.author.login = "other";
+    }
+    if (mode === "wrong-merge") {
+      livePr.mergeCommit.oid = "d".repeat(40);
+    }
+    if (mode === "no-live-reciprocal") {
+      livePr.closingIssuesReferences.nodes = [];
+    }
+    const nodes = new Map<number, typeof issue | typeof pr>(
+      mode === "missing-pr" ? [] : [[123, livePr]],
+    );
+    const live = {
+      ...issue,
+      __typename: mode === "changed-type" ? "PullRequest" : "Issue",
+      title: "New live title",
+      author: { __typename: "User", login: mode === "changed-author" ? "different" : "REPORTER" },
+    };
+    if (["live", "changed-author", "changed-type"].includes(mode)) {
+      nodes.set(122, live);
+    }
+    const attempt = () =>
+      recoverUnavailableIssues({
+        numbers: [122],
+        nodes,
+        notFound: new Set(mode === "no-not-found" ? [] : [122]),
+        evidence:
+          mode === "no-evidence"
+            ? undefined
+            : {
+                nodes: evidenceNodes,
+                snapshot: {
+                  repository: "openclaw/openclaw",
+                  base,
+                  target: merge,
+                  sha256: "e".repeat(64),
+                },
+              },
+        record: {
+          pullRequests: new Map(
+            mode === "no-row"
+              ? []
+              : [
+                  [
+                    123,
+                    {
+                      references: mode === "no-reference" ? [] : [122],
+                      thanks: mode === "no-credit" ? [] : ["reporter", "unrelated"],
+                    },
+                  ],
+                ],
+          ),
+        },
+        recordTarget: merge,
+        recordBase: mode === "wrong-record-base" ? target : base,
+        source: {
+          activeCommits: [
+            { hash: merge, pullRequests: [123], subject: "fix: delivery (#123)", body: "" },
+          ],
+          pullRequests: new Set(mode === "not-in-source" ? [] : [123]),
+          targetHistory: new Set(mode === "outside-history" ? [] : [merge]),
+          target,
+          targetTimestamp: Date.parse("2026-02-01"),
+        },
+        isAncestor: (left: string, right: string) =>
+          mode !== "uncovered" && !(left === merge && right === base),
+      });
+    if (["no-evidence", "no-not-found", "no-issue", "wrong-type", "live"].includes(mode)) {
+      expect(attempt()).toEqual([]);
+      expect(nodes.get(122)).toBe(mode === "live" ? live : undefined);
+    } else if (["covered", "no-live-reciprocal"].includes(mode)) {
+      expect(attempt()).toMatchObject([
+        {
+          number: 122,
+          pullRequest: 123,
+          mergeCommit: merge,
+          historicalIdentity: { login: "reporter" },
+        },
+      ]);
+      expect(nodes.get(122)).not.toHaveProperty("author");
+      expect(nodes.get(122)).toMatchObject({ recordedThanks: ["reporter"] });
+    } else {
+      expect(attempt).toThrow();
+      expect(nodes.has(122)).toBe(["changed-author", "changed-type"].includes(mode));
+    }
+  });
+
+  it.each(["valid", "digest", "repository", "base", "target", "ancestry", "conflict", "number"])(
+    "validates immutable historical snapshot input: %s",
+    (mode) => {
+      const base = "a".repeat(40),
+        target = "b".repeat(40);
+      const node = { __typename: "Issue", number: mode === "number" ? 125 : 122 };
+      const query =
+        'query=query { n122: repository(owner: "openclaw", name: "openclaw") { issueOrPullRequest(number: 122) { __typename } } }';
+      const response = { data: { n122: { issueOrPullRequest: node } } };
+      const snapshot = {
+        schemaVersion: 1,
+        repository: mode === "repository" ? "other/repo" : "openclaw/openclaw",
+        base: mode === "base" ? target : base,
+        target: mode === "target" ? "main" : target,
+        responses: {
+          [JSON.stringify(["graphql", "-f", query])]: response,
+          ...(mode === "conflict"
+            ? {
+                [JSON.stringify(["graphql", "-f", query + " "])]: {
+                  data: { n122: { issueOrPullRequest: { ...node, __typename: "PullRequest" } } },
+                },
+              }
+            : {}),
+        },
+      };
+      const filePath = join(tempDirs.make("historical-snapshot-"), "evidence.json");
+      const bytes = JSON.stringify(snapshot);
+      writeFileSync(filePath, bytes);
+      const load = () =>
+        loadHistoricalIssueSnapshot({
+          filePath,
+          sha256:
+            mode === "digest" ? "0".repeat(64) : createHash("sha256").update(bytes).digest("hex"),
+          base,
+          target,
+          isAncestor: (left: string, right: string) =>
+            mode !== "ancestry" && !(mode === "base" && left === base && right === target),
+        });
+      if (mode === "valid") {
+        expect(load().nodes.get(122)).toEqual(node);
+      } else {
+        expect(load).toThrow();
+      }
+      expect(readFileSync(filePath, "utf8")).toBe(bytes);
+    },
+  );
 
   it.each([
     { subject: "fix: implementation (#155121)" },
@@ -621,7 +1575,6 @@ Release provenance for ${hash} -> #3`
     if (mode === "CLI") {
       expect(args).toEqual([payload]);
     } else {
-      expect(releaseProvenanceMarkers(body)).toEqual([{ commit: hash, pullRequests: [1, 2] }]);
       expect(resolvedReleasePullRequests([3], [], false, [1, 2])).toEqual([1, 2]);
       expect(releasePullRequestReferencesToSuppress([], "fix: subject (#3)", [1, 2], true)).toEqual(
         [3],
@@ -677,7 +1630,56 @@ Release provenance for ${hash} -> #3`
     },
   );
 
-  it("requires release provenance PRs to be merged into current main", () => {
+  it("repairs consolidated commit provenance only with that commit's matching CLI mapping", () => {
+    const releaseCommit = "a".repeat(40);
+    const otherCommit = "b".repeat(40);
+    const body = [
+      `Release provenance: ${"c".repeat(40)} -> #1; ${"d".repeat(40)} -> #2`,
+      `Release provenance: ${otherCommit} -> #3`,
+    ].join("\n");
+    const commits = [
+      { body, hash: releaseCommit },
+      { body: "", hash: otherCommit },
+    ];
+
+    expect(() => collectReleaseProvenanceOverrides(commits)).toThrow(
+      "invalid release provenance marker",
+    );
+    expect(() => collectReleaseProvenanceOverrides(commits, [`${otherCommit} -> #1, #2`])).toThrow(
+      "invalid release provenance marker",
+    );
+    expect(() => collectReleaseProvenanceOverrides(commits, [`${releaseCommit} -> #1`])).toThrow(
+      "invalid release provenance marker",
+    );
+    for (const malformed of [
+      `Release provenance: ${otherCommit} -> #bad`,
+      `${body.split("\n")[0]}; unreadable`,
+    ]) {
+      expect(() =>
+        collectReleaseProvenanceOverrides(
+          [{ body: malformed, hash: releaseCommit }],
+          [`${releaseCommit} -> #1, #2`],
+        ),
+      ).toThrow("invalid release provenance marker");
+    }
+    expect(() =>
+      collectReleaseProvenanceOverrides(commits, [`${releaseCommit} -> #1, #2, #4`]),
+    ).toThrow("invalid release provenance marker");
+    for (const pullRequests of [
+      [1, 2],
+      [2, 1],
+    ]) {
+      const mapping = `${releaseCommit} -> ${pullRequests.map((number) => `#${number}`).join(", ")}`;
+      expect(collectReleaseProvenanceOverrides(commits, [mapping])).toEqual(
+        new Map([
+          [releaseCommit, pullRequests],
+          [otherCommit, [3]],
+        ]),
+      );
+    }
+  });
+
+  it("requires main provenance PRs to be merged into current main", () => {
     const releaseCommit = "a".repeat(40);
     const mainCommit = "b".repeat(40);
     const mergeCommit = "c".repeat(40);
@@ -702,11 +1704,68 @@ Release provenance for ${hash} -> #3`
     expect(() => validate(validNode)).not.toThrow();
     for (const node of [
       { ...validNode, baseRefName: "release/2026.7.1" },
+      { ...validNode, baseRefName: "feature/unrelated" },
       { ...validNode, mergedAt: null },
     ]) {
-      expect(() => validate(node)).toThrow("references non-main PR #104905");
+      expect(() => validate(node)).toThrow("references invalid source PR #104905");
     }
-    expect(() => validate(validNode, false)).toThrow("references non-main PR #104905");
+    expect(() => validate(validNode, false)).toThrow("references invalid source PR #104905");
+  });
+
+  it("checks canonical main origins through the production Git matcher", () => {
+    const { cwd, base } = seedRepository("openclaw-release-original-", "main");
+    writeFileSync(join(cwd, "shared.txt"), "main\n");
+    const main = commitAll(cwd, "fix: durable  writes (#7)");
+    const mainNode = {
+      baseRefName: "main",
+      mergedAt: "2026-07-12T00:00:00Z",
+      mergeCommit: { oid: main },
+    };
+    const cases = [
+      {
+        subject: "fix: renamed original",
+        body: "(cherry picked from commit " + main + ")",
+        shared: true,
+      },
+      {
+        subject: "fix: renamed original",
+        body: "Backport of #7 to release/2026.7.1.",
+        shared: true,
+      },
+      { subject: "fix: durable writes", body: "", shared: true },
+      {
+        subject: "fix: independent original",
+        body: "(cherry picked from commit " + main + ")",
+        shared: false,
+      },
+    ];
+    for (const [index, scenario] of cases.entries()) {
+      git(cwd, ["checkout", "-qb", "release/case-" + index, base]);
+      writeFileSync(join(cwd, scenario.shared ? "shared.txt" : "independent.txt"), "release\n");
+      const source = commitAll(cwd, scenario.subject + "\n\n" + scenario.body);
+      const node = {
+        __typename: "PullRequest",
+        baseRefName: "release/2026.7.1",
+        mergedAt: mainNode.mergedAt,
+        mergeCommit: { oid: source },
+      };
+      const result = spawnSync(
+        process.execPath,
+        [
+          "--input-type=module",
+          "--eval",
+          `import { validateReleaseProvenanceOverrides as validate } from ${JSON.stringify(verifier)};
+const { source, node, main, mainNode } = ${JSON.stringify({ source, node, main, mainNode })};
+validate(new Map([[source, [9]]]), new Map([[9, node]]), main, undefined, () => new Map([[7, mainNode]]));`,
+        ],
+        { cwd, encoding: "utf8" },
+      );
+      if (scenario.shared) {
+        expect(result.stderr).toContain("references invalid source PR #9");
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+      }
+    }
   });
 
   it("validates release provenance PRs that shipped-ref subtraction left unresolved", () => {
@@ -736,7 +1795,7 @@ Release provenance for ${hash} -> #3`
     expect(() => validate(mainNode)).not.toThrow();
     expect(requested).toEqual([[104905]]);
     for (const node of [{ ...mainNode, baseRefName: "release/2026.7.1" }, undefined]) {
-      expect(() => validate(node)).toThrow("references non-main PR #104905");
+      expect(() => validate(node)).toThrow("references invalid source PR #104905");
     }
   });
 
@@ -756,6 +1815,15 @@ Release provenance for ${hash} -> #3`
     const matches = (patch = {}, candidates = [main]) =>
       canonicalMainCommitMatches({ ...release, ...patch }, candidates);
     expect(matches()).toEqual([main.hash]);
+    expect(
+      matches({ body: "" }, [
+        {
+          ...main,
+          subject: "forward port",
+          body: "(cherry picked from commit " + release.hash + ")",
+        },
+      ]),
+    ).toEqual([main.hash]);
     expect(
       matches({
         body: `(cherry picked from commit ${main.hash})`,
@@ -932,7 +2000,7 @@ Release provenance for ${hash} -> #3`
 
   it("excludes Unreleased records from a cumulative shipped tag boundary", () => {
     const changelog = `## Unreleased\n\n${contributionRecord("base", "a".repeat(40), ["- **PR #1** fix: not shipped."])}
-## 2026.6.11\n\n${contributionRecord("base", "HEAD", ["- **PR #2** fix: shipped."])}`;
+## 2026.6.11\n\n${contributionRecord("base", "b".repeat(40), ["- **PR #2** fix: shipped."])}`;
 
     expect([...cumulativeShippedPullRequests(changelog, "test baseline")]).toEqual([2]);
   });
@@ -940,7 +2008,12 @@ Release provenance for ${hash} -> #3`
   it("subtracts cumulative shipped PRs deterministically from the source inventory", () => {
     const source = {
       pullRequests: new Set([1, 2, 3]),
-      references: [1, 2, 4],
+      references: [1, 2, 4, 8, 9, 10],
+      activeCommits: [
+        { pullRequests: [1, 2], references: [1, 2, 8, 9] },
+        { pullRequests: [3], references: [3, 9] },
+        { pullRequests: [], references: [10] },
+      ],
     };
 
     const result = subtractShippedPullRequests(source, [
@@ -949,7 +2022,7 @@ Release provenance for ${hash} -> #3`
     ]);
 
     expect([...source.pullRequests]).toEqual([3]);
-    expect(source.references).toEqual([]);
+    expect(source.references).toEqual([9, 10]);
     expect(result.baselines).toEqual([
       { ref: "v2026.6.10", count: 2, pullRequests: [2, 4] },
       { ref: "v2026.6.11", count: 1, pullRequests: [1] },
@@ -1006,6 +2079,12 @@ Release provenance for ${hash} -> #3`
         "Steps the ramp down (--bg #262624 -> #1c1c1a).",
       ].join("\n"),
       expected: [130239],
+    },
+    {
+      name: "paired iOS content block fills beside genuine issue references",
+      source:
+        "contentBlock fill (#232322), matching code blocks. Light mode is unchanged (#EFEEED). Closes #220105. Fix fill (#123456).",
+      expected: [220105, 123456],
     },
     {
       name: "issue refs after CSS colors on the same line",
@@ -1085,37 +2164,82 @@ Release provenance for ${hash} -> #3`
     ).toEqual(expected);
   });
 
-  it("credits the original PR, not its backport, and rejects stale generated thanks", () => {
-    const { cwd, base, changelog } = seedRepository("openclaw-release-credit-", "main");
-    const originalMessage =
-      "fix: preserve playback errors (#21)\n\nFixes #20\nCo-authored-by: Helper <helper@example.invalid>";
-    writeFileSync(join(cwd, "playback.txt"), "fixed\n");
-    const original = commitAll(cwd, originalMessage);
-    git(cwd, ["checkout", "-qb", "release", base]);
-    commitAll(cwd, "chore: release preparation");
-    git(cwd, ["cherry-pick", "-x", original]);
-    git(cwd, [
-      "commit",
-      "--amend",
-      "-qm",
-      `${git(cwd, ["log", "-1", "--format=%B"])}\nCo-authored-by: RomneyDa <6581799+RomneyDa@users.noreply.github.com>`,
-    ]);
-    const target = git(cwd, ["rev-parse", "HEAD"]);
-    const stale = `${changelog}- Preserve playback errors by @steipete and @original-helper. (#21) Thanks @RomneyDa.\n\n${contributionRecord(base, target, ["- **PR #21** Related #20. Thanks @RomneyDa."])}`;
-    writeFileSync(join(cwd, "CHANGELOG.md"), stale);
-    const seed = commitAll(cwd, "docs: old credit");
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
-      `#!${process.execPath}\n
+  it.each(["backport", "forward-port"])(
+    "credits canonical main through %s and rejects stale generated thanks",
+    (direction) => {
+      const { cwd, base, changelog } = seedRepository("openclaw-release-credit-", "main");
+      const helpers = Array.from({ length: 21 }, (_, index) => ({
+        email: "helper" + (index + 1) + "@example.invalid",
+        login: index === 0 ? "original-helper" : "original-helper-" + (index + 1),
+      }));
+      const originalMessage = [
+        "fix: preserve playback errors (#21)\n\nFixes #20",
+        ...helpers.map(({ email }) => "Co-authored-by: Helper <" + email + ">"),
+        "Co-authored-by: Bot <bot@example.invalid>",
+        "Co-authored-by: Copilot App <223556219+Copilot@users.noreply.github.com>",
+      ].join("\n");
+      let original: string;
+      let target: string;
+      if (direction === "forward-port") {
+        git(cwd, ["checkout", "-qb", "release", base]);
+        writeFileSync(join(cwd, "playback.txt"), "fixed\n");
+        target = commitAll(
+          cwd,
+          "fix: release-first playback (#22)\n\nFixes #20\nCo-authored-by: RomneyDa <6581799+RomneyDa@users.noreply.github.com>",
+        );
+        git(cwd, ["checkout", "-q", "main"]);
+        git(cwd, ["cherry-pick", "-x", target]);
+        git(cwd, [
+          "commit",
+          "--amend",
+          "-qm",
+          originalMessage + "\n(cherry picked from commit " + target + ")",
+        ]);
+        original = git(cwd, ["rev-parse", "HEAD"]);
+        git(cwd, ["checkout", "-q", "release"]);
+      } else {
+        writeFileSync(join(cwd, "playback.txt"), "fixed\n");
+        original = commitAll(cwd, originalMessage);
+        git(cwd, ["checkout", "-qb", "release", base]);
+        commitAll(cwd, "chore: release preparation");
+        git(cwd, ["cherry-pick", "-x", original]);
+        git(cwd, [
+          "commit",
+          "--amend",
+          "-qm",
+          git(cwd, ["log", "-1", "--format=%B"]) +
+            "\nCo-authored-by: RomneyDa <6581799+RomneyDa@users.noreply.github.com>",
+        ]);
+        target = git(cwd, ["rev-parse", "HEAD"]);
+      }
+      const stale = `${changelog}- Preserve playback errors by @steipete and @original-helper. (#21) Thanks @RomneyDa.\n\n${contributionRecord(base, target, ["- **PR #21** Related #20. Thanks @RomneyDa."])}`;
+      writeFileSync(join(cwd, "CHANGELOG.md"), stale);
+      const seed = commitAll(cwd, "docs: old credit");
+      installGithubCli(
+        cwd,
+        `#!${process.execPath}\n
 const original = ${JSON.stringify(original)};
 const target = ${JSON.stringify(target)};
+const helpers = ${JSON.stringify(helpers)};
+const cursorMode = process.env.COAUTHOR_CURSOR_MODE;
 const query = process.argv.find((arg) => arg.startsWith("query="))?.slice(6) ?? "";
 const data = {};
-for (const [, alias, hash] of query.matchAll(/(c\\d+): repository[\\s\\S]*?object\\(expression: "([0-9a-f]+)"\\)/g)) {
+for (const [, alias, hash, fields] of query.matchAll(/(c\\d+): repository[\\s\\S]*?object\\(expression: "([0-9a-f]+)"\\)([\\s\\S]*?)(?=c\\d+: repository|$)/g)) {
+  const authors = [
+    { email: "author@example.invalid", user: { login: "steipete" } },
+    ...helpers.map(({ email, login }) => ({ email, user: { login } })),
+    { email: "bot@example.invalid", user: { login: "clawsweeper" } },
+    { email: "223556219+Copilot@users.noreply.github.com", user: { login: "Copilot" } },
+    ...(hash === target ? [{ email: "6581799+RomneyDa@users.noreply.github.com", user: { login: "RomneyDa" } }] : []),
+  ];
+  const after = JSON.parse(fields.match(/authors\\(first: 20, after: (null|"[^"]+")\\)/)?.[1] ?? "null");
+  const hasNextPage = after === null || cursorMode === "repeated";
   data[alias] = { object: {
     associatedPullRequests: { nodes: hash === original ? [{ number: 21, mergedAt: "2020-01-01T00:00:00Z", mergeCommit: { oid: original } }] : [], pageInfo: { hasNextPage: false } },
-    authors: { nodes: [{ email: "helper@example.invalid", user: { login: "original-helper" } }, ...(hash === target ? [{ email: "6581799+RomneyDa@users.noreply.github.com", user: { login: "RomneyDa" } }] : [])] },
+    authors: {
+      nodes: after === null ? authors.slice(0, 20) : authors.slice(20),
+      pageInfo: { hasNextPage, endCursor: cursorMode === "missing" ? null : "authors-page-1" },
+    },
     author: { user: { login: "release-operator" } }
   } };
 }
@@ -1130,58 +2254,77 @@ for (const [, alias, rawNumber] of query.matchAll(/(n\\d+): repository[\\s\\S]*?
 for (const [, alias, login] of query.matchAll(/(u\\d+): user\\(login: "([^"]+)"\\)/g)) data[alias] = { __typename: "User", login };
 console.log(JSON.stringify({ data }));
 `,
-    );
-    chmodSync(gh, 0o755);
-    splitChangelog({ rootDir: cwd });
-    const run = (write: boolean) =>
-      runVerifier(cwd, {
-        base,
-        target,
-        mainRef: original,
-        write,
-        extraArgs: ["--seed-ref", seed],
-        env: { PATH: `${cwd}:${process.env.PATH}` },
+      );
+      splitChangelog({ rootDir: cwd });
+      const run = (write: boolean, cursorMode = "complete") =>
+        runWithGithub(cwd, {
+          base,
+          target,
+          mainRef: original,
+          write,
+          extraArgs: ["--seed-ref", seed, "--no-github-snapshot"],
+          env: { COAUTHOR_CURSOR_MODE: cursorMode },
+        });
+      const generated = run(true);
+      expectCleanSuccess(generated);
+      const entryPath = join(cwd, "CHANGELOG/2026.7.1.md");
+      const section = readFileSync(entryPath, "utf8");
+      const expectedThanks = ["steipete", ...helpers.map(({ login }) => login), "reporter"];
+      expect(readManifest(cwd).pullRequests[0].thanks).toEqual(expectedThanks);
+      expect(section).toContain(
+        "- **PR #21** Related #20. Authored by @steipete. Thanks " +
+          helpers.map(({ login }) => "@" + login).join(", ") +
+          ", and @reporter.",
+      );
+      const editorial = section.split("\n").find((line) => line.startsWith("- Preserve playback"));
+      for (const login of expectedThanks) {
+        expect(editorial).toContain("@" + login);
+      }
+      expect(section).not.toContain("@clawsweeper");
+      expect(section).not.toContain("@Copilot");
+      expect(section).not.toContain("@RomneyDa");
+      expect(section).not.toContain("@release-operator");
+      const checked = run(false);
+      expect(checked.status, checked.stderr + checked.stdout).toBe(0);
+      expect(readManifest(cwd).pullRequests[0].thanks).toEqual(expectedThanks);
+      writeReleaseChangelog({
+        rootDir: cwd,
+        version: "2026.7.1",
+        section: section.replaceAll("Authored by @steipete", "Authored by @RomneyDa and @steipete"),
       });
-    const generated = run(true);
-    expect(generated.stderr).toBe("");
-    expect(generated.status, generated.stdout).toBe(0);
-    const entryPath = join(cwd, "CHANGELOG/2026.7.1.md");
-    const section = readFileSync(entryPath, "utf8");
-    expect(section).toContain(
-      "- **PR #21** Related #20. Authored by @steipete. Thanks @original-helper and @reporter.",
-    );
-    expect(section).toContain(
-      "(#21) Authored by @steipete. Thanks @original-helper and @reporter.",
-    );
-    expect(section).not.toContain("@RomneyDa");
-    expect(section).not.toContain("@release-operator");
-    const checked = run(false);
-    expect(checked.status, checked.stderr + checked.stdout).toBe(0);
-    writeReleaseChangelog({
-      rootDir: cwd,
-      version: "2026.7.1",
-      section: section.replaceAll("Authored by @steipete", "Authored by @RomneyDa and @steipete"),
-    });
-    const rejected = run(false);
-    expect(rejected.status).toBe(1);
-    expect(JSON.parse(rejected.stdout).errors).toEqual(
-      expect.arrayContaining([
-        "unexpected Thanks @RomneyDa for #21",
-        "unexpected editorial Thanks @RomneyDa",
-      ]),
-    );
-    const repaired = run(true);
-    expect(repaired.status, repaired.stderr + repaired.stdout).toBe(0);
-    expect(readFileSync(entryPath, "utf8")).toBe(section);
-  });
+      const rejected = run(false);
+      expect(rejected.status).toBe(1);
+      expect(JSON.parse(rejected.stdout).errors).toEqual(
+        expect.arrayContaining([
+          "unexpected Thanks @RomneyDa for #21",
+          "unexpected editorial Thanks @RomneyDa",
+        ]),
+      );
+      const repaired = run(true);
+      expect(repaired.status, repaired.stderr + repaired.stdout).toBe(0);
+      expect(readFileSync(entryPath, "utf8")).toBe(section);
+      for (const cursorMode of ["missing", "repeated"]) {
+        const malformed = run(false, cursorMode);
+        expect(malformed.status).toBe(1);
+        expect(malformed.stderr).toContain(
+          "GitHub returned an invalid authors cursor for commit " + original,
+        );
+        expect(readFileSync(entryPath, "utf8")).toBe(section);
+      }
+    },
+  );
 
-  it.each([0, 1, 2])(
-    "accounts for merged side ancestry with %i reversals without duplicating shipped PRs",
-    (reversals) => {
-      const cwd = tempDirs.make("openclaw-release-notes-ancestry-");
-      git(cwd, ["init", "-q", "-b", "main"]);
-      const changelog = createReleaseNotesFixtureLines().join("\n");
-      writeFileSync(join(cwd, "CHANGELOG.md"), changelog);
+  it.each([
+    { reversals: 0, evidence: "cherry-pick" },
+    { reversals: 1, evidence: "cherry-pick" },
+    { reversals: 2, evidence: "cherry-pick" },
+    { reversals: 0, evidence: "subject-author-path" },
+    { reversals: 0, evidence: "merge-carrier" },
+    { reversals: 0, evidence: "missing-record" },
+  ])(
+    "compares divergent shipped stable history across closeout ($reversals reversals, $evidence)",
+    ({ reversals, evidence }) => {
+      const { cwd } = prepareRepository("openclaw-release-notes-ancestry-", "main");
       const commit = (subject: string, file: string) => {
         writeFileSync(join(cwd, file), subject);
         git(cwd, ["add", file]);
@@ -1198,41 +2341,63 @@ console.log(JSON.stringify({ data }));
       git(cwd, ["merge", "--no-ff", "-qm", "merge: nested side work", "nested-side"]);
       const nestedMerge = git(cwd, ["rev-parse", "HEAD"]);
       const withdrawn = commit("fix: withdrawable contribution", "withdrawn.txt");
-      const shipped = commit("fix: separately shipped contribution", "shipped.txt");
+      const shipped = commit("fix: separately shipped contribution (#12)", "shipped.txt");
       git(cwd, ["checkout", "-q", "main"]);
-      commit("chore: main work", "main.txt");
+      const preCloseout = commit("feat: unshipped beta feature", "main.txt");
       git(cwd, ["merge", "--no-ff", "-qm", "merge: side work", "side"]);
       let reversed = withdrawn;
       for (let index = 0; index < reversals; index += 1) {
         git(cwd, ["revert", "--no-edit", reversed]);
         reversed = git(cwd, ["rev-parse", "HEAD"]);
       }
+      commit("chore(release): main closeout", "closeout.txt");
       const target = git(cwd, ["rev-parse", "HEAD"]);
 
-      // A divergent stable tag already contains PR #12; its side commit is in
-      // this Git range, so subtraction must happen after complete discovery.
       git(cwd, ["checkout", "-qb", "shipped-release", base]);
+      git(cwd, ["cherry-pick", "-x", shipped]);
+      git(cwd, [
+        "commit",
+        "--amend",
+        "-qm",
+        (evidence === "merge-carrier"
+          ? "Merge pull request #112 from contributor/release-fix"
+          : "fix: separately shipped contribution (#112)") +
+          (evidence === "subject-author-path"
+            ? ""
+            : "\n\n(cherry picked from commit " + shipped + ")"),
+      ]);
       writeFileSync(
         join(cwd, "CHANGELOG.md"),
-        `## 2026.6.1\n\n${contributionRecord(base, base, ["- **PR #12** Thanks @contributor."], "1 in-range PR + 0 retained seed-only PRs = 1 unique PR.")}`,
+        `## 2026.6.1\n\n${contributionRecord(base, base, ["- **PR #112** Thanks @contributor."], "1 in-range PR + 0 retained seed-only PRs = 1 unique PR.")}`,
+      );
+      writeFileSync(
+        join(cwd, "CHANGELOG.md"),
+        readFileSync(join(cwd, "CHANGELOG.md"), "utf8") +
+          "\n## 2026.6.1-beta.1\n\n" +
+          contributionRecord(base, base, ["- **PR #14** feat: unshipped beta feature."]),
       );
       git(cwd, ["add", "CHANGELOG.md"]);
+      if (evidence === "missing-record") {
+        writeFileSync(
+          join(cwd, "CHANGELOG.md"),
+          "## 2026.6.1\n\nHistorical release without an audited record.\n",
+        );
+        git(cwd, ["add", "CHANGELOG.md"]);
+      }
       git(cwd, ["commit", "-qm", "docs: shipped record"]);
       git(cwd, ["tag", "v2026.6.1"]);
       git(cwd, ["checkout", "-q", "main"]);
 
-      // Exercise the real CLI and Git DAG. Only GitHub's external boundary is
-      // replaced; associations have no PR suffix for the collector to guess.
       const associations = {
         [first]: 10,
         [second]: 10,
         [withdrawn]: 11,
         [shipped]: 12,
         [nestedMerge]: 13,
+        [preCloseout]: 14,
       };
-      const gh = join(cwd, "gh");
-      writeFileSync(
-        gh,
+      installGithubCli(
+        cwd,
         `#!${process.execPath}\n
 const associations = ${JSON.stringify(associations)};
 const query = process.argv.find((arg) => arg.startsWith("query="))?.slice(6) ?? "";
@@ -1250,29 +2415,59 @@ for (const [, alias, rawNumber] of query.matchAll(/(n\\d+): repository[\\s\\S]*?
 console.log(JSON.stringify({ data }));
 `,
       );
-      chmodSync(gh, 0o755);
-      const manifestPath = join(cwd, "manifest.json");
       splitChangelog({ rootDir: cwd });
-      const result = runVerifier(cwd, {
-        base,
-        target,
-        manifest: manifestPath,
-        extraArgs: ["--shipped-ref", "v2026.6.1"],
-        env: { PATH: `${cwd}:${process.env.PATH}` },
-      });
-      expect(result.stderr).toBe("");
-      expect(result.status, result.stdout).toBe(0);
-      const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+      const result = runWithGithub(cwd, { base: "v2026.6.1", target });
+      expectCleanSuccess(result);
+      const manifest = readManifest(cwd);
       expect(
         manifest.pullRequests.map((entry: { number: number }) => entry.number).toSorted(),
-      ).toEqual(reversals === 1 ? [10, 13] : [10, 11, 13]);
+      ).toEqual(
+        evidence === "missing-record"
+          ? [10, 11, 12, 13, 14]
+          : reversals === 1
+            ? [10, 13, 14]
+            : [10, 11, 13, 14],
+      );
+      if (evidence === "missing-record") {
+        expect(manifest.diagnostics[0]).toContain("uncertain work is retained");
+      }
       expect(manifest.pullRequests[0].thanks).toEqual(["contributor"]);
       expect(manifest.shippedBaselines).toEqual([
-        { ref: "v2026.6.1", count: 1, pullRequests: [12] },
+        {
+          ref: "v2026.6.1",
+          count: evidence === "missing-record" ? 0 : 1,
+          pullRequests: evidence === "missing-record" ? [] : [12],
+        },
       ]);
-      expect(
-        readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8").match(/\*\*PR #10\*\*/g),
-      ).toHaveLength(1);
+      const record = readFileSync(join(cwd, "CHANGELOG/records/2026.7.1.md"), "utf8");
+      const validate = (candidateRecord: string) =>
+        validateCandidateChangelogProvenance({
+          changelog: candidateRecord,
+          version: "2026.7.1",
+          tag: "v2026.7.1",
+          targetSha: target,
+          rootDir: cwd,
+        });
+      expect(record).toContain("Canonical main history: " + manifest.canonicalMain + ".");
+      git(cwd, ["commit", "--allow-empty", "-qm", "chore: moving main"]);
+      expect(validate(record).status).toBe("passed");
+      expect(() =>
+        validate(record.replace(/Canonical main history: .*/u, "Canonical main history: broken.")),
+      ).toThrow("Malformed canonical main history");
+      expect(() => validate(record.replace(/^Shipped baseline exclusions:.*$/mu, ""))).toThrow(
+        "not an ancestor",
+      );
+      if (evidence !== "missing-record") {
+        expect(() => validate(record.replace("(1 PRs: #12)", "(1 PRs: #14)"))).toThrow(
+          /absent from shipped baseline|both credits and excludes/u,
+        );
+        expect(() => validate(record.replace("(1 PRs: #12)", "(1 PRs: #99999)"))).toThrow(
+          "absent from shipped baseline",
+        );
+      }
+      expect(manifest.base).toBe("v2026.6.1");
+      expect(manifest.mergeBase).toBe(base);
+      expect(readReleaseEntry(cwd).match(/\*\*PR #10\*\*/g)).toHaveLength(1);
     },
   );
 
@@ -1316,9 +2511,8 @@ console.log(JSON.stringify({ data }));
       git(cwd, ["commit", "--allow-empty", "-qm", "chore: follow-up", "-m", scenario.other]);
     }
     const target = git(cwd, ["rev-parse", "HEAD"]);
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      cwd,
       `#!${process.execPath}\n
 const scenario = ${JSON.stringify(scenario)};
 const referenceNumber = ${referenceNumber};
@@ -1351,25 +2545,14 @@ for (const [, alias] of query.matchAll(/(n\\d+): repository/g)) {
 console.log(JSON.stringify({ data }));
 `,
     );
-    chmodSync(gh, 0o755);
-    const manifestPath = join(cwd, "manifest.json");
     splitChangelog({ rootDir: cwd });
-    const result = runVerifier(cwd, {
-      base,
-      target,
-      manifest: manifestPath,
-      env: { PATH: `${cwd}:${process.env.PATH}` },
-    });
+    const result = runWithGithub(cwd, { base, target });
     if (!scenario.accepted) {
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(
-        `GitHub could not resolve source references: #${referenceNumber}`,
-      );
+      expectFailure(result, `GitHub could not resolve source references: #${referenceNumber}`);
       return;
     }
-    expect(result.stderr).toBe("");
-    expect(result.status, result.stdout).toBe(0);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expectCleanSuccess(result);
+    const manifest = readManifest(cwd);
     expect(manifest.source.references).toBe(scenario.node ? 1 : 0);
     expect(manifest.pullRequests.map((entry: { number: number }) => entry.number)).toEqual(
       scenario.node === "PullRequest" ? [referenceNumber] : [],
@@ -1404,10 +2587,10 @@ console.log(JSON.stringify({ data }));
     "prose",
     "non-revert-subject",
   ])("proves explicit multi-commit reversal accounting: %s", (mode) => {
-    const cwd = tempDirs.make("openclaw-release-notes-multi-revert-");
-    git(cwd, ["init", "-q", "-b", "main"]);
-    const prose = createReleaseNotesFixtureLines().join("\n");
-    writeFileSync(join(cwd, "CHANGELOG.md"), prose);
+    const { cwd, changelog: prose } = prepareRepository(
+      "openclaw-release-notes-multi-revert-",
+      "main",
+    );
     writeFileSync(join(cwd, "alpha.txt"), "original\n");
     writeFileSync(join(cwd, "beta.bin"), Buffer.from([0, 255, 1]));
     const commit = (subject: string) => {
@@ -1495,9 +2678,8 @@ console.log(JSON.stringify({ data }));
     }
     const target = git(cwd, ["rev-parse", "HEAD"]);
     const associations = { [first]: 21, [second]: 22, ...(third ? { [third]: 23 } : {}) };
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      cwd,
       `#!${process.execPath}\n
 const associations = ${JSON.stringify(associations)};
 const query = process.argv.find((arg) => arg.startsWith("query="))?.slice(6) ?? "";
@@ -1512,12 +2694,15 @@ for (const [, alias, number] of query.matchAll(/(n\\d+): repository[\\s\\S]*?iss
 console.log(JSON.stringify({ data }));
 `,
     );
-    chmodSync(gh, 0o755);
     const privateTmp = join(cwd, "private-proof-tmp");
     mkdirSync(privateTmp);
     const index = join(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
     const originalIndex = readFileSync(index);
-    const originalObjects = git(cwd, ["count-objects", "-v"]);
+    const originalObjects = git(cwd, [
+      "cat-file",
+      "--batch-all-objects",
+      "--batch-check=%(objectname)",
+    ]);
     const hooks = join(cwd, "test-hooks");
     mkdirSync(hooks);
     const hook = join(hooks, "post-index-change");
@@ -1526,30 +2711,28 @@ console.log(JSON.stringify({ data }));
     git(cwd, ["config", "core.hooksPath", hooks]);
     git(cwd, ["config", "diff.external", hook]);
 
-    const manifestPath = join(cwd, "manifest.json");
     splitChangelog({ rootDir: cwd });
-    const result = runVerifier(cwd, {
+    const result = runWithGithub(cwd, {
       base,
       target,
-      manifest: manifestPath,
       extraArgs: ["--seed-ref", seed],
-      env: { TMPDIR: privateTmp, PATH: `${cwd}:${process.env.PATH}` },
+      env: { TMPDIR: privateTmp },
     });
     expect(readFileSync(index)).toEqual(originalIndex);
     expect(git(cwd, ["rev-parse", "HEAD"])).toBe(target);
-    expect(git(cwd, ["count-objects", "-v"])).toBe(originalObjects);
+    expect(git(cwd, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"])).toBe(
+      originalObjects,
+    );
     expect(readdirSync(privateTmp)).toEqual([]);
     expect(readdirSync(cwd)).not.toContain("hook-fired");
     if (
       ["extra-change", "partial", "unknown-target", "nonancestor", "merge-target"].includes(mode)
     ) {
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("could not verify explicit multi-commit revert");
+      expectFailure(result, "could not verify explicit multi-commit revert");
       return;
     }
-    expect(result.stderr).toBe("");
-    expect(result.status, result.stdout).toBe(0);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expectCleanSuccess(result);
+    const manifest = readManifest(cwd);
     const removed = [
       "exact",
       "before-base",
@@ -1570,22 +2753,18 @@ console.log(JSON.stringify({ data }));
     "reachable-body",
     "explicit-seed",
     "canonical-carrier",
+    "large-history-carrier",
     "backport-carrier",
     "provenance-carrier",
     "unresolved-body",
   ])("bounds contribution membership to the frozen source graph: %s", (mode) => {
-    const cwd = tempDirs.make("openclaw-release-notes-membership-");
-    git(cwd, ["init", "-q", "-b", "release"]);
-    const prose = createReleaseNotesFixtureLines().join("\n");
-    writeFileSync(join(cwd, "CHANGELOG.md"), prose);
+    const { cwd, changelog: prose } = prepareRepository(
+      "openclaw-release-notes-membership-",
+      "release",
+    );
     const commitAt = (message: string, day: number) => {
-      git(cwd, ["add", "."]);
       const date = `2026-07-0${day}T12:00:00Z`;
-      git(cwd, ["commit", "--allow-empty", "-qm", message], {
-        GIT_AUTHOR_DATE: date,
-        GIT_COMMITTER_DATE: date,
-      });
-      return git(cwd, ["rev-parse", "HEAD"]);
+      return commitAll(cwd, message, { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date });
     };
     const base = commitAt("chore: baseline", 1);
     writeFileSync(join(cwd, "support.txt"), "independent supporting repair\n");
@@ -1594,6 +2773,11 @@ console.log(JSON.stringify({ data }));
       2,
     );
     git(cwd, ["checkout", "-qb", "later-main"]);
+    if (mode === "large-history-carrier") {
+      const message = join(cwd, ".git", "large-message");
+      writeFileSync(message, "chore: unrelated history\n\n" + "é".repeat(33 * 1024 * 1024));
+      git(cwd, ["commit", "--allow-empty", "-q", "-F", message]);
+    }
     writeFileSync(join(cwd, "performance.txt"), "performance implementation\n");
     const future = commitAt("chore: performance work (#22)", 3);
     git(cwd, ["checkout", "-q", "release"]);
@@ -1604,7 +2788,7 @@ console.log(JSON.stringify({ data }));
     } else if (mode.endsWith("-carrier")) {
       main = future;
       commitAt("chore: release preparation", 4);
-      if (mode === "canonical-carrier") {
+      if (mode === "canonical-carrier" || mode === "large-history-carrier") {
         git(cwd, ["cherry-pick", "-x", future], { GIT_COMMITTER_DATE: "2026-07-05T12:00:00Z" });
         carrier = git(cwd, ["rev-parse", "HEAD"]);
       } else {
@@ -1641,9 +2825,8 @@ console.log(JSON.stringify({ data }));
         `${prose}\n### Complete contribution record\n\nThis audited record covers the complete ${base}..${target} history: 2 in-range PRs + 0 retained seed-only PRs = 2 unique PRs.\n\n#### Pull requests\n\n- **PR #21** chore: supporting repair.\n- **PR #22** chore: performance work.\n`,
       );
     }
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      cwd,
       `#!${process.execPath}\n
 const mode = ${JSON.stringify(mode)};
 const source = ${JSON.stringify(source)};
@@ -1662,36 +2845,29 @@ for (const [, alias, rawNumber] of query.matchAll(/(n\\d+): repository[\\s\\S]*?
 console.log(JSON.stringify({ data }));
 `,
     );
-    chmodSync(gh, 0o755);
-    const manifestPath = join(cwd, "manifest.json");
     splitChangelog({ rootDir: cwd });
     const run = (write: boolean) =>
-      runVerifier(cwd, {
+      runWithGithub(cwd, {
         base,
         target,
         mainRef: main,
-        manifest: manifestPath,
         write,
         extraArgs: [
           ...(seed ? ["--seed-ref", seed] : []),
           ...(mode === "provenance-carrier" ? ["--release-provenance", `${carrier} -> #22`] : []),
         ],
-        env: { PATH: `${cwd}:${process.env.PATH}` },
       });
     if (mode === "stale-row") {
       const stale = run(false);
-      expect(stale.status).not.toBe(0);
-      expect(stale.stderr).toContain("outside");
+      expectFailure(stale, "outside");
     }
     const result = run(true);
     if (mode === "unresolved-body") {
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain("could not resolve source references: #22");
+      expectFailure(result, "could not resolve source references: #22");
       return;
     }
-    expect(result.stderr).toBe("");
-    expect(result.status, result.stdout).toBe(0);
-    const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+    expectCleanSuccess(result);
+    const manifest = readManifest(cwd);
     const included = mode === "reachable-body" || mode.endsWith("-carrier") || Boolean(seed);
     expect(
       manifest.pullRequests.map((entry: { number: number }) => entry.number).toSorted(),
@@ -1700,17 +2876,82 @@ console.log(JSON.stringify({ data }));
     expect(manifest.source.retainedSeedOnlyPullRequests).toBe(seed ? 1 : 0);
     expect(manifest.source.references).toBe(2);
     if (mode === "body-only") {
-      const generated = readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8");
+      const generated = readReleaseEntry(cwd);
       writeReleaseChangelog({
         rootDir: cwd,
         version: "2026.7.1",
         section: generated.replace("**PR #21**", "**PR #21** Related #22."),
       });
       const verified = run(false);
-      expect(verified.stderr).toBe("");
-      expect(verified.status, verified.stdout).toBe(0);
+      expectCleanSuccess(verified);
     }
   });
+
+  it("collects canonical main history exceeding the old 16 MiB command buffer", () => {
+    const { cwd, base } = seedRepository("openclaw-release-large-main-", "main");
+    const message = join(cwd, ".git", "large-message");
+    writeFileSync(
+      message,
+      "docs: long canonical history\n\n" + "history detail\n".repeat(1_200_000),
+    );
+    git(cwd, ["commit", "--allow-empty", "-q", "-F", message]);
+    const mainRef = git(cwd, ["rev-parse", "HEAD"]);
+    splitChangelog({ rootDir: cwd });
+    const manifest = join(cwd, "manifest.json");
+    const result = runVerifier(cwd, { base, target: base, mainRef, manifest });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).errors).toEqual([]);
+    expect(readManifest(cwd).source.directCommits).toBe(0);
+  });
+
+  it.each(["missing", "mixed", "wrong-path", "non-null", "auth-diagnostic"])(
+    "preserves optional missing-user semantics at the CLI boundary: %s",
+    (mode) => {
+      const { cwd, base } = seedRepository("openclaw-release-optional-user-", "main");
+      const target = commitAll(
+        cwd,
+        "chore: source\n\nCo-authored-by: Former <123+former-user@users.noreply.github.com>\nCo-authored-by: Former Again <234+former-again@users.noreply.github.com>\nCo-authored-by: Verified <456+verified-user@users.noreply.github.com>",
+      );
+      installGithubCli(
+        cwd,
+        `#!${process.execPath}
+const query = process.argv.find(arg => arg.startsWith("query="))?.slice(6) ?? "";
+const mode = ${JSON.stringify(mode)};
+const data = {}, errors = [];
+for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) data[alias] = { object: { associatedPullRequests: { nodes: [], pageInfo: { hasNextPage: false } }, author: { user: { login: "steipete" } } } };
+for (const [, alias, login] of query.matchAll(/(u\\d+): user\\(login: "([^"]+)"\\)/g)) {
+  const missing = login === "former-user" || login === "former-again";
+  data[alias] = missing && mode !== "non-null" ? null : { __typename: "User", login };
+  if (missing) errors.push({ type: "NOT_FOUND", path: mode === "wrong-path" ? [alias, "login"] : [alias], message: "Could not resolve to a User with the login of '" + login + "'." });
+}
+if (errors.length && mode === "mixed") errors.push({ type: "FORBIDDEN", path: ["unrelated"], message: "Resource not accessible" });
+console.log(JSON.stringify({ data, ...(errors.length ? { errors } : {}) }));
+if (errors.length) {
+  console.error("gh: " + errors.map(error => error.message).join("\\n"));
+  if (mode === "auth-diagnostic") console.error("gh: Bad credentials (HTTP 401)");
+  process.exitCode = 1;
+}
+`,
+      );
+      splitChangelog({ rootDir: cwd });
+      const before = readReleaseEntry(cwd);
+      const result = runWithGithub(cwd, { base, target });
+      if (mode !== "missing") {
+        expectFailure(
+          result,
+          mode === "auth-diagnostic" ? "Bad credentials (HTTP 401)" : "GitHub GraphQL errors",
+        );
+        expect(readReleaseEntry(cwd)).toBe(before);
+      } else {
+        expect(result.status, result.stderr).toBe(0);
+        const output = readFileSync(join(cwd, "manifest.json"), "utf8");
+        expect(output).toContain("verified-user");
+        expect(output).not.toContain('"former-user"');
+        expect(output).not.toContain('"former-again"');
+        expect(JSON.parse(result.stdout).errors).toEqual([]);
+      }
+    },
+  );
 
   it.each([
     { mode: "recover", attempts: 2, error: undefined, waits: [500] },
@@ -1721,9 +2962,8 @@ console.log(JSON.stringify({ data }));
   ])("handles GraphQL transport failure at the CLI boundary: $mode", (scenario) => {
     const { cwd, base, changelog } = seedRepository("openclaw-release-notes-transport-", "main");
     const target = commitAll(cwd, "chore: source contribution");
-    const gh = join(cwd, "gh");
-    writeFileSync(
-      gh,
+    installGithubCli(
+      cwd,
       `#!${process.execPath}\n
 const fs = require("node:fs");
 const mode = ${JSON.stringify(scenario.mode)};
@@ -1759,7 +2999,6 @@ for (const [, alias] of query.matchAll(/(c\\d+): repository/g)) {
 console.log(JSON.stringify({ data }));
 `,
     );
-    chmodSync(gh, 0o755);
     const waitsPath = join(cwd, "waits.jsonl");
     const preload = join(cwd, "record-waits.mjs");
     writeFileSync(waitsPath, "");
@@ -1773,29 +3012,17 @@ Atomics.wait = function (...args) {
 };
 `,
     );
-    const manifestPath = join(cwd, "manifest.json");
     splitChangelog({ rootDir: cwd });
-    const result = runVerifier(cwd, {
-      base,
-      target,
-      manifest: manifestPath,
-      preload,
-      env: { PATH: `${cwd}:${process.env.PATH}` },
-    });
+    const result = runWithGithub(cwd, { base, target, preload });
     const requests = JSON.parse(readFileSync(join(cwd, "request-state.json"), "utf8"));
     expect(requests.attempts, result.stderr).toBe(scenario.attempts);
     if (scenario.error) {
-      expect(result.status).not.toBe(0);
-      expect(result.stderr).toContain(scenario.error);
-      expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toBe(
-        changelog.slice(changelog.indexOf("## 2026.7.1")),
-      );
+      expectFailure(result, scenario.error);
+      expect(readReleaseEntry(cwd)).toBe(changelog.slice(changelog.indexOf("## 2026.7.1")));
     } else {
       expect(result.status, result.stderr).toBe(0);
-      expect(JSON.parse(readFileSync(manifestPath, "utf8")).source.directCommits).toBe(1);
-      expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toContain(
-        "### Complete contribution record",
-      );
+      expect(readManifest(cwd).source.directCommits).toBe(1);
+      expect(readReleaseEntry(cwd)).toContain("### Complete contribution record");
     }
     const waits = readFileSync(waitsPath, "utf8")
       .split("\n")
@@ -1847,11 +3074,15 @@ Atomics.wait = function (...args) {
         );
         return;
       }
-      expect(result.stderr).toBe("");
+      if (mode === "release-only base") {
+        expect(result.stderr).toContain("Explicit non-release base");
+      } else {
+        expect(result.stderr).toBe("");
+      }
       expect(result.status).toBe(0);
       if (mode === "symbolic target") {
         expect(JSON.parse(result.stdout).target).toBe(root);
-        expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toContain(
+        expect(readReleaseEntry(cwd)).toContain(
           `This audited record covers the complete HEAD..${root} history:`,
         );
       }
@@ -1885,8 +3116,6 @@ Atomics.wait = function (...args) {
       },
     });
     expect(readFileSync(join(cwd, "CHANGELOG.md"), "utf8")).toBe(index);
-    expect(readFileSync(join(cwd, "CHANGELOG/2026.7.1.md"), "utf8")).toBe(
-      changelog.slice(changelog.indexOf("## 2026.7.1")),
-    );
+    expect(readReleaseEntry(cwd)).toBe(changelog.slice(changelog.indexOf("## 2026.7.1")));
   });
 });

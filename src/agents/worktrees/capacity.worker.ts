@@ -15,13 +15,12 @@ import {
   WORKTREE_CREATE_LEASE_SCOPE,
   WORKTREE_MUTATION_LEASE_SCOPE,
   WORKTREE_CAPACITY_RESERVATION_SCOPE,
+  worktreeDiskReserve,
   type WorktreeCapacityRequest,
   type WorktreeCapacityResult,
   type WorktreeCapacityWorkerInput,
 } from "./capacity-contract.js";
 import { assertWorktreeRegistryPredicates } from "./registry-run-end.worker.js";
-
-const GiB = 1024 ** 3;
 
 type WorktreeVolumeReservation = { device: string; bytes: number; reserve: number };
 
@@ -79,19 +78,19 @@ function measureVolumes(demands: readonly { path: string; bytes: number }[]) {
   return volumes;
 }
 
-/** The writer transaction samples disk and accounts for every retained operation before admitting writes. */
 function reserveWorktreeCapacityInDatabase(
   db: EngineConnection,
   input: WorktreeCapacityRequest,
 ): WorktreeCapacityResult {
   const { key, owner, demands, purpose, snapshot } = input;
+  const reserve = worktreeDiskReserve(snapshot);
   const volumes = measureVolumes(demands);
   const k = getNodeSqliteKysely<Pick<DB, "state_leases">>(db);
   const rows = executeSqliteQuerySync(
     db,
     k
       .selectFrom("state_leases")
-      .select(["lease_key", "owner", "heartbeat_at", "payload_json"])
+      .select(["lease_key", "owner", "payload_json"])
       .where("scope", "=", WORKTREE_CAPACITY_RESERVATION_SCOPE),
   ).rows;
   const pending = new Map<string, { bytes: number; reserve: number; key: string }>();
@@ -103,10 +102,7 @@ function reserveWorktreeCapacityInDatabase(
     const isOwn = row.lease_key === key && row.owner === key;
     if (
       !isOwn &&
-      readStateLeaseProcessOwnerStatus(
-        parseStateLeaseProcessOwner(row.payload_json),
-        row.heartbeat_at ?? undefined,
-      ) === "dead"
+      readStateLeaseProcessOwnerStatus(parseStateLeaseProcessOwner(row.payload_json)) === "dead"
     ) {
       executeSqliteQuerySync(
         db,
@@ -130,6 +126,9 @@ function reserveWorktreeCapacityInDatabase(
       continue;
     }
     for (const reservation of reservations) {
+      if (reservation.bytes === 0 && reservation.reserve <= reserve) {
+        continue;
+      }
       const previous = pending.get(reservation.device);
       pending.set(reservation.device, {
         bytes: (previous?.bytes ?? 0) + reservation.bytes,
@@ -138,7 +137,6 @@ function reserveWorktreeCapacityInDatabase(
       });
     }
   }
-  const reserve = snapshot ? 128 * 1024 ** 2 : 4 * GiB;
   const reservations: WorktreeVolumeReservation[] = [];
   for (const [device, volume] of volumes) {
     const other = pending.get(String(device));
@@ -146,8 +144,6 @@ function reserveWorktreeCapacityInDatabase(
     if (!Number.isSafeInteger(Math.ceil(required)) || volume.available < required) {
       if (own) {
         const { payload, reservations: previous } = own;
-        // A smaller request settles preceding native writes even when peers prevent new admission.
-        // Keeping their completed byte debt would make concurrent postchecks refuse one another.
         const settled = previous.map((reservation) => ({
           ...reservation,
           bytes: Math.min(
@@ -196,7 +192,7 @@ function reserveWorktreeCapacityInDatabase(
             payload_json: JSON.stringify({ owner, worktreeCapacity: reservations }),
             updated_at: now,
           })
-          .where("owner", "=", key),
+          .where("state_leases.owner", "=", key),
       ),
   );
   if (admission.numAffectedRows !== 1n) {

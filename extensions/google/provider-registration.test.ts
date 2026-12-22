@@ -1,4 +1,6 @@
 import type { Model } from "openclaw/plugin-sdk/llm";
+import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import * as ssrfRuntime from "openclaw/plugin-sdk/ssrf-runtime";
 import { assert, describe, expect, it, vi } from "vitest";
 import { buildGoogleStaticCatalogProvider } from "./provider-catalog.js";
 import { buildGoogleProvider } from "./provider-registration.js";
@@ -53,6 +55,7 @@ function normalizeVideo(overrides: Partial<Model>) {
 
 describe("buildGoogleProvider createStreamFn", () => {
   it("keeps transport unloaded through registration and selection until the first stream", async () => {
+    expect(provider.supportsSystemPromptCacheBoundary).toBe(true);
     const vertex = createStream();
     const generativeAi = createStream({
       provider: "google",
@@ -116,6 +119,49 @@ describe("buildGoogleProvider createStreamFn", () => {
     expect(normalized?.input).toEqual(["text", "image"]);
   });
 
+  it("publishes every listed model id, including hidden non-chat rows", async () => {
+    clearLiveCatalogCacheForTests();
+    const row = (id: string, methods: string[]) => ({
+      name: `models/${id}`,
+      inputTokenLimit: 1_048_576,
+      outputTokenLimit: 65_536,
+      supportedGenerationMethods: methods,
+    });
+    const fetchGuard = vi
+      .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+      .mockImplementation(async ({ url }) => ({
+        response: Response.json({
+          models: [
+            row("gemini-3.8-flash", ["generateContent"]),
+            row("gemini-embedding-001", ["embedContent"]),
+          ],
+        }),
+        finalUrl: url,
+        release: async () => undefined,
+      }));
+    try {
+      const result = await provider.catalog?.run({
+        providerIds: ["google"],
+        config: {},
+        env: {},
+        resolveProviderApiKey: () => ({ apiKey: "fixture-google-key", profileId: "google:key" }),
+        resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
+      } as never);
+      assert(result && "providers" in result);
+      expect(result.providers.google?.models.map(({ id }) => id)).toEqual(["gemini-3.8-flash"]);
+      expect(result.outcomes).toEqual([
+        {
+          provider: "google",
+          profileId: "google:key",
+          status: "ready",
+          listedModelIds: ["gemini-3.8-flash", "gemini-embedding-001"],
+        },
+      ]);
+    } finally {
+      fetchGuard.mockRestore();
+    }
+  });
+
   it("does not resolve AI Studio credentials for Vertex-only catalog scope", async () => {
     const resolveProviderApiKey = vi.fn();
 
@@ -149,8 +195,6 @@ describe("Google catalog transport defaults", () => {
       { baseUrl, scope: "model-endpoint", api: undefined },
       ...apis.flatMap((api) =>
         ["provider", "model"]
-          // Catalog routes admit a provider-wide API that matches the catalog row;
-          // AI Studio selects Interactions per model (or by the Flash default).
           .filter(
             (scope) =>
               !(scope === "provider" && api === "google-interactions" && baseUrl === endpoints[0]),
@@ -176,8 +220,6 @@ describe("Google catalog transport defaults", () => {
           ? [{ ...flash, api, baseUrl, id: "gemini-3.8-flash" }]
           : [],
     };
-    // Core overrides already applied the effective endpoint; the catalog row
-    // carries no API, so the provider hook alone decides the transport.
     const resolved = provider.normalizeResolvedModel?.({
       provider: "google",
       modelId: catalogModel.id,
@@ -190,4 +232,68 @@ describe("Google catalog transport defaults", () => {
       api: api ?? (baseUrl === endpoints[0] ? "google-interactions" : "google-generative-ai"),
     });
   });
+
+  it.each([
+    ["gemini-4-argon", "google-interactions"],
+    ["gemini-helium", "google-interactions"],
+    ["gemini-3.1-pro-preview", "google-interactions"],
+    ["gemma-4-26b-a4b-it", "google-generative-ai"],
+  ] as const)("defaults %s on AI Studio to %s", (modelId, api) => {
+    const resolved = provider.normalizeResolvedModel?.({
+      provider: "google",
+      modelId,
+      model: { ...catalogModel, id: modelId, baseUrl: endpoints[0] },
+      config: {},
+    });
+    expect(resolved?.api).toBe(api);
+  });
+
+  it.each([
+    ["google-generative-ai", endpoints[0], "preferred"],
+    ["google-interactions", endpoints[0], "preferred"],
+    ["google-generative-ai", endpoints[1], undefined],
+    ["google-interactions", endpoints[1], undefined],
+    ["openai-responses", endpoints[0], undefined],
+  ] as const)("defaults the known model preference only on %s at %s", (api, baseUrl, expected) => {
+    const resolved = provider.normalizeResolvedModel?.({
+      provider: "google",
+      modelId: "gemini-4-neon",
+      model: model({ provider: "google", id: "gemini-4-neon", api, baseUrl }),
+      config: {},
+    });
+    expect(resolved?.compat?.codeMode).toBe(expected);
+  });
+
+  it.each([undefined, "capable"] as const)(
+    "retains live compat while defaulting a missing preference (%s)",
+    (codeMode) => {
+      const resolved = provider.normalizeResolvedModel?.({
+        provider: "google",
+        modelId: "gemini-4-neon",
+        model: {
+          ...model({
+            provider: "google",
+            id: "gemini-4-neon",
+            api: "google-interactions",
+            baseUrl: endpoints[0],
+          }),
+          compat: { supportsTemperature: false, ...(codeMode ? { codeMode } : {}) },
+        },
+        config: {},
+      });
+      expect(resolved?.compat).toEqual({
+        supportsTemperature: false,
+        codeMode: codeMode ?? "preferred",
+      });
+    },
+  );
+});
+
+it("names the base model and thinking setting for a thinking-level model id", () => {
+  const hint = (modelId: string) =>
+    provider.buildUnknownModelHint?.({ provider: "google", modelId, env: {} });
+  expect(hint("gemini-4-neon-medium")).toBe(
+    "Thinking level is a separate setting, not part of the model id. Use google/gemini-4-neon and set thinking to medium (for example `/think medium`).",
+  );
+  expect(hint("gemini-4-neon")).toBeUndefined();
 });

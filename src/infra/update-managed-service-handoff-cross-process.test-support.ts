@@ -20,7 +20,6 @@ export function useHandoffFixtureReceipts() {
   return {
     clientSource: () => fixtureReceiptClientSource(receipts.endpoint),
     async startedBeforeSettlement(markerPath: string, operation: PromiseLike<unknown>) {
-      // The fixture publishes its durable marker before the out-of-band receipt.
       const settled = Promise.resolve(operation).then(async () => {
         const started = await fs.readFile(markerPath, "utf8").catch((error: unknown) => {
           if (hasErrnoCode(error, "ENOENT")) {
@@ -38,7 +37,6 @@ export function useHandoffFixtureReceipts() {
 }
 
 export async function waitForOrphanExit(pid: number, signal: AbortSignal): Promise<void> {
-  // The killed helper cannot join its surviving updater; no ChildProcess handle remains.
   while (isPidAlive(pid)) {
     try {
       await withinTest(

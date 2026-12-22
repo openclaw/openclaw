@@ -4,7 +4,6 @@ import { createChangedCheckPlan } from "../../scripts/check-changed.mts";
 
 it.each([
   "extensions/workboard/browser/i18n/locales/en.ts",
-  "extensions/workboard/browser/i18n/locales/translated.json",
   "extensions/workboard/browser/workboard-page.ts",
   "extensions/workboard/package.json",
   "extensions/x/src/control-ui.ts",
@@ -15,6 +14,15 @@ it.each([
   const { commands } = createChangedCheckPlan(detectChangedLanes([file]), {
     env: { PATH: "/usr/bin" },
     base: "HEAD",
+    lintOnly: true,
   });
+  expect(commands).toContainEqual(expect.objectContaining({ args: ["lint:ui:i18n"] }));
+});
+
+it("includes plugin catalog verification in a full changed-check plan", () => {
+  const { commands } = createChangedCheckPlan(
+    detectChangedLanes(["extensions/workboard/browser/i18n/locales/translated.json"]),
+    { env: { PATH: "/usr/bin" }, base: "HEAD" },
+  );
   expect(commands).toContainEqual(expect.objectContaining({ args: ["lint:ui:i18n"] }));
 });

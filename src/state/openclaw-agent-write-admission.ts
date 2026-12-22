@@ -1,12 +1,22 @@
 import { channel } from "node:diagnostics_channel";
+import { stat } from "node:fs/promises";
 import { performance } from "node:perf_hooks";
 import { isMainThread, threadId } from "node:worker_threads";
-import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
-import { getSqliteDatabaseAdmissionIdentityForPath } from "../infra/sqlite-database-admission.js";
+import {
+  canShareSqliteDatabaseAdmissions,
+  getSqliteDatabaseAdmissionIdentityForPath,
+  hasSqliteDatabaseSchemaAdmissionForIdentity,
+  getSqliteDatabaseAdmissionSourceForPath,
+  prepareSqliteDatabaseAdmissionAsync,
+  retainSqliteDatabaseAdmissionForPath,
+} from "../infra/sqlite-database-admission.js";
 import {
   assertExistingDatabaseIdentity,
+  assertDatabaseFileIdentity,
+  readDatabasePathIdentity,
   readDatabasePathIdentitySync,
+  resolveDatabasePathKeyAsync,
   type DatabasePathIdentity,
 } from "../infra/sqlite-worker-identity.js";
 import {
@@ -14,8 +24,13 @@ import {
   type SqliteWorkerReservationObservation,
 } from "../infra/worker-request-diagnostics.js";
 import { getChildLogger } from "../logging/logger.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import { runStoreWriterAcquisitions } from "../shared/store-writer-acquisitions.js";
-import { isActiveStoreWriter, runQueuedStoreWrite } from "../shared/store-writer-queue.js";
+import {
+  isActiveStoreWriter,
+  runQueuedStoreWrite,
+  waitForStoreWriterDrain,
+} from "../shared/store-writer-queue.js";
 import { shortenHomePath } from "../utils.js";
 import type { OpenClawAgentDatabaseOptions } from "./openclaw-agent-db-contract.js";
 import { resolveOpenClawAgentSqlitePath } from "./openclaw-agent-db.paths.js";
@@ -30,9 +45,62 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
   blockingWorker?: SqliteWorkerReservationObservation;
 };
 
+const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
+
+export type AgentBackgroundWriteBudget = { deferredMs: number };
+
+function acquireAgentDatabaseWriter<T, Prepared>(
+  prepared: Prepared | undefined,
+  prepare: () => Promise<Prepared>,
+  reserve: (prepared: Prepared) => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T> {
+  const predecessor = admission.acquisition;
+  if (prepared !== undefined && !predecessor) {
+    signal?.throwIfAborted();
+    return reserve(prepared);
+  }
+  const acquired = createDeferredCore();
+  admission.acquisition = acquired.promise;
+  const pending = (async () => {
+    try {
+      if (predecessor) {
+        await predecessor;
+      }
+      signal?.throwIfAborted();
+      const selected = prepared ?? (await prepare());
+      return { operation: reserve(selected) };
+    } finally {
+      if (admission.acquisition === acquired.promise) {
+        delete admission.acquisition;
+      }
+      acquired.resolve();
+    }
+  })();
+  return pending.then(({ operation }) => operation);
+}
+
+function currentHolder(storePath: string) {
+  return admission.queues.get(storePath)?.holders?.at(-1)?.timing;
+}
+
+export function hasActiveOpenClawAgentWriteReservation(
+  options: OpenClawAgentDatabaseOptions,
+): boolean {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  const canonicalPath = getSqliteDatabaseAdmissionSourceForPath(pathname)?.canonicalPath;
+  return (
+    admission.acquisition !== undefined ||
+    admission.queues.has(pathname) ||
+    (canonicalPath !== undefined && admission.queues.has(canonicalPath))
+  );
+}
+
 function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
-  const holder = admission.queues.get(storePath)?.holder;
-  // Retain only attribution, not the holder's timing or its own blocking chain.
+  const holder = currentHolder(storePath);
+  if (!holder || observed.holderAtEnqueue) {
+    return;
+  }
   observed.blockingOperation = holder?.operation;
   observed.blockingCaller = holder?.caller;
   observed.blockingWorker = holder?.worker;
@@ -71,8 +139,6 @@ function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
-  // Supplied timing belongs to the session-write diagnostic owner, or to an
-  // enclosing observer here. Neither route should emit a second holder warning.
   if (timing) {
     return run(observed);
   }
@@ -125,9 +191,7 @@ function observeWriteAdmission<T>(
         fields,
         "slow agent database reservation",
       );
-    } catch {
-      // Diagnostics must not replace the settled result or its original failure.
-    }
+    } catch {}
   };
   return run(observed).then(
     (value) => {
@@ -161,7 +225,38 @@ export function runOpenClawAgentWriteAdmission<T>(
   );
 }
 
-/** A captured physical actor needs no logical agent or ambient path resolution. */
+export function runOpenClawAgentPreparedWriteAdmission<
+  Source extends { options: OpenClawAgentDatabaseOptions; identity: DatabasePathIdentity },
+  T,
+>(
+  prepare: () => Promise<Source>,
+  run: (
+    source: Source,
+    identity: DatabasePathIdentity,
+    assertCurrent: () => void,
+  ) => Promise<T> | T,
+  reentrant = false,
+  request?: { signal?: AbortSignal; caller?: DirectReservationCaller },
+): Promise<T> {
+  return acquireAgentDatabaseWriter(
+    undefined,
+    prepare,
+    (source) =>
+      runAgentDatabasePathWriteAdmission(
+        resolveOpenClawAgentSqlitePath(source.options),
+        (identity, assertCurrent) => run(source, identity, assertCurrent),
+        reentrant,
+        undefined,
+        request?.signal,
+        request?.caller,
+        undefined,
+        true,
+        source.identity,
+      ),
+    request?.signal,
+  );
+}
+
 export function runOpenClawAgentPathWriteAdmission<T>(
   pathname: string,
   run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
@@ -171,77 +266,208 @@ export function runOpenClawAgentPathWriteAdmission<T>(
   caller?: DirectReservationCaller,
   concurrentBoardReads?: "transcript-only",
 ): Promise<T> {
-  const identity = readDatabasePathIdentitySync(pathname);
-  const storePath = identity.canonicalPath;
-  const assertCurrent = () => {
-    if (identity.key.startsWith("file:")) {
-      try {
-        assertExistingDatabaseIdentity(pathname, identity.key, identity.birthtime);
-      } catch (cause) {
-        throw new Error("Agent database target changed before write admission", { cause });
-      }
-    } else if (readDatabasePathIdentitySync(pathname).canonicalPath !== storePath) {
-      throw new Error("Agent database target changed before write admission");
-    }
-  };
-  return observeWriteAdmission(
-    "direct",
+  return runAgentDatabasePathWriteAdmission(
+    pathname,
+    run,
+    reentrant,
     timing,
-    (observed) => {
-      observeBlockingWriter(storePath, observed);
-      // Cold tasks may need a host write before releasing their admission turn.
-      return runWithSqliteDatabaseAdmissionTurn(
-        [pathname],
-        () =>
-          runQueuedStoreWrite({
-            queues: admission.queues,
-            storePath,
-            label: "agent database write admission",
-            keys: concurrentBoardReads ? ["transcript"] : undefined,
-            // Worker callbacks inherit their parent's async context, but not its native
-            // writer lock. Their foreground writes must queue, never reenter that owner.
-            reentrant: reentrant && !admission.queues.get(storePath)?.holder?.worker,
-            fn: async () => {
-              assertCurrent();
-              const queue = admission.queues.get(storePath)!;
-              const previousHolder = queue.holder;
-              queue.holder = observed;
-              try {
-                return await run(identity, assertCurrent);
-              } finally {
-                queue.holder = previousHolder;
-              }
-            },
-            timing: observed,
-            signal,
-          }),
-        [],
-        signal,
-      );
-    },
+    signal,
     caller,
+    concurrentBoardReads,
   );
 }
 
-/** Reserve a native write permit without admitting inherited foreground callbacks. */
+async function runAgentDatabasePathWriteAdmission<T>(
+  pathname: string,
+  run: (identity: DatabasePathIdentity, assertCurrent: () => void) => Promise<T> | T,
+  reentrant = false,
+  timing?: AgentDatabaseWriteTiming,
+  signal?: AbortSignal,
+  caller?: DirectReservationCaller,
+  concurrentBoardReads?: "transcript-only",
+  worker = false,
+  preparedIdentity?: DatabasePathIdentity,
+): Promise<T> {
+  const sharedWorker = worker && canShareSqliteDatabaseAdmissions();
+  const admitted = getSqliteDatabaseAdmissionIdentityForPath(pathname);
+  let retained =
+    canShareSqliteDatabaseAdmissions() &&
+    admitted &&
+    hasSqliteDatabaseSchemaAdmissionForIdentity(admitted)
+      ? retainSqliteDatabaseAdmissionForPath(pathname)
+      : undefined;
+  const reserve = (identity: DatabasePathIdentity, observed: ReservationTiming) => {
+    const storePath = identity.canonicalPath;
+    let currentIdentity = identity;
+    const assertCurrent = () => {
+      signal?.throwIfAborted();
+      if (retained) {
+        if (!retained.isCurrent()) {
+          throw new Error("Agent database target changed before write admission");
+        }
+      } else if (!sharedWorker && identity.key.startsWith("file:")) {
+        try {
+          assertExistingDatabaseIdentity(pathname, identity.key, identity.birthtime);
+        } catch (cause) {
+          throw new Error("Agent database target changed before write admission", { cause });
+        }
+      } else if (
+        !sharedWorker &&
+        readDatabasePathIdentitySync(pathname).canonicalPath !== storePath
+      ) {
+        throw new Error("Agent database target changed before write admission");
+      }
+    };
+    observeBlockingWriter(storePath, observed);
+    return runWithSqliteDatabaseAdmissionTurn(
+      [pathname],
+      () =>
+        runQueuedStoreWrite({
+          queues: admission.queues,
+          storePath,
+          label: "agent database write admission",
+          keys: concurrentBoardReads ? ["transcript"] : undefined,
+          reentrant: reentrant && !currentHolder(storePath)?.worker,
+          fn: async () => {
+            const queue = admission.queues.get(storePath)!;
+            const holders = (queue.holders ??= []);
+            const holder = { timing: observed };
+            holders.push(holder);
+            try {
+              if (worker && !retained) {
+                if (identity.key.startsWith("file:")) {
+                  try {
+                    assertDatabaseFileIdentity(await stat(pathname, { bigint: true }), identity);
+                  } catch (cause) {
+                    throw new Error("Agent database target changed before write admission", {
+                      cause,
+                    });
+                  }
+                } else {
+                  currentIdentity = await readDatabasePathIdentity(pathname);
+                  if (currentIdentity.canonicalPath !== storePath) {
+                    throw new Error("Agent database target changed before write admission");
+                  }
+                }
+                if (sharedWorker) {
+                  const prepared = await prepareSqliteDatabaseAdmissionAsync({
+                    location: pathname,
+                    identity: currentIdentity,
+                    expectedIdentity: identity.key.startsWith("file:") ? identity : undefined,
+                    assertCurrent: () => signal?.throwIfAborted(),
+                  });
+                  if (!prepared || prepared.canonicalPath !== storePath) {
+                    throw new Error("Agent database target changed before write admission");
+                  }
+                  currentIdentity = prepared;
+                  if (prepared.key.startsWith("file:")) {
+                    const source = getSqliteDatabaseAdmissionSourceForPath(pathname);
+                    if (
+                      !source ||
+                      source.identity.key !== prepared.key ||
+                      source.identity.birthtime !== prepared.birthtime
+                    ) {
+                      throw new Error("Agent database target changed before write admission");
+                    }
+                    retained = retainSqliteDatabaseAdmissionForPath(pathname);
+                  }
+                }
+              }
+              signal?.throwIfAborted();
+              if (!worker || retained) {
+                assertCurrent();
+              }
+              return await run(currentIdentity, assertCurrent);
+            } finally {
+              if (holders.at(-1) === holder) {
+                holders.pop();
+              } else {
+                holders.splice(holders.indexOf(holder), 1);
+              }
+            }
+          },
+          timing: observed,
+          signal,
+        }),
+      [],
+      signal,
+      retained ? undefined : { readIdentities: new Map([[pathname, identity]]) },
+    );
+  };
+  try {
+    if (
+      preparedIdentity?.key.startsWith("file:") &&
+      retained &&
+      (retained.identity.key !== preparedIdentity.key ||
+        retained.identity.birthtime !== preparedIdentity.birthtime)
+    ) {
+      throw new Error("Agent database target changed before write admission");
+    }
+    return await observeWriteAdmission(
+      "direct",
+      timing,
+      (observed) => {
+        observeBlockingWriter(pathname, observed);
+        const reentrantIdentity =
+          reentrant &&
+          retained &&
+          !currentHolder(retained.identity.canonicalPath)?.worker &&
+          isActiveStoreWriter(
+            admission.queues,
+            retained.identity.canonicalPath,
+            concurrentBoardReads ? new Set(["transcript"]) : undefined,
+          )
+            ? retained.identity
+            : undefined;
+        const capturedIdentity = preparedIdentity ?? reentrantIdentity;
+        return capturedIdentity
+          ? reserve(retained?.identity ?? capturedIdentity, observed)
+          : acquireAgentDatabaseWriter(
+              retained?.identity,
+              () => readDatabasePathIdentity(pathname),
+              (identity) => reserve(identity, observed),
+              signal,
+            );
+      },
+      caller,
+    );
+  } finally {
+    retained?.release();
+  }
+}
+
 export async function runOpenClawAgentWorkerWrite<T>(
   options: OpenClawAgentDatabaseOptions,
   run: () => Promise<T>,
   timing?: AgentDatabaseWriteTiming,
   signal?: AbortSignal,
-  priority?: "background",
+  priority?: "background" | AgentBackgroundWriteBudget,
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
 ): Promise<T> {
-  if (priority === "background") {
-    const storePath = readDatabasePathIdentitySync(
-      resolveOpenClawAgentSqlitePath(options),
-    ).canonicalPath;
-    // Rebuildable work waits outside the FIFO until existing foreground work drains.
-    // Once admitted, its bounded transaction settles under the ordinary writer rules.
-    let draining: Promise<void> | null | undefined;
-    while ((draining = admission.queues.get(storePath)?.drainPromise)) {
-      await racePromiseWithAbortSignal(draining, signal, (aborted) => aborted.reason);
+  const budget = priority === "background" ? { deferredMs: 0 } : priority;
+  if (budget && budget.deferredMs < MAX_BACKGROUND_DEFERRAL_MS) {
+    const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
+    let queue = admission.queues.get(storePath);
+    while (queue?.drainPromise) {
+      const remaining = MAX_BACKGROUND_DEFERRAL_MS - budget.deferredMs;
+      if (
+        remaining <= 0 ||
+        (!currentHolder(storePath)?.worker && isActiveStoreWriter(admission.queues, storePath))
+      ) {
+        break;
+      }
+      const waitingAt = performance.now();
+      try {
+        await waitForStoreWriterDrain(queue, Math.ceil(remaining), signal);
+      } finally {
+        const deferredMs = performance.now() - waitingAt;
+        budget.deferredMs += deferredMs;
+        if (timing) {
+          timing.backgroundDeferralMs = (timing.backgroundDeferralMs ?? 0) + deferredMs;
+        }
+      }
+      queue = admission.queues.get(storePath);
     }
   }
   const worker: SqliteWorkerReservationObservation = { operations: new Set() };
@@ -249,142 +475,193 @@ export async function runOpenClawAgentWorkerWrite<T>(
     "worker",
     timing,
     (observed) =>
-      runOpenClawAgentWriteAdmission(
-        options,
+      runAgentDatabasePathWriteAdmission(
+        resolveOpenClawAgentSqlitePath(options),
         () => withSqliteWorkerReservationObservation(worker, run),
         true,
         observed,
         signal,
         undefined,
         concurrentBoardReads,
+        true,
       ),
     caller,
     worker,
   );
 }
 
-/** Board authority remains exclusive with mutations, but not certified transcript appends. */
 export function runOpenClawAgentBoardReadAdmission<T>(
   options: OpenClawAgentDatabaseOptions,
   run: () => Promise<T>,
   snapshotOnly = false,
 ): Promise<T> {
-  // Display snapshots read committed rows; document and capability consumers
-  // retain the FIFO and check current grants at their own effect boundary.
   if (snapshotOnly) {
     return run();
   }
   const pathname = resolveOpenClawAgentSqlitePath(options);
-  const storePath = readDatabasePathIdentitySync(pathname).canonicalPath;
-  return runWithSqliteDatabaseAdmissionTurn([pathname], () =>
-    runQueuedStoreWrite({
-      queues: admission.queues,
-      storePath,
-      label: "agent database board read admission",
-      keys: ["board"],
-      reentrant: !admission.queues.get(storePath)?.holder?.worker,
-      fn: run,
-    }),
+  return acquireAgentDatabaseWriter(
+    undefined,
+    () => readDatabasePathIdentity(pathname),
+    (identity) =>
+      runWithSqliteDatabaseAdmissionTurn(
+        [pathname],
+        () =>
+          runQueuedStoreWrite({
+            queues: admission.queues,
+            storePath: identity.canonicalPath,
+            label: "agent database board read admission",
+            keys: ["board"],
+            reentrant: !currentHolder(identity.canonicalPath)?.worker,
+            fn: run,
+          }),
+        [],
+        undefined,
+        hasSqliteDatabaseSchemaAdmissionForIdentity(identity)
+          ? undefined
+          : { readIdentities: new Map([[pathname, identity]]) },
+      ),
   );
 }
 
-/** Compose the existing foreground queues without inverting inherited acquisition order. */
 export async function runOpenClawAgentWriteAdmissions<T>(
   options: readonly (OpenClawAgentDatabaseOptions & { readIdentity?: DatabasePathIdentity })[],
   run: () => Promise<T> | T,
   signal?: AbortSignal,
 ): Promise<T> {
   signal?.throwIfAborted();
-  let selected = new Map(options.map((option) => [resolveOpenClawAgentSqlitePath(option), option]));
+  const requested = new Map(
+    options.map((option) => [resolveOpenClawAgentSqlitePath(option), option]),
+  );
   const inherited = [...admission.queues.keys()].filter((pathname) =>
     isActiveStoreWriter(admission.queues, pathname),
   );
-  if (selected.size > 1) {
-    const physicalKey = (pathname: string) => {
-      const identity =
-        selected.get(pathname)?.readIdentity ??
-        getSqliteDatabaseAdmissionIdentityForPath(pathname) ??
-        readDatabasePathIdentitySync(pathname);
-      return `${identity.key}:${identity.birthtime ?? ""}`;
-    };
-    // Borrow the held queue's spelling when multiple locators name the same file.
-    const representatives = new Map(inherited.map((pathname) => [physicalKey(pathname), pathname]));
-    const physical = new Map<
-      string,
-      OpenClawAgentDatabaseOptions & { readIdentity?: DatabasePathIdentity }
-    >();
-    for (const [pathname, option] of selected) {
-      const identity = physicalKey(pathname);
-      const representative = representatives.get(identity) ?? pathname;
-      representatives.set(identity, representative);
-      physical.set(representative, { ...option, path: representative });
+  const identities = new Map<string, DatabasePathIdentity>();
+  const missing: string[] = [];
+  for (const pathname of new Set([...requested.keys(), ...inherited])) {
+    const prepared = requested.get(pathname)?.readIdentity;
+    const admitted = prepared ? undefined : getSqliteDatabaseAdmissionIdentityForPath(pathname);
+    const retained =
+      canShareSqliteDatabaseAdmissions() &&
+      admitted &&
+      hasSqliteDatabaseSchemaAdmissionForIdentity(admitted)
+        ? retainSqliteDatabaseAdmissionForPath(pathname)
+        : undefined;
+    const identity = prepared ?? retained?.identity;
+    retained?.release();
+    if (identity) {
+      identities.set(pathname, identity);
+    } else {
+      missing.push(pathname);
     }
-    selected = physical;
   }
-  const paths = [...selected.keys()].toSorted();
-  // A nested reader may share one foreground FIFO, never a reserved worker transaction.
-  const conflicting = paths.find(
-    (pathname) =>
-      inherited.includes(pathname) &&
-      (paths.length !== 1 || admission.queues.get(pathname)?.holder?.worker),
-  );
-  if (conflicting !== undefined) {
-    const holder = admission.queues.get(conflicting)?.holder;
-    const database = shortenHomePath(conflicting);
-    // Keep the refusing admission self-identifying even when the RPC drops its stack.
-    const facts = {
-      database: database.length > 160 ? `...${database.slice(-157)}` : database,
-      operation: holder?.operation ?? "unknown",
-      ...(holder?.caller ? { caller: holder.caller } : {}),
-      ...(holder?.worker ? { workerOperations: [...holder.worker.operations] } : {}),
-      threadId,
-      isMainThread,
-      ...(holder?.startedAt !== undefined
-        ? { ageMs: Math.max(0, Math.round(performance.now() - holder.startedAt)) }
-        : {}),
-    };
-    throw new Error(
-      `Session read batch cannot reenter an active SQLite writer admission: ${JSON.stringify(facts)}`,
+  const reserve = (captured: ReadonlyMap<string, DatabasePathIdentity>): Promise<T> => {
+    let selected = requested;
+    if (selected.size > 1) {
+      const physicalKey = (pathname: string) => {
+        const identity = captured.get(pathname)!;
+        return `${identity.key}:${identity.birthtime ?? ""}`;
+      };
+      const representatives = new Map(
+        inherited.map((pathname) => [physicalKey(pathname), pathname]),
+      );
+      const physical = new Map<
+        string,
+        OpenClawAgentDatabaseOptions & { readIdentity?: DatabasePathIdentity }
+      >();
+      for (const [pathname, option] of selected) {
+        const identity = physicalKey(pathname);
+        const representative = representatives.get(identity) ?? pathname;
+        representatives.set(identity, representative);
+        physical.set(representative, { ...option, path: representative });
+      }
+      selected = physical;
+    }
+    const paths = [...selected.keys()].toSorted();
+    const conflicting = paths.find(
+      (pathname) =>
+        inherited.includes(pathname) && (paths.length !== 1 || currentHolder(pathname)?.worker),
     );
-  }
-  if (paths.some((pathname) => inherited.some((held) => held > pathname))) {
-    throw new Error("Session read batch would invert inherited SQLite writer admission order");
-  }
-  return await runWithSqliteDatabaseAdmissionTurn(
-    paths,
-    () =>
-      runStoreWriterAcquisitions((index, next) => {
-        const pathname = paths[index];
-        return pathname === undefined
-          ? Promise.resolve().then(run)
-          : observeWriteAdmission("ordered-read", undefined, (timing) => {
-              const option = selected.get(pathname)!;
-              if (!option.readIdentity) {
-                return runOpenClawAgentWriteAdmission(option, next, true, timing, signal);
-              }
-              if (option.readIdentity.canonicalPath !== pathname) {
-                throw new Error("Prepared session read lost its physical FIFO target");
-              }
-              observeBlockingWriter(pathname, timing);
-              return runQueuedStoreWrite({
-                queues: admission.queues,
-                storePath: pathname,
-                label: "agent database ordered read admission",
-                reentrant: true,
-                fn: next,
-                timing,
-                signal,
+    if (conflicting !== undefined) {
+      const holder = currentHolder(conflicting);
+      const database = shortenHomePath(conflicting);
+      const facts = {
+        database: database.length > 160 ? `...${database.slice(-157)}` : database,
+        operation: holder?.operation ?? "unknown",
+        ...(holder?.caller ? { caller: holder.caller } : {}),
+        ...(holder?.worker ? { workerOperations: [...holder.worker.operations] } : {}),
+        threadId,
+        isMainThread,
+        ...(holder?.startedAt !== undefined
+          ? { ageMs: Math.max(0, Math.round(performance.now() - holder.startedAt)) }
+          : {}),
+      };
+      throw new Error(
+        `Session read batch cannot reenter an active SQLite writer admission: ${JSON.stringify(facts)}`,
+      );
+    }
+    if (paths.some((pathname) => inherited.some((held) => held > pathname))) {
+      throw new Error("Session read batch would invert inherited SQLite writer admission order");
+    }
+    const readIdentities = new Map<string, DatabasePathIdentity>();
+    for (const [pathname, option] of selected) {
+      const identity = option.readIdentity ?? captured.get(pathname)!;
+      if (option.readIdentity || !hasSqliteDatabaseSchemaAdmissionForIdentity(identity)) {
+        readIdentities.set(pathname, identity);
+      }
+    }
+    return runWithSqliteDatabaseAdmissionTurn(
+      paths,
+      () =>
+        runStoreWriterAcquisitions<T>((index, next) => {
+          const pathname = paths[index];
+          return pathname === undefined
+            ? Promise.resolve().then(run)
+            : observeWriteAdmission("ordered-read", undefined, (timing) => {
+                const option = selected.get(pathname)!;
+                if (!option.readIdentity) {
+                  return runAgentDatabasePathWriteAdmission(
+                    pathname,
+                    next,
+                    true,
+                    timing,
+                    signal,
+                    undefined,
+                    undefined,
+                    false,
+                    captured.get(pathname),
+                  );
+                }
+                if (option.readIdentity.canonicalPath !== pathname) {
+                  throw new Error("Prepared session read lost its physical FIFO target");
+                }
+                observeBlockingWriter(pathname, timing);
+                return runQueuedStoreWrite({
+                  queues: admission.queues,
+                  storePath: pathname,
+                  label: "agent database ordered read admission",
+                  reentrant: true,
+                  fn: next,
+                  timing,
+                  signal,
+                });
               });
-            });
-      }),
-    [],
-    signal,
-    {
-      readIdentities: new Map(
-        [...selected].flatMap(([pathname, option]) =>
-          option.readIdentity ? [[pathname, option.readIdentity] as const] : [],
-        ),
-      ),
+        }),
+      [],
+      signal,
+      readIdentities.size > 0 ? { readIdentities } : undefined,
+    );
+  };
+  return acquireAgentDatabaseWriter(
+    missing.length === 0 ? identities : undefined,
+    async () => {
+      await Promise.all(
+        missing.map(async (pathname) => {
+          identities.set(pathname, await readDatabasePathIdentity(pathname));
+        }),
+      );
+      return identities;
     },
+    reserve,
+    signal,
   );
 }

@@ -4,6 +4,7 @@ import { runCliWithExitFinalization } from "../cli/one-shot-exit.js";
 import { withCliCommandCleanup, withCliProcessScope } from "../cli/runtime-cleanup-scope.js";
 import { closeCliResources, runCliDisposer } from "../cli/runtime-cleanup.js";
 import { scrubDoctorErrorMessage } from "../flows/doctor-error-message.js";
+import { withSqliteSnapshotReuse } from "../infra/sqlite-snapshot-reuse.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { enableConsoleCapture } from "../logging/console.js";
 import { defaultRuntime } from "../runtime.js";
@@ -39,8 +40,6 @@ async function runDoctorLintWorker(): Promise<void> {
           await runCliDisposer("plugin-registration-resources", () => resources.release());
         }
       }
-      // Let Node drain closing native handles; forced exit can crash Windows libuv.
-      // The supervisor owns the bounded fallback if disposal keeps this worker alive.
       process.exitCode = exitCode;
     }),
   );
@@ -50,7 +49,7 @@ void withConsoleLogsRoutedToStderrForJson(
   process.argv,
   () =>
     runCliWithExitFinalization({
-      run: runDoctorLintWorker,
+      run: () => withSqliteSnapshotReuse(runDoctorLintWorker),
       onError: (error) => {
         process.stderr.write(`Doctor lint worker failed: ${scrubDoctorErrorMessage(error)}\n`);
         process.exitCode = 2;

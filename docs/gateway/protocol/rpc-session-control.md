@@ -9,155 +9,524 @@ sidebarTitle: "Session control"
 doc-schema-version: 1
 ---
 
-The session control RPC family: session listing and filtering, message send and stream, run lifecycle, and session maintenance.
+These RPC methods list, create, run, and maintain sessions. For the scope each
+method needs, see [Operator scopes](/gateway/operator-scopes#method-scope-is-only-the-first-gate).
 
-`chat.send` rejects malformed session keys, conflicting `agentId` and agent-qualified keys, and ambiguous unqualified targets with `INVALID_REQUEST`. Select an agent explicitly when the key does not identify one.
+After `INVALID_REQUEST`, read the session again and correct the request. After a retryable
+`UNAVAILABLE`, send the same request with the same key.
 
-`chat.send.timeoutMs` overrides the agent run deadline. Omit it to use
-`agents.defaults.timeoutSeconds`; keep a client's acknowledgment or reply wait
-budget separate. Ending a client-side wait does not abort accepted work.
+## Send messages
 
-`chat.send.idempotencyKey` identifies one submission in the current session.
-Retry the same content with the original key after a lost acknowledgment.
-Before dispatch, the Gateway checks the recorded user message (`<key>:user`)
-or durable input receipt through an indexed submission lookup, not a history
-scan. A recorded submission cannot dispatch another turn or append another row,
-even after the in-memory deduplication cache expires or the Gateway restarts.
-Attachments, commands through `chat.send`, and per-message overrides use the same
-check. Reusing a recorded key with different content returns `INVALID_REQUEST`
-with `details.reason: "chat-request-conflict"`.
+`chat.send` starts or continues a run. Include `agentId` when the session key does not name an
+agent.
 
-A duplicate returns the cached acknowledgment when available, otherwise
-`{ runId, status: "in_flight" }` for accepted or recorded input with a live owner, or
-`{ runId, status: "ok" }` for a recorded submission without a live owner.
-An admission reservation without accepted or recorded input returns a retryable
-error so the sender retains its pending payload.
-This confirms acceptance, not completion or automatic restart recovery. The
-guarantee lasts while the user row or input receipt remains in that session;
-it does not cross a deleted or replaced session. RPC methods other than
-`chat.send` retain their own retry contracts.
-A same-key retry reconciles the recorded submission without appending another
-user message. It does not revive legacy interrupted input or grant new execution
-authority. Only queued user input IDs captured in the graceful-shutdown marker
-follow the session’s resume input under each sender’s current authority. Older
-crash-left queued rows remain inert. Structured Goal requests retain their own operation
-receipts and conflict checks, including retries after preparation fails.
-Retain the original `sessionId` when replaying a submission; a missing or different
-current physical session rejects that retry. The Control UI also keeps its
-transcript-root guard for non-steering sends.
+| Parameter             | Description                                                                                                                                                                         |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `timeoutMs`           | Agent run deadline. Default: `agents.defaults.timeoutSeconds`. Ending a client-side wait does not abort accepted work.                                                              |
+| `idempotencyKey`      | Identifies one submission in the current session. See [Retry a send](#retry-a-send).                                                                                                |
+| `queueMode`           | `steer`, `followup`, `collect`, or `interrupt`, for this request only.                                                                                                              |
+| `fastMode: "auto"`    | Fast mode for model calls that start before the cutoff; later calls in the turn run without it.                                                                                     |
+| `fastAutoOnSeconds`   | Cutoff for this request. Default: 60 seconds, or `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds`.                                                           |
+| `expectedSessionId`   | Send only to this physical session. A missing or replaced target returns `details.reason: "session-incarnation-changed"`.                                                           |
+| `expectedLeafEntryId` | Displayed branch leaf, or `null` for an empty view. Rejects with `details.reason: "active-leaf-changed"` when a rewind, branch switch, or reset moved the branch. Ignored by steer. |
 
-Session rows include `snapshotAt`, the Gateway's sampling time in milliseconds since the Unix epoch. Cached rows retain their original sampling time. Clients use it to order read snapshots, including runtime-only changes that do not advance persisted `updatedAt`; request order breaks equal-time ties. Read observations without sampling metadata retain request-order reconciliation. This read timestamp does not replace event ordering or session-identity checks.
+- `interrupt` stops the current turn, then starts the new one.
+- `steer` adds the message to the active run, or starts a turn when the session is idle.
 
-Once session stores are admitted, authorization for direct session targets prepares only the requested rows. A dirty target must pass stored-data validation before authorization; unrelated rows continue validating in the background. Method scopes, profile bindings, and startup availability are checked again after preparation. `sessions.list` authorizes the caller's scope first and leaves row validity and visibility filtering to the session reader.
+A successful response means the message was accepted, not saved. `messageSeq` (starting at 1) is
+present only once the message is in the transcript. Match your message by its submission ID, not
+by its position or text.
 
-`sessions.describe` and `sessions.get` are connection-bound observations. Disconnecting cancels further row-preparation retries, including preparation during authorization, after in-flight preparation settles. Reconnect and issue a new read to obtain a current result. Accepted session mutations retain their existing completion lifetime.
+`sessions.send` sends a message into an existing session. `sessions.steer` is deprecated; use
+`chat.send` with `queueMode: "interrupt"`.
 
-Changing a session's model or native runtime consent can wait for runtime preparation. During that wait, other sessions can still be created or updated. Changes to the same session remain ordered, and a prepared change is rejected if its captured session state changed before commit.
+### Retry a send
 
-Model-catalog reads in `sessions.create`, `sessions.patch`, `sessions.patchMany`, and Gateway copies through `sessions.catalog.continue` share a 20-second budget per request. A stalled catalog or canceled caller returns retryable `UNAVAILABLE` before the affected session change commits. `sessions.patchMany` retains ordered per-target outcomes; independent successful targets remain committed.
+If you get no response, send the same content again with the original `idempotencyKey` and
+`sessionId`. The Gateway never runs a recorded message twice, even after a restart.
 
-Session list orders update incrementally as committed session metadata changes. Each request still applies current visibility, activity, and time filters before pagination. Archived sessions retain their list position when their display rows are released from memory.
+| Retry result                                                            | Meaning                                                                                   |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| The cached response                                                     | The first response is still available.                                                    |
+| `{ runId, status: "in_flight" }`                                        | The input is queued or running.                                                           |
+| `{ runId, status: "ok" }`                                               | The input was accepted. It does not confirm completion or restart recovery.               |
+| `UNAVAILABLE`, `status: "error"`, `details.reason: "chat-input-failed"` | This exact submission failed. After the user decides to send again, use a new message ID. |
+| `INVALID_REQUEST`, `details.reason: "chat-request-conflict"`            | The key was already used with different content.                                          |
+| Retryable error                                                         | The input was not recorded. Keep the pending payload.                                     |
 
-Project recents batch repository-workspace reads using the selected sessions’ physical agent owners.
-Project and session-catalog listings consume committed session metadata without
-waiting for unrelated runtime-ownership or display-row preparation. Uncertain
-session metadata and membership still reconcile before selection, and responses
-recheck the current caller and contributing session identities before delivery.
+If the reason is missing or unknown, the message may have been accepted. Keep the original ID,
+and never replace it automatically. A retry fails if the session was deleted or replaced. Other
+methods have their own retry rules.
 
-Session member listing and recipient selection also use committed metadata and
-the resident creator index. Adding a member does not wait for unrelated session
-display or worker-placement refreshes; sharing management permissions are still
-checked after preparation and at the write boundary.
+### Private command replies
 
-GitHub publication options read independent account status and publication receipts concurrently. Cold receipt reads load the publication reader without initializing unrelated shared-state commands. The response still checks current session access and personal account authority after those reads settle. A publication that failed before capturing its workspace snapshot remains visible without waiting for pull-request discovery; there is no accepted snapshot to compare with published work. Recovery reads branch-list facts without waiting for pull-request diff statistics or check rollups. Successful commit/tree coverage proofs are reused for up to 90 seconds for the same repository, head, accepted snapshot, and credential scope; each read still checks current session access and the current pull-request candidates.
+A command reply can contain text that only the requester may see. The requesting connection gets
+it in `content` and `text`. Everyone else, and the history, gets a redacted form, which is also
+in `message.openclawPrivateCommand: { content, text }`. Keep the private text in memory only.
+Use the redacted form for caches, exports, and notifications.
 
-Automatic System GitHub publication recovery stops after three failed attempts
-in one Gateway process.
-A publication older than one hour gets one final recovery attempt, including
-after a Gateway restart. If the outcome remains unconfirmed, the Gateway records
-a failed status and an ordinary message in the owning conversation. Saved work
-and recorded GitHub effects are retained. Inspect the original target, branch,
-and pull request before requesting a new publication: the earlier request may
-already have succeeded. Pending requests continue to block overtaking recovery;
-a terminal result no longer blocks a new request.
+### Run failures
+
+- If the message cannot be accepted, the call returns an error. A storage failure also sends a `chat` error event. If the write outcome is unknown, the message may or may not be saved.
+- If the model fails, you can first receive an `agent` event with `stream: "notice"` and `data.phase: "chat_error"`. Show `data.message`, and wait for the `chat` error before you reload the history. `data.error` has `errorKind`, `errorDetail`, and `stopReason`.
 
 ## Session control
 
-- `sessions.catalog.list` lists external session catalogs. Pass `metadataOnly: true` when a client needs catalog IDs, labels, capabilities, and share-route metadata without enumerating hosts or sessions. This mode returns the normal catalog objects with `hosts: []`; it retains agent and catalog selection, skips row filtering/pagination, and emits no host progress events. Omit the flag for full listing, including the host availability needed for terminal selection. With no registered catalogs, the result is empty without waiting for session storage readiness. Catalog reads can pass parked reconnect subscriptions; mutation ordering is unchanged. The Control UI uses metadata-only discovery for the new-session picker and hidden-source labels in Settings.
-- `sessions.catalog.import` (`operator.write`) preserves a readable catalog transcript in an ordinary Gateway session. Pass `{ catalogId, hostId, threadId, agentId?, sourceHomeId?, displayName? }`; caller visibility and provider resolution match catalog reads. Optional `displayName` (1–500 characters) sets only a newly created import's presentation title; an existing import keeps its title. The Control UI and CLI `--all` supply the catalog row name when available; imports without a title use `Imported <catalog label> session`. The closed result is `{ sessionKey, importedItems, totalItems, complete, created }`, with nonnegative integer item counts. `importedItems` counts newly appended source items, `totalItems` counts source items read, and `created` reports whether the destination session was created. Re-importing the same locator for the same agent reuses its session and appends only unseen items. Import retains the most recent history up to 50,000 items or 64 MiB, with the existing per-item text limit; `complete: false` means older history was omitted by a bound. It records source provenance and marks content as untrusted reference material without native continuation, model locks, or node run bindings. See [Import transcripts](/nodes/session-catalogs#import-transcripts).
-- `sessions.list` returns the current session index, including per-row `agentRuntime` metadata when an agent runtime backend is configured. `hasActiveRun` is the authoritative aggregate direct-session activity fact. When projected, `activeRunIds` is the complete exact active set; an empty array proves the session is idle. If aggregate activity is true while the field is omitted, another runtime owner is active but its exact identities are unavailable. Snapshot omission means identities unavailable. On incremental events, omission means no change, `null` is the event-only tombstone that clears cached exact IDs to unavailable, and an array replaces the cache. Clients correlate only exact IDs they own locally or received from requests, history, or events and never select the first list entry as an owner. When cloud-worker placement is enabled or durable recovery state exists, session rows also include a closed `placement` state (`local`, `requested`, `provisioning`, `syncing`, `starting`, `active`, `draining`, `reconciling`, `reclaimed`, or `failed`) plus state-specific environment, owner-epoch, workspace, bundle, ACK-cursor, or recovery fields. Worker and terminal placements may include `providerId`, `profileId`, and an optional closed `machine` object: `class` (1–128 characters), `os` and `osLabel` (1–64 characters each), and integer `cpu` and `memoryGb` (1–65,536 each). Every machine field is optional; unknown fields and empty machine summaries are omitted. Class and OS use the selected override or the provider catalog default, and labels and capacity come from that catalog. Before the catalog is available, only known class and OS overrides appear. Local and requested placements never carry machine identity. Active placements may include an advisory `diskSpace` sample with `status` (`ok`, `warning`, or `critical`), `availableBytes`, `totalBytes`, and `observedAtMs`. Provisioning and active placements may include `workerRuntimeInstall` while the Gateway is transferring or the node is installing a new runtime: `phase` (`transferring` or `installing`), `transferredBytes`, `totalBytes`, `startedAtMs`, and `updatedAtMs`. This process-local progress clears when installation settles; progress changes emit `sessions.changed`. An active paired-device placement also includes `runner: { kind: "device", status: "available" | "offline", deviceId? }`; `deviceId` names the paired device hosting the placement (the selected host for `autoDevice` dispatch), and non-device placements omit the field. This availability is process-current, derived from the exact active environment binding and reconnect-scoped node-runner proof, and starts offline after Gateway restart until that runner reconnects. Runner availability changes emit keyed `sessions.changed` snapshots only for affected active device placements, so clients update held rows without reloading the session list. Capacity-only inventory changes do not invalidate session rows. Rows carry ownership projections — write-once `createdActor`, the mutable `owner` (actor plus `assignedBy`/`assignedAt`), a bounded `participants` list (owner excluded, up to 4 actors), and the full `participantCount`; actor display labels and avatars are resolved from current profiles and agent identities at read time. Pass `creatorId` to filter by immutable `createdActor.id`; pass `ownerId` to filter by the current assignable owner, falling back to `createdActor` when no owner is assigned. The complete `owners` facet is independent of pagination and remains unfiltered by either query, so clients can render the full owner picker. Authenticated callers can pass `involvingMe: true` to keep only sessions the caller owns or has prompted, evaluated against the full participant history (profile-backed human participants only).
-- `sessions.list` accepts `excludeDock: true` to omit conversations created with `surface: "plugin-dock"` before ownership and people facets, counts, and pagination. Rows expose `isDock` alongside `createdSurface: "plugin-dock"`. Ordinary Control UI discovery and Workboard rosters use this filter; exact session reads and deep links retain their normal access checks. `sessions.search.scope` accepts the same filter.
-- `sessions.list` accepts `includeOwnerSessionCounts: true` to return a complete `ownerSessionCounts` array of `{ profileId, open, running }` for effective human-profile owners. Counts use caller-visible matching sessions before pagination, with merged profiles resolved to their primary identity. `open` counts unarchived sessions; `running` counts each conversation once when it has direct executing agent-turn work or active delegated subagent descendants, using the same descendant activity projection as session rows. It includes descendant-only work and later turns in retained child sessions, but excludes queued direct-only work and stale stored run status. All list filters still apply. For a sidebar-wide summary, omit `agentId` and time/search/owner filters, exclude global/unknown sentinels, and use `excludeSubagents`, `excludeCron`, `excludeSystem`, and `excludeDock`; a small `limit` does not truncate the counts. Unlike the bounded association-based `people` facet, this array is not capped by the people picker. An absent profile means zero only when the response contains `ownerSessionCounts`; an omitted field does not establish a count. Clients refresh this summary on `sessions.changed`, including keyless visibility/profile invalidations, rather than reconstructing it from paginated session rows or human presence.
-- `sessions.list` accepts `sortBy: "activity"` for newest activity first, without pin priority. Its timestamp is the later of the last completed run (`lastActivityAt`) and last user/channel input (`lastInteractionAt`). Sessions without either valid activity timestamp fall back to `updatedAt`, then `createdAt`; missing timestamps sort last. With this mode, `activeMinutes` uses the same timestamp. Filtering and sorting happen before pagination, with session keys breaking timestamp ties. The default `updatedAt` order keeps pins first and filters by metadata update age; `lastInteractionAt` retains its input-only ordering.
-- With `activeMinutes`, `sessions.list` returns `activityExpiresAt` when visible candidates have an age boundary. This epoch-ms deadline includes candidates outside the selected person and returned page, so derived views can expire their people facets too. The boundary is inclusive: reread after `Date.now() > activityExpiresAt`. The field is absent without an age filter or when no candidate can age out; it does not replace session-change invalidation.
-- `sessions.list` accepts `activityPulseBoundaries`, 2–64 strictly ascending epoch-ms boundaries computed in the caller's local time zone. The returned `activityPulse.buckets` counts activity in each half-open interval; session, running, and optional distinct-people counts cover the complete filtered result before pagination. `started` counts those sessions created within `activeMinutes` and is omitted when that time filter is absent.
-- `sessions.subscribe` enables session change events for the current WebSocket client and accepts the same parameters as `sessions.list` to return an initial list in the same response. Empty `{}` parameters return only the subscription acknowledgment. The subscription ends when that client disconnects. See [Session list bootstrap](/gateway/protocol/rpc-bootstrap-and-events#session-list-bootstrap).
-- `sessions.messages.subscribe` and `sessions.messages.unsubscribe` toggle transcript/message event subscriptions for one session. Pass `includeApprovals: true` to also receive sanitized `session.approval` lifecycle events for approvals whose persisted audience includes that exact session and whose reviewer binding authorizes the subscribing client. The subscribe response then includes a bounded pending `approvalReplay`; it is authoritative when `truncated` is false. Reconnect requests for the same session and reviewer share a bounded, revision-checked replay, including successive groups in a burst. The approval store indexes pending records by session and updates that view from committed receipts, so warm replay selects only that session’s approvals. Queued approval writes, expiry deadlines, visible changes, and database closure or replacement prevent reuse; due expirations and corrupt pending rows still settle through the approval writer before the reply. Expired approvals are reconciled before selecting the pending replay. Approval activity outside that session and reviewer does not invalidate the replay. If visible approval state changes during preparation, the Gateway returns `UNAVAILABLE` and rolls back the provisional subscription so the client can retry. The opt-in is per subscribe call, not sticky: re-subscribing to the same session without `includeApprovals: true` removes an existing approval subscription. In addition to normal session-read authority, this opt-in requires `operator.admin`, or `operator.approvals` on a paired device.
-- `sessions.preview` returns bounded transcript previews for specific session keys. A cold transcript returns `status: "cold"` and an empty `items` array. Bulk preview requests keep archived payloads in cold storage; opening chat or requesting history restores them. Clients should show an archived-history placeholder for this status.
-- `sessions.storage.status` returns per-agent transcript counts, database and archive sizes, and background maintenance status (`operator.admin`).
-- `sessions.storage.run` starts or joins a background archival batch using the applied policy and returns promptly (`operator.admin`). Follow `sessions.storage.status` while `maintenance.running` is true. The batch continues if the requesting client disconnects. See [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage).
-- `sessions.describe` returns one gateway session row for an exact session key, including the current caller's `sharingRole` as reported by session lists and chat history.
-- `sessions.branches.list` lists persisted transcript branches independently of checkout availability. Concurrent label and activity updates do not invalidate the listing; changes to session identity or read access still reject the read.
-- `sessions.github.options`, `sessions.github.publish`, `sessions.github.status`, and `sessions.github.confirm` accept optional `agentId` alongside `sessionKey`. Carry the selected session's agent through all four calls, especially for the shared key `global`, which does not identify its owner. An explicit agent must be configured and match any agent-qualified session key; malformed, unknown, or conflicting owners return `INVALID_REQUEST` before publication. Tool-originated publication remains bound to the tool caller's session and agent. Publication and confirmation report lease acquisition through `error.details.leaseAcquisition`: `held` returns `FORBIDDEN` with the recorded holder and lease epoch; `store-unavailable` returns retryable `UNAVAILABLE` with a closed `reason` code (`sqlite-busy`, `lifecycle-busy`, or `storage-error`); caller cancellation returns non-retryable `UNAVAILABLE` with `aborted`, the caller-signal reason, and elapsed time. SQLite owns bounded write admission. Retry the same publication idempotency key or confirmation request after a reported store failure clears; acquisition failure does not start publication effects. A workspace already occupied by a turn or reconciliation remains retryable `UNAVAILABLE`. `sessions.github.options` may return `stale: true` with cached account display facts while native authentication or credential verification refreshes in the background. Failed native refreshes retire the cached account; publication and API-read token rotation checks still require current authentication. Concurrent `sessions.github.options` requests for worktrees in the same registered repository share Git discovery. Positive repository facts expire after 15 seconds; a different database or registered repository identity uses a separate cache entry. Options qualify the repository origin, while publication still resolves the selected checkout live, and each options reader rechecks its own session, worktree registration, and connection before delivery. `sessions.github.options` has a five-second handler deadline and returns retryable `UNAVAILABLE` on timeout. Retry options discovery; expiration prevents late delivery and further read steps without cancelling an OAuth token rotation already owned by the lifecycle service.
-- `sessions.resolve` resolves or normalizes a session target by key, raw session ID, label, Control UI short ID, or `reference: { key, slug? }`. A reference searches visible active and archived sessions: its exact normalized key wins, then an optional display-name slug is matched against UUID-backed sessions. Reference discovery retains session-list visibility rules; the separate `key` selector retains exact-key read semantics. Ambiguous references and short IDs return at most ten candidates as a successful RPC result. Set `allowMissing: true` to receive `{ ok: false }` when no session matches.
-- `sessions.create` creates a new session entry. In fleets with `agents.ownership: "explicit"`, a request with an agent-qualified `parentSessionKey` and no `key` or `agentId` creates the child under the parent’s agent. An explicit child key or `agentId` keeps precedence, and legacy fleets keep their existing default placement. When sandbox containment applies, local `cwd` and project paths are checked against the selected agent's resolved workspace: aliases inside it are accepted, and symlinks resolving outside it are rejected. Optional `model`, `contextWindow`, and `thinkingLevel` values persist the initial model, advertised context-window choice, and reasoning overrides atomically; optional `category` assigns the session to a custom group and registers that group when first used. `worktree: true` provisions a managed worktree; optional `worktreeBaseRef`/`worktreeName` select the base ref and branch name, and `execNode` (`operator.admin`) binds session exec to a node host. Without `worktreeName`, OpenClaw derives a readable name from the session label or generated first-message title, then falls back to a crustacean-themed name; names already occupied by another owner, local branch, or unmanaged path receive a numeric suffix. The created worktree is echoed in the result and persisted on the session row (`worktree: { id, branch, repoRoot }`). When the entry is created but its nested initial `chat.send` is rejected, the successful result includes `runStarted: false` and `runError`; clients can preserve the prompt and retry against the returned session key. A caller that passes `parentSessionKey` with `emitCommandHooks: true` should also declare the lifecycle disposition of a distinct child: `succeedsParent: true` ends the parent with `session_end`, while `false` keeps the parent active and emits only the child's `session_start`. Omitting `succeedsParent` preserves the legacy parent-rollover behavior for existing clients. The disposition requires both parent linkage and command hooks; a fork cannot succeed its parent. Main-session reset-in-place behavior is unchanged because no distinct child is created. New rows are stamped with write-once creation provenance (`createdVia`, `createdActor`, `createdAt`) from the trusted creation path; adopting an existing key never restamps it. For human profile actors, `createdActor.label` is resolved from the current user profile when the row is projected and is never stored on the session entry, so profile renames do not drift. Session rows also carry `parentSessionKey` (navigation parent, persisted), `controlOwnerSessionKey` (runtime controller when live), `forkSource` (exact source key + transcript generation for forks), and `previousSessionId` (prior transcript generation under the same key).
-- `sessions.dispatch` moves an authorized local OpenClaw or Codex session with a live, registry-owned session managed worktree to a paired device or configured cloud profile. Pass `{ key, deviceId, agentId? }` for an explicit device, `{ key, autoDevice: true, agentId? }` for automatic paired-device selection, `{ key, profileId, machineClass?, agentId? }` for an explicit profile, or `{ key, agentId? }` to look up the managed worktree's normalized origin in `cloudWorkers.projectProfiles`. These target modes are mutually exclusive and explicit targets take precedence over project-profile lookup. Automatic selection first ranks worker-slot runtimes by admitted work relative to worker capacity, then by free slots after accounting for pending dispatches, and finally by device ID; runtimes without worker slots use device ID order. Only host eligibility failures detected before workspace preparation begins are retried, after any failed allocation is cleaned up, with up to three ranked candidates total. Other errors are returned immediately; workspace preparation and work already started are never replayed. Explicit and automatic device dispatch and explicit-profile dispatch require `operator.write`. Explicit-profile dispatch additionally requires administrator authority or a current role’s `workerProfiles` grant for the session’s verified creator. Setup and target-less project-profile lookup remain `operator.admin`-only. A missing origin, unmatched mapping, or mapping to an unconfigured profile returns a typed `INVALID_REQUEST` without provisioning or falling back to another target. Malformed params use the write scope before schema validation. A missing cloud profile hides only cloud targets; eligible paired-device dispatch remains available. Dispatch closes local turn admission before draining active work and returns only after placement reaches `active`, with worker-child ownership for `worker-turn` or Gateway-owned harness execution for `remote-exec`. Arbitrary plain directories are not dispatchable; after admission, the workspace transport may use manifest mirroring if the managed worktree's Git metadata later becomes unavailable. SSH fallback candidates rotate only for checks safe to repeat, content-addressed transfers, receipt/lock-guarded artifact installation, convergent managed-worktree mirroring, and tunnel reconnects. Ambiguous unguarded stateful commands are rejected and are not replayed. Dispatch is one-way; worker-to-local pull-back is not part of this RPC.
-- `sessions.reclaim` (`operator.write`) safely stops a session placement by key. It waits for an in-flight dispatch, drains admitted work, reconciles active workspace changes, and retries pending failed-environment teardown through the placement owner. Callers never need raw environment-destroy authority.
-- `sessions.move` moves an authorized active session to the Gateway, a paired device, or a configured profile. Gateway and device targets require `operator.write`; profile targets require `operator.admin`; malformed targets use the write scope before schema validation. The caller supplies the exact observed generation, environment, and owner epoch; session authorization and those source facts are revalidated before the move commits. Ordinary moves always reconcile the source. Only a Gateway target may add `abandonSource: true`, and only when the exact source is a currently offline paired-device placement. That durable decision force-fences and destroys the remote owner, skips remote workspace reconciliation, and continues from the last Gateway-synced state without replay; unsynced files and in-flight work may be lost. Available, unknown, profile, and other-worker sources reject explicit abandonment.
-- `sessions.groups.list`, `sessions.groups.put`, `sessions.groups.rename`, and `sessions.groups.delete` manage the gateway-owned custom session group catalog (names + display order). The read-scoped list result is intentionally path-free. `sessions.groups.defaults` and `sessions.groups.update` require `operator.write` and read or replace one custom group's optional working-directory and worktree defaults. Non-admin callers can save only directories inside a configured agent workspace; other absolute Gateway paths require `operator.admin`. Membership stays on each session's `category` field; rename and delete update member sessions server-side. `sessions.groups.put` replaces only the name list and order, and rejects dropping a group that still has member sessions — delete it explicitly first. Dropping a group participates in the same member-session authorization as delete.
-- `sessions.send` sends a message into an existing session.
-- `sessions.files.list` and `sessions.files.get` list and preview files for a visible session. In-root files need session read access. Out-of-root reads require both Gateway-host file-tool access for that session and current permission to start a turn there; successful out-of-root previews omit `hash` and remain read-only. `sessions.files.set` retains workspace containment and hash-based compare-and-swap for existing files.
-- `sessions.files.assets` accepts `{ sessionKey, agentId?, path, refs }`, where `path` is the HTML file's returned `workspacePath` or `path`, and `refs` contains relative asset URLs resolved from its folder. It uses the same current session read boundary as `sessions.files.get`. Each call accepts at most 64 references of at most 4,096 characters, with a 1 MiB per-asset and 4 MiB aggregate byte cap before base64 encoding. Cloud repository inspection retains its stricter 256 KiB per-file preview cap and stopped-repository artifact availability. It returns `{ assets }`, with each entry either `{ ref, mimeType, content }` containing base64 bytes or `{ ref, error }`, where `error` is `not_found`, `too_large`, `outside_session_boundary`, or `unsupported`. Scheme, protocol-relative, and fragment-only references are unsupported. `canvas.document.preview` accepts session read access for caller-provided HTML and isolated sandbox metadata; it does not read session data.
-- `sessions.steer` is a deprecated alias for `chat.send` with `queueMode: "interrupt"`; removal follows the protocol deprecation policy.
-- `chat.abort` accepts an optional `sessionId` together with an exact `runId`. Use the physical session ID observed when selecting that run to reject a stale cancellation after the conversation is replaced. The fence must match both the current session and the selected local or worker run; it does not grant permission to cancel another caller's work. Omitting `sessionId` preserves existing exact-run and session-wide Stop behavior.
-- `sessions.abort` aborts active work for a session, including runs admitted or queued without a Gateway chat controller before their runner starts (such as OpenAI-compatible HTTP requests), as well as active channel replies. Session-scoped `chat.abort { sessionKey }` covers those runs too, without cascading to children. When that run has a known run ID, `chat.abort` returns it in `runIds` and `sessions.abort` returns it as `abortedRunId`. Pass `key` plus optional `runId`, or `runId` alone for active runs the gateway can resolve to a session. Supplying `runId` keeps cancellation scoped to that run. When the selected run has already finished and no matching work remains, the call succeeds with `status: "no-active-run"` and `abortedRunId: null`. Set `clearQueued: true` on a key-only non-global request to also discard followup and lane queues owned by that session. Existing callers that omit `clearQueued` preserve those queues. The literal `global` key keeps the existing agent-qualified `chat.abort` ownership rules and does not perform non-global followup or lane cleanup.
-- `sessions.patch` updates session metadata/overrides and reports the normalized model ID plus effective `agentRuntime`. `contextWindow` accepts only an id advertised by the selected model's `contextWindows` array; `null` restores `contextWindowDefault`. Session organization fields and the per-session `model`, `thinkingLevel`, and `fastMode` overrides require `operator.write`, including clearing an override with `null`. The same field policy applies to `sessions.patchMany`. Context-window, verbose, trace, reasoning-visibility, tool, and other privileged overrides still require `operator.admin`; combining them with write-scoped fields does not lower that requirement. Only an admin model selection can persist as the configured agent default. On multi-user gateways, archive and restore additionally require the session creator or `operator.admin`; membership and assigned ownership do not grant archive access. Archive, restore, snooze, and wake patches require the caller-observed `sessionId` from `sessions.list` or `sessions.describe` as `expectedSessionId`; missing or changed targets fail without materializing or mutating a replacement. With `archived: true`, the Gateway protects agent main sessions (including `global` when global scope is configured) and the `unknown` sentinel; for every other real session it first fences new admission, cancels exact-session active, pending, queued, reply, embedded, and worker work, and waits for admission and runtime terminal-persistence drains before committing `archivedAt`. A cancellation, drain, or persistence failure returns retryable `UNAVAILABLE` and leaves the session unarchived. `sessions.patchMany` carries `expectedSessionId` per target, prepares archive targets in input order inside the same batch lifecycle fence, and returns ordered per-target outcomes. Spawn lineage (`spawnedBy`, `spawnedWorkspaceDir`, `spawnedCwd`, `spawnDepth`, `subagentRole`, `subagentControlScope`) is no longer publicly patchable; those facts are written once by trusted creation paths, and requests that still send them are rejected.
-- The `sessions.patch` receipt includes session metadata and resolved model/runtime facts. Its `entry` omits the saved `skillsSnapshot` and `systemPromptReport`; both snapshots remain persisted unchanged by display-metadata patches.
-- Automatic read acknowledgements use `unread: false` with `expectedMarkedUnreadAt` (`null` asserts no manual marker). `sessions.patchMany` carries this expectation on each target; a newer manual unread marker makes that target a successful no-op. A guarded acknowledgement cannot include another mutation.
-- `sessions.patch { snoozedUntil }` sets a future positive integer wake time in epoch milliseconds; `null` clears snooze. The Gateway stamps `snoozedAt` when the wake time changes, preserving it for an identical value. Snooze accepts active sessions eligible for pinning and rejects the same protected targets as archive, plus archived and child sessions. It keeps the session active and its pin intact, without lifecycle drains, automation disabling, worktree transitions, or work-admission changes. Pinning or archiving clears snooze. Real user/channel interaction and a completed run that updates user-facing activity also clear it; system events and preserved-state runs do not. Session rows expose `snoozedUntil` and `snoozedAt`, so clients compare the wake time to their own clock. Time expiry emits no event and leaves stale fields until a later write clears them; explicit snooze and wake patches publish the normal `sessions.changed` event with reason `patch`. `sessions.list` does not filter by snooze.
-- `sessions.assignOwner` (`operator.write`) reassigns the session's mutable owner to a person or configured agent (`{ key, owner: { type, id } }`). It requires an identified caller (authenticated profile or trusted agent identity), authorizes by session visibility, and records `assignedBy`/`assignedAt` on the row's `owner` field. The write-once `createdActor` and creator-anchored sharing authority are unchanged; see [Multi-user mode](/concepts/multi-user#assigning-an-owner).
-- `sessions.reset`, `sessions.delete`, and `sessions.compact` perform session maintenance. Explicit `agentId` values that cannot identify an agent are rejected before reset cleanup or mutation; they never fall back to the default agent. `sessions.reset` accepts an optional `expectedSessionId` from `sessions.list` or `sessions.describe`. If that session ID is no longer current when the reset enters its lifecycle fence, the Gateway rejects the request before interrupting work with `INVALID_REQUEST` and `error.details.reason: "session-changed"`; re-read the session before deciding whether to retry. Omitting the field preserves unconditional reset behavior. The guard does not reject changes that keep the same session ID, including metadata edits or another reset-in-place.
-- `sessions.get` returns `{ messages }` containing recent messages from the OpenClaw-owned stored transcript for the selected session. It does not import external CLI transcripts. Use `sessions.describe` for session metadata and `chat.history` for the display-normalized conversation.
-- Chat execution still uses `chat.history`, `chat.send`, `chat.abort`, and `chat.inject`. Its `sessionInfo` uses the same aggregate `hasActiveRun` and optional complete-exact `activeRunIds` semantics as `sessions.list`. `chat.history` is display-normalized for UI clients: inline directive tags, plain-text tool-call XML payloads (`<tool_call>...</tool_call>`, `<function_call>...</function_call>`, `<tool_calls>...</tool_calls>`, `<function_calls>...</function_calls>`, and truncated tool-call blocks), and leaked ASCII/full-width model control tokens are stripped. Stored assistant visibility honors display, phase, and final-source facts first, then omits raw assistant text that trims to uppercase `NO_REPLY`; lowercase and wrapped forms remain visible. User text is never classified as silence. Oversized rows can be replaced with placeholders.
-  For eligible Claude CLI bindings, `chat.history` merges external transcript messages with local messages. These merged snapshots remain byte-bounded; a terminal snapshot does not guarantee complete conversation history.
-  Tail responses can include an opaque `deltaCursor`. Pass it back as `cursor` to `chat.history` or `chat.startup` instead of `offset` or `messageId`. A successful catch-up returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; replay each `messages` entry through the same reducer as a live `session.message` payload, then reconcile the optional bounded `inFlightRun` snapshot just like a normal tail response. Unchanged history returns an empty `messages` array with current session metadata and requested input receipts. `{ kind: "reset" }` means the cursor is invalid, stale, belongs to another session, crossed a reset, compaction, or branch selection, or is too far behind; fetch a normal tail page. Catch-up never returns a partial page or continuation: more than 200 raw events or its byte budget resets to a tail fetch. All history pages use a 512 KiB message budget; `maxBytes` can lower it. Oversized source rows, including indivisible display groups, become references with their original `__openclaw.id` and `truncated: true`. Read them through `chat.message.get`; stored transcript bytes stay unchanged.
-  Tail, numeric-offset, and anchored `messageId` reads can return opaque `olderCursor` and `newerCursor` values. Pass either back as `cursor` with the same `sessionKey` and optional `agentId` to continue in that direction. These responses use the full-page shape, not the delta shape. Continue through empty pages while the directional cursor is present; hidden rows still advance the cursor. Cursors retain the selected physical session and transcript source; `windowReset: true` means that source is no longer available and the caller must reopen the history window. The response budget does not shorten error-recovery lookahead. Anchored reads and their continuations require current sharing access. After deletion removes the logical session entry but retains its transcript, direct history reads require `operator.admin`. `cron.history` separately validates access to its recorded automation run and transcript. Access is checked before loading history and again before publishing it.
-- `chat.startup` opens a conversation without waiting for model-catalog recovery or an in-progress catalog projection. It includes command metadata and exact session model facts when available; otherwise clients can load metadata and `models.list` independently while displaying history. The Control UI keeps the model picker in its existing loading or error state until that read settles. Cold command preparation can still wait for skill discovery. Pending-input projection and current sharing authorization remain part of the startup read.
-- `chat.message.get` is the additive bounded full-message reader for a single visible transcript entry. Pass `sessionKey`, optional `agentId` when session selection is agent-scoped, and a transcript `messageId` previously surfaced through `chat.history`; the gateway returns the same display-normalized projection without the lightweight history truncation cap when the stored entry is still available and not oversized. Pass the history page's `sessionId` when fetching a reference from a retained physical session; the same session ownership and current sharing checks apply. `maxChars` accepts up to 8,000,000 characters per text field for large referenced outputs; the serialized response must still fit the WebSocket payload limit.
-- `chat.toolTitles` is deprecated. It validates the existing bounded request shape and returns `{ titles: {}, disabled: true }` so older clients stop requesting titles. It makes no model calls and does not access the old title cache. Current Control UI clients display descriptions supplied with tool calls automatically.
-- `chat.send` accepts one-turn `fastMode: "auto"` to use fast mode for model calls started before the auto cutoff, then start later retry, fallback, tool-result, or continuation calls without fast mode. The cutoff defaults to 60 seconds (`DEFAULT_FAST_MODE_AUTO_ON_SECONDS`) and can be configured per model with `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds`. A `chat.send` caller can pass one-turn `fastAutoOnSeconds` to override the cutoff for that request. Pass `queueMode` (`steer`, `followup`, `collect`, or `interrupt`) to override the stored queue mode for this request only; explicit Control UI steer actions use `queueMode: "steer"`. Interrupt mode captures and aborts the session's current admitted turn, waits for that exact owner to settle, then starts the new turn; an idle session starts normally. A steer send targets the selected session's current state: the Gateway atomically injects the message into that session's direct active run, or starts a new turn when the session is idle. Activity in descendant subagent sessions never makes the selected session busy for this decision. `expectedLeafEntryId` is an independent transcript-branch compare-and-swap for non-steer interactive sends: pass the displayed branch leaf (or deliberate `null` for an authoritative empty transcript) and the send rejects with `details.reason: "active-leaf-changed"` if another client switched transcript branches first; steer sends ignore it.
+### List sessions
 
-- `chat.send`, `sessions.send`, and initial-turn `sessions.create` acknowledgments report admission separately from transcript persistence. Optional `messageSeq` is the one-based position from an actual committed user-turn receipt; it is absent while the input exists only in pending custody. `status: "started"` and `runStarted: true` alone do not establish a transcript row. Reconcile provisional input by its submission identity against accepted custody or stored transcript identity, never a predicted position or matching content.
-- `chat.pendingInputs.dismiss` (`operator.write`, or `operator.sessions.write` for the caller's own session, the same gate as `chat.predict`) hides retained pending inputs that ended `cancelled`. Pass `sessionKey`, optional `agentId`, the `sessionId` from `chat.history`, and `inputIds` (1 to 100). Nothing is deleted: like a queued-input withdrawal, each input stays retained as `cancelled` with its content and attachments, `chat.history` returns it as a content-less `display: false` row, and its `inputReceipts` entry reports `cancelled: true`, so clients retire their copies instead of resending them. Legacy interrupted rows are inert and excluded from this presentation. Queued inputs and inputs held by a settling turn are never touched: the request then changes nothing and returns `INVALID_REQUEST` with `details.code: "PENDING_INPUT_NOT_RETIRED"` and the affected `inputIds`. A replaced session returns `INVALID_REQUEST` without changing anything. Success returns `{ dismissedIds, runIds, missingIds }`: `runIds` lists the submission run IDs of every dismissed input (including ones dismissed earlier, so a retry is safe) for retiring local copies, and `missingIds` lists requested inputs that are no longer retained, which callers treat as already gone. Incognito sessions are rejected.
-  Run-admission failures emit a terminal `chat` error only for classified storage failures or unknown persistence outcomes. All other admission failures return an RPC error without publishing a failed-turn terminal. Transcript-write failures continue through the normal terminal error lifecycle. A committed `sessions.create` still returns its session key, with `runStarted: false` and `runError` when the initial turn could not start. A disk-full error asks the operator to free space; an unknown write outcome does not attest that the message was saved.
+`sessions.list` returns the session index. Filters, sorting, and counts apply
+before pagination, within the sessions the caller may see.
 
-- `sessions.create` with `fork: true` checks the parent transcript against the child's selected runtime capacity and authored model caps. Native runtimes do not borrow the same model's API capacity. When the selected runtime has no known or configured capacity, the existing 100,000-token fork limit applies; oversized parents return `INVALID_REQUEST` before copying history.
-- `sessions.create.fastMode` accepts `true`, `false`, or `"auto"` and persists that speed override before the initial turn starts.
-- `sessions.create.label` claims an explicit label within the physical session store, including archived sessions. Labels are trimmed and case-sensitive. Concurrent creations with distinct keys cannot claim the same label: the losing request receives `INVALID_REQUEST` with `label already in use: <label>` and must choose another label. A rejected fork does not retain copied history. Agents configured to share a store share its label namespace; separate stores do not.
-- `sessions.title.prepare` (`{ agentId, message, model?, catalogId?, incognito? }`, `operator.write`, rate-limited as a control-plane write) returns `{ title }` from the selected agent's utility model only, without creating or renaming a session; it returns `title: null` for incognito, empty, slash-command, or unavailable-utility input and never falls back to the primary model. A client passes a ready result as `sessions.create.displayName`: a presentation title stored like a generated first-message title, so it is not unique, never claims `label`, and is ignored when adopting an existing key.
-- `sessions.activitySummary.ensure` (`{ sessions: [{ key, agentId? }] }`, 1–20 entries, `operator.write`) requests bounded background recap generation for sessions the caller may modify. The entire batch is authorized before any generation is queued. It returns `{ sessions: [{ key, agentId, activitySummary }] }` immediately, with `activitySummary.state` set to `current`, `stale`, `updating`, or `unavailable` and optional cached `text` and `updatedAt`. Generation uses the owning agent's utility route under the session owner's committed operator model policy, independently of the caller's policy. Denied or revoked work is skipped with a logged reason and retains the previous recap, as do other generation failures. Sessions without an assigned human owner or authenticated profile creator retain service authority. `sessions.changed` invalidates the row as work completes. `sessions.list` includes these read-only projections only with `includeActivitySummary: true`, adding caller-specific `activitySummary.canEnsure`. Clients require that flag and `operator.write` before requesting generation; accepted generation responses return `canEnsure: true`. This permission flag is not persisted in the recap cache. Ordinary listings do not request model generation. See [Activity session recaps](/reference/database-schemas/layout#activity-session-recaps) for persistence and lifecycle semantics.
-- `sessions.create.titleSource` optionally supplies up to 1,000 characters of the submitted topic when the first turn will be sent separately, such as after cloud dispatch. On a new interactive session without an initial turn, it starts ordinary background title generation without delaying creation or starting a task. Existing names keep precedence; incognito sessions and adoption of an existing session ignore this input. Completion emits `sessions.changed` with reason `chat.title`.
+| Parameter                         | Effect                                                                                                                                                                                                      |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `creatorId`                       | Filters by immutable `createdActor.id`.                                                                                                                                                                     |
+| `ownerId`                         | Filters by the current `owner`, or `createdActor` when no owner is assigned.                                                                                                                                |
+| `involvingMe: true`               | Sessions the authenticated caller owns or has prompted.                                                                                                                                                     |
+| `snoozedOnly: true`               | Sessions whose `snoozedUntil` is still in the future. Without it, awake and snoozed sessions are both returned.                                                                                             |
+| `excludeDock: true`               | Omits sessions created with `surface: "plugin-dock"`. Also accepted by `sessions.search.scope`.                                                                                                             |
+| `sortBy: "activity"`              | Newest activity first, ignoring pins: the later of `lastActivityAt` and `lastInteractionAt`, then `updatedAt`, then `createdAt`. `activeMinutes` uses the same time. Default order: pins, then `updatedAt`. |
+| `includeOwnerSessionCounts: true` | Adds `ownerSessionCounts`, an uncapped array of `{ profileId, open, running }`.                                                                                                                             |
+| `includeActivitySummary: true`    | Adds read-only activity recaps with `activitySummary.canEnsure`.                                                                                                                                            |
+| `activityPulseBoundaries`         | 2–64 ascending epoch-ms boundaries. Returns `activityPulse.buckets` with session, running, and optional people counts. `started` needs `activeMinutes`.                                                     |
 
-- `sessions.create.surface` optionally accepts `"plugin-dock"` for an operator-created conversation owned by a plugin dock. It persists the immutable `createdSurface` marker; `createdVia`, the authenticated human creator, sharing, and sandbox policies retain their ordinary operator behavior. Omitting it keeps the existing creation behavior. Trusted spawn and other internal creation contracts cannot be replaced by this option. Adopting an existing session preserves its original creation surface and provenance.
+The `owners` facet ignores `creatorId` and `ownerId`, so clients can show the full
+owner picker.
+
+In `ownerSessionCounts`, `open` counts sessions that are not archived. `running` counts sessions
+that are working or waiting for a command or subagent; queued work does not count. A profile that
+is not in the array has zero. If the whole array is missing, the counts are unknown. For sidebar
+totals, set `excludeCron`, `excludeSystem`, and `excludeDock`, send no other filters, and leave
+out the global and unknown entries.
+
+`activityExpiresAt` is when the list next changes because a session ages out of `activeMinutes` or
+wakes from snooze. List again after that time; no event is sent. Use the Gateway's clock (`ts`).
+
+### Session row fields
+
+| Field                                        | Meaning                                                                                                                                                                                      |
+| -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `snapshotAt`                                 | When the Gateway sampled the row, in epoch ms. Use it to order reads, with request order for ties. It does not order events.                                                                 |
+| `hasActiveRun`                               | Whether the session has a direct active run.                                                                                                                                                 |
+| `activeRunIds`                               | Exact active run IDs. `[]` means idle. If the field is missing in a list, the IDs are unavailable. In events, missing means no change and `null` clears cached IDs. Act only on IDs you own. |
+| `modelDisplayName`                           | Catalog name of the selected model, when known. It does not grant access or identify the model serving a run.                                                                                |
+| `agentRuntime`                               | Runtime metadata, when a runtime backend is configured.                                                                                                                                      |
+| `createdVia`, `createdActor`, `createdAt`    | Creation facts. They never change.                                                                                                                                                           |
+| `owner`                                      | Current owner with `assignedBy` and `assignedAt`.                                                                                                                                            |
+| `participants`, `participantCount`           | Up to 4 participants without the owner, and the full count.                                                                                                                                  |
+| `parentSessionKey`, `controlOwnerSessionKey` | Navigation parent, and the live controlling session.                                                                                                                                         |
+| `forkSource`, `previousSessionId`            | Source of a fork, and the previous transcript under the same key.                                                                                                                            |
+| `isDock`, `createdSurface`                   | The surface that created the session, such as `plugin-dock`.                                                                                                                                 |
+| `snoozedUntil`, `snoozedAt`                  | Snooze state. An expired value can remain until the next write.                                                                                                                              |
+| `placement`                                  | Where the session runs, when remote placement is in use.                                                                                                                                     |
+
+`placement` states are `local`, `requested`, `provisioning`, `syncing`,
+`starting`, `active`, `draining`, `reconciling`, `reclaimed`, and `failed`. Extra
+fields depend on the state:
+
+| Placement field           | Contents                                                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `providerId`, `profileId` | Worker provider and profile.                                                                                                                                 |
+| `machine`                 | Optional `class` (1–128 characters), `os` and `osLabel` (1–64), `cpu` and `memoryGb` (1–65,536).                                                             |
+| `diskSpace`               | Advisory sample: `status` (`ok`, `warning`, `critical`), `availableBytes`, `totalBytes`, `observedAtMs`.                                                     |
+| `workerRuntimeInstall`    | Install progress: `phase` (`transferring`, `installing`), `transferredBytes`, `totalBytes`, `startedAtMs`, `updatedAtMs`.                                    |
+| `runner`                  | `{ kind: "device", status: "available" \| "offline", deviceId? }` for paired devices. It starts offline after a Gateway restart until the device reconnects. |
+
+### Read sessions
+
+| Method                   | Use                                                                                                                                                                                                         |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.describe`      | One row for an exact key, with the caller's `sharingRole`.                                                                                                                                                  |
+| `sessions.get`           | `{ messages }` with recent stored messages. Excludes external CLI transcripts. Use `chat.history` for display.                                                                                              |
+| `sessions.preview`       | Short previews for given keys. An archived transcript returns `status: "cold"` and empty `items`; show a placeholder. Opening the chat restores it.                                                         |
+| `sessions.resolve`       | Finds a session by key, session ID, label, Control UI short ID, or `reference: { key, slug? }`. Ambiguous input returns up to ten candidates. `allowMissing: true` returns `{ ok: false }` when none match. |
+| `sessions.search`        | Searches transcripts. See below.                                                                                                                                                                            |
+| `sessions.branches.list` | Lists saved transcript branches.                                                                                                                                                                            |
+
+To highlight search matches, advertise `session-search-match-lines` in `connect.caps`.
+`sessions.search` hits can then include `matchLines`: up to 48 line numbers, starting at 0, in the
+message text. Full history pages can include `startLine` (inclusive) and `endLine` (exclusive) on
+`openclawStreamFallback`. If they are missing, link to the whole message.
+
+### Subscribe to changes
+
+| Method                                                         | Use                                                                                                                                                                                                                                          |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.subscribe`                                           | Session change events for this connection. Accepts `sessions.list` parameters to return a first list; `{}` returns only the acknowledgment. See [Session list bootstrap](/gateway/protocol/rpc-bootstrap-and-events#session-list-bootstrap). |
+| `sessions.messages.subscribe`, `sessions.messages.unsubscribe` | Message events for one session.                                                                                                                                                                                                              |
+
+To also receive `session.approval` events, add `includeApprovals: true` to
+`sessions.messages.subscribe`. This needs `operator.admin`, or `operator.approvals` on a paired
+device. Pending approvals are in `approvalReplay`; the list is complete when `truncated` is false.
+If the call returns `UNAVAILABLE`, you are not subscribed; retry.
+
+### Create a session
+
+`sessions.create` creates a session and can send its first message.
+
+| Parameter                                  | Description                                                                                                                                                                                               |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `key`, `agentId`                           | Target. With `agents.ownership: "explicit"`, a request with only an agent-qualified `parentSessionKey` uses the parent's agent.                                                                           |
+| `model`, `contextWindow`, `thinkingLevel`  | Initial model settings.                                                                                                                                                                                   |
+| `fastMode`                                 | `true`, `false`, or `"auto"`. Saved before the first turn.                                                                                                                                                |
+| `category`                                 | Session group. Registered on first use.                                                                                                                                                                   |
+| `label`                                    | Unique in the agent's session store, including archived sessions. Trimmed and case-sensitive. A conflict returns `label already in use: <label>`.                                                         |
+| `displayName`                              | Presentation title. Not unique. Ignored when the key already exists.                                                                                                                                      |
+| `titleSource`                              | Up to 1,000 characters of the topic, to generate a title when the first message is sent separately. Ignored for named, existing, and incognito sessions. Emits `sessions.changed` with `chat.title`.      |
+| `cwd`                                      | Working directory. With a required sandbox it must resolve inside the agent's workspace.                                                                                                                  |
+| `worktree: true`                           | Creates a managed worktree. Set `worktreeBaseRef` and `worktreeName` to choose the base and branch. The result includes `worktree: { id, branch, repoRoot }`.                                             |
+| `execNode`                                 | Node host for session exec (`operator.admin`).                                                                                                                                                            |
+| `deviceFolder`                             | See [Existing folders on paired devices](#existing-folders-on-paired-devices).                                                                                                                            |
+| `fork: true` with `parentSessionKey`       | Copies the selected history into an independent child.                                                                                                                                                    |
+| `surface`                                  | `"side-chat"` for a fork used as background history, or `"plugin-dock"` for a plugin dock. Saved as `createdSurface`; grants no access.                                                                   |
+| `emitCommandHooks: true`, `succeedsParent` | With `parentSessionKey`: `succeedsParent: true` ends the parent with `session_end`; `false` keeps it and emits only `session_start`. Omitted keeps the legacy rollover. A fork cannot succeed its parent. |
+| `idempotencyKey`                           | Replays the same creation for five minutes. See below.                                                                                                                                                    |
+
+- If the session is created but its first message is refused, the result has `runStarted: false` and `runError`. Keep the prompt and send it to the returned key.
+- If you use the key of a running session, the message is queued.
+- `creationReplayed: true` means the session already existed and this call started nothing. The first call may have started the work, so check before you send it again.
+- An `idempotencyKey` cannot be reused with other parameters.
+
+`sessions.title.prepare`
+(`{ agentId, message, model?, catalogId?, incognito? }`, `operator.write`)
+suggests a title for a new session. Use it as `displayName`. `title` can be `null`.
 
 ### Existing folders on paired devices
 
-`sessions.create` accepts `deviceFolder: { deviceId, path }` with `operator.write`.
-The selected device must be connected as a session host and advertise
-`workerHost.deviceFolders: true`. The node validates that the existing directory
-satisfies the node-local `nodeHost.workerRuns.folders` policy: unset allows any
-existing directory, a non-empty list restricts it to those roots, and `[]` disables
-this capability. It resolves symlinks locally and rejects filesystem roots and
-private-worker-storage overlap before returning the canonical path or creating a
-session row.
-The returned entry and session list/describe rows retain that same `deviceFolder`.
+`sessions.create` accepts `deviceFolder: { deviceId, path }` with
+`operator.write`. The session works in that folder in place. OpenClaw does not
+create a worktree, copy files to the Gateway, or delete the folder when the session
+is removed.
 
-This mode works in the user's directory in place: it does not create a managed
-worktree, synchronize files to the Gateway, or delete the folder when the session
-is removed. It cannot be combined with `worktree` (including fork-with-worktree),
-`worktreeSource`, `worktreeBaseRef`, `worktreeName`, `cwd`, `projectId`,
-`projectGitUrl`, `repository`, `execNode`, or `catalogId`. An existing keyed session
-can only be reused with its original device and canonical folder. A required
-cloud-worker profile cannot be combined with a device folder. If the device is
-offline or its folder consent changes, reconnect or restore consent; no local
-fallback is permitted.
+- The device must be connected as a session host and advertise
+  `workerHost.deviceFolders: true`.
+- `nodeHost.workerRuns.folders` on the node sets the allowed roots: unset allows
+  any existing folder, a list restricts it, and `[]` turns the feature off.
+  Filesystem roots and OpenClaw's private worker storage are rejected.
+- It cannot be combined with `worktree`, `worktreeSource`, `worktreeBaseRef`,
+  `worktreeName`, `cwd`, `projectId`, `projectGitUrl`, `repository`, `execNode`,
+  `catalogId`, or a required cloud-worker profile.
+- An existing key can be reused only with its original device and folder.
+- If the device is offline or its consent changed, reconnect it or restore consent.
+  There is no local fallback.
+
+### Update a session
+
+`sessions.patch` changes one session. `sessions.patchMany` takes several targets
+and returns ordered per-target results; successful targets stay committed when
+others fail. `sessions.patch` returns the session as `entry`, and its model and runtime, when known,
+in `resolved`.
+
+| Fields                                                                                                                                                                     | Requirement                                                                               |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| Organization fields, `model`, `thinkingLevel`, `fastMode`, and clearing them with `null`                                                                                   | `operator.write`, or `operator.sessions.write` on own sessions                            |
+| `contextWindow` (an ID from the model's `contextWindows`; `null` restores `contextWindowDefault`), verbose, trace, reasoning visibility, tools, other privileged overrides | `operator.admin`, even when combined with other fields                                    |
+| Saving a model as the agent default                                                                                                                                        | `operator.admin`                                                                          |
+| Archive and restore on multi-user Gateways                                                                                                                                 | The session creator or `operator.admin`; membership and assigned ownership are not enough |
+| `spawnedBy`, `spawnedWorkspaceDir`, `spawnedCwd`, `spawnDepth`, `subagentRole`, `subagentControlScope`                                                                     | Rejected; not patchable                                                                   |
+
+**Archive, restore, snooze, and wake.** Send the session's current `sessionId` as
+`expectedSessionId`. If the session was replaced, the call is refused.
+
+- `archived: true` cancels all work in the session first. If that fails, the session is not archived; retry. Main sessions, `global`, and `unknown` cannot be archived.
+- `snoozedUntil` takes a future time in epoch ms; `null` wakes the session. Archived and child sessions cannot be snoozed. The session keeps running and stays pinned. A new message or a finished run wakes it.
+
+**Read markers.** To mark a session as read automatically, send `unread: false` with
+`expectedMarkedUnreadAt` (`null` for none). If someone marked it unread later, nothing changes.
+Send this on its own.
+
+**Personal pins.** Advertise `personal-session-pins` in `connect.caps` and confirm
+it in `hello-ok.features.capabilities`. `pinned` then changes only the caller's own
+pin and needs a durable profile.
+
+- Send `pinned` on its own. The response contains only the pin, so do not replace your whole row with it.
+- Wake a snoozed session before you pin it.
+- Without this capability, pins are shared with everyone.
+
+**Undo an archive.** This needs personal pins and `session-archive-undo-v1`. Archive with
+`archived: true`, `requestArchiveUndo: true`, and `expectedSessionId`. To undo, send
+`archived: false` with the returned `archiveUndoToken`, without `pinned`. The token works once, on
+the same connection, for up to one hour, and not after other changes to the archive or pin. If
+undo is refused, restore the session normally.
+
+`sessions.assignOwner` (`{ key, owner: { type, id } }`, `operator.write`) sets the
+owner to a person or configured agent. The creator does not change. See
+[Multi-user mode](/concepts/multi-user#assigning-an-owner).
+
+### Session groups
+
+| Method                                               | Use                                                                                                                                                                                                                           |
+| ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.groups.list`                               | Group names and order.                                                                                                                                                                                                        |
+| `sessions.groups.create`                             | Adds `{ name }` (1–512 characters, trimmed; `operator.write`). An existing name succeeds unchanged. Returns `{ ok: true, groups: [{ name, position }], sectionOrder? }` and emits `sessions.changed` with `reason: "groups"`. |
+| `sessions.groups.put`                                | Replaces the name list and order. Refuses to drop a group that has sessions.                                                                                                                                                  |
+| `sessions.groups.rename`, `sessions.groups.delete`   | Also update the member sessions.                                                                                                                                                                                              |
+| `sessions.groups.defaults`, `sessions.groups.update` | Read or replace a group's default folder and worktree settings (`operator.write`). Folders outside agent workspaces need `operator.admin`.                                                                                    |
+
+A session belongs to the group in its `category`.
+
+### Stop work
+
+| Request                       | Stops                                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `chat.abort { sessionKey }`   | All active work in the session, including OpenAI-compatible HTTP runs and channel replies, and the hidden subagents of those runs.         |
+| `chat.abort` with `runId`     | One run. Add the `sessionId` you observed to refuse a stale stop after the conversation is replaced.                                       |
+| `sessions.abort` with `key`   | As above, plus hidden subagents from earlier turns. Queued inputs stay and run next unless you add `clearQueued: true` (not for `global`). |
+| `sessions.abort` with `runId` | Only that run. `key` is optional.                                                                                                          |
+
+These do not stop an interactive child chat. Stop that chat itself.
+
+`aborted: true` means something was cancelled, including queued input. `runIds` can be empty and
+`abortedRunId` can be `null`. If the run had already finished, `status` is `"no-active-run"`.
+
+### Reset, delete, and compact
+
+`sessions.reset`, `sessions.delete`, and `sessions.compact` maintain a session.
+
+- **Reset:** send `expectedSessionId` to refuse a replaced session with
+  `error.details.reason: "session-changed"`. Without it, reset is unconditional.
+- **Delete:** `archivedOnly: true` requires an archived session. A missing session
+  succeeds with `deleted: false`. A failed `expectedSessionId`,
+  `expectedLifecycleRevision`, or `expectedSessionUpdatedAt` check returns
+  `INVALID_REQUEST` with `session-changed`.
+- **Purge:** administrators can add `purge: true` with an exact
+  `expectedSessionId` and without `deleteTranscript`. It returns `purged` or
+  `already-absent`.
+
+<Warning>
+Purge removes the session, its transcript, and its search rows, and makes no backup
+or `.deleted` file. History stored only in SQLite is lost unless you have a separate
+backup. History already in cold-storage files stays there. Purge does not promise
+that the data is erased from disk or backups. It keeps history that other sessions share.
+</Warning>
+
+`sessions.storage.status` (`operator.admin`) returns transcript counts, database and
+archive sizes, and maintenance status. `sessions.storage.run` (`operator.admin`)
+starts or joins background archival; poll the status while `maintenance.running` is
+true. See [cold transcript storage](/reference/session-management-compaction/maintenance#cold-transcript-storage).
+
+### Move a session
+
+| Method              | Use                                                                                                                                                                                                                                    |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions.dispatch` | Moves a local OpenClaw or Codex session with a managed worktree to a paired device or cloud profile. Plain folders cannot be dispatched. It blocks new turns, waits for active work to finish, and returns when placement is `active`. |
+| `sessions.move`     | Moves an active session to the Gateway, a paired device, or a profile. Send the generation, environment, and owner epoch you observed.                                                                                                 |
+| `sessions.reclaim`  | Stops a placement by key, saves its workspace changes, and retries failed cleanup (`operator.write`).                                                                                                                                  |
+
+`sessions.dispatch` accepts one target:
+
+| Request                                       | Target                                                                                                                                                      | Requirement                                                                          |
+| --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `{ key, deviceId, agentId? }`                 | That device.                                                                                                                                                | `operator.write`                                                                     |
+| `{ key, autoDevice: true, agentId? }`         | The least loaded eligible device. Tries up to three.                                                                                                        | `operator.write`                                                                     |
+| `{ key, profileId, machineClass?, agentId? }` | That cloud profile.                                                                                                                                         | `operator.write`, plus an administrator or the creator's `workerProfiles` role grant |
+| `{ key, agentId? }`                           | The profile mapped to the worktree's origin in `cloudWorkers.projectProfiles`. A missing origin or mapping returns `INVALID_REQUEST`; there is no fallback. | `operator.admin`                                                                     |
+
+OpenClaw sessions need a device that advertises sandbox exec support. Dispatched
+sessions use `remote-exec`: the Gateway runs the turn and sends tool operations to
+the remote host.
+
+`sessions.move` to the Gateway or a device needs `operator.write`; to a profile,
+`operator.admin`. Moves save the source workspace first.
+
+<Warning>
+`abandonSource: true` skips that save. It is allowed only when moving to the Gateway
+from a paired device that is offline. The session continues from the last synced
+state; unsynced files and in-flight work can be lost.
+</Warning>
+
+### Session files
+
+| Method                                      | Use                                                                                                                                                                                  |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `sessions.files.list`, `sessions.files.get` | List and preview files in the session root. Outside it, the caller also needs Gateway-host file access and permission to start a turn; those previews are read-only and omit `hash`. |
+| `sessions.files.set`                        | Saves inside the workspace. Send the preview's `hash` and `source` as `expectedHash` and `expectedSource`.                                                                           |
+| `sessions.files.assets`                     | Reads relative assets of an HTML file: `{ sessionKey, agentId?, path, refs }`.                                                                                                       |
+| `canvas.document.preview`                   | Previews HTML supplied by the caller. It reads no session data.                                                                                                                      |
+
+`sessions.files.assets` accepts up to 64 `refs` of 4,096 characters each, with 1 MiB
+per asset and 4 MiB in total (256 KiB per file for cloud repositories). `path` is the
+file's `workspacePath` or `path`. It returns `{ assets }`, each
+`{ ref, mimeType, content }` in base64 or `{ ref, error }`, where `error` is
+`not_found`, `too_large`, `outside_session_boundary`, or `unsupported`. URLs with a
+scheme, protocol-relative URLs, and fragments are unsupported.
+
+### External session catalogs
+
+- `sessions.catalog.list` lists session catalogs outside OpenClaw. `metadataOnly: true` leaves out the hosts.
+- `sessions.catalog.import` (`operator.write`) copies a transcript into a session: `{ catalogId, hostId, threadId, agentId?, sourceHomeId?, displayName? }`. It returns `{ sessionKey, importedItems, totalItems, complete, created }`.
+
+An import holds the most recent 50,000 items or 64 MiB. `complete: false` means older history was
+left out. Import again to add new items. See
+[Import transcripts](/nodes/session-catalogs#import-transcripts).
+
+### GitHub publication methods
+
+Call `sessions.github.options`, `sessions.github.publish`, `sessions.github.status`, and
+`sessions.github.confirm` with `sessionKey` and the session's `agentId`.
+
+- `stale: true` in `sessions.github.options` means the account details are from a cache.
+- If publish or confirm cannot start, `error.details.leaseAcquisition` says why:
+
+| Value               | Code                         | Action                                                                                             |
+| ------------------- | ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| `held`              | `FORBIDDEN`                  | Another holder has the workspace. The error names it.                                              |
+| `store-unavailable` | `UNAVAILABLE`, retryable     | Retry the same key after the `reason` clears: `sqlite-busy`, `lifecycle-busy`, or `storage-error`. |
+| `aborted`           | `UNAVAILABLE`, not retryable | The caller cancelled.                                                                              |
+
+If the workspace is busy with a turn, the call also returns retryable `UNAVAILABLE`.
+
+If a publication fails after several automatic attempts, the conversation shows a message. The
+publication may still have succeeded: check the branch and pull request before you try again. See
+[GitHub identity](/gateway/config-tools/github-identity).
+
+### Activity recaps
+
+`sessions.activitySummary.ensure` (`{ sessions: [{ key, agentId? }] }`, 1–20 entries,
+`operator.write`) asks for a short recap of each session. Call it only when
+`activitySummary.canEnsure` is true. It returns at once; `activitySummary.state` is `current`,
+`stale`, `updating`, or `unavailable`, with optional `text` and `updatedAt`. `sessions.changed` tells you when a recap is ready.
+
+## Chat history
+
+`chat.history` returns messages that are ready to display. Control tokens, text tool calls, and
+answers that are only `NO_REPLY` are removed. User text is never hidden.
+
+`chat.inject` (`operator.admin`) adds a message to the transcript. `chat.startup` opens a conversation. If
+it has no model details, load `models.list` separately.
+
+Pages hold up to 512 KiB of messages by default. `maxBytes` can lower that or raise it to 6 MiB. Send one of these as
+`cursor`, instead of `offset` or `messageId`:
+
+| Cursor                       | Use                                                                                                                                                                                                                                                          |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `deltaCursor`                | Catch up from the last page. Returns `{ kind: "delta", messages, deltaCursor, sessionInfo, inFlightRun? }`; apply each message like a live `session.message`. `{ kind: "reset" }` means fetch a normal page: the cursor is stale, or over 200 events behind. |
+| `olderCursor`, `newerCursor` | Page in one direction with the same `sessionKey` and `agentId`. Continue through empty pages while the cursor is present. `windowReset: true` means reopen the history.                                                                                      |
+
+- An oversized message arrives as a reference with its `__openclaw.id` and
+  `truncated: true`. Read it with `chat.message.get` (`sessionKey`, `agentId?`,
+  `messageId`, and the page's `sessionId`). `maxChars` allows up to 8,000,000
+  characters per text field, within the WebSocket payload limit.
+- Reading the transcript of a deleted session needs `operator.admin`.
+- Fork and Rewind can restore saved videos on clients that advertise
+  `session-editor-inline-video`. Check `editorAttachmentsIncomplete` for files missing
+  from the restored draft.
+- `chat.toolTitles` is deprecated and returns no titles.
+
+## Chat input reconciliation
+
+Use this to find out whether the agent has read a message you sent. It needs the
+`chat-input-custody-v1` capability on the Gateway, which also means that `chat.send` accepts
+`queueMode`.
+
+Send the submission IDs as `chat.history.inputRunIds`:
+
+| Result                                                              | Meaning                                     |
+| ------------------------------------------------------------------- | ------------------------------------------- |
+| `inputReceipts: [{ runId, state: "pending", queued?, cancelled? }]` | Kept, not yet consumed.                     |
+| `inputReceipts: [{ runId, state: "consumed", consumedByEventId }]`  | Consumed by that event.                     |
+| `inputConsumptions`                                                 | Consumed-only view for existing v4 clients. |
+
+Keep a message and its `idempotencyKey` until a receipt settles it. A missing receipt proves
+nothing, and `started` does not mean the message was read.
+
+Advertise `chat-history-queue-observation` in `connect.params.caps` to get
+`pendingInputs.hasQueuedInput`, which says whether any message is still queued. If the field is
+missing, the answer is unknown. `queuedCount` counts the live queue.
+
+### Steer queued input
+
+`chat.steerNow` makes the agent read a waiting message sooner. Send
+`{ sessionKey, sessionId, runId, agentId? }` with the pending input's `runId`. It
+needs `operator.write`, or `operator.sessions.write` for the caller's own session.
+
+Without `retryQueued`, it asks the tools that delay the input to stop and returns
+`{ status, tools }` (`ChatSteerNowResultSchema`):
+
+| `status`      | Meaning                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------- |
+| `interrupted` | Tools were asked to stop. For `exec`, only the wait ends; the command runs in the background. |
+| `idle`        | No tool needed to stop.                                                                       |
+| `blocked`     | `tools` lists tools that cannot stop safely. Nothing changed.                                 |
+| `unavailable` | The runtime cannot do this.                                                                   |
+| `settled`     | The input has no pending steering.                                                            |
+
+Pending history items carry
+`steerNow: { status: "available" | "blocked", tools: string[] }`. Offer **Send now**
+only for `available`. `sessions.changed` with reason
+`agent.input.steering` means it changed.
+
+With `retryQueued: true`, a queued followup joins the current reply (**Steer**). It
+uses that reply's model. The result (`ChatSteerResultSchema`) has no tools list:
+
+| `status`   | Meaning                                                                                                                                                                                       |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `accepted` | Admitted. Confirm consumption with the receipt.                                                                                                                                               |
+| `queued`   | Not joined, with a reason: `no_active_run`, `target_ended`, `delivery_unavailable`, `unavailable`, `incompatible` (settings or policy mismatch), or `busy` (another operation has the input). |
+| `settled`  | No longer available for retry.                                                                                                                                                                |
+
+`steerOutcome` holds the last refusal. If you do not know whether a message was delivered, do not send
+it again: the agent could read it twice.
+
+### Dismiss cancelled input
+
+`chat.pendingInputs.dismiss` hides messages that were cancelled before the agent read them. It
+needs the same scopes as `chat.steerNow`. Send `sessionKey`, `agentId?`, `sessionId`, and 1–100
+`inputIds`. It returns `{ dismissedIds, runIds, missingIds }`; remove your local copies of
+`runIds`. If any message is still queued or in use, nothing changes and the call returns
+`INVALID_REQUEST` with `details.code: "PENDING_INPUT_NOT_RETIRED"`. This does not work for
+incognito sessions.
+
+## Active-only human steering
+
+These methods let an authenticated person correct a running turn without ever starting
+a new one. They are off by default. Set `gateway.sessionControl.steeringEnabled` to
+`true` to allow them.
+
+1. Call `sessions.steerTarget` with `{ sessionKey, agentId? }`. It returns
+   `{ target: { sessionId, runId } }`, or `{ target: null }` when nothing can be
+   steered.
+2. Call `sessions.steerActive` with
+   `{ sessionKey, agentId?, sessionId, runId, message, idempotencyKey }`, using both
+   returned IDs.
+
+The caller must be an identified person with write access to the session. Agents,
+shared-owner fallback, and read-only Session Share credentials do not qualify. An
+idle, replaced, or unsupported target is refused: nothing starts, queues, or
+interrupts. `message` is literal text; a leading slash is not a command.
+
+The result is
+`{ inputId, runId, status, receiptPersisted, messageSeq?, reason? }`:
+
+| `status`        | Meaning                                                   |
+| --------------- | --------------------------------------------------------- |
+| `accepted`      | Delivered to the run. It does not mean the run completed. |
+| `rejected`      | Not delivered.                                            |
+| `indeterminate` | Delivery cannot be confirmed.                             |
+| `in_flight`     | The original request is still in progress.                |
+
+If you get no clear response, retry the same request with the same `idempotencyKey`. A new key
+could deliver the correction twice. `receiptPersisted` says whether the outcome was saved.
+
+### Restricted Session Share writer transport
+
+A paired device whose only scope is `operator.session-share.steer` can send corrections for the
+[Session Share](/plugins/session-share) plugin. It can call only `session-share.steer.target` and
+`session-share.steer.send`. It cannot read sessions, chat, or change settings. The source Gateway
+must also approve a real person. Combining this scope with others is rejected.
+
+### Restricted writer opt-in
+
+Set `gateway.sessionControl.publicationWriteEnabled` to `true` to accept such devices. The default
+is off. The source plugin must also turn on its writer. This does not turn on
+`steeringEnabled` or publication reads.
+
+To filter what Session Share lists, use these optional commands:
+
+| Side           | Commands                                                                 | Filters                                                                  |
+| -------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------ |
+| Node source    | `openclaw.sessions.catalog.list.v1`, `openclaw.sessions.catalog.read.v1` | List: `profileRelation`, `includeOriginalPath`. Read: `profileRelation`. |
+| Gateway source | `session-share.catalog.list/read`, advertised in `features.methods`      | List: `profileRelation`. Original links are not available.               |
+
+`profileRelation` selects sessions that a GitHub account owns or is involved in:
+`{ type: "github-account", id: "123" }` with `owned` or `involving`. Allow the node commands on the
+receiver and approve them on the source. Filters do not grant access.

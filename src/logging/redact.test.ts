@@ -100,7 +100,6 @@ describe("registered exact secret values", () => {
     first.registerSecretValueForRedaction(firstSecret);
     expect(first.redactRegisteredSecretValues(text, mask)).toBe(`[redacted] ${secondSecret}`);
 
-    // Re-evaluation models a second registry copy imported by bundled code.
     vi.resetModules();
     const second = await import("./secret-redaction-registry.js");
     expect(second.redactRegisteredSecretValues(text, mask)).toBe(`[redacted] ${secondSecret}`);
@@ -130,6 +129,14 @@ describe("registered exact secret values", () => {
     registerSecretValueForRedaction("abcde");
     expect(redactSensitiveText("value abcde", { mode: "off" })).toBe("value abcde");
     expect(redactSecrets({ detail: "abcde" })).toEqual({ detail: "abcde" });
+  });
+
+  it("masks registered secrets inside preserved source assignments", () => {
+    const secret = "lexicon.tokens[token_id]";
+    registerSecretValueForRedaction(secret);
+    const output = redactToolPayloadTextWithConfig(`token = ${secret}\nreturn token`);
+    expect(output).not.toContain(secret);
+    expect(output).toContain("\nreturn token");
   });
 
   it("refreshes duplicate registration recency before eviction", () => {
@@ -206,8 +213,6 @@ describe("redactSensitiveText", () => {
   });
 
   it("keeps large data URLs unredacted across former chunk boundaries", () => {
-    // Whole-text matching keeps the data-URL exemption: a `;base64,` container immediately
-    // before a base64-safe token start must still suppress the boundary rules.
     const prefix = "data:application/octet-stream;base64,";
     const chunkSize = 16_384;
     const pad = "A".repeat(chunkSize * 2 - prefix.length);
@@ -240,7 +245,6 @@ describe("redactSensitiveText", () => {
       `fw_${"A".repeat(40)}`,
       `fpk_${"B".repeat(40)}`,
     ];
-    // Isolated inputs require each grammar to reach the default prefilter itself.
     for (const token of tokens) {
       expect(redactSensitiveText(token), token).not.toContain(token);
     }
@@ -536,6 +540,7 @@ describe("redactSensitiveText", () => {
       JSON.stringify({
         Authorization: "opaque-credential-1234567890abcdef",
         "Proxy-Authorization": "opaque-credential-1234567890abcdef",
+        "X-OpenClaw-Gateway-Authorization": "opaque-credential-1234567890abcdef",
       }),
     );
     expect(redactSensitiveText(opaque)).toBe(
@@ -543,6 +548,7 @@ describe("redactSensitiveText", () => {
         JSON.stringify({
           Authorization: "opaque…cdef",
           "Proxy-Authorization": "opaque…cdef",
+          "X-OpenClaw-Gateway-Authorization": "opaque…cdef",
         }),
       ),
     );
@@ -700,6 +706,10 @@ describe("redactSecrets", () => {
         expected: { cause: { code: "EAI_AGAIN", cause: { code: "EAI_AGAIN" } } },
       },
       { input: { Cause: { CODE: "EAI_AGAIN" } }, expected: { Cause: { CODE: "EAI_AGAIN" } } },
+      {
+        input: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+        expected: { cause: { code: "UND_ERR_BODY_TIMEOUT" } },
+      },
       { input: { cause: { code: "p4Q6x7J9" } }, expected: { cause: { code: "***" } } },
       {
         input: { cause: { code: "CERT_REVOKED-secret" } },
@@ -854,6 +864,28 @@ it("reuses scalar probes only within the current log record", () => {
 });
 
 describe("structured diagnostic properties", () => {
+  it("preserves exact tokenizer markers while masking other token values", () => {
+    expect(
+      redactSecrets({
+        pad_token: "<pad>",
+        bos_token: "<bos>",
+        eos_token: "<eos>",
+        unk_token: "<unk>",
+        token: "<eos>",
+        wrong: { pad_token: "<eos>" },
+        credential: "opaque-token-credential",
+      }),
+    ).toEqual({
+      pad_token: "<pad>",
+      bos_token: "<bos>",
+      eos_token: "<eos>",
+      unk_token: "<unk>",
+      token: "***",
+      wrong: { pad_token: "***" },
+      credential: "opaque…tial",
+    });
+  });
+
   const redact = redactSecrets;
   it("uses current registry masking before reusing an exact text probe", () => {
     const text = "opaque-fixture-value";

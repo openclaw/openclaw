@@ -9,7 +9,6 @@ import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import { normalizeAgentId } from "../../routing/session-key.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { getRuntimeConfig } from "../config.js";
 import { getCliSessionBinding } from "./cli-session-binding.js";
@@ -66,12 +65,10 @@ function receivePage(
     (page) => {
       queued.remainingReaders--;
       signal?.throwIfAborted();
-      // Dispatch closes the group; the final receiver owns the original after earlier clones finish.
       if (queued.remainingReaders === 0) {
         return page;
       }
       if (page.kind === "rpc" && page.page.encodedResponse) {
-        // Wire bytes are immutable; each reader still owns its mutable page metadata.
         const response = page.page.encodedResponse;
         const { encodedMessagesDeflate, ...metadata } = page.page;
         const copy = structuredClone({
@@ -132,11 +129,9 @@ function readQueuedHistory(
     input.kind === "cold-metadata"
       ? owner.readColdMetadata({ sessionId: input.sessionId, env: input.env })
       : owner.run(() => {
-          // Page callers cannot join a SQLite snapshot that has already started.
           forget();
           return input;
         }, key.length * 2);
-  // Initial metadata probes share only in-flight work; queued restores bypass this map.
   void operation.then(
     (result) => {
       forget();
@@ -269,7 +264,6 @@ export async function readSessionHistoryPageInWorker(
   });
   const admission = receipt ? { ...receipt } : undefined;
   let inputBytes = JSON.stringify(capturedRequest).length * 2;
-  // Retain caller admission across asynchronous target discovery as well as the page read.
   if (
     pendingHistoryReaders >= DEFAULT_WORKER_PENDING_TASKS ||
     pendingHistoryBytes + inputBytes > DEFAULT_WORKER_PENDING_BYTES
@@ -281,7 +275,6 @@ export async function readSessionHistoryPageInWorker(
   try {
     const resolved = await prepareSqliteTranscriptReadScope(capturedScope, signal);
     signal?.throwIfAborted();
-    // Key normalization needs no second store discovery after the physical target is prepared.
     const entryValidationKey = bound.entryValidationScope
       ? resolveSqliteScope({
           agentId: resolved.agentId,
@@ -310,7 +303,6 @@ export async function readSessionHistoryPageInWorker(
     }
     const preparedTarget = resolved;
     const acquired = await withSessionHistoryWorkerDatabase(databaseOptions, async (owner) => {
-      // Only display-history projections resolve subagent lineage across stores.
       const sourceReads =
         capturedRequest.kind === "rpc" ||
         capturedRequest.kind === "rpc-message" ||
@@ -390,16 +382,7 @@ export async function readSessionHistoryPageInWorker(
                 ? capturedRequest.params.options.readOnly
                 : false;
       let retriedProjection = false;
-      const readPage = () =>
-        capturedRequest.kind === "active-accounting"
-          ? runOpenClawAgentWriteAdmission(
-              databaseOptions,
-              () => readQueuedHistory(input, key, owner, signal),
-              true,
-              undefined,
-              signal,
-            )
-          : readQueuedHistory(input, key, owner, signal);
+      const readPage = () => readQueuedHistory(input, key, owner, signal);
       try {
         if (exactArchiveRead) {
           const page = await readPage();
@@ -486,7 +469,7 @@ export async function readSessionHistoryPageInWorker(
                       "Session history worker returned history instead of cold metadata",
                     );
                   }
-                  return metadata.archive;
+                  return metadata;
                 },
               },
             },

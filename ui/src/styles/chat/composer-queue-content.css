@@ -1,6 +1,5 @@
 .chat-queue {
   --chat-queue-row-height: 42px;
-  /* Rows repaint this opaque ground, including underneath the scroll fade. */
   --chat-queue-surface: color-mix(
     in srgb,
     var(--text-strong) 4%,
@@ -14,7 +13,7 @@
   padding-bottom: 0;
   overflow: hidden;
   border: 1px solid var(--chat-composer-hairline);
-  border-radius: calc(20px * var(--openclaw-corner-radius-scale));
+  border-radius: var(--composer-radius);
   corner-shape: superellipse(1.5);
   background: var(--chat-queue-surface);
   backdrop-filter: blur(8px);
@@ -29,8 +28,7 @@
 
   min-width: 0;
   overflow: hidden;
-  scrollbar-color: color-mix(in srgb, var(--muted) 34%, transparent) transparent;
-  scrollbar-width: thin;
+  --scrollbar-size: var(--scrollbar-size-compact);
 }
 
 .chat-queue__global-state {
@@ -43,41 +41,77 @@
   font-size: 10px;
   font-weight: 500;
   line-height: 1.4;
+
+  &[data-chat-queue-global-state="warn"] {
+    color: var(--warn);
+  }
 }
 
-.chat-queue__global-state[data-chat-queue-global-state="warn"] {
-  color: var(--warn);
+.chat-queue__paused {
+  display: grid;
+  grid-template-columns: var(--chat-stack-icon-size) [copy] minmax(0, 1fr) [actions] auto;
+  align-items: center;
+  column-gap: 8px;
+  min-height: 36px;
+  padding-block: 4px;
+  padding-inline: var(--chat-stack-leading-inset) var(--chat-stack-trailing-inset);
+  border-bottom: 1px solid var(--chat-queue-divider);
+  font-size: 12px;
+  line-height: 1.4;
+
+  & svg :is(rect, polygon) {
+    fill: currentColor;
+    stroke: none;
+  }
+
+  & .chat-queue__leading svg {
+    width: 11px;
+    height: 11px;
+  }
+}
+
+.chat-queue__paused-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.chat-queue__paused-title {
+  flex: none;
+  color: var(--chat-text);
+  font-weight: 500;
+}
+
+.chat-queue__paused-reason {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+
+  &::before {
+    margin-inline-end: 6px;
+    content: "·";
+  }
 }
 
 .chat-queue__scroll[data-scrollable="true"] {
   height: calc(3.55 * var(--chat-queue-row-height));
   overflow-y: auto;
   overscroll-behavior: contain;
-}
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="true"][data-at-end="false"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-out));
-}
+  &[data-at-start="true"][data-at-end="false"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-out));
+  }
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="false"][data-at-end="true"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in));
-}
+  &[data-at-start="false"][data-at-end="true"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in));
+  }
 
-.chat-queue__scroll[data-scrollable="true"][data-at-start="false"][data-at-end="false"] {
-  mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in), var(--chat-queue-fade-out));
-}
-
-.chat-queue__scroll::-webkit-scrollbar {
-  width: 5px;
-}
-
-.chat-queue__scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.chat-queue__scroll::-webkit-scrollbar-thumb {
-  border-radius: var(--radius-full);
-  background: color-mix(in srgb, var(--muted) 34%, transparent);
+  &[data-at-start="false"][data-at-end="false"] {
+    mask-image: linear-gradient(to bottom, var(--chat-queue-fade-in), var(--chat-queue-fade-out));
+  }
 }
 
 .chat-queue__item {
@@ -133,20 +167,14 @@
   --chat-queue-row-surface: var(--chat-queue-surface);
 }
 
-/* The edited row keeps its slot so the operator can see where the corrected
-   message lands. The input owns focus, so the row itself stays neutral. */
 .chat-queue__item--editing {
   --chat-queue-row-surface: color-mix(in srgb, var(--text-strong) 4%, var(--chat-queue-surface));
 }
 
-/* Drop target reads as an insertion edge rather than a selected row, so the
-   dragged message clearly lands at this position. */
 .chat-queue__item--drop-target {
   box-shadow: inset 0 2px 0 0 var(--accent);
 }
 
-/* The handle owns reordering for both input methods: drag it, or focus it and
-   press the arrow keys. It stays a real button so keyboards can reach it. */
 .chat-queue__grip {
   display: inline-flex;
   align-items: center;
@@ -163,14 +191,12 @@
   grid-column: 1;
 }
 
-.chat-queue__grip:focus-visible {
+.chat-queue__grip:focus-visible,
+.chat-queue__edit-input:focus {
   outline: 2px solid var(--ring);
   outline-offset: 1px;
 }
 
-/* Still occupies the handle column so every row's pill and text share one x,
-   and stays visible but dimmer than a live handle: this row is holding its
-   place, not offering a drag. Hover leaves it alone for the same reason. */
 .chat-queue__grip:disabled {
   cursor: default;
 }
@@ -220,6 +246,7 @@
 
 .chat-queue__leading svg,
 .chat-queue__remove svg,
+.chat-queue__remove .btn__spinner,
 .chat-queue__edit-submit svg,
 .chat-queue__edit-cancel svg {
   width: 14px;
@@ -257,6 +284,13 @@
   line-height: 1.25;
 }
 
+.chat-queue__states {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
 .chat-queue__state {
   color: var(--muted);
   font-size: 10px;
@@ -290,6 +324,8 @@
   overflow-wrap: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .chat-queue__edit-input {
@@ -310,13 +346,7 @@
   resize: none;
 }
 
-.chat-queue__edit-input:focus {
-  outline: 2px solid var(--ring);
-  outline-offset: 1px;
-}
-
-.chat-queue__error,
-.chat-queue__mentions {
+.chat-queue__error {
   display: flex;
   align-items: center;
   gap: 6px;
@@ -328,8 +358,10 @@
   line-height: 1.35;
 }
 
-.chat-queue__mentions {
-  color: var(--muted);
+.chat-queue__mention {
+  display: inline-block;
+  max-width: 100%;
+  line-height: normal;
 }
 
 .chat-queue__actions {
@@ -354,12 +386,12 @@
   font-weight: 600;
   line-height: 1;
   cursor: var(--cursor-action);
-}
 
-.chat-queue__action svg {
-  width: 12px;
-  height: 12px;
-  stroke-width: 1.75px;
+  & svg {
+    width: 12px;
+    height: 12px;
+    stroke-width: 1.75px;
+  }
 }
 
 .chat-queue__retry svg {
@@ -380,6 +412,16 @@
   cursor: default;
 }
 
+.chat-queue__clear,
+.chat-queue__resume {
+  color: var(--muted);
+}
+
+.chat-queue__clear:hover,
+.chat-queue__resume:hover {
+  color: var(--text);
+}
+
 .chat-queue__remove,
 .chat-queue__more,
 .chat-queue__edit-submit,
@@ -388,9 +430,7 @@
   cursor: var(--cursor-action);
 }
 
-/* Inert instead of removed: an open edit keeps every action slot in place so the
-   rows below it never shift while the operator retypes. */
-.chat-queue__remove:disabled,
+.chat-queue__remove:disabled:not([aria-busy="true"]),
 .chat-queue__more:disabled,
 .chat-queue__edit-submit:disabled,
 .chat-queue__edit-cancel:disabled {
@@ -399,6 +439,7 @@
 }
 
 .chat-queue__remove:hover:not(:disabled),
+.chat-queue__remove[aria-busy="true"]:hover,
 .chat-queue__more:hover:not(:disabled),
 .chat-queue__edit-submit:hover:not(:disabled),
 .chat-queue__edit-cancel:hover:not(:disabled) {
@@ -406,7 +447,6 @@
   background: var(--surface-hover);
 }
 
-/* Keep the menu trigger's inline baseline out of the action row alignment. */
 .chat-queue__overflow {
   display: flex;
   align-items: center;
@@ -430,11 +470,11 @@
   min-height: 32px;
   padding: 5px 8px;
   font-size: 12px;
-}
 
-.chat-queue__overflow .oc-menu-item svg {
-  width: 14px;
-  height: 14px;
+  & svg {
+    width: 14px;
+    height: 14px;
+  }
 }
 
 @media (max-width: 560px) {

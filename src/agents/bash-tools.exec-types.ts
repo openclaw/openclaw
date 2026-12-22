@@ -1,33 +1,40 @@
-import type { NodePermissionRequest } from "../../packages/gateway-protocol/src/node-permissions.js";
+import type {
+  RecordDeferredShellOutcome,
+  ShellCallReceipt,
+} from "../config/sessions/transcript-shell-receipt.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { EventSessionRoutingPolicy } from "../infra/event-session-routing.js";
-import type {
-  ExecApprovalDecision,
-  ExecAsk,
-  ExecHost,
-  ExecMode,
-  ExecSecurity,
-} from "../infra/exec-approvals.js";
-import type { ExecAutoReviewer, ExecAutoReviewTranscript } from "../infra/exec-auto-review.js";
+import type { ExecAsk, ExecMode, ExecSecurity } from "../infra/exec-approvals.js";
+import type { ExecAutoReviewer } from "../infra/exec-auto-review.js";
 import type { SafeBinProfileFixture } from "../infra/exec-safe-bin-policy.js";
 import type { PluginHookChannelContext } from "../plugins/hook-types.js";
-import type { TerminationReason } from "../process/supervisor/types.js";
 import type { SecretStoreExecEnvironment } from "../secrets/store/secret-store.js";
-import type { ToolApprovalReview } from "../shared/tool-approval-reviews.js";
 import type { OperationalRunInstanceRef } from "./admitted-run-context.js";
+import type {
+  ExecApprovalFollowupOutcome,
+  ExecToolApprovalReview,
+  ExecToolDetails,
+} from "./bash-tools.exec-result.types.js";
 import type { ExecToolRoutingDefaults } from "./bash-tools.exec-routing.types.js";
 import type { BashSandboxConfig } from "./bash-tools.shared.js";
 import type { EmbeddedFullAccessBlockedReason } from "./embedded-agent-runner/types.js";
 import type { ExecApprovalTransport } from "./exec-approval-transport.js";
 import type { ExecReviewerConfig } from "./exec-auto-reviewer.js";
 import type { PreparedGitHubToolEnvironment } from "./github-tool-identity.types.js";
+import type { SpillOwner } from "./sessions/tools/private-temp-file.js";
 
-/** Restart notification policy captured only for a durable launch. */
 export type DurableExecOptions = { notifyOnExit: boolean; notifyOnExitEmptySuccess: boolean };
 
 export type ExecToolDefaults = ExecToolRoutingDefaults & {
+  spillOwner?: SpillOwner;
+  participation?: boolean;
+  admitShellCall?: (callId: string) => Promise<ShellCallReceipt>;
+  participationRoot?: string;
+  participationDenyMisses?: boolean;
+  scratchRoot?: string;
   hasCronTool?: boolean;
   mode?: ExecMode;
+  sessionFullAccessConsent?: boolean;
   bypassHostApprovalFloors?: boolean;
   trigger?: string;
   pathPrepend?: string[];
@@ -38,18 +45,14 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   safeBinProfiles?: Record<string, SafeBinProfileFixture>;
   reviewer?: ExecReviewerConfig;
   config?: OpenClawConfig;
-  /** Host-prepared non-secret environment and store projection exclusions. */
   preparedRunEnvironment?: PreparedGitHubToolEnvironment;
-  /** An explicit snapshot, including an empty one, replaces local store access. */
+  preparedLocalToolEnv?: Readonly<Record<string, string>>;
   preparedStoreEnvironment?: Readonly<SecretStoreExecEnvironment>;
-  /** Host-prepared routing hint; remote workers have no Gateway session database. */
   preparedSubagentExecution?: boolean;
+  workerMemoryBoundary?: "sandbox";
   autoReviewer?: ExecAutoReviewer;
   createApprovalTransport?: (toolCallId: string, signal?: AbortSignal) => ExecApprovalTransport;
-  /** Reads current attempt context only when a command needs review. */
-  reviewTranscript?: () => ExecAutoReviewTranscript | undefined;
   agentId?: string;
-  /** Credential owner when execution borrows another agent's tool policy. */
   executionAgentId?: string;
   backgroundMs?: number;
   cleanupMs?: number;
@@ -60,58 +63,49 @@ export type ExecToolDefaults = ExecToolRoutingDefaults & {
   approvalFollowupMode?: "agent" | "direct";
   approvalRunningNoticeMs?: number;
   sandbox?: BashSandboxConfig;
-  /** Immutable session policy that forbids execution outside its provisioned sandbox. */
   sandboxRequired?: boolean;
   elevated?: ExecElevatedDefaults;
   allowBackground?: boolean;
-  /** Final run-local availability of the process continuation tool. */
   processToolAvailabilityRef?: { value?: boolean };
+  sessionsYieldAvailabilityRef?: { value?: boolean };
   scopeKey?: string;
   sessionKey?: string;
-  /** Executing session when tool policy is borrowed from a different session. */
   runSessionKey?: string;
-  /** Stable agent run that owns any approval created by this tool. */
   runId?: string;
-  /** Exact admitted execution instance that owns secret-egress proxy access. */
   operationalRunInstance?: OperationalRunInstanceRef;
-  /** Durable session that receives detached exec completion events and approval followups. */
   notifySessionKey?: string;
-  /** Ephemeral session UUID active when this exec tool was built. Regenerated
-   *  on `/new` and `/reset`, so it pins exec-approval followups to the original
-   *  session instance and lets stale followups drop after a session rebind. */
   sessionId?: string;
-  /** `session.store` template from the runtime config. Lets the direct/denied
-   *  exec approval followup path resolve the session key's current sessionId and
-   *  drop the followup when the key was rebound by `/new` or `/reset`. */
   sessionStore?: string;
   /** @deprecated SDK declaration compatibility; coding-tool routing comes from config. */
   mainKey?: string;
   /** @deprecated SDK declaration compatibility; coding-tool routing comes from config. */
   sessionScope?: "per-sender" | "global";
-  /** Start-time routing policy for detached exec system events. */
   eventRouting?: EventSessionRoutingPolicy;
   messageProvider?: string;
   currentChannelId?: string;
+  currentMessagingTarget?: string;
   currentThreadTs?: string;
-  /** Channel-owned sender/chat metadata. Exec subprocesses receive only sender/chat IDs. */
   channelContext?: PluginHookChannelContext;
   accountId?: string;
   approvalReviewerDeviceId?: string;
-  /** Deny approval-requiring commands without creating operator approval events. */
   nonInteractiveApproval?: boolean;
   notifyOnExit?: boolean;
   notifyOnExitEmptySuccess?: boolean;
   cwd?: string;
 };
 
-/** Request and approval context shared by Gateway and node execution hosts. */
+export type RunnerExecToolDefaults = ExecToolDefaults & { runWaitsForJobs?: boolean };
+
 export type ExecHostCommandParams = {
+  admitShellDispatch?: () => Promise<RecordDeferredShellOutcome | undefined>;
+  spillOwner?: SpillOwner;
   approvalTransport?: ExecApprovalTransport;
   command: string;
   env: Record<string, string>;
   requestedEnv?: Record<string, string>;
   timeoutSec?: number;
   defaultTimeoutSec: number;
+  participationDenyMisses?: boolean;
   security: ExecSecurity;
   ask: ExecAsk;
   bypassHostApprovalFloors?: boolean;
@@ -123,10 +117,11 @@ export type ExecHostCommandParams = {
   trigger?: string;
   agentId?: string;
   sessionKey?: string;
+  runId?: string;
   toolCallId?: string;
-  /** Session UUID active when the approval was requested; pins the followup. */
+  approvalDetails?: Pick<ExecToolDetails, "approvalNote">;
+  onApprovalReview?: (review: ExecToolApprovalReview) => void;
   sessionId?: string;
-  /** Session-store template, so the direct/denied followup can detect a rebind. */
   sessionStore?: string;
   bashElevated?: ExecElevatedDefaults;
   approvalReviewerDeviceId?: string;
@@ -143,16 +138,6 @@ export type ExecHostCommandParams = {
   trustedSafeBinDirs?: ReadonlySet<string>;
 };
 
-/** Outcome passed to approval follow-up factories after approved async exec. */
-export type ExecApprovalFollowupOutcome = {
-  status: "completed" | "failed";
-  exitCode: number | null;
-  exitReason?: TerminationReason;
-  timedOut: boolean;
-  aggregated: string;
-  reason?: string;
-};
-
 type ExecApprovalFollowupContext = {
   approvalId: string;
   sessionId: string;
@@ -160,12 +145,10 @@ type ExecApprovalFollowupContext = {
   outcome: ExecApprovalFollowupOutcome;
 };
 
-/** Hook that can append domain-specific text to approval follow-up messages. */
 export type ExecApprovalFollowupFactory = (
   context: ExecApprovalFollowupContext,
 ) => string | undefined | Promise<string | undefined>;
 
-/** Effective elevated-exec defaults derived from config/runtime policy. */
 export type ExecElevatedDefaults = {
   enabled: boolean;
   allowed: boolean;
@@ -187,75 +170,3 @@ export function cloneExecElevatedDefaults(value: ExecElevatedDefaults): ExecElev
       : {}),
   };
 }
-
-/** One model-backed approval review recorded on an exec tool call. */
-export type ExecToolApprovalReview = Omit<ToolApprovalReview, "userAuthorization">;
-
-/** Structured details returned by exec tool calls. */
-export type ExecToolDetails = {
-  permissionMissing?: NodePermissionRequest;
-  approvalReviews?: readonly ExecToolApprovalReview[];
-  approvalReviewOutcome?: "approved" | "denied" | "reviewing";
-} & (
-  | {
-      status: "running";
-      sessionId: string;
-      pid?: number;
-      startedAt: number;
-      deadlineAtMs?: number;
-      cwd?: string;
-      tail?: string;
-      warningText?: string;
-      followUp?: string;
-    }
-  | {
-      status: "completed" | "failed";
-      exitCode: number | null;
-      exitSignal?: NodeJS.Signals | number | null;
-      failureKind?: string;
-      message?: string;
-      reason?: "not-dispatched" | "outcome-unknown" | "policy-denied" | "permission-missing";
-      nodeInvokeFailure?: {
-        failureCode?: string;
-        message: string;
-        nodeCommandDispatched?: boolean;
-        requestSent?: boolean;
-      };
-      exitReason?: TerminationReason;
-      durationMs: number;
-      aggregated: string;
-      timedOut?: boolean;
-      noOutputTimedOut?: boolean;
-      cwd?: string;
-      nodeId?: string;
-      warningText?: string;
-    }
-  | {
-      status: "approval-pending";
-      approvalId: string;
-      approvalSlug: string;
-      expiresAtMs: number;
-      allowedDecisions?: readonly ExecApprovalDecision[];
-      host: ExecHost;
-      command: string;
-      cwd?: string;
-      nodeId?: string;
-      warningText?: string;
-    }
-  | {
-      status: "approval-unavailable";
-      reason:
-        | "initiating-platform-disabled"
-        | "initiating-platform-unsupported"
-        | "no-approval-route";
-      channel?: string;
-      channelLabel?: string;
-      accountId?: string;
-      sentApproverDms?: boolean;
-      host: ExecHost;
-      command: string;
-      cwd?: string;
-      nodeId?: string;
-      warningText?: string;
-    }
-);

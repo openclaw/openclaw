@@ -1,7 +1,6 @@
-/** Read-only recovery inventory and dependency classification; never deletion authority. */
 import fs from "node:fs";
 import path from "node:path";
-import { listAgentIds } from "../agents/agent-scope-config.js";
+import { listAgentIds, resolveEffectiveAgentDir } from "../agents/agent-scope-config.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isMigrationArchiveArtifactName } from "../config/sessions/artifacts.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -10,6 +9,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isPathInside } from "../infra/path-guards.js";
 import {
   isPendingMigrationArtifactClaim,
+  readMigrationArtifactIdentity,
   sameMigrationArtifact,
   statMigrationPath,
   type MigrationArtifact,
@@ -27,13 +27,30 @@ import {
   type SessionSqliteMigrationMove,
   type SessionSqliteMigrationTargetManifest,
 } from "../infra/session-sqlite-migration-manifest.js";
-import { withSynchronousArtifactPreservingStateSnapshot } from "../state/openclaw-state-db-readonly.js";
+import {
+  withArtifactPreservingStateReads,
+  withOpenClawStateDatabaseReadSnapshot,
+  getActiveOpenClawStateDatabaseReadSnapshotAsync,
+  withCurrentOpenClawStateReadScope,
+} from "../state/openclaw-state-db-readonly.js";
+import { readTrial, resolvePrefix } from "../update/store.js";
+import { classifyDoctorMigrationBackupPath } from "./doctor-migration-backup-names.js";
 import type { RecoveryInventoryScan } from "./recovery-inventory-scan.js";
 import {
   collectUpdateCaptureInventory,
   readCompletedUpdateHistory,
 } from "./update-capture-cleanup.js";
 import type { RecoveryCleanupArtifact } from "./update-cleanup-types.js";
+import { collectUpdateDatabaseSnapshots } from "./update-database-snapshot-cleanup.js";
+import {
+  classifyDisplacedDatabases,
+  scanDisplacedDatabases,
+} from "./update-displaced-database-cleanup.js";
+import {
+  createUpdateRunArtifactOwnership,
+  type IntactUpdateBackup,
+  type UpdateRunArtifactOwnership,
+} from "./update-run-artifact-ownership.js";
 
 type Outcome = RecoveryCleanupArtifact["outcome"];
 export type RecoveryCleanupReport = ReturnType<typeof summarizeRecoveryCleanup>;
@@ -54,11 +71,48 @@ export function resolveRecoveryArtifact(
   );
 }
 
+function isIntactFullOriginal(move: SessionSqliteMigrationMove): boolean {
+  const recorded = move.artifact?.identity;
+  const stat = statMigrationPath(move.archivePath, { bigint: true });
+  return Boolean(
+    recorded &&
+    stat?.isFile() &&
+    stat.nlink === 1n &&
+    move.kind === "database-backup" &&
+    move.artifact?.disposal.state === "retained" &&
+    !move.archivePath.endsWith(".scoped.bak") &&
+    String(stat.ino) === recorded.ino &&
+    String(stat.mtimeNs) === recorded.mtimeNs &&
+    Number(stat.size) === recorded.size,
+  );
+}
+
+export function isSettledInterruptedDisposal(move: SessionSqliteMigrationMove): boolean {
+  const disposal = move.artifact?.disposal;
+  return (
+    disposal?.state === "pending-disposal" &&
+    !statMigrationPath(move.archivePath) &&
+    !statMigrationPath(disposal.claimPath)
+  );
+}
+
+export function isRecoveryDestinationReplaced(
+  { target, move }: Pick<RecoveryArtifactReference, "target" | "move">,
+  live = statMigrationPath(target.sqlitePath, { bigint: true }),
+): boolean {
+  const recorded = target.databaseIdentity;
+  const replaced = recorded && live?.isFile() && String(live.ino) !== recorded.ino;
+  return Boolean(replaced) && !isSettledInterruptedDisposal(move);
+}
+
 export function collectRecoveryInventory(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
+  updateReceipts?: boolean;
+  committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
   const entries = (directory: string) =>
     params.scan?.directory(directory) ?? fs.readdirSync(directory, { withFileTypes: true });
@@ -98,7 +152,9 @@ export function collectRecoveryInventory(params: {
   const protectUnmanifested = (filePath: string, bytes: number, reason: string) => {
     artifacts.push({ path: filePath, runs: [], bytes, outcome: "protected", reason });
   };
-  let laterUpdateStartedAt = 0;
+  let supersededBefore = 0;
+  const latestOriginalAt = new Map<string, number>();
+  let settledHistory = false;
   const manifestsDir = resolveSessionSqliteMigrationRunsDir(params.env);
   if (hasSymbolicLinkInDirectoryPath(manifestsDir)) {
     artifacts.push({
@@ -150,6 +206,22 @@ export function collectRecoveryInventory(params: {
               (expected.agentId
                 ? target.sqlitePath === expected.path && target.agentId === expected.agentId
                 : path.dirname(target.sqlitePath) === path.dirname(expected.path))));
+        if (
+          trusted &&
+          target.databaseIdentity &&
+          manifest.completedAt &&
+          Date.parse(manifest.startedAt) <= Date.parse(manifest.completedAt) &&
+          target.validationBeforeArchive === "passed" &&
+          target.issues.every(isSessionSqliteMigrationWarning) &&
+          target.completedMoves.length > 0 &&
+          target.completedMoves.every(isIntactFullOriginal)
+        ) {
+          const at = Math.max(
+            Date.parse(manifest.startedAt),
+            latestOriginalAt.get(target.sqlitePath) ?? 0,
+          );
+          latestOriginalAt.set(target.sqlitePath, at);
+        }
         for (const move of uniqueRestoreMoves(target)) {
           const refs = references.get(move.archivePath) ?? [];
           refs.push({
@@ -164,11 +236,63 @@ export function collectRecoveryInventory(params: {
       }
     }
   }
+  const updateRunIdOf = (ref: RecoveryArtifactReference) =>
+    ref.target.databaseIdentity ? ref.run.manifest.updateRunId : undefined;
+  let ownership: UpdateRunArtifactOwnership | undefined;
   if (
     params.readHistory !== false &&
-    [...references.values()].some((refs) => refs.some((ref) => ref.target.databaseIdentity))
+    ([...references.values()].some((refs) => refs.some((ref) => ref.target.databaseIdentity)) ||
+      params.updateReceipts)
   ) {
-    laterUpdateStartedAt = readCompletedUpdateHistory(params.env)?.latestCompletedStartedAt ?? 0;
+    const history = readCompletedUpdateHistory(params.env);
+    settledHistory = Boolean(
+      history && !history.hasPendingRecovery && !history.hasUnfinishedRun && !params.unsettledTrial,
+    );
+    supersededBefore = Math.max(
+      history?.latestCompletedStartedAt ?? 0,
+      history?.latestVerifiedFinishedAt ?? 0,
+      params.committedTrialAt ?? 0,
+    );
+    ownership = createUpdateRunArtifactOwnership(
+      history,
+      [...references.entries()].flatMap(([archivePath, refs]) => {
+        const current = statMigrationPath(archivePath, { bigint: true });
+        const identity = refs[0]?.move.artifact?.identity;
+        const intact =
+          refs.every(
+            (ref) =>
+              classifyDoctorMigrationBackupPath(ref.target.sqlitePath, archivePath) === "full",
+          ) &&
+          current?.isFile() === true &&
+          current.nlink === 1n &&
+          identity !== undefined &&
+          refs.every(
+            (ref) =>
+              ref.move.artifact !== undefined &&
+              sameMigrationArtifact(ref.move.artifact.identity, identity),
+          ) &&
+          (["ino", "mtimeNs", "size"] as const).every(
+            (key) => String(current[key]) === String(identity[key]),
+          );
+        const verify = () => {
+          if (params.scan) {
+            return false;
+          }
+          try {
+            return sameMigrationArtifact(readMigrationArtifactIdentity(archivePath), identity!);
+          } catch {
+            return false;
+          }
+        };
+        return intact
+          ? refs.flatMap((ref): IntactUpdateBackup[] => {
+              const runId = updateRunIdOf(ref);
+              return runId ? [{ runId, database: ref.target.sqlitePath, verify }] : [];
+            })
+          : [];
+      }),
+      params.env,
+    );
   }
   for (const [archivePath, refs] of references) {
     const evidence = resolveRecoveryArtifact(refs);
@@ -200,6 +324,19 @@ export function collectRecoveryInventory(params: {
       item.outcome = outcome;
       item.reason = reason;
     };
+    const ownerRunIds = [...new Set(refs.map(updateRunIdOf))];
+    const runOutcome = ownerRunIds.some((runId) => runId !== undefined)
+      ? ownerRunIds.length === 1
+        ? (ownership?.classify(ownerRunIds[0]!, refs[0]!.target.sqlitePath) ?? {
+            outcome: "protected" as const,
+            reason: "unreadable-update-history",
+          })
+        : { outcome: "protected" as const, reason: "conflicting-update-run-owners" }
+      : undefined;
+    item.runs.push(...ownerRunIds.filter((runId): runId is string => runId !== undefined));
+    if (runOutcome?.outcome === "candidate") {
+      item.reason = runOutcome.reason;
+    }
     if (refs.some((ref) => !ref.trusted)) {
       classify("protected", "unsupported-target-ownership");
     } else if (refs.every((ref) => ref.move.artifact?.disposal.state === "disposed")) {
@@ -216,11 +353,13 @@ export function collectRecoveryInventory(params: {
           (stat.nlink !== 1n && !isPendingMigrationArtifactClaim(archivePath, evidence))))
     ) {
       classify("blocked", "artifact-alias-or-nonregular");
+    } else if (runOutcome && runOutcome.outcome !== "candidate") {
+      classify(runOutcome.outcome, runOutcome.reason);
     } else if (
       refs.some(
         ({ run, target }) =>
-          !run.manifest.completedAt ||
-          target.validationBeforeArchive !== "passed" ||
+          (!runOutcome &&
+            (!run.manifest.completedAt || target.validationBeforeArchive !== "passed")) ||
           target.issues.some((issue) => !isSessionSqliteMigrationWarning(issue)),
       )
     ) {
@@ -232,10 +371,16 @@ export function collectRecoveryInventory(params: {
           .reason,
       );
     } else if (
+      !runOutcome &&
       refs.some(
         ({ target, run }) =>
           target.databaseIdentity &&
-          !(laterUpdateStartedAt > Date.parse(run.manifest.completedAt!)),
+          !(
+            Math.max(
+              supersededBefore,
+              settledHistory ? (latestOriginalAt.get(target.sqlitePath) ?? 0) : 0,
+            ) > Date.parse(run.manifest.completedAt!)
+          ),
       )
     ) {
       classify("protected", "awaiting-later-completed-update");
@@ -248,7 +393,6 @@ export function collectRecoveryInventory(params: {
         (key) => String(current[key]) !== String(evidence.identity[key]),
       )
     ) {
-      // Preview can reject changed metadata without reading history; apply still verifies content.
       classify("blocked", "artifact-metadata-changed");
     } else if (
       refs.some(({ move }) => !sameMigrationArtifact(move.artifact!.identity, evidence!.identity))
@@ -274,6 +418,8 @@ export function collectRecoveryInventory(params: {
       )
     ) {
       classify("blocked", "unexpectedly-missing-artifact");
+    } else if (!runOutcome && refs.some((ref) => isRecoveryDestinationReplaced(ref))) {
+      classify("protected", "destination-replaced");
     } else if (refs.some(({ move }) => move.artifact?.disposal.state === "pending-disposal")) {
       item.reason = "resume-pending-disposal";
     }
@@ -301,7 +447,13 @@ export function collectRecoveryInventory(params: {
       if (
         !isMigrationArchiveArtifactName(entry.name) &&
         !entry.name.includes(".pre-doctor-") &&
-        !/^.+\.pre-startup-migration-.+\.bak$/.test(entry.name)
+        !/^.+\.pre-startup-migration-.+\.bak$/.test(entry.name) &&
+        !(
+          directory === path.join(root, "state") &&
+          /^openclaw\.sqlite\.doctor-cron-\d{13}-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.bak$/.test(
+            entry.name,
+          )
+        )
       ) {
         continue;
       }
@@ -316,7 +468,6 @@ export function collectRecoveryInventory(params: {
       );
     }
   }
-  // Unknown files in known archive directories are visible, with no authority inferred from names.
   const knownArchivePaths = new Set(artifacts.map((item) => item.path));
   const pendingClaims = new Set<string>();
   for (const refs of references.values()) {
@@ -356,8 +507,6 @@ export function collectRecoveryInventory(params: {
     }
   }
   if (params.scan?.incomplete) {
-    // A skipped manifest may protect an original already seen in another run.
-    // Diagnostics retain observed bytes, never infer eligibility from a partial graph.
     for (const item of artifacts) {
       if (item.outcome === "candidate" || item.outcome === "verification-required") {
         item.outcome = "protected";
@@ -367,10 +516,10 @@ export function collectRecoveryInventory(params: {
   }
   protectRecoveryDependencies(artifacts, references);
   return {
-    // Doctor still needs absent receipts to reconcile interrupted duplicate retirement.
     artifacts,
     references,
     manifestPaths,
+    ...(ownership ? { ownership } : {}),
     report: summarizeRecoveryCleanup(
       root,
       artifacts.filter((item) => !missingOriginals.has(item.path)),
@@ -424,8 +573,6 @@ export function protectRecoveryDependencies(
       for (const source of dependencies) {
         for (const dependency of bySource.get(source) ?? []) {
           connect(archive, dependency);
-          // A retained transcript needs its index even when a prior run published it.
-          // Consumed restore receipts are settled generations, not retained payload dependencies.
           if (ref.move.kind === "legacy-store") {
             connect(dependency, archive);
           }
@@ -441,7 +588,6 @@ export function protectRecoveryDependencies(
       item.outcome !== "disposed" &&
       item.outcome !== "removed",
   );
-  // Newly protected artifacts join this queue so retention propagates transitively.
   for (const item of retained) {
     for (const dependency of dependents.get(item.path) ?? []) {
       const candidate = byPath.get(dependency);
@@ -489,40 +635,90 @@ export function summarizeRecoveryCleanup(
   return { stateDir, artifacts, totals, status, missingOriginals };
 }
 
-/** Update cleanup also reviews original-state captures; Doctor's session repair does not. */
-export function collectUpdateCleanupInventory(params: {
+function readUpdateCleanupInventory(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   scan?: RecoveryInventoryScan;
   readHistory?: boolean;
+  committedTrialAt?: number;
+  unsettledTrial?: boolean;
 }) {
-  return withSynchronousArtifactPreservingStateSnapshot(
-    () => {
-      const inventory = collectRecoveryInventory(params);
-      const captures = collectUpdateCaptureInventory({
-        stateDir: inventory.report.stateDir,
-        env: params.env,
-        scan: params.scan,
-        readHistory: params.readHistory,
-      });
-      return {
-        ...inventory,
-        captureIdentities: captures.identities,
-        report: summarizeRecoveryCleanup(
-          inventory.report.stateDir,
-          [...inventory.report.artifacts, ...captures.artifacts],
-          "preview",
-          inventory.report.missingOriginals,
-        ),
-      };
-    },
-    { current: { env: params.env } },
+  const stateDir = path.dirname(
+    canonicalMigrationFilePath(path.join(resolveStateDir(params.env), "anchor")),
   );
+  const agentDirectories = listAgentIds(params.cfg).map((agentId) =>
+    resolveEffectiveAgentDir(params.cfg, agentId, { env: params.env }),
+  );
+  const families = scanDisplacedDatabases(stateDir, params.scan, agentDirectories);
+  const inventory = collectRecoveryInventory({
+    ...params,
+    updateReceipts: families.some((family) => family.receipt !== undefined),
+  });
+  const captures = collectUpdateCaptureInventory({
+    stateDir: inventory.report.stateDir,
+    env: params.env,
+    scan: params.scan,
+    readHistory: params.readHistory,
+  });
+  const snapshots = collectUpdateDatabaseSnapshots(params);
+  const displaced = classifyDisplacedDatabases(families, inventory.ownership);
+  if (params.scan?.incomplete) {
+    for (const item of displaced.artifacts) {
+      if (item.outcome === "candidate") {
+        item.outcome = "protected";
+        item.reason = "incomplete-recovery-inventory";
+        displaced.retirement.delete(item.path);
+      }
+    }
+  }
+  return {
+    ...inventory,
+    captureIdentities: new Map([...captures.identities, ...snapshots.identities]),
+    displacedRetirement: displaced.retirement,
+    report: summarizeRecoveryCleanup(
+      inventory.report.stateDir,
+      [
+        ...inventory.report.artifacts,
+        ...captures.artifacts,
+        ...snapshots.artifacts,
+        ...displaced.artifacts,
+      ],
+      "preview",
+      inventory.report.missingOriginals,
+    ),
+  };
 }
 
-export function inspectSessionSqliteRecovery(params: {
+export async function collectUpdateCleanupInventoryAsync(
+  params: Parameters<typeof readUpdateCleanupInventory>[0] & { current?: true },
+) {
+  if (params.readHistory === false) {
+    return readUpdateCleanupInventory(params);
+  }
+  const prefix = resolvePrefix(params.env);
+  const admitted = params.scan?.metadata(path.join(prefix, "releases", ".trial")) ?? true;
+  const trial = admitted ? await readTrial(prefix).catch(() => undefined) : undefined;
+  const committed = trial?.phase === "committed" && trial.outcome?.status === "succeeded";
+  const committedTrialAt = committed && Number.isFinite(trial.createdAt) ? trial.createdAt : 0;
+  const unsettledTrial =
+    trial === undefined ||
+    (trial !== null && trial.phase !== "committed" && trial.phase !== "rolled-back");
+  const read = () =>
+    withArtifactPreservingStateReads(() =>
+      withOpenClawStateDatabaseReadSnapshot(
+        async () => {
+          await getActiveOpenClawStateDatabaseReadSnapshotAsync({ env: params.env });
+          return readUpdateCleanupInventory({ ...params, committedTrialAt, unsettledTrial });
+        },
+        { env: params.env },
+      ),
+    );
+  return params.current ? withCurrentOpenClawStateReadScope({ env: params.env }, read) : read();
+}
+
+export async function inspectSessionSqliteRecovery(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
-}): RecoveryCleanupReport {
-  return collectUpdateCleanupInventory(params).report;
+}): Promise<RecoveryCleanupReport> {
+  return (await collectUpdateCleanupInventoryAsync({ ...params, current: true })).report;
 }

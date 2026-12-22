@@ -7,7 +7,6 @@ export type PostgresBridge = {
   service: Int32Array;
   nextStep?: string;
   requestId: number;
-  /** Last completed server status; unknown while a request is unsettled or failed. */
   inTransaction?: boolean;
 };
 
@@ -23,7 +22,6 @@ export type PostgresErrorData = {
   name: string;
   message: string;
   stack?: string;
-  /** Server SQLSTATE; connection setup can also report a socket error code. */
   code?: string;
   detail?: string;
   constraint?: string;
@@ -49,7 +47,10 @@ export type BridgeCommand =
       reconnectIfIdle?: boolean;
       validateIfIdle?: boolean;
     };
-export type BridgeRequest = BridgeCommand & { id: number };
+export type BridgeRequest = BridgeCommand & {
+  id: number;
+  deadlineMs: number;
+};
 export type BridgeReply = { id: number } & (
   | { result: PostgresResult }
   | { generation: string; inTransaction: boolean }
@@ -64,9 +65,9 @@ export type BridgeWorkerData = {
   connectTimeoutMs: number;
   lockTimeoutMs: number;
   statementTimeoutMs: number;
+  readOnly?: boolean;
 };
 
-/** Prepare bindings and mutation hints without interpreting quoted text as SQL. */
 export function preparePostgresQuery(sql: string): {
   sql: string;
   mutation?: PostgresResult["mutation"];
@@ -128,7 +129,6 @@ export function preparePostgresQuery(sql: string): {
       const word = /^[A-Za-z_][A-Za-z_0-9$]*/.exec(rest)?.[0];
       if (word) {
         const keyword = word.toUpperCase();
-        // SELECT tags can hide modifying CTEs or SELECT INTO; qualified names do not write.
         if (previousToken !== "AS" && previousToken !== ".") {
           if (keyword === "INTO" && previousToken !== "INSERT" && previousToken !== "MERGE") {
             mutation = "unscoped";
@@ -242,6 +242,12 @@ export function decodePostgresError(data: PostgresErrorData): Error {
   const cause = Object.assign(new Error(data.message), data);
   if (data.code === "57014") {
     cause.name = POSTGRES_QUERY_CANCELED_ERROR_NAME;
+  }
+  if (data.code === "55P03" || data.code === "40P01" || data.code === "40001") {
+    return Object.assign(new Error(data.message, { cause }), {
+      code: "ERR_SQLITE_ERROR",
+      errcode: 5,
+    });
   }
   const constraints: Record<string, [number, string]> = {
     "23505": [2067, "UNIQUE"],

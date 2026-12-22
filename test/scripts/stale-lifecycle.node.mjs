@@ -9,7 +9,7 @@ import {
   runBarnacleAutoResponse,
   managedLabelSpecs,
 } from "../../scripts/github/barnacle-auto-response.mjs";
-import { reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
+import { cheapProtection, reader, snapshotOf } from "../../scripts/github/barnacle-state.mjs";
 import {
   closeMessage,
   closeBody,
@@ -23,6 +23,7 @@ import {
 
 const NOW = Date.parse("2026-10-14T12:00:00Z");
 const HEAD = "a".repeat(40);
+const BOUNDARY_LABEL = "merge-risk: 🚨 security-boundary";
 const OLD = "2026-07-01T00:00:00Z";
 const WARNING = "2026-08-01T00:00:00Z";
 const RECENT = "2026-10-14T10:00:00Z";
@@ -83,7 +84,11 @@ function snapshot(number = 10) {
   return value;
 }
 
-function harness(seed = snapshot(), onComment) {
+function commentForItem(entry, source, target) {
+  return { ...entry, body: entry.body.replace(`item=${source} `, `item=${target} `) };
+}
+
+function harness(seed = snapshot(), onComment = null) {
   const state = structuredClone(seed);
   const writes = [];
   const pages = [];
@@ -97,10 +102,7 @@ function harness(seed = snapshot(), onComment) {
         .slice((page - 1) * 100, page * 100)
         .map((value) =>
           endpoint === "comments" && issue_number
-            ? {
-                ...value,
-                body: value.body.replace(`item=${seed.pr.number} `, `item=${issue_number} `),
-              }
+            ? commentForItem(value, seed.pr.number, issue_number)
             : value,
         );
       return data(key ? { [key]: values } : values);
@@ -197,10 +199,13 @@ function harness(seed = snapshot(), onComment) {
           if (!content) {
             return null;
           }
-          const edits = state.edits
-            .filter((edit) => edit.nodeId === id)
-            .map((edit, index) => ({ ...edit, id: `${id}-edit-${index}` }))
-            .toReversed();
+          const edits = [];
+          for (const edit of state.edits) {
+            if (edit.nodeId === id) {
+              edits.push({ ...edit, id: `${id}-edit-${edits.length}` });
+            }
+          }
+          edits.reverse();
           const start = Number(variables.after ?? 0);
           pages.push({ endpoint: "edits", id, start });
           return {
@@ -359,7 +364,7 @@ describe("Barnacle unified lifecycle", () => {
       const createdAt = "2026-10-14T12:00:04Z";
       const create = h.options.github.rest.issues.createComment;
       h.options.github.rest.issues.createComment = async (params) => {
-        const result = await create(params);
+        await create(params);
         Object.assign(h.state.comments.at(-1), { created_at: createdAt, updated_at: createdAt });
         return { data: structuredClone(h.state.comments.at(-1)) };
       };
@@ -480,7 +485,9 @@ describe("Barnacle unified lifecycle", () => {
           seed.pr.body =
             "## What Problem This Solves\n\nA gateway reply was lost.\n\n## Evidence\n\nRegression coverage reproduces the lost reply.";
           seed.pr.labels = [{ name: label }, { name: "r: support" }];
-          if (hold === "present") seed.pr.labels.push({ name: "no-stale" });
+          if (hold === "present") {
+            seed.pr.labels.push({ name: "no-stale" });
+          }
           seed.comments = [];
           const h = harness(seed);
           h.options.github.paginate = async () => [
@@ -509,7 +516,9 @@ describe("Barnacle unified lifecycle", () => {
           });
           assert.deepEqual(h.writes, hold === "none" ? ["warning", "close"] : []);
           assert.equal(h.state.pr.state, hold === "none" ? "closed" : "open");
-          if (hold === "arriving") assert.equal(reads, 2);
+          if (hold === "arriving") {
+            assert.equal(reads, 2);
+          }
         });
       }
     }
@@ -517,6 +526,8 @@ describe("Barnacle unified lifecycle", () => {
 
   for (const mutation of [
     "valid",
+    "maintainer-valid",
+    "maintainer-early",
     "missing",
     "edited",
     "human-reply",
@@ -526,11 +537,20 @@ describe("Barnacle unified lifecycle", () => {
   ]) {
     it(`audits actual administrative bug closure receipts: ${mutation}`, async () => {
       const seed = issueSnapshot({ bug: true });
+      if (mutation.startsWith("maintainer-")) {
+        seed.pr.author_association = "OWNER";
+      }
       seed.pr.state = "closed";
       seed.pr.state_reason = mutation === "completed" ? "completed" : "not_planned";
       seed.pr.closed_at = new Date(NOW).toISOString();
       const at =
-        mutation === "short-grace" ? new Date(NOW - 13 * 86_400_000).toISOString() : WARNING;
+        mutation === "maintainer-valid"
+          ? "2026-07-31T00:00:00Z"
+          : mutation === "maintainer-early"
+            ? "2026-07-30T23:59:59Z"
+            : mutation === "short-grace"
+              ? new Date(NOW - 13 * 86_400_000).toISOString()
+              : WARNING;
       seed.comments = [
         comment(1, noticeBody(seed.pr), at),
         comment(2, closeBody(seed.pr, 1, Date.parse(OLD)), RECENT),
@@ -551,7 +571,7 @@ describe("Barnacle unified lifecycle", () => {
       const h = harness(seed);
       h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
       const run = () => auditRecentBugClosures(h.options);
-      if (mutation === "valid") {
+      if (mutation === "valid" || mutation === "maintainer-valid") {
         assert.deepEqual((await run()).violations, []);
       } else {
         await assert.rejects(run(), /Unauthenticated or premature/);
@@ -562,6 +582,7 @@ describe("Barnacle unified lifecycle", () => {
   for (const label of ["invalid", "r: spam", "r: support"]) {
     for (const mutation of [
       "valid",
+      ...(label === "r: support" ? ["legacy-support-valid", "legacy-support-forged-app"] : []),
       "missing",
       "forged-app",
       "edited",
@@ -594,10 +615,15 @@ describe("Barnacle unified lifecycle", () => {
         assert.equal(h.state.comments.length, 1);
         assert.equal(h.state.pr.locked ?? false, label === "r: spam");
         const receipt = h.state.comments[0];
+        if (mutation.startsWith("legacy-support-")) {
+          receipt.body =
+            "Please use [our support server](https://discord.gg/clawd) and ask in #help or #users-helping-users to resolve this, or follow the stuck FAQ at https://docs.openclaw.ai/help/faq-first-run#i-am-stuck-fastest-way-to-get-unstuck.\n\n" +
+            "<!-- barnacle-response:v1 item=10 kind=issue head=none episode=initial rule=c889f01529d282b2a0193e96488bb308b182f0279d12720bdc45d2306010bdc7 -->\n";
+        }
         if (mutation === "missing") {
           h.state.comments = [];
         }
-        if (mutation === "forged-app") {
+        if (mutation === "forged-app" || mutation === "legacy-support-forged-app") {
           receipt.performed_via_github_app.id = 1;
         }
         if (mutation === "edited") {
@@ -661,7 +687,7 @@ describe("Barnacle unified lifecycle", () => {
         h.options.github.rest.issues.listForRepo = async () => ({ data: [h.state.pr] });
         const before = h.writes.slice();
         const run = () => auditRecentBugClosures(h.options);
-        if (mutation === "valid") {
+        if (mutation === "valid" || mutation === "legacy-support-valid") {
           assert.deepEqual((await run()).violations, []);
         } else {
           await assert.rejects(run(), /Unauthenticated or premature/);
@@ -746,7 +772,6 @@ describe("Barnacle unified lifecycle", () => {
               if (mutation === "remove") {
                 h.state.comments.pop();
               } else {
-                // Same-second edit-and-restore leaves exact REST body/timestamps.
                 h.state.edits.push({
                   nodeId: receipt.node_id,
                   editedAt: at,
@@ -928,6 +953,7 @@ describe("Barnacle unified lifecycle", () => {
     "no-stale",
     "P0",
     "P1",
+    BOUNDARY_LABEL,
     "security",
     "impact:security",
     "clawsweeper:needs-security-review",
@@ -996,8 +1022,6 @@ describe("Barnacle unified lifecycle", () => {
               lookup++;
             }
             const result = await list(params);
-            // The closure's initial snapshot already reads comments. Change
-            // only the publisher's second page, after its former admission.
             if (params.page === 2 && lookup === (surface === "reply" ? 1 : 2)) {
               changed = true;
               if (["no-stale", "bad-barnacle"].includes(change)) {
@@ -1026,9 +1050,11 @@ describe("Barnacle unified lifecycle", () => {
             expectedAppId: 2729701,
           };
           let failure;
-          await runBarnacleAutoResponse(options).catch((error) => {
+          try {
+            await runBarnacleAutoResponse(options);
+          } catch (error) {
             failure = error;
-          });
+          }
           assert.equal(changed, true);
           if (change === "none") {
             assert.equal(failure, undefined);
@@ -1105,7 +1131,6 @@ describe("Barnacle unified lifecycle", () => {
 });
 
 describe("Barnacle PR inactivity", () => {
-  // Keep these REST contract values independent of the production event set.
   for (const event of [
     "renamed",
     "reopened",
@@ -1297,10 +1322,7 @@ describe("Barnacle PR inactivity", () => {
       const comments =
         issue_number === 1
           ? Array.from({ length: 700 }, (_, id) => comment(id + 1, warningBody))
-          : h.state.comments.map((comment) => ({
-              ...comment,
-              body: comment.body.replace("item=10 ", `item=${issue_number} `),
-            }));
+          : h.state.comments.map((entry) => commentForItem(entry, 10, issue_number));
       return { data: structuredClone(comments.slice((page - 1) * 100, page * 100)) };
     };
     const result = await runStaleLifecycle({
@@ -1471,23 +1493,38 @@ describe("Barnacle PR inactivity", () => {
     });
   });
 
-  it("records actual head in a new warning and preserves the real seven-day grace", async () => {
-    const seed = snapshot();
-    seed.comments = [];
-    seed.pr.labels = [];
-    const h = harness(seed);
-    await runStaleLifecycle({ ...h.options, dryRun: false });
-    assert.deepEqual(h.writes, ["warning", "label"]);
-    assert.ok(
-      h.state.comments[0].body.includes(
-        `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
-      ),
-    );
-    assert.partialDeepStrictEqual(evaluateItem(h.state, NOW + 6 * 86_400_000), {
-      action: "preserve",
-      reason: "warning-grace",
+  for (const boundary of [false, true]) {
+    it(`warns and closes an inactive PR after full grace ${boundary ? "with" : "without"} the security-boundary label`, async () => {
+      const seed = snapshot();
+      seed.comments = [];
+      seed.pr.labels = boundary ? [{ name: BOUNDARY_LABEL }] : [];
+      const h = harness(seed);
+      const scan = (at) =>
+        runStaleLifecycle({ ...h.options, targets: [], now: () => at, dryRun: false });
+
+      await scan(NOW);
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.ok(
+        h.state.comments[0].body.includes(
+          `<!-- barnacle-stale:v2 item=10 kind=pull-request lane=unassigned head=${HEAD} -->`,
+        ),
+      );
+      const graceEnd = NOW + 7 * 86_400_000;
+      const grace = await scan(graceEnd - 1);
+      assert.equal(grace.decisions[0].reason, "warning-grace");
+      assert.deepEqual(h.writes, ["warning", "label"]);
+      assert.equal((await scan(graceEnd)).closed, 1);
+      assert.deepEqual(h.writes, ["warning", "label", "close-comment", "close"]);
     });
-    assert.equal(evaluateItem(h.state, NOW + 7 * 86_400_000).action, "close");
+  }
+
+  it("preserves an issue with the security-boundary merge-risk label", async () => {
+    const seed = issueSnapshot();
+    seed.pr.labels = [{ name: BOUNDARY_LABEL }];
+    const h = harness(seed);
+    const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal(result.decisions[0].reason, "protected-label");
+    assert.deepEqual(h.writes, []);
   });
 
   it("retains a saturated PR's warning, continues the scan, and does not warn twice", async () => {
@@ -1641,7 +1678,6 @@ describe("Barnacle PR inactivity", () => {
           nodeId = content.node_id;
           (surface === "comment" ? seed.comments : seed.reviewComments).push(content);
         }
-        // A subsequent bot edit must not hide an earlier human edit.
         if (humanEdit) {
           seed.edits.push({ nodeId, editedAt: "2026-10-13T10:00:00Z", editor: human });
         }
@@ -1724,7 +1760,73 @@ describe("Barnacle PR inactivity", () => {
     seed.comments = [];
     assert.equal(evaluateItem(seed, NOW).action, "warn");
     seed.ownershipProtection = "maintainer-ownership";
+    assert.equal(evaluateItem(seed, NOW).action, "warn");
+    seed.ownershipProtection = "unknown-ownership";
     assert.equal(evaluateItem(seed, NOW).action, "preserve");
+  });
+
+  for (const signal of ["author", "label", "assignee"]) {
+    for (const kind of ["issue", "pull-request", "bug"]) {
+      it(`maintainer ${signal} ${kind}: warns at 30 days and waits for full grace`, async () => {
+        const seed = kind === "pull-request" ? snapshot() : issueSnapshot({ bug: kind === "bug" });
+        seed.pr.labels = kind === "bug" ? [{ name: "bug" }] : [];
+        const day = 86_400_000;
+        const start = NOW - 30 * day;
+        seed.pr.created_at = new Date(start).toISOString();
+        for (const run of seed.workflowRuns) {
+          run.created_at = seed.pr.created_at;
+        }
+        if (signal === "assignee") {
+          seed.pr.assignees = [{ id: 456, login: "maintainer", type: "User" }];
+        }
+        seed.comments = [comment(1, noticeBody(seed.pr), new Date(start + 15 * day).toISOString())];
+        if (signal === "author") {
+          seed.pr.author_association = "MEMBER";
+        }
+        if (signal === "label") {
+          seed.pr.labels.push({ name: "maintainer" });
+        }
+        const h = harness(seed);
+        h.options.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => ({
+          data: { permission: username === "maintainer" ? "write" : "read" },
+        });
+        const run = (at) => runStaleLifecycle({ ...h.options, dryRun: false, now: () => at });
+        await run(NOW - 1);
+        assert.deepEqual(h.writes, []);
+        await run(NOW);
+        assert.deepEqual(h.writes, ["warning", "label"]);
+        assert.match(h.state.comments.at(-1).body, /30 days/);
+        assert.match(h.state.comments.at(-1).body, /14 days after this message/);
+        const closeAt = NOW + 14 * day;
+        await run(closeAt - 1);
+        assert.deepEqual(h.writes, ["warning", "label"]);
+        await run(closeAt);
+        assert.deepEqual(h.writes, ["warning", "label", "close-comment", "close"]);
+      });
+    }
+  }
+
+  it("preserves unresolved assignees after a maintainer match", async () => {
+    const seed = snapshot();
+    seed.pr.assignees = [{ id: 456, login: "unknown", type: "User" }];
+    const h = harness(seed);
+    h.options.github.rest.repos.getCollaboratorPermissionLevel = async ({ username }) => {
+      if (username === "unknown") {
+        throw Object.assign(new Error("missing"), { status: 404 });
+      }
+      return { data: { permission: "write" } };
+    };
+    const result = await runStaleLifecycle({ ...h.options, dryRun: false });
+    assert.equal(result.decisions[0].reason, "unknown-ownership");
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("keeps maintainer exemptions for non-stale responses", () => {
+    const { pr } = snapshot();
+    pr.author_association = "OWNER";
+    assert.equal(cheapProtection(pr), "maintainer-author");
+    pr.labels.push({ name: "maintainer" });
+    assert.equal(cheapProtection(pr), "protected-label");
   });
 
   for (const name of [
@@ -1733,7 +1835,6 @@ describe("Barnacle PR inactivity", () => {
     "P0",
     "no-stale",
     "bad-barnacle",
-    "maintainer",
     "status: 👀 ready for maintainer look",
   ]) {
     it(`preserves ${name}`, () => {
@@ -1806,6 +1907,7 @@ describe("Barnacle PR inactivity", () => {
 
   it("distinguishes trusted security markers from ordinary blocked verdicts", () => {
     const seed = snapshot();
+    seed.pr.labels.push({ name: BOUNDARY_LABEL });
     const review = {
       ...comment(
         8,
@@ -1826,11 +1928,15 @@ describe("Barnacle PR inactivity", () => {
     assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-head");
     review.body = review.body.replace("security-sensitive item=10", "security-sensitive item=11");
     assert.equal(evaluateItem(seed, NOW).action, "close");
+    review.body = "<!-- clawsweeper-security:security-sensitive -->";
+    assert.equal(evaluateItem(seed, NOW).reason, "unknown-security-marker");
   });
 
   for (const kind of ["human", "head", "assignment"]) {
     it(`revalidates a ${kind} race after posting the close comment`, async () => {
-      const h = harness(snapshot(), (state) => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => {
         if (kind === "human") {
           state.comments.push(comment(999, "working on this", RECENT, human));
         }
@@ -1838,14 +1944,10 @@ describe("Barnacle PR inactivity", () => {
           state.pr.head.sha = "b".repeat(40);
         }
         if (kind === "assignment") {
-          state.ownershipProtection = "maintainer-ownership";
+          state.pr.assignees = [human];
+          state.timeline.push({ event: "assigned", actor: human, created_at: RECENT });
         }
       });
-      if (kind === "assignment") {
-        h.options.github.rest.repos.getCollaboratorPermissionLevel = async () => ({
-          data: { permission: h.state.ownershipProtection ? "write" : "read", role_name: "read" },
-        });
-      }
       await assert.rejects(
         runStaleLifecycle({ ...h.options, dryRun: false }),
         /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
@@ -1894,7 +1996,6 @@ describe("Barnacle PR inactivity", () => {
         );
         assert.deepEqual(h.writes, ["close-comment"]);
         assert.equal(h.state.pr.state, "open");
-        // A new scan can admit a replacement or create a fresh receipt safely.
         await runStaleLifecycle({ ...h.options, dryRun: false });
         assert.deepEqual(
           h.writes,
@@ -1947,14 +2048,18 @@ describe("Barnacle PR inactivity", () => {
     assert.deepEqual(h.writes, ["close-comment"]);
   });
 
-  it("preserves a security exemption arriving after its close comment", async () => {
-    const h = harness(snapshot(), (state) => state.pr.labels.push({ name: "security" }));
-    await assert.rejects(
-      runStaleLifecycle({ ...h.options, dryRun: false }),
-      /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
-    );
-    assert.deepEqual(h.writes, ["close-comment"]);
-  });
+  for (const hold of ["security", "no-stale"]) {
+    it(`honors ${hold} arriving on a security-boundary PR after the close comment`, async () => {
+      const seed = snapshot();
+      seed.pr.labels.push({ name: BOUNDARY_LABEL });
+      const h = harness(seed, (state) => state.pr.labels.push({ name: hold }));
+      await assert.rejects(
+        runStaleLifecycle({ ...h.options, dryRun: false }),
+        /Unfinished PR mutation.*"commentId":200.*changed-before-close/,
+      );
+      assert.deepEqual(h.writes, ["close-comment"]);
+    });
+  }
 
   it("keeps post-warning receipts and checkpoints before an unfinished target", async () => {
     const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));
@@ -2018,30 +2123,11 @@ describe("Barnacle PR inactivity", () => {
     try {
       const first = harness(snapshot(10));
       const second = harness(snapshot(11), (state) => state.pr.labels.push({ name: "security" }));
-      let active = first;
-      const github = { rest: {}, graphql: (...args) => active.options.github.graphql(...args) };
-      for (const [group, methods] of Object.entries(first.options.github.rest)) {
-        github.rest[group] = {};
-        for (const method of Object.keys(methods)) {
-          github.rest[group][method] = async (params) => {
-            if (group === "pulls" && method === "get") {
-              active = params.pull_number === 10 ? first : second;
-            }
-            return active.options.github.rest[group][method](params);
-          };
-        }
-      }
-      github.rest.pulls.list = async () => ({ data: [first.state.pr, second.state.pr] });
       const logs = [];
       const cursorPath = join(dir, "cursor");
       await assert.rejects(
         runStaleLifecycle({
-          ...first.options,
-          github,
-          checksGithub: github,
-          mutationGithub: github,
-          targets: [],
-          dryRun: false,
+          ...batchHarness(first, second),
           cursorPath,
           core: { info: (line) => logs.push(line) },
         }),
@@ -2313,6 +2399,144 @@ describe("Barnacle PR inactivity", () => {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("follows repository issue cursors beyond the numeric offset limit without duplicate decisions", async () => {
+    const seed = snapshot(11000);
+    delete seed.pr.head;
+    const h = harness(seed);
+    let calls = 0;
+    const cursor = (page) => `cursor:${page}+=`;
+    h.options.github.rest.issues.listForRepo = async ({ after, page, ...params }) => {
+      const current = ++calls;
+      assert.deepEqual(params, {
+        owner: "example",
+        repo: "project",
+        state: "open",
+        sort: "created",
+        direction: "asc",
+        per_page: 100,
+      });
+      if (page && current === 100) {
+        throw Object.assign(new Error("Pagination with the page parameter is not supported"), {
+          status: 422,
+        });
+      }
+      if (!page) {
+        assert.equal(after, current === 1 ? undefined : cursor(current));
+      }
+      const data = Array.from({ length: 100 }, (_, index) => ({
+        number: 100 * (current - 1) + index + 1,
+        created_at: RECENT,
+      }));
+      if (current === 2 || current === 105) {
+        data[99] = seed.pr;
+      }
+      if (current === 3) {
+        data[99] = { ...seed.pr, number: 300, pull_request: {} };
+      }
+      const afterNext = encodeURIComponent(cursor(current + 1));
+      const link = `<https://api.github.com/repositories/1/issues?after=${afterNext}&page=${current + 1}>; rel="next"`;
+      return { data, headers: { link: current < 105 ? link : undefined } };
+    };
+    const result = await runStaleLifecycle({ ...h.options, targets: [], dryRun: true });
+    assert.equal(calls, 105);
+    assert.equal(result.metadataRequests, 105);
+    assert.equal(result.totalOpen, 10498);
+    assert.deepEqual(
+      result.decisions.map(({ number }) => number),
+      [11000],
+    );
+    assert.deepEqual(h.writes, []);
+  });
+
+  it("follows numbered REST links for the closed-issue audit when no cursor is supplied", async () => {
+    const h = harness();
+    const positions = [];
+    h.options.github.rest.issues.listForRepo = async ({ page, ...params }) => {
+      positions.push(page);
+      assert.deepEqual(params, {
+        owner: "example",
+        repo: "project",
+        state: "closed",
+        labels: "bug",
+        since: "2026-10-12T12:00:00.000Z",
+        sort: "updated",
+        direction: "desc",
+        per_page: 100,
+      });
+      return {
+        data: [{ number: positions.length, pull_request: {} }],
+        headers: {
+          link:
+            positions.length === 1
+              ? '<https://api.github.com/repositories/1/issues?page=2>; rel="next"'
+              : '<https://api.github.com/repositories/1/issues?page=1>; rel="prev"',
+        },
+      };
+    };
+    assert.deepEqual(await auditRecentBugClosures(h.options), { inspected: 2, violations: [] });
+    assert.deepEqual(positions, [undefined, "2"]);
+    assert.deepEqual(h.writes, []);
+  });
+
+  /** @type {[string, RegExp | { code: string }, number][]} */
+  const discoveryFailures = [
+    ["HTTP", /injected failure/, 2],
+    ["quota", { code: "STALE_PR_BUDGET" }, 1],
+    ["cycle", /pagination repeated a position/, 2],
+    ["shared ceiling", /pagination incomplete after 198 pages/, 198],
+    ["numeric ceiling", /pagination incomplete after 100 pages/, 100],
+  ];
+  for (const [failure, expected, expectedCalls] of discoveryFailures) {
+    it(`keeps the checkpoint intact when repository issue discovery hits ${failure}`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "stale-pr-test-"));
+      try {
+        const cursorPath = join(dir, "cursor");
+        const original = '{ "lastNumber": 7 }\n';
+        await writeFile(cursorPath, original);
+        const h = harness();
+        const outputs = [];
+        h.options.core.setOutput = (...args) => outputs.push(args);
+        h.options.github.rest.pulls.list = async ({ page }) => ({
+          data: page === 1 ? Array(100).fill(h.state.pr) : [],
+        });
+        let calls = 0;
+        h.options.github.rest.issues.listForRepo = async () => {
+          calls++;
+          if (failure === "HTTP" && calls === 2) {
+            throw new Error("injected failure");
+          }
+          const position =
+            failure === "numeric ceiling"
+              ? `page=${calls + 1}`
+              : `after=${failure === "cycle" ? 1 : calls}`;
+          return {
+            data: [],
+            headers: {
+              link: `<https://api.github.com/repositories/1/issues?${position}>; rel="next"`,
+              ...(failure === "quota" ? { "x-ratelimit-remaining": "10" } : {}),
+            },
+          };
+        };
+        await assert.rejects(
+          runStaleLifecycle({
+            ...h.options,
+            includeIssues: true,
+            targets: [],
+            dryRun: false,
+            cursorPath,
+          }),
+          expected,
+        );
+        assert.equal(calls, expectedCalls);
+        assert.equal(await readFile(cursorPath, "utf8"), original);
+        assert.deepEqual(outputs, []);
+        assert.deepEqual(h.writes, []);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("resumes by identity after earlier closures and resets a completed cycle", async () => {
     const first = Array.from({ length: 205 }, (_, index) => ({ number: index + 1 }));

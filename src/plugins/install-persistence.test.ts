@@ -65,9 +65,9 @@ function temporaryInstall(label: string) {
   return { root, [Symbol.dispose]: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 
-function mockActiveSource(id: string, source: string, status?: string) {
+function mockActiveSource(id: string, source: string) {
   snapshotReport.mockReturnValue({
-    plugins: [{ id, origin: "config", source, ...(status ? { status } : {}) }],
+    plugins: [{ id, origin: "config", source }],
     diagnostics: [],
   });
 }
@@ -114,6 +114,7 @@ function mockReplacedInstall(
     ok: true,
     config: {},
     pluginId,
+    runtimePluginIds: [pluginId],
     actions: createEmptyUninstallActions(),
     directoryRemoval: { target: previous.installPath, ...(cleanup ? { cleanup } : {}) },
   });
@@ -214,11 +215,19 @@ it.each<[string, boolean, string[] | undefined, string[] | undefined]>([
         },
       });
     }
+    const applyRuntime = vi.fn<NonNullable<PersistOptions["applyRuntime"]>>().mockResolvedValue({
+      operationId: "test-install",
+      generation: 1,
+      pluginIds: ["vendor-plugin"],
+    });
     const next = await persistNpm("vendor-plugin", {
       config: {},
       install: { source: "path", sourcePath: rootDir },
       enable: enabled,
+      applyRuntime,
     });
+    expect(applyRuntime).toHaveBeenCalledOnce();
+    expect(applyRuntime.mock.calls[0]![0].newInstall === true).toBe(!previousIds);
     const records = writeIndex.mock.calls[0]?.[0] ?? {};
     expect((records["vendor-plugin"] as Record<string, unknown>).contextEngineIdsByPlugin).toEqual(
       declaredIds ? { "vendor-plugin": declaredIds } : undefined,
@@ -337,6 +346,31 @@ it("removes a replaced managed install directory before refreshing the registry"
   );
 });
 
+it.runIf(process.platform !== "win32")(
+  "keeps a reinstall recorded under another spelling of the same directory",
+  async () => {
+    mockEnabledPlugin("foo");
+    using directory = temporaryInstall("openclaw-plugin-alias-");
+    const realInstall = path.join(directory.root, "state", "extensions", "foo");
+    fs.mkdirSync(realInstall, { recursive: true });
+    const alias = path.join(directory.root, "state-alias");
+    fs.symlinkSync(path.join(directory.root, "state"), alias);
+    mockReplacedInstall("foo", {
+      source: "clawhub",
+      spec: "clawhub:foo",
+      installPath: realInstall,
+    });
+    await persistNpm("foo", {
+      install: {
+        source: "clawhub",
+        spec: "clawhub:foo",
+        installPath: path.join(alias, "extensions", "foo"),
+      },
+    });
+    expect(removeDirectory).not.toHaveBeenCalled();
+  },
+);
+
 it("preserves replaced npm install directories across generation updates", async () => {
   mockEnabledPlugin("codex");
   using directory = temporaryInstall("openclaw-plugin-persist-");
@@ -363,11 +397,7 @@ it("preserves replaced npm install directories across generation updates", async
 
 it("does not warn when the config-selected source is inside the npm install path", async () => {
   mockEnabledPlugin("discord");
-  mockActiveSource(
-    "discord",
-    "/tmp/openclaw/npm/node_modules/@openclaw/discord/dist/index.js",
-    "loaded",
-  );
+  mockActiveSource("discord", "/tmp/openclaw/npm/node_modules/@openclaw/discord/dist/index.js");
 
   await persistNpm("discord", {
     install: npmInstall("@openclaw/discord", "/tmp/openclaw/npm/node_modules/@openclaw/discord"),
@@ -476,6 +506,31 @@ it.each(["schema", "disabled config"] as const)("rejects invalid %s", async (kin
   expect(enablePlugin).not.toHaveBeenCalled();
   expect(writeIndex).not.toHaveBeenCalled();
   expect(writeConfig).not.toHaveBeenCalled();
+});
+
+it.each([
+  { name: "install-only", enable: false, replaceUninstallMarker: true },
+  { name: "dependency install", replaceUninstallMarker: false },
+  { name: "already installed", installed: true, replaceUninstallMarker: true },
+  { name: "configured entry", configured: true, replaceUninstallMarker: true },
+  { name: "denied entry", denied: true, replaceUninstallMarker: true },
+])("preserves disablement for $name", async (options) => {
+  setManifests({ id: "alpha" });
+  if ("installed" in options) {
+    setInstalledPluginIndexInstallRecords({ alpha: npmInstall("alpha@0.9.0") });
+  }
+  const next = await persistNpm("alpha", {
+    config: {
+      plugins: {
+        entries: { alpha: { enabled: false, ...("configured" in options ? { config: {} } : {}) } },
+        ...("denied" in options ? { deny: ["alpha"] } : {}),
+      },
+    },
+    enable: "enable" in options ? options.enable : undefined,
+    replaceUninstallMarker: options.replaceUninstallMarker,
+  });
+  expect(next.plugins?.entries?.alpha?.enabled).toBe(false);
+  expect(enablePlugin).not.toHaveBeenCalled();
 });
 
 it("does not add disabled installs to restrictive allowlists", async () => {

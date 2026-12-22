@@ -11,7 +11,6 @@ import type {
 
 type MemorySessions = typeof import("../../src/plugin-sdk/memory-core-host-engine-sessions.js");
 
-// Retains released Memory reader signatures without internal actor sources.
 expectTypeOf<Parameters<MemorySessions["buildSessionEntry"]>>().toEqualTypeOf<
   [string, BuildSessionEntryOptions?]
 >();

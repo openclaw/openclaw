@@ -21,7 +21,7 @@ permissions:
 jobs:
   scan:
     name: Scan full repository (precise)
-    runs-on: ${{ vars.OPENCLAW_CI_RUNNER_BACKEND == 'github' && 'ubuntu-24.04' || 'blacksmith-16vcpu-ubuntu-2404' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -64,7 +64,7 @@ jobs:
         if: always() && hashFiles('.opengrep-out/precise.sarif') != ''
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "24.22.1"
+          node-version: "24.24.0"
           package-manager-cache: false
 
       - name: Prepare SARIF for GitHub Code Scanning

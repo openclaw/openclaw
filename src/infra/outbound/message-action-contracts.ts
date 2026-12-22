@@ -1,8 +1,11 @@
 import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import type { AgentToolResult } from "../../agents/runtime/index.js";
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import type { SourceReplyDeliveryMode } from "../../auto-reply/get-reply-options.types.js";
+import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import type { ResponsePrefixContext } from "../../auto-reply/reply/response-prefix-template.js";
 import type { InboundEventKind } from "../../channels/inbound-event/kind.js";
 import type { DurableMessageSendIntent, OutboundReplyFacts } from "../../channels/message/types.js";
 import {
@@ -17,6 +20,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { ChannelProgressDraftCompositorSnapshot } from "../../channels/progress-draft-compositor.types.js";
+import type { TelegramPostingRestriction } from "../../channels/telegram-posting-restrictions.types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageActionAuthorization } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -30,6 +34,7 @@ import type {
   OutboundMessageGatewayOptionsInput,
 } from "./message-gateway-options.js";
 import type { MessagePollResult, MessageSendResult } from "./message.js";
+import type { OutboundSessionRoute } from "./outbound-session.js";
 import type { ResolvedMessagingTarget } from "./target-resolver.js";
 
 export type MessageActionGateway = Omit<
@@ -49,6 +54,7 @@ export type MessageActionInput = Pick<
   | "cfg"
   | "runId"
   | "executionIdentityToken"
+  | "gatewayClientScopes"
   | "mediaAccess"
   | "deps"
   | "preparedMessageId"
@@ -68,12 +74,16 @@ export type MessageActionInput = Pick<
   progressSnapshot?: ChannelProgressDraftCompositorSnapshot;
   /** @internal Identifies model-authored calls for lossy input normalization. */
   actionOrigin?: "message-tool";
+  /** @internal Selected model of the calling run, for model tokens in responsePrefix. */
+  responsePrefixContext?: ResponsePrefixContext;
   defaultAccountId?: string;
+  telegramPostingRestrictions?: readonly TelegramPostingRestriction[];
   requesterAccountId?: string | null;
   requesterSenderId?: string | null;
   requesterSenderName?: string | null;
   requesterSenderUsername?: string | null;
   requesterSenderE164?: string | null;
+  requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
   workspaceDir?: string;
@@ -81,10 +91,6 @@ export type MessageActionInput = Pick<
   workspaceReadiness?: AgentWorkspaceReadiness;
   /** @internal Host-owned route plan computed before broadcast SecretRef resolution. */
   broadcastAccountPlan?: MessageBroadcastAccountPlan;
-  /**
-   * Authorization facts resolved from the host-issued current-turn capability.
-   * Presence means ambient routing fields must not be used as identity.
-   */
   messageActionAuthorization?: MessageActionAuthorization;
   sessionId?: string;
   toolContext?: ChannelThreadingToolContext;
@@ -92,15 +98,22 @@ export type MessageActionInput = Pick<
   workspaceMediaAccess?: OutboundMediaAccess;
   gateway?: MessageActionGateway;
   sessionKey?: string;
-  /** @internal Durable session key for source-reply transcript mirrors. */
+  /**
+   * @internal Session the producing run writes to. runMessageAction settles it (falling back to
+   * `sessionKey`) before any reader runs, so identity readers (producer, transcript, route) read
+   * this field and policy readers (media, sandbox, authorization) read `sessionKey`.
+   */
   sourceReplySessionKey?: string;
   agentId?: string;
   /** @internal The Gateway owns this call and may use its active gateway-mode adapter directly. */
   gatewayOwnedDelivery?: boolean;
-  /** @internal The delegating client records destination history for this send. */
-  callerRecordsDestinationHistory?: boolean;
   /** @internal Bypass provider-native action dispatch so core durable delivery owns the send. */
   forceCoreDelivery?: boolean;
+  /** @internal Vets the session route this send resolved; throwing stops the send before any post. */
+  checkSessionRoute?: (
+    route: OutboundSessionRoute | null,
+    accountId: string | undefined,
+  ) => Promise<void>;
   /** @internal Fail before platform I/O unless the core delivery queue persisted the intent. */
   requireQueuePersistence?: boolean;
   /** @internal Captured conversation storage facts, excluded from plugins and durable payloads. */
@@ -117,7 +130,6 @@ export type MessageActionInput = Pick<
   sandboxContainerWorkdir?: string;
   dryRun?: boolean;
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
-  /** The run answers another session, so an internal sink write reaches only its transcript. */
   sourceReplyTranscriptOnly?: boolean;
   sourceReplyFinal?: boolean;
   sourceReplyToolCallId?: string;
@@ -133,6 +145,7 @@ export function messageActionRequesterMediaContext(input: MessageActionInput) {
     requesterSenderName: input.requesterSenderName,
     requesterSenderUsername: input.requesterSenderUsername,
     requesterSenderE164: input.requesterSenderE164,
+    requesterOrigin: input.requesterOrigin,
   };
 }
 
@@ -147,15 +160,15 @@ export type MessageActionResult =
       channel: ChannelId;
       action: "send";
       to: string;
-      /** Account selected by the message routing owner, not the original tool arguments. */
       accountId?: string;
       handledBy: "plugin" | "core" | "internal-source";
       payload: unknown;
       normalization?: MessageActionNormalization;
-      /** Exact text handed to the direct transport after core normalization and hooks. */
       deliveredText?: string;
+      deliveredPayloads?: ReplyPayload[];
       toolResult?: AgentToolResult<unknown>;
       sendResult?: MessageSendResult;
+      sessionRoute?: { sessionKey: string; threadId?: string };
       dryRun: boolean;
     }
   | {
@@ -193,11 +206,25 @@ export type MessageActionResult =
       channel: ChannelId;
       action: Exclude<ChannelMessageActionName, "send" | "poll">;
       to?: string;
+      accountId?: string;
       handledBy: "plugin" | "dry-run";
       payload: unknown;
       toolResult?: AgentToolResult<unknown>;
       dryRun: boolean;
     };
+
+export function isQueuedMessageActionPayload(payload: unknown): payload is {
+  status: "delivery_queued";
+  delivered: false;
+  message: string;
+} {
+  return (
+    isRecord(payload) &&
+    payload.status === "delivery_queued" &&
+    payload.delivered === false &&
+    typeof payload.message === "string"
+  );
+}
 
 function resolveMessageSendOutcome(
   sendResult: MessageSendResult | undefined,
@@ -288,6 +315,7 @@ export function createChannelActionContext(params: {
     cfg: params.ctx.cfg,
     params: params.ctx.params,
     ...(params.reply ? { reply: params.reply } : {}),
+    ...(params.ctx.abortSignal ? { abortSignal: params.ctx.abortSignal } : {}),
     ...(mediaAccess ? { mediaAccess } : {}),
     mediaLocalRoots: mediaAccess?.localRoots,
     mediaReadFile: mediaAccess?.readFile,
@@ -303,8 +331,10 @@ export function createChannelActionContext(params: {
     inboundEventKind: params.ctx.input.inboundEventKind,
     agentId: params.ctx.agentId,
     gateway: params.ctx.gateway,
+    gatewayClientScopes: params.ctx.input.gatewayClientScopes,
     toolContext: params.ctx.input.toolContext,
     dryRun: params.ctx.dryRun,
+    deliveryRetryOwner: params.ctx.input.actionOrigin === "message-tool" ? "caller" : undefined,
     onPlatformSendDispatch: params.ctx.input.onPlatformSendDispatch,
     assertDirectAdapterHandoff: params.ctx.input.assertDirectAdapterHandoff,
     ...(params.action === "send" ? { skipQueue: params.ctx.input.skipQueue } : {}),

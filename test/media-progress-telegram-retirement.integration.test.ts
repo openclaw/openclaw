@@ -49,7 +49,6 @@ it.each<{ outcomes: ("delivered" | "failed")[]; maxLines?: number; plan?: true }
       }
       await http.emitToolStart(options, { ...tool, phase: "start" });
       await http.waitForBotApiCall((call) => call.method === "sendMessage");
-      // The wrapper ends once the detached media run has started.
       await options?.onItemEvent?.(
         projectAgentToolActivity({ ...tool, phase: "result", isError: false }),
       );
@@ -57,9 +56,7 @@ it.each<{ outcomes: ("delivered" | "failed")[]; maxLines?: number; plan?: true }
     {
       mode: "progress",
       toolProgress: false,
-      telegramCfg: maxLines
-        ? { streaming: { mode: "progress", progress: { toolProgress: false, maxLines } } }
-        : undefined,
+      telegramCfg: { streaming: { mode: "progress", progress: { maxLines } } },
       finalReply: setReplyPayloadMetadata(
         { text: "Waiting for the image." },
         {
@@ -86,7 +83,6 @@ it.each<{ outcomes: ("delivered" | "failed")[]; maxLines?: number; plan?: true }
     await expect.poll(() => http.visibleMessages.has(cardId), { timeout: 5_000 }).toBe(false);
     return;
   }
-  // An undelivered result leaves the card as the chat's visible outcome.
   await pollCard().toContain("Image generation: failed");
   const card = http.visibleMessages.get(cardId);
   expect(card).not.toContain("running");

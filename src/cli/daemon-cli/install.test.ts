@@ -1,15 +1,39 @@
 import "./install.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { ServiceStartRefusalError } from "../../daemon/service-inspection-error.js";
 import { withGatewayServiceUpdateAuthority } from "../../daemon/service-update-authority.js";
 import type { GatewayServiceCommandConfig } from "../../daemon/service.js";
+import { resolveNpmGlobalPrefixLayoutFromPrefix } from "../../infra/update-npm-prefix.js";
+import { distroboxTestEnv, setHostUserRuntime } from "../../test-utils/container-host-fs.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
+import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
 import { nodeProbeOutput } from "./install.test-helpers.js";
 import { expectNoCalls, expectPartialCall } from "./lifecycle-assertions.test-support.js";
 import type { DaemonInstallOptions } from "./types.js";
+
+const { runGlobalPackageUpdateSteps } = vi.hoisted(() => ({
+  runGlobalPackageUpdateSteps: vi.fn(),
+}));
+vi.mock("node:fs", async (importOriginal) =>
+  (await import("../../test-utils/container-host-fs.js")).withHostUserRuntime(
+    await importOriginal<typeof import("node:fs")>(),
+  ),
+);
+vi.mock("../../daemon/systemd-user-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../daemon/systemd-user-transport.js")>()),
+  resolveSystemdUserTransport: (await import("../../test-utils/container-host-fs.js"))
+    .selectTestTransport,
+}));
+// mock-isolation: records any durable-copy replacement instead of running npm on the test host.
+vi.mock("../../infra/package-update-steps.js", () => ({ runGlobalPackageUpdateSteps }));
+// mock-isolation: no npm prefix probe may spawn on the test host.
+vi.mock("../../infra/update-global.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/update-global.js")>()),
+  resolveGlobalInstallTarget: async () => ({ manager: "npm", command: "npm" }),
+}));
 
 const {
   actionState,
@@ -27,6 +51,7 @@ const {
   resolveNodeStartupTlsEnvironmentMock,
   runDaemonInstall,
   runExecMock,
+  runtimeLogs,
   service,
   setupInstallTests,
 } = await import("./install.test-support.js");
@@ -76,6 +101,19 @@ function performServiceInstall() {
 describe("runDaemonInstall", () => {
   setupInstallTests();
   const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+  it("returns without a readiness wait and names gateway start as the readiness step", async () => {
+    installDaemonServiceAndEmitMock.mockImplementationOnce(async (params) => {
+      await (params as { onVerified: () => Promise<void> }).onVerified();
+    });
+
+    await runDaemonInstall({});
+
+    expect(actionState.failed).toEqual([]);
+    expect(runtimeLogs.at(-1)).toContain(
+      "Runtime readiness has not been checked; startup may still be in progress. Run openclaw gateway start to wait until it is ready.",
+    );
+  });
 
   it("runs pin admission before planning and preserves the service on refusal", async () => {
     pinMigrationMock.mockRejectedValueOnce(
@@ -250,7 +288,6 @@ describe("runDaemonInstall", () => {
   ])(
     "checks caller custody before config preparation when change is $change",
     async ({ change, revision, definition }) => {
-      // The operator's change completed before this install subprocess captured its own snapshot.
       const current = {
         revision: "current-pin",
         definition: change === "none-absent" ? undefined : "current-service",
@@ -428,6 +465,69 @@ describe("runDaemonInstall", () => {
     );
   });
 
+  it("rejects an unsupported --runtime bun before replacing the durable copy a service runs", async () => {
+    const root = tempDirs.make("openclaw-npx-bun-");
+    const npxPackage = path.join(root, ".npm", "_npx", "abc", "node_modules", "openclaw");
+    fs.mkdirSync(npxPackage, { recursive: true });
+    fs.writeFileSync(
+      path.join(npxPackage, "package.json"),
+      '{"name":"openclaw","version":"1.2.3"}',
+    );
+    fs.writeFileSync(path.join(npxPackage, "openclaw.mjs"), "");
+    fs.mkdirSync(path.join(npxPackage, "dist"));
+    fs.writeFileSync(path.join(npxPackage, "dist", "index.js"), "");
+    const durablePackage = path.join(
+      resolveNpmGlobalPrefixLayoutFromPrefix(path.join(root, ".openclaw", "npm")).globalRoot,
+      "openclaw",
+    );
+    fs.mkdirSync(durablePackage, { recursive: true });
+    const durableManifest = path.join(durablePackage, "package.json");
+    fs.writeFileSync(durableManifest, '{"name":"openclaw","version":"1.0.0"}');
+    fs.writeFileSync(path.join(durablePackage, "openclaw.mjs"), "");
+    process.env.HOME = root;
+    delete process.env.OPENCLAW_STATE_DIR;
+    process.env.PATH = path.join(root, "no-bun");
+    vi.spyOn(process, "argv", "get").mockReturnValue([
+      process.execPath,
+      path.join(npxPackage, "openclaw.mjs"),
+      "gateway",
+      "install",
+    ]);
+    const probe = JSON.parse(nodeProbeOutput("26.12.1").stdout);
+    runExecMock.mockResolvedValue({ stdout: JSON.stringify({ ...probe, bunVersion: "1.3.0" }) });
+    const { buildGatewayInstallPlan } = await vi.importActual<
+      typeof import("../../commands/daemon-install-helpers.js")
+    >("../../commands/daemon-install-helpers.js");
+    buildGatewayInstallPlanMock.mockImplementation(
+      buildGatewayInstallPlan as unknown as typeof buildGatewayInstallPlanMock,
+    );
+
+    await expect(runDaemonInstall({ json: true, force: true, runtime: "bun" })).rejects.toThrow(
+      "No supported Bun runtime was selected",
+    );
+    expectNoCalls(runGlobalPackageUpdateSteps, installDaemonServiceAndEmitMock, service.install);
+    expect(fs.readFileSync(durableManifest, "utf8")).toContain('"1.0.0"');
+  });
+
+  it("moves a loaded service off a temporary npx copy onto a durable one", async () => {
+    const npxPackage = path.join(path.sep, "home", "test", ".npm", "_npx", "abc", "node_modules");
+    loadedService({
+      programArguments: [
+        "/usr/bin/node",
+        path.join(npxPackage, "openclaw", "openclaw.mjs"),
+        "gateway",
+        "--port",
+        "18789",
+      ],
+    });
+
+    await expectReinstall();
+
+    expect(actionState.warnings).toContain(
+      "Gateway service runs from a temporary npx or pnpm dlx copy that can be deleted; refreshing the install.",
+    );
+  });
+
   it("refreshes a loaded service when its definition is missing", async () => {
     service.isLoaded.mockResolvedValue(true);
 
@@ -462,6 +562,47 @@ describe("runDaemonInstall", () => {
     expect(actionState.warnings).toContain(
       "Gateway service OPENCLAW_WRAPPER differs from the current wrapper install plan; refreshing the install.",
     );
+  });
+
+  it.each([false, "prepared-release"] as const)(
+    "prepares the installed package before activating the service (%s)",
+    async (prepared) => {
+      const adoption = vi
+        .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+        .mockResolvedValue(prepared);
+
+      await runDaemonInstall({ json: true, force: true });
+
+      if (prepared === false) {
+        expect(installDaemonServiceAndEmitMock).not.toHaveBeenCalled();
+      } else {
+        expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+        expect(adoption).toHaveBeenCalledBefore(installDaemonServiceAndEmitMock);
+      }
+    },
+  );
+
+  it("keeps environment wrapper staging out of resident release adoption", async () => {
+    const adoption = vi
+      .spyOn(await import("./lifecycle.js"), "tryAdoptManagedGatewayPackage")
+      .mockResolvedValue(undefined);
+    const { resolvePrefix } = await import("../../update/store.js");
+    const wrapper = "/usr/local/bin/openclaw-doppler";
+    process.env.OPENCLAW_WRAPPER = wrapper;
+    loadedService({
+      programArguments: [
+        resolveTestNodeExecPath(),
+        path.join(resolvePrefix(), "openclaw-launcher.mjs"),
+        "gateway",
+      ],
+    });
+
+    await runDaemonInstall({ json: true, force: true, stageOnly: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(readFirstInstallPlanArg().wrapperPath).toBe(wrapper);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+    expect(adoption).not.toHaveBeenCalled();
   });
 
   it("reinstalls when the installed service still runs from nvm even if the installer runtime does not", async () => {
@@ -540,5 +681,65 @@ describe("runDaemonInstall", () => {
       expect(env[key]).toBeUndefined();
     }
     expect(env.PATH).not.toContain("/tmp/doctor-bin");
+  });
+});
+
+describe("runDaemonInstall inside a distrobox container", () => {
+  setupInstallTests();
+
+  beforeEach(() => {
+    mockProcessPlatform("linux");
+    setHostUserRuntime("shared");
+    for (const [key, value] of Object.entries(distroboxTestEnv)) {
+      vi.stubEnv(key, value);
+    }
+  });
+
+  afterEach(() => {
+    setHostUserRuntime("absent");
+  });
+
+  it("refuses a new service before writing it and offers the foreground route", async () => {
+    await runDaemonInstall({ json: true });
+
+    expectFailure('OpenClaw is running inside the distrobox container "dev-box"');
+    expect(actionState.failed[0]?.hints?.[0]).toContain("openclaw gateway run");
+    expect(actionState.failed[0]?.result).toBe("container-shares-host-manager");
+    expectNoCalls(
+      pinMigrationMock,
+      readConfigFileSnapshotMock,
+      buildGatewayInstallPlanMock,
+      installDaemonServiceAndEmitMock,
+    );
+  });
+
+  it("installs a service that a wrapper starts", async () => {
+    await runDaemonInstall({ json: true, wrapper: "/home/test/.local/bin/openclaw-dev-box" });
+
+    expect(actionState.failed).toEqual([]);
+    expect(installDaemonServiceAndEmitMock).toHaveBeenCalledOnce();
+  });
+
+  it("keeps reinstalling a service that already exists", async () => {
+    loadedService();
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+  });
+
+  it("keeps the installed wrapper when a forced reinstall names none", async () => {
+    const wrapper = "/home/test/.local/bin/openclaw-dev-box";
+    loadedService({
+      programArguments: [wrapper, "gateway", "run"],
+      environment: { OPENCLAW_WRAPPER: wrapper },
+    });
+
+    await expectReinstall({ force: true });
+
+    expect(actionState.failed).toEqual([]);
+    expect(buildGatewayInstallPlanMock).toHaveBeenCalledWith(
+      expect.objectContaining({ wrapperPath: wrapper }),
+    );
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readSandboxRuntimeIdsInDatabase } from "../../agents/sandbox/registry.kernel.js";
+import { sandboxRegistryReadOperations } from "../../agents/sandbox/registry.kernel.js";
 import { failedRecord } from "../../channels/message/ingress-queue.codec.js";
 import { listChannelIngressRowsInDatabase } from "../../channels/message/ingress-queue.kernel.js";
 import { readSelectedSessionEntryRows } from "../../config/sessions/session-accessor.sqlite-entry-select.js";
@@ -23,7 +23,6 @@ const timedRows = [
   ["tie-a", 10],
 ] as const;
 
-// Independent expected orders include NULLs and ties; both real engines use their query owners.
 describe.each(mixedAgentConnection ? (["sqlite", "postgres"] as const) : (["sqlite"] as const))(
   "%s nullable result ordering",
   (engine) => {
@@ -160,10 +159,10 @@ describe.each(mixedAgentConnection ? (["sqlite", "postgres"] as const) : (["sqli
           insert.run("other-scope", "other", "docker", 30);
         });
         expect(
-          readSandboxRuntimeIdsInDatabase(db, {
-            backendId: "docker",
-            scopeKey: "nullable-sandbox",
-          }),
+          sandboxRegistryReadOperations["sandboxRegistry.runtimeIds"](
+            { backendId: "docker", scopeKey: "nullable-sandbox" },
+            db,
+          ).runtimeIds,
         ).toEqual(["newest", "tie-a", "tie-b", "null-a", "null-z"]);
       }));
 

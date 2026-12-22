@@ -29,13 +29,13 @@
   gap: 8px;
   min-width: 0;
   overflow-wrap: anywhere;
-}
 
-.github-publication-mobile__branch svg {
-  flex: 0 0 16px;
-  width: 16px;
-  height: 16px;
-  color: var(--muted);
+  & svg {
+    flex: 0 0 16px;
+    width: 16px;
+    height: 16px;
+    color: var(--muted);
+  }
 }
 
 .github-publication-mobile__context + .github-publication-mobile__publication {
@@ -88,6 +88,13 @@
   color: var(--muted);
   font-size: 10px;
   font-weight: 500;
+  overflow: hidden;
+
+  & > img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
 }
 
 .github-publication-mobile__account-row > svg {
@@ -107,36 +114,36 @@
   color: inherit;
   font: inherit;
   cursor: var(--cursor-action);
-}
 
-.github-publication-mobile__account-trigger:focus-visible {
-  outline: none;
-  box-shadow: var(--focus-ring);
+  &:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+  }
 }
 
 .github-publication-mobile__accounts-panel {
   min-width: min(260px, calc(100vw - 32px));
-}
 
-.github-publication-mobile__accounts-panel .oc-menu-item {
-  min-height: 64px;
-}
+  .oc-menu-item {
+    min-height: 64px;
+  }
 
-.github-publication-mobile__accounts-panel .oc-menu-item__check {
-  display: none;
+  .oc-menu-item__check {
+    display: none;
+  }
 }
 
 .github-publication-mobile__choice {
   display: flex;
   align-items: center;
   gap: 10px;
-}
 
-.github-publication-mobile__choice .github-publication-mobile__avatar {
-  flex-basis: 28px;
-  width: 28px;
-  height: 28px;
-  font-size: 12px;
+  & .github-publication-mobile__avatar {
+    flex-basis: 28px;
+    width: 28px;
+    height: 28px;
+    font-size: 12px;
+  }
 }
 
 .github-publication-mobile__choice-text {
@@ -188,10 +195,10 @@
   font-size: 12px;
   line-height: 18px;
   overflow-wrap: anywhere;
-}
 
-.github-publication-mobile .chat-pr__publication-note details {
-  margin-top: 6px;
+  & details {
+    margin-top: 6px;
+  }
 }
 
 .github-publication-mobile .chat-pr__publication-outcome code {
@@ -213,45 +220,49 @@
   align-items: center;
   gap: 8px;
   margin-top: 16px;
-}
 
-.github-publication-mobile__actions > openclaw-tooltip {
-  flex: 1;
-}
+  > openclaw-tooltip {
+    flex: 1;
+  }
 
-.github-publication-mobile__actions .chat-pr__create {
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  min-height: 44px;
-  padding: 10px 16px;
-  border: 1px solid var(--primary);
-  border-radius: var(--radius-full);
-  background: var(--primary);
-  color: var(--primary-foreground);
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 20px;
-  text-align: center;
-  white-space: normal;
-}
+  .chat-pr__create {
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 16px;
+    border: 1px solid var(--primary);
+    border-radius: var(--radius-full);
+    background: var(--primary);
+    color: var(--primary-foreground);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 20px;
+    text-align: center;
+    white-space: normal;
+  }
 
-.github-publication-mobile__actions .chat-pr__create:hover:not(:disabled) {
-  background: var(--primary-hover);
-  color: var(--primary-foreground);
-}
+  .chat-pr__create:hover:not(:disabled) {
+    background: var(--primary-hover);
+    color: var(--primary-foreground);
+  }
 
-.github-publication-mobile__actions .chat-pr__create:focus-visible {
-  background: var(--primary);
-  color: var(--primary-foreground);
-  box-shadow: var(--focus-ring);
-}
+  .chat-pr__create:active:not(:disabled) {
+    background: var(--primary-active);
+  }
 
-.github-publication-mobile__actions .chat-pr__create:disabled {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-  color: var(--muted);
-  opacity: 0.6;
+  .chat-pr__create:focus-visible {
+    background: var(--primary);
+    color: var(--primary-foreground);
+    box-shadow: var(--focus-ring);
+  }
+
+  .chat-pr__create:disabled {
+    border-color: var(--border-strong);
+    background: var(--bg-hover);
+    color: var(--muted);
+    opacity: 0.6;
+  }
 }
 
 .github-publication-mobile__heading {
@@ -261,15 +272,15 @@
   gap: 8px;
   min-height: 32px;
   margin-bottom: 8px;
-}
 
-.github-publication-mobile__heading h3 {
-  margin-bottom: 0;
-}
+  & h3 {
+    margin-bottom: 0;
+  }
 
-.github-publication-mobile__heading .chat-pr__publication-refresh {
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
-  min-height: 32px;
+  .chat-pr__publication-refresh {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+  }
 }

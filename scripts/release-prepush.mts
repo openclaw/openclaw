@@ -4,12 +4,14 @@ import { execFileSync, spawnSync } from "node:child_process";
 import process from "node:process";
 import { booleanFlag, parseFlagArgs, stringFlag } from "./lib/arg-utils.mts";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { parseReleaseVersion } from "./lib/release-version.mjs";
 
 type ReleasePrepushCommand = {
   name: string;
   bin: "git" | "node";
   args: string[];
   cwd: string;
+  env?: NodeJS.ProcessEnv;
 };
 
 type ReleasePrepushDependencies = {
@@ -20,6 +22,7 @@ type ReleasePrepushDependencies = {
   refreshMain: () => void;
   refreshReleaseBranch: (branch: string) => string | undefined;
   resolveCommit: (ref: string) => string;
+  resolveInitialReleaseBase: (headSha: string, auditMergeBase: string) => string | undefined;
   runCommand: (command: ReleasePrepushCommand) => Promise<number>;
 };
 
@@ -73,6 +76,35 @@ export function selectChangedGateBase(
   return canonicalReleaseSha;
 }
 
+function resolveInitialReleaseBase(headSha: string, auditMergeBase: string): string | undefined {
+  const publishedTags = new Map(
+    git(["ls-remote", "--tags", "--refs", "origin", "refs/tags/v*"])
+      .split("\n")
+      .map((line) => {
+        const [sha, ref] = line.split("\t");
+        return [ref, sha];
+      }),
+  );
+  const tag = git([
+    "for-each-ref",
+    "--merged=" + headSha,
+    "--contains=" + auditMergeBase,
+    "--sort=-version:refname",
+    "--format=%(objectname) %(refname)",
+    "refs/tags/v*",
+  ])
+    .split("\n")
+    .map((line) => line.split(" "))
+    .find(
+      ([sha, ref]) =>
+        ref &&
+        publishedTags.get(ref) === sha &&
+        parseReleaseVersion(ref.slice("refs/tags/v".length))?.channel === "stable",
+    );
+  const ref = tag?.[1];
+  return ref ? resolveCommit(ref) : undefined;
+}
+
 export function currentBranch(): string {
   const branch = git(["symbolic-ref", "--quiet", "--short", "HEAD"]);
   return canonicalReleaseBranch(branch);
@@ -86,9 +118,11 @@ export function canonicalReleaseBranch(branch: string): string {
 }
 
 export function refreshMain(): void {
+  const historyArgs =
+    git(["rev-parse", "--is-shallow-repository"]) === "true" ? ["--unshallow"] : [];
   execFileSync(
     "git",
-    ["fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main"],
+    ["fetch", ...historyArgs, "--tags", "origin", "refs/heads/main:refs/remotes/origin/main"],
     { stdio: "inherit" },
   );
 }
@@ -122,6 +156,7 @@ export function buildReleasePrepushPlan(
   baseSha: string,
   headSha: string,
   cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
 ): ReleasePrepushCommand[] {
   return [
     {
@@ -129,12 +164,14 @@ export function buildReleasePrepushPlan(
       bin: "git",
       args: ["diff", "--check", baseSha, headSha],
       cwd,
+      env,
     },
     {
       name: "release changelog layout",
       bin: "node",
       args: ["scripts/release-changelog.mjs", "check", "--ref", headSha],
       cwd,
+      env,
     },
   ];
 }
@@ -145,6 +182,7 @@ async function defaultRunCommand(command: ReleasePrepushCommand): Promise<number
     bin: command.bin,
     args: command.args,
     cwd: command.cwd,
+    env: command.env,
   });
 }
 
@@ -156,6 +194,7 @@ const defaultDependencies: ReleasePrepushDependencies = {
   refreshMain,
   refreshReleaseBranch,
   resolveCommit,
+  resolveInitialReleaseBase,
   runCommand: defaultRunCommand,
 };
 
@@ -182,12 +221,16 @@ export async function runReleasePrepush(
   const baseSha = dependencies.resolveCommit(options.base);
   const headSha = dependencies.resolveCommit(headRef);
   const canonicalReleaseSha = branch ? dependencies.refreshReleaseBranch(branch) : undefined;
-  const comparisonBaseSha = selectChangedGateBase(
+  let comparisonBaseSha = selectChangedGateBase(
     baseSha,
     headSha,
     canonicalReleaseSha,
     dependencies.assertAuditBounds,
   );
+  if (branch && canonicalReleaseSha === undefined) {
+    comparisonBaseSha =
+      dependencies.resolveInitialReleaseBase(headSha, comparisonBaseSha) ?? comparisonBaseSha;
+  }
 
   if (comparisonBaseSha !== baseSha) {
     console.error(
@@ -202,7 +245,10 @@ export async function runReleasePrepush(
     return 0;
   }
 
-  for (const command of buildReleasePrepushPlan(comparisonBaseSha, headSha, process.cwd())) {
+  for (const command of buildReleasePrepushPlan(comparisonBaseSha, headSha, process.cwd(), {
+    ...process.env,
+    OPENCLAW_RELEASE_CONTEXT_REF: branch,
+  })) {
     const status = await dependencies.runCommand(command);
     if (status !== 0) {
       console.error(`[release:prepush] failed: ${command.name}`);

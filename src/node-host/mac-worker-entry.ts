@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Sealed CLI composition root for the private macOS app node-host worker.
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 import { ensureCliExecutionBootstrap } from "../cli/command-execution-startup.js";
 import { resolveCliStartupPolicy } from "../cli/command-startup-policy.js";
+import { prepareCliDatabaseEngine } from "../cli/database-engine-selection.js";
 import { loadCliDotEnv } from "../cli/dotenv.js";
 import { withConsoleLogsRoutedToStderrForJson } from "../cli/json-output-mode.js";
 import { createNodeWorkerCommand } from "../cli/node-cli/command-options.js";
@@ -12,6 +12,7 @@ import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { withCliPluginInvocation } from "../cli/run-main-plugin-cache.js";
 import { withCliProcessScope } from "../cli/runtime-cleanup-scope.js";
 import { closeCliResources } from "../cli/runtime-cleanup.js";
+import { installDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { normalizeEnv } from "../infra/env.js";
 import { isMainModule } from "../infra/is-main.js";
 import { ensureOpenClawExecMarkerOnProcess } from "../infra/openclaw-exec-env.js";
@@ -33,7 +34,6 @@ export function resolveMacNodeWorkerArgv(argv: string[]): {
     throw new Error(parsed.error);
   }
   const command = parsed.argv.slice(2);
-  // Share the CLI's option semantics without registering its other commands.
   const worker = createNodeWorkerCommand();
   const remaining = worker.parseOptions(command.slice(COMMAND_PATH.length));
   if (
@@ -71,6 +71,7 @@ async function runMacNodeWorkerEntry(argv: string[] = process.argv): Promise<voi
   await withConsoleLogsRoutedToStderrForJson(
     parsed.argv,
     async () => {
+      await prepareCliDatabaseEngine(parsed.argv);
       await ensureCliExecutionBootstrap({
         runtime: defaultRuntime,
         commandPath: [...COMMAND_PATH],
@@ -83,8 +84,7 @@ async function runMacNodeWorkerEntry(argv: string[] = process.argv): Promise<voi
 }
 
 if (isMainModule({ currentFile: fileURLToPath(import.meta.url) })) {
-  // This sealed entry bypasses runMain. Give its registrations and plugin
-  // children the same explicit executable lifetime, including failed startup.
+  installDatabaseProcessRole("cli-oneshot");
   await runCliWithExitFinalization({
     run: () =>
       withCliProcessScope(() =>

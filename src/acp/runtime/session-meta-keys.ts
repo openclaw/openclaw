@@ -9,9 +9,10 @@ import {
 import type { EngineConnection } from "../../infra/sql-connection.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import {
-  getOrLoadSqliteDatabaseAdmissionForPath,
   getSqliteDatabaseAdmission,
+  peekSqliteDatabaseAdmissionForPath,
   publishSqliteDatabaseAdmission,
+  readSqliteDatabaseWriteRevision,
   type SqliteDatabaseAdmissionKey,
 } from "../../infra/sqlite-database-admission.js";
 import { stageSqliteTransactionState } from "../../infra/sqlite-post-commit.js";
@@ -35,6 +36,7 @@ type AcpMetadataReceipt = Map<string, AcpSessionRow | undefined>;
 const metadataReceipt: SqliteDatabaseAdmissionKey<AcpMetadataReceipt> = {
   name: "acp.metadata",
   schemaDependent: true,
+  mapCapacity: MAX_RETAINED_ACP_SESSION_ROWS,
   read(value) {
     // SAFETY: Raw rows come only from the paired, typed ACP reader and writer.
     return value instanceof Map ? (value as AcpMetadataReceipt) : undefined;
@@ -46,25 +48,17 @@ function publishAcpMetadataRows(
   db: EngineConnection,
   rows: readonly (readonly [string, AcpSessionRow | undefined])[],
   preservePublishedRows = false,
+  writeRevision?: number,
 ) {
   if (rows.length === 0) {
     return;
   }
   const anchor = sqlPublicationAnchor(db);
   const previous = pendingMetadataChanges.get(anchor);
-  const receipt = new Map(previous ?? getSqliteDatabaseAdmission(db, metadataReceipt));
-  let changed = false;
+  const receipt = new Map(previous);
   for (const [key, row] of rows) {
-    // A read fills uncovered keys; committed writer postimages remain authoritative.
-    if (preservePublishedRows && receipt.has(key)) {
-      continue;
-    }
-    changed = true;
     receipt.delete(key);
     receipt.set(key, row);
-  }
-  if (!changed) {
-    return;
   }
   while (receipt.size > MAX_RETAINED_ACP_SESSION_ROWS) {
     receipt.delete(receipt.keys().next().value!);
@@ -86,19 +80,17 @@ function publishAcpMetadataRows(
   if (!staged) {
     commit();
   }
-  publishSqliteDatabaseAdmission(db, metadataReceipt, receipt);
+  publishSqliteDatabaseAdmission(db, metadataReceipt, receipt, {
+    preserveExisting: preservePublishedRows,
+    writeRevision,
+  });
 }
 
-/** Host readers consume admitted rows and committed postimages; uncovered keys use the worker. */
 export function readPublishedAcpSessionRows(
   databasePath: string,
   entries: readonly AcpSessionReadInput[],
 ): Array<AcpSessionRow | null> | undefined {
-  const rows = getOrLoadSqliteDatabaseAdmissionForPath(
-    databasePath,
-    metadataReceipt,
-    () => undefined,
-  );
+  const rows = peekSqliteDatabaseAdmissionForPath(databasePath, metadataReceipt);
   if (!rows || entries.some(({ keys }) => keys.some((key) => !rows.has(key)))) {
     return undefined;
   }
@@ -142,6 +134,7 @@ export function* selectAcpSessionRowsByKeys(
   db: EngineConnection,
   keys: readonly string[],
   firstCohort?: readonly AcpSessionRow[],
+  firstCohortWriteRevision?: number,
 ) {
   const revision =
     keys.length <= MAX_RETAINED_ACP_SESSION_ROWS ? getSqliteReadOperationRevision(db) : undefined;
@@ -149,6 +142,12 @@ export function* selectAcpSessionRowsByKeys(
   for (let index = 0; index < keys.length; index += 500) {
     const cohort = keys.slice(index, index + 500);
     const missing = retained ? cohort.filter((key) => !retained.has(key)) : cohort;
+    const writeRevision =
+      revision && missing.length > 0
+        ? index === 0 && firstCohort
+          ? firstCohortWriteRevision
+          : readSqliteDatabaseWriteRevision(db, { requireSettled: true })
+        : undefined;
     const selected =
       missing.length === 0
         ? []
@@ -161,13 +160,14 @@ export function* selectAcpSessionRowsByKeys(
                 .selectAll()
                 .where("session_key", "in", sqliteStringSet(missing)),
             ).rows;
-    if (revision && missing.length > 0) {
+    if (revision && writeRevision !== undefined && missing.length > 0) {
       const rows = new Map(selected.map((row) => [row.session_key, { ...row }]));
       publishSqliteReadOperationFacts(db, revision, () =>
         publishAcpMetadataRows(
           db,
           missing.map((key) => [key, rows.get(key)] as const),
           true,
+          writeRevision,
         ),
       );
     }
@@ -216,9 +216,7 @@ export function parseAcpDatabaseSessionKey(sessionKey: string):
         ? identity
         : undefined;
     }
-  } catch {
-    // Doctor owns malformed historical keys; runtime only accepts canonical identities.
-  }
+  } catch {}
   return undefined;
 }
 

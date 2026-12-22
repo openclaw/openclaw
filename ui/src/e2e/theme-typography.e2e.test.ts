@@ -1,6 +1,7 @@
 import type { Locator, Page } from "playwright";
 import { expect, it } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { createControlUiChatHistoryMessage as historyMessage } from "../test-helpers/control-ui-chat-history-fixtures.ts";
 import { waitForControlUiProofSurface } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import {
   defaultControlUiFeatureMethods,
@@ -8,7 +9,6 @@ import {
   waitForControlUiSettingsTakeover,
 } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
-import { createControlUiChatHistoryMessage as historyMessage } from "../test-helpers/control-ui-session-fixtures.ts";
 import { resolveRenderedColors, type RenderedColor } from "../test-helpers/rendered-colors.ts";
 import { openPicker, selectPickerValue } from "../test-helpers/select-picker-e2e.ts";
 import { selectFileAction } from "./chat-file-actions.test-support.ts";
@@ -16,7 +16,6 @@ import { twoFrames } from "./chat-presentation.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import { createThemedChatOpener, themeConfigResponse } from "./theme-typography.test-support.ts";
 
-// Trailing spaces trigger the JetBrains Mono corruption from #137473.
 const COMPOSER_LIGATURE_SEQUENCE = ">= ... -> => != <= :: ";
 
 const suite = createControlUiE2eSuite({
@@ -49,9 +48,11 @@ suite.define(() => {
     const chat = page.locator("openclaw-select-picker:has(#settings-font-chat)");
     const preview = page.locator(".settings-typography-preview");
     await preview.waitFor();
-    expect(await ui.locator("..").locator("..").textContent()).toContain(
-      "Stored in this browser only",
-    );
+    expect(
+      await page
+        .locator("#settings-appearance-typography > .settings-section__scope")
+        .textContent(),
+    ).toContain("Stored in this browser only");
     await page.evaluate(() => document.fonts.ready);
     const families = () =>
       preview.evaluate((panel) => {
@@ -63,6 +64,12 @@ suite.define(() => {
           code: font("code"),
         };
       });
+    const pickerWidths = () =>
+      page
+        .locator("#settings-appearance-typography .picker-select__trigger")
+        .evaluateAll((pickers) => pickers.map((picker) => picker.getBoundingClientRect().width));
+    const widths = await pickerWidths();
+    expect(widths).toEqual([widths[0], widths[0], widths[0]]);
     const initial = await families();
     expect(initial).toEqual({
       ui: expect.stringContaining("DM Sans"),
@@ -78,6 +85,7 @@ suite.define(() => {
     await expect.poll(async () => (await families()).chat).toContain("Geist");
     await selectPickerValue(chat, "lora");
     await expect.poll(async () => (await families()).chat).toContain("Lora");
+    expect(await pickerWidths()).toEqual(widths);
     await expect
       .poll(() =>
         page.evaluate(() =>
@@ -97,7 +105,21 @@ suite.define(() => {
     await expect.poll(families).toEqual(initial);
   });
 
-  // #137473: compare incremental input pixels with a whole-value assignment.
+  it.each(["claw", "absolutely"])("keeps auto smoothing on %s chat prose only", async (theme) => {
+    const { page } = await openThemedChat(theme, "dark", {
+      historyMessages: [historyMessage("assistant", "Readable chat prose", Date.now())],
+    });
+    await page.goto(`${suite.server.baseUrl}chat`);
+    const prose = page.locator(".chat-thread .chat-text").first();
+    await expect.poll(() => prose.textContent()).toContain("Readable chat prose");
+    const smoothing = (locator: Locator) =>
+      locator.evaluate((element) =>
+        getComputedStyle(element).getPropertyValue("-webkit-font-smoothing"),
+      );
+    expect(await smoothing(prose)).toBe("auto");
+    expect(await smoothing(page.locator("body"))).toBe("antialiased");
+  });
+
   it.each(["crt", "phosphor"])(
     "paints typed operator sequences like their own value in the %s composer",
     async (theme) => {
@@ -113,9 +135,7 @@ suite.define(() => {
       await textarea.click();
       await textarea.pressSequentially(COMPOSER_LIGATURE_SEQUENCE);
       expect(await textarea.inputValue()).toBe(COMPOSER_LIGATURE_SEQUENCE);
-      // Blur removes the caret without hiding the corruption.
       await textarea.evaluate((element) => (element as HTMLTextAreaElement).blur());
-      // Blur animates the ancestor border visible through this transparent field.
       await waitForControlUiProofSurface(textarea, []);
       const typedPixels = await textarea.screenshot();
 
@@ -169,7 +189,6 @@ suite.define(() => {
     const composer = page.locator(composerSelector);
     await composer.waitFor({ state: "visible" });
 
-    // Capture CodeMirror while online; disconnecting replaces its editable node.
     await page.locator('a.markdown-file-link[data-file-path="notes.txt"]').click();
     await page.locator(".cm-content").waitFor({ state: "visible" });
     await selectFileAction(
@@ -182,7 +201,6 @@ suite.define(() => {
     const fileEditorLigatures = await ligaturesOf(editableContent);
     const fileLineLigatures = await ligaturesOf(page.locator(".cm-line").first());
 
-    // The queued draft is a bare textarea outside the composer wrapper.
     await gateway.setOnline(false);
     await gateway.closeLatest();
     await composer.fill(COMPOSER_LIGATURE_SEQUENCE.trim());
@@ -204,7 +222,6 @@ suite.define(() => {
   it.each([["knot", "openknot", "#0c0c0c", "#f0f0f3"]])(
     "loads %s before paint in both modes without the app bundle",
     async (theme, resolved, dark, light) => {
-      // Resource timing proves the palette blocks paint before app upgrade.
       for (const mode of ["dark", "light"] as const) {
         const { page } = await openThemedChat(theme, mode, {
           awaitInitialRoster: false,
@@ -225,6 +242,7 @@ suite.define(() => {
                 .renderBlockingStatus,
             })),
         }));
+        expect(report.buildId).toMatch(/-[a-f0-9]{64}$/u);
         const colors = await page.evaluate(resolveRenderedColors, {
           actual: report.background,
           expected: mode === "dark" ? dark : light,
@@ -233,7 +251,11 @@ suite.define(() => {
         expect(report).toMatchObject({
           resolvedTheme: mode === "dark" ? resolved : `${resolved}-light`,
           palette: [
-            { pathname: `/themes/${theme}.css`, version: report.buildId, blocking: "blocking" },
+            {
+              pathname: `/themes/${theme}.css`,
+              version: report.buildId?.slice(-64),
+              blocking: "blocking",
+            },
           ],
         });
       }
@@ -248,10 +270,7 @@ suite.define(() => {
 
     const readChrome = async () => {
       const chrome = await page.evaluate(() => ({
-        color: document.documentElement.style.getPropertyValue(
-          "--control-ui-system-chrome-background",
-        ),
-        // Safari shows the document canvas in the safe areas around its bars.
+        color: document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content,
         html: getComputedStyle(document.documentElement).backgroundColor,
         body: getComputedStyle(document.body).backgroundColor,
         metas: Array.from(
@@ -295,18 +314,15 @@ suite.define(() => {
     });
     const pageColor = palette.page!;
     const canvasColor = palette.canvas!;
-    // The session workbench paints the page surface over the shell canvas.
     await expectChrome(pageColor);
 
-    // Use the shell's actual shortcut and browser history without rebuilding the runtime.
     await page.locator('.shell-skip-link[href="#control-ui-main"]').focus();
     await page.keyboard.press("ControlOrMeta+Shift+,");
-    await waitForControlUiRoute(page, { pathname: "/settings/appearance", routeId: "appearance" });
+    await waitForControlUiRoute(page, { pathname: "/settings/profile", routeId: "profile" });
     await expectChrome(pageColor);
     await page.goBack();
     await page.locator(".agent-chat__composer-combobox textarea").waitFor();
     await expectChrome(pageColor);
-    // The drawer's 44% black backdrop dims the page; the system chrome dims with it.
     const dimmed = { ...pageColor };
     for (const channel of ["red", "green", "blue"] as const) {
       dimmed[channel] = Math.round(pageColor[channel] * 0.56);
@@ -317,7 +333,9 @@ suite.define(() => {
     await expectChrome(pageColor);
     await navigationDrawerToggle(page).click();
     await expectChrome(dimmed);
-    await page.locator("openclaw-app-sidebar .sidebar-rail .sidebar-new-session").click();
+    await page
+      .locator("openclaw-app-sidebar .sidebar-session-toolbar .sidebar-new-session")
+      .click();
     await page.locator(".new-session-page__message").waitFor();
     await expectChrome(canvasColor);
 
@@ -331,13 +349,12 @@ suite.define(() => {
       await expectChrome(color);
     }
 
-    // Reparenting a plain Solid host keeps its mounted root and route alive.
     const reconnect = await page.locator("openclaw-app-shell").evaluate((element) => {
       const shell = element;
       const parent = shell.parentNode!;
       const next = shell.nextSibling;
       const color = () =>
-        document.documentElement.style.getPropertyValue("--control-ui-system-chrome-background");
+        document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content;
       try {
         shell.remove();
         const removed = color();
@@ -365,7 +382,7 @@ suite.define(() => {
     await expectChrome(canvasColor);
     await page.locator('.shell-skip-link[href="#control-ui-main"]').focus();
     await page.keyboard.press("ControlOrMeta+Shift+,");
-    await waitForControlUiRoute(page, { pathname: "/settings/appearance", routeId: "appearance" });
+    await waitForControlUiRoute(page, { pathname: "/settings/profile", routeId: "profile" });
     await expectChrome(pageColor);
     await page.goBack();
     await page.locator(".new-session-page__message").waitFor();
@@ -442,7 +459,6 @@ suite.define(() => {
     const basePath = "/openclaw";
     const { page } = await openThemedChat("absolutely", "dark", { basePath });
     const fontRequests: URL[] = [];
-    // Stamp Gateway's mount contract onto preview-server HTML.
     await page.route("**/*", async (route) => {
       if (
         route.request().resourceType() !== "document" ||
@@ -474,12 +490,14 @@ suite.define(() => {
       .waitFor({ state: "visible", timeout: 30_000 });
 
     const buildId = await attribute(page, "data-openclaw-control-ui-build-id");
+    expect(buildId).toMatch(/-[a-f0-9]{64}$/u);
+    const publicAssetVersion = buildId?.slice(-64);
     await expect
       .poll(() => fontRequests.some((url) => url.pathname.endsWith("/space-grotesk.css")))
       .toBe(true);
     const fontUrl = fontRequests.find((url) => url.pathname.endsWith("/space-grotesk.css"));
     expect(fontUrl?.pathname).toBe(`${basePath}/fonts/space-grotesk.css`);
-    expect(fontUrl?.searchParams.get("v")).toBe(buildId);
+    expect(fontUrl?.searchParams.get("v")).toBe(publicAssetVersion);
     await expect.poll(() => page.locator("#openclaw-typeface-space-grotesk").count()).toBe(0);
     const paletteHref = await page.evaluate(
       () =>
@@ -487,7 +505,7 @@ suite.define(() => {
     );
     const paletteUrl = new URL(paletteHref ?? "", suite.server.baseUrl);
     expect(paletteUrl.pathname).toBe(`${basePath}/themes/absolutely.css`);
-    expect(paletteUrl.searchParams.get("v")).toBe(buildId);
+    expect(paletteUrl.searchParams.get("v")).toBe(publicAssetVersion);
     expect(await cssToken(page, "--bg-content")).toBe("#1b1b1a");
   });
 });

@@ -14,7 +14,6 @@ export type HttpTlsPreflightOptions = {
   assertCurrent?: () => void;
 };
 
-/** Probe reachability without following redirects or consuming the response body. */
 export async function runHttpTlsPreflight(
   url: string,
   options: HttpTlsPreflightOptions = {},

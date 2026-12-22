@@ -1,7 +1,4 @@
 import childProcess from "node:child_process";
-// Diagnostic-only phase/fsync attribution for session-delete-measure.ts.
-// The explicit crash-proof barrier pauses before snapshotting; ordinary measurements never delay syscalls.
-// Async phases overlap: CPU/memory are context, and phase totals must not be summed.
 import fs from "node:fs";
 import { registerHooks, syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
@@ -11,8 +8,6 @@ import { parse } from "acorn";
 
 const output = process.env.OPENCLAW_DELETE_PHASE_OUTPUT;
 if (output) {
-  // Diagnostic pass only. Native SQLite sync/unlink calls bypass node:fs; transaction
-  // and checkpoint timings include that native IO without pretending to count syscalls.
   const record = (row) =>
     fs.appendFileSync(
       `${output}/io-${threadId}.jsonl`,

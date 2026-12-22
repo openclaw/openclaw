@@ -1,20 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { applyModelRuntimeDirective } from "../auto-reply/reply/directive-handling.model-runtime.js";
 import { prepareModelSelectionRuntime } from "../auto-reply/reply/model-runtime-normalization.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
 } from "./cli-backends.test-support.js";
 import { configFor } from "./model-auth.fixtures.test-support.js";
+import { createModelCatalogDecisions } from "./model-catalog-decisions.js";
 import { harnessRegistry } from "./model-catalog-fixtures.test-support.js";
-import type { ModelCatalogEntry } from "./model-catalog.js";
+import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { prepareModelChoice, preparePublishedModelRuntimeChoice } from "./model-runtime-choice.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
 import { bindPreparedModelRuntimeAuth } from "./prepared-model-runtime-auth.js";
+import { recordPreparedModelCatalogReplacement } from "./prepared-model-runtime.lifecycle.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
@@ -22,6 +26,12 @@ const published = vi.hoisted((): { owner?: PreparedModelRuntimeSnapshot } => ({}
 vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./prepared-model-catalog.js")>()),
   getPublishedPreparedModelCatalogOwnerSnapshot: () => published.owner,
+  loadPublishedPreparedModelCatalogOwnerSnapshot: async () => {
+    if (!published.owner) {
+      throw new Error("No published test model owner");
+    }
+    return published.owner;
+  },
   materializePreparedModelCatalogOwner: (owner: PreparedModelRuntimeSnapshot) => owner,
   loadProviderScopedThinkingCatalog: async () => {
     if (!published.owner) {
@@ -29,7 +39,7 @@ vi.mock("./prepared-model-catalog.js", async (importOriginal) => ({
     }
     return published.owner.modelCatalog.entries;
   },
-  withPreparedModelCatalogOwner: async <T>(
+  withPublishedPreparedModelCatalogOwner: async <T>(
     _params: unknown,
     read: (owner: PreparedModelRuntimeSnapshot) => T | Promise<T>,
   ) => {
@@ -51,6 +61,54 @@ const custom: OpenClawConfig = {
   plugins: { enabled: false },
   ...configFor("fixture", "https://custom.invalid/v1", { api: "openai-completions" }),
 };
+
+it.each(["auto", "openclaw"])(
+  "preflights the %s turn runtime without borrowing a signed-in alternative",
+  async (runtime) => {
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: true },
+      agents: { defaults: { models: { "fixture/model": { agentRuntime: { id: runtime } } } } },
+    };
+    const entry: ModelCatalogEntry = {
+      provider: "fixture",
+      id: "model",
+      name: "Model",
+      api: "openai-completions",
+    };
+    const registry = harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      supports: ({ requestedRuntime }) => ({ supported: requestedRuntime === "native-test" }),
+      readModelCatalogReadiness: () => ({ accountType: "oauth" }),
+    });
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      pluginRegistry: registry,
+      modelCatalog: {
+        entries: [entry],
+        routeVariants: [entry],
+      },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    expect(await preparePublishedModelRuntimeChoice({ ...request, cfg })).toMatchObject({
+      kind: "ready",
+      runtimeId: "native-test",
+    });
+    expect(
+      await preparePublishedModelRuntimeChoice({ ...request, cfg, useConfiguredRuntime: true }),
+    ).toMatchObject({ kind: "unavailable" });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: {
+          "fixture:account": { type: "api_key", provider: "fixture", key: "synthetic-key" },
+        },
+      },
+    });
+    expect(
+      await preparePublishedModelRuntimeChoice({ ...request, cfg, useConfiguredRuntime: true }),
+    ).toMatchObject({ kind: "ready", runtimeId: "openclaw" });
+  },
+);
 
 it.each([
   ["published", "before request"],
@@ -159,13 +217,77 @@ it.each(["worker", "gateway", "optional", "account"] as const)(
     });
     expect(selection.status).toBe(inference === "worker" ? "ready" : "rejected");
     if (selection.status === "ready") {
-      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw" });
+      expect(selection.runtime).toEqual({ kind: "set", runtime: "openclaw", source: "user" });
       expect(selection.validateRuntimeSelection?.()).toBeUndefined();
     } else {
       expect(selection.message).toContain('Runtime "openclaw" is not available');
     }
   },
 );
+
+it("keeps a saved keyless OpenClaw runtime for required worker inference", async () => {
+  const cfg: OpenClawConfig = {
+    ...custom,
+    cloudWorkers: {
+      requiredProfile: "node",
+      profiles: {
+        node: { provider: "device", settings: { device: "node-b", inference: "worker" } },
+      },
+    },
+  };
+  const nativeEntry: ModelCatalogEntry = {
+    provider: "fixture",
+    id: "model",
+    name: "Model",
+    api: "openai-completions",
+    baseUrl: "https://custom.invalid/v1",
+    nativeRuntime: "native-test",
+  };
+  const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+    pluginRegistry: harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+    }),
+    modelCatalog: { entries: [nativeEntry], routeVariants: [nativeEntry] },
+  });
+  bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+  published.owner = owner;
+  const selection = await prepareModelSelectionRuntime({
+    cfg,
+    ...request,
+    sessionEntry: { agentRuntimeOverride: "openclaw" },
+    catalog: [nativeEntry],
+    hydrateThinkingCatalog: false,
+  });
+  expect(selection).toMatchObject({ status: "ready", runtime: { kind: "unchanged" } });
+});
+
+it("validates a saved OpenClaw runtime against a model whose config declares another runtime", async () => {
+  const cfg = {
+    agents: { defaults: { models: { "fixture/model": { agentRuntime: { id: "native-test" } } } } },
+  } as OpenClawConfig;
+  const entry: ModelCatalogEntry = { provider: "fixture", id: "model", name: "Model" };
+  const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+    pluginRegistry: harnessRegistry("native-test", {
+      authBootstrap: "harness",
+      readModelCatalogReadiness: () => ({ accountType: "oauth", authMode: "oauth" }),
+    }),
+    modelCatalog: { entries: [entry], routeVariants: [entry] },
+  });
+  bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+  published.owner = owner;
+  const selection = await prepareModelSelectionRuntime({
+    ...request,
+    cfg,
+    catalog: [entry],
+    sessionEntry: { agentRuntimeOverride: "openclaw" },
+    thinkingPolicyRequired: false,
+  });
+  expect(selection).toMatchObject({
+    status: "rejected",
+    message: expect.stringContaining('Runtime "openclaw" is not available for fixture/model'),
+  });
+});
 
 it("reports missing sign-in instead of a catalog refresh", async () => {
   const owner = createModelRuntimeChoiceOwnerFixture(custom);
@@ -232,9 +354,40 @@ it("keeps the configured Claude CLI runtime when switching models with saved set
     status: "ready",
     runtime: { kind: "set", runtime: "claude-cli" },
   });
+
+  const previous: SessionEntry = {
+    sessionId: "previous-provider",
+    updatedAt: 1,
+    agentRuntimeOverride: "claude-cli",
+    agentRuntimeOverrideSource: "user",
+    nativeRuntimeConsent: "claude-cli",
+  };
+  const switched = await prepareModelSelectionRuntime({
+    cfg,
+    agentId: "main",
+    provider: entry.provider,
+    previousProvider: "previous-connection",
+    model: entry.id,
+    sessionEntry: previous,
+    catalog: [entry],
+    hydrateThinkingCatalog: false,
+  });
+  expect(switched.status).toBe("ready");
+  if (switched.status !== "ready") {
+    throw new Error("Expected the new provider's configured runtime");
+  }
+  const legacy = { ...previous, agentRuntimeOverrideSource: undefined };
+  for (const stored of [previous, legacy]) {
+    expect(applyModelRuntimeDirective(stored, switched.runtime).updated).toBe(true);
+    expect(stored.agentRuntimeOverride).toBe("claude-cli");
+    expect(stored.agentRuntimeOverrideSource).toBeUndefined();
+    expect(stored.nativeRuntimeConsent).toBeUndefined();
+  }
 });
 
 it("points a signed-out Claude CLI route at claude auth login", async () => {
+  vi.stubEnv("ANTHROPIC_API_KEY", "");
+  cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
   const entry: ModelCatalogEntry = {
     provider: "anthropic",
     id: "claude-fixture",
@@ -242,11 +395,13 @@ it("points a signed-out Claude CLI route at claude auth login", async () => {
     reasoning: false,
   };
   const cfg: OpenClawConfig = {
-    plugins: { enabled: false },
     agents: { defaults: { models: { "anthropic/*": { agentRuntime: { id: "claude-cli" } } } } },
   };
   const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
     modelCatalog: { entries: [entry], routeVariants: [entry] },
+    metadataSnapshot: createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+    }),
   });
   bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
   published.owner = owner;
@@ -261,6 +416,120 @@ it("points a signed-out Claude CLI route at claude auth login", async () => {
     message:
       "A runtime is not available for anthropic/claude-fixture: sign-in needed. If Claude Code is signed out, run claude auth login on the Gateway host, or choose another model.",
   });
+});
+
+it.each([
+  { source: "default", runtime: "claude-cli", rejected: false, profileId: "anthropic:selected" },
+  { source: "session", runtime: "claude-cli", rejected: false, profileId: "anthropic:selected" },
+  { source: "session", runtime: "openclaw", rejected: false, profileId: "anthropic:selected" },
+  { source: "default", runtime: "claude-cli", rejected: true, profileId: "anthropic:selected" },
+  { source: "session", runtime: "claude-cli", rejected: true, profileId: "personal:work" },
+] as const)(
+  "directs a $source account failure to that account ($runtime, $profileId, rejected=$rejected)",
+  async ({ source, runtime, rejected, profileId }) => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "");
+    cliBackendsTesting.setDepsForTest({ resolveRuntimeCliBackends: createClaudeCliBackends });
+    const entry: ModelCatalogEntry = {
+      provider: "anthropic",
+      id: "claude-fixture",
+      name: "Claude Fixture",
+      api: "anthropic-messages",
+    };
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          model: {
+            primary: `anthropic/claude-fixture${source === "default" ? `@${profileId}` : ""}`,
+          },
+          models: { "anthropic/*": { agentRuntime: { id: runtime } } },
+        },
+      },
+    };
+    const credential = { type: "token" as const, provider: "anthropic", token: "synthetic-token" };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, undefined, {
+      modelCatalog: {
+        entries: [entry],
+        routeVariants: [entry],
+        providerOutcomes: rejected
+          ? [{ provider: "anthropic", profileId, status: "auth-rejected" }]
+          : [],
+      },
+      authModes: { "claude-cli": { source: "native", mode: "oauth" } },
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [{ id: "anthropic", providers: ["anthropic"], cliBackends: ["claude-cli"] }],
+      }),
+    });
+    bindPreparedModelRuntimeAuth(owner, {
+      store: {
+        version: 1,
+        profiles: {
+          "anthropic:other": credential,
+          ...(rejected ? { [profileId]: credential } : {}),
+        },
+      },
+    });
+    published.owner = owner;
+    const selection = await preparePublishedModelRuntimeChoice({
+      cfg,
+      agentId: "main",
+      provider: entry.provider,
+      model: entry.id,
+      sessionEntry:
+        source === "session"
+          ? {
+              authProfileOverride: profileId,
+              authProfileOverrideSource: "user",
+              modelProvider: entry.provider,
+            }
+          : undefined,
+    });
+    expect(selection).toEqual({
+      kind: "unavailable",
+      message: `A runtime is not available for anthropic/claude-fixture: selected account "${profileId}" is unavailable. Restore that account, or change the explicit or default account selection.`,
+    });
+  },
+);
+
+it("retains the missing personal account privately but hides its locator in runtime rejection", async () => {
+  const profileId =
+    "personal:00000000-0000-4000-8000-000000000001:00000000-0000-4000-8000-000000000002";
+  const owner = createModelRuntimeChoiceOwnerFixture(custom);
+  const decisions = createModelCatalogDecisions({
+    cfg: custom,
+    agentId: "main",
+    snapshot: owner.modelCatalog,
+    metadataSnapshot: owner.metadataSnapshot,
+    preferredProfileId: profileId,
+    preparedAuthStore: { version: 1, profiles: {} },
+    preparedPersonalCatalog: { profiles: {}, links: [], isCurrent: () => true },
+  });
+  expect(decisions.evaluateEntry(owner.modelCatalog.entries[0]!)).toMatchObject({
+    availability: false,
+    unavailableReason: "missing-auth",
+    selectedProfileId: profileId,
+  });
+  await withOpenClawTestState(
+    { label: "missing-personal-runtime", prepareProfileCatalog: true },
+    async () => {
+      bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+      published.owner = owner;
+      await expect(
+        preparePublishedModelRuntimeChoice({
+          ...request,
+          cfg: custom,
+          sessionEntry: {
+            authProfileOverride: profileId,
+            authProfileOverrideSource: "user",
+            modelProvider: request.provider,
+          },
+        }),
+      ).resolves.toEqual({
+        kind: "unavailable",
+        message:
+          "A runtime is not available for fixture/model: selected personal account is unavailable. Restore that account, or change the explicit or default account selection.",
+      });
+    },
+  );
 });
 
 it("keeps keyless host selection after an explicit runtime reset without granting explicit availability", async () => {
@@ -437,14 +706,15 @@ it("validates off-catalog host routes without granting an incompatible runtime",
 });
 
 it.each(["implicit", "configured"] as const)(
-  "admits a %s native-only model for spawn like the turn path",
+  "admits a %s native-only model for spawn with its catalog capabilities",
   async (routing) => {
-    // Only the native runtime lists this model; no API row can materialize it.
     const entry: ModelCatalogEntry = {
       provider: "fixture",
       id: "native-only",
       name: "Native only",
-      reasoning: true,
+      reasoning: false,
+      input: ["text"],
+      contextWindow: 65_536,
       nativeRuntime: "native-test",
     };
     const cfg: OpenClawConfig =
@@ -486,13 +756,153 @@ it.each(["implicit", "configured"] as const)(
     ).toMatchObject({
       kind: "resolved",
       ref: { provider: "fixture", model: "native-only" },
-      model: { provider: "fixture", id: "native-only" },
+      model: {
+        provider: "fixture",
+        id: "native-only",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 65_536,
+        maxTokens: 32_768,
+      },
     });
   },
 );
 
-it("rejects a stale native observation without renewing it", async () => {
-  // This choice also runs inside config write locks; native discovery there needs its own decision.
+it.each([
+  { chat: true, apiTwin: false },
+  { chat: false, apiTwin: false },
+  { chat: true, apiTwin: true },
+  { chat: false, apiTwin: true },
+])(
+  "checks native alias chat=$chat with an opposite API twin=$apiTwin",
+  async ({ chat, apiTwin }) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          modelPolicy: { allow: ["fixture/*"] },
+          models: {
+            "fixture/voice": { alias: "shared", agentRuntime: { id: "native-test" } },
+          },
+        },
+      },
+    };
+    const base = { provider: "fixture", name: "Shared", nativeRuntime: "native-test" };
+    const entries: ModelCatalogEntry[] = [
+      { ...base, id: "shared", inference: { chat: true } },
+      { ...base, id: "voice", inference: { chat } },
+      { ...base, id: "backup" },
+    ];
+    const opposite = {
+      provider: base.provider,
+      id: "voice",
+      name: "API",
+      inference: { chat: !chat },
+    };
+    const owner = createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+      pluginRegistry: harnessRegistry("native-test", {
+        authBootstrap: "harness",
+        readModelCatalogReadiness: () => ({ accountType: "oauth" }),
+      }),
+      modelCatalog: {
+        entries: apiTwin
+          ? entries.map((entry) => (entry.id === opposite.id ? opposite : entry))
+          : entries,
+        routeVariants: apiTwin ? [opposite, ...entries] : entries,
+      },
+    });
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    const choice = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      raw: "shared",
+      source: "override",
+    });
+    expect(choice).toMatchObject(
+      chat
+        ? { kind: "resolved", ref: { provider: "fixture", model: "voice" } }
+        : { kind: "unavailable", error: expect.stringContaining("doesn't support chat") },
+    );
+    const publishedChoice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg,
+      model: "voice",
+      runtimeId: "native-test",
+    });
+    expect(publishedChoice).toMatchObject(
+      chat
+        ? { kind: "ready", runtimeId: "native-test" }
+        : { kind: "unavailable", message: expect.stringContaining("doesn't support chat") },
+    );
+    const automatic = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      source: "automatic",
+      raw: "shared",
+      fallbacks: ["fixture/backup"],
+    });
+    expect(automatic).toMatchObject({
+      kind: chat ? "resolved" : "automatic",
+      ref: { provider: "fixture", model: "voice" },
+    });
+  },
+);
+
+it.each([true, false])(
+  "checks the selected API twin when a native row leads (chat=%s)",
+  async (chat) => {
+    let current = true;
+    const makeOwner = (apiChat: boolean, isCurrent = () => true) => {
+      const native = {
+        provider: "fixture",
+        name: "Native",
+        id: "model",
+        nativeRuntime: "native-test",
+        inference: { chat: !apiChat },
+      };
+      const api: ModelCatalogEntry = {
+        provider: "fixture",
+        id: "model",
+        name: "API",
+        api: "openai-completions",
+        inference: { chat: apiChat },
+      };
+      return createModelRuntimeChoiceOwnerFixture(custom, isCurrent, {
+        modelCatalog: { entries: [native], routeVariants: [native, api] },
+      });
+    };
+    const owner = makeOwner(chat, () => current);
+    published.owner = owner;
+    const choice = await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: custom,
+      runtimeId: "openclaw",
+    });
+    if (!chat) {
+      expect(choice).toMatchObject({
+        kind: "unavailable",
+        message: expect.stringContaining("doesn't support chat"),
+      });
+      return;
+    }
+    expect(choice.kind).toBe("ready");
+    if (choice.kind !== "ready") {
+      throw new Error("API twin unavailable");
+    }
+    expect(choice.validate()).toBeUndefined();
+    current = false;
+    for (const available of [true, false]) {
+      const replacement = makeOwner(available);
+      recordPreparedModelCatalogReplacement(owner, replacement);
+      published.owner = replacement;
+      expect(choice.validate()).toEqual(
+        available ? undefined : expect.stringContaining("not available"),
+      );
+    }
+  },
+);
+
+it("renews an implicit native observation only when catalog preparation is allowed", async () => {
   const entry: ModelCatalogEntry = {
     provider: "fixture",
     id: "model",
@@ -501,6 +911,7 @@ it("rejects a stale native observation without renewing it", async () => {
     nativeRuntime: "native-test",
   };
   const registry = createEmptyPluginRegistry();
+  let ready = false;
   registry.agentHarnesses.push({
     pluginId: "native-test",
     source: "fixture",
@@ -509,12 +920,15 @@ it("rejects a stale native observation without renewing it", async () => {
       label: "Native test",
       authBootstrap: "harness",
       supports: () => ({ supported: true }),
-      // Another agent's turn retired the client that produced this observation.
-      readModelCatalogReadiness: () => undefined,
+      readModelCatalogReadiness: () => (ready ? { accountType: "oauth" } : undefined),
+      loadModelCatalog: async () => [entry],
       runAttempt: vi.fn(),
     },
   });
-  const reload = vi.fn(async () => ({ entries: [entry], routeVariants: [entry] }));
+  const reload = vi.fn(async () => {
+    ready = true;
+    return { entries: [entry], routeVariants: [entry] };
+  });
   const owner = {
     ...createModelRuntimeChoiceOwnerFixture({}, () => true, {
       pluginRegistry: registry,
@@ -531,4 +945,76 @@ it("rejects a stale native observation without renewing it", async () => {
     message: expect.stringContaining("Refresh the model catalog and choose again"),
   });
   expect(reload).not.toHaveBeenCalled();
+  expect(
+    await preparePublishedModelRuntimeChoice({
+      ...request,
+      cfg: {},
+      useConfiguredRuntime: true,
+      prepareNativeCatalog: (operation) => operation(),
+    }),
+  ).toMatchObject({ kind: "ready", runtimeId: "native-test" });
+  expect(reload).toHaveBeenCalledWith({
+    provider: "fixture",
+    modelId: "model",
+    runtime: "native-test",
+  });
 });
+
+it.each([
+  { ready: true, chat: true, sibling: false, error: undefined },
+  { ready: false, chat: true, sibling: false, error: "unavailable" },
+  { ready: true, chat: false, sibling: false, error: "doesn't support chat" },
+  { ready: true, chat: true, sibling: true, error: "no longer offers" },
+])(
+  "renews alias with ready=$ready chat=$chat sibling=$sibling",
+  async ({ ready, chat, sibling, error }) => {
+    const cfg: OpenClawConfig = {
+      agents: {
+        defaults: {
+          modelPolicy: { allow: ["fixture/model"] },
+          models: { "fixture/model": { alias: "chosen" } },
+        },
+      },
+    };
+    const entry = { provider: "fixture", id: "model", name: "Model", nativeRuntime: "native-test" };
+    const initial = [{ ...entry, inference: { chat: true } }];
+    const renewed = [{ ...entry, id: sibling ? "fixture/model" : entry.id, inference: { chat } }];
+    let available = false;
+    const recheckNativeLogin = vi.fn(async () => {});
+    const loadNativeModelCatalog = vi.fn(async () => {
+      available = ready;
+      return { entries: renewed, routeVariants: renewed };
+    });
+    const owner = {
+      ...createModelRuntimeChoiceOwnerFixture(cfg, () => true, {
+        pluginRegistry: harnessRegistry("native-test", {
+          authBootstrap: "harness",
+          readModelCatalogReadiness: () => (available ? { accountType: "oauth" } : undefined),
+          loadModelCatalog: async () => renewed,
+        }),
+        modelCatalog: { entries: initial, routeVariants: initial },
+      }),
+      recheckNativeLogin,
+      loadNativeModelCatalog,
+    };
+    bindPreparedModelRuntimeAuth(owner, { store: { version: 1, profiles: {} } });
+    published.owner = owner;
+    const result = await prepareModelChoice({
+      cfg,
+      agentId: "main",
+      raw: "chosen",
+      source: "override",
+    });
+    expect(recheckNativeLogin).toHaveBeenCalledWith({ force: true });
+    expect(loadNativeModelCatalog).toHaveBeenCalledWith({
+      provider: "fixture",
+      modelId: "model",
+      runtime: "native-test",
+    });
+    expect(result).toMatchObject(
+      error
+        ? { kind: "unavailable", error: expect.stringContaining(error) }
+        : { kind: "resolved", ref: { provider: "fixture", model: "model" } },
+    );
+  },
+);

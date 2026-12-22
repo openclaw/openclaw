@@ -1,11 +1,13 @@
 #!/usr/bin/env -S node --import tsx
 import { readFileSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
 import { z } from "zod";
 import { decodeNodeTestGroups } from "./lib/ci-node-test-groups-codec.mts";
 import {
   ciTestTimingsSchema,
+  ciTimingRunnerProfile,
   isRuntimePlacementIncludePatterns,
 } from "./lib/ci-test-timings-schema.mts";
 import { execGhRead } from "./lib/plain-gh.mjs";
@@ -65,13 +67,22 @@ function timingKey(log: string): string {
     /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+OPENCLAW_CI_TEST_RUNTIME_POLICY: (bun-all|dual-all)\s*$/mu.exec(
       stripVTControlCharacters(log),
     )?.[1];
-  const prefix = policy ? `${policy}:` : "";
+  const runtime = /^\d{4}-\d\d-\d\dT[\d:.]+Z\s+OPENCLAW_CI_TEST_RUNTIME: (node|bun)\s*$/mu.exec(
+    stripVTControlCharacters(log),
+  )?.[1];
+  const prefix = policy
+    ? runtime
+      ? policy === "dual-all" && runtime === "node"
+        ? ""
+        : `${policy}:${runtime}:`
+      : `${policy}:`
+    : "";
   const spans = ["", "bun:", "bun-native:", "node-subset:"]
-    .map((runtime) => runtime + observedKey)
+    .map((spanPrefix) => spanPrefix + observedKey)
     .filter((key) => log.includes(`[shard:${key}] begin`));
   if (
     spans.length === 0 ||
-    (policy === "dual-all" && !spans.includes(observedKey)) ||
+    (policy === "dual-all" && runtime !== "bun" && !spans.includes(observedKey)) ||
     spans.some((key) => !log.includes(`[shard:${key}] end (exit 0)`))
   ) {
     throw new Error("Hosted timing job lacks a successful matching shard span");
@@ -93,7 +104,7 @@ function timingKey(log: string): string {
   );
 }
 
-function main() {
+async function main() {
   const { values } = parseArgs({
     options: {
       run: { type: "string" },
@@ -112,30 +123,48 @@ function main() {
   )
     ? ["--allow-escape-sequences"]
     : [];
-  const api = (endpoint: string) =>
-    execGhRead(
-      [
-        "api",
-        `repos/openclaw/openclaw/${endpoint}`,
-        "-H",
-        "Cache-Control: max-age=0",
-        ...(endpoint.endsWith("/logs") ? logFlags : []),
-      ],
-      {
-        encoding: "utf8",
-        timeout: 120_000,
-        maxBuffer: 32 * 1024 * 1024,
-        stdio: ["ignore", "pipe", "pipe"],
-      },
-    );
-  const readRun = () => runSchema.parse(JSON.parse(api(`actions/runs/${values.run}`)));
-  const run = readRun();
+  const api = async (endpoint: string) => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return execGhRead(
+          [
+            "api",
+            `repos/openclaw/openclaw/${endpoint}`,
+            "-H",
+            "Cache-Control: max-age=0",
+            ...(endpoint.endsWith("/logs") ? logFlags : []),
+          ],
+          {
+            encoding: "utf8",
+            timeout: 120_000,
+            maxBuffer: 32 * 1024 * 1024,
+            stdio: ["ignore", "pipe", "pipe"],
+          },
+        );
+      } catch (error) {
+        if (
+          attempt >= 3 ||
+          !(error instanceof Error) ||
+          !/HTTP 50[234]|unexpected EOF/iu.test(error.message)
+        ) {
+          throw error;
+        }
+        console.error(`Transient GitHub read failure for ${endpoint}; retry ${attempt}/2`);
+        await delay(attempt * 1000);
+      }
+    }
+  };
+  const readRun = async () => runSchema.parse(JSON.parse(await api(`actions/runs/${values.run}`)));
+  const run = await readRun();
   if (String(run.id) !== values.run) {
     throw new Error("CI child run ID differs from the requested run");
   }
   const timings = ciTestTimingsSchema.parse(JSON.parse(readFileSync(values.out, "utf8")));
   const measurements = new Map<string, number>();
   const seenIds = new Set<number>();
+  const excluded = { compact: 0, "release-packed": 0, "worker-e2e": 0, "other-runner": 0 };
+  let successfulShards = 0;
+  let eligible = 0;
   let pageBudget = 100;
   for (let attempt = 1; attempt <= run.run_attempt; attempt += 1) {
     let total: number | undefined;
@@ -148,7 +177,7 @@ function main() {
         .object({ total_count: z.number().int().nonnegative(), jobs: z.array(jobSchema) })
         .parse(
           JSON.parse(
-            api(`actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`),
+            await api(`actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=50&page=${page}`),
           ),
         );
       if (total !== undefined && total !== payload.total_count) {
@@ -169,25 +198,34 @@ function main() {
         if (
           job.status !== "completed" ||
           job.conclusion !== "success" ||
-          !job.steps.some((step) => step.name === "Run Node test shard") ||
-          job.name.startsWith("checks-node-compact-") ||
-          job.name.startsWith("checks-node-release-packed-") ||
-          !job.labels.includes("ubuntu-24.04") ||
-          job.labels.some(
-            (label) =>
-              label === "self-hosted" ||
-              label.startsWith("blacksmith-") ||
-              label.startsWith("runson"),
-          )
+          !job.steps.some((step) => step.name === "Run Node test shard")
         ) {
           continue;
         }
+        successfulShards += 1;
+        if (job.name.startsWith("checks-node-compact-")) {
+          excluded.compact += 1;
+          continue;
+        }
+        if (job.name.startsWith("checks-node-release-packed-")) {
+          excluded["release-packed"] += 1;
+          continue;
+        }
+        if (job.name.startsWith("checks-node-worker-e2e")) {
+          excluded["worker-e2e"] += 1;
+          continue;
+        }
+        if (ciTimingRunnerProfile(job.labels) !== "github") {
+          excluded["other-runner"] += 1;
+          continue;
+        }
+        eligible += 1;
         const start = Date.parse(job.started_at ?? "");
         const end = Date.parse(job.completed_at ?? "");
         if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || end > Date.now()) {
           throw new Error(`Invalid wall clock for CI timing job ${job.id}`);
         }
-        const log = api(`actions/jobs/${job.id}/logs`);
+        const log = await api(`actions/jobs/${job.id}/logs`);
         const key = timingKey(log);
         measurements.set(
           key,
@@ -202,9 +240,15 @@ function main() {
       }
     }
   }
-  if (JSON.stringify(readRun()) !== JSON.stringify(run)) {
+  if (JSON.stringify(await readRun()) !== JSON.stringify(run)) {
     throw new Error("CI child attempt changed while collecting timings; no timings written");
   }
+  const exclusions = Object.entries(excluded)
+    .map(([name, count]) => `${name}=${count}`)
+    .join(", ");
+  console.error(
+    `CI ${run.id} attempt ${run.run_attempt}: ${eligible}/${successfulShards} eligible successful shard jobs across all attempts; excluded: ${exclusions}`,
+  );
   if (measurements.size === 0) {
     throw new Error("CI child supplied no successful hosted full-release shard timings");
   }
@@ -229,7 +273,7 @@ function main() {
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(error instanceof Error ? error.message : String(error));
   process.exitCode = 1;

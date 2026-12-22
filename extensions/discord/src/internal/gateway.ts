@@ -47,11 +47,8 @@ type GatewayReconnectOptions = {
 const READY_STATE_OPEN = 1;
 const DEFAULT_GATEWAY_URL = "wss://gateway.discord.gg/";
 const DISCORD_GATEWAY_PAYLOAD_LIMIT_BYTES = 4096;
-// Discord can send multi-megabyte member chunks. Keep generous headroom while
-// bounding ws's 100 MiB default before an inbound payload reaches JSON parsing.
 export const DISCORD_GATEWAY_WS_CLIENT_OPTIONS = Object.freeze({
   maxPayload: 16 * 1024 * 1024,
-  // A silent opening handshake must close so the existing reconnect lifecycle can run.
   handshakeTimeout: 30_000,
 }) satisfies ws.ClientOptions;
 const INVALID_SESSION_MIN_DELAY_MS = 1_000;
@@ -315,27 +312,28 @@ export class GatewayPlugin implements GatewayPluginContract {
     this.send({ op: GatewayOpcodes.Heartbeat, d: this.sequence }, true);
   }
 
-  private async identifyWithConcurrency(sourceSocket?: ws.WebSocket): Promise<void> {
-    await sharedGatewayIdentifyLimiter.wait();
-    const socket = sourceSocket ?? this.ws;
-    if (!socket || socket !== this.ws) {
-      return;
-    }
-    if (socket.readyState !== READY_STATE_OPEN) {
-      this.scheduleReconnect({ reason: "identify", preferResume: false });
-      return;
-    }
-    this.send(
-      {
-        op: GatewayOpcodes.Identify,
-        d: {
-          token: this.client?.options.token ?? "",
-          intents: this.options.intents ?? 0,
-          properties: { os: process.platform, browser: "openclaw", device: "openclaw" },
+  private identifyWithConcurrency(socket: ws.WebSocket): Promise<void> {
+    return sharedGatewayIdentifyLimiter.schedule(() => {
+      if (socket !== this.ws) {
+        return false;
+      }
+      if (socket.readyState !== READY_STATE_OPEN) {
+        this.scheduleReconnect({ reason: "identify", preferResume: false });
+        return false;
+      }
+      this.send(
+        {
+          op: GatewayOpcodes.Identify,
+          d: {
+            token: this.client?.options.token ?? "",
+            intents: this.options.intents ?? 0,
+            properties: { os: process.platform, browser: "openclaw", device: "openclaw" },
+          },
         },
-      },
-      true,
-    );
+        true,
+      );
+      return true;
+    });
   }
 
   send(payload: GatewaySendPayload | GatewayReceivePayload, skipRateLimit = false): void {
@@ -382,8 +380,6 @@ export class GatewayPlugin implements GatewayPluginContract {
         adapter?.onVoiceStateUpdate(payload.d);
       }
     }
-    // MESSAGE_CREATE is the durable-ingress raw-envelope boundary. Its listener
-    // maps structures only after the queue claim; other events retain eager mapping.
     const data =
       payload.t === GatewayDispatchEvents.MessageCreate
         ? payload.d
@@ -428,8 +424,6 @@ export class GatewayPlugin implements GatewayPluginContract {
       return;
     }
     let shouldResume = options.preferResume && this.getResumeState() !== null;
-    // Abnormal closes can leave a cached session permanently rejected. READY or RESUMED
-    // resets this streak; after the threshold, discard the poisoned session and IDENTIFY.
     if (shouldResume && this.consecutiveResumeFailures >= RESUME_FAILURE_THRESHOLD) {
       this.resetSessionState();
       shouldResume = false;

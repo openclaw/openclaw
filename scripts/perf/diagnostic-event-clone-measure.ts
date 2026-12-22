@@ -1,12 +1,7 @@
-// Synthetic turn-shaped dispatcher workload; run timing and allocation separately.
-// Runtime phase owner comparison, Node 26.12+ (untraced; four events per turn):
-// node --import ./scripts/tsx.mjs scripts/perf/diagnostic-event-clone-measure.ts --mode phases --turns 5000
-// Two metadata-only listeners; checks emitted content in an untimed turn, then
-// measures thread CPU and cumulative V8 allocation including bounded queue drain.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { writeFileSync, writeSync } from "node:fs";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { writeFileSync } from "node:fs";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver, type PerformanceEntry } from "node:perf_hooks";
@@ -28,11 +23,10 @@ import {
   hasDiagnosticTracePropagationConsumer,
   registerDiagnosticTracePropagationBridge,
 } from "../../src/infra/diagnostic-trace-propagation.js";
-import { GATEWAY_GC_TRACE_MARKER, readGatewayGcTrace } from "../lib/gateway-bench-profile.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { writeGatewayGcTraceMarker, readGatewayGcTrace } from "../lib/gateway-bench-profile.js";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.js";
 
-// Also usable as transcript-broadcast-measure's --entry for a counting-only pass.
 if (process.argv[2] === "gateway") {
   const configPath = process.env.OPENCLAW_CONFIG_PATH;
   assert(configPath, "Gateway counting requires the isolated harness config");
@@ -61,7 +55,6 @@ if (process.argv[2] === "gateway") {
       return;
     }
     clearInterval(activation);
-    // Enable OTel metrics and traces in the fixture: its real filter accepts all events.
     onTrustedInternalDiagnosticEvent(
       (event) => deliveries.set(event.type, (deliveries.get(event.type) ?? 0) + 1),
       undefined,
@@ -222,19 +215,14 @@ if (values.mode === "phases") {
   );
   process.exit(0);
 }
-const traceMarker = (phase: string) =>
-  writeSync(
-    1,
-    `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath: "diagnostic-event-clones" })}\n`,
-  );
 if (values.mode === "promotion") {
   assert(
     values["trace-log"] && globalThis.gc,
     "promotion requires --expose-gc --trace-gc-nvp and --trace-log",
   );
-  traceMarker("identify-start");
+  writeGatewayGcTraceMarker("identify-start", "diagnostic-event-clones");
   globalThis.gc();
-  traceMarker("identify-stop");
+  writeGatewayGcTraceMarker("identify-stop", "diagnostic-event-clones");
 }
 
 const scope = {
@@ -312,7 +300,6 @@ async function run(count: number) {
     for (const event of events) {
       emitTrustedDiagnosticEvent(event);
     }
-    // Bound the queue to a normal turn cohort; never benchmark drops as savings.
     if (turn % 32 === 31) {
       await waitForDiagnosticEventsDrained();
     }
@@ -352,7 +339,6 @@ if (values.mode === "counts") {
   prepared = 0;
   const inspector = new Session();
   if (values.mode === "allocation") {
-    // Sampler startup must finish before the shared workload deadline.
     await startCollectedHeapSampling(inspector, 16384);
   }
   if (startAt) {
@@ -375,7 +361,7 @@ if (values.mode === "counts") {
   }
   const startedAtEpochMs = Date.now();
   if (values.mode === "promotion") {
-    traceMarker("diagnostics-start");
+    writeGatewayGcTraceMarker("diagnostics-start", "diagnostic-event-clones");
   }
   const cpuBefore = process.cpuUsage();
   const started = performance.now();
@@ -384,16 +370,14 @@ if (values.mode === "counts") {
   const cpu = process.cpuUsage(cpuBefore);
   const endedAtEpochMs = Date.now();
   if (values.mode === "promotion") {
-    traceMarker("diagnostics-stop");
+    writeGatewayGcTraceMarker("diagnostics-stop", "diagnostic-event-clones");
   }
   let sampledBytes: number | undefined;
   let allocationSamples: number | undefined;
   if (values.mode === "allocation") {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
     inspector.disconnect();
-    const allocated = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-      node.selfSize + node.children.reduce((sum, child) => sum + allocated(child), 0);
-    sampledBytes = allocated(profile.head);
+    sampledBytes = sumSampledHeapBytes(profile.head);
     allocationSamples = profile.samples.length;
   } else {
     await immediate();

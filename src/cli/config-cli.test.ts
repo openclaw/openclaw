@@ -2,7 +2,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Command } from "commander";
-// Config CLI tests cover config command registration, reads, writes, and output modes.
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -22,6 +21,7 @@ import { registerConfigJsonOutputTests } from "./config-cli.json-output.test-sup
 import { registerConfigMutationSchemaTests } from "./config-cli.mutation-schema.test-support.js";
 import {
   readConfigCliSnapshotWithMetadata,
+  replaceConfigCliSnapshot,
   type ConfigCliSnapshotReader,
   type ConfigCliWriter,
 } from "./config-cli.snapshot.test-support.js";
@@ -29,7 +29,6 @@ import type { ConfigSetDryRunResult } from "./config-set-dryrun.js";
 import { applyCliProfileEnv } from "./profile.js";
 import { getMockCallOutput } from "./test-runtime-capture.js";
 
-// The metadata fixture can reach the runtime mock before ordinary imports finish.
 const { defaultRuntime, resetRuntimeCapture, mockRuntimeModule } = await vi.hoisted(async () => {
   const runtimeHelpers = await import("./test-runtime-capture.js");
   return {
@@ -96,6 +95,7 @@ const mockLoadChannelSecretContractApi = vi.hoisted(() =>
   }),
 );
 
+// mock-isolation: Exercise CLI mutations against synthetic snapshots without filesystem persistence.
 vi.mock("../config/config.js", () => ({
   readConfigFileSnapshot: (...args: Parameters<typeof mockReadConfigFileSnapshot>) =>
     mockReadConfigFileSnapshot(...args),
@@ -107,18 +107,8 @@ vi.mock("../config/config.js", () => ({
     writeOptions: {},
   }),
   writeConfigFile: (...args: Parameters<ConfigCliWriter>) => mockWriteConfigFile(...args),
-  replaceConfigFile: (params: {
-    sourceConfig: OpenClawConfig;
-    writeOptions?: {
-      auditOrigin?: "cli";
-      unsetPaths?: string[][];
-      explicitSetPaths?: string[][];
-      assertConfigPathForWrite?: () => void;
-    };
-  }) => {
-    params.writeOptions?.assertConfigPathForWrite?.();
-    return mockWriteConfigFile(params.sourceConfig, params.writeOptions);
-  },
+  replaceConfigFile: (params: Parameters<typeof replaceConfigCliSnapshot>[1]) =>
+    replaceConfigCliSnapshot(mockWriteConfigFile, params),
 }));
 
 vi.mock("../secrets/resolve.js", () => ({
@@ -158,6 +148,7 @@ vi.mock("../gateway/config-reload-plan.js", () => ({
       reloadPlugins: false,
       restartChannels: new Set(),
       disposeMcpRuntimes: false,
+      reconcileTailscaleSandbox: false,
       noopPaths: [],
     };
   },
@@ -451,13 +442,10 @@ describe("config cli", () => {
     });
 
     it("does not auto-managed-reject parent meta merges that leave the managed children alone (#80849)", async () => {
-      // A downstream schema rejection is allowed; the managed-child guard must not fire.
       setSnapshot({}, {});
       try {
         await runConfigSet("meta", '{"unrelated":"x"}', "--strict-json", "--merge", "--dry-run");
-      } catch {
-        // Tolerated: any downstream rejection. Inspected below.
-      }
+      } catch {}
       const errorMessages = getMockCallOutput(mockError);
       expect(errorMessages).not.toContain("auto-managed");
     });
@@ -590,6 +578,32 @@ describe("config cli", () => {
   });
 
   describe("config validate", () => {
+    it("lists and counts unknown settings without splitting a grouped issue", async () => {
+      const gateway = { port: 18789, "a,b": true, 'say"hi': false, "old.mode": 1 };
+      const config = { gateway, oldSetting: 1 };
+      setSnapshot(config);
+      await expect(runConfigCommand(["config", "validate"])).rejects.toThrow(ExitError);
+      expectErrorIncludes(
+        '  openclaw.json:1 — gateway: 3 unknown settings\n    "a,b"\n    "say\\"hi"\n    "old.mode"',
+      );
+      expectErrorIncludes('  Top level: 1 unknown setting\n    "oldSetting"');
+
+      expect(await runValidateJsonAndGetPayload()).toMatchObject({
+        valid: false,
+        issues: [
+          {
+            path: "gateway",
+            message: expect.stringContaining("Unrecognized keys"),
+            code: "unrecognized_keys",
+            keys: ["a,b", 'say"hi', "old.mode"],
+            file: "/tmp/openclaw.json",
+            line: 1,
+          },
+          { path: "<root>", code: "unrecognized_keys", keys: ["oldSetting"] },
+        ],
+      });
+    });
+
     it("prints warnings while still reporting a valid config", async () => {
       setSnapshotOnce({
         ...buildSnapshot({ resolved: {}, config: {} }),
@@ -795,19 +809,48 @@ describe("config cli", () => {
       });
     });
 
+    it("preserves normal provider env keys and literal values", async () => {
+      setGatewaySnapshot();
+      const command = path.join(tempDirs.make("openclaw-config-provider-env-"), "resolver");
+      writeSecurePluginEntrypoint(command, "// Fixture command; never executed.\n");
+      await runConfigSet(
+        "secrets.providers.runner",
+        "--provider-source",
+        "exec",
+        "--provider-command",
+        command,
+        "--provider-env",
+        " NORMAL_KEY =one=two",
+        "--provider-env",
+        "EMPTY=",
+      );
+      expect(firstWrittenConfig().secrets?.providers?.runner).toEqual({
+        source: "exec",
+        command,
+        env: { NORMAL_KEY: "one=two", EMPTY: "" },
+      });
+    });
+
     it.each([
       [
         "leading equals",
         "=SYNTHETIC_PROVIDER_ENV_SECRET",
-        "--provider-env expects KEY=*** entries.",
+        "--provider-env entries must use KEY=***",
       ],
       [
         "whitespace key",
         "   =SYNTHETIC_PROVIDER_ENV_SECRET",
-        "--provider-env key must not be empty.",
+        "--provider-env entries must use a non-empty key.",
       ],
+      ...["__proto__", "constructor", "prototype"].map((key) => [
+        `reserved ${key}`,
+        ` ${key} =SYNTHETIC_PROVIDER_ENV_SECRET`,
+        `--provider-env key "${key}" is reserved; use a different key name.`,
+      ]),
     ])("does not disclose provider env values for a %s entry", async (_name, entry, message) => {
       const secret = "SYNTHETIC_PROVIDER_ENV_SECRET";
+      const command = path.join(tempDirs.make("openclaw-config-provider-key-"), "resolver");
+      writeSecurePluginEntrypoint(command, "// Fixture command; never executed.\n");
 
       await expect(
         runConfigSet(
@@ -815,7 +858,7 @@ describe("config cli", () => {
           "--provider-source",
           "exec",
           "--provider-command",
-          "/usr/bin/env",
+          command,
           "--provider-env",
           entry,
           "--dry-run",
@@ -1139,6 +1182,19 @@ describe("config cli", () => {
   });
 
   describe("path hardening", () => {
+    it.each([
+      ["get", ["."]],
+      ["unset", ["."]],
+      ["set", [".", "{}"]],
+    ])("names the key path fix when config %s gets the root path", async (command, args) => {
+      setSnapshot({ gateway: { port: 18789 } });
+      await expect(runConfigCommand(["config", command, ...args])).rejects.toThrow(ExitError);
+      expectErrorIncludes(
+        'Invalid path ".": a config path names a setting such as gateway.port, not the whole config.',
+      );
+      expect(mockWriteConfigFile).not.toHaveBeenCalled();
+    });
+
     it("rejects impractical array indexes for config set", async () => {
       setSnapshot({ agents: { entries: {} } });
       await expect(runConfigSet("agents.list.4294967294.id", '"main"')).rejects.toThrow(ExitError);
@@ -1375,4 +1431,3 @@ describe("config cli", () => {
     );
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

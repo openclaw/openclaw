@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
+import { setImmediate as nextMacrotask } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import * as activity from "../agents/media-generation-activity.js";
 import { resetGeneratedMediaTaskActivityForTests } from "../agents/media-generation-activity.test-support.js";
 import * as background from "../agents/tools/media-generate-background-shared.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
@@ -11,6 +11,7 @@ import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/se
 import { rotateAgentEventLifecycleGeneration } from "../infra/agent-events.js";
 import { drainPendingSessionDelivery } from "../infra/session-delivery-queue-recovery.js";
 import * as queue from "../infra/session-delivery-queue-storage.js";
+import { chatRef } from "../sessions/chat-ref.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import {
@@ -28,9 +29,10 @@ afterEach(() => {
 async function withMediaSession(
   run: (fixture: Awaited<ReturnType<typeof createMediaFixture>>) => Promise<void>,
   channel: "discord" | "webchat" = "discord",
+  options: { originatingTurn?: boolean } = {},
 ) {
   await withOpenClawTestState({ prefix: "media-queue-binding-" }, async (state) => {
-    const fixture = await createMediaFixture(state, channel);
+    const fixture = await createMediaFixture(state, channel, options);
     try {
       await run(fixture);
     } finally {
@@ -39,7 +41,11 @@ async function withMediaSession(
   });
 }
 
-async function createMediaFixture(state: OpenClawTestState, channel: "discord" | "webchat") {
+async function createMediaFixture(
+  state: OpenClawTestState,
+  channel: "discord" | "webchat",
+  options: { originatingTurn?: boolean },
+) {
   const config = { agents: { ownership: "explicit" as const, entries: { main: {} } } };
   await state.writeConfig(config);
   await captureRuntimeConfigAsyncReader()();
@@ -54,6 +60,13 @@ async function createMediaFixture(state: OpenClawTestState, channel: "discord" |
   };
   const binding = { ...scope, ...original };
   await replaceSessionEntry(scope, { ...original, updatedAt: 1 });
+  const acquire = () =>
+    beginSessionEffect({
+      scope: scope.storePath,
+      identities: [scope.sessionKey, "original-requester"],
+      assertAllowed: () => {},
+    });
+  const originatingTurn = options.originatingTurn ? await acquire() : undefined;
   const lifecycle = background.createMediaGenerationTaskLifecycle("image");
   const handle = await lifecycle.createTaskRun({
     sessionKey: scope.sessionKey,
@@ -84,13 +97,6 @@ async function createMediaFixture(state: OpenClawTestState, channel: "discord" |
     });
   const drain = drainOnce;
   const attachments = [{ type: "image" as const, path: mediaPath, mimeType: "image/png" }];
-  const generate = () => ({
-    provider: "synthetic",
-    model: "fixture",
-    count: 1,
-    wakeResult: "generated lighthouse",
-    attachments,
-  });
   const wake = () =>
     lifecycle.wakeTaskCompletion({
       handle,
@@ -99,43 +105,24 @@ async function createMediaFixture(state: OpenClawTestState, channel: "discord" |
       result: "generated lighthouse",
       attachments,
     });
-  const schedule = (run = async () => generate(), onWakeFailure = vi.fn()) => {
-    const scheduled: Array<() => Promise<void>> = [];
-    background.scheduleMediaGenerationTaskCompletion({
-      lifecycle,
-      handle,
-      scheduleBackgroundWork: (work) => scheduled.push(work),
-      progressSummary: "Generating image",
-      toolName: "image_generate",
-      onWakeFailure,
-      run,
-    });
-    return scheduled[0]!;
-  };
   return {
     state,
-    dispose: () => lifecycle.failTaskRun({ handle }),
+    dispose: () => {
+      originatingTurn?.release();
+      lifecycle.failTaskRun({ handle });
+    },
     scope,
     binding,
     original,
     config,
-    mediaPath,
     queueContext,
     send,
     systemWake,
     drain,
-    generate,
     wake,
-    schedule,
-    acquire: () =>
-      beginSessionEffect({
-        scope: scope.storePath,
-        identities: [scope.sessionKey, "original-requester"],
-        assertAllowed: () => {},
-      }),
-    events: () => loadTranscriptEvents({ ...scope, sessionId: "original-requester" }),
+    acquire,
+    originatingTurn,
     pending: () => queue.loadPendingSessionDeliveries(queueContext),
-    operation: () => activity.findMediaGenerationOperation(handle.runId),
   };
 }
 
@@ -199,12 +186,10 @@ describe("original requester media handoff", () => {
         await drain(entry.id);
         expect(await queue.loadPendingSessionDeliveries(queueContext)).toEqual([]);
         if (change === "current") {
-          // Outbound custody carries the requester so a replay cannot outlive it.
-          expect(send.mock.calls[0]?.[3]).toEqual(fixture.binding);
+          expect(send.mock.calls[0]?.[3]).toEqual(chatRef(fixture.binding));
         }
       }
       const deliveryCount = change === "current" ? 1 : 0;
-      // A retired requester never receives the media.
       expect(send).toHaveBeenCalledTimes(deliveryCount);
       expect(systemWake).not.toHaveBeenCalled();
       expect(await loadTranscriptEvents({ ...scope, sessionId: "replacement-requester" })).toEqual(
@@ -212,4 +197,43 @@ describe("original requester media handoff", () => {
       );
     }),
   );
+
+  it("sends produced media to an external route while a later unrelated turn holds the session", () =>
+    withMediaSession(async ({ wake, acquire, pending, drain, send }) => {
+      const laterTurn = await acquire();
+      try {
+        expect(await wake()).toEqual({ status: "queued" });
+        const [entry] = await pending();
+        assert(entry, "Expected queued media completion");
+        await drain(entry.id);
+        expect(send).toHaveBeenCalledOnce();
+        expect(await pending()).toEqual([]);
+      } finally {
+        laterTurn.release();
+      }
+    }));
+
+  it("keeps media queued while the originating turn is still settling", () =>
+    withMediaSession(
+      async ({ wake, originatingTurn, pending, drain, send }) => {
+        assert(originatingTurn, "Expected originating turn");
+        let settled = false;
+        const woken = wake().finally(() => {
+          settled = true;
+        });
+        for (let tick = 0; tick < 5; tick += 1) {
+          await nextMacrotask();
+        }
+        expect(settled).toBe(false);
+        expect(await pending()).toEqual([]);
+        originatingTurn.release();
+        expect(await woken).toEqual({ status: "queued" });
+        const [entry] = await pending();
+        assert(entry, "Expected queued media completion");
+        await drain(entry.id);
+        expect(send).toHaveBeenCalledOnce();
+      },
+      "discord",
+      { originatingTurn: true },
+    ));
 });

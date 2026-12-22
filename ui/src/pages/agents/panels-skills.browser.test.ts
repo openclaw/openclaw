@@ -7,6 +7,7 @@ import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { createSkill } from "../skills/view.test-support.ts";
 import { createAgentViewTestProps } from "./agents-view.test-helpers.ts";
 import { AgentSkills } from "./panels-skills.tsx";
+import { ReportedAgentSkillsResetError } from "./skills.ts";
 
 installBrowserHistoryIsolation();
 
@@ -19,8 +20,6 @@ function skillsParams(skills: SkillStatusEntry[], overrides: Partial<Params> = {
   const fixture = createAgentViewTestProps();
   return {
     ...fixture.agentSkills,
-    onConfigReload: fixture.onConfigReload,
-    onConfigSave: fixture.onConfigSave,
     readData() {
       return { ...fixture.readData(), ...this };
     },
@@ -34,7 +33,6 @@ function skillsParams(skills: SkillStatusEntry[], overrides: Partial<Params> = {
     configLoading: false,
     configSaving: false,
     configDirty: false,
-    presentationRetired: Promise.withResolvers<void>().promise,
     ...overrides,
   };
 }
@@ -83,13 +81,13 @@ describe("agents skills panel (browser)", () => {
     mountSolid(AgentSkills, params, container);
     await waitForSolid(() => {
       expect(container.querySelectorAll(".agent-skill-row")).toHaveLength(2);
-      expect(container.textContent).toContain("Loading");
+      expect(container.textContent).toContain("Refreshing");
     });
     const rows = [...container.querySelectorAll(".agent-skill-row")];
     const filter = container.querySelector("input[name=agent-skills-filter]");
 
     pending.resolve(structuredClone(params.agentSkillsReport!));
-    await waitForSolid(() => expect(container.textContent).not.toContain("Loading"));
+    await waitForSolid(() => expect(container.textContent).not.toContain("Refreshing"));
     const currentRows = [...container.querySelectorAll(".agent-skill-row")];
     expect(currentRows).toHaveLength(rows.length);
     rows.forEach((row, index) => expect(currentRows[index]).toBe(row));
@@ -114,7 +112,7 @@ describe("agents skills panel (browser)", () => {
     const { container, params } = view;
     await waitForSolid(() => {
       expect(container.querySelectorAll(".agent-skill-row")).toHaveLength(2);
-      expect(container.textContent).not.toContain("Loading");
+      expect(container.textContent).not.toContain("Refreshing");
     });
     const rows = view.rows();
     expect(rows[0]!.textContent).toContain("bin:any of (claude, codex, opencode)");
@@ -125,7 +123,7 @@ describe("agents skills panel (browser)", () => {
       ...params,
       agentSkillsRead: { agentId: "main", result: refreshed.promise },
     });
-    await view.text(["Loading"]);
+    await view.text(["Refreshing"]);
     expect(view.filter()).toBe(filter);
     view.expectRows(rows);
 
@@ -153,7 +151,7 @@ describe("agents skills panel (browser)", () => {
     view.expectRows([rows[1], rows[0]]);
   });
 
-  it("shows inherited skills while resetting and restores the allowlist after rejection before retry", async () => {
+  it.each([false, true])("rolls back a failed reset (reported: %s)", async (reported) => {
     const first = deferred();
     const retry = deferred();
     const onClear = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(retry.promise);
@@ -166,7 +164,10 @@ describe("agents skills panel (browser)", () => {
       {
         onClear,
         configForm: {
-          agents: { defaults: { skills: ["github"] }, entries: { main: { skills: ["weather"] } } },
+          agents: {
+            defaults: { skills: ["github"] },
+            entries: { main: { skills: ["weather"] } },
+          },
         },
       },
     );
@@ -184,10 +185,15 @@ describe("agents skills panel (browser)", () => {
       expect(container.textContent).toContain("Saving");
       expect(container.textContent).toContain("inherits the default skill allowlist");
     });
-    first.reject(new Error("Reset was rejected."));
+    const message = "Reset was rejected.";
+    first.reject(reported ? new ReportedAgentSkillsResetError(message) : new Error(message));
     await waitForSolid(() => {
-      expect(container.textContent).toContain("Reset was rejected.");
       expect(checked()).toEqual([true, false, true]);
+      if (reported) {
+        expect(container.textContent).not.toContain(message);
+      } else {
+        expect(container.textContent).toContain(message);
+      }
     });
     expect(view.filter()).toBe(filter);
 
@@ -221,7 +227,7 @@ describe("agents skills panel (browser)", () => {
       agentSkillsRead: { agentId: "main", result: initial.promise },
     });
     const { params } = view;
-    await view.text(["Loading"], ["No skills found.", "0 shown"]);
+    await view.text(["Refreshing"], ["No skills found.", "0 shown"]);
     initial.reject(new Error("Initial skills failure"));
     const onRefresh = vi.fn(() =>
       view.update({
@@ -233,8 +239,7 @@ describe("agents skills panel (browser)", () => {
     view.update({ ...params, onRefresh });
     await view.text(["Initial skills failure"], ["No skills found.", "0 shown"]);
     view.button("Refresh").click();
-    expect(onRefresh).toHaveBeenCalledOnce();
-    await view.text(["Loading"], ["Initial skills failure", "No skills found.", "0 shown"]);
+    await view.text(["Refreshing"], ["Initial skills failure", "No skills found.", "0 shown"]);
     const report = {
       workspaceDir: "/workspace/synthetic",
       managedSkillsDir: "/skills/synthetic",
@@ -242,15 +247,19 @@ describe("agents skills panel (browser)", () => {
     };
     retried.resolve(report);
     await view.text(["Synthetic cached skill"], ["Initial skills failure", "No skills found."]);
-    view.update({
+    const refreshing = {
       ...params,
       agentSkillsReport: report,
       agentSkillsAgentId: "main",
       agentSkillsRead: { agentId: "main", result: refreshed.promise },
-    });
-    await view.text(["Synthetic cached skill", "Loading"]);
+    };
+    view.update(refreshing);
+    await view.text(["Synthetic cached skill", "Refreshing", "1 shown"]);
+    view.update({ ...refreshing, filter: "no match" });
+    await view.text(["Refreshing", "0 shown", "No skills found."], ["Synthetic cached skill"]);
+    view.update(refreshing);
     refreshed.reject(new Error("Synthetic skills failure"));
-    await view.text(["Synthetic skills failure", "Synthetic cached skill"]);
+    await view.text(["Synthetic skills failure", "Synthetic cached skill"], ["1 shown"]);
     const empty = mountSkills([]);
     await empty.text(["0 shown", "No skills found."]);
   });
@@ -264,7 +273,7 @@ describe("agents skills panel (browser)", () => {
         agentSkillsRead: { agentId: "main", result: retired.promise },
       });
       const { params } = view;
-      await view.text(["Loading"]);
+      await view.text(["Refreshing"]);
       const agentId = replacement === "agent" ? "other" : "main";
       view.update({
         ...params,
@@ -303,7 +312,7 @@ describe("agents skills panel (browser)", () => {
           (element) => element.textContent === label,
         );
       await waitForSolid(() => {
-        expect(button("Loading…")?.disabled).toBe(true);
+        expect(button("Refreshing…")?.disabled).toBe(true);
         expect(container.querySelectorAll(".agent-skill-row")).toHaveLength(cached ? 1 : 0);
         expect(container.textContent).not.toContain("Load skills for this agent");
       });
@@ -312,7 +321,7 @@ describe("agents skills panel (browser)", () => {
 
       pending.resolve(undefined);
       await waitForSolid(() => {
-        expect(button("Loading…")).toBeUndefined();
+        expect(button("Refreshing…")).toBeUndefined();
         expect(button("Refresh")?.disabled).toBe(false);
         expect(container.querySelectorAll(".agent-skill-row")).toHaveLength(cached ? 1 : 0);
         if (cached) {

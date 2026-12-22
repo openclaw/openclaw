@@ -20,7 +20,9 @@ vi.mock("node:child_process", async (importOriginal) => ({
   fork: forkMock,
 }));
 vi.mock("../process/exec.js", () => ({ runExec: runExecMock }));
+// mock-isolation: the fixture owner never starts, so its entry and environment stay synthetic.
 vi.mock("./runtime-worker-url.js", () => ({
+  resolveRuntimeWorkerEnv: () => ({ SELECTED_RUNTIME: "image" }),
   resolveRuntimeWorkerUrl: () => new URL("file:///fixture/tailscale-route-owner.mjs"),
 }));
 
@@ -28,11 +30,13 @@ import { claimTailscaleRoute, claimTailscaleServePort, findTailscaleBinary } fro
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const serveDenied = "Serve is not enabled on your tailnet.";
+const handlerDenied =
+  "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
 const retirementFailed = "route termination was not confirmed";
 const daemonLost = "\nlost connection to tailscaled: EOF";
 
 function startExposure(
-  tailscaleMode: "serve" | "funnel" = "serve",
+  tailscaleMode: "serve" | "funnel",
   logTailscale = { info: vi.fn(), warn: vi.fn() },
   signal?: AbortSignal,
 ) {
@@ -69,7 +73,6 @@ function installPathBinary(prefix: string) {
   return binary;
 }
 
-// Gate worker readiness and exit explicitly: no subprocesses or live daemon writes.
 function queueOwner(
   options: {
     ready?: boolean;
@@ -84,7 +87,7 @@ function queueOwner(
 ) {
   const started = createDeferred();
   const stopped = createDeferred();
-  const exitOwner = (code: number, signal: NodeJS.Signals | null) => {
+  const exitOwner = (code: number | null, signal: NodeJS.Signals | null) => {
     owner.emit("exit", code, signal);
     owner.emit("close", code, signal);
   };
@@ -171,6 +174,8 @@ describe("private Tailscale Serve claims", () => {
     ["serve", null, serveDenied],
     ["serve", 1, `Unexpected proxy error: ${serveDenied}`],
     ["serve", 1, "permission denied"],
+    ["serve", 1, "401 Unauthorized: path must be rooted"],
+    ["serve", 1, `${handlerDenied}${daemonLost}`],
     ["serve", 1, `${serveDenied}\nTo enable, visit:\nhttps://example.test/serve${daemonLost}`],
   ] as const)("keeps %s command failure fatal (code %s): %s", async (mode, code, failure) => {
     const options = { code, failure };
@@ -179,8 +184,52 @@ describe("private Tailscale Serve claims", () => {
       queueOwner(options);
     }
     await expect(startExposure(mode)).rejects.toThrow(failure);
+    expect(forkMock).toHaveBeenCalledTimes(failure === "permission denied" ? 2 : 1);
     expect(getTailscalePublishedOrigin()).toBeUndefined();
   });
+
+  it.each(["predecessor", "foreground"])(
+    "recovers a handler denial during the %s claim with one noninteractive retry",
+    async (stage) => {
+      const predecessor = stage === "predecessor";
+      const retry = ["sudo", "-n", "tailscale"];
+      const remove = ["serve", "--yes", "--https=443", "--set-path=/", "off"];
+      runExecMock.mockImplementation(async (bin: string, args: string[]) => {
+        const command = bin === "sudo" ? args.slice(2) : args;
+        if (command.at(-1) === "off" && bin !== "sudo") {
+          throw new Error(handlerDenied);
+        }
+        if (command[0] === "serve" && !predecessor) {
+          return { stdout: "{}", stderr: "" };
+        }
+        return statusReply(command);
+      });
+      if (!predecessor) {
+        queueOwner({ failure: handlerDenied });
+      }
+      queueOwner();
+      const claim = await claimTailscaleRoute("serve", 19000, 18789, vi.fn());
+      try {
+        expect(claim.isActive()).toBe(true);
+        expect(forkMock).toHaveBeenCalledTimes(predecessor ? 1 : 2);
+        expect(forkMock.mock.calls.at(-1)?.[1]).toEqual([
+          "--openclaw-tailscale-route-owner",
+          JSON.stringify({ argv: [...retry, "serve", "--yes", "--bg=false", "19000"] }),
+        ]);
+        const removals = runExecMock.mock.calls.filter(([, args]) => args.at(-1) === "off");
+        expect(removals).toEqual(
+          predecessor
+            ? [
+                ["tailscale", remove, expect.any(Object)],
+                ["sudo", ["-n", "tailscale", ...remove], expect.any(Object)],
+              ]
+            : [],
+        );
+      } finally {
+        await claim.stop();
+      }
+    },
+  );
 
   it.each([
     ["policy denial", "serve", "local", "", undefined],
@@ -239,6 +288,38 @@ describe("private Tailscale Serve claims", () => {
     const claim = await claimTailscaleRoute("serve", 19000, 18789, vi.fn());
     expect(claim.isActive()).toBe(true);
     await claim.stop();
+  });
+
+  it.each([
+    ["serve", 42, null, "worker code 1; CLI code 42"],
+    ["funnel", undefined, "SIGKILL", "worker signal SIGKILL"],
+  ] as const)("explains lost %s ingress before recovery", async (mode, cliCode, signal, reason) => {
+    vi.useFakeTimers();
+    const { owner, exit } = queueOwner();
+    const log = { info: vi.fn(), warn: vi.fn() };
+    const cleanup = await startExposure(mode, log);
+    try {
+      if (cliCode !== undefined) {
+        owner.emit("message", {
+          type: "failed",
+          code: cliCode,
+          signal: null,
+          stdout: "synthetic-auth-key",
+          stderr: "synthetic-token",
+        });
+      }
+      exit(signal ? null : 1, signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(log.warn).toHaveBeenCalledWith(
+        `${mode} route claim exited (${reason}); recovering managed Tailscale ingress`,
+      );
+      expect(log.warn.mock.calls.flat().join("\n")).not.toMatch(
+        /synthetic-auth-key|synthetic-token/,
+      );
+      expect(getTailscalePublishedOrigin()).toBeUndefined();
+    } finally {
+      await cleanup?.();
+    }
   });
 
   it("joins a cancelled Gateway claim even when readiness races shutdown", async () => {
@@ -364,6 +445,7 @@ describe("private Tailscale Serve claims", () => {
       ]);
       expect(forkMock.mock.calls[0]?.[2]).toMatchObject({
         detached: process.platform !== "win32",
+        env: { SELECTED_RUNTIME: "image" },
         stdio: ["ignore", "ignore", "pipe", "ipc"],
       });
       expect(runExecMock.mock.calls.map((call) => call[1])).toEqual([
@@ -378,7 +460,7 @@ describe("private Tailscale Serve claims", () => {
       } else {
         exit(1, null);
       }
-      await expect(claim.exited).resolves.toBeUndefined();
+      await expect(claim.exited).resolves.toBe(`worker code ${ending === "stop" ? 0 : 1}`);
       expect(claim.isActive()).toBe(false);
       expect(runExecMock).toHaveBeenCalledTimes(2);
     },
@@ -472,17 +554,26 @@ describe("findTailscaleBinary", () => {
     expect(runExecMock).toHaveBeenCalledExactlyOnceWith(binary, ["version"], { timeoutMs: 3000 });
   });
 
-  it("rejects a PATH candidate whose version command fails", async () => {
-    const binary = installPathBinary("openclaw-tailscale-invalid-");
-    runExecMock.mockImplementation(async (command: string) => {
-      if (command === "locate") {
-        return { stdout: "", stderr: "" };
-      }
-      throw new Error("CLI cannot run");
-    });
+  it.each([
+    ["linux", 0],
+    ["win32", 0],
+    ["darwin", 1],
+  ] as const)(
+    "rejects an invalid CLI and limits app lookup on %s",
+    async (platform, locateCalls) => {
+      const binary = installPathBinary("openclaw-tailscale-invalid-");
+      runExecMock.mockImplementation(async (command: string) => {
+        if (command === "locate") {
+          return { stdout: "", stderr: "" };
+        }
+        throw new Error("CLI cannot run");
+      });
 
-    await expect(findTailscaleBinary()).resolves.toBeNull();
-    expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], { timeoutMs: 3000 });
-    expect(runExecMock.mock.calls.some(([command]) => command === "which")).toBe(false);
-  });
+      await expect(findTailscaleBinary(platform)).resolves.toBeNull();
+      expect(runExecMock).toHaveBeenCalledWith(binary, ["version"], { timeoutMs: 3000 });
+      expect(runExecMock.mock.calls.filter(([command]) => command === "locate")).toHaveLength(
+        locateCalls,
+      );
+    },
+  );
 });

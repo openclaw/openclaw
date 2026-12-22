@@ -26,7 +26,6 @@ async function stopFollowChild(child: ChildProcess, closed: Promise<unknown>): P
   if (!hasExited(child)) {
     child.kill("SIGINT");
   }
-  // The grace escalates shutdown; only the captured close event completes ownership.
   const escalation = setTimeout(() => {
     if (!hasExited(child)) {
       child.kill("SIGKILL");
@@ -65,7 +64,6 @@ export async function runRemoteLogTailing(repoRoot: string, outputRoot: string) 
   try {
     const gateway = await gatewayOwner.start({
       repoRoot,
-      initializeCurrentRuntimeState: true,
       command: {
         executablePath: process.execPath,
         argsPrefix: [path.join(repoRoot, "dist", "index.js")],
@@ -176,7 +174,6 @@ export async function runRemoteLogTailing(repoRoot: string, outputRoot: string) 
       if (!records().some((record) => record.type === "meta")) {
         throw new Error(`follow did not receive initial snapshot: ${stderr}`);
       }
-      // Each poll logs its admitted connection; the window must also retain the appended record.
       await appendFile(logPath, logLine("qa-follow-line"));
       while (
         !records().some((record) => record.message === "qa-follow-line") &&

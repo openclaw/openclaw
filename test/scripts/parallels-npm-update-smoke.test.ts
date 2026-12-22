@@ -25,11 +25,7 @@ import {
   resolveRuntimeWorkerUrl,
 } from "../../src/infra/runtime-worker-url.js";
 import { withEnv, withEnvAsync } from "../../src/test-utils/env.js";
-import {
-  fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
-} from "../helpers/fixture-receipts.js";
+import { fixtureReceiptClientSource, useFixtureReceipts } from "../helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../helpers/promise.js";
 import { createTempDirTracker, useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { isProcessPresent } from "./run-process.test-support.js";
@@ -50,13 +46,7 @@ const updateInput = (version = "2026.5.3-beta.2") => ({
 });
 
 const tempDirs = createTempDirTracker();
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 
 function smokeOptions(
   platform: Platform = "linux",
@@ -73,8 +63,6 @@ function smokeOptions(
   };
 }
 
-// The command owner joins its leader but only bounds its process-group observation.
-// Foreign descendants have no ChildProcess handle; keep extinction tied to the test signal.
 async function waitForDead(pid: number, signal: AbortSignal): Promise<void> {
   try {
     while (isProcessPresent(pid)) {
@@ -92,7 +80,6 @@ async function runAfterFixtureReady(
   label: string,
   signal: AbortSignal,
 ): Promise<number> {
-  // Hold only the initial deadline; the real kill-grace timers still exercise the owner.
   const deadlineReady = createDeferred();
   const realSetTimeout = globalThis.setTimeout;
   let commandSettled = false;
@@ -117,8 +104,6 @@ async function runAfterFixtureReady(
     }
     const hasReadyRecord = () =>
       existsSync(readyPath) && readFileSync(readyPath, "utf8").length > 0;
-    // Receipts and command exit use different transports. The fixture commits this
-    // record before sending readiness, so a late receipt cannot turn success into failure.
     const settled = command.then(
       () => {
         commandSettled = true;
@@ -133,7 +118,7 @@ async function runAfterFixtureReady(
         }
       },
     );
-    await withinTest(Promise.race([receipts.waitFor(readyPath, "ready"), settled]), signal);
+    await withinTest(Promise.race([getReceipts().waitFor(readyPath, "ready"), settled]), signal);
   } finally {
     deadlineReady.resolve();
     await command;
@@ -143,7 +128,6 @@ async function runAfterFixtureReady(
 
 function processFixture(onTestFinished: TestContext["onTestFinished"], graceful: boolean) {
   let command: Promise<number> | undefined;
-  // Join the aborted body before releasing files still used by process cleanup.
   const dirs = useAutoCleanupTempDirTracker((removeDirs) => {
     onTestFinished(async () => {
       await command?.catch(() => {});
@@ -157,7 +141,7 @@ function processFixture(onTestFinished: TestContext["onTestFinished"], graceful:
   const donePath = path.join(root, "done");
   const descendantScript = [
     "import { writeFileSync } from 'node:fs';",
-    fixtureReceiptClientSource(receipts.endpoint),
+    fixtureReceiptClientSource(getReceipts().endpoint),
     graceful
       ? `process.on('SIGTERM', () => {\n  setTimeout(() => { writeFileSync(${JSON.stringify(donePath)}, 'done'); process.exit(0); }, 75);\n});`
       : "process.on('SIGTERM', () => {});",
@@ -431,16 +415,18 @@ it("stops the host artifact server when the wrapper fails mid-run", async () => 
 });
 
 it.runIf(process.platform !== "win32").each([
-  ["macos", macosUpdateScript],
-  ["linux", linuxUpdateScript],
+  ["macos", macosUpdateScript, "lsof"],
+  ["linux", linuxUpdateScript, "lsof"],
+  ["linux", linuxUpdateScript, "ss"],
 ] as const)(
-  "keeps the %s candidate registry available through gateway shutdown and the local turn",
-  (platform, buildScript) => {
+  "keeps the %s candidate registry available through gateway shutdown and the local turn (%s)",
+  (platform, buildScript, listenerTool) => {
     const root = tempDirs.make("openclaw-parallels-update-registry-");
     const logPath = path.join(root, "registry.log");
     const lifecycleLog = path.join(root, "lifecycle.log");
     const gatewayOwner = path.join(root, "gateway-owner");
-    const gatewayTitle = platform === "macos" ? "openclaw-gateway        " : "openclaw-gateway";
+    const gatewayCommandLine =
+      "node /usr/local/lib/node_modules/openclaw/openclaw.mjs gateway run --bind loopback --port 18789 --force";
     const registry = "http://192.0.2.2:48123";
     const script = buildScript({
       auth: TEST_AUTH,
@@ -468,14 +454,26 @@ release_gateway_owner() {
   fi
 }
 pkill() {
-  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayTitle}' | grep -Eq "$2"; then
+  if [ "$1" = '-f' ] && printf '%s\\n' '${gatewayCommandLine}' | grep -Eq "$2"; then
     release_gateway_owner
   else
     return 1
   fi
 }
 pgrep() { return 1; }
-lsof() { :; }
+lsof() {
+  if [ -f '${gatewayOwner}' ] && [[ " $* " == *" -tiTCP:18789 "* ]]; then echo 4242; fi
+}
+ss() {
+  if [ -f '${gatewayOwner}' ]; then echo 'LISTEN 0 511 127.0.0.1:18789 0.0.0.0:* users:(("node",pid=4242,fd=20))'; fi
+}
+if [ '${listenerTool}' = ss ]; then
+  command() { if [ "$1" = -v ] && [ "$2" = lsof ]; then return 1; fi; builtin command "$@"; }
+fi
+kill() {
+  if [[ " $* " == *" 4242 "* ]]; then release_gateway_owner; fi
+}
+ps() { [ "$1" = '-p' ] && [ "$2" = 4242 ] && [ -f '${gatewayOwner}' ]; }
 sleep() { :; }
 setsid() { :; }
 openclaw() {
@@ -808,6 +806,51 @@ it.each([
         f.run("windows setup deadline", { script: "Write-Output test" }),
       ).rejects.toThrow(`windows setup deadline ${expectedError}`);
       expect(launchAttempts).toBe(1);
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
+
+it.each([60_000, 100_000])(
+  "preserves the CLI deadline after %ims of Windows setup",
+  async (setupMs) => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    let launches = 0;
+    const f = windowsFixture({
+      input: () => {
+        now += setupMs;
+      },
+      launch: () => {
+        launches++;
+        return commandResult("started\n");
+      },
+      poll: (command) => {
+        if (command.includes("__OPENCLAW_BACKGROUND_DONE__")) {
+          now += 20_000;
+          const markers = extractWindowsBackgroundControlMarkers(command);
+          return commandResult(`${markers.exitPrefix}0\n${markers.done}\n`);
+        }
+        now += 2_400_000;
+        return commandResult("done\n");
+      },
+    });
+    try {
+      const result = f.run("windows full CLI deadline", {
+        commandTimeoutMs: 2_460_000,
+        timeoutMs: 2_670_000,
+      });
+      if (setupMs === 60_000) {
+        await expect(result).resolves.toBeUndefined();
+        expect(launches).toBe(1);
+        expect(f.commands.join("\n")).not.toContain("Stop-OpenClawBackgroundProcessTree");
+      } else {
+        await expect(result).rejects.toThrow(
+          "setup left insufficient time for the command deadline",
+        );
+        expect(launches).toBe(0);
+      }
     } finally {
       clock.mockRestore();
     }
