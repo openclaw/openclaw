@@ -32,12 +32,15 @@ async function withPins(
     save: (client: GatewayClient, entries: unknown[], expected?: unknown[]) => Promise<unknown>;
     shortcuts: (client: GatewayClient) => Promise<unknown>;
   }) => Promise<void>,
-  storeMode?: "loaded" | "missing" | "global",
+  storeMode?: "loaded" | "missing" | "global" | "shared",
 ) {
   await withOpenClawTestState(
     { scenario: "minimal", prepareProfileCatalog: true },
     async (state) => {
-      const store = path.join(state.root, "chats", "{agentId}", "sessions.sqlite");
+      const store =
+        storeMode === "shared"
+          ? path.join(state.root, "chats", "shared.sqlite")
+          : path.join(state.root, "chats", "{agentId}", "sessions.sqlite");
       const cfg: OpenClawConfig =
         storeMode === "global"
           ? {
@@ -65,7 +68,10 @@ async function withPins(
           );
         }
       } else {
-        const storePath = storeMode === "loaded" ? store.replace("{agentId}", "main") : undefined;
+        const storePath =
+          storeMode === "loaded" || storeMode === "shared"
+            ? store.replace("{agentId}", "main")
+            : undefined;
         for (const sessionKey of [...keys, next]) {
           replaceSessionEntrySync(
             { agentId: "main", sessionKey, storePath },
@@ -191,6 +197,15 @@ it("recovers a list already filled by deleted sessions and keeps every other sho
     await expect(shortcuts(bob)).resolves.toEqual(kept);
     await expect(save(bob, [...kept, pin(next)], kept)).resolves.toEqual({ status: "ok" });
   });
+});
+
+it("keeps pins for an unavailable agent even when its configured store is shared", async () => {
+  await withPins(async ({ alice, rpc, save, shortcuts }) => {
+    const keep = [...keys.slice(0, 58).map(pin), pin(key(1, "unavailable"))];
+    await save(alice, [...keep, pin(key(100))]);
+    await rpc(alice, "sessions.patch", { key: next, pinned: true });
+    await expect(shortcuts(alice)).resolves.toEqual([...keep, pin(next)]);
+  }, "shared");
 });
 
 it.each([

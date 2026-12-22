@@ -933,11 +933,16 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
         return false;
       }
       const { agentId } = query;
+      const { paths } = scope.select({ agentId });
+      // Another agent can have the same file loaded without this agent's
+      // scope being available. That cannot prove the chat was deleted.
+      if (paths.size === 0) {
+        return false;
+      }
       const configured = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
-      return [
-        ...scope.physicalPaths(configured, agentId),
-        ...scope.select({ agentId }).paths.keys(),
-      ].every((storePath) => stores.has(storePath));
+      return [...scope.physicalPaths(configured, agentId), ...paths.keys()].every((storePath) =>
+        stores.has(storePath),
+      );
     },
     get sharingRevision() {
       return disposed || topologyDirty ? undefined : revisions.sharing();
