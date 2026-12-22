@@ -172,12 +172,19 @@ export async function discoverHuggingfaceModels(
         const first = selected.get(id);
         if (!first) {
           selected.set(id, entry);
-        } else if (
-          readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
-          readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
-        ) {
-          // Keep the router's first metadata, but never choose a size class by row order.
-          selected.set(id, { ...first, parameterCount: undefined });
+        } else {
+          const firstChat = readLiveModelChatCapability(first);
+          const nextChat = readLiveModelChatCapability(entry);
+          const base =
+            firstChat !== nextChat && (nextChat === true || firstChat === false) ? entry : first;
+          const nextParameterCount =
+            readLiveModelCatalogPositiveSafeIntegerField(first, "parameterCount") !==
+            readLiveModelCatalogPositiveSafeIntegerField(entry, "parameterCount")
+              ? undefined
+              : base.parameterCount;
+          if (base !== first || nextParameterCount !== first.parameterCount) {
+            selected.set(id, { ...base, parameterCount: nextParameterCount });
+          }
         }
       }
       for (const [id, entry] of selected) {

@@ -32,8 +32,15 @@ export function toProjectedCatalogRuntimeModel(
   if (!model) {
     return undefined;
   }
+  const { inference: existingInference, ...base } = model;
+  let inference = existingInference;
+  if (existingInference?.audioInput !== undefined) {
+    const { audioInput: _audioInput, ...rest } = existingInference;
+    inference = Object.keys(rest).length > 0 ? rest : undefined;
+  }
   return {
-    ...model,
+    ...base,
+    ...(inference ? { inference } : {}),
     input: model.input.filter(
       (entry): entry is "text" | "image" => entry === "text" || entry === "image",
     ),

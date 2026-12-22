@@ -549,6 +549,46 @@ it("preserves weak chatEvidence when snapshot reconciliation only denies audio",
     [{ id: "upstream-denied-audio", input_modalities: ["text", "audio"] }],
     deniedSnapshot,
   );
-  expect(liveGranted?.input).toEqual(["text", "image", "audio"]);
-  expect(liveGranted?.inference?.audioInput).toBeUndefined();
+  assert(liveGranted);
+  expect(liveGranted.input).toEqual(["text", "image", "audio"]);
+  expect(liveGranted.inference?.audioInput).toBeUndefined();
+
+  const runtimeFromPublicDenied = toProjectedCatalogRuntimeModel(upstreamDenied);
+  assert(runtimeFromPublicDenied);
+  expect(
+    resolveAttemptProviderInput(runtimeFromPublicDenied, undefined, {
+      entries: [liveGranted],
+      routeVariants: [liveGranted],
+    }),
+  ).toEqual(["text", "image", "audio"]);
+  expect(
+    resolveAttemptProviderInput(
+      runtimeFromPublicDenied,
+      {
+        models: {
+          providers: {
+            opencode: {
+              api: idOnlyProjected.api,
+              baseUrl: idOnlyProjected.baseUrl,
+              models: [
+                {
+                  id: "upstream-denied-audio",
+                  name: "Upstream Denied Audio",
+                  reasoning: false,
+                  input: ["text", "audio"],
+                  cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+                  contextWindow: 32_768,
+                  maxTokens: 4_096,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        entries: [idOnlyProjected],
+        routeVariants: [idOnlyProjected],
+      },
+    ),
+  ).toBeUndefined();
 });

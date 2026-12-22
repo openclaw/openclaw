@@ -812,7 +812,13 @@ export function buildOpenAICompatibleLiveModels(
     const record = asOptionalRecord(row);
     return record ? readEligibleOpenAICompatibleLiveModelId(record) : undefined;
   });
-  const byId = new Map(models.map((model) => [model.id, model]));
+  const byId = new Map<string, ModelDefinitionConfig>();
+  for (const model of models) {
+    const previous = byId.get(model.id);
+    if (!previous || model.inference?.chat !== false || previous.inference?.chat === false) {
+      byId.set(model.id, model);
+    }
+  }
   for (const [id, model] of byId) {
     const decision = eligibleCapabilities.get(id)?.audioDecision;
     if (

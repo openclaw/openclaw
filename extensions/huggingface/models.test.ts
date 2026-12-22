@@ -467,4 +467,25 @@ it("preserves advertised audio input modalities and honors explicit audio denial
     const discovered = await discoverHuggingfaceModels("hf_test_token");
     expect(discovered[0]?.input).toEqual(["text", "audio"]);
   }
+
+  const nonChatDup = {
+    id: "vendor/dup-chat-vs-embed",
+    capabilities: { completion_chat: false, audio_input: { supported: false } },
+    providers: [{ context_length: 64000 }],
+  };
+  const chatAudioDup = {
+    id: "vendor/dup-chat-vs-embed",
+    capabilities: { completion_chat: true },
+    architecture: { input_modalities: ["text", "audio"] },
+    providers: [{ context_length: 64000 }],
+  };
+  for (const pair of [
+    [nonChatDup, chatAudioDup],
+    [chatAudioDup, nonChatDup],
+  ]) {
+    stubModels(pair);
+    const discovered = await discoverHuggingfaceModels("hf_test_token");
+    expect(discovered[0]?.input).toEqual(["text", "audio"]);
+    expect(discovered[0]?.inference?.chat).not.toBe(false);
+  }
 });

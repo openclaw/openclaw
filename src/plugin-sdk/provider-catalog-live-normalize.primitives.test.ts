@@ -255,6 +255,20 @@ describe("live model catalog primitive fields", () => {
         expect(reconciled?.input).toEqual(["text"]);
         expect(reconciled?.inference).toMatchObject({ chat: true, audioInput: false });
       }
+      for (const rows of [
+        [explicitChatAudio, interveningEmbedding],
+        [interveningEmbedding, explicitChatAudio],
+      ]) {
+        const [reconciled] = buildOpenAICompatibleLiveModels(
+          rows,
+          { api: "openai-completions", baseUrl: "https://proxy.example.com/v1", models: [] },
+          undefined,
+          undefined,
+          policy,
+        );
+        expect(reconciled?.input).toEqual(["text", "audio"]);
+        expect(reconciled?.inference?.chat).not.toBe(false);
+      }
     }
 
     const ordinaryDenied = {
