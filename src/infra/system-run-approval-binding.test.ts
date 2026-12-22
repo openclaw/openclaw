@@ -562,8 +562,10 @@ describe("mutable file operand binding", () => {
       await withTempDir("openclaw-command-dispatch-", async (cwd) => {
         fs.writeFileSync(path.join(cwd, "-x"), "# selected");
         const prepare = (command: string) => prepareSystemRunMutableFileApproval({ command, cwd });
-        expectOk(await prepare("command -v git"));
-        expectOk(await prepare("command -V git"));
+        for (const text of ["command -v git", "command -V git"]) {
+          expectOk(await prepare(text));
+          await bind({ kind: "shell", text }, cwd, { PATH: cwd });
+        }
         expect((await prepare("command -p /bin/sh - -x report")).ok).toBe(false);
       });
     },

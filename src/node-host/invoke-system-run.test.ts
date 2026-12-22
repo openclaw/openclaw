@@ -1184,6 +1184,9 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
       }
       const prepared = await prepareCwd(command, cwd);
       requireApprovalPlan(prepared);
+      expect(prepared.plan.argv).toEqual(
+        assignment ? [fs.realpathSync("/usr/bin/env"), assignment, ...targets] : command,
+      );
       for (const target of [...targets, null]) {
         const result = await withEnvAsync({ HOME: sharedOpenClawHome }, () =>
           runLocal({
@@ -1213,7 +1216,7 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
         } else {
           expectOk(result.sendInvokeResult);
           expect(result.runCommand).toHaveBeenCalledTimes(1);
-          expect(runArgv(result.runCommand)).toEqual(command);
+          expect(runArgv(result.runCommand)).toEqual(prepared.plan.argv);
         }
       }
     },

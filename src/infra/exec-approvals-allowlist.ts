@@ -38,6 +38,7 @@ import {
 } from "./exec-authorization-plan.js";
 import {
   isPosixScriptShell,
+  isSystemLauncherTarget,
   resolveExecutableRealPath,
   resolveExternalLaunchers,
 } from "./exec-command-resolution.js";
@@ -961,7 +962,9 @@ async function isTrustedSystemExecutable(
   }
   return (
     execution.resolvedRealPath === execution.resolvedPath ||
-    isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })
+    (await isTrustedSafeBinPath({ resolvedPath: execution.resolvedRealPath })) ||
+    (isDispatchWrapperExecutable(token) &&
+      isSystemLauncherTarget(execution.resolvedPath, execution.resolvedRealPath))
   );
 }
 

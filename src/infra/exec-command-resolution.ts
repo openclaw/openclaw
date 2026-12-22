@@ -67,6 +67,26 @@ export async function resolveExecutableRealPath(
   return filePath ? realpathForExec(filePath).catch(() => undefined) : undefined;
 }
 
+export async function isSystemLauncherTarget(invoked: string, target: string): Promise<boolean> {
+  if (path.basename(invoked) !== path.basename(target)) {
+    return false;
+  }
+  for (let current = target; ; current = path.dirname(current)) {
+    const stat = await fsp.lstat(current).catch(() => undefined);
+    if (
+      !stat ||
+      stat.uid !== 0 ||
+      (stat.mode & 0o022) !== 0 ||
+      !(current === target ? stat.isFile() : stat.isDirectory())
+    ) {
+      return false;
+    }
+    if (path.dirname(current) === current) {
+      return (await resolveExecutableRealPath(invoked)) === target;
+    }
+  }
+}
+
 async function buildExecutableResolution(
   token: string,
   params: {

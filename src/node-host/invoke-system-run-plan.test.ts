@@ -560,7 +560,7 @@ describe("hardenApprovedExecutionPaths", () => {
       const command = ["/usr/bin/env", option];
       const prepared = await buildSystemRunApprovalPlan({ command });
       requireSuccess(prepared);
-      expect(prepared.plan.argv).toEqual(command);
+      expect(prepared.plan.argv).toEqual([fs.realpathSync("/usr/bin/env"), option]);
     },
   );
 
