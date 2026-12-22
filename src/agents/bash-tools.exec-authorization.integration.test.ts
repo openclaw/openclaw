@@ -291,6 +291,8 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
   });
 
   it("keeps a nested login shell on the human approval path", async () => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
     const review = reviewer();
     review.mockResolvedValue({ decision: "ask", risk: "medium", rationale: "review startup" });
     const result = await tool(review).execute("nested-login", {
@@ -301,25 +303,39 @@ describe.skipIf(process.platform === "win32")("gateway execution authorization b
     expect(boundary.spawn).not.toHaveBeenCalled();
   });
 
-  it.skipIf(!python3).each([false, true])(
-    "rechecks the script inside a wrapper before approved dispatch (changed: %s)",
-    async (changed) => {
+  it.skipIf(!python3).each(["stable", "changed", "startup"])(
+    "checks the script inside a wrapper before approved dispatch (%s)",
+    async (scenario) => {
+      vi.stubEnv("BASH_ENV", scenario === "startup" ? "/dev/null" : undefined);
+      vi.stubEnv("ENV", undefined);
       if (!python3) {
         throw new Error("Python is required for the script fixture");
       }
       const script = path.join(root, "task.py");
       fs.writeFileSync(script, "print(1)\n");
-      approve("allow-once", changed ? () => fs.writeFileSync(script, "print(2)\n") : undefined);
+      approve(
+        "allow-once",
+        scenario === "changed" ? () => fs.writeFileSync(script, "print(2)\n") : undefined,
+      );
       const result = await tool(reviewer(), "ask", [path.dirname(python3)]).execute("script", {
         command: "bash -c 'RANDOM=2\npython3 task.py'",
       });
-      expect(
-        vi
-          .mocked(callGatewayTool)
-          .mock.calls.some(([method]) => method === "exec.approval.waitDecision"),
-      ).toBe(true);
-      expect(result.details.status).toBe(changed ? "failed" : "completed");
-      expect(boundary.spawn).toHaveBeenCalledTimes(changed ? 0 : 1);
+      if (scenario === "startup") {
+        expect(callGatewayTool).not.toHaveBeenCalled();
+        expect(result.content).toContainEqual(
+          expect.objectContaining({
+            text: expect.stringContaining("approval cannot safely bind shell startup environment"),
+          }),
+        );
+      } else {
+        expect(
+          vi
+            .mocked(callGatewayTool)
+            .mock.calls.filter(([method]) => method === "exec.approval.waitDecision"),
+        ).toHaveLength(1);
+      }
+      expect(result.details.status).toBe(scenario === "stable" ? "completed" : "failed");
+      expect(boundary.spawn).toHaveBeenCalledTimes(scenario === "stable" ? 1 : 0);
     },
   );
 
