@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
 /** Observe exported synchronous filesystem calls without changing their native properties. */
-export function observeMainThreadFs() {
+export function observeMainThreadFs(shouldRecord = () => true) {
   const originals = Object.getOwnPropertyDescriptors(fs);
   const calls = new Map<string, number>();
   let count = 0;
@@ -11,6 +11,9 @@ export function observeMainThreadFs() {
     { api: string; stack: string; calls: number; opensForWrite: boolean }
   >();
   function record(api: string, opensForWrite = false) {
+    if (!shouldRecord()) {
+      return;
+    }
     count++;
     calls.set(api, (calls.get(api) ?? 0) + 1);
     const stack = (new Error().stack ?? "").split("\n").slice(3).join("\n");

@@ -8,11 +8,13 @@ import { diagnosticLogger } from "../logging/diagnostic-runtime.js";
 import { defaultRuntime } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
+  type ReplyMessageInjectionTarget,
   type SessionControllerInput,
   type SessionControllerSourceCustody,
   type SessionControllerSourceInjection,
   type SessionControllerWithdrawalHold,
   inputCancellation,
+  replyMessageInjectionTargetOwner,
 } from "./session-controller.contracts.js";
 import { logSessionControllerPhase } from "./session-controller.diagnostics.js";
 import {
@@ -59,7 +61,11 @@ export function settleSessionControllerSourceInjectionOrder(
 /** Retains an early source through the exact native outcome, not just its ACK. */
 export function beginSessionControllerSourceInjection(
   input: SessionControllerInput,
-  options: { keepOrderOnDecline?: boolean; retryWithdrawnSteer?: boolean } = {},
+  options: {
+    keepOrderOnDecline?: boolean;
+    retryWithdrawnSteer?: boolean;
+    target?: ReplyMessageInjectionTarget;
+  } = {},
 ): SessionControllerSourceInjection {
   if (
     (input.phase !== "preparing" && input.phase !== "waiting") ||
@@ -108,6 +114,9 @@ export function beginSessionControllerSourceInjection(
   });
   let started = false;
   let finished = false;
+  // Retries supply a target up front. Channel steering binds it on acceptance,
+  // before source retirement can clear the steer-now control.
+  const receivingTurn = options.target?.[replyMessageInjectionTargetOwner].ownerSettlement;
   const finish = (consumed: boolean) => {
     if (finished || input.injection !== pending) {
       return;
@@ -127,6 +136,9 @@ export function beginSessionControllerSourceInjection(
     });
     input.injection = undefined;
     input.phase = phase;
+    if (consumed) {
+      input.consumingTurnSettlement = receivingTurn;
+    }
     pending.settle(consumed);
     if (
       consumed ||

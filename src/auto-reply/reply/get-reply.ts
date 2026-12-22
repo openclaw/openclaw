@@ -47,6 +47,7 @@ import {
   shouldUseReplyFastTestRuntime,
 } from "./get-reply-fast-path.js";
 import { handleInlineActions } from "./get-reply-inline-actions.js";
+import { readStagedAttachmentPaths, replyMediaOptions } from "./get-reply-media-options.js";
 import { maybeResolveNativeSlashCommandFastReply } from "./get-reply-native-slash-fast-path.js";
 import {
   applyLinkUnderstandingIfNeeded,
@@ -120,7 +121,7 @@ async function resolveReplyFromConfig(
       isFastTestEnv,
       configOverride,
     });
-  const source = await prepareReplySourceInput(ctx, cfg, opts);
+  let source = await prepareReplySourceInput(ctx, cfg, opts);
   opts = source.options;
   try {
     // Retain preparation timings before a stall happens. Whole-turn summaries
@@ -804,7 +805,7 @@ async function resolveReplyFromConfig(
     directives = inlineActionResult.directives;
     const explicitSkillSelections = inlineActionResult.explicitSkillSelections;
     const queueModeOverride = inlineActionResult.queueModeOverride;
-    const preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
+    let preparedReplyOpts = withExtractedFileImages(resolvedOpts, extractedFileImages);
     abortedLastRun = inlineActionResult.abortedLastRun ?? abortedLastRun;
     const runAutoFallbackPrimaryProbe =
       directives.hasModelDirective ||
@@ -867,13 +868,7 @@ async function resolveReplyFromConfig(
     }
     const modelLevels = await resolveRunModelLevels();
 
-    let stagedAttachmentPaths: ReadonlyMap<number, string> = hasStagedMediaFacts(finalized.media)
-      ? new Map(
-          (finalized.media ?? []).flatMap((fact, index) =>
-            fact.path ? [[index, fact.path] as const] : [],
-          ),
-        )
-      : new Map<number, string>();
+    let stagedAttachmentPaths = readStagedAttachmentPaths(finalized.media);
     // Already-staged facts or SDK projections must remain a single-stage contract.
     if (
       !useFastTestBootstrap &&
@@ -882,10 +877,21 @@ async function resolveReplyFromConfig(
       !hasStagedMediaFacts(ctx.media) &&
       hasInboundMedia(ctx)
     ) {
+      // Direct callers can derive a key during session preparation. Reserve the
+      // same source a queued follow-up will consume before staging its files.
+      if (!source.input) {
+        source = await prepareReplySourceInput(
+          { ...ctx, AgentId: agentId, SessionKey: sessionKey },
+          cfg,
+          preparedReplyOpts,
+        );
+        preparedReplyOpts = source.options;
+      }
       const stagingSessionEntry =
         sessionEntryHandle?.getCurrent() ?? sessionStore?.[sessionKey] ?? sessionEntry;
       const stageResult = await traceGetReplyPhase("reply.stage_media", async () =>
         (await stageReplyMediaRuntimeLoader.load()).stageReplyMedia({
+          ...replyMediaOptions(preparedReplyOpts, source.input),
           ctx,
           sessionCtx,
           cfg,
@@ -893,10 +899,6 @@ async function resolveReplyFromConfig(
           sessionKey,
           workspaceDir,
           sessionEntry: stagingSessionEntry,
-          skillFilter: preparedReplyOpts?.skillFilter,
-          skillOverrides: preparedReplyOpts?.skillOverrides,
-          abortSignal: optsWithSkillFilter?.abortSignal,
-          awaitSessionDiffBaseline: resolvedOpts?.awaitSessionDiffBaseline,
         }),
       );
       stagedAttachmentPaths = stageResult.staged;

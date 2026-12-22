@@ -246,6 +246,8 @@ export function createChatSendMessageInjectionStarter(params: {
         phase?.mark("detail.run_admission.steer_attachments");
         const { stageReplyMedia } = await import("../../auto-reply/reply/stage-reply-media.js");
         await stageReplyMedia({
+          run: params,
+          sourceInput: params.sourceRef.input,
           ctx,
           sessionCtx: ctx,
           cfg,

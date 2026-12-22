@@ -65,6 +65,7 @@ export async function beginSessionControllerSteer(
 ): Promise<ReplyMessageInjectionAttempt | undefined> {
   const injection = beginSessionControllerSourceInjection(params.input, {
     retryWithdrawnSteer: params.retryWithdrawnSteer,
+    target: params.target,
   });
   if (!(await injection.admit())) {
     return undefined;

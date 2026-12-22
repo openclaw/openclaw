@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, globSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,7 @@ import * as processExec from "../../process/exec.js";
 import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
 import { withEnvAsync } from "../../test-utils/env.js";
+import { observeMainThreadFs } from "../../test-utils/main-thread-fs-spies.test-support.js";
 import { createCommandResult } from "../../test-utils/npm-spec-install-test-helpers.js";
 import {
   withOpenClawTestState,
@@ -439,6 +440,50 @@ describe("stageSandboxMedia SCP", () => {
     },
   );
 
+  it.each([".gitignore", "input-note.txt"])(
+    "cleans up only unfinished host staging when stopped after writing %s",
+    async (stopAfter) => {
+      await withOpenClawTestState({ label: "host-copy-cancel" }, async (state) => {
+        const source = await state.writeText("media/inbound/note.txt", "keep this");
+        const ctx: RuntimeMsgContext = { media: [{ path: source }] };
+        const controller = new AbortController();
+        const reason = new Error("stop during first upload");
+        const cwd = getMediaDir();
+        const before = await fs.readdir(cwd);
+        const pattern = "turn-input-*/media/inbound/openclaw-staged-*/";
+        let checkingFixture = false;
+        using observer = observeMainThreadFs(() => !checkingFixture);
+        await expect(
+          stageSandboxMedia({
+            ctx,
+            sessionCtx: structuredClone(ctx),
+            cfg: {},
+            sessionKey: "agent:main:host-stop",
+            workspaceDir: state.workspaceDir,
+            abortSignal: controller.signal,
+            assertCurrent() {
+              checkingFixture = true;
+              const visible = globSync(pattern + stopAfter, { cwd }).length;
+              checkingFixture = false;
+              if (visible) {
+                controller.abort(reason);
+              }
+            },
+          }),
+        ).rejects.toBe(reason);
+        expect(observer.calls()).toEqual({});
+        expect(ctx.media).toEqual([{ path: source }]);
+        if (stopAfter === ".gitignore") {
+          expect(await fs.readdir(cwd)).toEqual(before);
+        } else {
+          const [copy] = globSync(pattern + stopAfter, { cwd });
+          expect(await fs.readFile(path.join(cwd, copy!), "utf8")).toBe("keep this");
+          expect(globSync(pattern + ".gitignore", { cwd })).toHaveLength(1);
+        }
+      });
+    },
+  );
+
   it("retains cancellation when the final source is skipped by path policy", async () => {
     await withOpenClawTestState({ label: "stage-skipped-source-cancel" }, async (state) => {
       const sourcePath = await state.writeText("outside/blocked.txt", "must not be staged");
@@ -459,6 +504,7 @@ describe("stageSandboxMedia SCP", () => {
         });
       const log = vi.spyOn(globals, "logVerbose").mockImplementation(() => {});
 
+      using observer = observeMainThreadFs();
       await expect
         .soft(
           stageSandboxMedia({
@@ -472,6 +518,7 @@ describe("stageSandboxMedia SCP", () => {
         )
         .rejects.toBe(reason);
 
+      expect(observer.calls()).toEqual({});
       expect(resolver).toHaveBeenCalledWith(sourcePath);
       expect(log).toHaveBeenCalledWith(
         `Blocking attempt to stage media from outside media directory: ${sourcePath}`,
@@ -571,14 +618,12 @@ describe("stageSandboxMedia SCP", () => {
 
       expect(resolver).toHaveBeenCalledWith(alias);
       // Disk staging may already be complete; cancellation forbids publishing its facts.
-      const stagedFiles = (await listDirectoryTreeStrict(state.workspaceDir)).map(
+      const stagedFiles = (await listDirectoryTreeStrict(getMediaDir())).map(
         (walkEntry) => walkEntry.relativePath,
       );
       const copied = stagedFiles.find((file) => file.endsWith("input-alias-source.txt"));
       expect(copied).toBeDefined();
-      expect(await fs.readFile(path.join(state.workspaceDir, copied!), "utf8")).toBe(
-        "local attachment",
-      );
+      expect(await fs.readFile(path.join(getMediaDir(), copied!), "utf8")).toBe("local attachment");
       if (followingPath) {
         expect(stagedFiles.some((file) => file.endsWith("input-after-cancel.txt"))).toBe(false);
       }

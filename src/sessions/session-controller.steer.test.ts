@@ -38,6 +38,7 @@ import { createReplyOperation } from "./session-controller.operation.js";
 import { findSessionControllerOperationByRunId } from "./session-controller.queries.js";
 import { readSessionControllerOperationState } from "./session-controller.state.js";
 import {
+  beginSessionControllerSteer,
   steerSessionControllerOperation,
   submitSessionControllerSteer,
 } from "./session-controller.steer.js";
@@ -272,6 +273,7 @@ describe("submitSessionControllerSteer", () => {
         expect(result).toMatchObject(acceptedSteer);
         await input.settlement.promise;
         expect(input.phase).toBe("consumed");
+        expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
         expect(injected).toEqual(["steer"]);
         expectNoInput(input);
       } else {
@@ -282,6 +284,22 @@ describe("submitSessionControllerSteer", () => {
       expect(operation.result).toBeNull();
     },
   );
+
+  it("tracks the receiving turn after a queued steer retires without a steer-now control", async () => {
+    const { operation, input } = startTurn({ queueMessage: acceptQueue });
+    const target = expectDefined(captureCurrentReplyMessageInjectionTarget(key), "active turn");
+    const attempt = await beginSessionControllerSteer({
+      retryWithdrawnSteer: true,
+      input,
+      target,
+      text: "Read this attachment.",
+      options: {},
+    });
+    await expect(attempt?.outcome).resolves.toMatchObject({ status: "accepted" });
+    await input.settlement.promise;
+    expect(operation.result).toBeNull();
+    expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
+  });
 
   it("preserves the published backend transcript-wait contract without a native capability observation", async () => {
     const received: unknown[] = [];

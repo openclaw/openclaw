@@ -27,6 +27,7 @@ import { FsSafeError, isPathInside, type OpenResult } from "../infra/fs-safe.js"
 import { writeSiblingTempFile } from "../infra/sibling-temp-file.js";
 import { createWorkerMutationAuthority } from "../infra/worker-mutation-authority.js";
 import { captureChannelReadScope } from "../shared/channel-read-authority.js";
+import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { pruneGeneratedHtmlProvenance } from "./generated-html-provenance.js";
 import {
@@ -219,6 +220,23 @@ async function prunePlaybackTranscodeCacheToSize(): Promise<void> {
   }
 }
 
+// Each turn owns a separate sweep root. Keep its original mtime so the next
+// sweep can expire it immediately after settlement, including after a restart.
+const activeInputRoots = resolveGlobalSingleton(
+  Symbol.for("openclaw.media.activeInputRoots"),
+  () => new Set<string>(),
+);
+
+export function allocateHostInputRoot(turnSettled?: Promise<void>): string {
+  const dir = path.join(getMediaDir(), `turn-input-${crypto.randomUUID()}`);
+  if (turnSettled) {
+    activeInputRoots.add(dir);
+    const release = () => activeInputRoots.delete(dir);
+    void turnSettled.then(release, release);
+  }
+  return dir;
+}
+
 async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOptions): Promise<void> {
   if (options.recursive === false) {
     await pruneMediaStore({ ttlMs, recursive: false, maxDepth: 0 });
@@ -241,6 +259,9 @@ async function pruneNonPlaybackMedia(ttlMs: number, options: CleanOldMediaOption
       continue;
     }
     const scopedDir = path.join(mediaDir, entry.name);
+    if (activeInputRoots.has(scopedDir)) {
+      continue;
+    }
     const recursive = options.recursive === true;
     await pruneMediaStore(
       {

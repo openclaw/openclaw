@@ -14,6 +14,7 @@ export type WorkspaceFilesystemMutation =
       content: string | Uint8Array;
     }
   | { kind: "remove"; dir: string; name: string }
+  | { kind: "remove-empty-input"; dir: string; directory: string }
   | { kind: "copy"; dir: string; seed?: string }
   | { kind: "git-init"; dir: string };
 

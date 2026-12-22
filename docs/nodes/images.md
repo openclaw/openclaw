@@ -78,6 +78,9 @@ image destinations retain their URL punctuation.
   - `{{AttachmentContentType}}` — MIME content type.
   - `{{AttachmentDir}}` — directory containing the local path.
   - `{{AttachmentIndex}}` — zero-based source fact index.
+- By default, host runs stage local inputs in a separate directory for each turn under the OpenClaw media store. Use the supplied attachment path to read each file. The configured `attachments.ttlHours` sweep skips copies used by an active turn. Once the turn ends, the next sweep can remove them based on their original age. Save files you want to keep elsewhere. Existing workspace copies stay in place.
+- When filesystem tools are restricted to the workspace, local inputs still stage there so the tools can read them. Sessions sharing a workspace can find those files. Use separate sandboxes for isolation.
+- If you tighten [session permissions](/gateway/permission-modes) during a turn, the native runtime applies the new boundary to subsequent reads. If the original attachment path is now outside that boundary, reattach the file in the restricted session.
 - When a per-session Docker sandbox is enabled, inbound media is copied into the sandbox workspace and the attachment path/reference is rewritten to a sandbox-relative path like `media/inbound/<filename>`.
 - `{{MediaPath}}`, `{{MediaUrl}}`, `{{MediaType}}`, and `{{MediaDir}}` remain deprecated compatibility aliases for the `{{Attachment*}}` names that replaced them in 2026.8.1. Their approved `removeAfter` date is 2026-10-01, gated on a clean published-plugin artifact sweep; migrate before then. See [Media legacy projection](/plugins/sdk-migration/compatibility-policy#media-legacy-projection).
 - Media understanding (configured via `tools.media.*` or shared `tools.media.models`) runs before templating and can insert `[Image]`, `[Audio]`, and `[Video]` blocks into `Body`.

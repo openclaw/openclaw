@@ -8,6 +8,7 @@ import { FsSafeError, root as fsRoot } from "../infra/fs-safe.js";
 import { lstatIfExists } from "../infra/path-existence.js";
 import { encodeNativeWorkerFailure } from "../infra/worker-native-error.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import { STAGED_INPUT_GITIGNORE } from "../media/staged-inputs.js";
 import { resolveUserPath } from "../utils.js";
 import { assertSandboxStateOwnerPathCurrent } from "./sandbox/state-owner-path.js";
 import {
@@ -210,6 +211,25 @@ export async function executeWorkspaceFilesystemOperation(
       case "remove": {
         const root = await fsRoot(dir);
         await root.remove(operation.name, { force: true, assertBeforeMutation: assertCurrent });
+        break;
+      }
+      case "remove-empty-input": {
+        const root = await fsRoot(dir, { symlinks: "reject", assertBeforeMutation: assertCurrent });
+        const { directory } = operation;
+        const marker = `${directory}/.gitignore`;
+        // A completed copy keeps its marker even if cancellation hid the result.
+        if (await root.exists(marker)) {
+          if (
+            (await root.list(directory)).length !== 1 ||
+            (await root.readText(marker, { maxBytes: 1024 })) !== STAGED_INPUT_GITIGNORE
+          ) {
+            break;
+          }
+          await root.remove(marker);
+        }
+        for (let name = directory; name !== "."; name = path.posix.dirname(name)) {
+          await root.remove(name, { force: true });
+        }
         break;
       }
       case "copy": {

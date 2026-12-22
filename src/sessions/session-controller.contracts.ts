@@ -83,6 +83,7 @@ export type ReplyTurnKind = "visible" | "queued_followup";
 
 /** An adapter over one existing execution owner; it never acquires another run slot. */
 type ReplyMessageInjectionOwner = {
+  readonly ownerSettlement: Promise<void>;
   readonly backendIdentity: object;
   readonly toolAuthorityFingerprint?: string;
   readonly requesterPrincipalKey?: string;
@@ -531,6 +532,8 @@ export type SessionControllerSourceCustody = {
 };
 
 export type SessionControllerInput = {
+  /** A steering source can retire before the turn that consumed its attachments. */
+  consumingTurnSettlement?: Promise<void>;
   readonly [inputCancellation]: AbortController;
   readonly abortSignal: AbortSignal;
   readonly instance: Readonly<{ id: string }>;
