@@ -164,7 +164,8 @@ it("keeps idle retries inside the overall retry budget", async () => {
   for (let count = 0; count < 7; count += 1) {
     await checkRetry({ reason: "server_error" });
   }
-  await checkRetry(idleRetry);
+  await checkRetry({ ...idleRetry, onRetry });
+  expect(onRetry).toHaveBeenCalledWith(expect.objectContaining({ attempt: 1, maxRetries: 1 }));
   await checkRetry(idleRetry, false);
   expect(controller.transientRetryCount).toBe(8);
 });

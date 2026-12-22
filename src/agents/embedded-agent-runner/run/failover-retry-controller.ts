@@ -600,10 +600,11 @@ export function createEmbeddedRunFailoverRetryController(input: {
           : idleRetryLimit !== undefined
             ? retries.idleRetryCount
             : retryCount) + 1;
-      const maxRetries = Math.min(
-        retryBudget,
-        outputLimit ? MAX_OUTPUT_LIMIT_RETRIES : (idleRetryLimit ?? Infinity),
-      );
+      const maxRetries = outputLimit
+        ? Math.min(retryBudget, MAX_OUTPUT_LIMIT_RETRIES)
+        : idleRetryLimit !== undefined
+          ? Math.min(idleRetryLimit, retries.idleRetryCount + retryBudget - retryCount)
+          : retryBudget;
       if (outputLimit || log.isEnabled("debug")) {
         log[outputLimit ? "warn" : "debug"](
           `${outputLimit ? "output-limit continuation" : "transient same-model retry"} ${attempt}/${maxRetries} for ${sanitizeForLog(provider)}/${sanitizeForLog(modelId)} reason=${retry.reason}: delayMs=${delayMs} runId=${JSON.stringify(params.runId)} sessionId=${JSON.stringify(input.getSessionId())}`,
