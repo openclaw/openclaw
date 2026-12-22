@@ -7,6 +7,8 @@ import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 import { bindTextBeforeRootTool } from "./tool-stream-preamble.ts";
 import { acceptsToolStreamSession } from "./tool-stream-status.ts";
 
+export { applyHistoryRun, reconcileHistoryStream } from "./chat-history-live-stream.ts";
+
 export async function prepareHistoryStream(
   run: NonNullable<ChatHistoryResult["inFlightRun"]>,
   messages: ChatHistoryResult["messages"],
