@@ -70,29 +70,34 @@ describe("uninstallCommand", () => {
     expectDataPreserved();
   });
 
-  it("refuses the scope picker instead of crashing when stdin is not a TTY", async () => {
+  it.each([{}, { dryRun: true }])("refuses a non-TTY scope picker for %j", async (opts) => {
     using _ = overrideStdinIsTTY(false);
-    await expect(uninstallCommand(runtime, { dryRun: true })).rejects.toMatchObject({
+    await expect(uninstallCommand(runtime, opts)).rejects.toMatchObject({
       name: "ExitError",
       code: 1,
     });
     expect(clackMocks.multiselect).not.toHaveBeenCalled();
-    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain(
-      "Uninstall needs an interactive terminal to choose components",
-    );
+    const message = cleanupCommandErrorMessages(runtime).join("\n");
+    expect(message).toContain("Uninstall needs an interactive terminal to choose components");
+    expect(message).toContain("uninstall --dry-run --all");
+    expect(message).not.toContain("--yes");
     expectDataPreserved();
   });
 
-  it("refuses the removal confirmation instead of crashing when stdin is not a TTY", async () => {
+  it.each([{ all: true }, { service: true }])("refuses non-TTY removal for %j", async (opts) => {
     using _ = overrideStdinIsTTY(false);
-    await expect(uninstallCommand(runtime, { all: true })).rejects.toMatchObject({
+    await expect(uninstallCommand(runtime, opts)).rejects.toMatchObject({
       name: "ExitError",
       code: 1,
     });
     expect(clackMocks.confirm).not.toHaveBeenCalled();
-    expect(cleanupCommandErrorMessages(runtime).join("\n")).toContain(
-      "Uninstall needs an interactive terminal to confirm removal",
-    );
+    const message = cleanupCommandErrorMessages(runtime).join("\n");
+    expect(message).toContain("Uninstall needs an interactive terminal to confirm removal");
+    expect(message).toContain("--dry-run");
+    expect(message).toContain("--non-interactive --yes");
+    expect(message).not.toContain("--all");
+    expect(gatewayService.stop).not.toHaveBeenCalled();
+    expect(gatewayService.uninstall).not.toHaveBeenCalled();
     expectDataPreserved();
   });
 
