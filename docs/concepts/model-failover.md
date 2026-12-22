@@ -309,7 +309,7 @@ A model-silent or request timeout puts the profile in cooldown only when another
 
 A provider plugin can declare `managesOwnAvailability: true` in `openclaw.plugin.json` when its upstream gateway handles capacity. This skips only rate-limit and overload cooldowns (`rate_limit` and `overloaded`) for the plugin's providers. ClawRouter, OpenRouter, and Kilo Gateway use it. Billing, authentication, and subscription blocks still apply. There is no user setting.
 
-For CLI-backed runtimes, a terminal credential failure cools down the selected profile before model fallback, and a successful run clears stale failures.
+For CLI-backed runtimes, a terminal credential failure cools down the selected profile before model fallback, and a successful run clears stale failures. If a chat cannot resume because its local Claude CLI process changed or exited, other chats can still use the same login.
 
 A successful ChatGPT quota check replaces the saved subscription reset with the provider's current one. The profile stays blocked until that reset.
 
