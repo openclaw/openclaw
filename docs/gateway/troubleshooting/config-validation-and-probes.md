@@ -52,8 +52,8 @@ Look for:
     - `Config write rejected:` → the change was invalid, or would have removed a lot of the config.
     - `config reload skipped (invalid config):` → your edit is invalid and was ignored.
     - `Invalid config at ...` → the Gateway did not start.
-    - `missing-meta-vs-last-good`, `gateway-mode-missing-vs-last-good`, or `size-drop-vs-last-good:*` → a change was refused because it lost fields or size compared with the last working config.
-    - `Config last-known-good promotion skipped` → the config contains redacted secrets such as `***`. Put the real values back.
+    - `gateway-mode-missing-vs-last-good` or `size-drop-vs-last-good:*` → a change was refused because it lost fields or size compared with the last working config.
+    - `Config last-known-good promotion skipped` → the config contains redacted secrets such as `***` (put the real values back), or it lost a lot compared with the last working config. If you made that change, keep it. If not, copy the file named in the message back.
 
   </Accordion>
   <Accordion title="Fix options">

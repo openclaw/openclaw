@@ -465,6 +465,7 @@ ${snapshot.raw}`;
       `${JSON.stringify({ meta: { lastTouchedVersion: "2026.4.22" } })}\n`,
       "utf-8",
     );
+    await fsp.rm(`${configPath}.last-good`);
     const clobbered = await writeClobberedUpdateChannel(configPath);
     const prepareBackup = vi.fn(approveRecoveryCandidate);
     const input = { deps, configPath, ...clobbered, prepareBackup };
