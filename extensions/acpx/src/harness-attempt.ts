@@ -670,7 +670,10 @@ export async function runAcpHarnessAttempt(params: {
   let compacting = false;
   let steerTurn: { handle: AcpRuntimeTurnInput["handle"]; requestId: string } | undefined;
   let steerGate: "pending" | "ready" | "closed" = "pending";
-  const { promise: steerGateDecided, resolve: resolveSteerGate } = Promise.withResolvers<void>();
+  let resolveSteerGate = () => {};
+  const steerGateDecided = new Promise<void>((resolve) => {
+    resolveSteerGate = resolve;
+  });
   const closeSteerGate = () => decideSteerGate("closed");
   const decideSteerGate = (next: "ready" | "closed") => {
     if (steerGate === "closed" || steerGate === next) {
