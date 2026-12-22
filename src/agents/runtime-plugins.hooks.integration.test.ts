@@ -18,7 +18,16 @@ import { loadPluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.
 import { resolvePluginTools } from "../plugins/tools.js";
 import { runBeforeToolCallHook } from "./agent-tools.before-tool-call.policy.js";
 import { createModelRuntimeChoiceOwnerFixture } from "./model-runtime-choice.test-support.js";
-import { createPreparedModelRuntimeLease } from "./prepared-model-runtime.plugin-lifetime.js";
+import {
+  createPreparedInboundRegistryLoader,
+  loadPreparedInboundPluginRegistry,
+  prepareWorkspacePluginRegistries,
+} from "./prepared-model-runtime.inbound-registry.js";
+import {
+  createPreparedModelRuntimeLease,
+  retainPreparedPluginRegistry,
+} from "./prepared-model-runtime.plugin-lifetime.js";
+import { PreparedModelRuntimeBuildResources } from "./prepared-model-runtime.resources.js";
 import {
   loadAgentRuntimePluginRegistryHandle,
   withAgentPluginRegistry,
@@ -80,6 +89,36 @@ it("keeps a prepared registry alive after its temporary caller cache retires", a
   } finally {
     await Promise.all([retirePluginCache(callerCache), retirePluginCache(metadataCache)]);
   }
+});
+
+it("keeps a cached inbound hook live when the previous owner releases during acquisition", async () => {
+  const plugin = writePlugin({
+    id: "inbound-handoff",
+    registration: 'api.on("before_prompt_build", async () => ({ prependContext: "live" }));',
+  });
+  const config = pluginConfig(plugin, { enabled: true, hooks: { allowConversationAccess: true } });
+  const workspaceDir = makePluginLoaderTempDir();
+  const input = { config, workspaceDir, agentDir: workspaceDir };
+  const metadata = loadPluginMetadataSnapshot({ config, workspaceDir, allowCurrent: false });
+  const previous = loadPreparedInboundPluginRegistry(input, metadata);
+  const release = retainPreparedPluginRegistry(previous)!;
+  const record = previous.plugins.find(({ id }) => id === plugin.id)!;
+  const instance = getPluginInstance(record)!;
+  await using build = new PreparedModelRuntimeBuildResources(retainPreparedPluginRegistry);
+  const pending = prepareWorkspacePluginRegistries(
+    input,
+    metadata,
+    (registry) => build.retainRegistry(registry),
+    createPreparedInboundRegistryLoader(),
+  );
+  const [{ inboundPluginRegistry }] = await Promise.all([pending, release()]);
+  expect(inboundPluginRegistry?.plugins).toContain(record);
+  const hooks = createHookRunner(inboundPluginRegistry!, { catchErrors: false });
+  await expect(hooks.runBeforePromptBuild({ prompt: "next", messages: [] }, {})).resolves.toEqual({
+    prependContext: "live",
+  });
+  await build[Symbol.asyncDispose]();
+  expect(instance.lifecycle.signal.aborted).toBe(true);
 });
 
 it("does not dispatch hooks from a disabled plugin", async () => {
