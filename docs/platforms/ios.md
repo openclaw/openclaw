@@ -132,6 +132,7 @@ When a Gateway URL or setup code reaches a Cloudflare Access challenge, tap **Co
 
 Chat is the single text-and-voice surface. Selecting a session opens its chat; tap the chat title and choose **Dashboard** to open its dashboard.
 
+- **Side Chat**: on a Gateway that supports session-backed Side Chat, in a saved conversation, tap **… → Side Chat** to ask a separate question with the earlier conversation as context. Tap **Show context** to read it. If the agent is busy, Side chat starts at the last completed reply. Drag the sheet up to expand it or swipe down to return to the original chat. Side chats use normal session permissions and stay in Sessions unless archived. Incognito stays in memory.
 - **Offline outbox**: text sent while disconnected is queued per Gateway (up to 50 messages), sent in order on reconnect, and expires after 48 hours. **Forget** and **Reset Onboarding** clear the outbox and offline cache.
 - **Not sent**: tap it or touch and hold the message for **Try Again**, **Edit**, or **Discard**. If the final attempt is rejected, the text returns to the composer with **Not sent: … Your message is back in the composer.** **May not have sent** means delivery is uncertain; retrying can send a duplicate.
 - **While a reply runs**: Send uses the Gateway's [queue mode](/concepts/queue) and `/steer` works as a slash command. Touch and hold Send for **Steer Now** or **Queue Next**.
@@ -189,14 +190,13 @@ To sign in to a model provider, open the model picker and choose **Sign in** or 
 
 The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
 
-| Sidebar destination | Dashboard path            |
-| ------------------- | ------------------------- |
-| Activity            | `/activity`               |
-| Systems             | `/systems`                |
-| Workboard           | `/workboard`              |
-| Skill Workshop      | `/skills/workshop`        |
-| Instances           | `/settings/devices`       |
-| Dreaming            | `/settings/memory/dreams` |
+| Sidebar destination | Dashboard path      |
+| ------------------- | ------------------- |
+| Activity            | `/activity`         |
+| Systems             | `/systems`          |
+| Workboard           | `/workboard`        |
+| Skill Workshop      | `/skills/workshop`  |
+| Instances           | `/settings/devices` |
 
 If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
 
@@ -208,7 +208,7 @@ A paired node can attach PDF, plain text, Markdown, HTML, CSV, or JSON files to 
 
 ## Voice wake + talk mode
 
-- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Voice Wake sends recognized commands to the active session.
+- Voice Wake and Talk mode are under **Settings → Voice & Talk**; use the inline Talk control in Chat for realtime voice. Each device starts and stops its own Talk, even in a shared conversation. Voice Wake sends recognized commands to the active session.
 - OpenAI realtime Talk uses client-owned WebRTC when `talk.realtime.transport` is `webrtc`; an explicit `gateway-relay` configuration stays Gateway-owned. See [Talk mode](/nodes/talk).
 - Talk-capable iOS nodes advertise the `talk` capability and can declare `talk.ptt.start`, `talk.ptt.stop`, `talk.ptt.cancel`, and `talk.ptt.once`. The Gateway allows these by default for trusted Talk-capable nodes.
 - iOS may suspend background audio; treat voice features as best-effort when the app is not active.

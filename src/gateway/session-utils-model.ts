@@ -21,6 +21,10 @@ import { selectModelCatalogRuntimeEntry } from "../agents/model-catalog-view.js"
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { normalizeCatalogRouteBaseUrl } from "../agents/model-compat-catalog.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
+import {
+  prepareProvisionalModelProfile,
+  resolveModelProfileSelection,
+} from "../agents/model-profile-selection.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   findNormalizedProviderValue,
@@ -73,24 +77,28 @@ type ThinkingProviderPolicySource = NonNullable<
   Parameters<typeof resolveThinkingProfile>[0]["providerPolicySource"]
 >;
 
-function resolveGatewaySessionThinkingLevel(
-  params: Pick<
-    GatewayModelThinkingParams,
-    "provider" | "model" | "modelCatalog" | "providerPolicySource" | "rowContext"
-  >,
-  thinkingProfile: ReturnType<typeof resolveThinkingProfile>,
-  level: NonNullable<ReturnType<typeof normalizeThinkLevel>>,
-) {
-  const catalogEntry = params.modelCatalog
+function selectThinkingCatalogEntry(params: GatewayModelThinkingParams) {
+  if (params.catalogResolver) {
+    return params.catalogResolver({ provider: params.provider, model: params.model });
+  }
+  return params.modelCatalog
     ? (params.rowContext?.findModelCatalogEntry ?? findModelCatalogEntry)(params.modelCatalog, {
         provider: params.provider,
         modelId: params.model,
       })
     : undefined;
+}
+
+function resolveGatewaySessionThinkingLevel(
+  catalogEntry: ReturnType<ThinkingCatalogResolver>,
+  policySource: GatewayModelThinkingParams["providerPolicySource"],
+  thinkingProfile: ReturnType<typeof resolveThinkingProfile>,
+  level: NonNullable<ReturnType<typeof normalizeThinkLevel>>,
+) {
   if (
     !catalogEntry ||
-    (params.providerPolicySource !== undefined &&
-      params.providerPolicySource !== "active-or-bundled" &&
+    (policySource !== undefined &&
+      policySource !== "active-or-bundled" &&
       catalogEntry.reasoning === undefined)
   ) {
     return level;
@@ -117,21 +125,15 @@ type GatewayModelThinkingParams = {
 function resolveGatewayModelThinkingFacts(
   params: GatewayModelThinkingParams,
 ): GatewayModelThinkingFacts {
-  const catalogEntry =
-    params.agentRuntime == null && params.modelCatalog
-      ? (params.rowContext?.findModelCatalogEntry ?? findModelCatalogEntry)(params.modelCatalog, {
-          provider: params.provider,
-          modelId: params.model,
-        })
-      : undefined;
+  const runtimeEntry = params.agentRuntime == null ? selectThinkingCatalogEntry(params) : undefined;
   const agentRuntime =
     params.agentRuntime ??
     resolveEffectiveAgentRuntime({
       cfg: params.cfg,
       provider: params.provider,
       modelId: params.model,
-      modelApi: catalogEntry?.api,
-      modelBaseUrl: catalogEntry?.baseUrl,
+      modelApi: runtimeEntry?.api,
+      modelBaseUrl: runtimeEntry?.baseUrl,
       agentId: params.agentId,
       sessionKey: params.sessionKey,
     });
@@ -146,6 +148,11 @@ function resolveGatewayModelThinkingFacts(
   if (cached) {
     return cached;
   }
+  // The list path already knows the runtime. Do its model lookup only once
+  // per uncached model and keep the selected route for defaults and clamping.
+  const catalogEntry =
+    params.agentRuntime == null ? runtimeEntry : selectThinkingCatalogEntry(params);
+  const catalogResolver = catalogEntry ? () => catalogEntry : params.catalogResolver;
   let thinkingProfile: ReturnType<typeof resolveThinkingProfile>;
   let thinkingDefault: GatewayModelThinkingProfile["thinkingDefault"];
   try {
@@ -153,24 +160,48 @@ function resolveGatewayModelThinkingFacts(
       provider: thinkingPolicyProvider,
       model: params.model,
       catalog: params.modelCatalog,
-      catalogResolver: params.catalogResolver,
+      catalogResolver:
+        thinkingPolicyProvider === params.provider ? catalogResolver : params.catalogResolver,
       agentRuntime,
       configuredReasoning: params.configuredReasoning,
       providerPolicySource: params.providerPolicySource,
     });
     if (thinkingProfile.levels.length > 0) {
+      // A route donor supplies supported levels, but a named default belongs
+      // to the logical provider. Keep automatic catalog reads on the prepared policy.
+      const selection = resolveModelProfileSelection(params.cfg, params.agentId);
+      const profileId = selection?.agent ?? selection?.defaults;
+      const preparedModelProfile =
+        profileId && profileId !== "auto"
+          ? prepareProvisionalModelProfile({
+              config: params.cfg,
+              agentId: params.agentId,
+              provider: params.provider,
+              modelId: params.model,
+              wireModelId: catalogEntry?.id,
+              selectedModel: catalogEntry,
+              modelParams: catalogEntry?.params,
+              runtime: agentRuntime,
+            })
+          : undefined;
       const defaultLevel = resolveThinkingDefaultCore({
+        preparedModelProfile,
         cfg: params.cfg,
         agentId: params.agentId,
         withoutAgentThinkingDefault: params.withoutAgentThinkingDefault,
         provider: params.provider,
         model: params.model,
         catalog: params.modelCatalog,
-        catalogResolver: params.catalogResolver,
+        catalogResolver,
         agentRuntime,
         providerPolicySource: params.providerPolicySource,
       });
-      const resolved = resolveGatewaySessionThinkingLevel(params, thinkingProfile, defaultLevel);
+      const resolved = resolveGatewaySessionThinkingLevel(
+        catalogEntry,
+        params.providerPolicySource,
+        thinkingProfile,
+        defaultLevel,
+      );
       thinkingDefault =
         thinkingProfile.levels.some(({ id }) => id !== "ultra") || resolved === "ultra"
           ? resolved
@@ -265,13 +296,15 @@ export function resolveGatewaySessionThinkingProjectionInternal(
         ? (logicalEntry?.configuredReasoning ?? logicalEntry?.reasoning)
         : undefined,
     modelCatalog: runtimeCatalog,
+    catalogResolver: catalogEntry ? () => catalogEntry : undefined,
     rowContext: params.rowContext,
     providerPolicySource: params.providerPolicySource,
   });
   const storedThinkingLevel = normalizeThinkLevel(params.entry?.thinkingLevel);
   const effectiveThinkingLevel = storedThinkingLevel
     ? resolveGatewaySessionThinkingLevel(
-        { ...params, modelCatalog: runtimeCatalog },
+        catalogEntry,
+        params.providerPolicySource,
         thinkingProfile,
         storedThinkingLevel,
       )

@@ -73,7 +73,7 @@ Deadlines include hydration. The larger maximum requires an explicit workflow
 `timeout_minutes` input; Crabbox does not forward that input, and `--ttl` does
 not extend a Testbox job. Runner classes are requested labels; verify actual
 CPU and RAM before selecting a workload. See the
-[observed runner capacity](https://docs.openclaw.ai/ci/runners#blacksmith-runner-capacity).
+[observed runner capacity](https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md#blacksmith-runner-capacity).
 
 Select with `--blacksmith-workflow .github/workflows/<workflow> --blacksmith-job check`
 on a fresh lease. Small profiles are opt-in qualification candidates, not proof
@@ -257,7 +257,7 @@ for known heavy gates. The standard workflow accepts an explicit
 workflow inputs and `--ttl` does not extend a Testbox job. Do not select a larger
 runner merely for more time. Direct-provider `--class` and `--type` flags do not size Testboxes;
 workflow selection owns the runner. A profile change needs a fresh lease.
-See [runner limits](https://docs.openclaw.ai/ci/runners#testbox-spending-limits) for queue behavior.
+See [runner limits](https://github.com/openclaw/openclaw/blob/main/contributing/ci/runners.md#testbox-spending-limits) for queue behavior.
 
 ## Crabbox repository setup
 
@@ -521,20 +521,28 @@ the exact lease or explicitly reclaim it from the real repository, then retry.
 Changing `HOME` or `XDG_STATE_HOME` cannot establish absence in the old namespace.
 
 A prepared capsule with no admitted consumer can be recovered after its owner
-disappears. An admitted consumer requires a persisted writer-settlement receipt.
+disappears. After an interrupted run on macOS, retry `staging recover <id>`
+after the same Mac restarts. If the receipt identifies that Mac and an earlier
+boot, recovery can establish that the original writers have exited. A missing
+PID during the same boot is insufficient. Recovery still refuses live users
+and requires the original claim checks, retained source and saved diagnostics.
 On Linux, newly recorded runs can use a separate process owner to record closure
 after their entire writer tree exits, even if the wrapper was killed. A live
 writer, an interrupted process owner without recorded closure, and older admitted
 copies without settlement still prevent recovery. Supported recovery still checks
 claims, source, diagnostics, and live users before removing a copy.
 Git configurations that may launch preparation helpers, or additional local Git
-seed preparation, remain held because parent-command completion does not certify
-those helpers. Their ordinary execution is unchanged. Earlier experimental
-receipt versions also remain protected.
+seed preparation, can also leave a writer hold. Parent-command completion cannot
+certify those helpers. The macOS reboot check applies only to interrupted copies
+still marked as admitted. Earlier experimental receipt versions remain protected.
 Explicit recovery can retry pending diagnostic preservation after a destination
 problem is repaired. Artifact or claim failures remain held until resolved.
-Missing or changed saved outputs prevent removal; recovery never recreates a
-vanished original repository to invent a preservation destination.
+If the original checkout is gone or has been replaced, recovery saves the
+diagnostics under `.crabbox/wrapper-artifacts/` in the verified source's common
+Git directory. It leaves the old checkout path alone. If diagnostics were
+previously recorded, the staged files must still match their recorded paths
+and contents before recovery can save another copy. Once removal has started,
+the original saved diagnostics must still verify.
 
 Dirty source requires another retained copy of the exact snapshot. After deliberately retaining
 that snapshot in an independent Git repository and named ref, select it explicitly:
@@ -569,7 +577,7 @@ missing or unconnected objects.
 
 Recovery does not create backup repositories, archives, or permanent refs. A stage's
 own Git objects or bundle do not count as another copy. Live or uncertain owners,
-unrecorded writer settlement, interrupted recovery ownership, substituted metadata,
+unverified writer shutdown, interrupted recovery ownership, substituted metadata,
 other hosts or PID namespaces, and historical unmarked directories remain protected.
 New receipts record platform, stable host identity, boot ID, and PID namespace.
 A different boot on the same host and PID namespace proves the old producer is

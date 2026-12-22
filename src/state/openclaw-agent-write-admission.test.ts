@@ -380,18 +380,30 @@ it.each([false, true])(
   },
 );
 
-it("gives an aged background write a FIFO place before the writer queue empties", async () => {
+it("gives aged background writes and their remaining cleanup a FIFO place before the queue empties", async () => {
   const { options, entered, release, order, hold, record } = makeFixture();
   const held = workerWrite(options, hold);
   await entered.promise;
-  const background = workerWrite(options, record("background"), undefined, undefined, "background");
+  const budget = { deferredMs: 0 };
+  const backgroundTiming = {};
+  const cleanupTiming = {};
+  const background = workerWrite(
+    options,
+    record("background"),
+    backgroundTiming,
+    undefined,
+    budget,
+  );
   const early = workerWrite(options, record("early"));
   try {
     await delay(5_500);
+    const cleanup = workerWrite(options, record("cleanup"), cleanupTiming, undefined, budget);
     const late = workerWrite(options, record("late"));
     release.resolve();
-    await Promise.all([held, early, background, late]);
-    expect(order).toEqual(["early", "background", "late"]);
+    await Promise.all([held, early, background, cleanup, late]);
+    expect(order).toEqual(["early", "background", "cleanup", "late"]);
+    expect(backgroundTiming).toHaveProperty("backgroundDeferralMs", budget.deferredMs);
+    expect(cleanupTiming).not.toHaveProperty("backgroundDeferralMs");
   } finally {
     release.resolve();
     await Promise.allSettled([held, early, background]);

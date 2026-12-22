@@ -19,6 +19,7 @@ it("reports all deferred and failed outcomes after issue details fill up", () =>
     eligibleCount: 0,
     deferredCount: 72,
     failedCount: 1,
+    failuresByStage: { idle: 1 },
     protectedCount: 71,
   });
   expect(progress.result.issues).toHaveLength(64);
@@ -37,10 +38,77 @@ it("keeps the first failures when failures alone fill the report", () => {
     progress.error("limits", new Error("removal failed"), `candidate-${index}`);
   }
 
-  expect(progress.result.failedCount).toBe(70);
+  progress.error("snapshots", new Error("snapshot failed"), "late");
+  expect(progress.result.failedCount).toBe(71);
+  expect(progress.result.failuresByStage).toEqual({ limits: 70, snapshots: 1 });
+  expect(formatWorktreeGcResult(progress.result)).toContain("snapshots (1 failed)");
   expect(progress.result.issues.map((issue) => issue.id)).toEqual(
     Array.from({ length: 64 }, (_, index) => `candidate-${index}`),
   );
+});
+
+it("keeps new failures visible when retained creations fill the report", () => {
+  const progress = new WorktreeGcProgress();
+  progress.error("orphans", new Error("repository missing"), "repository");
+  for (let index = 0; index < 67; index += 1) {
+    progress.error(
+      "orphans",
+      new Error("creation interrupted"),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.protect("idle", "active", "live-owner");
+  progress.error("orphans", new Error("registration changed"), "current");
+  progress.error("snapshots", new Error("snapshot failed"), "snapshot");
+
+  expect(progress.result).toMatchObject({
+    outcome: "partial",
+    issueCount: 71,
+    failedCount: 70,
+    failuresByStage: { orphans: 69, snapshots: 1 },
+    deferredCount: 1,
+    protectedCount: 1,
+  });
+  expect(progress.result.issues.map((issue) => issue.id)).toEqual([
+    "repository",
+    ...Array.from({ length: 61 }, (_, index) => `held-${index}`),
+    "current",
+    "snapshot",
+  ]);
+  expect(formatWorktreeGcResult(progress.result)).toContain("plus 7 more");
+});
+
+it("groups retained creations by cause while keeping each path in the cleanup report", () => {
+  const progress = new WorktreeGcProgress();
+  for (let index = 0; index < 67; index++) {
+    const path = index === 0 ? "/w/owner is active" : `/w/checkout-${index}`;
+    progress.result.retiredCheckoutPaths.push(path);
+    progress.error(
+      "orphans",
+      new Error(`Interrupted worktree creation retained at ${path}`),
+      `held-${index}`,
+      "retained-creation",
+    );
+  }
+  progress.error(
+    "orphans",
+    new Error("Interrupted worktree creation retained at /w/other"),
+    "other",
+  );
+  const before = JSON.stringify(progress.result);
+  const monitor = createWorktreeGcStallMonitor();
+  expect(monitor(progress.result, 0)).toBeUndefined();
+  const warning = monitor(progress.result, 1);
+  expect(warning).toContain(
+    "top reason (63): Interrupted worktree creation awaiting manual recovery",
+  );
+  expect(warning).toContain("based on 64 of 68 issues");
+  expect(warning).toContain("sample: held-0");
+  expect(warning).not.toContain("/w/");
+  expect(JSON.stringify(progress.result)).toBe(before);
+  expect(formatWorktreeGcResult(progress.result)).toContain("preserved checkout: /w/checkout-66");
+  expect(progress.result.issues.at(-1)?.id).toBe("other");
 });
 
 it("warns once when reclamation stops making progress and again after it recovers", () => {

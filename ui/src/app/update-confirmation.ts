@@ -15,6 +15,7 @@ export type UpdateProgress = {
   restartScheduled: boolean;
   live: boolean;
   failure: string | null;
+  failureDetails?: string;
   readError?: string | null;
 };
 
@@ -30,7 +31,7 @@ export function createUpdateProgressWatcher(context: {
       updateRunLive: boolean;
       updateRunning: boolean;
       updateReconciliationPending: boolean;
-      updateStatusBanner: { tone: string; text: string; source?: "read" } | null;
+      updateStatusBanner: { tone: string; text: string; details?: string; source?: "read" } | null;
       updateStatusCheckBanner: { text: string } | null;
     };
     subscribe: (listener: () => void) => () => void;
@@ -47,6 +48,7 @@ export function createUpdateProgressWatcher(context: {
         restartScheduled: update.updateRunRestartScheduled,
         live: update.updateRunLive,
         failure: banner && banner.tone !== "info" && banner.source !== "read" ? banner.text : null,
+        failureDetails: banner?.details,
         readError:
           update.updateStatusCheckBanner?.text ?? (banner?.source === "read" ? banner.text : null),
       });

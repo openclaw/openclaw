@@ -424,8 +424,13 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     !channelTransformSuppressed;
   const noVisibleReplyFallbackAllowed = () => !suppressDelivery && fallbackEligible();
   let queuedSettleResult: Awaited<ReturnType<typeof turnLedger.settleQueued>> = "settled";
-  if (noVisibleReplyFallbackAllowed() || (explicitSilence && queuedFinal)) {
+  if (
+    noVisibleReplyFallbackAllowed() ||
+    turnLedger.resolveTerminalDelivery() === "pending" ||
+    (explicitSilence && queuedFinal)
+  ) {
     queuedSettleResult = await turnLedger.settleQueued(getDispatchAbortSignal());
+    throwIfDispatchOperationAborted();
   }
   if (queuedSettleResult === "settled") {
     channelTransformSuppressed ||=
@@ -553,7 +558,9 @@ export async function finalizeDispatchAndAudit(state: ExecuteDispatchReadyState)
     ...(state.routeState.sessionMetadataChangesForResult
       ? { sessionMetadataChanges: state.routeState.sessionMetadataChangesForResult }
       : {}),
-    ...(getObservedReplyDelivery() ? { observedReplyDelivery: true } : {}),
+    ...(getObservedReplyDelivery() || turnLedger.hasObservedPartialDelivery()
+      ? { observedReplyDelivery: true }
+      : {}),
     ...(acceptedMode ? { deferredToActiveRun: acceptedMode } : {}),
     ...(queuedSettleResult === "settled" &&
     !noVisibleReplyFallbackDelivered &&

@@ -188,14 +188,14 @@ it("rejects a two-row batch instead of committing a mixed permutation when one r
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued2, { sendAttempts: (expectedQueued2.sendAttempts ?? 0) + 1 }),
     ]),
-  ).toBe(true);
+  ).toBe("committed");
 
   expect(
     updateStoredChatComposerQueueItems(host, SESSION_KEY, [
       update(expectedQueued3, { orderKey: expectedQueued2.createdAt }),
       update(expectedQueued2, { orderKey: expectedQueued3.createdAt }),
     ]),
-  ).toBe(false);
+  ).toBe("stale");
   expect(storedOrder(host)).toEqual(order(1, 2, 3));
   expect(storedQueue()[2]!.orderKey).toBe(expectedQueued3.orderKey);
   expect(storedQueue()[1]!.sendAttempts).toBe((expectedQueued2.sendAttempts ?? 0) + 1);

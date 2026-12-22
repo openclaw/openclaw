@@ -36,7 +36,7 @@ Then make the room always-on by disabling mention gating for that room. The room
 
 Two settings silently disable ambient room events even when `unmentionedInbound: "room_event"` is set.
 
-**Mention gating must be off for the room.** `requireMention: true` drops unmentioned messages before routing, so they never become room events. The agent then has no room backlog at all — it only ever sees messages that mentioned it. If the agent reports that it cannot see recent room history, check mention gating before anything else.
+**Mention gating must be off for the room.** With `requireMention: true`, unmentioned messages don't become room events. When someone later mentions the bot on Discord, OpenClaw can still include those messages as [recent channel history](/channels/discord/sessions-and-events#session-and-thread-behavior).
 
 **The agent needs the `message` tool.** Room events use strict visible delivery, so posting requires `message(action=send)`. The `message` tool ships in the `messaging` tool profile; the `minimal` and `coding` profiles do not include it. An agent on `tools.profile: "coding"` will listen to room events and can never speak. Grant it explicitly when the profile omits it:
 
@@ -206,7 +206,7 @@ Room events stay strict even when other group requests use automatic replies. Un
 
 ## History
 
-`messages.groupChat.historyLimit` sets the global group history default (50 when unset; must be a positive integer). Channels can override it with `channels.<channel>.historyLimit`, and some channels also support per-account history limits. Set the channel-level `historyLimit: 0` to disable group history context for that channel.
+`messages.groupChat.historyLimit` sets the global group history default (50 when unset; a non-negative integer). Set it or a channel's `historyLimit` to `0` to disable group history context for that scope. Channels can override the global value with `channels.<channel>.historyLimit`, and some channels also support per-account history limits.
 
 Supported room-event channels keep recent ambient room messages as context. Telegram keeps an always-on rolling per-group window bounded by `historyLimit`; user-request turns select entries after the bot's last recorded reply, while room-event turns receive the full recent window so the model can see its own recent posts. The retired Telegram `includeGroupHistoryContext` mode key is removed by `openclaw doctor --fix`.
 

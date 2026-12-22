@@ -311,6 +311,15 @@ export function buildGatewayCronService(params: {
   const readAgentDatabaseAdmissionRefusal = bindAgentDatabaseAdmissionRefusalReader({ env });
   const cron = new CronService({
     env,
+    retiringOpenClawIdLineage: () =>
+      params.resolveGatewayContext?.()?.openclawIdService?.retiringScheduleLineage(),
+    resumeOpenClawIdSuspension: async () => {
+      const context = params.resolveGatewayContext?.();
+      if (params.resolveGatewayContext && !context) {
+        throw new Error("Gateway scheduler context is unavailable during reset recovery");
+      }
+      await context?.openclawIdService?.resumeResetSuspension();
+    },
     onProvisionedJobsReloaded: async () => {
       await Promise.all([
         reconcileExitWatchers(),
@@ -344,7 +353,7 @@ export function buildGatewayCronService(params: {
       });
       const context = scheduledGatewayContextResolver?.();
       return agentId && sessionKey && context
-        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context })
+        ? await captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "followup" })
         : undefined;
     },
     resolveSessionStoreAgentIds: async () => {
@@ -439,6 +448,7 @@ export function buildGatewayCronService(params: {
         status: "ok" as const,
         notify,
         result: execution.result,
+        checks: execution.checks,
         wake: execution.wake,
         stateChanged: execution.stateChanged,
         ...(execution.stateChanged ? { state: execution.state } : {}),
@@ -530,6 +540,14 @@ export function buildGatewayCronService(params: {
       getChildLogger({ module: "cron", storeKey: storePath }),
       getFileLogLevel(),
     ),
+    stopSuspendedWatcher: async (job) => {
+      if (cron.getJob(job.id)?.openClawIdSuspension) {
+        cancelDisabledExitWatcher(job);
+        if (job.schedule.kind === "stream") {
+          await routeStreamWatcherMutation(job.id, "updated");
+        }
+      }
+    },
     onDefinitionChange: publishCronInventoryChange,
     onEvent: (evt, eventContext) => {
       const jobSnapshot = evt.job ?? cron.getJob(evt.jobId);
@@ -740,6 +758,16 @@ export function buildGatewayCronService(params: {
         "cron-stream: post-commit lifecycle routing failed",
       );
     }
+  };
+  const reauthorize = cron.reauthorizeOpenClawIdJobs.bind(cron);
+  cron.reauthorizeOpenClawIdJobs = async (jobs, assertCurrent) => {
+    const result = await reauthorize(jobs, assertCurrent);
+    for (const { id, enabled } of result.restored) {
+      if (enabled && cron.getJob(id)?.schedule.kind === "stream") {
+        await routeLiveStreamJobLogged(id);
+      }
+    }
+    return result;
   };
   const updateWithWatchers = bindCronStreamUpdate({
     cron,

@@ -12,6 +12,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { AuthorityAccepted, AuthorityRefusal } from "./authority-result.js";
 import type { StoredClaw } from "./claw-store.js";
+import { remoteAccessCounts } from "./remote-access-inventory.js";
 
 export type UnlinkPreview = {
   claw_id: string;
@@ -57,17 +58,11 @@ function linkedRecord(record: StoredClaw | undefined): LinkedRecord | AuthorityR
 }
 
 function preview(record: LinkedRecord): UnlinkPreview {
-  const state = record.authority;
-  const ownerDevices = Object.keys(state.owner_devices).length;
-  const memberDevices = Object.values(state.members).reduce(
-    (count, member) => count + member.peer_keys.length,
-    0,
-  );
-  const nodes = Object.keys(state.nodes).length;
+  const { members, ownerDevices, memberDevices, nodes } = remoteAccessCounts(record.authority);
   return {
     claw_id: record.claw_id,
     hostname: record.hostname,
-    people: Object.keys(state.members).length,
+    people: members,
     devices: ownerDevices + memberDevices + nodes,
     ownerDevices,
     memberDevices,

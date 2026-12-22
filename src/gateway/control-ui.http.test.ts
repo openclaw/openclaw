@@ -46,6 +46,7 @@ import {
 } from "./control-ui.http.test-support.js";
 import { handleControlUiAvatarRequest, handleControlUiHttpRequest } from "./control-ui.js";
 import { ANIMATED_GIF_BYTES, APNG_BYTES } from "./http-image.test-support.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-generation.js";
 import { createAuthRateLimiterSpy, makeMockHttpResponse } from "./test-http-response.js";
 
@@ -376,7 +377,7 @@ it("sets security headers for Control UI responses", async () => {
     `script-src 'self' 'sha256-${createHash("sha256").update(script).digest("base64")}' 'wasm-unsafe-eval'`,
   );
   expect(String(csp)).toContain(
-    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://tweakcn.com",
+    "connect-src 'self' ws: wss: data: blob: https://api.openai.com https://generativelanguage.googleapis.com/v1beta/interactions/ https://tweakcn.com",
   );
   expect(String(csp)).not.toContain("https://*.tweakcn.com");
   expect(String(csp)).not.toContain("script-src 'self' 'unsafe-inline'");
@@ -402,6 +403,25 @@ it("uses effective terminal availability instead of raw restart-pending config",
     terminalEnabled: true,
   });
   expect(parseBootstrapPayload(bootstrap.end).terminalEnabled).toBe(true);
+});
+
+it("offers Control UI browser telemetry only when the OTel trace exporter opts in", async () => {
+  const tmp = await createControlUiRoot();
+  const readTelemetry = async (otel: NonNullable<OpenClawConfig["diagnostics"]>["otel"]) =>
+    parseBootstrapPayload(
+      (
+        await runControlUiRequest(tmp, CONTROL_UI_BOOTSTRAP_CONFIG_PATH, {
+          config: { diagnostics: { otel } },
+        })
+      ).end,
+    ).browserTelemetry;
+
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25 })).toBeUndefined();
+  expect(await readTelemetry({ enabled: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, traces: false, controlUi: true })).toBeUndefined();
+  expect(await readTelemetry({ enabled: true, sampleRate: 0.25, controlUi: true })).toEqual({
+    sampleRate: 0.25,
+  });
 });
 
 it.each([
@@ -942,18 +962,11 @@ it("sets least-privilege route-bound cookies for multiple external plugin tabs",
 it("rejects paired device-token bootstrap when team roles cannot bind a durable person", async () => {
   await withPairedOperatorDeviceToken(async (operatorToken) => {
     vi.spyOn(configIo, "getRuntimeConfig").mockReturnValue({
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: {
-              sessions: { others: "view" },
-              agents: ["guest"],
-              scopes: ["operator.read"],
-            },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        sessions: { others: "view" },
+        agents: ["guest"],
+        scopes: ["operator.read"],
+      }),
     });
     const reply = await runBootstrapConfigRequest({
       auth: sharedAuth,

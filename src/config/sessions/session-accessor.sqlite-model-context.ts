@@ -1,6 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { AgentMessage, SessionTreeEntry } from "@openclaw/agent-core";
-import { sql, type Expression } from "kysely";
+import { sql, type Compilable, type Expression } from "kysely";
 import {
   iterateSessionContextEntries,
   iterateSessionContextMessages,
@@ -37,6 +37,7 @@ import {
   MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
   readCompactedModelContextNavigation,
 } from "./session-accessor.sqlite-model-context-navigation.js";
+import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
 import { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import { getSessionKysely, toDatabaseOptions } from "./session-accessor.sqlite-scope-helpers.js";
 import {
@@ -84,6 +85,8 @@ import {
 } from "./transcript-payload.js";
 import { assertTranscriptNavigationValid } from "./transcript-predicate-fields.js";
 import {
+  isCanonicalSessionTranscriptEntry,
+  parseSessionTranscriptTreeEntry,
   scanSessionTranscriptTree,
   selectSessionTranscriptTreePathNodes,
 } from "./transcript-tree.js";
@@ -109,6 +112,143 @@ export function validateSessionTranscriptContextVersion(
   validateDetachedSessionTranscriptContext(scope, { version });
 }
 
+const MAX_FAST_PREFIX_SUFFIX_ROWS = 64;
+const PREFIX_DISQUALIFYING_TYPES = new Set(["compaction", "reset", "leaf", "branch_summary"]);
+
+function tryValidateLinearActiveSuffix(
+  database: Pick<OpenClawAgentDatabase, "db">,
+  iterateRows: <Row>(query: Compilable<Row>) => IterableIterator<Row>,
+  sessionId: string,
+  headSeq: number,
+  currentRawSeq: number,
+): "valid" | "changed" | "fallback" {
+  const activeDb = getActiveTranscriptKysely(database);
+  const suffixRows = Array.from(
+    iterateRows(
+      activeDb
+        .selectFrom("transcript_events as event")
+        .leftJoin("session_transcript_index_state as state", (join) =>
+          join.onRef("state.session_id", "=", "event.session_id"),
+        )
+        .leftJoin("session_transcript_active_events as active", (join) =>
+          join
+            .onRef("active.session_id", "=", "event.session_id")
+            .onRef("active.event_seq", "=", "event.seq"),
+        )
+        .leftJoin("transcript_event_identities as identity", (join) =>
+          join
+            .onRef("identity.session_id", "=", "event.session_id")
+            .onRef("identity.seq", "=", "event.seq"),
+        )
+        .select((eb) => [
+          "event.seq",
+          transcriptEventModelNavigationSql(database.db, "event").as("navigation_json"),
+          "state.indexed_seq",
+          "state.needs_rebuild",
+          "state.leaf_event_id",
+          "state.active_event_count",
+          "active.active_position",
+          "identity.event_id",
+          "identity.parent_id",
+          eb
+            .selectFrom("session_transcript_active_events as pred")
+            .innerJoin("transcript_event_identities as pred_id", (join) =>
+              join
+                .onRef("pred_id.session_id", "=", "pred.session_id")
+                .onRef("pred_id.seq", "=", "pred.event_seq"),
+            )
+            .select("pred_id.event_id")
+            .where("pred.session_id", "=", sessionId)
+            .where(
+              "pred.active_position",
+              "=",
+              /* kysely-allow-raw: look up the active predecessor immediately before the first suffix row. */
+              sql<number>`"active"."active_position" - 1`,
+            )
+            .where("pred.event_seq", "=", headSeq)
+            .limit(1)
+            .as("pred_event_id"),
+          eb
+            .exists(
+              eb
+                .selectFrom("session_transcript_active_events as extra")
+                .select("extra.active_position")
+                .where("extra.session_id", "=", sessionId)
+                .whereRef("extra.active_position", ">=", "state.active_event_count"),
+            )
+            .as("has_extra_active"),
+        ])
+        .where("event.session_id", "=", sessionId)
+        .where("event.seq", ">", headSeq)
+        .orderBy("event.seq", "asc")
+        .limit(MAX_FAST_PREFIX_SUFFIX_ROWS + 1),
+    ),
+  );
+  if (suffixRows.length === 0) {
+    return "changed";
+  }
+  if (suffixRows.length > MAX_FAST_PREFIX_SUFFIX_ROWS) {
+    return "fallback";
+  }
+  if (suffixRows.at(-1)?.seq !== currentRawSeq) {
+    return "changed";
+  }
+  const suffixParsed: Array<{ seq: number; id: string; parentId: string | null }> = [];
+  const seenIds = new Set<string>();
+  for (const row of suffixRows) {
+    // SAFETY: The codec owns the navigation object; sequence comes from the same row.
+    const entry = JSON.parse(row.navigation_json) as ContextEntry;
+    const parsed = parseSessionTranscriptTreeEntry(entry);
+    if (!parsed) {
+      return "fallback";
+    }
+    if (PREFIX_DISQUALIFYING_TYPES.has(entry.type)) {
+      return "changed";
+    }
+    if (
+      !isCanonicalSessionTranscriptEntry(entry) ||
+      parsed.appendMode === "side" ||
+      parsed.leafId !== parsed.id ||
+      parsed.id === parsed.parentId ||
+      seenIds.has(parsed.id)
+    ) {
+      return "fallback";
+    }
+    if (suffixParsed.length > 0 && parsed.parentId !== suffixParsed.at(-1)!.id) {
+      return "fallback";
+    }
+    seenIds.add(parsed.id);
+    suffixParsed.push({ seq: row.seq, id: parsed.id, parentId: parsed.parentId });
+  }
+  const first = suffixRows[0]!;
+  if (
+    first.needs_rebuild !== 0 ||
+    first.indexed_seq !== currentRawSeq ||
+    first.leaf_event_id !== suffixParsed.at(-1)!.id ||
+    first.active_event_count === null ||
+    first.active_event_count <= suffixParsed.length ||
+    Boolean(first.has_extra_active)
+  ) {
+    return "fallback";
+  }
+  const firstSuffixPos = first.active_event_count - suffixParsed.length;
+  if (first.pred_event_id !== suffixParsed[0]!.parentId) {
+    return "fallback";
+  }
+  for (let i = 0; i < suffixParsed.length; i++) {
+    const row = suffixRows[i]!;
+    const expected = suffixParsed[i]!;
+    if (
+      row.active_position !== firstSuffixPos + i ||
+      row.event_id !== expected.id ||
+      row.parent_id !== expected.parentId
+    ) {
+      return "fallback";
+    }
+  }
+  return "valid";
+}
+
 function validateContextVersion(
   database: Pick<OpenClawAgentDatabase, "db">,
   sessionId: string,
@@ -131,9 +271,22 @@ function validateContextVersion(
   ) {
     throw changed();
   }
+  const iterateRows = <Row>(query: Compilable<Row>) => iterateSqliteQuerySync(database.db, query);
+  const fastResult = tryValidateLinearActiveSuffix(
+    database,
+    iterateRows,
+    sessionId,
+    version.rawSeq,
+    current.rawSeq,
+  );
+  if (fastResult === "valid") {
+    return;
+  }
+  if (fastResult === "changed") {
+    throw changed();
+  }
   const entries = Array.from(
-    iterateSqliteQuerySync(
-      database.db,
+    iterateRows(
       getSessionKysely(database.db)
         .selectFrom("transcript_events")
         .select(["seq", transcriptEventModelNavigationSql(database.db).as("navigation_json")])
@@ -155,9 +308,7 @@ function validateContextVersion(
   const path = selectSessionTranscriptTreePathNodes(tree, tree.leafId);
   if (
     entries.at(-1)?.seq !== current.rawSeq ||
-    suffix.some(({ entry }) =>
-      ["compaction", "reset", "leaf", "branch_summary"].includes(entry.type),
-    ) ||
+    suffix.some(({ entry }) => PREFIX_DISQUALIFYING_TYPES.has(entry.type)) ||
     expected.length !== path.length ||
     expected.some(
       (node, index) => node.id !== path[index]?.id || node.parentId !== path[index]?.parentId,
@@ -322,12 +473,14 @@ export function readSessionTranscriptContextSeed(
 
 function withTranscriptNavigationSnapshot<T>(
   db: OpenClawAgentDatabase["db"],
-  bounded: boolean,
+  sessionId: string | undefined,
   read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
 ): T {
   // A nested read may already be pinned to rows older than the live cache receipts.
   const revision =
-    bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
+    sessionId !== undefined && !db.isTransaction
+      ? readModelContextNavigationRevision(db, sessionId)
+      : undefined;
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });
@@ -342,12 +495,15 @@ function withTranscriptContextSnapshot<T>(
 ): { found: true; value: T } | { found: false } {
   const { through, limits } = selection.kind === "model" ? selection : {};
   const seed = selection.kind === "messages" ? selection.seed : undefined;
+  const compactedReader = !isMainThread && (selection.kind === "messages" || limits !== undefined);
   const resolved = resolveSqliteTranscriptReadScope(scope);
   return withOpenClawAgentDatabaseReadOnly(
     (database) =>
       withTranscriptNavigationSnapshot(
         database.db,
-        limits?.maxEvents !== undefined,
+        limits !== undefined || (compactedReader && !isPostgresSqlConnection(database.db))
+          ? resolved.sessionId
+          : undefined,
         (navigationWriteRevision) => {
           const db = getSessionKysely(database.db);
           const nativeJsonValid = jsonValid(database.db, sql`coalesce(event_json, '{}')`);
@@ -452,15 +608,17 @@ function withTranscriptContextSnapshot<T>(
             ),
             readRows,
             readCompacted:
-              (selection.kind === "messages" || limits !== undefined) &&
+              compactedReader &&
               (!fence || (selection.kind === "model" && !through)) &&
-              (!through || (limits && through.rawSeq === version.rawSeq)) &&
-              !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
-                      throughEntryId: through?.entryId,
+                      prefixToken:
+                        typeof navigationWriteRevision === "string"
+                          ? navigationWriteRevision
+                          : undefined,
+                      through,
                       fence,
                     })
                 : undefined,

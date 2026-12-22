@@ -53,9 +53,9 @@ openclaw tui --local
 - Chat log: user messages, assistant replies, system notices, tool cards.
 - On terminals with hyperlink support, Markdown links open their authored destination, including wrapped links and URL-shaped labels.
 - On terminals with image support, image attachments appear as inline previews in messages and tool output.
-- Status line: connection/run state (connecting, running, streaming, idle, error).
+- Status line: connection/run state (connecting, running, working, idle, error).
 - Footer: agent + session + model + goal state + think/fast/verbose/trace/reasoning + token counts + deliver.
-- Input: text editor with autocomplete.
+- Input: text editor with autocomplete and emoji shortcodes. Type a complete shortcode such as `:heart:` to insert the Unicode emoji on the closing `:`, or type `:` plus at least two characters (such as `:hea`) for suggestions (`Tab` or `Enter` inserts, `Esc` dismisses). Code, URLs, slash commands, `!` shell lines, escaped shortcodes, pasted text, and unknown names stay literal.
 
 ## Mental model: agents + sessions
 
@@ -89,7 +89,7 @@ openclaw tui --local
 - Model picker: list the selected agent's published models and set the session override. Unavailable choices stay visible with their reason. Selecting one shows guidance without changing the session. Choices with unknown availability remain selectable. Gateways predating published catalogs retain their existing selection behavior.
 - Agent picker: choose a different agent.
 - Session picker: shows up to 50 sessions for the current agent updated in the last 7 days. Use `/session <key>` to jump to an older known session.
-- Settings (`/settings`): toggle tool output expansion and thinking visibility. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
+- Settings (`/settings`): toggle tool output expansion, thinking visibility, and emoji shortcodes. Showing or hiding thinking keeps a visible `/btw` answer on screen. This panel does not control delivery.
 
 Esc or Ctrl+C closes a picker. You can dismiss the agent or session picker while its list loads without stopping a running reply. In the session picker, the first press clears a nonempty filter. Press again to close it.
 
@@ -137,6 +137,8 @@ prompt, never in the composer.
 
 - Enter: send message
 - Shift+Enter or Ctrl+J: insert a newline without sending
+- Ctrl+V or Alt+V: paste an image from the clipboard (supports Kitty OSC 5522 clipboard/paste events for terminals like Rex, Ghostty, and Kitty as well as local macOS/Linux/Windows clipboards)
+- Drag-and-drop or bracketed paste of local PNG/JPEG/WebP/GIF file paths attaches them directly to the pending message; Backspace on an empty prompt removes the last attached image, or use `/attach <path>`
 - Esc: collapse an open question prompt, or abort the active run from the composer. When connected to a Gateway, Esc also stops the subagents that run started; if subagents from earlier turns are still running, the chat log says how many, and `/stop` stops them
 - Ctrl+C: clear input and show an exit hint in the chat log (press twice to exit); the active run status stays visible
 - Ctrl+D: exit

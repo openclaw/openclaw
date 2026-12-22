@@ -134,7 +134,7 @@ it.each(flashes)("declines stale or unsupported defaults and honors $modelId pol
     [{ params: { canonicalModelId: "other" } }, "medium"],
     [{ reasoning: false }, "off"],
     [{ reasoning: undefined }, "off"],
-    [{ thinkingLevelMap: { medium: null } }, "adaptive"],
+    [{ thinkingLevelMap: { medium: null } }, "low"],
     [{ compat: { defaultThinkingLevel: "low", thinkingLevels: ["off", "low"] } }, "low"],
   ] as const) {
     const catalogResolver = () => ({ ...model, ...change });

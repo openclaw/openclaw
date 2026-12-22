@@ -141,7 +141,7 @@ export async function processGatewayAllowlist(
     analysisOk,
     segmentAllowlistEntries: allowlistEval.segmentAllowlistEntries,
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const hasAllowlistMiss =
     hostSecurity === "allowlist" &&
@@ -206,11 +206,12 @@ export async function processGatewayAllowlist(
     commandText: params.command,
     strictInlineEval: params.strictInlineEval === true,
     authorizationPlan: allowlistEval.authorizationPlan,
+    uncertainCwd: allowlistEval.uncertainCwd,
     runtimePayload: inlineEvalHit !== null,
   });
   const exactCommandDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
     allowlist: approvals.allowlist,
-    commandText: params.command,
+    commandText: allowlistEval.uncertainCwd ? undefined : params.command,
   });
   const allowlistAuthorizationSatisfied = analysisOk && allowlistEval.allowlistSatisfied;
   const shouldPrepareAllowlistExecution =

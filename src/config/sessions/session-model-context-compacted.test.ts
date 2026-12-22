@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { Worker } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { SYNTHETIC_MISSING_TOOL_RESULT_DETAIL_KEY } from "../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import {
@@ -19,6 +19,7 @@ import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
+  loadTranscriptEventsSync,
   upsertSessionEntryCore,
   waitForSessionTranscriptProjection,
 } from "./session-accessor.js";
@@ -38,10 +39,12 @@ import type {
   CompactedContextWorkerInput,
   CompactedContextWorkerResult,
 } from "./session-model-context-compacted.test-support.js";
+import * as pages from "./session-model-context-pages.js";
 import { MODEL_CONTEXT_PAGE_SIZE } from "./session-model-context-pages.js";
 import { readActiveTranscriptEntryAnchorAsync } from "./session-transcript-anchor-read.js";
+import { reconcileSessionTranscriptIndexInTransaction } from "./session-transcript-index.js";
 import { runWithSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
-import { transcriptEventJsonSql } from "./transcript-payload.js";
+import { createTranscriptEventInserter, transcriptEventJsonSql } from "./transcript-payload.js";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
 const header = { type: "session", version: 3, timestamp, cwd: "/synthetic" };
@@ -121,6 +124,7 @@ const cases = [
   "prefix-rewrite",
   "unscoped-write",
   "snapshot-rewrite",
+  "sibling-rewrite",
   "prior-reset",
   "reset",
   "branch",
@@ -131,6 +135,7 @@ const cases = [
   "excluded-prefix",
   "stale",
   "prefix-model",
+  "legacy-artifact-model",
   ...importedCases,
   "fence",
   "fence-forward",
@@ -144,23 +149,25 @@ const cases = [
 ] as const;
 it.each(cases)("preserves exact model bytes for %s and bounds eligible navigation", (kind) =>
   withOpenClawTestState({ label: `compacted-model-${kind}` }, async (state) => {
-    const scope = {
+    const scopeFor = (sessionId: string) => ({
       agentId: "main",
-      sessionId: kind,
-      sessionKey: `agent:main:${kind}`,
+      sessionId,
+      sessionKey: `agent:main:${sessionId}`,
       storePath: state.statePath("transcript.sqlite"),
-    };
+    });
+    const scope = scopeFor(kind);
+    const rewriteTarget = kind === "sibling-rewrite" ? scopeFor("sibling") : scope;
     let rewritePrefix = false;
     const forward = kind.startsWith("forward-thinking");
     const imported = importedCases.some((scenario) => scenario === kind);
-    const seed = () =>
+    const seed = (target = scope) =>
       importSqliteSessionRowsBatch([
         {
-          ...scope,
-          entry: { sessionId: kind, updatedAt: 1 },
+          ...target,
+          entry: { sessionId: target.sessionId, updatedAt: 1 },
           transcriptMtimeMs: 1,
           readTranscriptEvents(append) {
-            append({ ...header, id: kind });
+            append({ ...header, id: target.sessionId });
             let parentId: string | null = null;
             const add = (id: string, event: Record<string, unknown>) => {
               append({ id, parentId, timestamp, ...event });
@@ -388,6 +395,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 data: { afterEntryId: parentId, resultEntryIds: ["pending-result"] },
               });
             }
+            if (kind === "legacy-artifact-model") {
+              message("legacy-result", {
+                role: "assistant",
+                provider: "openclaw",
+                model: "automation-result",
+                content: [{ type: "text", text: "A completed local task" }],
+                timestamp: 99,
+              });
+            }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
             if (forward) {
               append({
@@ -425,6 +441,9 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         },
       ]);
     await seed();
+    if (kind === "sibling-rewrite") {
+      await seed(rewriteTarget);
+    }
     if (kind === "missing-facts" || kind === "excluded-prefix" || kind === "stale") {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
@@ -453,12 +472,15 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     const requests: CompactedContextWorkerInput["requests"] = omits.map((omit) => ({
       limits: {
         maxBytes: omit ? 24_000 : 100_000,
-        maxEvents: 100,
+        maxEvents: kind === "legacy-artifact-model" ? 2 : 100,
         toolResultOverflow: omit ? "omit" : undefined,
       },
       through: kind === "anchor" ? anchor : undefined,
       admission,
     }));
+    if (kind === "pending" || kind === "excluded-prefix") {
+      requests.push({ mode: "messages" }, { limits: { ...requests[0]!.limits!, maxEvents: 200 } });
+    }
     if (kind === "placed" || kind === "prefix-model" || imported) {
       requests.push({ mode: "messages" });
     }
@@ -468,7 +490,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
         seed: { maxBytes: 65536, tokenBudget: 8000, beforeAdmittedUser: false },
       });
     }
-    if (kind === "unscoped-write" || kind === "snapshot-rewrite") {
+    if (kind === "unscoped-write" || kind === "snapshot-rewrite" || kind === "sibling-rewrite") {
       requests.push(requests[1]!);
     }
     const read = (request: CompactedContextWorkerInput["requests"][number]) =>
@@ -509,7 +531,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       requests.push(request, { ...request, through: undefined });
     }
     const rewritePinnedTranscript = () => {
-      const resolved = resolveSqliteTranscriptScope(scope);
+      const resolved = resolveSqliteTranscriptScope(rewriteTarget);
       runOpenClawAgentWriteTransaction((database) => {
         const { db } = database;
         const latest = executeSqliteQueryTakeFirstSync(
@@ -517,7 +539,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           getSessionKysely(db)
             .selectFrom("transcript_events")
             .select(["seq", transcriptEventJsonSql(db).as("event_json")])
-            .where("session_id", "=", scope.sessionId)
+            .where("session_id", "=", rewriteTarget.sessionId)
             .orderBy("seq", "desc")
             .limit(1),
         );
@@ -586,11 +608,26 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
           expected.push(...requests.slice(index + 1).map(read));
         }
       },
-      kind === "snapshot-rewrite" ? rewritePinnedTranscript : undefined,
+      kind === "snapshot-rewrite" || kind === "sibling-rewrite"
+        ? rewritePinnedTranscript
+        : undefined,
     );
     expect(actual.map((result) => result.json)).toEqual(
       expected.map((context) => JSON.stringify(context)),
     );
+    if (kind === "legacy-artifact-model") {
+      for (const result of actual) {
+        const decoded = JSON.parse(result.json) as { events: Array<{ type: string }> };
+        expect(decoded.events).toContainEqual(
+          expect.objectContaining({
+            type: "model_change",
+            provider: "openai",
+            modelId: "synthetic",
+          }),
+        );
+      }
+      expect(actual[1]!.navigationRows).toBe(0);
+    }
     if (kind === "placed") {
       expect(actual[2]!.navigationRows).toBeLessThan(20);
     }
@@ -598,6 +635,11 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(actual[0]!.navigationRows).toBeLessThan(20);
       expect(actual[1]!.navigationRows).toBeGreaterThan(0);
       expect(actual[1]!.navigationRows).toBeLessThan(20);
+      expect(actual[2]!.navigationRows).toBe(0);
+    }
+    if (kind === "sibling-rewrite") {
+      expect(actual[0]!.navigationRows).toBeGreaterThan(0);
+      expect(actual[1]!.navigationRows).toBe(0);
       expect(actual[2]!.navigationRows).toBe(0);
     }
     if (kind === "snapshot-rewrite") {
@@ -622,6 +664,14 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     if (kind === "pending") {
       expect(actual[0]!.json).toContain("Accepted background result");
       expect(actual[0]!.dependencyChecks).toBe(1);
+      expect(actual[2]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.dependencyChecks).toBe(1);
+      expect(actual[3]!.json).toContain("Accepted background result");
+    }
+    if (kind === "excluded-prefix") {
+      expect(actual[0]!.dependencyChecks).toBeGreaterThan(0);
+      expect(actual[2]!.dependencyChecks).toBe(0);
+      expect(actual[3]!.dependencyChecks).toBe(0);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);
@@ -653,6 +703,218 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
       expect(expected[2]).toMatchObject({ events: expect.not.arrayContaining([appended]) });
       expect(expected[3]).toMatchObject({ events: expect.arrayContaining([appended]) });
       expect(actual[3]!.navigationRows).toBeLessThan(20);
+    }
+  }),
+);
+
+it.each([
+  "checkpoint",
+  "cyclic-ancestor",
+  "page",
+  "before-compaction",
+  "reset",
+  "reuse",
+  "gap",
+  "swapped",
+  "forward",
+  "prefix-forward",
+] as const)("matches the canonical completed-turn read: %s", (kind) =>
+  withOpenClawTestState({ label: `compacted-cache-${kind}` }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "cache-anchor",
+      sessionKey: "agent:main:cache-anchor",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    const cyclic = kind === "cyclic-ancestor";
+    const withMiddle = kind === "gap" || kind === "forward" || kind === "swapped";
+    const history = cyclic ? 1 : kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
+    await importSqliteSessionRowsBatch([
+      {
+        ...scope,
+        entry: { sessionId: scope.sessionId, updatedAt: 1 },
+        transcriptMtimeMs: 1,
+        readTranscriptEvents(append) {
+          append({ ...header, id: scope.sessionId });
+          let parentId: string | null = null;
+          const add = (id: string, event: Record<string, unknown>) => {
+            append({ id, parentId, timestamp, ...event });
+            parentId = id;
+          };
+          if (cyclic) {
+            parentId = "ancestor";
+          }
+          for (let i = 0; i < history; i++) {
+            add(cyclic ? "ancestor" : `old-${i}`, {
+              type: "message",
+              message: { role: "user", content: "Old", timestamp: i },
+            });
+          }
+          add("question", {
+            type: "message",
+            message: { role: "user", content: "Continue", timestamp: 5000 },
+          });
+          if (withMiddle) {
+            add("middle", {
+              type: "message",
+              message: { role: "user", content: "Keep", timestamp: 5000 },
+            });
+          }
+          add("boundary", {
+            type: "compaction",
+            firstKeptEntryId: "question",
+            summary: "Earlier turns",
+            tokensBefore: 10000,
+          });
+          const reply = {
+            type: "message",
+            message: {
+              role: "assistant",
+              provider: "openai",
+              model: "synthetic",
+              content: [{ type: "text", text: "Answer" }],
+              timestamp: 5001,
+            },
+          };
+          add("reply", reply);
+          add("checkpoint", {
+            type: "custom",
+            customType: "openclaw.cache-ttl",
+            data: { timestamp: 5002 },
+          });
+          if (kind === "page" || kind === "prefix-forward") {
+            add("marker", { type: "label", targetId: "reply", label: "saved" });
+            add("next", {
+              type: "message",
+              message: { role: "user", content: "Next", timestamp: 5003 },
+            });
+            add("answer", reply);
+          }
+          if (kind === "reset" || kind === "reuse") {
+            add("reset", { type: "reset", reason: "new", firstKeptEntryId: "reset" });
+            if (kind === "reuse") {
+              add("later", {
+                type: "compaction",
+                firstKeptEntryId: "later",
+                summary: "After reset",
+                tokensBefore: 100,
+              });
+            }
+          }
+        },
+      },
+    ]);
+    if (kind === "reuse") {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          createTranscriptEventInserter(
+            db,
+            scope.sessionId,
+          )({
+            seq: history + 10,
+            createdAt: 5004,
+            eventJson: JSON.stringify({
+              type: "message",
+              id: "reply",
+              parentId: "later",
+              timestamp,
+              message: {
+                role: "assistant",
+                provider: "openai",
+                model: "synthetic",
+                content: [{ type: "text", text: "After reset" }],
+                timestamp: 5004,
+              },
+            }),
+          });
+          reconcileSessionTranscriptIndexInTransaction(db, scope.sessionId);
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+      expect(loadTranscriptEventsSync(scope).slice(-5)).toMatchObject([
+        { id: "reply" },
+        { id: "checkpoint" },
+        { id: "reset" },
+        { id: "later" },
+        { id: "reply" },
+      ]);
+    }
+    const entryId = kind === "before-compaction" ? "question" : "reply";
+    const through = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId });
+    assert(through);
+    const limits = {
+      maxBytes: 8_388_608,
+      maxEvents: 20_000,
+      toolResultOverflow: "omit",
+    } as const;
+    const prefixForward = kind === "prefix-forward";
+    const damaged = withMiddle || prefixForward;
+    if (damaged) {
+      runOpenClawAgentWriteTransaction(
+        ({ db }) => {
+          if (kind === "swapped") {
+            const move = db.prepare(
+              "UPDATE session_transcript_active_events SET active_position=active_position+? WHERE session_id=? AND event_seq=?",
+            );
+            const question = through.rawSeq - 3;
+            const middle = through.rawSeq - 2;
+            move.run(MODEL_CONTEXT_PAGE_SIZE, scope.sessionId, question);
+            move.run(-1, scope.sessionId, middle);
+            move.run(1 - MODEL_CONTEXT_PAGE_SIZE, scope.sessionId, question);
+            return;
+          }
+          db.prepare(
+            "DELETE FROM session_transcript_active_events WHERE session_id=? AND event_seq=?",
+          ).run(scope.sessionId, through.rawSeq - (prefixForward ? 3 : 2));
+          if (kind !== "gap") {
+            db.prepare(
+              "UPDATE session_transcript_active_events SET active_position=active_position-? WHERE session_id=? AND event_seq=?",
+            ).run(prefixForward ? 6 : 3, scope.sessionId, through.rawSeq + (prefixForward ? 3 : 1));
+          }
+        },
+        toDatabaseOptions(resolveSqliteTranscriptScope(scope)),
+      );
+    }
+    using navigation = vi.spyOn(pages, "readModelContextNavigationPages");
+    const canonical = readSessionTranscriptModelContext(scope, through, limits);
+    if (cyclic) {
+      expect(canonical.events).toEqual([{ ...header, id: scope.sessionId }]);
+    }
+    const total = history + (kind === "before-compaction" ? 2 : withMiddle ? 5 : 4);
+    expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
+    expect(navigation.mock.results[0]!.value.rows.size).toBe(total);
+    const request = { through, limits };
+    const requests: CompactedContextWorkerInput["requests"] = [request, request];
+    const expected = [canonical, canonical];
+    if (kind === "page") {
+      const next = await readActiveTranscriptEntryAnchorAsync({ ...scope, entryId: "next" });
+      assert(next);
+      expect(Math.floor(next.rawSeq / MODEL_CONTEXT_PAGE_SIZE)).toBeGreaterThan(
+        Math.floor(through.rawSeq / MODEL_CONTEXT_PAGE_SIZE),
+      );
+      requests.push({ limits });
+    }
+    const actual = await readWorker({ scope, requests }, async (index) => {
+      if (kind === "page" && index === 1) {
+        await appendTranscriptMessage(scope, {
+          eventId: "after",
+          message: { role: "user", content: "Later", timestamp: 5004 },
+        });
+        expected.push(readSessionTranscriptModelContext(scope, undefined, limits));
+      }
+    });
+    expect(actual.map((row) => row.json)).toEqual(expected.map((value) => JSON.stringify(value)));
+    expect(actual[1]!.navigationRows).toBe(0);
+    if (kind === "checkpoint" || kind === "page") {
+      expect(actual[0]!.navigationRows).toBe(3);
+      expect(actual[0]!.dependencyChecks).toBe(0);
+      if (kind === "page") {
+        expect(actual[2]!.navigationRows).toBe(8);
+        expect(expected[2]!.events.at(-1)).toMatchObject({ id: "after" });
+      }
+    } else {
+      const boundaryProbe = damaged || cyclic ? 1 : 0;
+      expect(actual[0]!.navigationRows).toBe(total + boundaryProbe);
     }
   }),
 );
@@ -739,7 +1001,13 @@ it("keeps discarded-prefix projected costs when there is no semantic boundary", 
         },
       ]);
       const request = { limits: { maxBytes: 12127, maxEvents: 10000 } };
-      const [actual] = await readWorker({ scope, requests: [request] });
+      const small = { limits: { ...request.limits, maxEvents: 6 } };
+      const [cold, warm, actual] = await readWorker({ scope, requests: [small, small, request] });
+      expect(cold!.json).toBe(
+        JSON.stringify(readSessionTranscriptModelContext(scope, undefined, small.limits)),
+      );
+      expect(warm!.json).toBe(cold!.json);
+      expect(warm!.navigationRows).toBe(0);
       expect(actual!.json).toBe(
         JSON.stringify(readSessionTranscriptModelContext(scope, undefined, request.limits)),
       );
@@ -841,6 +1109,7 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     const expectedSeed = JSON.stringify(readSessionTranscriptContextSeed(scope, seedRequest));
     const expectedFull = JSON.stringify(readSessionTranscriptModelContext(scope));
     let expectedUpdated: string | undefined;
+    const limits = { maxBytes: 64 * 1024, maxEvents: 32 };
     const [
       unbounded,
       cold,
@@ -853,6 +1122,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
       compacted,
       warm,
       unchanged,
+      bounded,
+      wider,
     ] = await readWorker(
       {
         scope,
@@ -868,6 +1139,8 @@ it("skips compacted history for messages and admitted-key seed reads while prese
           { mode: "messages" },
           { mode: "messages" },
           { mode: "messages", scope: other },
+          { scope: other, limits },
+          { scope: other, limits: { ...limits, maxEvents: 128 } },
         ],
       },
       async (index) => {
@@ -911,6 +1184,13 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(warm!.json).toBe(compacted!.json);
     expect(warm!.rows).toBeLessThan(30);
     expect(unchanged!.json).toBe(otherCold!.json);
+    const expectedModel = JSON.stringify(
+      readSessionTranscriptModelContext(other, undefined, limits),
+    );
+    expect(bounded!.json).toBe(expectedModel);
+    expect(wider!.json).toBe(expectedModel);
+    expect(bounded!.rows).toBeLessThan(30);
+    expect(wider!.rows).toBeLessThan(30);
     expect(cold!.rows).toBeGreaterThan(80);
     expect(otherCold!.rows).toBeGreaterThan(80);
     expect(otherWarm!.rows).toBeLessThan(30);
@@ -922,4 +1202,38 @@ it("skips compacted history for messages and admitted-key seed reads while prese
     expect(seed!.rows).toBeLessThan(30);
     expect(seed!.admittedKeyQueries).toBeGreaterThan(0);
     expect(seed!.unboundedAdmittedKeyQueries).toBe(0);
+  }));
+
+it("keeps the inference source when a delivery mirror displaces the reply from the page", () =>
+  withOpenClawTestState({ label: "mirror-model-source" }, async (state) => {
+    const scope = {
+      agentId: "main",
+      sessionId: "page-model",
+      sessionKey: "agent:main:page-model",
+      storePath: state.statePath("transcript.sqlite"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    const appendReply = (provider: string, model: string, time: number) =>
+      appendTranscriptMessage(scope, {
+        message: { role: "assistant", provider, model, timestamp: time, content: "Reply" },
+      });
+    await appendReply("openai", "model-a", 1);
+    const request = { limits: { maxEvents: 2, maxBytes: 4096 } };
+    const [, appended] = await readWorker(
+      { scope, requests: [request, request] },
+      async (index) => {
+        if (index === 0) {
+          await appendReply("openclaw", "delivery-mirror", 2);
+          await appendTranscriptMessage(scope, {
+            message: { role: "user", content: "Next", timestamp: 3 },
+          });
+        }
+      },
+    );
+    const [cold, repeated] = await readWorker({ scope, requests: [request, request] });
+    expect(cold!.json).toContain('"modelId":"model-a"');
+    expect(repeated!.navigationRows).toBe(0);
+    expect(appended!.navigationRows).toBeLessThanOrEqual(2);
+    expect.soft(appended!.json).toBe(cold!.json);
+    expect(repeated!.json).toBe(cold!.json);
   }));

@@ -169,19 +169,40 @@ export function readSessionCostUsageRollupRowsInDatabase(
   return result;
 }
 
+// Only consult pre-migration file rollups on decode failure. The cache root
+// may have changed, so a range on the current temporary directory is insufficient.
+export function visitLegacyUsageFileRollups(
+  db: EngineConnection,
+  visit: (key: string, updatedAt: number) => void,
+  checkProgress: () => void,
+) {
+  const query = getNodeSqliteKysely<AgentCacheDatabase>(db)
+    .selectFrom("cache_entries")
+    .select(["key", "updated_at"])
+    .where("scope", "=", ROLLUP_SCOPE)
+    .where("value_json", "is not", null);
+  for (const range of [query.where("key", "<", "sqlite:"), query.where("key", ">=", "sqlite;")]) {
+    let scanned = 0;
+    for (const row of iterateSqliteQuerySync(db, range)) {
+      if (scanned++ % 256 === 0) {
+        checkProgress();
+      }
+      visit(row.key, row.updated_at);
+    }
+  }
+}
+
 export type UsageCostRollupPageScope = {
   key?: string;
-  archive?: { prefix: string; currentKey: string };
   after?: string;
-  first?: true;
   include?: (row: Pick<SessionCostUsageRollupRow, "key" | "updatedAt">) => boolean;
 };
 
 export function readSessionCostUsageRollupPageInDatabase(
   db: EngineConnection,
-  { key, after, archive, first, include }: UsageCostRollupPageScope,
+  { key, after, include }: UsageCostRollupPageScope,
 ) {
-  const limit = key !== undefined || first ? 1 : SQLITE_BYTE_PAGE_ROWS;
+  const limit = key !== undefined ? 1 : SQLITE_BYTE_PAGE_ROWS;
   return runSqliteReadSnapshotSync(db, () => {
     let query = getNodeSqliteKysely<AgentCacheDatabase>(db)
       .selectFrom("cache_entries")
@@ -201,12 +222,6 @@ export function readSessionCostUsageRollupPageInDatabase(
     }
     if (after !== undefined) {
       query = query.where("key", ">", after);
-    }
-    if (archive) {
-      query = query
-        .where("key", ">=", archive.prefix)
-        .where("key", "<", archive.prefix.slice(0, -1) + ".")
-        .where("key", "!=", archive.currentKey);
     }
     const identities = executeSqliteQuerySync(db, query).rows;
     const { rows, deferred } = takeSqliteBytePage(

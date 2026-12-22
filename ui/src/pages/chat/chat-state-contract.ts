@@ -48,6 +48,7 @@ export type ChatState = StreamCausalBoundaryState & {
   chatSubmissions?: ApplicationChatSubmissions;
   reconcileApprovalTerminals?: ApplicationOverlays["reconcileApprovalTerminals"];
   hasPendingInitialTurn?: (sessionKey: string) => boolean;
+  hasPendingStoredInitialTurn?: (sessionKey: string) => boolean;
   isRouteSessionPending?: () => boolean;
   connectionEpoch: number;
   mediaPolicyEpoch?: number;

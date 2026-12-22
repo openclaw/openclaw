@@ -17,7 +17,7 @@ import {
   type WorkerWorkspaceManifestEntry,
 } from "../../src/gateway/worker-environments/workspace-manifest.js";
 import { drainGlobalSingletonLifecycleState } from "../../src/shared/global-singleton.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const [temporaryRoot, mode, scope] = process.argv.slice(2);
 assert(temporaryRoot && (mode === "timing" || mode === "allocation"));
@@ -188,8 +188,7 @@ try {
         }
         let allocation: number | undefined;
         if (mode === "allocation") {
-          const { profile } = await inspector.post("HeapProfiler.stopSampling");
-          allocation = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+          allocation = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
           inspector.disconnect();
         }
         for (const stagingRoot of stagingRoots) {

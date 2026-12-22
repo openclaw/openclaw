@@ -4,6 +4,7 @@ import type { ActiveMediaModel } from "../../packages/media-understanding-common
 import {
   applyAttachmentMarkerBudget,
   type AttachmentContextBlock,
+  formatAudioTranscriptForDisplay,
   formatAudioTranscripts,
   formatMediaUnderstandingBody,
   renderMediaAttachmentDisposition,
@@ -176,8 +177,36 @@ export async function applyMediaUnderstanding(params: {
       ctx.MediaUnderstandingDecisions = [...(ctx.MediaUnderstandingDecisions ?? []), ...decisions];
     }
 
+    const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
+    const prepared = ctx.MediaUnderstandingTranscriptText;
+    const preflight = prepared === undefined ? ctx.Transcript?.trim() : undefined;
+    if (audioOutputs.length > 0 || preflight) {
+      const quoted =
+        preflight &&
+        attachments.some(
+          (attachment) =>
+            attachment.alreadyTranscribed &&
+            resolveAttachmentKind(attachment) === "audio" &&
+            media[attachment.index]?.source === "quote",
+        );
+      const current = formatAudioTranscripts(
+        audioOutputs.filter(
+          (output) =>
+            audioAttachmentIndexes.has(output.attachmentIndex) &&
+            media[output.attachmentIndex]?.source !== "quote",
+        ),
+      );
+      ctx.MediaUnderstandingTranscriptText = [
+        prepared,
+        formatAudioTranscriptForDisplay({
+          caption: prepared ? undefined : (ctx.rawText ?? ctx.RawBody ?? ctx.CommandBody),
+          transcript: [quoted ? undefined : preflight, current].filter(Boolean).join("\n\n"),
+        }),
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+    }
     if (outputs.length > 0) {
-      const audioOutputs = outputs.filter((output) => output.kind === "audio.transcription");
       if (audioOutputs.length > 0) {
         const transcript = formatAudioTranscripts(audioOutputs);
         ctx.Transcript = transcript;
@@ -279,9 +308,9 @@ export async function applyMediaUnderstanding(params: {
         return base ? `${base}\n\n${suffix}`.trim() : suffix;
       };
       const agentBody = ctx.agentText ?? ctx.BodyForAgent ?? ctx.Body;
-      if (mediaMarkers.length > 0) {
+      if (mediaMarkers.length > 0 && ctx.MediaUnderstandingTranscriptText === undefined) {
         ctx.MediaUnderstandingTranscriptText = enrich(
-          ctx.MediaUnderstandingTranscriptText ?? agentBody,
+          agentBody,
           applyAttachmentMarkerBudget(fileContext.blocks).join("\n\n"),
         );
       }

@@ -239,6 +239,39 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
       }
     });
 
+    it("preserves the last initialize deadline without replaying the handshake or retaining the response", async () => {
+      let attempts = 0;
+      const transport = new OpenClawStreamableHTTPClientTransport(
+        new URL("http://mcp.invalid/mcp"),
+        {
+          fetch: initializedFetch({
+            onGet: () => new Response(null, { status: 405 }),
+            onInitialize: () =>
+              new Response("private upstream response", {
+                status: 429,
+                headers: { "retry-after": ++attempts === 3 ? "120" : "0" },
+              }),
+          }),
+        },
+      );
+      const client = new Client({ name: "test", version: "1" });
+      try {
+        const before = performance.now();
+        const error: unknown = await client.connect(transport).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        if (!(error instanceof SdkHttpError)) {
+          throw new Error("Expected a typed initialization rate limit");
+        }
+        expect(error.data).toMatchObject({ status: 429, mcpMethod: "initialize" });
+        expect(error.data.retryAfterMs).toBeGreaterThanOrEqual(before + 120_000);
+        expect(error.data.retryAfterMs).toBeLessThanOrEqual(performance.now() + 120_000);
+        expect(JSON.stringify(error)).not.toContain("private upstream response");
+        expect(attempts).toBe(3);
+      } finally {
+        await disposeMcpClient({ client, transport, transportType: "streamable-http" });
+      }
+    });
+
     it.each([401, 403, "network"] as const)(
       "records POST refusal when initialization retry fails with %s",
       async (failure) => {
@@ -941,7 +974,15 @@ describe("OpenClaw MCP HTTP lifecycle adapters", () => {
         });
         const client = new Client({ name: "test", version: "1" });
 
-        await expect(client.connect(transport)).rejects.toThrow("initialize failed");
+        const connecting = client.connect(transport);
+        if (initializeStatus === 429) {
+          await expect(connecting).rejects.toMatchObject({
+            message: "MCP initialization rate limited (HTTP 429)",
+            data: { status: 429, mcpMethod: "initialize" },
+          });
+        } else {
+          await expect(connecting).rejects.toThrow("initialize failed");
+        }
         expect(initializeCount).toBe(1);
         expect(transport.sessionId).toBe("hang-cancel-session");
 

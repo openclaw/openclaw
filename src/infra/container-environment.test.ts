@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 
 let resolveContainerPublishedGatewayPort: typeof import("./container-environment.js").resolveContainerPublishedGatewayPort;
 let isContainerEnvironment: typeof import("./container-environment.js").isContainerEnvironment;
@@ -12,10 +13,7 @@ beforeEach(async () => {
     await import("./container-environment.js"));
 });
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function mockCgroup(contents: string) {
   vi.spyOn(fs, "accessSync").mockImplementation(() => {

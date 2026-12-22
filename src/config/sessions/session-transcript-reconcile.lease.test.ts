@@ -1,7 +1,6 @@
 import { MessageChannel, type Worker, type MessagePort } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { readSqliteDatabaseCleanClose } from "../../infra/sqlite-database-admission.js";
 import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -61,9 +60,7 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
         await seedTranscript(scope, "seed", "lease fixture");
         await waitForSessionTranscriptIndexReconcile(options);
         const seeded = openOpenClawAgentDatabase(options);
-        expect(readSqliteDatabaseCleanClose(seeded.path)).toBe(false);
         await closeOpenClawAgentDatabaseByPathAsync(seeded.path);
-        expect(readSqliteDatabaseCleanClose(seeded.path)).toBe(true);
         const database = openOpenClawAgentDatabase(options);
         markRebuild(database.db);
         const state = openOpenClawStateDatabase();
@@ -170,7 +167,6 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
         expect(String(failure)).not.toContain("cleanup incomplete");
         expect(readLeases()).toEqual(writerLeases);
         await closeOpenClawAgentDatabaseByPathAsync(database.path);
-        expect(readSqliteDatabaseCleanClose(database.path)).toBe(true);
       } finally {
         admissionSpy.mockRestore();
         await Promise.all(workers.map((worker) => worker.terminate()));
@@ -189,7 +185,7 @@ it.each(["startup", "claim-before", "claim-after", "planner-ack"] as const)(
   20_000,
 );
 
-it("revokes the restart seal when the planner itself fails before its read-only open", async () => {
+it("releases the planner lease when the planner itself fails before its read-only open", async () => {
   const stateDir = tempDirs.make("openclaw-reconcile-lease-");
   await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
     setRuntimeConfigSnapshot({});
@@ -199,7 +195,6 @@ it("revokes the restart seal when the planner itself fails before its read-only 
       await waitForSessionTranscriptIndexReconcile(options);
       const seeded = openOpenClawAgentDatabase(options);
       await closeOpenClawAgentDatabaseByPathAsync(seeded.path);
-      expect(readSqliteDatabaseCleanClose(seeded.path)).toBe(true);
       const database = openOpenClawAgentDatabase(options);
       markRebuild(database.db);
       const state = openOpenClawStateDatabase();
@@ -241,7 +236,6 @@ it("revokes the restart seal when the planner itself fails before its read-only 
         ),
       ).toEqual([]);
       await closeOpenClawAgentDatabaseByPathAsync(database.path);
-      expect(readSqliteDatabaseCleanClose(database.path)).toBe(false);
     } finally {
       observer.beforeCreate = undefined;
       observer.onTask = undefined;

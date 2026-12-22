@@ -378,6 +378,7 @@ export function createDiscordDraftPreviewController(params: {
       return Boolean(draftStream.messageId());
     },
     disableBlockStreamingForDraft: draftStream ? true : undefined,
+    canStreamDraft,
     pushToolEvent: progressDraft.pushToolEvent,
     pushItemEvent: progressDraft.pushItemEvent.bind(progressDraft),
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),

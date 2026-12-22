@@ -644,14 +644,21 @@ function deferredUserWindowUpdate(
   now: number,
   options?: CronScheduleMaintenanceOptions,
 ) {
-  const deferred = job.state.admissionDeferred;
   if (
     options?.activeHoursUserTimezone === undefined ||
     job.schedule.kind !== "at" ||
     !job.activeHours ||
-    (job.activeHours.timezone ?? "user") !== "user" ||
-    !deferred
+    (job.activeHours.timezone ?? "user") !== "user"
   ) {
+    return undefined;
+  }
+  const dueAtMs = computeOneShotNextRunAtMs(job, resolveJobLastRunStatus(job));
+  const deferred =
+    job.state.admissionDeferred ??
+    (!isJobEnabled(job) && dueAtMs !== undefined && dueAtMs <= now
+      ? { reason: OUTSIDE_CRON_ACTIVE_HOURS, sinceMs: now, attempts: 0, retryAtMs: now }
+      : undefined);
+  if (!deferred) {
     return undefined;
   }
   const activeHoursEligibleAtMs =
@@ -659,7 +666,7 @@ function deferredUserWindowUpdate(
       ? deferred.activeHoursEligibleAtMs
       : (firstCronActiveTimeInRange(
           job.activeHours,
-          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? now,
+          deferred.activeHoursEligibleAtMs ?? job.state.nextRunAtMs ?? dueAtMs ?? now,
           now,
           options.previousActiveHoursUserTimezone ?? undefined,
         ) ?? now);
@@ -678,7 +685,7 @@ function deferredUserWindowUpdate(
       : deferred.retryAtMs;
   return retryAtMs !== deferred.retryAtMs ||
     activeHoursEligibleAtMs !== deferred.activeHoursEligibleAtMs
-    ? { retryAtMs, activeHoursEligibleAtMs }
+    ? { ...deferred, retryAtMs, activeHoursEligibleAtMs }
     : undefined;
 }
 
@@ -722,10 +729,10 @@ export function recomputeSingleJobForMaintenance(
       return false;
     }
     const deferred = deferredUserWindowUpdate(job, now, opts);
-    if (!deferred || !job.state.admissionDeferred) {
+    if (!deferred) {
       return false;
     }
-    Object.assign(job.state.admissionDeferred, deferred);
+    job.state.admissionDeferred = deferred;
     return true;
   }
   const tick = normalizeJobTickState({ state, job, ownership });
