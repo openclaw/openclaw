@@ -22,7 +22,7 @@ type RequesterFinalAttachment = {
   requesterTurnRunId: string;
   lifecycleGeneration: string;
   expiresAt: number;
-  append: (text: string) => boolean;
+  append: (text: string, hasPendingSiblings?: boolean) => boolean;
   batch?: RequesterFinalAttachmentBatch & { pendingRunIds: Set<string> };
 };
 
@@ -87,7 +87,7 @@ export function registerRequesterFinalAttachment(
     requesterTurnRunId: string;
     lifecycleGeneration: string;
     timeoutMs: number;
-    append: (text: string) => boolean;
+    append: RequesterFinalAttachment["append"];
   },
 ): {
   releaseProvisional: () => void;
@@ -204,14 +204,19 @@ export function finalizeRequesterFinalAttachment(params: {
   for (const runId of params.batchRunIds) {
     attachment.batch.pendingRunIds.delete(runId);
   }
-  if (attachment.batch.pendingRunIds.size === 0) {
+  const hasPendingSiblings = attachment.batch.pendingRunIds.size > 0;
+  if (!hasPendingSiblings) {
     state.byOwner.delete(ownerKey(requesterAgentId, params.requesterSessionKey));
   }
   if (!params.delivered || !params.requesterSessionId || !text) {
     return;
   }
   try {
-    attachment.append(text);
+    if (hasPendingSiblings) {
+      attachment.append(text, true);
+    } else {
+      attachment.append(text);
+    }
   } catch {}
 }
 
