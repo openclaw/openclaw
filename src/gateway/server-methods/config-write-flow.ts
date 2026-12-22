@@ -6,6 +6,7 @@ import {
 import { ErrorCodes, errorShape } from "../../../packages/gateway-protocol/src/index.js";
 import {
   createConfigIO,
+  mutateConfigFile,
   readConfigFileSnapshotForWrite,
   replaceConfigFile,
   resolveConfigSnapshotHash,
@@ -235,6 +236,37 @@ export function shouldAwaitGatewayConfigApplication(params: {
         ),
     }).requiresRestart
   );
+}
+
+export async function commitInstalledWebSearchProvider(params: {
+  context: GatewayRequestContext;
+  expectedConfig: OpenClawConfig;
+  provider: string;
+  assertCurrent: () => void;
+}): Promise<boolean> {
+  const { context, expectedConfig, provider, assertCurrent } = params;
+  const application = createRuntimeConfigWriteApplication(
+    captureGatewayRootWorkAdmissionContinuationScope()?.run,
+  );
+  await mutateConfigFile({
+    afterWrite: { mode: "auto" },
+    writeOptions: attachRuntimeConfigWriteApplication(
+      { assertConfigPathForWrite: assertCurrent },
+      application,
+    ),
+    mutate(draft) {
+      const search = (((draft.tools ??= {}).web ??= {}).search ??= {});
+      if (
+        context.getRuntimeConfig() !== expectedConfig ||
+        search.provider ||
+        search.enabled === false
+      ) {
+        throw new Error("Search settings changed during installation.");
+      }
+      search.provider = provider;
+    },
+  });
+  return application.claimed && (await application.result) === "applied";
 }
 
 export async function commitGatewayConfigWrite(params: {
