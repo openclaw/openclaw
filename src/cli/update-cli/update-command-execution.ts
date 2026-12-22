@@ -8,6 +8,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import type { UpdateStepResult } from "../../infra/update-step-result.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import type { OpenClawSchemaVersions } from "../../state/openclaw-schema-versions.js";
+import {
+  admitNodeOnlyTrialRetirement,
+  retireNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import type { Trial } from "../../update/store.js";
 import { assertReadableGitMetadata } from "./schema-preflight.js";
 import { normalizeTag, readPackageVersion, UpdatePreMutationError } from "./shared.js";
 import { assertWindowsPackageActivationBudget } from "./update-command-activation.js";
@@ -39,12 +44,12 @@ import {
   type OwnedManagedUpdateContext,
 } from "./update-command-managed-context.js";
 import { withMutableUpdateForwardScope } from "./update-command-mutable-signals.js";
-import {
-  activateNodePackage,
-  type NodePackageUpdateParams,
-} from "./update-command-node-package.js";
 import { observeOriginalManagedServiceRuntime } from "./update-command-original-service.js";
-import type { PackageInstallUpdateParams } from "./update-command-package.js";
+import { createPackageUpdateActivationOptions } from "./update-command-package-activation.js";
+import {
+  runPackageInstallUpdate,
+  type PackageInstallUpdateParams,
+} from "./update-command-package.js";
 import { readOriginalUpdateRecovery } from "./update-command-recovery.js";
 import {
   resolveMutableUpdateFailure,
@@ -134,12 +139,71 @@ export async function executeMutableUpdate(
   });
 }
 
+type NodePackageUpdateParams = Extract<
+  MutableUpdateExecutionParams,
+  { updateInstallKind: "package" }
+>;
+
 export async function executeNodePackageUpdate(params: NodePackageUpdateParams) {
   const activation = await createUpdateActivation(params);
-  return activation.run(() => activateNodePackage(params, activation));
+  return activation.run(async () => {
+    const { opts, updateStepTimeoutMs } = params;
+    const { recordPhase, assertCurrent: assertExecutionCurrent } = params.executionGuards;
+    const {
+      stagedPluginAdmission,
+      deferredFamilyPreparation,
+      preflightPlugins,
+      installOptions,
+      validateCandidate,
+    } = activation;
+    let nodeOnlyTrial: Trial | undefined;
+    if (!stagedPluginAdmission && !deferredFamilyPreparation) {
+      await preflightPlugins(params.packageTargetVersion ?? null);
+    }
+    if (!deferredFamilyPreparation) {
+      await activation.inspectService();
+    }
+    if (!stagedPluginAdmission && !deferredFamilyPreparation) {
+      await activation.prepare();
+    }
+    const packageUpdate: PackageInstallUpdateParams = {
+      ...installOptions,
+      requirePackageReplacement: params.managedServiceRoot !== undefined,
+      reapplyLocalOverrides: opts.reapplyLocalOverrides,
+      tag: params.tag,
+      installSpec: params.packageInstallSpec ?? undefined,
+      timeoutMs: updateStepTimeoutMs,
+      workTimeoutMs: params.timeoutMs ?? null,
+      installEnv: params.packageInstallEnv,
+      installTarget: params.packageInstallTarget,
+      validateCandidate,
+      beforeActivate: () =>
+        activation.beforeActivate((env) => {
+          nodeOnlyTrial = admitNodeOnlyTrialRetirement(opts.run?.nodeOnlyTrial, env);
+        }),
+      ...createPackageUpdateActivationOptions({
+        run: opts.run,
+        runtime: params.packageActivationRuntime,
+        assertCurrent: assertExecutionCurrent,
+      }),
+      managedServiceEnv: activation.serviceEnv,
+      async onTransaction(transaction) {
+        await activation.onTransaction(transaction);
+        const trial = nodeOnlyTrial;
+        if (trial) {
+          const env = activation.env;
+          transaction.afterVerifiedCommit = () => retireNodeOnlyPendingTrial(trial, env);
+        }
+      },
+      onPackageRelease: (r) => recordPhase("activating", { origin: { packageRelease: r } }),
+    };
+    return await withMutableUpdateForwardScope(opts, () =>
+      params.stagedPackage
+        ? params.stagedPackage.run(packageUpdate)
+        : runPackageInstallUpdate(packageUpdate),
+    );
+  });
 }
-
-export type UpdateActivation = Awaited<ReturnType<typeof createUpdateActivation>>;
 
 async function createUpdateActivation(params: MutableUpdateExecutionParams) {
   const { opts, updateStepTimeoutMs } = params;
