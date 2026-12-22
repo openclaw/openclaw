@@ -258,6 +258,7 @@ export type LoadedChatSendSession = Extract<
 
 export type PreparedChatSendSession = LoadedChatSendSession & {
   sessionTarget: QualifiedSessionEntryAccessTarget;
+  physicalStorePath: string | undefined;
   releaseSessionStorage?: () => void;
   activeRunScopeKey: string;
   readSource?: CapturedSessionEntryReadSource;
@@ -280,6 +281,8 @@ export async function qualifyChatSendSession(
   return {
     ...loaded,
     sessionTarget: qualified,
+    // The captured source is absent until the agent database exists; the loader still names its path.
+    physicalStorePath: loaded.readSource?.path,
     releaseSessionStorage,
     activeRunScopeKey: qualified.canonicalKey,
     readSource: qualified.readSource,

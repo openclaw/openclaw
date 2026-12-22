@@ -19,7 +19,7 @@ import {
 } from "./tool-policy.js";
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { getGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
-import { githubPublishToolDefinition } from "./tools/github-publish-tool.js";
+import { githubPublishToolDefinition } from "./tools/github-publish-parameters.js";
 
 function hasSelfScopedAutomations(options?: InternalCodingToolsOptions): boolean {
   // Native controllers can retain the admitted caller before projecting its run into options.

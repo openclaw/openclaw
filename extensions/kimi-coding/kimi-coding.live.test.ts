@@ -36,7 +36,9 @@ async function collectDoneMessage(stream: ReturnType<StreamFn>): Promise<Assista
   return doneMessage;
 }
 
-function resolveModel(modelId: "k3" | "k3-256k"): Model<"anthropic-messages"> {
+type LiveModelId = "k3" | "k3-256k" | "k3.2-flash";
+
+function resolveModel(modelId: LiveModelId): Model<"anthropic-messages"> {
   const provider = buildKimiCodingProvider();
   const normalizedModelId = normalizeKimiCodingModelId(modelId);
   const definition = provider.models.find((model) => model.id === normalizedModelId);
@@ -65,7 +67,7 @@ function countContentChars(message: AssistantMessage, type: "text" | "thinking")
 }
 
 async function runReasoningScenario(params: {
-  modelId: "k3" | "k3-256k";
+  modelId: LiveModelId;
   thinkingLevel: "off" | "low" | "adaptive" | "max";
 }): Promise<AssistantMessage> {
   const registered = await registerSingleProviderPlugin(plugin);
@@ -106,6 +108,17 @@ describeLive("Kimi Code K3 reasoning live", () => {
     180_000,
   );
 
+  it.each(["off", "low", "adaptive", "max"] as const)(
+    "k3.2-flash keeps thinking on for %s",
+    async (thinkingLevel) => {
+      const message = await runReasoningScenario({ modelId: "k3.2-flash", thinkingLevel });
+      expect(message.responseModel).toBe("k3.2-flash");
+      expect(countContentChars(message, "thinking")).toBeGreaterThan(0);
+      expect(extractNonEmptyAssistantText(message.content)).toBe("LIVE_OK");
+    },
+    180_000,
+  );
+
   it.each(["low", "adaptive"] as const)(
     "k3 accepts %s reasoning",
     async (thinkingLevel) => {
@@ -116,60 +129,64 @@ describeLive("Kimi Code K3 reasoning live", () => {
     180_000,
   );
 
-  it("preserves reasoning across a K3 tool-result replay", async () => {
-    const registered = await registerSingleProviderPlugin(plugin);
-    const wrapped = registered.wrapStreamFn?.({
-      provider: "kimi",
-      modelId: "k3",
-      thinkingLevel: "max",
-      streamFn: streamSimple,
-    } as never);
-    if (!wrapped) {
-      throw new Error("Missing Kimi stream wrapper");
-    }
+  it.each(["k3", "k3.2-flash"] as const)(
+    "preserves reasoning across a %s tool-result replay",
+    async (modelId) => {
+      const registered = await registerSingleProviderPlugin(plugin);
+      const wrapped = registered.wrapStreamFn?.({
+        provider: "kimi",
+        modelId,
+        thinkingLevel: "max",
+        streamFn: streamSimple,
+      } as never);
+      if (!wrapped) {
+        throw new Error("Missing Kimi stream wrapper");
+      }
 
-    const sourcePath = "src/retry-delay.ts";
-    const source =
-      "export function retryDelayMs(attempt: number): number {\n" +
-      "  return Math.min(250 * 2 ** attempt, 4000);\n" +
-      "}\n";
-    const tool: Tool = {
-      name: "read_file",
-      description: "Read a source file by its relative path.",
-      parameters: Type.Object({ path: Type.String() }, { additionalProperties: false }),
-    };
-    const firstUser = makeUserMessage(
-      `Read ${sourcePath} with read_file and determine what retryDelayMs(3) returns. ` +
-        "Read the implementation before answering, then return only the numeric result.",
-      Date.now(),
-    );
-    const model = resolveModel("k3");
-    const options = { apiKey: process.env.KIMI_API_KEY?.trim() ?? "", maxTokens: 4096 };
-    const first = await collectDoneMessage(
-      wrapped(model, { messages: [firstUser], tools: [tool] }, options),
-    );
-    expect(countContentChars(first, "thinking")).toBeGreaterThan(0);
-    const toolCall = first.content.find((block) => block.type === "toolCall");
-    if (!toolCall || toolCall.type !== "toolCall") {
-      throw new Error(`Kimi K3 did not read the source file: ${first.stopReason}`);
-    }
-    expect(toolCall.name).toBe("read_file");
-    expect(toolCall.arguments).toEqual({ path: sourcePath });
+      const sourcePath = "src/retry-delay.ts";
+      const source =
+        "export function retryDelayMs(attempt: number): number {\n" +
+        "  return Math.min(250 * 2 ** attempt, 4000);\n" +
+        "}\n";
+      const tool: Tool = {
+        name: "read_file",
+        description: "Read a source file by its relative path.",
+        parameters: Type.Object({ path: Type.String() }, { additionalProperties: false }),
+      };
+      const firstUser = makeUserMessage(
+        `Read ${sourcePath} with read_file and determine what retryDelayMs(3) returns. ` +
+          "Read the implementation before answering, then return only the numeric result.",
+        Date.now(),
+      );
+      const model = resolveModel(modelId);
+      const options = { apiKey: process.env.KIMI_API_KEY?.trim() ?? "", maxTokens: 4096 };
+      const first = await collectDoneMessage(
+        wrapped(model, { messages: [firstUser], tools: [tool] }, options),
+      );
+      expect(countContentChars(first, "thinking")).toBeGreaterThan(0);
+      const toolCall = first.content.find((block) => block.type === "toolCall");
+      if (!toolCall || toolCall.type !== "toolCall") {
+        throw new Error(`${modelId} did not read the source file: ${first.stopReason}`);
+      }
+      expect(toolCall.name).toBe("read_file");
+      expect(toolCall.arguments).toEqual({ path: sourcePath });
 
-    const second = await collectDoneMessage(
-      wrapped(
-        model,
-        {
-          messages: [
-            firstUser,
-            first,
-            makeTextToolResult(toolCall.id, toolCall.name, source, false, Date.now()),
-          ],
-          tools: [tool],
-        },
-        options,
-      ),
-    );
-    expect(extractNonEmptyAssistantText(second.content)).toBe("2000");
-  }, 180_000);
+      const second = await collectDoneMessage(
+        wrapped(
+          model,
+          {
+            messages: [
+              firstUser,
+              first,
+              makeTextToolResult(toolCall.id, toolCall.name, source, false, Date.now()),
+            ],
+            tools: [tool],
+          },
+          options,
+        ),
+      );
+      expect(extractNonEmptyAssistantText(second.content)).toBe("2000");
+    },
+    180_000,
+  );
 });

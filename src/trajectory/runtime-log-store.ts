@@ -44,7 +44,10 @@ import {
   RETENTION_MAX_AGE_MS,
   type TrajectoryRuntimeRetentionPolicy,
 } from "./runtime-retention.contract.js";
-import type { SqliteTrajectoryRuntimeAppend } from "./runtime-store.contract.js";
+import type {
+  SqliteTrajectoryRuntimeAppend,
+  TrajectoryRuntimeWindowFacts,
+} from "./runtime-store.contract.js";
 
 const MAX_BATCHES_PER_SWEEP = 128;
 const DELETE_RUN_BATCH_SIZE = 16;
@@ -275,6 +278,13 @@ export async function appendTrajectoryLog(
       throw new Error("Trajectory archive policy changed during append");
     }
   };
+  const readArchive = async () => {
+    const status = await readSource(options);
+    if (status.kind !== "inventory") {
+      throw new Error("Missing archive watermark");
+    }
+    return status;
+  };
   const publish = async (
     log: TrajectoryLog,
     retainedBytes: number,
@@ -302,6 +312,7 @@ export async function appendTrajectoryLog(
     invalidateBudget();
   };
   let prepared: LogRecord[] | undefined;
+  let archive: Awaited<ReturnType<typeof readArchive>> | undefined;
   if (known && !input.discardPrevious) {
     const incoming = input.events.reduce(
       (sum, event) => sum + Buffer.byteLength(event.line) + 1,
@@ -313,6 +324,31 @@ export async function appendTrajectoryLog(
       await appendLogBatch(file, additions, assertCurrent);
       currentBudgetScans.get(database)?.changed.add(input.sessionId);
       return { nextSeq: known.nextSeq + additions.length, retainedBytes: total };
+    }
+    const hold = guard && known.archiveHold;
+    if (hold && hold.limit === limit) {
+      // Only an acknowledgement, a row without a run, or a run outgrowing the limit frees rows.
+      const grown = new Map<string | null, number>();
+      for (const { runId = null, line } of input.events) {
+        const bytes = grown.get(runId) ?? hold.runBytes.get(runId) ?? 0;
+        grown.set(runId, bytes + Buffer.byteLength(line) + 1);
+      }
+      if (!grown.has(null) && [...grown.values()].every((bytes) => bytes <= limit)) {
+        archive = await readArchive();
+        if (archive.acknowledgedThrough === hold.acknowledgedThrough) {
+          const additions = await encode(known.nextSeq);
+          await appendLogBatch(file, additions, assertPolicy);
+          for (const [runId, bytes] of grown) {
+            hold.runBytes.set(runId, bytes);
+          }
+          currentBudgetScans.get(database)?.changed.add(input.sessionId);
+          return {
+            nextSeq: known.nextSeq + additions.length,
+            retainedBytes: total,
+            archiveHold: hold,
+          };
+        }
+      }
     }
     if (
       !guard &&
@@ -353,13 +389,10 @@ export async function appendTrajectoryLog(
     log.records = [];
   }
   log.records.push(...additions);
-  let archive;
   if (guard && log.records.reduce((sum, row) => sum + row.bytes, 0) > limit) {
-    const status = await readSource(options);
-    if (status.kind !== "inventory") {
-      throw new Error("Missing archive watermark");
-    }
-    archive = status;
+    archive ??= await readArchive();
+  } else {
+    archive = undefined;
   }
   const original = log.records;
   roll(log, limit, archive, active);
@@ -384,9 +417,18 @@ export async function appendTrajectoryLog(
     await publish(log, retainedBytes, trimmed, retain);
   }
   currentBudgetScans.get(database)?.changed.add(input.sessionId);
+  let archiveHold: TrajectoryRuntimeWindowFacts["archiveHold"];
+  if (archive?.encoding === "UTF-8" && retainedBytes > limit) {
+    const runBytes = new Map<string | null, number>();
+    for (const row of log.records) {
+      runBytes.set(row.runId, (runBytes.get(row.runId) ?? 0) + row.bytes);
+    }
+    archiveHold = { acknowledgedThrough: archive.acknowledgedThrough, limit, runBytes };
+  }
   return {
     nextSeq: (log.records.at(-1)?.seq ?? -1) + 1,
     retainedBytes,
+    archiveHold,
   };
 }
 

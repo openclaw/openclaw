@@ -41,6 +41,7 @@ import {
   filterSessionEntries,
   addAgentActivity,
   resolveIndexedSessionListProfile,
+  sessionListSearchRowIdentity,
   type SessionEntrySelection,
   type SessionListFilterParams,
   type SessionListFilteredEntries,
@@ -505,6 +506,13 @@ function buildSessionsListResult(
 
 const sentinel = (key: string) => key === "global" || key === "unknown";
 
+// Retained selections outlive the request that creates them. A getter made inside
+// prepareSessionRowSelection would share that call's closure context, and with it the request's
+// prepared options, page and rows.
+function readResidentRowContext(projection: SessionRowProjection) {
+  return () => projection.state.rowContext;
+}
+
 export function prepareSessionRowSelection(
   projection: SessionRowProjection,
   opts: SessionsListParams,
@@ -516,6 +524,7 @@ export function prepareSessionRowSelection(
     candidateSessionIdsOrKeys?: ReadonlySet<string>;
     candidateKeys?: ReadonlySet<string>;
     ignoreSharedPins?: boolean;
+    modelSearchMayMatch?: (search: string) => boolean;
   },
 ) {
   const { cfg, modelCatalog, scope, rowContext: residentContext } = projection.state;
@@ -585,7 +594,7 @@ export function prepareSessionRowSelection(
       cfg,
       selectedScope,
       activeOnly,
-      () => projection.state.rowContext,
+      readResidentRowContext(projection),
     );
     for (const row of rows!) {
       selection.add(selectionRow(row)!);
@@ -639,7 +648,8 @@ export function prepareSessionRowSelection(
         prepared?.metadataPrepared === true,
         (runtimeResolution ??= createSessionRuntimeResolution(cfg)),
       ),
-    modelSearchMayMatch: (search: string) => projection.modelSearchMayMatch(search),
+    modelSearchMayMatch:
+      prepared?.modelSearchMayMatch ?? ((search: string) => projection.modelSearchMayMatch(search)),
   };
 }
 
@@ -687,6 +697,7 @@ export function prepareProjectedSessionList(params: {
   pageOnly?: boolean;
   /** Connection-owned, already prepared group membership. */
   involvingChannelMember?: SessionListFilterParams["involvingChannelMember"];
+  modelSearchMayMatch?: (search: string) => boolean;
 }) {
   const { projection, opts, key: exactKey, context, client, now } = params;
   if (params.searchIdentities && params.searchIdentities.cfg !== projection.state.cfg) {
@@ -718,6 +729,7 @@ export function prepareProjectedSessionList(params: {
     metadataPrepared: params.metadataPrepared,
     ordered: true,
     ignoreSharedPins,
+    modelSearchMayMatch: params.modelSearchMayMatch,
     candidateSessionIdsOrKeys: opts.activeOnly
       ? presentation.workingCandidateSessionIdsOrKeys()
       : undefined,
@@ -928,6 +940,17 @@ export async function listProjectedSessions(params: {
       try {
         diagnostics?.mark("storeLoad");
         const now = Date.now();
+        // One vocabulary decision per term per synchronous pass, shared by the identity check and
+        // every partition walk; a resumed pass asks the projection again.
+        const modelSearchMatches = new Map<string, boolean>();
+        const modelSearchMayMatch = (term: string) => {
+          let match = modelSearchMatches.get(term);
+          if (match === undefined) {
+            match = projection.modelSearchMayMatch(term);
+            modelSearchMatches.set(term, match);
+          }
+          return match;
+        };
         const list = prepareProjectedSessionList({
           projection,
           opts,
@@ -940,6 +963,7 @@ export async function listProjectedSessions(params: {
           metadataPrepared: true,
           pageOnly,
           involvingChannelMember,
+          modelSearchMayMatch,
         });
         const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
@@ -965,6 +989,17 @@ export async function listProjectedSessions(params: {
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
                 prepared.readPartitions !== undefined,
+                // A search whose matches depend only on rows and matched agent names reuses the
+                // cached per-partition selection. Narrowed reads (label, key, candidates) have no
+                // retained partitions and keep the lazy per-row walk.
+                prepared.readPartitions
+                  ? () =>
+                      sessionListSearchRowIdentity(
+                        opts,
+                        searchIdentities?.names,
+                        modelSearchMayMatch,
+                      )
+                  : undefined,
               )
             : select();
         return {

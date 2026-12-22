@@ -133,9 +133,10 @@ it.each<[ProviderModel, ModelInputContent[]]>([
 it.each([
   ["openai-responses", true],
   ["openclaw-openai-responses-transport", true],
-  ["openai-completions", false],
+  ["openai-completions", true],
   ["google-interactions", true],
-  ["google-generative-ai", false],
+  ["google-generative-ai", true],
+  ["anthropic-messages", false],
   ["google-vertex", false],
 ] as const)("projects audio only on admitted %s routes", (api, supported) => {
   const audio = { type: "audio" as const, data: "audio-sentinel", mimeType: "audio/wav" };
