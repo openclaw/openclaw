@@ -267,7 +267,10 @@ function splitWords(input: string): string[] {
     words.push(raw.toLowerCase());
     const hanPairs = readHanPairs(raw);
     if (hanPairs[0] !== raw) {
-      words.push(...hanPairs);
+      // Pushed one by one: a long description has more pairs than a call accepts as arguments.
+      for (const pair of hanPairs) {
+        words.push(pair);
+      }
     }
     const parts = readWordParts(raw);
     if (parts.length >= 2 || hanPairs.length > 0) {

@@ -339,6 +339,7 @@ it.each([
   { encoding: "ASCII", padding: " ", suffix: "" },
   { encoding: "Unicode", padding: " ", suffix: "価格 𐐀 \ud800" },
   { encoding: "Unicode word", padding: "λ", suffix: "" },
+  { encoding: "Chinese", padding: "汉", suffix: "" },
 ])(
   "shares oversized $encoding revisions while their indexes remain live",
   async ({ padding, suffix }) => {
