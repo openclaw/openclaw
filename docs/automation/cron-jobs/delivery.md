@@ -103,6 +103,8 @@ When `delivery.channel` is `"last"` or omitted, a provider-prefixed target such 
 
 When an announcement omits `delivery.accountId`, OpenClaw uses the remembered session account, then the agent's channel binding, then the channel's default account.
 
+Remembered threads require matching channels and accounts; omitted accounts use the channel default.
+
 Moving an announcement to another channel (`openclaw automations edit <id> --announce --channel slack --to channel:<id>`) clears the old account. Use `--account` to pick one. Same-channel edits keep the account. For a stale account, set it explicitly or use `--clear-account`.
 
 On hosts with multiple configured channels, isolated announce jobs created or edited with `automations add|create|edit` must set `--channel <channel-plugin-id>` unless a provider-prefixed `--to` or a preserved session route selects the channel. `--best-effort-deliver` does not choose a channel; with it, a delivery failure does not fail the job.
