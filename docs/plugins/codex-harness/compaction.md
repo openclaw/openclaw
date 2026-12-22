@@ -15,7 +15,7 @@ Codex compacts its own thread, automatically and on `/compact`. OpenClaw keeps a
 
 ### Manual compaction
 
-`/compact` waits for Codex to finish. The budget is `agents.defaults.compaction.timeoutSeconds`. On timeout or cancel, OpenClaw interrupts Codex and keeps the thread busy until Codex confirms. If Codex doesn't confirm, OpenClaw closes that connection; other turns on it fail and can be retried.
+`/compact` waits for Codex to finish, up to `agents.defaults.compaction.timeoutSeconds`. On timeout or cancel, OpenClaw interrupts Codex. If Codex doesn't confirm, OpenClaw closes that connection; other turns on it fail and can be retried.
 
 `/compact` stops with an error when the thread is missing or stale; it never uses another summarizer. It also isn't available with the separate [Sign in with ChatGPT](/providers/openai/setup#sign-in-with-chatgpt) (SIWC) login. Automatic compaction still works there; start a new session if you need a fresh context.
 
