@@ -36,8 +36,19 @@ export async function cleanupGatewayRetiredPluginArtifacts(params: {
     ]);
     assertCurrent();
     const stateDir = paths.resolveStateDir();
+    const warnedScanDirs = new Set<string>();
     const findAbandonedInstalls = () =>
-      listAbandonedPluginInstalls().catch((error: unknown) => {
+      listAbandonedPluginInstalls({
+        onError: (error, directory) => {
+          if (warnedScanDirs.has(directory)) {
+            return;
+          }
+          warnedScanDirs.add(directory);
+          params.log.warn(
+            `failed to look for unfinished plugin installs in ${directory}: ${String(error)}`,
+          );
+        },
+      }).catch((error: unknown) => {
         params.log.warn(`failed to look for unfinished plugin installs: ${String(error)}`);
         return [];
       });
