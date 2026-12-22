@@ -472,6 +472,38 @@ export function createChatPageState(
         state.splitLayout ??
         classicLayout(ownedChatPaneRouteData(context(), props.data)?.sessionKey);
       const next = insertPane(parentLayout, paneId, trimmed, "right");
+      const pending = options.splitRight.pending;
+      if (pending) {
+        const newPaneId = next.activePaneId;
+        const ownsPane = () => {
+          const layout = state.splitLayout;
+          const located = layout && findPane(layout, newPaneId)?.pane;
+          return layout && located?.sessionKey === trimmed ? layout : undefined;
+        };
+        persistLayout(setActivePane(next, paneId));
+        pending({
+          open: (draft) => {
+            const layout = ownsPane();
+            if (!layout) {
+              return;
+            }
+            preparePaneSessionHandoff(context(), newPaneId, trimmed, {
+              draft,
+              focus: true,
+              attachments: [],
+            });
+            persistLayout(setActivePane(layout, newPaneId));
+            updateRoute(trimmed, true);
+          },
+          close: () => {
+            const layout = ownsPane();
+            if (layout) {
+              closeSplitPane(layout, newPaneId);
+            }
+          },
+        });
+        return true;
+      }
       preparePaneSessionHandoff(context(), next.activePaneId, trimmed, {
         draft: options.splitRight.draft,
         focus: true,

@@ -5,10 +5,13 @@ import { shellViewport } from "../../app/shell-viewport.ts";
 import { t } from "../../i18n/index.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
+import { generateUUID } from "../../lib/uuid.ts";
 import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
+import type { PendingSplitPane } from "./chat-pane-shared.ts";
 import { presentMobileSidebarLayout } from "./chat-pane-sidebar-layout.ts";
 import { ChatPaneStateOwner } from "./chat-pane-state-owner.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
@@ -26,6 +29,7 @@ import {
   SIDEBAR_NARROW_BREAKPOINT_PX,
   sidebarMainPanel,
 } from "./sidebar-layout.ts";
+import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
@@ -528,6 +532,9 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       state.client === client &&
       state.sessionKey === parentSessionKey &&
       resolveChatAgentId(state) === agentId;
+    const incognito = isIncognitoSessionKey(parentSessionKey);
+    const key = incognito ? undefined : `agent:${agentId}:dashboard:${generateUUID()}`;
+    const pendingPane = key ? this.openPendingSideChat(key, question) : undefined;
     this.sideForkPending = true;
     try {
       const created = await state.sessions.createResult({
@@ -535,17 +542,38 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
         parentSessionKey,
         fork: true,
         surface: "side-chat",
+        ...(key && pendingPane ? { key } : {}),
         ...(row?.hasActiveRun || state.chatRunId ? { forkFrom: "last-completed" as const } : {}),
-        ...(isIncognitoSessionKey(parentSessionKey) ? { incognito: true } : {}),
+        ...(incognito ? { incognito: true } : {}),
         ...(question ? { message: question } : {}),
       });
+      const rejected = created?.initialRun.status === "rejected" ? created.initialRun : undefined;
+      if (pendingPane) {
+        if (!created) {
+          pendingPane.fail();
+          if (current()) {
+            showToast({
+              severity: "error",
+              message: state.sessionsError ?? t("newSession.createFailed"),
+            });
+          }
+          return false;
+        }
+        if (areUiSessionKeysEquivalent(created.key, pendingPane.key)) {
+          pendingPane.open(rejected ? question : draft, current());
+          if (rejected) {
+            showToast({ severity: "error", message: rejected.error });
+          }
+          return true;
+        }
+        pendingPane.fail();
+      }
       if (!current()) {
         return created?.initialRun.status === "started";
       }
       if (!created) {
         throw new Error(state.sessionsError ?? t("newSession.createFailed"));
       }
-      const rejected = created.initialRun.status === "rejected" ? created.initialRun : undefined;
       const opened = this.onPaneSessionChange(this.paneId, created.key, {
         splitRight: { draft: rejected ? question : draft },
       });
@@ -554,6 +582,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
       }
       return opened !== false || created.initialRun.status === "started";
     } catch (error) {
+      pendingPane?.fail();
       if (current()) {
         showToast({ severity: "error", message: formatUiError(error) });
       }
@@ -561,6 +590,43 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     } finally {
       this.sideForkPending = false;
     }
+  }
+
+  private openPendingSideChat(key: string, question: string) {
+    const submissions = this.context.chatSubmissions;
+    const scope = gatewayPresentationScope(this.context.gateway);
+    const creation = { sessionKey: key, admitted: false };
+    const handle = submissions.beginBackgroundCreate({
+      creation,
+      message: question
+        ? buildLocalUserMessage({ text: question, createdAt: Date.now() }, "available")
+        : null,
+      displayName: t("chat.sidePanel.companion"),
+      canDisplay: () => gatewayPresentationScope(this.context.gateway) === scope,
+    });
+    let pane: PendingSplitPane | undefined;
+    const opened = this.onPaneSessionChange?.(this.paneId, key, {
+      splitRight: { draft: "", pending: (next) => (pane = next) },
+    });
+    if (!opened || !pane) {
+      handle.clear();
+      return undefined;
+    }
+    const settled = pane;
+    return {
+      key,
+      open: (draft: string, focus: boolean) => {
+        creation.admitted = true;
+        if (focus) {
+          settled.open(draft);
+        }
+        handle.clear();
+      },
+      fail: () => {
+        handle.clear();
+        settled.close();
+      },
+    };
   }
 
   protected showSubagents(subagentKey: string | null, focus = false): void {
