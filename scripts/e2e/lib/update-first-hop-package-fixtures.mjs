@@ -341,10 +341,24 @@ export function packFirstHopUpdateFixture(
   outputTarball,
   sequence = 0,
   targetVersion = "",
+  originalMetadataDir = "",
 ) {
   return {
     method: "candidate-same-schema-first-hop-fixture",
     ...packTransformedFixture(candidateTarball, outputTarball, (root, sourceVersion) => {
+      if (originalMetadataDir) {
+        fs.mkdirSync(path.join(originalMetadataDir, "dist"), { recursive: true });
+        for (const file of [
+          "package.json",
+          "dist/build-info.json",
+          PACKED_UPDATE_COMPAT_INVENTORY,
+        ]) {
+          const source = path.join(root, file);
+          if (file !== PACKED_UPDATE_COMPAT_INVENTORY || fs.existsSync(source)) {
+            fs.copyFileSync(source, path.join(originalMetadataDir, file));
+          }
+        }
+      }
       stampFixtureVersion(root, targetVersion || futureFixtureVersion(sourceVersion, sequence));
     }),
   };
@@ -444,7 +458,7 @@ export function packFuturePluginFixture(
 }
 
 function main() {
-  const [mode, packageRoot, outputTarball, sequence] = process.argv.slice(2);
+  const [mode, packageRoot, outputTarball, sequence, originalMetadataDir] = process.argv.slice(2);
   if (mode === "pack-filename" && packageRoot) {
     const entries = resolveNpmJsonEntries(readJson(packageRoot));
     const entry = entries[0];
@@ -483,7 +497,8 @@ function main() {
     return;
   }
   const packers = {
-    "first-hop-tarball": packFirstHopUpdateFixture,
+    "first-hop-tarball": (source, output, fixtureSequence) =>
+      packFirstHopUpdateFixture(source, output, fixtureSequence, "", originalMetadataDir),
     "negative-tarball": packNegativeUpdateFixture,
     "future-tarball": packFutureUpdateFixture,
     "unsupported-admission-tarball": packUnsupportedAdmissionFixture,
