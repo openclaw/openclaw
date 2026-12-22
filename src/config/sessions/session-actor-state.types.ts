@@ -51,7 +51,10 @@ export type SessionActorHotState = {
   hasBoard: boolean;
   participants: SessionParticipantRecord[];
   members: SessionMember[];
-  pendingInputs: SessionPendingInputCustodyRow[];
+  /** In-memory sessions only; stored sessions report `hasUnconsumedInputs`. */
+  pendingInputs?: SessionPendingInputCustodyRow[];
+  /** Any input row without a consumed event, including cancelled and interrupted rows. */
+  hasUnconsumedInputs?: boolean;
   completionKeys: string[];
   transcript: {
     projection?: SessionTranscriptProjectionFacts;

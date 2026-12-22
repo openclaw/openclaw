@@ -199,9 +199,9 @@ smallest static config that matches it.
 | `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs. Omit it to inherit the standard profiles |
 
 Use `claude-stream-json` only when the backend's `result` records carry Claude
-Code's `terminal_reason` semantics. A reply-less `result` with `hook_stopped`,
-`stop_hook_prevented`, `aborted_tools`, `aborted_streaming`, `budget_exhausted`,
-or `max_turns` is reported to the user and is not replayed on a fallback model.
+Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
+`hook_stopped`, `stop_hook_prevented`, `aborted_tools`, `aborted_streaming`,
+`budget_exhausted`, or `max_turns` to the user and does not try a fallback model.
 
 `freshSessionRecovery` depends on the CLI's session contract:
 
@@ -209,8 +209,6 @@ or `max_turns` is reported to the user and is not replayed on a fallback model.
   fresh session when the failure is eligible for recovery.
 - `"invalidated-only"`: replace the session only when it is proven dead
   (`session_expired`). The bundled Anthropic backend uses this.
-
-Recovery retries stay inside the operator-configured `timeoutMs`.
 
 ## Advanced backend hooks
 
@@ -255,8 +253,8 @@ and interpreter or script prefix in `args`.
 
 The older `execute` method, `CliBackendExecute`, and `CliBackendExecuteContext`
 are deprecated and still run; no removal release has been assigned. `executeV2`
-wins when both are present. Paired-node execution and manual compaction use the
-host-managed process path.
+wins when both are present. Paired-node execution and manual compaction do not use
+your transport; OpenClaw runs the CLI process itself.
 
 - **Private context:** optional `promptContext.prependContext` and
   `promptContext.appendContext` are separate from `prompt` and may repeat on
@@ -282,10 +280,9 @@ host-managed process path.
 
 For a bundled or official plugin's bidirectional process, use the shared
 [`createOwnedStdioProcess` owner](/plugins/sdk-overview/infrastructure#owned-stdio-processes)
-with the prepared command, arguments, `argv0`, and `exactEnv: true`. On POSIX,
-`terminateOnHostLoss: true` stops the process tree when the Gateway dies, so an
-unanswered permission hook cannot continue. Await `closeOwnedStdioProcess` before
-releasing the live-session registration.
+with the prepared command, arguments, `argv0`, and `exactEnv: true`. Set
+`terminateOnHostLoss: true` to stop the process tree when the Gateway dies (POSIX).
+Await `closeOwnedStdioProcess` before releasing the live-session registration.
 
 ### Turn controls
 
@@ -326,10 +323,6 @@ declarations, oversized trees, and unknown scripts. Declare it only when that tr
 contains the complete inference implementation. If the backend also ships a
 self-contained native executable, list its basenames in `nativeExecutableNames`.
 
-On Windows, supported JavaScript entrypoints run through the verified Node
-executable from `PATH`. Explicit script paths do not need their suffix in
-`PATHEXT`.
-
 ### Restricting native tools
 
 If a backend is `nativeToolMode: "always-on"` but its side-question argv reliably
@@ -363,8 +356,8 @@ input is the turn's `system/init.tools` list, and tool calls reject until
 initialization supplies it. Codex native code mode projects only `read` and
 `exec`.
 
-Automations saved earlier with empty tool caps stay restricted. Recreate the job
-or edit its tools from an authorized creator turn.
+Automations saved with empty tool caps stay restricted. Recreate the job or edit its
+tools from an authorized creator turn.
 
 ### `parseJsonlEvent`: provider-specific JSONL streams
 
@@ -488,6 +481,8 @@ Put credentials in OpenClaw auth profiles or plugin-owned config. The registered
 command must be on the gateway service's `PATH`; for a different path or argv,
 change or wrap the plugin registration.
 
+<a id="checklist" />
+
 ## Verification
 
 For bundled plugins, add a focused test around the builder and setup
@@ -500,17 +495,7 @@ openclaw plugins inspect acme-cli --runtime --json
 openclaw agent --message "reply exactly: backend ok" --model acme-cli/acme-large
 ```
 
-Prove prompt, image, MCP, and session-resume behavior with the real CLI, not
-static inspection.
-
-## Checklist
-
-<Check>`package.json` has `openclaw.extensions` and built runtime entries for published packages</Check>
-<Check>`openclaw.plugin.json` declares `cliBackends` and intentional `activation.onStartup`</Check>
-<Check>`setup.cliBackends` is present when setup/model discovery should see the backend cold</Check>
-<Check>`api.registerCliBackend(...)` uses the same backend id as the manifest</Check>
-<Check>Session, system prompt, image, and output parser settings match the real CLI contract</Check>
-<Check>Targeted tests and at least one live CLI smoke prove the backend path</Check>
+Also test prompt, image, MCP, and session-resume behavior with the real CLI.
 
 ## Related
 

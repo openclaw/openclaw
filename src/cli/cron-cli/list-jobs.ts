@@ -224,7 +224,9 @@ export async function findCronJobByIdOrName(
   );
   if (!job) {
     const matches = inventory.jobs.filter(
-      (candidate) => normalizeLowercaseStringOrEmpty(candidate.name) === needle,
+      (candidate) =>
+        normalizeLowercaseStringOrEmpty(candidate.name) === needle ||
+        normalizeLowercaseStringOrEmpty(candidate.displayName) === needle,
     );
     if (matches.length > 1) {
       throw createCronAmbiguousNameError(matches);

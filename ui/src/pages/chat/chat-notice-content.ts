@@ -192,7 +192,12 @@ export function customNotice(raw: Record<string, unknown>, text: string, key: un
 
 export function liveNotice(text: string): Notice {
   if (text.includes("Continuing with bounded recent context.")) {
-    return { text: t("chat.systemNotice.recent") };
+    return {
+      label: t("chat.systemNotice.recentLabel"),
+      text: t("chat.systemNotice.recent"),
+      icon: "brain",
+      collapsedBody: true,
+    };
   }
   if (text.startsWith("MCP tools are temporarily unavailable:")) {
     return text.includes("shutdown")

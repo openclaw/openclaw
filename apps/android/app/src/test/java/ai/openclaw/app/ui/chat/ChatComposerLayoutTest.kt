@@ -5,6 +5,7 @@ import ai.openclaw.app.AndroidScreenshotScene
 import ai.openclaw.app.GatewayAgentSummary
 import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.GatewayConnectionHandoff
+import ai.openclaw.app.GatewayControlPage
 import ai.openclaw.app.GatewayModelSummary
 import ai.openclaw.app.GatewayModelUnavailableReason
 import ai.openclaw.app.GatewayTalkSetupIssue
@@ -6576,7 +6577,7 @@ class ChatComposerLayoutTest {
         NodeRuntime::class.java
           .getDeclaredField("_gatewayControlPage")
           .apply { isAccessible = true }
-          .get(runtime) as MutableStateFlow<NodeRuntime.GatewayControlPage?>
+          .get(runtime) as MutableStateFlow<GatewayControlPage?>
       pages.value = checkNotNull(pages.value).copy(connectAuth = { _, _ -> JsonObject(emptyMap()) })
     }
     composeRule.onNode(isDialog()).assertExists()
