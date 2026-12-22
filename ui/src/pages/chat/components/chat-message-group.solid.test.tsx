@@ -978,3 +978,26 @@ it("offers plugin actions only on persisted assistant answers with the owning se
     sessionKey: options.sessionKey,
   });
 });
+
+it("retires the retained answer host when its transcript is hidden", () => {
+  const [presented, setPresented] = createSignal(true);
+  const group = createMessageGroup(
+    { role: "assistant", content: "Earlier", timestamp: 1000, __openclaw: { id: "older" } },
+    "assistant",
+  );
+  const view = mountSolid(() => (
+    <ContentPresentation value={presented}>
+      <MessageGroup group={group} options={{ showReasoning: false, sessionKey: "agent:main:a" }} />
+    </ContentPresentation>
+  ));
+  flush();
+  const slot = view.container.querySelector("openclaw-plugin-contributions");
+  expect(slot).toMatchObject({ presented: true, messageId: "older" });
+  setPresented(false);
+  flush();
+  expect(view.container.querySelector("openclaw-plugin-contributions")).toBe(slot);
+  expect(slot).toMatchObject({ presented: false });
+  setPresented(true);
+  flush();
+  expect(slot).toMatchObject({ presented: true });
+});

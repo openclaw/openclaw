@@ -1,6 +1,6 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { onSettled, Show } from "solid-js";
+import { onSettled, Show, useContext } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
 import { Icon } from "../../../components/solid/icon.tsx";
@@ -13,6 +13,7 @@ import {
 import { normalizeRoleForGrouping } from "../../../lib/chat/message-normalizer.ts";
 import type { ChatDisplayFacts } from "../../../lib/chat/row-display-facts.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
+import { ContentPresentation } from "../../../lib/solid/presentation.ts";
 import { stripThinkingTags } from "../../../lib/strip-thinking-tags.ts";
 import { assistantMessageCanOwnTurnActions } from "../chat-assistant-reply.ts";
 import {
@@ -150,6 +151,7 @@ export function MessageActions(props: {
   actionOwner?: () => HTMLElement | undefined;
   messageKey?: string;
 }) {
+  const presented = useContext(ContentPresentation);
   const elements: MessageActionElements = {};
   onSettled(() => {
     const owner = props.actionOwner?.();
@@ -177,6 +179,7 @@ export function MessageActions(props: {
           <openclaw-plugin-contributions
             class="chat-message-plugins"
             prop:kind="message"
+            prop:presented={presented()}
             prop:sessionKey={props.options.sessionKey!}
             prop:agentId={props.options.agentId}
             prop:messageId={id}
