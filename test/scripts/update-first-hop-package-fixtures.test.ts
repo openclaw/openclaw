@@ -348,6 +348,13 @@ it.skipIf(process.platform === "win32")("routes recorded sources", () => {
   writeFiles(
     bin,
     {
+      tar: `#!/bin/sh
+if [ "$1" = -xOf ] && [ "$2" = "$OPENCLAW_UPDATE_FIRST_HOP_CANDIDATE_PACKAGE_TGZ" ]; then
+  echo "redundant candidate metadata scan" >&2
+  exit 1
+fi
+exec "${execFileSync("sh", ["-c", "command -v tar"], { encoding: "utf8" }).trim()}" "$@"
+`,
       docker: `#!${process.execPath}
 import fs from "node:fs";
 import path from "node:path";

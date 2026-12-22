@@ -76,7 +76,10 @@ node "$FIXTURE_HELPER" first-hop-tarball "$PACKAGE_TGZ" "$FIRST_HOP_TGZ" 0 \
   >"$ARTIFACT_DIR/first-hop-fixture.json"
 node "$FIXTURE_HELPER" future-tarball "$FIRST_HOP_TGZ" "$FIXTURE_ROOT/future.tgz" 1 \
   >"$ARTIFACT_DIR/second-hop-fixture.json"
-ADMISSION_PROTOCOL="$(tar -xOf "$PACKAGE_TGZ" package/package.json | node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).openclaw?.updateAdmissionProtocol ?? ""')"
+mkdir -p "$FIXTURE_ROOT/packages/original"
+tar -xzf "$PACKAGE_TGZ" -C "$FIXTURE_ROOT/packages/original"
+original_package="$FIXTURE_ROOT/packages/original/package"
+ADMISSION_PROTOCOL="$(node -pe 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).openclaw?.updateAdmissionProtocol ?? ""' <"$original_package/package.json")"
 if [ "$ADMISSION_PROTOCOL" = "1" ] && [ "$SCENARIO" != "missing-load-path" ]; then
   node "$FIXTURE_HELPER" unsupported-admission-tarball "$FIXTURE_ROOT/future.tgz" \
     "$FIXTURE_ROOT/unsupported-admission.tgz" 2 >"$ARTIFACT_DIR/unsupported-admission-fixture.json"
@@ -85,9 +88,6 @@ docker_e2e_package_mount_args "$FIRST_HOP_TGZ" /tmp/openclaw-update-first-hop-ca
 if [ "$ADMISSION_PROTOCOL" = "1" ] && [ "$SCENARIO" != "missing-load-path" ]; then
   DOCKER_E2E_PACKAGE_ARGS+=(-v "$FIXTURE_ROOT/unsupported-admission.tgz:/tmp/openclaw-update-first-hop-unsupported-admission.tgz:ro")
 fi
-
-mkdir -p "$FIXTURE_ROOT/packages/original"
-tar -xzf "$PACKAGE_TGZ" -C "$FIXTURE_ROOT/packages/original"
 
 docker_e2e_build_or_reuse \
   "$IMAGE_NAME" \
@@ -100,7 +100,7 @@ docker_e2e_build_or_reuse \
 SOURCE_VERSIONS=("")
 if [ "$SCENARIO" != "missing-load-path" ] && [ -z "$SOURCE_PACKAGE" ]; then
   SOURCE_VERSIONS=()
-  node "$FIXTURE_HELPER" sources "$FIXTURE_ROOT/packages/original/package" \
+  node "$FIXTURE_HELPER" sources "$original_package" \
     "$SOURCE_VERSION_FILTER" >"$FIXTURE_ROOT/source-versions.txt"
   while IFS= read -r version; do
     SOURCE_VERSIONS+=("$version")
@@ -123,7 +123,7 @@ for version in "${SOURCE_VERSIONS[@]}"; do
         node "$FIXTURE_HELPER" pack-filename "$lane_artifact_dir/source-pack.json"
       )"
     fi
-    node "$FIXTURE_HELPER" source "$FIXTURE_ROOT/packages/original/package" \
+    node "$FIXTURE_HELPER" source "$original_package" \
       "$source_package" "$version" >"$lane_artifact_dir/source.json"
     source_plan="$(node -e '
       const source = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
@@ -145,7 +145,7 @@ for version in "${SOURCE_VERSIONS[@]}"; do
         shasum -a 256 "$FIXTURE_ROOT/unsupported-admission.tgz"
       fi
       printf '\nsource_build_info=' && tar -xOf "$source_package" package/dist/build-info.json
-      printf '\noriginal_candidate_build_info=' && tar -xOf "$PACKAGE_TGZ" package/dist/build-info.json
+      printf '\noriginal_candidate_build_info=' && cat "$original_package/dist/build-info.json"
       printf '\ncandidate_build_info=' && tar -xOf "$FIRST_HOP_TGZ" package/dist/build-info.json
       printf '\nfuture_build_info=' && tar -xOf "$FIXTURE_ROOT/future.tgz" package/dist/build-info.json
     } >"$lane_artifact_dir/inputs.txt"
