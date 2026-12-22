@@ -1,4 +1,5 @@
 // Stop managed Gateway services before deleting broader state.
+import path from "node:path";
 import { cancel, confirm, isCancel } from "@clack/prompts";
 import { selectStyled } from "../../packages/terminal-core/src/prompt-select-styled.js";
 import {
@@ -7,6 +8,10 @@ import {
 } from "../../packages/terminal-core/src/prompt-style.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { resolveConfigPath } from "../config/config.js";
+import { readPackageName } from "../infra/package-json.js";
+import { packageReleaseGlobalRoot } from "../infra/package-release-slot-path.js";
+import { isOpenClawOwnedPackagePrefix } from "../infra/package-release-slot.js";
+import { lstatIfExists, realpathOrResolve } from "../infra/path-existence.js";
 import type { RuntimeEnv } from "../runtime.js";
 import { resolveCleanupPlanForDryRun, resolveCleanupPlanForRemoval } from "./cleanup-plan.js";
 import { stopGatewayForCleanup } from "./cleanup-service.js";
@@ -25,6 +30,24 @@ type ResetOptions = {
   nonInteractive?: boolean;
   dryRun?: boolean;
 };
+
+async function resolveCliInstallation(stateDir: string): Promise<string[]> {
+  const root = await realpathOrResolve(stateDir);
+  const launcher = path.join(root, "bin", "openclaw");
+  const tools = path.join(root, "tools");
+  const node = path.join(tools, "node");
+  const prefix = await realpathOrResolve(node);
+  if (
+    path.dirname(prefix) !== tools ||
+    !isOpenClawOwnedPackagePrefix(prefix, root) ||
+    !(await lstatIfExists(launcher))?.isFile() ||
+    (await readPackageName(path.join(packageReleaseGlobalRoot(prefix), "openclaw"))) !== "openclaw"
+  ) {
+    return [];
+  }
+  // The removal walk preserves link entries, not their targets.
+  return [launcher, node, prefix];
+}
 
 export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const interactive = !opts.nonInteractive;
@@ -124,7 +147,10 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   }
 
   if (scope === "full") {
-    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, { dryRun });
+    const stateRemoved = await removeStateAndLinkedPaths(cleanupPlan, runtime, {
+      dryRun,
+      preservePaths: await resolveCliInstallation(cleanupPlan.stateDir),
+    });
     const workspaceFailures = await removeWorkspaceDirs(cleanupPlan.workspaceDirs, runtime, {
       dryRun,
       removeStateRows: !stateRemoved,

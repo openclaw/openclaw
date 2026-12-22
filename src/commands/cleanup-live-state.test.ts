@@ -156,6 +156,37 @@ function runCleanup(
     : resetCommand(runtime, { ...options, scope: "full" });
 }
 
+it.skipIf(process.platform === "win32").each([
+  ["openclaw", false, true],
+  ["foreign", false, false],
+  ["openclaw", true, false],
+] as const)(
+  "handles private Node package %s during cleanup (uninstall=%s, keep=%s)",
+  async (name, uninstall, keep) => {
+    const state = await makeState();
+    const runtime = "tools/node-v24.24.0";
+    const pkg = `${runtime}/lib/node_modules/openclaw`;
+    const launcher = await state.writeText("bin/openclaw", "launcher");
+    const node = await state.writeText(`${runtime}/bin/node`, "node");
+    await state.writeJson(`${pkg}/package.json`, { name });
+    const entry = await state.writeText(`${pkg}/dist/entry.js`, "cli");
+    const link = state.statePath("tools/node");
+    await fs.symlink(state.statePath(runtime), link);
+    const other = await state.writeText("tools/other", "remove");
+    await runCleanup(uninstall, quietRuntime());
+    await expect(fs.stat(other)).rejects.toMatchObject({ code: "ENOENT" });
+    if (keep) {
+      expect(await fs.readFile(launcher, "utf8")).toBe("launcher");
+      expect(await fs.readFile(path.join(link, "bin/node"), "utf8")).toBe("node");
+      expect(await fs.readFile(entry, "utf8")).toBe("cli");
+    } else {
+      for (const file of [launcher, link, node, entry]) {
+        await expect(fs.lstat(file)).rejects.toMatchObject({ code: "ENOENT" });
+      }
+    }
+  },
+);
+
 async function readFiles(paths: readonly string[]): Promise<Buffer[]> {
   return Promise.all(paths.map((filePath) => fs.readFile(filePath)));
 }
