@@ -360,6 +360,11 @@ type AfterTurnRuntimeContextAttempt = Pick<
   | "config"
   | "skillsSnapshot"
   | "toolsAllow"
+  | "disableTools"
+  | "conversationToolPolicy"
+  | "runtimePluginToolGrant"
+  | "scheduledToolPolicy"
+  | "senderIsOwner"
   | "senderId"
   | "provider"
   | "modelId"
@@ -422,6 +427,11 @@ export function buildAfterTurnRuntimeContext(params: {
         modelSelectionLocked: params.attempt.modelSelectionLocked,
         config: params.attempt.config,
         toolsAllow: params.attempt.toolsAllow,
+        disableTools: params.attempt.disableTools,
+        conversationToolPolicy: params.attempt.conversationToolPolicy,
+        runtimePluginToolGrant: params.attempt.runtimePluginToolGrant,
+        scheduledToolPolicy: params.attempt.scheduledToolPolicy,
+        senderIsOwner: params.attempt.senderIsOwner,
         skillsSnapshot: params.attempt.skillsSnapshot,
         senderId: params.attempt.senderId,
         provider: params.attempt.provider,

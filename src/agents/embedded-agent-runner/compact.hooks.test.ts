@@ -102,6 +102,10 @@ import {
   mockPendingNativeCompaction,
 } from "./compact.hooks.pending.test-support.js";
 import { registerCompactionSafeguardTests } from "./compact.hooks.safeguard.test-support.js";
+import {
+  registerScheduledPolicyTest,
+  compactionTool,
+} from "./compact.scheduled-policy.test-support.js";
 import { createModelAliasMetadata } from "./model-alias-metadata.test-support.js";
 import { abortEmbeddedAgentRun, isEmbeddedAgentRunHandleActive } from "./runs.js";
 import {
@@ -306,17 +310,6 @@ function mockNativeCompactionSuccess() {
     compacted: true,
     result: { summary: "harness", firstKeptEntryId: "entry-1", tokensBefore: 100 },
   });
-}
-
-function compactionTool<T extends object>(name: string, fields: T) {
-  return {
-    name,
-    label: name,
-    description: name,
-    parameters: { type: "object", properties: {} },
-    execute: vi.fn(),
-    ...fields,
-  };
 }
 
 function mockDelegatingEngine(
@@ -877,6 +870,7 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     },
   );
 
+  registerScheduledPolicyTest(compactWorkspace);
   it("keeps manifest-profiled plugin tools executable during compaction", async () => {
     const toolName = "profiled_plugin_tool";
     const metadataSnapshot = {

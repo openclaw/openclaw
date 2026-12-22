@@ -328,9 +328,15 @@ export function buildEmbeddedCompactionRuntimeContext(
     agentDir: params.agentDir,
     config: params.config,
     toolOverrides: afterTurn ? undefined : params.toolOverrides,
+    // Recovery and after-turn builds must reapply the originating tool policy.
+    // Scheduled work can have a different creator and delivery account.
     toolsAllow: params.toolsAllow,
+    disableTools: params.disableTools,
+    conversationToolPolicy: params.conversationToolPolicy,
+    runtimePluginToolGrant: params.runtimePluginToolGrant,
+    scheduledToolPolicy: params.scheduledToolPolicy,
+    senderIsOwner: params.senderIsOwner,
     skillsSnapshot: params.skillsSnapshot,
-    senderIsOwner: profile === "full" ? params.senderIsOwner : undefined,
     senderId: params.senderId ?? undefined,
     provider: resolved.provider,
     model: resolved.model,

@@ -717,11 +717,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
     })),
   }));
 
-  // mock-isolation: Compaction hooks use fixture tools without consulting the active channel registry.
-  vi.doMock("../channel-tools.js", () => ({
-    resolveChannelMessageToolHints: vi.fn(() => undefined),
-  }));
-
   mockCompactHooksTools(createOpenClawCodingToolsMock);
 
   vi.doMock("./replay-history.js", () => ({
@@ -852,16 +847,6 @@ export async function loadCompactHooksHarness(options: { durableSession?: boolea
   vi.doMock("../../config/channel-capabilities.js", () => ({
     resolveChannelCapabilities: vi.fn(() => undefined),
   }));
-
-  vi.doMock("../../utils/message-channel.js", async () => {
-    const actual = await vi.importActual<typeof import("../../utils/message-channel.js")>(
-      "../../utils/message-channel.js",
-    );
-    return {
-      ...actual,
-      normalizeMessageChannel: vi.fn(() => undefined),
-    };
-  });
 
   vi.doMock("../embedded-agent-helpers/turns.js", async () => {
     const actual = await vi.importActual<typeof import("../embedded-agent-helpers/turns.js")>(

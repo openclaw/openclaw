@@ -20,6 +20,7 @@ import {
   resolveEmbeddedCompactionThinkingLevel,
   resolveEmbeddedCompactionTarget,
 } from "./compaction-runtime-context.js";
+import { buildAfterTurnRuntimeContext } from "./run/attempt-prompt-helpers.js";
 import { buildContextEngineCompactionSessionTarget } from "./run/session-bootstrap.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
@@ -188,6 +189,44 @@ describe("compaction runtime context", () => {
       provider: "openai",
       model: "gpt-5.4",
     });
+  });
+
+  it("keeps scheduled and conversation restrictions through after-turn and recovery preparation", () => {
+    const policy = {
+      disableTools: true,
+      scheduledToolPolicy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: "agent:main:whatsapp:group:team",
+        ownerAccountId: "creator",
+      },
+      agentAccountId: "delivery",
+      conversationToolPolicy: { deny: ["sessions_history"] },
+      senderIsOwner: false,
+      runtimePluginToolGrant: { pluginId: "fixture", toolNames: ["fixture_read"] },
+    } satisfies Partial<ContextInput>;
+    const sessionKey = "agent:main:cron:job:run:session";
+    const afterTurn = buildAfterTurnRuntimeContext({
+      workspaceDir: "workspace",
+      agentDir: "agent",
+      activeAgentId: "main",
+      attempt: {
+        ...policy,
+        sessionId: "session",
+        sessionKey,
+        provider: "fixture",
+        modelId: "chat",
+      },
+    });
+    expect(afterTurn).toMatchObject(policy);
+    for (const profile of ["full", "recovery"] as const) {
+      expect(
+        buildEmbeddedCompactionRuntimeContext(
+          { ...policy, sessionKey, workspaceDir: "workspace" },
+          profile,
+        ),
+      ).toMatchObject(policy);
+    }
   });
 
   it("normalizes nullable routing fields", () => {
