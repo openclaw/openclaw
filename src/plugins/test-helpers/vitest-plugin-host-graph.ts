@@ -33,7 +33,7 @@ function listPluginSourceFiles(dir: string): string[] {
  * test's. A bundled root outside `<repo>/extensions` has no built peer, so the Gateway runs
  * the plugin's checkout source. The plugin's own `node_modules` and the repo's stay reachable.
  */
-function stageBundledPluginSourceRoot(pluginId: string): string {
+export function stageBundledPluginSourceRoot(pluginId: string): string {
   const staged = stagedBundledRoots.get(pluginId);
   if (staged) {
     return staged;

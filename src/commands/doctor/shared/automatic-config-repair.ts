@@ -43,6 +43,19 @@ type AutomaticConfigRepairPlan = {
   writeConfig: OpenClawConfig;
 };
 
+const voiceCallIds = ["voice-call", "@openclaw/voice-call"];
+
+function needsCoreRepair(snapshot: ConfigFileSnapshot): boolean {
+  return (
+    !snapshot.valid ||
+    findLegacyConfigRuleIssues(
+      snapshot.sourceConfig,
+      LEGACY_TALK_VOICE_CALL_INHERITANCE.legacyRules ?? [],
+      snapshot.parsed,
+    ).length > 0
+  );
+}
+
 export function canPlanAutomaticConfigRepair(
   snapshot: ConfigFileSnapshot,
   pendingStateMigration = false,
@@ -55,14 +68,9 @@ export function canPlanAutomaticConfigRepair(
     ) &&
     (snapshot.includedPaths?.length ?? 0) === 0 &&
     !containsConfigIncludeDirective(snapshot.parsed) &&
-    // Voice Call remains valid telephony config after its runtime Talk inheritance retires.
     (pendingStateMigration ||
-      !snapshot.valid ||
-      findLegacyConfigRuleIssues(
-        snapshot.sourceConfig,
-        LEGACY_TALK_VOICE_CALL_INHERITANCE.legacyRules ?? [],
-        snapshot.parsed,
-      ).length > 0)
+      needsCoreRepair(snapshot) ||
+      voiceCallIds.some((id) => snapshot.sourceConfig.plugins?.entries?.[id]?.config))
   );
 }
 
@@ -114,6 +122,22 @@ async function planConfigRepair(
     await withPluginContracts(() =>
       preparePluginDoctorContractModules({ config: migrationSource, surfaces: ["configRepair"] }),
     );
+  }
+  // Valid Voice Call configs can still contain retired speaker fields. Never admit a
+  // write for review-only, unavailable or deferred plugin contracts.
+  if (!additionalMigration?.pendingStateMigration && !needsCoreRepair(snapshot)) {
+    const repairable =
+      pluginContracts &&
+      withPluginContracts(() =>
+        findDoctorLegacyConfigIssues(migrationSource, snapshot.parsed).some(
+          (issue) =>
+            !issue.reviewOnly &&
+            voiceCallIds.some((id) => issue.path === `plugins.entries.${id}.config`),
+        ),
+      );
+    if (!repairable) {
+      return null;
+    }
   }
   const migration = withPluginContracts(() =>
     applyLegacyDoctorMigrations(migrationSource, {

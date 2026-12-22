@@ -34,13 +34,56 @@ function hasLegacyTtsEnabled(value: unknown): boolean {
   return typeof getRecord(value)?.enabled === "boolean";
 }
 
-function hasLegacyTtsSpeakerSelection(value: unknown): boolean {
+function hasSpeakerAlias(config: Record<string, unknown>) {
+  return ["voice", "voiceName", "voiceId"].some((key) => Object.hasOwn(config, key));
+}
+
+function hasLegacyTtsSpeakerSelection(
+  value: unknown,
+  review?: ReadonlySet<Record<string, unknown>>,
+): boolean {
   for (const [config] of visitLegacyTtsSpeakerConfigs(value, "")) {
-    if (["voice", "voiceName", "voiceId"].some((key) => Object.hasOwn(config, key))) {
+    if (!review?.has(config) && hasSpeakerAlias(config)) {
       return true;
     }
   }
   return false;
+}
+
+function layeredGlobalSpeakers(raw: Record<string, unknown>) {
+  const review = new Set<Record<string, unknown>>();
+  const globals = getRecord(getRecord(raw.tts)?.providers);
+  const entries = getRecord(getRecord(raw.plugins)?.entries);
+  if (!globals || !entries) {
+    return review;
+  }
+  const layered = new Set<string>();
+  const providerKey = (key: string) =>
+    isLegacyEdgeProviderId(key) ? "microsoft" : key.trim().toLowerCase();
+  for (const id of ["voice-call", "@openclaw/voice-call"]) {
+    const config = getRecord(getRecord(entries[id])?.config);
+    for (const scope of [config, ...Object.values(getRecord(config?.numbers) ?? {})]) {
+      const local = getRecord(getRecord(scope)?.tts);
+      for (const [key, override] of Object.entries(getRecord(local?.providers) ?? {})) {
+        const record = getRecord(override);
+        if (
+          record &&
+          (hasSpeakerAlias(record) ||
+            Object.hasOwn(record, "speakerVoice") ||
+            Object.hasOwn(record, "speakerVoiceId"))
+        ) {
+          layered.add(providerKey(key));
+        }
+      }
+    }
+  }
+  for (const [key, value] of Object.entries(globals)) {
+    const config = getRecord(value);
+    if (config && hasSpeakerAlias(config) && layered.has(providerKey(key))) {
+      review.add(config);
+    }
+  }
+  return review;
 }
 
 type LegacyTtsMatcher = (value: unknown) => boolean;
@@ -278,18 +321,38 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_TTS: LegacyConfigMigrationSpec[] =
   },
   {
     id: "tts.speaker-selection-keys",
-    legacyRules: ttsLocationRules(hasLegacyTtsSpeakerSelection, {
-      tts: 'tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-      agents:
-        'agents.entries.*.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-      channels:
-        'supported channel TTS speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-      plugins:
-        'plugins.entries.voice-call.config.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
-    }),
+    legacyRules: [
+      {
+        path: ["tts"],
+        match: (value, raw) => hasLegacyTtsSpeakerSelection(value, layeredGlobalSpeakers(raw)),
+        message:
+          'tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
+      },
+      {
+        path: ["tts"],
+        match: (_value, raw) => layeredGlobalSpeakers(raw).size > 0,
+        reviewOnly: true,
+        message:
+          "Compare global and Voice Call speakers together before renaming layered fields. Check streaming and native playback.",
+      },
+      ...ttsLocationRules(hasLegacyTtsSpeakerSelection, {
+        agents:
+          'agents.entries.*.tts speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
+        channels:
+          'supported channel TTS speaker selection fields voice/voiceName/voiceId are legacy; use speakerVoice or speakerVoiceId. Run "openclaw doctor --fix".',
+      }),
+    ],
     apply: (raw, changes) => {
-      for (const [tts, pathLabel] of visitKnownTtsConfigLocations(raw)) {
+      const review = layeredGlobalSpeakers(raw);
+      for (const [tts, pathLabel] of visitKnownTtsConfigLocations({
+        tts: raw.tts,
+        agents: raw.agents,
+        channels: raw.channels,
+      })) {
         for (const [config, path] of visitLegacyTtsSpeakerConfigs(tts, pathLabel)) {
+          if (review.has(config)) {
+            continue;
+          }
           for (const [legacyKey, canonicalKey] of [
             ["voice", "speakerVoice"],
             ["voiceName", "speakerVoice"],
