@@ -57,12 +57,8 @@ Slack’s [inbound debounce](/concepts/messages#inbound-debouncing) still combin
 
 For runtime-specific timing and dependency behavior, see [Steering queue](/concepts/queue-steering). For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 
-After a graceful restart, a marked running root session receives one ordinary
-resume input. Accepted, unconsumed user inputs follow in FIFO order under their
-recorded senders' current authority. Their durable rows also retain custody after
-a crash, without needing a shutdown marker. New messages use the normal steering
-and queue rules while the resumed run works; there is no special
-recovery-predecessor admission wait. Explicit Stop and `interrupt` remain terminal.
+After graceful restart, a marked running root session gets one ordinary resume input. Accepted unconsumed user inputs follow in order under their senders' current authority. Durable rows survive crashes without shutdown markers. New messages follow normal steering and queue rules without waiting for recovery. Stop and `interrupt` remain terminal. People and automation follow-ups need not wait for older command results, delivered individually.
+
 See [Restart recovery](/gateway/restart-recovery#automatic-resume).
 
 Queued Gateway input retains its authenticated requester. Each new execution resolves current applicable policy. Collecting messages requires compatible operator sources and tool permissions.
