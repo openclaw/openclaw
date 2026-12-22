@@ -29,7 +29,13 @@ import {
   resetGatewayWorkAdmission,
 } from "../../process/gateway-work-admission.js";
 import { markReplyOperationUserReplyAccepted } from "../../sessions/reply-operation-accepted-reply.js";
+import { trackSteeredRecording } from "../../sessions/reply-operation-steered-input.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import {
+  createSqliteTranscriptTarget,
+  readTranscriptMessages,
+} from "../../sessions/user-turn-transcript.test-support.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { WorkerNodeLostError } from "../../worker/worker-node-loss.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
@@ -144,6 +150,28 @@ it.each([
         data: expect.objectContaining({ phase: "error", error: expected }),
       }),
     ]);
+  },
+);
+
+it.each([
+  ["internal_system", "session_state", false, "", true],
+  ["internal_system", "session_state", true, GENERIC_RUN_FAILURE_TEXT, undefined],
+  ["inter_session", "subagent_settle", false, "", undefined],
+] as const)(
+  "reports an optional %s %s failure (delivered: %s)",
+  async (kind, sourceTool, delivered, text, suppressed) => {
+    state.runEmbeddedAgentMock.mockRejectedValueOnce(new Error("Backend unavailable"));
+    const { runId, outcome } = await runRawTurn({
+      followupRun: createFollowupRun({
+        inputProvenance: { kind, sourceTool },
+        terminalReplyExpectation: "optional",
+      }),
+      resolveVisibleReplyDelivery: async () => delivered,
+    });
+    expect(outcome).toMatchObject({ kind: "rejected", payload: { text, isError: true } });
+    const terminals = terminalEvents(runId);
+    expect(terminals).toMatchObject([{ data: { phase: "error" } }]);
+    expect(terminals[0]?.data.suppressErrorNotice).toBe(suppressed);
   },
 );
 
@@ -530,6 +558,66 @@ it.each([
       replyOperation.complete();
       failMock.mockRestore();
     }
+  },
+);
+
+it.each([
+  { reason: "user", steered: false, confirmed: false },
+  { reason: "user", steered: false, confirmed: true },
+  { reason: "user", steered: true, confirmed: false },
+  { reason: "user", steered: true, confirmed: true },
+  { reason: "restart", steered: false, confirmed: false },
+  { reason: "restart", steered: true, confirmed: false },
+  { reason: "restart", steered: false, confirmed: true },
+])(
+  "settles a stopped recording without losing the clip ($reason, steered: $steered, confirmed: $confirmed)",
+  async ({ reason, steered, confirmed }) => {
+    await withOpenClawTestState({ label: "recording-stop" }, async ({ workspaceDir }) => {
+      const transcript = createSqliteTranscriptTarget({ dir: workspaceDir });
+      const media = [{ url: "media://inbound/clip.wav", nativeAudio: true as const }];
+      const recorder = createUserTurnTranscriptRecorder({
+        target: transcript,
+        message: {
+          role: "user",
+          content: "",
+          timestamp: 1,
+          idempotencyKey: "recording:stop",
+          __openclaw: { media, chatSendRuntime: { recordingRevision: "selected" } },
+        },
+      });
+      await recorder.persistApproved();
+      const replyOperation = runningOperation("main", transcript.sessionId);
+      state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+        if (steered) {
+          trackSteeredRecording(replyOperation, recorder);
+        }
+        if (confirmed) {
+          recorder.markSentToProvider?.();
+        }
+        if (reason === "restart") {
+          replyOperation.abortForRestart();
+        } else {
+          replyOperation.abortByUser();
+        }
+        return { payloads: [], meta: { aborted: true } };
+      });
+      try {
+        const { outcome } = await runRawTurn({
+          replyOperation,
+          opts: steered ? {} : { userTurnTranscriptRecorder: recorder },
+        });
+        expect(outcome).toMatchObject({ kind: "aborted", reason });
+        expect(replyOperation.result).toEqual({
+          kind: "aborted",
+          code: reason === "restart" ? "aborted_for_restart" : "aborted_by_user",
+        });
+        const messages = await readTranscriptMessages(transcript);
+        expect(messages).toMatchObject([{ role: "user", __openclaw: { media } }]);
+        expect(messages[0]?.excludeFromContext).toBe(confirmed ? undefined : true);
+      } finally {
+        replyOperation.complete();
+      }
+    });
   },
 );
 

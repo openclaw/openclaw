@@ -35,10 +35,12 @@ import {
 import { PeopleControl } from "./session-activity-people.tsx";
 import { SessionLinkView } from "./session-activity-row.tsx";
 import {
+  ACTIVITY_TIME_FILTERS,
   activityRowIdentity,
   defaultTimeFilter,
   projectSessionActivity,
   type SessionActivityFilters,
+  timeFilterDays,
 } from "./session-activity.ts";
 
 registerEnglishCatalog(registerActivityEnglish);
@@ -394,7 +396,14 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
         </For>
       ) : props.recentPending ? undefined : (
         <section class="activity-feed__empty" role="status">
-          {t("activityFeed.noSessions")}
+          {props.filters.query.trim() || props.filters.personId
+            ? t("activityFeed.noSessions")
+            : t(
+                props.filters.time === ACTIVITY_TIME_FILTERS.at(-1)
+                  ? "activityFeed.noSessionsInLongestPeriod"
+                  : "activityFeed.noSessionsInPeriod",
+                { days: String(timeFilterDays(props.filters.time)) },
+              )}
         </section>
       )}
       <Show when={props.recentPending}>{renderActivityLoading()}</Show>

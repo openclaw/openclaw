@@ -5,7 +5,12 @@ import type { ApplicationConfigCapability } from "../../app/config.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
 import type { ApplicationOverlays } from "../../app/overlays-types.ts";
 import type { AuthenticatedUser } from "../../app/user-profile.ts";
-import type { ChatAttachment, ChatQueueItem, ChatReplyTarget } from "../../lib/chat/chat-types.ts";
+import type {
+  ChatAttachment,
+  ChatGuardianNotice,
+  ChatQueueItem,
+  ChatReplyTarget,
+} from "../../lib/chat/chat-types.ts";
 import type { SessionCapability, SessionMessageSubscription } from "../../lib/sessions/index.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatPendingInputView } from "./chat-pending-inputs.types.ts";
@@ -71,6 +76,8 @@ export type ChatState = StreamCausalBoundaryState & {
   chatRunLifecycleGeneration?: number;
   chatRunUsageById?: Map<string, RunOutputUsage>;
   providerPolicyNotice?: ProviderPolicyNotice | null;
+  guardianNotices?: ChatGuardianNotice[];
+  pendingHistoryNotice?: ChatGuardianNotice | null;
   chatStream: string | null;
   chatStreamStartedAt: number | null;
   chatReasoning?: ChatReasoning | null;

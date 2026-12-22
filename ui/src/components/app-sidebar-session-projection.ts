@@ -11,16 +11,23 @@ import {
   type SidebarSessionSection,
   type SidebarSessionsGrouping,
 } from "../lib/sessions/grouping.ts";
-import { areUiSessionKeysEquivalent, normalizeAgentId } from "../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  normalizeAgentId,
+  normalizeDefaultMainSessionAliasForUi,
+} from "../lib/sessions/session-key.ts";
 import type { ControlUiRegistration } from "../plugins/control-ui-capability.ts";
 import { SidebarChildExpansion } from "./app-sidebar-child-expansion.ts";
 import { sidebarPresencePresentation, type SidebarPresenceScope } from "./app-sidebar-presence.ts";
+import { sidebarRouteBelow, type SidebarRouteSelection } from "./app-sidebar-route-selection.ts";
 import {
   catalogErrorMessages,
   catalogSessionActivity,
   type SidebarSessionCatalog,
 } from "./app-sidebar-session-catalogs.ts";
 import {
+  rowDemandsVisibility,
+  RowVisibilityReason,
   sidebarPinnedSessionRows,
   sidebarSessionPagination,
   isListedInPinnedSection,
@@ -34,6 +41,7 @@ import {
 import { sessionAttentionSubtitle } from "./session-attention-presentation.ts";
 import { areSessionCatalogsSettled, type SessionDataInputs } from "./session-data-catalog.ts";
 import type { SessionDataOwner } from "./session-data.ts";
+import { showsSessionActivity } from "./session-leading-indicator.ts";
 import { resolveSidebarSessionSubtitle } from "./session-row-subtitle.ts";
 import { SidebarProjectionMemo, sameSidebarPresentation } from "./sidebar-projection-cache.ts";
 import { summarizeTeamSessionSlots } from "./solid/session-presentation.tsx";
@@ -53,7 +61,7 @@ type SidebarSubtitleValue = ReturnType<typeof resolveSidebarSessionSubtitle>;
 
 type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
-  selectedSessionKey: string | null;
+  route: SidebarRouteSelection;
   referencedRows?: readonly SidebarRecentSession[];
   sections?: SidebarSessionSection<SidebarRecentSession>[];
   pinnedKeys?: ReadonlySet<string>;
@@ -95,9 +103,14 @@ export type SidebarVisibleSections = {
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
     continuesOnScroll?: boolean;
+    hiddenIncognitoCount?: number;
+    hiddenRunning?: boolean;
+    hiddenAttention?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
   needsListButton?: boolean;
+  /** The route kept a row the ordinary page window would not have shown. */
+  routeShapedWindow?: boolean;
 };
 
 type SidebarPresentationHost = Pick<
@@ -125,15 +138,23 @@ type SidebarPresentationHost = Pick<
     identities: ReadonlyMap<string, ReturnType<ApplicationContext["agentIdentity"]["get"]>>;
   };
   pluginNavigation(): readonly ControlUiRegistration<ControlUiNavigationItem>[];
-  reconciledSidebarZone(): SidebarPinZone;
+  sessionPinZone(): SidebarPinZone | undefined;
   catalogSessionRows(): ReadonlyMap<string, SidebarRecentSession>;
   mainSessionRow(agentId: string): GatewaySessionRow | null;
-  projectHomeSession(row: GatewaySessionRow, agentId: string): SidebarRecentSession;
   sessionNavigationAgentId(session: Pick<SidebarRecentSession, "key" | "agentId">): string;
-  agentUnreadCount(agentId: string): number;
-  otherAgentsHaveUnread(): boolean;
+  agentUnreadCount(agentId: string, ids: readonly string[] | null, expanded: string): number;
+  otherAgentsHaveUnread(agents: readonly { id: string }[]): boolean;
   isSessionChildrenExpanded(session: SidebarRecentSession): boolean;
   isSessionChildrenFullyShown(key: string): boolean;
+  sidebarRouteSelection(): SidebarRouteSelection;
+};
+type SidebarHomeHost<Navigation> = SidebarPresentationHost & {
+  getSessionNavigationState(): Navigation;
+  projectHomeSession(
+    row: GatewaySessionRow,
+    agentId: string,
+    navigationState: Navigation,
+  ): SidebarRecentSession;
 };
 type SidebarPresentationReaders = {
   sections(): SidebarVisibleSections["sections"];
@@ -150,7 +171,9 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 }
 
 export class SidebarSessionProjection {
-  private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
+  #mainRows: readonly GatewaySessionRow[] | undefined;
+  #mainRowsByKey = new Map<string, GatewaySessionRow | null>();
+  #mainRowKeys: string[] = [];
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -177,20 +200,27 @@ export class SidebarSessionProjection {
     return Array.from(this.#mountedCatalogRows, ({ key }) => rows.get(key));
   }
 
-  shouldPublishSessionData(
-    host: SidebarPresentationHost,
+  shouldPublishSessionData<Navigation>(
+    host: SidebarHomeHost<Navigation>,
     readers: SidebarPresentationReaders,
   ): boolean {
     const data = host.sessionData;
     const context = host.sessionDataContext;
-    const zone = host.reconciledSidebarZone();
-    const railRows = zone.entries.flatMap((entry) => {
-      const row =
-        entry.type === "session" && entry.rail ? zone.sessionRows.get(entry.key) : undefined;
-      return row ? [row] : [];
-    });
+    const zone = host.sessionPinZone();
+    const railRows: Omit<SidebarRecentSession, "children">[] = [];
+    if (zone) {
+      for (const entry of zone.entries) {
+        const session =
+          entry.type === "session" && entry.rail ? zone.sessionRows.get(entry.key) : undefined;
+        if (session) {
+          const { children: _children, ...row } = session;
+          railRows.push(row);
+        }
+      }
+    }
     const sessionsVisible = host.navigationView === "sessions" && !host.contextualSidebar;
-    const chip = host.activeChipAgent();
+    const chip = host.sidebarAgentsMode === "chip" ? host.activeChipAgent() : null;
+    const menu = host.sidebarMenus.agentMenuPosition ? (chip ?? host.activeChipAgent()) : null;
     const replacement =
       sessionsVisible && host.sessionDataContext?.plugins.selectedReplacement("session-list");
     const sections = sessionsVisible ? readers.sections() : [];
@@ -202,19 +232,34 @@ export class SidebarSessionProjection {
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
-    const homes = [...new Set([host.expandedAgentId(), ...(roster?.agentIds ?? [])])].flatMap(
-      (id) => {
-        const row = host.mainSessionRow(id);
-        return row ? [host.projectHomeSession(row, id)] : [];
-      },
-    );
+    let navigationState: Navigation | undefined;
+    const homes: SidebarRecentSession[] = [];
+    const expanded = host.expandedAgentId();
+    for (const id of new Set([expanded, ...(roster?.agentIds ?? [])])) {
+      const row = host.mainSessionRow(id);
+      if (row) {
+        navigationState ??= host.getSessionNavigationState();
+        homes.push(host.projectHomeSession(row, id, navigationState));
+      }
+    }
+    // Keep a missing summary explicit so every menu row uses the same fallback without rereading it.
+    const unreadIds = menu?.agents.length ? (data.chipUnreadAgentIds ?? null) : null;
+    let otherUnread = false;
+    const menuRows = menu?.agents.map(({ id }) => {
+      const agentId = normalizeAgentId(id);
+      const count = host.agentUnreadCount(id, unreadIds, expanded);
+      otherUnread ||= agentId !== expanded && count > 0;
+      return [menu.identities.get(agentId), count];
+    });
     const presentation = [
       host.navigationView,
-      railRows.map(({ children: _children, ...row }) => row),
+      railRows,
       sessionsVisible &&
         host.collapsedSessionSections.has("pinned") &&
-        sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
-          .length,
+        (zone
+          ? sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
+              .length
+          : 0),
       host.connected,
       this.#helloPresentation.readRevision(
         () => [context?.gateway.snapshot.hello, context?.gateway.snapshot.pluginCapabilities],
@@ -222,14 +267,9 @@ export class SidebarSessionProjection {
         sameSidebarPresentation,
       ),
       host.sessionDataContext?.agents.state.agentsList,
-      host.sidebarAgentsMode === "chip" ? chip.identity : null,
-      host.sidebarAgentsMode === "chip" && host.otherAgentsHaveUnread(),
-      host.sidebarMenus.agentMenuPosition !== null
-        ? chip.agents.map(({ id }) => [
-            chip.identities.get(normalizeAgentId(id)),
-            host.agentUnreadCount(id),
-          ])
-        : null,
+      chip?.identity ?? null,
+      chip !== null && (menu ? otherUnread : host.otherAgentsHaveUnread(chip.agents)),
+      menuRows ?? null,
       host.sessionDataContext?.plugins.registryStatus,
       this.#pluginPresentation.readRevision(
         () => [context?.plugins, context?.plugins.revision],
@@ -354,16 +394,18 @@ export class SidebarSessionProjection {
     roots: SidebarRecentSession[],
     host: Pick<
       SidebarPresentationHost,
-      "isSessionChildrenExpanded" | "isSessionChildrenFullyShown"
+      "isSessionChildrenExpanded" | "isSessionChildrenFullyShown" | "sidebarRouteSelection"
     >,
   ): SidebarRecentSession[] {
     const rows: SidebarRecentSession[] = [];
+    const route = () => host.sidebarRouteSelection();
     const append = (session: SidebarRecentSession) => {
       rows.push(session);
       if (host.isSessionChildrenExpanded(session)) {
         visibleSessionChildren({
           session,
           fullyShown: host.isSessionChildrenFullyShown(session.key),
+          route,
         }).forEach(append);
       }
     };
@@ -371,9 +413,9 @@ export class SidebarSessionProjection {
     return rows;
   }
 
-  childSessionParents(
+  childSessionParents<Navigation>(
     rows: SidebarRecentSession[],
-    host: SidebarPresentationHost,
+    host: SidebarHomeHost<Navigation>,
     moved?: Set<string>,
   ): Set<string> {
     const grouped = host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
@@ -381,6 +423,7 @@ export class SidebarSessionProjection {
       ? grouped.agentIds.filter((id) => !grouped.collapsedAgentIds.has(id))
       : [host.expandedAgentId()];
     const revalidating = new Set<string>();
+    const { highlightedKey } = host.sidebarRouteSelection();
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
@@ -395,20 +438,23 @@ export class SidebarSessionProjection {
       }
       if (
         session.childLoadParentKeys?.length &&
-        (session.visuallyActive || host.isSessionChildrenExpanded(session))
+        (session.key === highlightedKey || host.isSessionChildrenExpanded(session))
       ) {
         for (const key of session.childLoadParentKeys) {
           revalidating.add(key);
         }
       }
     }
+    let navigationState: Navigation | undefined;
     for (const agentId of homeAgents) {
       const mainRow = host.mainSessionRow(agentId);
       if (mainRow?.sidebarMoves) {
         moved?.add(mainRow.key);
       }
       if (mainRow?.childSessions?.length || mainRow?.sidebarMoves) {
-        for (const key of host.projectHomeSession(mainRow, agentId).childLoadParentKeys ?? []) {
+        navigationState ??= host.getSessionNavigationState();
+        const home = host.projectHomeSession(mainRow, agentId, navigationState);
+        for (const key of home.childLoadParentKeys ?? []) {
           revalidating.add(key);
         }
       }
@@ -421,12 +467,39 @@ export class SidebarSessionProjection {
     rows: readonly GatewaySessionRow[],
     lineage: GatewaySessionRow | null,
   ): GatewaySessionRow | null {
-    return (
-      this.mainRowMemo.read(
-        () => [rows, mainKey],
-        () => rows.find((row) => areUiSessionKeysEquivalent(row.key, mainKey)) ?? null,
-      ) ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null)
-    );
+    // Team cards alternate Home keys on the same roster. Cache only roster
+    // hits and misses so a routed lineage change can still supply a new row.
+    if (this.#mainRows !== rows) {
+      this.#mainRows = rows;
+      this.#mainRowKeys = [];
+      this.#mainRowsByKey = new Map();
+    }
+    let row = this.#mainRowsByKey.get(mainKey);
+    if (row === undefined) {
+      let normalized: string | undefined;
+      row = null;
+      let index = 0;
+      for (const candidate of rows) {
+        let key = this.#mainRowKeys[index];
+        if (key === undefined) {
+          const raw = candidate.key;
+          if (raw === mainKey && raw.trim()) {
+            row = candidate;
+            break;
+          }
+          key = normalizeDefaultMainSessionAliasForUi(raw);
+          this.#mainRowKeys[index] = key;
+        }
+        normalized ??= normalizeDefaultMainSessionAliasForUi(mainKey);
+        if (normalized && key === normalized) {
+          row = candidate;
+          break;
+        }
+        index++;
+      }
+      this.#mainRowsByKey.set(mainKey, row);
+    }
+    return row ?? (lineage && areUiSessionKeysEquivalent(lineage.key, mainKey) ? lineage : null);
   }
 
   agentUnreadCount(
@@ -437,13 +510,6 @@ export class SidebarSessionProjection {
     return rows.filter(
       (row) => row.unread && !row.archived && host.sessionNavigationAgentId(row) === agentId,
     ).length;
-  }
-
-  otherAgentsHaveUnread(host: SidebarPresentationHost): boolean {
-    const active = host.expandedAgentId();
-    return host
-      .activeChipAgent()
-      .agents.some(({ id }) => normalizeAgentId(id) !== active && host.agentUnreadCount(id) > 0);
   }
 
   revision = 0;
@@ -591,8 +657,9 @@ export class SidebarSessionProjection {
               (section.id !== "ungrouped" || input.showEmptyOther) &&
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
+    const { route } = input;
     const required = (row: SidebarRecentSession) =>
-      row.active || row.containsActiveDescendant || row.pinned;
+      row.pinned || row.key === route.activeKey || sidebarRouteBelow(row, route);
     this.#stickySections = new Map();
     const soloOwnerSectionId =
       input.grouping === "person" && input.ownerFilter === "owner"
@@ -604,6 +671,7 @@ export class SidebarSessionProjection {
         sections.some(({ id }) => id !== "ungrouped" && id !== soloOwnerSectionId));
     const visibleRows: SidebarRecentSession[] = [];
     let needsListButton = roster?.hasMore === true;
+    let routeShapedWindow = false;
     const limitedSections = sections.map((section) => {
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const limit = input.visibleSessionLimits.get(key) ?? initialLimit;
@@ -619,14 +687,34 @@ export class SidebarSessionProjection {
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
       const initialCount = Math.min(totalRowCount, initialLimit);
+      let hiddenRunning =
+        collapsed && section.id === "ungrouped" && section.rows.some(showsSessionActivity);
+      let hiddenAttention = false;
+      let hiddenIncognitoCount = 0;
       if (!collapsed) {
         const sticky = previousWindows.get(section.id);
         let optionalSlots = visibleLimit - requiredRowCount;
         let retainedSlots = visibleLimit;
-        section.rows = section.rows.filter(
-          (row) =>
-            required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0),
-        );
+        // The same window without the route, to tell whether the route changed it.
+        let ordinarySlots = visibleLimit - section.rows.filter((row) => row.pinned).length;
+        let ordinaryRetainedSlots = visibleLimit;
+        section.rows = section.rows.filter((row) => {
+          const shown =
+            required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0);
+          const ordinary =
+            row.pinned ||
+            ordinarySlots-- > 0 ||
+            (sticky?.has(row.key) && ordinaryRetainedSlots-- > 0);
+          if (!shown && row.incognito) {
+            hiddenIncognitoCount++;
+          }
+          if (!shown && section.id === "ungrouped") {
+            hiddenRunning ||= showsSessionActivity(row);
+            hiddenAttention ||= rowDemandsVisibility(row, RowVisibilityReason.Attention);
+          }
+          routeShapedWindow ||= shown !== ordinary;
+          return shown;
+        });
       }
       const visible = collapsed ? [] : section.rows;
       const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
@@ -652,12 +740,16 @@ export class SidebarSessionProjection {
         collapsedVisibleRowCount: Math.max(initialCount, requiredRowCount),
         renderHeader,
         continuesOnScroll: flatOther,
+        hiddenIncognitoCount,
+        hiddenRunning,
+        hiddenAttention,
       });
     });
     return {
       sections: limitedSections,
       visibleRows,
       needsListButton,
+      routeShapedWindow,
     };
   }
 

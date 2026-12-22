@@ -83,6 +83,8 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     operation: (assertCurrent: () => void, sourceIdentity: string) => Promise<T>,
   ) => withControlUiSessionPrSource(target.readSource, operation);
   let pollJob: GatewayScheduledJob | undefined;
+  const pendingLineageKeys = new Set<string>();
+  let lineageDrain: Promise<void> | undefined;
   const scope = new AsyncWorkScope();
   let stopPromise: Promise<void> | undefined;
 
@@ -457,28 +459,51 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     }
     const unchanged =
       !change.factsInvalidated && readPreparedSessionSharingChange(change) === "unchanged";
-    const keys: string[] = [];
+    const keyedChange = "sessionKey" in change;
+    const changeSessionKey = keyedChange ? change.sessionKey : undefined;
+    // Keyed removed/acp changes on an unrelated session outside the target's known lineage cannot
+    // attach a new descendant. Other keyed changes (entry/replacement/owner/member/factsInvalidated)
+    // and global ("all") changes keep the broad path because they can attach or expose a descendant.
+    const narrowToKnownLineage = keyedChange && (facts === "removed" || facts === "acp");
     for (const [key, state] of keyStates) {
-      const removedRoot =
-        "sessionKey" in change &&
-        change.sessionKey === state.target.params.sessionKey &&
-        change.facts?.kind === "removed";
+      const matchesRoot = changeSessionKey === state.target.params.sessionKey;
+      const removedRoot = matchesRoot && facts === "removed";
       if (
-        !removedRoot &&
-        (!unchanged ||
-          ("sessionKey" in change && change.sessionKey === state.target.params.sessionKey)) &&
-        (!ownAuthorityChanged || state.target.ownGitHubProfileId) &&
-        (state.target.taskReceipts || state.target.ownGitHubProfileId) &&
-        state.connIds.size
+        removedRoot ||
+        (unchanged && !matchesRoot) ||
+        (ownAuthorityChanged && !state.target.ownGitHubProfileId) ||
+        (!state.target.taskReceipts && !state.target.ownGitHubProfileId) ||
+        state.connIds.size === 0
       ) {
-        keys.push(key);
+        continue;
       }
+      if (
+        narrowToKnownLineage &&
+        !matchesRoot &&
+        !state.target.taskReceipts?.sessions.some(
+          (session) => session.sessionKey === changeSessionKey,
+        )
+      ) {
+        continue;
+      }
+      pendingLineageKeys.add(key);
     }
-    if (keys.length > 0) {
-      void scope
+    if (pendingLineageKeys.size > 0 && !lineageDrain && !scope.isClosing) {
+      lineageDrain = scope
         .track(async () => {
-          await yieldSessionListWork();
-          return Promise.allSettled(keys.map(currentKeyState));
+          try {
+            while (pendingLineageKeys.size > 0 && !scope.isClosing) {
+              await yieldSessionListWork();
+              if (scope.isClosing || pendingLineageKeys.size === 0) {
+                break;
+              }
+              const batch = [...pendingLineageKeys];
+              pendingLineageKeys.clear();
+              await Promise.allSettled(batch.map(currentKeyState));
+            }
+          } finally {
+            lineageDrain = undefined;
+          }
         })
         .catch(() => {});
     }
@@ -695,6 +720,7 @@ export function createControlUiSessionPullRequestSubscriptions(deps: Subscriptio
     prepared.stop();
     stopReceipts();
     stopLineage();
+    pendingLineageKeys.clear();
     subscriptions.clear();
     replacementGenerations.clear();
     replacements.clear();

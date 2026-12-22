@@ -171,7 +171,9 @@ describe("connect setup-code replay", () => {
           ...args,
         ]);
 
-        expect(fixture.runtime.error).toHaveBeenCalledWith("Pairing setup code has expired.");
+        expect(fixture.runtime.error).toHaveBeenCalledWith(
+          expect.stringContaining("Reason: Pairing setup code has expired."),
+        );
         expect(fixture.runtime.exit).toHaveBeenCalledWith(1);
         expect(fixture.connected).not.toHaveBeenCalled();
         expect(await loadNodeHostConfig()).toEqual(saved);

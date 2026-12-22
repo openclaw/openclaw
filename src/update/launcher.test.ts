@@ -491,6 +491,27 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "restarts through the service's Node link after its old target is removed",
+    async () => {
+      const { state, launcher } = await fixture(
+        "",
+        "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
+      );
+      const removed = path.join(state, "old-node");
+      const node = path.join(state, "node");
+      await fs.copyFile(process.execPath, removed);
+      await fs.symlink(removed, node);
+      const run = start(launcher, undefined, undefined, undefined, node);
+      await output(run.child, "OLD", run.stdout);
+      await fs.rm(node);
+      await fs.symlink(process.execPath, node);
+      await fs.rm(removed);
+      run.child.stdin.write("restart\n");
+      await output(run.child, "OLD\nOLD", run.stdout);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "reloads a rewritten launcher in the same process and keeps the trial's downtime",
     async () => {
       const { prefix, launcher } = await fixture(
@@ -742,6 +763,58 @@ describe("resident update launcher", () => {
       });
     },
   );
+
+  it("ignores commented selectors in another profile's dotenv", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = { ...(await pending(prefix)), config: path.join(state, "owner.json") };
+    await writeTrial(trial, prefix);
+    const rescue = path.join(state, "rescue");
+    await fs.mkdir(rescue);
+    await fs.writeFile(
+      path.join(rescue, ".env"),
+      "# OPENCLAW_STATE_DIR=~/.openclaw\n# OPENCLAW_HOME=~\nLOG_LEVEL=info # OPENCLAW_CONFIG_PATH=/primary/openclaw.json\nNODE_ENV=production# OPENCLAW_HOME=/primary\n",
+    );
+    const run = start(launcher, undefined, undefined, {
+      HOME: state,
+      OPENCLAW_HOME: "",
+      OPENCLAW_PROFILE: "",
+      OPENCLAW_STATE_DIR: rescue,
+      OPENCLAW_CONFIG_PATH: "",
+    });
+    await output(run.child, "READY", run.stdout);
+    run.child.kill();
+    await run.exited;
+    expect(await readTrial(prefix)).toEqual(trial);
+  });
+
+  it("only lets the owning profile commit a pending trial with $include", async () => {
+    const { state, prefix, launcher } = await fixture("ready();");
+    const trial = {
+      ...(await pending(prefix)),
+      config: path.join(state, "primary", "openclaw.json"),
+    };
+    await writeTrial(trial, prefix);
+    for (const profile of ["rescue", "primary"]) {
+      const dir = path.join(state, profile);
+      const config = path.join(dir, "openclaw.json");
+      await fs.mkdir(dir);
+      await fs.writeFile(config, JSON.stringify({ $include: "settings.json" }));
+      await fs.writeFile(path.join(dir, "settings.json"), '{"gateway":{"mode":"local"}}');
+      const run = start(launcher, undefined, undefined, {
+        OPENCLAW_HOME: state,
+        OPENCLAW_STATE_DIR: dir,
+        OPENCLAW_CONFIG_PATH: config,
+      });
+      await output(run.child, "READY", run.stdout);
+      run.child.kill();
+      await run.exited;
+      if (profile === "rescue") {
+        expect(await readTrial(prefix)).toEqual(trial);
+        expect(run.stdout()).toContain("OLD");
+      }
+    }
+    expect(await readTrial(prefix)).toMatchObject({ phase: "committed", attempts: 1 });
+  });
 
   it("finishes a missing-link interruption and leaves non-Gateway commands outside the trial", async () => {
     const { prefix, launcher } = await fixture("ready();");

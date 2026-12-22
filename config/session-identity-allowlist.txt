@@ -243,7 +243,7 @@ src/acp/session-new-ordering.ts	2
 src/acp/translator.agent-events.ts	6
 src/acp/translator.disconnects.ts	2
 src/acp/translator.prompt-stream.ts	5
-src/agents/admitted-run-context.ts	15
+src/agents/admitted-run-context.ts	10
 src/agents/agent-bundle-mcp-manager-catalog.ts	7
 src/agents/agent-bundle-mcp-manager-lifecycle.ts	6
 src/agents/agent-bundle-mcp-manager.ts	2
@@ -442,7 +442,7 @@ src/agents/subagents/registry/subagent-registry-completion-runtime.ts	4
 src/agents/subagents/registry/subagent-registry-context-cleanup.ts	3
 src/agents/subagents/registry/subagent-registry-execution-cleanup.ts	12
 src/agents/subagents/registry/subagent-registry-helpers.ts	13
-src/agents/subagents/registry/subagent-registry-lifecycle-announce-cleanup.ts	5
+src/agents/subagents/registry/subagent-registry-lifecycle-announce-cleanup.ts	3
 src/agents/subagents/registry/subagent-registry-lifecycle-bookkeeping.ts	1
 src/agents/subagents/registry/subagent-registry-lifecycle-cleanup.ts	5
 src/agents/subagents/registry/subagent-registry-lifecycle-finalize-cleanup.ts	1
@@ -456,7 +456,7 @@ src/agents/subagents/registry/subagent-registry-queries.ts	4
 src/agents/subagents/registry/subagent-registry-read.ts	8
 src/agents/subagents/registry/subagent-registry-requester-claim.ts	2
 src/agents/subagents/registry/subagent-registry-requester-wake-mutation.ts	1
-src/agents/subagents/registry/subagent-registry-requester-yield.ts	6
+src/agents/subagents/registry/subagent-registry-requester-yield.ts	5
 src/agents/subagents/registry/subagent-registry-run-launch.ts	14
 src/agents/subagents/registry/subagent-registry-run-manager.ts	8
 src/agents/subagents/registry/subagent-registry-run-pause.ts	1
@@ -467,14 +467,14 @@ src/agents/subagents/registry/subagent-registry-sweep-settle.ts	2
 src/agents/subagents/registry/subagent-registry-sweeper-retire.ts	7
 src/agents/subagents/registry/subagent-registry.mocks.shared.ts	1
 src/agents/subagents/registry/subagent-registry.ts	1
-src/agents/subagents/registry/subagent-requester-settle-identity.ts	6
+src/agents/subagents/registry/subagent-requester-settle-identity.ts	5
 src/agents/subagents/registry/subagent-requester-turn-custody.ts	2
 src/agents/subagents/registry/subagent-run-generation.ts	7
 src/agents/subagents/registry/subagent-session-cleanup.ts	8
 src/agents/subagents/registry/subagent-session-read-scope.ts	8
 src/agents/subagents/requester-cron-authority-admission.ts	4
 src/agents/subagents/requester-cron-authority.ts	18
-src/agents/subagents/requester-final-attachment.ts	5
+src/agents/subagents/requester-final-attachment.ts	4
 src/agents/subagents/spawn/acp-spawn.ts	1
 src/agents/subagents/spawn/spawn-parent-lineage.ts	3
 src/agents/subagents/spawn/subagent-session-store.ts	2
@@ -595,7 +595,7 @@ src/auto-reply/reply/session-event-batch.ts	2
 src/auto-reply/reply/session-event-context.ts	1
 src/auto-reply/reply/session-event-handoff.ts	11
 src/auto-reply/reply/session-event-policy-inheritance.ts	2
-src/auto-reply/reply/session-event-target.ts	4
+src/auto-reply/reply/session-event-target.ts	1
 src/auto-reply/reply/session-initialization-admission.ts	1
 src/auto-reply/reply/session-reset-cleanup.ts	8
 src/auto-reply/reply/session-writer-delivery-authority.ts	9
@@ -750,7 +750,7 @@ src/gateway/conversation-turn.ts	1
 src/gateway/cron-creator-authority-grant.ts	12
 src/gateway/cron-stream-sandbox-authority.ts	4
 src/gateway/cron-stream-sandbox.ts	1
-src/gateway/dashboard-session-title.ts	6
+src/gateway/dashboard-session-title.ts	4
 src/gateway/desktop/computer-service.ts	2
 src/gateway/event-web-push.ts	2
 src/gateway/exec-approval-manager.ts	2
@@ -894,7 +894,7 @@ src/gateway/server-methods/session-activity-summary.ts	4
 src/gateway/server-methods/session-catalog-entry-snapshot.ts	2
 src/gateway/server-methods/session-change-event.ts	2
 src/gateway/server-methods/session-create-durable.ts	6
-src/gateway/server-methods/session-create-project.ts	13
+src/gateway/server-methods/session-create-project.ts	5
 src/gateway/server-methods/session-discovery-access.ts	4
 src/gateway/server-methods/session-processes.ts	8
 src/gateway/server-methods/session-repository-workspace-access.ts	6
@@ -932,7 +932,7 @@ src/gateway/server-methods/terminal.ts	1
 src/gateway/server-methods/tools-effective.ts	4
 src/gateway/server-methods/update-report.ts	2
 src/gateway/server-methods/update-status.ts	4
-src/gateway/server-methods/usage-session-selection.ts	9
+src/gateway/server-methods/usage-session-selection.ts	8
 src/gateway/server-methods/usage.ts	2
 src/gateway/server-plugin-forked-turn.ts	2
 src/gateway/server-plugin-in-process-session-read.ts	2
@@ -969,8 +969,8 @@ src/gateway/session-activity-summary-state.ts	10
 src/gateway/session-ancestor-references.ts	1
 src/gateway/session-artifact-read.ts	3
 src/gateway/session-communication-approval.ts	4
-src/gateway/session-companion-ask.ts	4
-src/gateway/session-companion.ts	2
+src/gateway/session-companion-ask.ts	2
+src/gateway/session-companion.ts	1
 src/gateway/session-create-completion.ts	2
 src/gateway/session-create-fork-entry.ts	2
 src/gateway/session-create-service.ts	5
@@ -1209,7 +1209,7 @@ src/infra/postgres-sync/transaction.ts	1
 src/infra/push-apns-store.errors.ts	1
 src/infra/restart-sentinel-store.ts	2
 src/infra/restart-sentinel.worker.ts	2
-src/infra/session-cost-usage-refresh-inputs.worker.ts	4
+src/infra/session-cost-usage-refresh-inputs.worker.ts	3
 src/infra/session-cost-usage-reporting.ts	8
 src/infra/session-cost-usage-worker-overview.ts	1
 src/infra/session-cost-usage-worker-refresh.ts	2
@@ -1314,7 +1314,6 @@ src/node-host/node-worker-turn-store.kernel.ts	4
 src/node-host/node-worker-workspace-identity.ts	1
 src/node-host/node-worker-workspace-processes.ts	2
 src/node-host/node-worker-workspace-quiescence.ts	1
-src/node-host/runtime.ts	2
 src/node-host/worker-support.ts	4
 src/node-host/worker.ts	2
 src/plugin-sdk/codex-session-transcript-runtime.ts	4
