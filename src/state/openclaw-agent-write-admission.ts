@@ -184,7 +184,7 @@ async function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
-  if ((timing && !getDatabaseEngineInput("agent")) || reportingReservations.has(observed)) {
+  if (reportingReservations.has(observed)) {
     return run(observed);
   }
   reportingReservations.add(observed);
@@ -232,7 +232,7 @@ async function observeWriteAdmission<T>(
     if (reservationDiagnostics.hasSubscribers) {
       reservationDiagnostics.publish(fields);
     }
-    if (observed.finishedAt - enqueuedAt < 1_000) {
+    if (observed.finishedAt - enqueuedAt < 1_000 || (timing && !getDatabaseEngineInput("agent"))) {
       return;
     }
     try {
