@@ -4,7 +4,11 @@ import { prepareUpdateDatabaseBackupRuntime } from "../../infra/update-database-
 
 await Promise.all([prepareDeferredPluginMigrationRuntime(), prepareUpdateDatabaseBackupRuntime()]);
 
-export { executeMutableUpdate, executeNodePackageUpdate } from "./update-command-execution.js";
+export {
+  executeGitSwitchUpdate,
+  executeMutableUpdate,
+  executeNodePackageUpdate,
+} from "./update-command-execution.js";
 export { createUpdateCommandExecutionGuards } from "./update-command-execution-guards.js";
 export { finishAlreadyCurrentUpdate } from "./update-command-noop.js";
 export {

@@ -416,7 +416,7 @@ async function updateCommandInternal(
     }
 
     const {
-      executeMutableUpdate,
+      executeGitSwitchUpdate,
       executeNodePackageUpdate,
       finishUpdate,
       finishAlreadyCurrentUpdate,
@@ -527,7 +527,7 @@ async function updateCommandInternal(
     const execution =
       executionParams.updateInstallKind === "package"
         ? await executeNodePackageUpdate(executionParams)
-        : await executeMutableUpdate(executionParams);
+        : await executeGitSwitchUpdate(executionParams);
     run.executorFence?.assertCurrent();
     if (!execution) {
       return;

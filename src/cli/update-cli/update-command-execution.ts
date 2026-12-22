@@ -78,9 +78,24 @@ import { verifyPreviousManagedGatewayForUpdate } from "./update-command-verifica
 export async function executeMutableUpdate(
   params: MutableUpdateExecutionParams,
 ): Promise<MutableUpdateExecutionResult | null> {
-  if (params.updateInstallKind === "package") {
-    return executeNodePackageUpdate(params);
+  return params.updateInstallKind === "package"
+    ? executeNodePackageUpdate(params)
+    : executeGitUpdate(params);
+}
+
+type GitUpdateParams = Extract<MutableUpdateExecutionParams, { updateInstallKind: "git" }>;
+
+export async function executeGitSwitchUpdate(params: GitUpdateParams) {
+  if (params.installKind !== "package" || !params.switchToGit || params.channel !== "dev") {
+    throw new UpdatePreMutationError(
+      "installation-mismatch",
+      "Only a package-to-dev switch can continue here. Retry from the serving installation with openclaw update.",
+    );
   }
+  return executeGitUpdate(params);
+}
+
+async function executeGitUpdate(params: GitUpdateParams) {
   const activation = await createUpdateActivation(params);
   const {
     waitForCurrent,
