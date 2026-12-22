@@ -259,6 +259,7 @@ test("matched cards persist in display history but not model content", async () 
       [0, 1].map(() => rpcReq(ws, "openclaw.setup.welcome.start", { sessionKey }, 30_000)),
     );
     expect(gatewayReplyMock.mock.settledResults).toMatchObject([{ type: "fulfilled" }]);
+    expect(gatewayReplyMock.mock.calls[0]?.[1]?.disableTools).toBe(true);
     expect(starts).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ ok: true, payload: { started: true } }),
