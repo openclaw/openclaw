@@ -179,10 +179,12 @@ test("closes the spans when the worker read fails", async () => {
   expectOrderedPhases(phases, trace.traceId, "error");
 });
 
-test("adds no read spans to an untraced chat.history call", async () => {
-  const { ws, sessionKey, phases, handlers } = await setup("spans-untraced");
+test("traces the read of a request that brings no browser trace", async () => {
+  const { ws, sessionKey, trace, phases } = await setup("spans-gateway-trace");
   expect(await rpcReq(ws, "chat.history", { sessionKey })).toMatchObject({ ok: true });
   await waitForDiagnosticEventsDrained();
-  expect(handlers).toHaveLength(1);
-  expect(phases).toEqual([]);
+  const traceId = phases[0]?.trace?.traceId;
+  assert(traceId);
+  expect(traceId).not.toBe(trace.traceId);
+  expectOrderedPhases(phases, traceId, "ok");
 });

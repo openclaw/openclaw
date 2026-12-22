@@ -837,3 +837,13 @@ it("gives joined readers their own waits and marks a read the worker never answe
     stop();
   }
 });
+
+it("takes no worker timestamps when nothing listens for traces", async () => {
+  const read = runWithDiagnosticTraceContext(createDiagnosticTraceContext(), () =>
+    readSessionHistoryPageInWorker(request()),
+  );
+  await waitForReaderAdmission(1);
+  expect(queued[0]!.prepare()).not.toHaveProperty("timed");
+  queued[0]!.result.resolve(page("unobserved"));
+  await read;
+});
