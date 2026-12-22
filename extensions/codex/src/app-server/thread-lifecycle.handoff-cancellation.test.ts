@@ -424,6 +424,58 @@ it("keeps waiting when the old thread is still loaded", async () => {
   }
 });
 
+it.each(["matching hint", "no signals"] as const)(
+  "confirms a missed closure against the previous owner: %s",
+  async (mode) => {
+    const state: { status: "idle" | "notLoaded" } = { status: "idle" };
+    const fixture = await createHandoffFixture(mode, state);
+    retireSharedCodexAppServerClientIfCurrent(fixture.old.client);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const hint = (threadId: string) => ({
+      method: "thread/status/changed",
+      params: { threadId, status: { type: "notLoaded" } },
+    });
+    const handoff = fixture
+      .handoff()
+      .then(() =>
+        fixture.successor.client.request("thread/resume", { threadId: fixture.threadId }),
+      );
+    try {
+      await setImmediate();
+      if (mode === "no signals") {
+        fixture.old.send(hint(fixture.threadId));
+        await setImmediate();
+        expect(fixture.successor.writes).toEqual([]);
+      }
+      state.status = "notLoaded";
+      fixture.old.send(hint("unrelated-thread"));
+      fixture.successor.send(hint(fixture.threadId));
+      await setImmediate();
+      expect(fixture.successor.writes).toEqual([]);
+      if (mode === "matching hint") {
+        fixture.old.send(hint(fixture.threadId));
+        await setImmediate();
+      } else {
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      expect(fixture.successor.writes.map((line) => JSON.parse(line))).toEqual([
+        expect.objectContaining({
+          method: "thread/resume",
+          params: { threadId: fixture.threadId },
+        }),
+      ]);
+      await handoff;
+      expect(fixture.entry.activeLeases).toBe(1);
+      expect(fixture.old.process.exitCode).toBeNull();
+    } finally {
+      fixture.old.emitExit();
+      await Promise.allSettled([handoff]);
+      vi.useRealTimers();
+      fixture.cleanup();
+    }
+  },
+);
+
 it("cancels a passive old-thread read without stopping sibling work", async () => {
   const fixture = await createHandoffFixture("cancelled-status-read");
   retireSharedCodexAppServerClientIfCurrent(fixture.old.client);
@@ -447,26 +499,39 @@ it("cancels a passive old-thread read without stopping sibling work", async () =
   }
 });
 
-it("reports a superseded session instead of waiting for writer shutdown", async () => {
-  const fixture = await createHandoffFixture("superseded");
-  const refused = new Error("session superseded");
-  const abandoned = vi.fn();
-  try {
+it.each(["initial read", "recheck"] as const)(
+  "preserves the session refusal during the previous owner's %s",
+  async (stage) => {
+    const fixture = await createHandoffFixture("superseded", { status: "idle" });
+    const refused = new Error("session superseded");
+    const abandoned = vi.fn();
+    let current = stage === "recheck";
     const handoff = fixture
-      .handoff(undefined, abandoned, async () => {
-        throw refused;
+      .handoff(undefined, abandoned, async (write) => {
+        if (!current) {
+          throw refused;
+        }
+        write();
       })
       .catch((error: unknown) => error);
-    await setImmediate();
-    fixture.old.emitExit();
-    await expect(handoff).resolves.toMatchObject({ cause: refused });
-    expect(abandoned).toHaveBeenCalledOnce();
-    expect(fixture.old.writes).toEqual([]);
-    expect(fixture.successor.writes).toEqual([]);
-  } finally {
-    fixture.cleanup();
-  }
-});
+    try {
+      await setImmediate();
+      if (stage === "recheck") {
+        current = false;
+        fixture.old.send({
+          method: "thread/status/changed",
+          params: { threadId: fixture.threadId, status: { type: "notLoaded" } },
+        });
+      }
+      await expect(handoff).resolves.toMatchObject({ cause: refused });
+      expect(abandoned).toHaveBeenCalledOnce();
+      expect(fixture.old.writes).toHaveLength(stage === "recheck" ? 1 : 0);
+      expect(fixture.successor.writes).toEqual([]);
+    } finally {
+      fixture.cleanup();
+    }
+  },
+);
 
 it("keeps waiting for the retired process exit when its passive status read fails", async () => {
   const fixture = await createHandoffFixture("closed-during-status-read");

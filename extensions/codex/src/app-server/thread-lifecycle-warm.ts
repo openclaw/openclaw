@@ -8,6 +8,7 @@ import {
   AgentHarnessPreflightError,
   embeddedAgentLog,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { isIncognitoSessionKey } from "openclaw/plugin-sdk/session-key-runtime";
 import { racePromiseWithAbortSignal, raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import {
@@ -40,7 +41,6 @@ import {
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
-import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
@@ -48,6 +48,7 @@ import {
   fingerprintRestrictedThreadConfig,
 } from "./thread-fingerprints.js";
 import { CodexThreadBindingConflictError } from "./thread-lifecycle-errors.js";
+import { confirmRetiredThreadUnloaded } from "./thread-lifecycle-handoff.js";
 import {
   buildCodexThreadRequestConfig,
   prepareCodexThreadFinalConfigPatch,
@@ -95,7 +96,6 @@ type CodexWarmThreadReuseResult =
   | { kind: "resume"; prebuiltFinalConfigPatch?: CodexThreadFinalConfigPatchResult };
 
 /** Preserves the caller's abort reason across thread ownership transitions. */
-/** Release follows the physical owner across connection rotation, never a copied thread id. */
 export async function releaseCodexBoundLiveThread(
   options: CodexLiveThreadReleaseParams & {
     clientId?: string;
@@ -138,6 +138,7 @@ export async function releaseCodexBoundLiveThread(
     return false;
   }
   const client = previous?.client ?? options.client;
+  const unloadHint = createDeferred<void>();
   let threadClosed: Promise<void> | undefined;
   let released: boolean | undefined;
   let stopWatching: (() => void) | undefined;
@@ -149,11 +150,19 @@ export async function releaseCodexBoundLiveThread(
     threadClosed = new Promise<void>((resolve) => {
       stopWatching = client.addNotificationHandler((notification) => {
         if (
-          notification.method === "thread/closed" &&
-          isJsonObject(notification.params) &&
-          notification.params.threadId === options.threadId
+          !isJsonObject(notification.params) ||
+          notification.params.threadId !== options.threadId
         ) {
+          return;
+        }
+        if (notification.method === "thread/closed") {
           resolve();
+        } else if (
+          notification.method === "thread/status/changed" &&
+          isJsonObject(notification.params.status) &&
+          notification.params.status.type === "notLoaded"
+        ) {
+          unloadHint.resolve();
         }
       });
     });
@@ -248,27 +257,7 @@ export async function releaseCodexBoundLiveThread(
             ? AbortSignal.any([options.signal, readController.signal])
             : readController.signal;
           stopped.push(
-            client
-              .request(
-                "thread/read",
-                { threadId: options.threadId, includeTurns: false },
-                { signal, assertCurrent: options.assertCurrent, withCurrent: options.withCurrent },
-              )
-              .then(
-                ({ thread }) => {
-                  if (thread.id !== options.threadId) {
-                    throw new Error("Codex returned another thread during retired-owner handoff");
-                  }
-                  return thread.status?.type === "notLoaded" ? undefined : ownerExit;
-                },
-                (error: unknown) => {
-                  if (error instanceof CodexAppServerScopedRequestRejectedError) {
-                    options.onHandoffCancelled?.();
-                    throw error;
-                  }
-                  return ownerExit;
-                },
-              ),
+            confirmRetiredThreadUnloaded(options, client, signal, unloadHint.promise, ownerExit),
           );
         }
         await waitForShutdown(Promise.race(stopped));

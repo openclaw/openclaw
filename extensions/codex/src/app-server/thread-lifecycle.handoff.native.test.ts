@@ -264,10 +264,10 @@ it(
   },
 );
 
-it(
-  "takes the writer from a live previous owner before resuming on another client",
+it.for(["retained", "missed close", "missed both", "cancelled"] as const)(
+  "takes the writer from a live previous owner before resuming on another client: %s",
   { timeout: 30_000 },
-  async (context) => {
+  async (mode, context) => {
     const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
       context.onTestFinished(async () => {
         await closeOpenClawStateDatabaseAsync();
@@ -307,7 +307,34 @@ it(
     );
     const appServer = { ...nativeAppServerOptions(native), sandbox: "read-only" as const };
     const owner = await CodexAppServerClient.start(appServer.start);
+    let targetId: string | undefined;
+    const closed = createDeferred<void>();
+    const observe = owner.addNotificationHandler.bind(owner);
+    observe(({ method, params }) => {
+      if (method === "thread/closed" && isJsonObject(params) && params.threadId === targetId) {
+        closed.resolve();
+      }
+    });
+    if (mode !== "retained") {
+      vi.spyOn(owner, "addNotificationHandler").mockImplementation((handler) =>
+        observe((notification) => {
+          if (
+            isJsonObject(notification.params) &&
+            notification.params.threadId === targetId &&
+            (notification.method === "thread/closed" ||
+              (mode === "missed both" &&
+                notification.method === "thread/status/changed" &&
+                isJsonObject(notification.params.status) &&
+                notification.params.status.type === "notLoaded"))
+          ) {
+            return;
+          }
+          return handler(notification);
+        }),
+      );
+    }
     await owner.initialize();
+    expect(owner.getServerVersion()).toBe(CODEX_APP_SERVER_VERSION);
     ensureCodexAppServerClientRuntime(owner, { agentDir: path.join(root, "agent") });
     // A command connection that attached the thread stays live and keeps its subscription.
     const shared = getSharedCodexAppServerClientState();
@@ -344,11 +371,115 @@ it(
       await expect(
         runNativeTurn(owner, target.threadId, "Start this conversation."),
       ).resolves.toMatchObject({ status: "completed" });
-      // The finished turn hands its claim to the owner's warm retention, as `/codex resume` does.
-      await expect(
-        retainCodexAppServerBindingSubscription(owner, target.threadId, target.liveThreadOwnership),
-      ).resolves.toBe(true);
-      const resumed = await startOrResumeThread({ ...common, client: successor });
+      targetId = target.threadId;
+      let resumed;
+      if (mode === "retained") {
+        await expect(
+          retainCodexAppServerBindingSubscription(
+            owner,
+            target.threadId,
+            target.liveThreadOwnership,
+          ),
+        ).resolves.toBe(true);
+        resumed = await startOrResumeThread({ ...common, client: successor });
+      } else {
+        const sibling = await startOrResumeThread({
+          ...common,
+          client: owner,
+          params: {
+            ...createParams(path.join(root, "sibling.jsonl"), native.cwd),
+            agentId: params.agentId,
+            agentDir: params.agentDir,
+            modelId: params.modelId,
+            disableTools: false,
+            sessionId: "handoff-sibling",
+            sessionKey: "agent:main:handoff-sibling",
+            runId: "handoff-sibling-run",
+          },
+        });
+        expect(retireSharedCodexAppServerClientIfCurrent(owner)).toMatchObject({
+          activeLeases: 1,
+          closed: false,
+        });
+        const read = owner.request.bind(owner);
+        const firstRead = createDeferred<unknown>();
+        vi.spyOn(owner, "request").mockImplementation(async (method, input, options) => {
+          const result = await read(method, input, options);
+          if (
+            method === "thread/read" &&
+            isJsonObject(input) &&
+            input.threadId === target.threadId
+          ) {
+            firstRead.resolve(result);
+          }
+          return result;
+        });
+        const successorRequests = vi.spyOn(successor, "request");
+        const resumeCount = () =>
+          successorRequests.mock.calls.filter(
+            ([method, input]) =>
+              method === "thread/resume" &&
+              isJsonObject(input) &&
+              input.threadId === target.threadId,
+          ).length;
+        const stop = new AbortController();
+        const start = performance.now();
+        const first = startOrResumeThread({
+          ...common,
+          client: successor,
+          signal: AbortSignal.any([stop.signal, common.signal]),
+        });
+        void first.catch(() => {});
+        try {
+          await expect(
+            racePromiseWithAbortSignal(firstRead.promise, common.signal),
+          ).resolves.toMatchObject({
+            thread: { id: target.threadId, status: { type: "idle" } },
+          });
+          expect(resumeCount()).toBe(0);
+          if (mode === "cancelled") {
+            const reason = new Error("Stop before unload");
+            stop.abort(reason);
+            await expect(first).rejects.toBe(reason);
+          }
+          await owner.request("thread/unsubscribe", { threadId: target.threadId });
+          await racePromiseWithAbortSignal(closed.promise, common.signal);
+          await expect(
+            read("thread/read", { threadId: target.threadId, includeTurns: false }),
+          ).resolves.toMatchObject({
+            thread: { id: target.threadId, status: { type: "notLoaded" } },
+          });
+          await expect(
+            runNativeTurn(owner, sibling.threadId, "Continue the sibling."),
+          ).resolves.toMatchObject({ status: "completed" });
+          if (mode === "cancelled") {
+            expect(resumeCount()).toBe(0);
+            expect(providerRequests).toBe(2);
+            expect(owner.getCloseError()).toBeUndefined();
+            return;
+          }
+          try {
+            resumed = await first;
+          } finally {
+            console.info(
+              "[native missed closure]",
+              JSON.stringify({
+                version: owner.getServerVersion(),
+                mode,
+                elapsedMs: Math.round(performance.now() - start),
+                initial: "idle",
+                afterUnsubscribe: "notLoaded",
+                resumes: resumeCount(),
+                providerRequests,
+              }),
+            );
+          }
+          expect(resumeCount()).toBe(1);
+        } finally {
+          stop.abort();
+          await Promise.allSettled([first]);
+        }
+      }
       expect(resumed).toMatchObject({
         threadId: target.threadId,
         lifecycle: { action: "resumed" },
@@ -356,6 +487,7 @@ it(
       await expect(
         runNativeTurn(successor, resumed.threadId, "Continue on the turn connection."),
       ).resolves.toMatchObject({ status: "completed" });
+      expect(providerRequests).toBe(mode === "retained" ? 2 : 3);
       expect(owner.getCloseError()).toBeUndefined();
     } finally {
       releaseOwner();
