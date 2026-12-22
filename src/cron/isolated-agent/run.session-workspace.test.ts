@@ -31,7 +31,8 @@ vi.mock("../../agents/worktrees/run-lease.js", () => ({
   acquireWorktreeRunLease: worktrees.acquire,
 }));
 
-vi.mock("../../agents/worktrees/session-lifecycle.js", () => ({
+vi.mock("../../agents/worktrees/session-lifecycle.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../agents/worktrees/session-lifecycle.js")>()),
   resolveSessionWorktree: worktrees.resolve,
   WORKTREE_RECREATED_NOTICE: "workspace was recreated",
 }));
