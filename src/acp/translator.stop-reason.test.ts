@@ -23,7 +23,7 @@ function harness(
     send?: RequestHandler;
     wait?: RequestHandler;
     subscribe?: RequestHandler;
-    history?: () => unknown;
+    history?: RequestHandler;
     sessionKey?: string;
   } = {},
 ) {
@@ -42,7 +42,7 @@ function harness(
       method === "agent.wait"
         ? (options.wait?.(params) ?? {})
         : method === "chat.history"
-          ? (options.history?.() ?? {})
+          ? (options.history?.(params) ?? {})
           : method === "sessions.messages.subscribe"
             ? (options.subscribe?.(params) ?? {})
             : {},
@@ -485,34 +485,45 @@ it.each([
   },
 );
 
-it("records only the confirmed question when Stop wins during reconnect history lookup", async () => {
-  const reading = createDeferred();
-  const release = createDeferred();
-  const h = harness({
-    send: throwClose,
-    wait: () => visibleReply("A1"),
-    history: async (): Promise<unknown> => {
-      reading.resolve();
-      await release.promise;
-      return {
-        messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
-      };
-    },
-  });
-  await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
-  const first = await h.active(sessionId, "Q1");
-  reconnect(h.agent);
-  try {
-    await reading.promise;
-    await h.recorded;
-    await h.agent.cancel({ sessionId });
-    await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
-  } finally {
-    release.resolve();
-  }
-  await h.agent.shutdown();
-  expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
-});
+it.each(["answer", "yield"] as const)(
+  "records only the confirmed question when Stop wins during reconnect history lookup (%s)",
+  async (outcome) => {
+    const reading = createDeferred();
+    const release = createDeferred();
+    const h = harness({
+      send: throwClose,
+      wait: () => (outcome === "yield" ? { ...emptyReply, yielded: true } : visibleReply("A1")),
+      history: async (params): Promise<unknown> => {
+        // Reconnect also requests a one-message tool snapshot before agent.wait.
+        // Stop during the subsequent history lookup for the accepted turn.
+        if (params?.limit === 1) {
+          return {};
+        }
+        reading.resolve();
+        await release.promise;
+        return {
+          messages: [{ role: "assistant", content: "A1", __openclaw: { runId: h.runIds[0] } }],
+        };
+      },
+    });
+    await h.eventLedger.startSession({ sessionId, sessionKey, cwd: "/tmp", complete: true });
+    const first = await h.active(sessionId, "Q1");
+    reconnect(h.agent);
+    try {
+      await reading.promise;
+      // Stop a yielded parent immediately, before its child receipt can load.
+      if (outcome === "answer") {
+        await h.recorded;
+      }
+      await h.agent.cancel({ sessionId });
+      await expect(first.result).resolves.toEqual({ stopReason: "cancelled" });
+    } finally {
+      release.resolve();
+    }
+    await h.agent.shutdown();
+    expect(await recordedMessages(h)).toEqual([["user_message_chunk", "Q1"]]);
+  },
+);
 
 it.each(["reconciled", "live final", "history unavailable"] as const)(
   "records the question and outcome after a lost acknowledgement (%s)",

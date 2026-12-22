@@ -408,6 +408,36 @@ it("honors a stop for the original yield while waiting on the remaining child", 
   expect(h.waits).toEqual(["early"]);
 });
 
+it("delivers the missing part of a visible yield before the completed child reply", async () => {
+  const messages: unknown[] = [];
+  const h = createPromptScenario({
+    request: (method, params) => {
+      if (method === "agent.wait") {
+        return params?.runId === "resume"
+          ? { status: "ok" }
+          : {
+              status: "ok",
+              yielded: true,
+              terminalReply: { disposition: "visible", text: "Waiting for the result." },
+            };
+      }
+      return method === "chat.history" ? { messages } : {};
+    },
+  });
+  const { runId, result } = await h.active();
+  await h.chat(runId, { state: "delta", message: answer(runId, "Waiting") });
+  h.agent.handleGatewayDisconnect("closed");
+  messages.push(
+    spawn(runId, "a"),
+    answer(runId, "Waiting for the result."),
+    completion("resume", "a"),
+    answer("resume", "Final answer"),
+  );
+  h.agent.handleGatewayReconnect();
+  await expect(result).resolves.toEqual({ stopReason: "end_turn" });
+  expect(messageChunks(h.sessionUpdate)).toEqual(["Waiting", " for the result.", "Final answer"]);
+});
+
 it("cancels a yielded prompt without following late session messages", async () => {
   const messages: unknown[] = [];
   const { active, chat, event, agent, request } = createPromptScenario({

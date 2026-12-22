@@ -1080,9 +1080,14 @@ export class AcpTranslatorPromptStream {
 
   private async emitCommittedReplyRemainder(
     pending: AcpPendingPrompt,
+    result?: AcpAgentWaitResult,
   ): Promise<{ steerTargetRunId?: string; unavailable?: string }> {
-    const reply = await this.readCommittedReply(pending);
-    if (reply.steerTargetRunId || reply.unavailable === "history-request-failed") {
+    const reply = await this.readCommittedReply(pending, result);
+    if (
+      reply.steerTargetRunId ||
+      reply.unavailable === "history-request-failed" ||
+      (result && reply.unavailable)
+    ) {
       return reply;
     }
     const fullText = reply.outputText?.trimEnd() ?? "";
@@ -1104,6 +1109,7 @@ export class AcpTranslatorPromptStream {
   private async followYield(
     pending: AcpPendingPrompt,
     finishWithoutChildren?: () => Promise<void>,
+    recoveredParent?: AcpAgentWaitResult,
   ): Promise<void> {
     if (pending.replyRunId && !pending.yieldedChildren) {
       return finishWithoutChildren?.();
@@ -1162,6 +1168,20 @@ export class AcpTranslatorPromptStream {
           if (!children.size) {
             pending.yieldWait = undefined;
             return finishWithoutChildren?.();
+          }
+          // A receipt can already be in this page. Deliver the parent's committed
+          // suffix before adopting the child clears the parent's stream prefix.
+          if (recoveredParent?.terminalReply?.disposition === "visible") {
+            const { unavailable } = await this.emitCommittedReplyRemainder(
+              pending,
+              recoveredParent,
+            );
+            if (unavailable) {
+              this.log(`yielded parent update unavailable: ${unavailable}`);
+            }
+            if (!active() || pending.disconnectContext) {
+              return;
+            }
           }
           pending.yieldedChildren = children;
           messages.some(resume);
@@ -1232,8 +1252,13 @@ export class AcpTranslatorPromptStream {
         return;
       }
       if (result.yielded === true) {
-        return this.followYield(pending, () =>
-          this.finishRecoveredPrompt(pending, result, terminal),
+        // A recovered yield proves acceptance even when the send ack was lost.
+        // Stop can settle the prompt before any child replies.
+        void pending.confirmAcceptance?.();
+        return this.followYield(
+          pending,
+          () => this.finishRecoveredPrompt(pending, result, terminal),
+          result,
         );
       }
     }
