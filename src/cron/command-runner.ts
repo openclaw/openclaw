@@ -92,7 +92,6 @@ function buildDiagnostics(params: {
   };
 }
 
-/** Executes a cron command payload without starting an agent/model run. */
 export async function runCronCommandJob(params: {
   job: CronJob;
   abortSignal?: AbortSignal;
@@ -120,9 +119,6 @@ export async function runCronCommandJob(params: {
     : undefined;
   let failure: unknown;
   try {
-    // Scope settlement replaces an already-produced command result with its cleanup
-    // failure. Keep that result so the command's own outcome stays terminal while
-    // the cleanup uncertainty is recorded beside it and still reaches custody.
     const produced: { result?: SpawnResult } = {};
     let result: SpawnResult;
     let cleanupFailure: Error | undefined;
@@ -207,7 +203,9 @@ export async function runCronCommandJob(params: {
             errorClassification:
               failureNotificationDetail.kind === "command-timeout"
                 ? ({ kind: "reason", reason: "timeout" } as const)
-                : ({ kind: "permanent", retryOnEnable: true } as const),
+                : cleanupFailure
+                  ? ({ kind: "permanent" } as const)
+                  : ({ kind: "permanent", recovery: "schedule" } as const),
           }
         : ok && cleanupFailure
           ? { errorClassification: { kind: "permanent" as const } }
@@ -232,7 +230,7 @@ export async function runCronCommandJob(params: {
       status: "error",
       error,
       ...(err instanceof Error && "code" in err && err.code === "ENOENT"
-        ? { errorClassification: { kind: "permanent", retryOnEnable: true } as const }
+        ? { errorClassification: { kind: "permanent", recovery: "enable" } as const }
         : {}),
       diagnostics: {
         summary: error,

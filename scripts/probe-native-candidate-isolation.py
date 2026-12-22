@@ -168,8 +168,6 @@ async function request(port, host = "127.0.0.1") {
             assert facts["count"] == expected and facts["provider"] == "ok", facts
             assert facts["protected"] == facts["unrelated"] == "denied", facts
             assert canary.read_text() == "trusted Q evidence"
-        # Exercise actual published ingress, not only container-side reachability.
-        # A LAN-bound Gateway would lose device-less backend scopes after Docker DNAT.
         if sys.platform == "linux":
             serving = subprocess.Popen([sys.executable, str(helper), "run", "--root", str(boundary),
                 "--config", str(config_path), "--", "serve"], env=env, text=True,

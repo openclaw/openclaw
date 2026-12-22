@@ -114,7 +114,6 @@ describe("Blobster renderer", () => {
   for (const filename of readdirSync(fixtures).filter((file) => file.endsWith(".json"))) {
     it(`renders ${filename} through the bounded SVG renderer`, async () => {
       const fixture = JSON.parse(readFileSync(new URL(filename, fixtures), "utf8"));
-      // The Gateway keeps one square canvas rather than accepting model-controlled bounds.
       const { bounds: _bounds, ...fixtureDesign } = fixture;
       const { svg } = await render({
         ...fixtureDesign,

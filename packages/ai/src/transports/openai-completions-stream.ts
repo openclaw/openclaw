@@ -23,6 +23,7 @@ import {
   finalizeOpenAICompletionsToolCalls,
   hasOpenAICompletionsDeltaContent,
 } from "../providers/openai-completions-tool-calls.js";
+import type { applyResponsesServiceTierPricing } from "../providers/openai-responses-shared.js";
 import { mapOpenAIStopReason } from "../providers/openai-stop-reason.js";
 import {
   appendAssistantMessageDiagnostic,
@@ -36,14 +37,22 @@ import {
 } from "../utils/json-parse.js";
 import { notifyLlmRequestActivity } from "../utils/llm-request-activity.js";
 import { createDeepSeekTextFilter } from "./deepseek-text-filter.js";
-import { detectOpenAICompletionsCompat } from "./openai-completions-compat.js";
+import {
+  detectOpenAICompletionsCompat,
+  resolveCompletionsReasoningField,
+} from "./openai-completions-compat.js";
 import { createDsmlRecoverer } from "./openai-completions-dsml.js";
 import { createGemmaToolCallRecoverer } from "./openai-completions-gemma.js";
-import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
+import {
+  isEchoedReasoningField,
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import { getCompat } from "./openai-transport-params.js";
 import {
   isOpenAICompletionsThinkingEnabled,
   log,
+  measureUtf8AppendBytes,
   parseOpenAICompletionsUsage,
   readOpenAICompletionsContentDeltas,
   readOpenAICompletionsReasoningBatch,
@@ -62,9 +71,7 @@ let reasoningParserModule:
 
 type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> & {
   choices: (ChatCompletionChunk["choices"][number] & {
-    // Some compatible providers attach usage per choice instead of per chunk.
     usage?: ChatCompletionChunk["usage"];
-    // Some compatible providers stream a complete message in place of delta.
     message?: ChatCompletionChunk["choices"][number]["delta"];
   })[];
   timings?: {
@@ -77,25 +84,58 @@ type OpenAICompatibleChatCompletionChunk = Omit<ChatCompletionChunk, "choices"> 
   } | null;
 };
 
-function extractToolCallThoughtSignature(toolCall: unknown): string | undefined {
-  const tc = toolCall as Record<string, unknown> | undefined;
-  if (!tc) {
-    return undefined;
+function extractToolCallThoughtSignature(toolCall: ChatCompletionChunk.Choice.Delta.ToolCall) {
+  const tc = asOptionalRecord(toolCall);
+  const google = asOptionalRecord(asOptionalRecord(tc?.extra_content)?.google);
+  const signature = readNonEmptyStringPreservingWhitespace(google?.thought_signature);
+  if (signature) {
+    return { thoughtSignature: signature, thoughtSignatureFormat: "google" } as const;
   }
-  const extra = (tc.extra_content as Record<string, unknown> | undefined)?.google as
-    | Record<string, unknown>
-    | undefined;
-  return (
-    readNonEmptyStringPreservingWhitespace(extra?.thought_signature) ??
-    readNonEmptyStringPreservingWhitespace(
-      (tc.function as { thought_signature?: unknown } | undefined)?.thought_signature,
-    ) ??
-    readNonEmptyStringPreservingWhitespace(tc.thought_signature) ??
-    // LiteLLM proxies return Gemini signatures here.
-    readNonEmptyStringPreservingWhitespace(
-      asOptionalRecord(tc.provider_specific_fields)?.thought_signature,
-    )
+  const fn = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.function)?.thought_signature,
   );
+  if (fn) {
+    return { thoughtSignature: fn, thoughtSignatureFormat: "function" } as const;
+  }
+  const direct = readNonEmptyStringPreservingWhitespace(tc?.thought_signature);
+  if (direct) {
+    return { thoughtSignature: direct, thoughtSignatureFormat: "tool_call" } as const;
+  }
+  const provider = readNonEmptyStringPreservingWhitespace(
+    asOptionalRecord(tc?.provider_specific_fields)?.thought_signature,
+  );
+  if (provider) {
+    return {
+      thoughtSignature: provider,
+      thoughtSignatureFormat: "provider_specific_fields",
+    } as const;
+  }
+  return undefined;
+}
+
+function usageCounters(usage: ChatCompletionChunk["usage"]) {
+  return usage
+    ? ([
+        ["prompt", usage.prompt_tokens],
+        ["completion", usage.completion_tokens],
+        ["total", usage.total_tokens],
+        ["reasoning", usage.completion_tokens_details?.reasoning_tokens],
+      ] as const)
+    : [];
+}
+
+function readCompletionsChunk(chunk: OpenAICompatibleChatCompletionChunk) {
+  const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
+  const delta = choice?.delta ?? choice?.message;
+  return {
+    choice,
+    delta,
+    usage: chunk.usage || choice?.usage,
+    hasOutput: Boolean(
+      choice?.finish_reason ||
+      (delta && (delta.tool_calls?.length || hasOpenAICompletionsDeltaContent(delta))),
+    ),
+  };
 }
 
 export async function* observeOpenAICompletionsProgress<
@@ -105,35 +145,18 @@ export async function* observeOpenAICompletionsProgress<
   for await (const rawChunk of responseStream) {
     throwIfModelStreamAborted(signal);
     if (rawChunk && typeof rawChunk === "object") {
-      const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
-      const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-      const usage = chunk.usage || choice?.usage;
+      const { hasOutput, usage } = readCompletionsChunk(
+        rawChunk as OpenAICompatibleChatCompletionChunk,
+      );
       let hasUsageProgress = false;
-      // Cumulative snapshots can repeat or regress; billing metadata is not model work.
-      for (const [counter, reported] of [
-        ["prompt", usage?.prompt_tokens],
-        ["completion", usage?.completion_tokens],
-        ["total", usage?.total_tokens],
-        ["reasoning", usage?.completion_tokens_details?.reasoning_tokens],
-      ] as const) {
+      for (const [counter, reported] of usageCounters(usage)) {
         const tokens = asPositiveFiniteNumber(reported) ?? 0;
         if (tokens > maxUsageTokens[counter]) {
           maxUsageTokens[counter] = tokens;
           hasUsageProgress = true;
         }
       }
-      const rawChoiceDelta = choice?.delta ?? choice?.message;
-      // Observe physical arrivals before buffering and hidden-reasoning filtering.
-      notifyLlmRequestActivity(
-        signal,
-        Boolean(
-          hasUsageProgress ||
-          choice?.finish_reason ||
-          (rawChoiceDelta &&
-            (rawChoiceDelta.tool_calls?.length ||
-              hasOpenAICompletionsDeltaContent(rawChoiceDelta))),
-        ),
-      );
+      notifyLlmRequestActivity(signal, hasUsageProgress || hasOutput);
     }
     yield rawChunk;
   }
@@ -147,8 +170,10 @@ export async function processCompletionsStream(
   options?: {
     signal?: AbortSignal;
     emitReasoning?: boolean;
+    applyServiceTierPricing?: typeof applyResponsesServiceTierPricing;
     strictReasoningTags?: boolean;
     sawStreamDONE?: () => boolean;
+    cacheWriteTtl?: "5m" | "1h";
   } & (
     | {
         mode: "direct";
@@ -180,68 +205,78 @@ export async function processCompletionsStream(
   let currentTextSource: OpenAICompletionsTextSource | undefined;
   let sawReasoning = false;
   let suppressedReasoning = false;
-  let pendingPostToolCallDeltas: CompletionsReasoningDelta[] = [];
+  const pendingPostToolCallDeltas: CompletionsReasoningDelta[] = [];
   let pendingPostToolCallBytes = 0;
+  let pendingHighSurrogate = false;
   const toolCallBlocksByIndex = new Map<number, ToolCallBlock>();
   const toolCallBlocksById = new Map<string, ToolCallBlock>();
   const encryptedReasoning = createOpenAIEncryptedToolCallReasoningTracker();
-  // Preview schedules are per active tool call; WeakMap keys die with the block.
   const toolArgumentPreviewSchedules = new WeakMap<ToolCallBlock, ToolArgumentPreviewSchedule>();
   const blockIndices = new WeakMap<TextBlock | ThinkingBlock | ToolCallBlock, number>();
   const normalizeToolCallDeltas = createOpenAICompletionsToolCallDeltaNormalizer();
   let finishReason: string | undefined;
   let sawNativeToolCallDelta = false;
-  const blockIndex = () =>
-    directMode && currentBlock && currentBlock.type !== "toolCall"
-      ? (blockIndices.get(currentBlock) ?? output.content.length - 1)
-      : output.content.length - 1;
   let chunkPushedEvent = false;
   const pushStreamEvent = (event: AssistantMessageEvent) => {
     chunkPushedEvent = true;
     stream.push(detachPartialSnapshot(event));
   };
-  const appendToolCallBlock = (block: ToolCallBlock) => {
-    output.content.push(block);
-    blockIndices.set(block, output.content.length - 1);
-    pushStreamEvent({
-      type: "toolcall_start",
-      contentIndex: blockIndices.get(block) ?? -1,
-      partial: output,
-    });
+  const appendBlock = (block: TextBlock | ThinkingBlock | ToolCallBlock) => {
+    const contentIndex = output.content.push(block) - 1;
+    blockIndices.set(block, contentIndex);
+    const type = block.type === "toolCall" ? "toolcall_start" : (`${block.type}_start` as const);
+    pushStreamEvent({ type, contentIndex, partial: output });
+    return contentIndex;
   };
-  const queuePostToolCallDelta = (next: CompletionsReasoningDelta) => {
-    const nextBytes = Buffer.byteLength(next.text, "utf8");
-    if (pendingPostToolCallBytes + nextBytes > MAX_POST_TOOL_CALL_BUFFER_BYTES) {
-      throw new Error("Exceeded post-tool-call delta buffer limit");
-    }
-    pendingPostToolCallBytes += nextBytes;
-    const previous = pendingPostToolCallDeltas[pendingPostToolCallDeltas.length - 1];
-    if (
-      !previous ||
-      previous.kind !== next.kind ||
-      (previous.kind === "text" && next.kind === "text" && previous.source !== next.source) ||
-      (previous.kind === "thinking" &&
-        next.kind === "thinking" &&
-        previous.signature !== next.signature)
-    ) {
-      pendingPostToolCallDeltas.push(next);
+  const observeOnly = !directMode && observesStreamedReasoning(model);
+  const appendContentDelta = (delta: CompletionsReasoningDelta) => {
+    if (delta.kind === "thinking" && !emitReasoning) {
       return;
     }
-    previous.text += next.text;
-  };
-  const appendContentDelta = (delta: CompletionsReasoningDelta) => {
-    flushPendingPostToolCallDeltas();
+    if (delta.kind === "thinking" && observeOnly && !isEchoedReasoningField(delta.signature)) {
+      if (delta.text) {
+        noteSuppressedReasoning(true);
+      }
+      return;
+    }
+    if (!directMode && currentBlock?.type === "toolCall") {
+      const previous = pendingPostToolCallDeltas.at(-1);
+      const coalesce =
+        previous !== undefined &&
+        (delta.kind === "text"
+          ? previous.kind === "text" && previous.source === delta.source
+          : previous.kind === "thinking" && previous.signature === delta.signature);
+      const append = measureUtf8AppendBytes(coalesce && pendingHighSurrogate, delta.text);
+      if (pendingPostToolCallBytes + append.bytes > MAX_POST_TOOL_CALL_BUFFER_BYTES) {
+        throw new Error("Exceeded post-tool-call delta buffer limit");
+      }
+      pendingPostToolCallBytes += append.bytes;
+      pendingHighSurrogate = append.endsWithHighSurrogate;
+      if (coalesce) {
+        previous.text += delta.text;
+      } else {
+        pendingPostToolCallDeltas.push(delta);
+      }
+      return;
+    }
     if (directMode && directContent.block?.type === delta.kind) {
       currentBlock = directContent.block;
     }
+    const signature =
+      delta.kind !== "thinking"
+        ? undefined
+        : directMode
+          ? resolveCompletionsReasoningField(model.provider, delta.signature)
+          : delta.signature;
     if (
-      delta.kind === "text" &&
-      currentBlock?.type === "text" &&
-      currentTextSource !== delta.source
+      currentBlock?.type !== delta.kind ||
+      (delta.kind === "text" && currentTextSource !== delta.source) ||
+      (observeOnly &&
+        currentBlock.type === "thinking" &&
+        signature &&
+        currentBlock.thinkingSignature &&
+        currentBlock.thinkingSignature !== signature)
     ) {
-      currentBlock = null;
-    }
-    if (!currentBlock || currentBlock.type !== delta.kind) {
       options?.beforeContentBlock?.(delta.kind);
       if (delta.kind === "text") {
         currentBlock = { type: "text", text: "" };
@@ -250,81 +285,48 @@ export async function processCompletionsStream(
         currentBlock = {
           type: "thinking",
           thinking: "",
-          ...(delta.signature ? { thinkingSignature: delta.signature } : {}),
+          ...(signature ? { thinkingSignature: signature } : {}),
         };
       }
       if (directMode) {
         directContent.block = currentBlock;
       }
-      output.content.push(currentBlock);
-      blockIndices.set(currentBlock, output.content.length - 1);
-      pushStreamEvent({ type: `${delta.kind}_start`, contentIndex: blockIndex(), partial: output });
+      appendBlock(currentBlock);
     }
+    const event = { contentIndex: blockIndices.get(currentBlock) ?? -1, delta: delta.text };
     if (currentBlock.type === "thinking") {
+      if (signature && !currentBlock.thinkingSignature) {
+        currentBlock.thinkingSignature = signature;
+      }
       appendAssistantThinking(currentBlock, delta.text);
-    } else {
-      currentBlock.text += delta.text;
-    }
-    const event = { contentIndex: blockIndex(), delta: delta.text };
-    if (delta.kind === "thinking") {
       pushStreamEvent({ type: "thinking_delta", ...event, partial: output });
     } else {
+      currentBlock.text += delta.text;
       pushStreamEvent({ type: "text_delta", ...event, ...(directMode ? { partial: output } : {}) });
     }
   };
-  const flushPendingPostToolCallDeltas = () => {
-    if (currentBlock?.type === "toolCall" || pendingPostToolCallDeltas.length === 0) {
+  const finishToolCallContent = () => {
+    if (currentBlock?.type !== "toolCall") {
       return;
     }
-    const bufferedDeltas = pendingPostToolCallDeltas;
-    // Detach the buffer so each append below sees an empty queue.
-    pendingPostToolCallDeltas = [];
-    pendingPostToolCallBytes = 0;
-    for (const delta of bufferedDeltas) {
-      if (delta.kind === "text" || emitReasoning) {
-        appendContentDelta(delta);
-      }
+    currentBlock = null;
+    for (const delta of pendingPostToolCallDeltas) {
+      appendContentDelta(delta);
     }
+    pendingPostToolCallDeltas.length = 0;
+    pendingPostToolCallBytes = 0;
+    pendingHighSurrogate = false;
   };
   const appendVisibleTextDelta = (text: string) => {
-    if (!text) {
-      return;
-    }
-    if (currentBlock?.type === "toolCall" && !directMode) {
-      queuePostToolCallDelta({ kind: "text", text });
-    } else {
+    if (text) {
       appendContentDelta({ kind: "text", text });
-    }
-  };
-  const appendReasoningDeltas = (reasoningDeltas: readonly CompletionsReasoningDelta[]) => {
-    for (const delta of reasoningDeltas) {
-      if (delta.kind === "thinking" && !emitReasoning) {
-        continue;
-      }
-      if (currentBlock?.type === "toolCall" && !directMode) {
-        queuePostToolCallDelta({ ...delta });
-        continue;
-      }
-      appendContentDelta(
-        delta.kind === "thinking" &&
-          directMode &&
-          model.provider === "opencode-go" &&
-          delta.signature === "reasoning"
-          ? { ...delta, signature: "reasoning_content" }
-          : delta,
-      );
     }
   };
   const recoveredToolCallBlocks = new Set<ToolCall>();
   const appendRecoveredToolCall = (toolCall: RecoveredTextToolCall) => {
-    if (currentBlock?.type === "toolCall") {
-      currentBlock = null;
-      flushPendingPostToolCallDeltas();
-    }
+    finishToolCallContent();
     const block: ToolCallBlock = {
       type: "toolCall",
-      // Recovered text has no provider call id. A response-local counter would alias a
-      // later assistant response and could collapse distinct mutating calls.
       id: `call_${randomUUID().replaceAll("-", "").slice(0, 24)}`,
       name: toolCall.name,
       arguments: toolCall.arguments,
@@ -332,10 +334,10 @@ export async function processCompletionsStream(
     };
     recoveredToolCallBlocks.add(block);
     currentBlock = block;
-    appendToolCallBlock(block);
+    const contentIndex = appendBlock(block);
     pushStreamEvent({
       type: "toolcall_delta",
-      contentIndex: blockIndices.get(block) ?? -1,
+      contentIndex,
       delta: toolCall.partialJson,
       partial: output,
     });
@@ -358,7 +360,6 @@ export async function processCompletionsStream(
         deepSeekToolCallRecoverer?.push(delta.text) ?? [{ kind: "text", text: delta.text }],
       );
     } else if (delta.text) {
-      // Inline tags stay hidden even on non-thinking rows, but retain their presence.
       recordSuppressedReasoning(output);
     }
   };
@@ -366,10 +367,7 @@ export async function processCompletionsStream(
     if (directMode || !hasReasoningUsageActivity || chunkPushedEvent || !emitReasoning) {
       return;
     }
-    const latestBlock = output.content[output.content.length - 1];
-    if (currentBlock?.type === "text" || currentBlock?.type === "toolCall") {
-      return;
-    }
+    const latestBlock = currentBlock ?? output.content.at(-1);
     if (latestBlock?.type === "text" || latestBlock?.type === "toolCall") {
       return;
     }
@@ -386,7 +384,6 @@ export async function processCompletionsStream(
       appendPartitionedVisibleDelta(delta);
     }
   };
-  // Recover raw arguments before reasoning-tag filtering can alter their bytes.
   const flushGemmaToolCallRecoverer = (allowRecovery = true) => {
     for (const part of gemmaToolCallRecoverer?.flush(allowRecovery) ?? []) {
       if (part.kind === "toolCall") {
@@ -412,17 +409,20 @@ export async function processCompletionsStream(
     }
     currentTextSource = undefined;
   };
+  const noteSuppressedReasoning = (observed = false) => {
+    if ((observed || !emitReasoning) && !suppressedReasoning) {
+      suppressedReasoning = true;
+      recordSuppressedReasoning(output);
+    }
+  };
   const beginReasoning = (hasFollowingVisibleText: boolean) => {
-    // Native reasoning makes unclosed reasoning tags private, without changing
-    // the delivery phase of any visible text already emitted.
     sawReasoning = true;
-    // Let following text finish syntax already owned by the Markdown
-    // parser; otherwise packet batching cannot erase a lane boundary.
     if (!hasFollowingVisibleText || !reasoningTagTextPartitioner.hasPendingSyntax()) {
       sealTextBeforeReasoning();
     }
   };
   const events = directMode ? responseStream : iterateModelStream(responseStream, options?.signal);
+  let serviceTier: ChatCompletionChunk["service_tier"];
   let maxReasoningTokens = 0;
   let reasoningOpaque: string | undefined;
   let providerProcessingMs: number | undefined;
@@ -434,8 +434,14 @@ export async function processCompletionsStream(
       continue;
     }
     const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
-    const choice = Array.isArray(chunk.choices) ? chunk.choices[0] : undefined;
-    let usage = chunk.usage || choice?.usage;
+    serviceTier = chunk.service_tier ?? serviceTier;
+    const {
+      choice,
+      delta: rawChoiceDelta,
+      hasOutput,
+      usage: chunkUsage,
+    } = readCompletionsChunk(chunk);
+    let usage = chunkUsage;
     if (
       !usage &&
       chunk.timings &&
@@ -446,7 +452,6 @@ export async function processCompletionsStream(
       const completion = asNonNegativeInteger(chunk.timings.predicted_n);
       const cached = asNonNegativeInteger(chunk.timings.cache_n);
       if (prompt !== undefined && completion !== undefined) {
-        // llama.cpp's prompt_n excludes reused tokens; OpenAI's prompt_tokens includes them.
         const promptTokens = prompt + (cached ?? 0);
         usage = {
           prompt_tokens: promptTokens,
@@ -456,26 +461,16 @@ export async function processCompletionsStream(
         };
       }
     }
-    const rawChoiceDelta = choice?.delta ?? choice?.message;
-    // Transport heartbeats can carry placeholder ids/models. Attribute only
-    // chunks with response evidence, before buffering or hiding reasoning.
-    const hasResponseEvidence = Boolean(
-      choice?.finish_reason ||
-      (rawChoiceDelta &&
-        (rawChoiceDelta.tool_calls?.length || hasOpenAICompletionsDeltaContent(rawChoiceDelta))) ||
-      asNonNegativeFiniteNumber(usage?.prompt_tokens) !== undefined ||
-      asNonNegativeFiniteNumber(usage?.completion_tokens) !== undefined ||
-      asNonNegativeFiniteNumber(usage?.total_tokens) !== undefined ||
-      asNonNegativeFiniteNumber(usage?.completion_tokens_details?.reasoning_tokens) !== undefined,
-    );
+    // A reported zero identifies a response, but only increasing counts signal progress.
+    const hasResponseEvidence =
+      hasOutput ||
+      usageCounters(usage).some(([, value]) => asNonNegativeFiniteNumber(value) !== undefined);
     if (hasResponseEvidence) {
       output.responseId ||= chunk.id;
-      // Preserve actual routed/alias models without reporting the requested id twice.
       if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
         output.responseModel ||= chunk.model;
       }
     }
-    // llama.cpp attaches final timings to the usage-only chunk when requested.
     if (
       chunk.timings !== undefined &&
       (choice?.finish_reason ||
@@ -496,32 +491,32 @@ export async function processCompletionsStream(
     if (usage) {
       output.usage = parseOpenAICompletionsUsage(usage, model, {
         includeReasoningTokens: !directMode,
+        cacheWriteTtl: options?.cacheWriteTtl,
       });
+      if (serviceTier && output.usage.cost.totalOrigin !== "provider-billed") {
+        options?.applyServiceTierPricing?.(output.usage, serviceTier, model);
+      }
       const terminalUsage = Boolean(
         finishReason || choice?.finish_reason || chunk.choices?.length === 0,
       );
       const completeCounts = [usage.prompt_tokens, usage.completion_tokens].every(
-        (value) => typeof value === "number" && Number.isFinite(value) && value >= 0,
+        (value) => asNonNegativeFiniteNumber(value) !== undefined,
       );
       output.usage.usageReport = {
         state: terminalUsage && completeCounts ? "available" : "unavailable",
       };
     }
-    if (!choice) {
-      emitReasoningUsageActivity(hasReasoningUsageActivity);
-      continue;
-    }
-    if (choice.finish_reason) {
+    if (choice?.finish_reason) {
       const finishReasonResult = mapOpenAIStopReason(choice.finish_reason, {
         allowSingularToolCall: true,
       });
-      output.stopReason = finishReasonResult.stopReason;
       finishReason = finishReasonResult.stopReason;
+      output.stopReason = finishReasonResult.stopReason;
       if (finishReasonResult.errorMessage) {
         output.errorMessage = finishReasonResult.errorMessage;
       }
     }
-    if (!rawChoiceDelta) {
+    if (!choice || !rawChoiceDelta) {
       emitReasoningUsageActivity(hasReasoningUsageActivity);
       continue;
     }
@@ -532,26 +527,30 @@ export async function processCompletionsStream(
         reasoningOpaque = deltaFields.reasoning_opaque;
       }
       const reasoningBatch = readOpenAICompletionsReasoningBatch(
-        deltaFields,
+        observeOnly &&
+          Array.isArray(deltaFields.reasoning_details) &&
+          Object.entries(deltaFields).some(([key, value]) => isEchoedReasoningField(key) && value)
+          ? {
+              ...deltaFields,
+              reasoning_details: deltaFields.reasoning_details.filter(
+                (detail: { type?: unknown }) =>
+                  detail?.type !== "reasoning.text" && detail?.type !== "reasoning.summary",
+              ),
+            }
+          : deltaFields,
         visibleReasoningDetailTypes,
+        observeOnly,
       );
-      const reasoningDeltas = reasoningBatch.deltas;
-      const hasReasoningThinking = reasoningBatch.hasThinking;
-      if (hasReasoningThinking && !emitReasoning && !suppressedReasoning) {
-        suppressedReasoning = true;
-        recordSuppressedReasoning(output);
-      }
-      // Share the content/refusal owner to avoid duplicate mirrored refusals.
       const contentDeltas = readOpenAICompletionsContentDeltas(
         choiceDelta.content,
         choiceDelta.refusal,
         reasoningBatch.mirroredThinking,
       );
       const lastVisibleTextIndex = contentDeltas.findLastIndex((delta) => delta.kind === "text");
-      const hasSameChunkVisibleText = reasoningBatch.hasVisibleText || lastVisibleTextIndex !== -1;
-      if (hasReasoningThinking) {
-        beginReasoning(hasSameChunkVisibleText);
-        appendReasoningDeltas(reasoningDeltas);
+      if (reasoningBatch.hasThinking) {
+        noteSuppressedReasoning();
+        beginReasoning(reasoningBatch.hasVisibleText || lastVisibleTextIndex !== -1);
+        reasoningBatch.deltas.forEach(appendContentDelta);
       }
       for (const [contentDeltaIndex, contentDelta] of contentDeltas.entries()) {
         if (contentDelta.kind === "text") {
@@ -562,27 +561,16 @@ export async function processCompletionsStream(
             }
           }
         } else {
-          const hasLaterVisibleText = contentDeltaIndex < lastVisibleTextIndex;
-          beginReasoning(hasLaterVisibleText);
-          if (!emitReasoning && !suppressedReasoning) {
-            suppressedReasoning = true;
-            recordSuppressedReasoning(output);
-          }
-          if (emitReasoning) {
-            if (currentBlock?.type === "toolCall" && !directMode) {
-              queuePostToolCallDelta(contentDelta);
-            } else {
-              appendContentDelta(contentDelta);
-            }
-          }
+          beginReasoning(contentDeltaIndex < lastVisibleTextIndex);
+          noteSuppressedReasoning();
+          appendContentDelta(contentDelta);
         }
       }
-      if (!hasReasoningThinking) {
-        appendReasoningDeltas(reasoningDeltas);
+      if (!reasoningBatch.hasThinking) {
+        reasoningBatch.deltas.forEach(appendContentDelta);
       }
       const toolCallDeltas = normalizedDelta.toolCalls;
       if (toolCallDeltas.length > 0) {
-        // Native calls own mixed streams; emit pending raw text in its original position.
         flushGemmaToolCallRecoverer(false);
         sawNativeToolCallDelta = true;
         flushReasoningTagTextPartitioner(false);
@@ -593,12 +581,9 @@ export async function processCompletionsStream(
           if (!block && toolCall.id) {
             block = toolCallBlocksById.get(toolCall.id);
           }
+          const deltaSig = extractToolCallThoughtSignature(toolCall);
           if (!block) {
-            if (currentBlock?.type === "toolCall") {
-              currentBlock = null;
-              flushPendingPostToolCallDeltas();
-            }
-            const initialSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
+            finishToolCallContent();
             options?.beforeContentBlock?.("toolCall");
             if (directMode && directContent.block?.type === "thinking") {
               directContent.block = null;
@@ -609,47 +594,34 @@ export async function processCompletionsStream(
               name: toolCall.function?.name || "",
               arguments: {},
               partialJson: "",
-              ...(initialSig ? { thoughtSignature: initialSig } : {}),
+              ...deltaSig,
             };
             encryptedReasoning.rememberToolCall(block.id, block);
             toolArgumentPreviewSchedules.set(block, createToolArgumentPreviewSchedule());
-            appendToolCallBlock(block);
+            appendBlock(block);
           }
-          if (streamIndex !== undefined && !toolCallBlocksByIndex.has(streamIndex)) {
+          if (streamIndex !== undefined) {
             toolCallBlocksByIndex.set(streamIndex, block);
           }
+          const conflictingId = directMode && block.id && toolCall.id && block.id !== toolCall.id;
           if (toolCall.id) {
-            const previousId = block.id;
-            if (!directMode || !block.id) {
-              block.id = toolCall.id;
-            }
             toolCallBlocksById.set(toolCall.id, block);
-            if (block.id === toolCall.id) {
+            if (!conflictingId) {
+              const previousId = block.id;
+              block.id = toolCall.id;
               encryptedReasoning.rememberToolCall(toolCall.id, block, previousId);
             }
           }
           currentBlock = block;
-          // Mirror the pinned OpenAI SDK and the managed transport: a nonempty
-          // function-name snapshot replaces the stored name so fragmented or
-          // corrected streamed names cannot freeze on the first fragment. In
-          // direct mode the first tool identity is authoritative, so only a
-          // continuation whose id explicitly conflicts with the established
-          // block keeps the first name; an absent id is treated as a
-          // continuation (the block was already resolved by index or id above),
-          // matching how the pinned SDK accumulates a later name-only frame.
-          const conflictingId = directMode && block.id && toolCall.id && block.id !== toolCall.id;
           if (toolCall.function?.name && !conflictingId) {
             block.name = toolCall.function.name;
           }
-          const deltaSig = directMode ? undefined : extractToolCallThoughtSignature(toolCall);
-          if (deltaSig) {
-            block.thoughtSignature = deltaSig;
+          if (deltaSig && !conflictingId) {
+            Object.assign(block, deltaSig);
           }
           const toolArgumentsDelta = toolCall.function?.arguments;
           if (toolArgumentsDelta) {
             block.partialJson += toolArgumentsDelta;
-            // Preview refresh is scheduled geometrically; the terminal
-            // finalize re-parses the full buffer authoritatively either way.
             if (toolArgumentPreviewSchedules.get(block)?.(block.partialJson.length)) {
               block.arguments = parseStreamingJson(block.partialJson);
             }
@@ -666,11 +638,8 @@ export async function processCompletionsStream(
       }
       encryptedReasoning.consumeDetails(deltaFields.reasoning_details);
     }
-    flushPendingPostToolCallDeltas();
     emitReasoningUsageActivity(hasReasoningUsageActivity);
   }
-  // The SDK can end an aborted SSE iterator normally; cancellation must win
-  // before buffered terminal markers can promote provisional tool calls.
   throwIfModelStreamAborted(options?.signal);
   if (!finishReason && (directMode || options?.sawStreamDONE?.() === false)) {
     throw new Error("Stream ended without finish_reason");
@@ -681,15 +650,12 @@ export async function processCompletionsStream(
   for (const part of deepSeekTextFilter?.flush() ?? []) {
     appendVisibleTextDelta(part);
   }
-  currentBlock = null;
-  flushPendingPostToolCallDeltas();
-  // Native calls supersede recovered previews before any toolcall_end authorizes execution.
+  finishToolCallContent();
   if (sawNativeToolCallDelta && recoveredToolCallBlocks.size > 0) {
     output.content = output.content.filter(
       (block) => block.type !== "toolCall" || !recoveredToolCallBlocks.has(block),
     );
   }
-  // Only an explicit stop or observed SSE terminal may authorize silent tool calls.
   finalizeOpenAICompletionsToolCalls(output, {
     allowSilentToolCallPromotion:
       finishReason === "stop" || (sawNativeToolCallDelta && (options?.sawStreamDONE?.() ?? false)),
@@ -745,8 +711,6 @@ export async function processCompletionsStream(
   if (suppressedReasoning && !model.reasoning) {
     const error = recordSuppressedReasoning(output);
     if (error) {
-      // A normal reasoning-only stop cannot recover without changing this model row.
-      // Preserve the existing length-stop handling and its output-limit guidance.
       if (output.stopReason === "stop") {
         Object.assign(error, { code: REASONING_DISABLED_ERROR_CODE });
       }
@@ -755,8 +719,6 @@ export async function processCompletionsStream(
   }
 }
 
-// One hint per provider/model per process, capped so a long-lived Gateway that
-// cycles through many custom models cannot grow the memo without bound.
 const MAX_MISSING_USAGE_HINT_KEYS = 256;
 const missingUsageHintKeys = new Set<string>();
 
@@ -782,10 +744,10 @@ export function shouldEmitOpenAICompletionsReasoning(
   options: OpenAICompletionsOptions | undefined,
   mode: "direct" | "managed" = "managed",
 ) {
-  // Effort controls generation, not the reasoning needed to replay a tool turn.
   if (
     model.compat?.requiresReasoningContentOnAssistantMessages ||
-    requiresReasoningContentReplay(model.id)
+    requiresReasoningContentReplay(model.id) ||
+    observesStreamedReasoning(model)
   ) {
     return true;
   }

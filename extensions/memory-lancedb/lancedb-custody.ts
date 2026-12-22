@@ -10,7 +10,6 @@ const lockOptions: FileLockOptions = {
   staleRecovery: "remove-if-definitely-stale",
 };
 
-/** Local directory of a plain path or `file:` URL; null for a remote URI. */
 export function resolveLocalTablePath(dbPath: string): string | null {
   return /^file:/i.test(dbPath) ? fileURLToPath(dbPath) : dbPath.includes("://") ? null : dbPath;
 }
@@ -26,8 +25,6 @@ async function custodyDirectory(dbPath: string): Promise<string | null> {
   return directory;
 }
 
-// Usage leases are held by table handles that may write. The admission gate prevents a
-// new handle from opening between maintenance's census and compaction.
 export async function acquireMemoryTableUsage(dbPath: string): Promise<FileLockHandle | null> {
   const directory = await custodyDirectory(dbPath);
   if (directory === null) {
@@ -73,8 +70,6 @@ export async function withExclusiveMemoryTable<T>(
       }
       let abandoned: FileLockHandle;
       try {
-        // Only definitely dead owners are reclaimed by the SDK. Live or
-        // ambiguous leases refuse maintenance, regardless of their age.
         abandoned = await acquireFileLock(path.join(directory, name.slice(0, -5)), lockOptions);
       } catch (error) {
         throw new Error(

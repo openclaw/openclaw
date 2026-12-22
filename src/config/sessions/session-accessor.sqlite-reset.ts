@@ -59,9 +59,15 @@ type SessionStoreResetScope = SessionStoreTarget & { database?: { agentId: strin
 function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
   const db = getSessionKysely(database.db);
   const cold = [];
-  const retained = new Map(
-    readRetainedSessionColdFiles(database).map((file) => [file.archive_name, file]),
-  );
+  const retained = new Map<string, Pick<SessionColdArchive, "archive_name" | "archive_sha256">>();
+  const legacyPurgeColdNames: string[] = [];
+  for (const file of readRetainedSessionColdFiles(database)) {
+    if (file.legacyPurge) {
+      legacyPurgeColdNames.push(file.archive_name);
+    } else {
+      retained.set(file.archive_name, file);
+    }
+  }
   for (const archive of executeSqliteQuerySync(
     database.db,
     db
@@ -93,6 +99,7 @@ function readResetInventory(database: OpenClawAgentReadOnlyDatabase) {
     })),
     cold,
     retainedColdFiles: [...retained.values()],
+    legacyPurgeColdNames,
     archives: readSessionTranscriptArchiveResetInventory(database),
   };
 }
@@ -116,6 +123,9 @@ function listResetArtifacts(
     coldFiles.map((file) => file.archive_name),
     stores,
   );
+  for (const name of inventory?.legacyPurgeColdNames ?? []) {
+    protectedNames.add(name);
+  }
   if (coldFiles.length > 0) {
     for (const name of readDetachedSessionColdFileNames(path.join(directory, "cold"))) {
       protectedNames.add(name);
@@ -174,7 +184,6 @@ function listResetArtifacts(
   return { artifacts, unverifiedSibling };
 }
 
-/** Offline reset preview never creates or opens the agent database writable. */
 export function previewSessionStoreReset(
   scope: SessionStoreResetScope,
   stores: SessionResetStorePaths = {},
@@ -201,7 +210,6 @@ export function previewSessionStoreReset(
   };
 }
 
-/** Offline full-history reset preserves auth, memory, and other agent database owners. */
 export async function resetSessionStore(
   scope: SessionStoreResetScope,
   stores: Pick<SessionResetStorePaths, "configured"> = {},
@@ -304,7 +312,6 @@ export async function resetSessionStore(
                 ) {
                   throw new Error("Cannot reset session history while session work is in flight");
                 }
-                // Preserve live files as retryable cleanup before the window cascade removes their descriptors.
                 for (const archive of inventory.cold) {
                   retainSessionColdFilesForReset(database, archive, archive.chunks);
                 }
@@ -334,7 +341,6 @@ export async function resetSessionStore(
                 inventory.retainedColdFiles.length ||
                 inventory.cold.some((archive) => archive.storage === "file")
               ) {
-                // Retry the directory sync even when a previous attempt already unlinked the files.
                 const directory = path.join(resolveSessionArtifactDirectory(resolved.path), "cold");
                 if (fs.lstatSync(directory, { throwIfNoEntry: false })?.isDirectory()) {
                   await syncDirectoryIfSupported(directory);

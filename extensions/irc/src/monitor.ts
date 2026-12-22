@@ -49,7 +49,6 @@ import type { CoreConfig } from "./types.js";
 const CHANNEL_ID = "irc" as const;
 type IrcGroupPolicy = "open" | "allowlist" | "disabled";
 
-// IRC nicknames permit punctuation, so ASCII word boundaries lose valid leading/trailing chars.
 const IRC_NICK_CHARACTER = String.raw`[A-Za-z0-9_\-\[\]\\\x60^{}|~]`;
 const IRC_RFC1459_CASE_EQUIVALENTS = new Map([
   ["[", "{"],
@@ -141,8 +140,6 @@ export async function monitorIrcProvider(
       ) {
         return { kind: "completed" };
       }
-      // IRC nicknames can change owners between connections. Channel replay is
-      // safe, but a stale DM recipient cannot be revalidated after reconnect.
       if (!message.isGroup && context.connectionEpoch !== activeConnectionEpoch) {
         logger.warn?.(
           `[${account.accountId}] dropping replayed IRC DM after the connection changed`,

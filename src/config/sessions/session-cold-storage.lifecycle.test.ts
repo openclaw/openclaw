@@ -10,13 +10,11 @@ import {
   createTempDirTracker,
   useAutoCleanupTempDirTracker,
 } from "../../../test/helpers/temp-dir.js";
+import { clearAgentRunContext, registerAgentRunContext } from "../../infra/agent-run-registry.js";
 import * as directoryDurability from "../../infra/directory-durability.js";
-import { executeSqliteQuerySync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
-import { withSessionColdBackupCustody } from "../../infra/session-cold-backup-custody.js";
 import { createVerifiedSqliteSnapshot } from "../../infra/sqlite-snapshot.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { readOpenClawAgentDatabaseIdentity } from "../../state/openclaw-agent-db-identity.js";
-import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import {
   closeOpenClawAgentDatabaseByPathAsync,
   closeOpenClawAgentDatabasesAsync,
@@ -82,7 +80,11 @@ import {
   restoreSessionColdTranscript,
   runSessionColdStorageMaintenance,
 } from "./session-cold-storage.js";
-import { maintenanceConfig, setColdArchiveTime } from "./session-cold-storage.test-support.js";
+import {
+  maintenanceConfig,
+  setColdArchiveTime,
+  setTranscriptActivity,
+} from "./session-cold-storage.test-support.js";
 import { captureSessionEntryCurrentCheckAsyncInternal } from "./session-entry-current-check.js";
 import type { SessionSourceAssertion } from "./session-source-authority.js";
 import { waitForSessionTranscriptIndexReconcile } from "./session-transcript-reconcile.js";
@@ -190,15 +192,7 @@ async function createColdCurrentSession(
     ]);
     await waitForSessionTranscriptIndexReconcile(options);
     await replaceSessionEntry(scope, { ...loadSessionEntry(scope), ...entry });
-    runOpenClawAgentWriteTransaction(({ db }) => {
-      executeSqliteQuerySync(
-        db,
-        getNodeSqliteKysely<DB>(db)
-          .updateTable("session_windows")
-          .set({ updated_at: 1, transcript_updated_at: 1 })
-          .where("session_id", "=", scope.sessionId),
-      );
-    }, options);
+    setTranscriptActivity(options, scope.sessionId, 1);
     original = loadTranscriptEventsSync(scope);
     await expect(
       runSessionColdStorageMaintenance({
@@ -247,11 +241,26 @@ type WorkerParams = Extract<
   Parameters<typeof archiveWorkers.runSqliteTranscriptArchiveWorkerOperation>[0],
   { expectedMessageType: "reclaimed" }
 >;
-function interceptRestoration(rewrite: (params: WorkerParams) => WorkerParams) {
+function interceptReclamation(rewrite: (params: WorkerParams) => WorkerParams) {
   const original = archiveWorkers.runSqliteTranscriptArchiveWorkerOperation;
   vi.spyOn(archiveWorkers, "runSqliteTranscriptArchiveWorkerOperation").mockImplementation(
     (params) => original(params.expectedMessageType === "reclaimed" ? rewrite(params) : params),
   );
+}
+
+function beforeWorkerWrite(
+  params: WorkerParams,
+  before: (refusal?: unknown) => void,
+): WorkerParams["withWriteAdmission"] {
+  return (run, diagnostics, operation) =>
+    params.withWriteAdmission(
+      (refusal) => {
+        before(refusal);
+        return run(refusal);
+      },
+      diagnostics,
+      operation,
+    );
 }
 
 function coldDescriptor(fixture: Fixture) {
@@ -260,7 +269,7 @@ function coldDescriptor(fixture: Fixture) {
 
 function observeCommit(beforeCommit = () => {}) {
   const commit = { requested: false, inGrant: false };
-  interceptRestoration((params) => ({
+  interceptReclamation((params) => ({
     ...params,
     onCommitRequest: () => {
       commit.requested = true;
@@ -476,6 +485,78 @@ async function runAction(action: Action, fixture: Fixture) {
 }
 
 describe("cold current transcript lifecycle", () => {
+  function detachmentConfigs(storePath: string) {
+    const config = maintenanceConfig(storePath);
+    const enabled = {
+      ...config,
+      session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
+    };
+    return { config, enabled };
+  }
+
+  async function expectDetachmentSkipped(config: ReturnType<typeof detachmentConfigs>["enabled"]) {
+    expect(await getSessionColdStorageStatus(config)).toEqual([
+      expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
+    ]);
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      detachedSessions: 0,
+    });
+  }
+
+  it("detaches an archived session while a second connection admits unrelated work", async () => {
+    const { scope, entry } = await createColdCurrentSession();
+    await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
+    const config = {
+      ...maintenanceConfig(scope.storePath),
+      session: {
+        store: scope.storePath,
+        maintenance: { coldStorage: { enabled: true, afterDays: 30, detachArchivedAfterDays: 1 } },
+      },
+    };
+    using connection = new DatabaseSync(scope.storePath, { timeout: 0 });
+    const sessionId = "unrelated-admission";
+    const sessionKey = `agent:main:${sessionId}`;
+    let admitted = false;
+    interceptReclamation((params) => {
+      if (params.diagnostics?.kind !== "cold-detach") {
+        return params;
+      }
+      return {
+        ...params,
+        withWriteAdmission: beforeWorkerWrite(params, () => {
+          if (!admitted) {
+            const updatedAt = Date.now();
+            connection
+              .prepare(
+                "INSERT INTO session_nodes (session_key, current_session_id, entry_json, entry_valid, updated_at) VALUES (?, ?, ?, 1, ?)",
+              )
+              .run(sessionKey, sessionId, JSON.stringify({ sessionId, updatedAt }), updatedAt);
+            registerAgentRunContext(sessionId, {
+              sessionKey,
+              sessionId,
+              projectSessionActive: true,
+            });
+            admitted = true;
+          }
+        }),
+      };
+    });
+    try {
+      await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+        detachedSessions: 1,
+      });
+      expect(admitted).toBe(true);
+      expect(loadSessionEntry(scope)).toBeUndefined();
+      expect(
+        connection
+          .prepare("SELECT current_session_id FROM session_nodes WHERE session_key = ?")
+          .get(sessionKey),
+      ).toMatchObject({ current_session_id: sessionId });
+    } finally {
+      clearAgentRunContext(sessionId);
+    }
+  });
+
   it("detaches an old archived file-backed session only when opted in", async () => {
     const { archivePath, scope, entry, database, descriptor } = await createColdCurrentSession();
     const chunks = readSessionColdChunks(database(), descriptor);
@@ -512,9 +593,10 @@ describe("cold current transcript lifecycle", () => {
       code: "ENOENT",
     });
     await fs.writeFile(manifestPath, "conflicting manifest");
-    await expect(runSessionColdStorageMaintenance({ config: enabled })).rejects.toThrow(
-      /archive collision/,
-    );
+    await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
+      detachedSessions: 0,
+      detachError: expect.stringContaining("Archived session detachment failed"),
+    });
     expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
     expect(await fs.readFile(archivePath)).toEqual(bytes);
     await fs.unlink(manifestPath);
@@ -561,7 +643,7 @@ describe("cold current transcript lifecycle", () => {
       ],
     });
     runOpenClawAgentWriteTransaction(
-      (db) => retainSessionColdFilesForReset(db, descriptor, chunks, "purge"),
+      (db) => retainSessionColdFilesForReset(db, descriptor, chunks),
       { agentId: scope.agentId, path: scope.storePath },
     );
     expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
@@ -601,20 +683,7 @@ describe("cold current transcript lifecycle", () => {
         archivedAt: 1,
         ...(cause === "recent activity" && { lastActivityAt: Date.now() }),
       });
-      const config = maintenanceConfig(scope.storePath);
-      const enabled = {
-        ...config,
-        session: {
-          ...config.session,
-          maintenance: { coldStorage: { detachArchivedAfterDays: 1 } },
-        },
-      };
-      expect(await getSessionColdStorageStatus(enabled)).toEqual([
-        expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
-      ]);
-      await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
-        detachedSessions: 0,
-      });
+      await expectDetachmentSkipped(detachmentConfigs(scope.storePath).enabled);
       expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
     },
   );
@@ -628,28 +697,17 @@ describe("cold current transcript lifecycle", () => {
       deliveries: [{ id: "detach-delivery", state: "prepared" }],
     };
     await replaceSessionEntry(scope, { ...entry, archivedAt: 1, pendingFinalDelivery });
-    const config = maintenanceConfig(scope.storePath);
-    const enabled = {
-      ...config,
-      session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
-    };
-    expect(await getSessionColdStorageStatus(enabled)).toEqual([
-      expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
-    ]);
-    await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
-      detachedSessions: 0,
-    });
+    await expectDetachmentSkipped(detachmentConfigs(scope.storePath).enabled);
     expect(loadSessionEntry(scope)?.pendingFinalDelivery).toEqual(pendingFinalDelivery);
   });
 
   it("keeps a personally pinned archived transcript in the live catalog", async () => {
     const { scope, entry } = await createColdCurrentSession();
     await replaceSessionEntry(scope, { ...entry, archivedAt: 1 });
-    const config = maintenanceConfig(scope.storePath);
-    const enabled = {
-      ...config,
-      session: { ...config.session, maintenance: { coldStorage: { detachArchivedAfterDays: 1 } } },
-    };
+    const { config, enabled } = detachmentConfigs(scope.storePath);
+    await expect(runSessionColdStorageMaintenance({ config })).resolves.toMatchObject({
+      archivedTranscripts: 0,
+    });
     const stateDir = tempDirs.make("openclaw-detach-pins-");
     await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
       try {
@@ -659,12 +717,7 @@ describe("cold current transcript lifecycle", () => {
             [UI_RAIL_SHORTCUTS_PREFERENCE_KEY]: ["session-rail:" + scope.sessionKey],
           }),
         ).resolves.toMatchObject({ ok: true });
-        expect(await getSessionColdStorageStatus(enabled)).toEqual([
-          expect.objectContaining({ detachPreview: { eligible: 0, skipped: 1 } }),
-        ]);
-        await expect(runSessionColdStorageMaintenance({ config: enabled })).resolves.toMatchObject({
-          detachedSessions: 0,
-        });
+        await expectDetachmentSkipped(enabled);
         expect(loadSessionEntry(scope)?.sessionId).toBe(scope.sessionId);
       } finally {
         await closeOpenClawStateDatabaseByPathAsync(path.join(stateDir, "openclaw.sqlite"));
@@ -698,38 +751,78 @@ describe("cold current transcript lifecycle", () => {
     ).toEqual([]);
   });
 
-  it("purges a cold stub without opening its payload and drains live custody on maintenance", async () => {
+  function purgeSession(
+    { scope, target }: Fixture,
+    options: { deleteTranscriptWithoutArchive?: true; expectedSessionId?: string } = {},
+  ) {
+    return deleteSessionEntryLifecycle({
+      ...scope,
+      target,
+      archiveTranscript: false,
+      reclaimColdWithoutArchive: true,
+      expectedSessionId: scope.sessionId,
+      ...options,
+    });
+  }
+
+  it("purges a hot successor without losing the earlier file-backed window", async () => {
     const fixture = await createColdCurrentSession();
-    const { archivePath, scope, target } = fixture;
+    const { archivePath, descriptor, scope } = fixture;
     const bytes = await fs.readFile(archivePath);
-    await fs.writeFile(archivePath, "corrupt");
-    await expect(
-      deleteSessionEntryLifecycle({
-        ...scope,
-        target,
-        archiveTranscript: false,
-        reclaimColdWithoutArchive: true,
-        expectedSessionId: scope.sessionId,
-      }),
-    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
+    const hot = { ...scope, sessionId: "hot-purge-successor" };
+    await replaceSessionEntry(hot, { sessionId: hot.sessionId, updatedAt: Date.now() });
+    await replaceTranscriptEvents(hot, [
+      { type: "session", id: hot.sessionId, version: 3 },
+      messageEvent("hot", null, { role: "user", content: "discard this hot history" }),
+    ]);
+    const purge = () =>
+      purgeSession(fixture, {
+        deleteTranscriptWithoutArchive: true,
+        expectedSessionId: hot.sessionId,
+      });
+    const directory = path.dirname(archivePath);
+    const manifestPath = path.join(directory, detachedSessionManifestName(hot.sessionId));
+    await fs.writeFile(manifestPath, "conflicting manifest");
+    const before = fixture.snapshot();
+    await expect(purge()).rejects.toThrow(/archive|manifest/i);
+    expect(fixture.snapshot()).toEqual(before);
+    await fs.unlink(manifestPath);
+    await expect(purge()).resolves.toMatchObject({ deleted: true, archivedTranscripts: [] });
+    const manifestBytes = await fs.readFile(manifestPath);
+    expect(JSON.parse(manifestBytes.toString())).toMatchObject({
+      sessionId: hot.sessionId,
+      windows: [{ sessionId: scope.sessionId, chunks: [{ sha256: descriptor.archive_sha256 }] }],
+    });
+    expect(loadSessionEntry(hot)).toBeUndefined();
+    expect(loadTranscriptEventsSync(hot)).toEqual([]);
     expect(coldDescriptor(fixture)).toBeUndefined();
-    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt");
-    await fs.writeFile(archivePath, bytes);
-    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([archivePath]);
-    const maintain = () =>
-      runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
-    await withSessionColdBackupCustody(maintain);
-    expect(await fs.readFile(archivePath)).toEqual(bytes);
-    await maintain();
-    await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
-    expect(previewSessionStoreReset(scope).artifactPaths).toEqual([]);
     expect(
       fixture.database().prepare("SELECT session_id FROM session_transcript_archives").all(),
     ).toEqual([]);
+    expect(
+      (await fs.readdir(path.dirname(scope.storePath))).filter((name) =>
+        name.includes(".deleted."),
+      ),
+    ).toEqual([]);
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
+    expect(await fs.readFile(manifestPath)).toEqual(manifestBytes);
+  });
+
+  it("refuses purge without reclaiming rows when the cold bytes cannot be verified", async () => {
+    const fixture = await createColdCurrentSession();
+    const { archivePath } = fixture;
+    await fs.writeFile(archivePath, "corrupt cold file");
+    const before = fixture.snapshot();
+    await expect(purgeSession(fixture)).rejects.toThrow(/cold|archive/i);
+    expect(fixture.snapshot()).toEqual(before);
+    expect(await fs.readFile(archivePath, "utf8")).toBe("corrupt cold file");
   });
 
   it("keeps a shared digest while an embedded sibling is between file verification and commit", async () => {
-    const { archivePath, scope, target, original } = await createColdCurrentSession();
+    const fixture = await createColdCurrentSession();
+    const { archivePath, scope, original } = fixture;
     const peerPath = path.join(path.dirname(scope.storePath), "peer.sqlite");
     await createVerifiedSqliteSnapshot({ sourcePath: scope.storePath, targetPath: peerPath });
     {
@@ -760,15 +853,10 @@ describe("cold current transcript lifecycle", () => {
         publication,
         "sibling cold archive verification",
       );
-      await expect(
-        deleteSessionEntryLifecycle({
-          ...scope,
-          target,
-          archiveTranscript: false,
-          reclaimColdWithoutArchive: true,
-          expectedSessionId: scope.sessionId,
-        }),
-      ).resolves.toMatchObject({ deleted: true, coldFilesPending: true });
+      await expect(purgeSession(fixture)).resolves.toMatchObject({
+        deleted: true,
+        archivedTranscripts: [],
+      });
       await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
       expect(await fs.readFile(archivePath)).toEqual(before);
     } finally {
@@ -779,9 +867,9 @@ describe("cold current transcript lifecycle", () => {
     expect(await loadTranscriptEvents({ ...scope, storePath: peerPath })).toEqual(original);
   });
 
-  it("keeps purge pending when a previously restored file remains in reset custody", async () => {
+  it("does not reattribute custody of a previously restored file during purge", async () => {
     const fixture = await createColdCurrentSession();
-    const { archivePath, scope, target, original } = fixture;
+    const { archivePath, scope, original } = fixture;
     const bytes = await fs.readFile(archivePath);
     await restoreSessionColdTranscript(scope);
     expect(coldDescriptor(fixture)).toBeUndefined();
@@ -789,18 +877,26 @@ describe("cold current transcript lifecycle", () => {
     expect(previewSessionStoreReset(scope).artifactPaths).toContain(archivePath);
 
     await expect(
-      deleteSessionEntryLifecycle({
-        ...scope,
-        target,
-        archiveTranscript: false,
-        deleteTranscriptWithoutArchive: true,
-        reclaimColdWithoutArchive: true,
-        expectedSessionId: scope.sessionId,
-      }),
-    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [], coldFilesPending: true });
+      purgeSession(fixture, { deleteTranscriptWithoutArchive: true }),
+    ).resolves.toMatchObject({ deleted: true, archivedTranscripts: [] });
     await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
     expect(await fs.readFile(archivePath)).toEqual(bytes);
     expect(previewSessionStoreReset(scope).artifactPaths).toContain(archivePath);
+  });
+
+  it("does not drain legacy queued purge custody during cold maintenance", async () => {
+    const { archivePath, scope, database } = await createColdCurrentSession();
+    const bytes = await fs.readFile(archivePath);
+    await restoreSessionColdTranscript(scope);
+    database()
+      .prepare(
+        "UPDATE cache_entries SET scope = 'session-purge-cold-files' WHERE scope = 'session-reset-cold-files'",
+      )
+      .run();
+    await runSessionColdStorageMaintenance({ config: maintenanceConfig(scope.storePath) });
+    expect(previewSessionStoreReset(scope).artifactPaths).not.toContain(archivePath);
+    await resetSessionStore(scope);
+    expect(await fs.readFile(archivePath)).toEqual(bytes);
   });
 
   it("deletes without reading cold payloads and keeps their scoped reset custody", async () => {
@@ -857,7 +953,6 @@ describe("cold current transcript lifecycle", () => {
     sync.mockRejectedValueOnce(new Error("directory sync failed"));
     await expect(resetSessionStore(peer)).rejects.toThrow("directory sync failed");
     await expect(fs.stat(archivePath)).rejects.toMatchObject({ code: "ENOENT" });
-    // A power loss can restore an unflushed directory entry.
     await fs.writeFile(archivePath, bytes);
     await resetSessionStore(peer);
     sync.mockRestore();
@@ -1045,19 +1140,13 @@ describe("cold current transcript lifecycle", () => {
           };
         };
       }
-      interceptRestoration((params) => ({
+      interceptReclamation((params) => ({
         ...params,
-        withWriteAdmission: (run, diagnostics, operation) =>
-          params.withWriteAdmission(
-            (refusal) => {
-              if (!refusal && !foreign && !changed) {
-                revokeBinding();
-              }
-              return run(refusal);
-            },
-            diagnostics,
-            operation,
-          ),
+        withWriteAdmission: beforeWorkerWrite(params, (refusal) => {
+          if (!refusal && !foreign && !changed) {
+            revokeBinding();
+          }
+        }),
         onCommitRequest: (...args) => {
           before = fixture.snapshot();
           inCommitGrant = true;
@@ -1117,26 +1206,20 @@ describe("cold current transcript lifecycle", () => {
       );
       let before = fixture.snapshot();
       let changed = false;
-      interceptRestoration((params) => ({
+      interceptReclamation((params) => ({
         ...params,
-        withWriteAdmission: (run, diagnostics, operation) =>
-          params.withWriteAdmission(
-            (refusal) => {
-              if (!refusal) {
-                replaceSessionEntrySync(fixture.scope, {
-                  ...fixture.entry,
-                  ...(change === "source"
-                    ? { label: "revoked grant" }
-                    : { lifecycleRevision: "successor" }),
-                });
-                changed = true;
-                before = fixture.snapshot();
-              }
-              return run(refusal);
-            },
-            diagnostics,
-            operation,
-          ),
+        withWriteAdmission: beforeWorkerWrite(params, (refusal) => {
+          if (!refusal) {
+            replaceSessionEntrySync(fixture.scope, {
+              ...fixture.entry,
+              ...(change === "source"
+                ? { label: "revoked grant" }
+                : { lifecycleRevision: "successor" }),
+            });
+            changed = true;
+            before = fixture.snapshot();
+          }
+        }),
       }));
       await expect(authority.trim()).rejects.toThrow(
         change === "source"
@@ -1180,7 +1263,7 @@ describe("cold current transcript lifecycle", () => {
       }
       const foreign = createCompactAuthority({ scope: sourceScope, entry: sourceEntry });
       let changed = false;
-      interceptRestoration((params) => ({
+      interceptReclamation((params) => ({
         ...params,
         onCommitRequest: () => {
           before = fixture.snapshot();
@@ -1287,7 +1370,6 @@ describe("cold current transcript lifecycle", () => {
     expect(fixture.snapshot()).toEqual(before);
   });
 
-  // Message cuts and parent transcript forks restore before dispatching their mutation modes.
   it.each(actions.filter((action) => !["rewind", "branch switch", "parent fork"].includes(action)))(
     "refuses %s without changing state when its archive is missing",
     async (action) => {

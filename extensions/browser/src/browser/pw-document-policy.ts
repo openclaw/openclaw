@@ -3,7 +3,6 @@ import { withCdpDocumentRead, type CurrentDocumentPolicy } from "./cdp-page-sess
 import { withPageScopedCdpClient } from "./pw-session.page-cdp.js";
 import { withSnapshotFrameGuard } from "./pw-snapshot-page.js";
 
-/** Keep a reader's source and navigation lifetime together at the actual producer. */
 export async function withPageDocumentRead<T>(
   page: Page,
   policy: CurrentDocumentPolicy,

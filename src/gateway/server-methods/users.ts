@@ -4,6 +4,7 @@ import {
   GatewayErrorDetailCodes,
   errorShape,
   validateUsersLinkEmailParams,
+  validateUsersCreateParams,
   validateUsersMergeParams,
   validateUsersListParams,
   validateUsersPrefsGetParams,
@@ -32,6 +33,7 @@ import {
   validateUsersGitHubAuthorizePollParams,
   validateUsersGitHubAuthorizeCancelParams,
   validateUsersGitHubDisconnectParams,
+  validateUsersGitHubPublishingPreferenceParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   GIT_COAUTHOR_ORGANIZATION_PREFERENCE_KEY,
@@ -39,8 +41,10 @@ import {
   normalizeGitCoauthorOrganizationIdentity,
   publicGitHubCoauthorEmail,
 } from "../../../packages/gateway-protocol/src/schema/git-coauthor-identity.js";
+import { UI_RAIL_SHORTCUTS_PREFERENCE_KEY } from "../../../packages/gateway-protocol/src/schema/ui-navigation-preferences.js";
 import { resolveConfiguredGitHubHost } from "../../agents/github-host.js";
 import { resolveSystemGitHubIdentityStatus } from "../../agents/github-tool-identity.js";
+import { isAuditLedgerEnabled } from "../../audit/audit-config.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { getActiveSecretsRuntimeConfigSnapshot } from "../../secrets/runtime-state.js";
 import { UserChannelIdentityConflictError } from "../../state/user-channel-identities.js";
@@ -48,6 +52,7 @@ import {
   changeCanonicalUserChannelIdentity,
   listCanonicalUserChannelIdentities,
 } from "../../state/user-channel-identity-operations.js";
+import { mutateUserGitHubConnection } from "../../state/user-github-connections.js";
 import {
   getCanonicalUserPreferences,
   setCanonicalUserPreferences,
@@ -59,6 +64,7 @@ import {
   readResidentUserProfileRevision,
 } from "../../state/user-profile-list.js";
 import {
+  createCanonicalUserProfile,
   linkCanonicalUserProfileEmail,
   mergeCanonicalUserProfiles,
   setCanonicalUserProfileAvatar,
@@ -81,6 +87,8 @@ import {
 } from "./gateway-client-identity.js";
 import { preparePersonalProfileAction } from "./personal-profile-authorization.js";
 import { respondError } from "./response.js";
+import { pruneDeletedSessionShortcuts } from "./session-shortcut-cleanup.js";
+import { recordProfileDisplayNameChange } from "./system-changes.js";
 import type {
   GatewayRequestHandlerOptions,
   GatewayRequestHandlers,
@@ -244,7 +252,6 @@ export const usersHandlers: GatewayRequestHandlers = {
     "users.linkAuthProfile",
     validateUsersLinkAuthProfileParams,
     (service, action, params) => service.linkAsync(action, params.authProfileId),
-    // Choosing an existing shared credential remains an explicit admin decision.
     "operator.admin",
   ),
   "users.unlinkAuthProfile": connectHandler(
@@ -358,6 +365,26 @@ export const usersHandlers: GatewayRequestHandlers = {
         return { disconnected: true };
       }),
   ),
+  "users.github.publishingPreference": defineValidatedGatewayMethod(
+    "users.github.publishingPreference",
+    validateUsersGitHubPublishingPreferenceParams,
+    (options) =>
+      runPersonalGitHub(
+        options,
+        "My GitHub preference could not be saved.",
+        async (action, service) => {
+          await mutateUserGitHubConnection(
+            action.owner,
+            {
+              kind: "publishingPreference",
+              enabled: options.params.allowConversationalPublishing,
+            },
+            action.assertCurrent,
+          );
+          return service.status(action);
+        },
+      ),
+  ),
   ...usersPersonalFileHandlers,
   ...usersChannelIdentityHandlers,
   ...usersBackgroundHandlers,
@@ -381,7 +408,6 @@ export const usersHandlers: GatewayRequestHandlers = {
         try {
           await client.authenticatedGitHubIdentitySync();
         } catch (error) {
-          // A previously attached immutable profile stays usable; unresolved aliases stay hidden.
           syncError = error;
         }
       }
@@ -405,9 +431,11 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       const identity = availability.identities.get(profileId);
+      const ssoEmail = client.authPolicy?.delegation?.accountProfile?.email;
       respond(true, {
         profile: {
           ...profile.listItem,
+          ...(ssoEmail ? { ssoEmail } : {}),
           gitCoauthorAvailable: Boolean(identity),
           ...(host === "github.com" && identity && "login" in identity
             ? {
@@ -523,7 +551,14 @@ export const usersHandlers: GatewayRequestHandlers = {
         return;
       }
       if (!result.ok) {
-        if (result.error.code === "conflict") {
+        const expected = params.expectedEntries?.[UI_RAIL_SHORTCUTS_PREFERENCE_KEY];
+        if (
+          result.error.code === "conflict" ||
+          (result.error.code === "value-too-large" &&
+            result.error.key === UI_RAIL_SHORTCUTS_PREFERENCE_KEY &&
+            expected !== undefined &&
+            (await pruneDeletedSessionShortcuts(context, profileId, expected, assertCurrent)))
+        ) {
           respond(true, { status: "conflict" }, undefined);
           return;
         }
@@ -582,7 +617,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // An implicit merge can retire its requester; the committed receipt still completes.
         canPublish = false;
       }
       if (canPublish) {
@@ -595,6 +629,18 @@ export const usersHandlers: GatewayRequestHandlers = {
       respond(false, undefined, profileError(error));
     }
   },
+  "users.create": defineValidatedGatewayMethod(
+    "users.create",
+    validateUsersCreateParams,
+    async (options) => {
+      const assertCurrent = await prepareUserProfileAdministration(options);
+      const profileId = await createCanonicalUserProfile(options.params.displayName, {
+        assertCurrent,
+      });
+      options.respond(true, { profileId });
+    },
+    profileError,
+  ),
   "users.merge": defineValidatedGatewayHandler(
     "users.merge",
     validateUsersMergeParams,
@@ -619,7 +665,6 @@ export const usersHandlers: GatewayRequestHandlers = {
       try {
         assertCurrent();
       } catch {
-        // A committed merge can revoke its requester; its receipt still completes the held response.
         canPublish = false;
       }
       if (canPublish) {
@@ -635,15 +680,33 @@ export const usersHandlers: GatewayRequestHandlers = {
     validateUsersSetDisplayNameParams,
     async (options) => {
       const { context, params, respond } = options;
-      const assertCurrent = await prepareProfileMutationAccess(options, params.profileId);
-      if (!assertCurrent) {
+      const access = await prepareProfileMutationAccess(options, params.profileId);
+      if (!access) {
         return;
       }
-      const { profile } = await setCanonicalUserProfileDisplayName(
-        params.profileId,
-        params.displayName,
-        { assertCurrent },
-      );
+      const { assertCurrent, requesterProfileId } = access;
+      const cfg = context.getRuntimeConfig();
+      let recorded: Promise<void> | undefined;
+      const onDisplayNameChanged =
+        isAuditLedgerEnabled(cfg) && cfg.logging?.audit?.profileChanges === true
+          ? (profileId: string) => {
+              recorded = recordProfileDisplayNameChange(
+                profileId,
+                requesterProfileId,
+                context.logGateway,
+              );
+            }
+          : undefined;
+      let result;
+      try {
+        result = await setCanonicalUserProfileDisplayName(params.profileId, params.displayName, {
+          assertCurrent,
+          onDisplayNameChanged,
+        });
+      } finally {
+        await recorded;
+      }
+      const { profile } = result;
       assertCurrent();
       refreshConnectedProfile(context, profile.id);
       respond(true, { profile });
@@ -668,10 +731,11 @@ export const usersHandlers: GatewayRequestHandlers = {
     }
     const bytes = Buffer.from(avatarBase64, "base64");
     try {
-      const assertCurrent = await prepareProfileMutationAccess(options, params.profileId);
-      if (!assertCurrent) {
+      const access = await prepareProfileMutationAccess(options, params.profileId);
+      if (!access) {
         return;
       }
+      const { assertCurrent } = access;
       const result = await setCanonicalUserProfileAvatar(params.profileId, bytes, params.mime, {
         assertCurrent,
       });

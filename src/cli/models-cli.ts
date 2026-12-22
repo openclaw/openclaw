@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Command } from "commander";
+import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import type { ModelsAuthSetApiKeyResult } from "../../packages/gateway-protocol/src/schema/models-auth.js";
 import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
 import { sanitizeTerminalText } from "../../packages/terminal-core/src/safe-text.js";
@@ -38,7 +39,6 @@ async function withModelsRuntime(
   return runtime.runModelsCommand(() => action(runtime));
 }
 
-// Ownership is selected before loading any mutation-capable auth runtime.
 export function runAuthModelCommand<T extends object>(
   command: Command,
   options: (agent: string | undefined) => T,
@@ -61,7 +61,6 @@ export function runAuthModelCommand<T extends object>(
       await runWithLocalStateOwner({
         method: "models.authLogin",
         params: async (signal) => {
-          // Load the plugin registry only after choosing the Gateway owner, not during CLI help.
           const { readGatewayLoginParams } =
             await import("../commands/models/auth-login-gateway.js");
           return readGatewayLoginParams(
@@ -81,6 +80,10 @@ export function runAuthModelCommand<T extends object>(
         target: "system/agent provider sign-in",
         requireLocalBackendSharedAuth: true,
         requiredCapabilities: [GATEWAY_SERVER_CAPS.MODELS_AUTH_LOGIN_OWNER],
+        clientCaps:
+          process.stdin.isTTY && process.stderr.isTTY
+            ? [GATEWAY_CLIENT_CAPS.OPTIONAL_AUTH_ACCOUNT_NAME]
+            : undefined,
         timeoutMs: 25 * 60_000,
         onForeignOwner: unsupported.length
           ? async () => {
@@ -90,7 +93,6 @@ export function runAuthModelCommand<T extends object>(
             }
           : undefined,
         onGatewayResponse: async (request, signal) => {
-          // Terminal auth runtime belongs to the accepted Gateway wizard, not CLI registration.
           const { runGatewayLoginWizard } =
             await import("../commands/models/auth-login-gateway.js");
           await runGatewayLoginWizard(request, sessionId, signal, defaultRuntime);
@@ -114,10 +116,10 @@ export function runAuthModelCommand<T extends object>(
     const pasteApiKey = command.name() === "paste-api-key";
     const listProfiles = command.name() === "list";
     const orderGet = command.name() === "get" && command.parent?.name() === "order";
-    const { provider, profileId, json } = command.opts<{
+    const json = "json" in opts && opts.json === true;
+    const { provider, profileId } = command.opts<{
       provider?: string;
       profileId?: string;
-      json?: boolean;
     }>();
     const requestedProfileId = profileId?.trim() || undefined;
     const result = await runWithLocalStateOwner<ModelsAuthSetApiKeyResult | void>({
@@ -128,7 +130,6 @@ export function runAuthModelCommand<T extends object>(
           : "models.auth",
       params: pasteApiKey
         ? async (signal) => {
-            // Read-only input collection stays behind Gateway owner selection.
             const { readGatewayApiKeyParams } = await import("../commands/models/auth-gateway.js");
             return readGatewayApiKeyParams(
               { provider, agent, profileId: requestedProfileId },
@@ -180,7 +181,6 @@ export function runAuthModelCommand<T extends object>(
       if (result.warning) {
         defaultRuntime.error(sanitizeTerminalText(result.warning));
       }
-      // The Gateway logged these in its own process; older Gateways omit the field.
       for (const line of Array.isArray(result.billingRouteWarnings)
         ? result.billingRouteWarnings
         : []) {
@@ -193,7 +193,6 @@ export function runAuthModelCommand<T extends object>(
   });
 }
 
-/** Run a command that edits global defaults, rejecting the inherited `models --agent`. */
 async function withGlobalModelsRuntime(
   command: Command,
   commandName: Parameters<ModelsCliRuntime["rejectAgentScopedModelCommand"]>[1],

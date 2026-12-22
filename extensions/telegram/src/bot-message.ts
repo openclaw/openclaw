@@ -4,11 +4,14 @@ import type { OpenClawConfig, TelegramAccountConfig } from "openclaw/plugin-sdk/
 import { upsertChannelPairingRequest } from "openclaw/plugin-sdk/conversation-runtime";
 import { resolvePromptHistoryLimit } from "openclaw/plugin-sdk/number-runtime";
 import { resolveTextChunkLimit } from "openclaw/plugin-sdk/reply-chunking";
-import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
+import { bindReplyInputLane } from "openclaw/plugin-sdk/reply-reference";
 import { danger, sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
 import type { RuntimeEnv } from "openclaw/plugin-sdk/runtime-env";
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
-import type { RegisterTelegramHandlerParams } from "./bot-handlers.types.js";
+import type {
+  RegisterTelegramHandlerParams,
+  TelegramTurnAdoptionLifecycle,
+} from "./bot-handlers.types.js";
 import { createTelegramDirectAvatarResolver } from "./bot-message-avatar.js";
 import {
   buildTelegramMessageContext,
@@ -29,6 +32,7 @@ import { buildTelegramThreadParams, resolveTelegramStreamMode } from "./bot/help
 import { resolveTelegramDmHistoryLimit } from "./dm-history.js";
 import type { TelegramTransport } from "./fetch.js";
 import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
+import { TelegramMessageDispatchReplayForgetError } from "./message-dispatch-dedupe.js";
 import { TELEGRAM_TEXT_CHUNK_LIMIT } from "./outbound-adapter.js";
 import { TELEGRAM_RICH_TEXT_LIMIT } from "./rich-message.js";
 import { resolveTelegramRichMessages } from "./rich-messages-config.js";
@@ -179,7 +183,6 @@ export const createTelegramMessageProcessor = (
       context.threadSpec.scope === "dm"
     ) {
       if (context.threadSpec.id == null) {
-        // A malformed or incomplete title event has no safe session target.
         return { kind: "completed" };
       }
       let metadataTask: Promise<unknown> | undefined;
@@ -202,8 +205,6 @@ export const createTelegramMessageProcessor = (
           ? metadataError
           : new Error("Telegram topic metadata update failed", { cause: metadataError });
       }
-      // Topic create/edit service messages update an existing title; they are
-      // metadata events, not user turns that should invoke an agent response.
       return { kind: "completed" };
     }
     const spooledReplay =
@@ -212,7 +213,7 @@ export const createTelegramMessageProcessor = (
       await turnContext.onDispatchStart?.();
     }
     const runTelegramDispatch = async (
-      turnAdoptionLifecycle?: GetReplyOptions["turnAdoptionLifecycle"],
+      turnAdoptionLifecycle?: TelegramTurnAdoptionLifecycle,
     ): Promise<TelegramMessageProcessingResult> => {
       try {
         const dispatchResult = await dispatchTelegramMessage({
@@ -254,9 +255,6 @@ export const createTelegramMessageProcessor = (
       }
     };
 
-    // Spooled ingress: complete the spool row at turn adoption (recovery state
-    // persisted), not settle. The deferred participant hands ownership back to
-    // the spool drain so the per-chat lane frees while the agent turn continues.
     if (spooledReplay) {
       const existingParticipant =
         turnContext.spooledReplayParticipant ??
@@ -298,9 +296,6 @@ export const createTelegramMessageProcessor = (
           } catch (error) {
             finalized = { kind: "failed-retryable", error };
           }
-          // A deferred queue item still owns the turn when its admission
-          // callback fails. Leave the spool participant pending so the queue
-          // can retry admission without creating a second ingress owner.
           if (phase === "adopted" && finalized.kind !== "completed") {
             return finalized;
           }
@@ -321,8 +316,6 @@ export const createTelegramMessageProcessor = (
       };
       const run = async () => {
         const drainLifecycle = getTelegramSpooledReplayLifecycle();
-        // Participant always owns an AbortSignal on the spooled-replay path;
-        // merge optional drain/context signals without widening to undefined.
         const turnAbortSignals = [
           participant.abortSignal,
           turnContext.spooledReplayAbortSignal,
@@ -334,7 +327,12 @@ export const createTelegramMessageProcessor = (
             : AbortSignal.any(turnAbortSignals);
         const result = await runTelegramDispatch({
           admission: "exclusive",
+          readQueuedEdit: context.ctxPayload.CommandSource ? undefined : turnContext.readQueuedEdit,
           abortSignal: turnAbortSignal,
+          ...bindReplyInputLane(
+            turnContext.onTurnDeferred,
+            (error) => adopted || error instanceof TelegramMessageDispatchReplayForgetError,
+          ),
           onAdopted: async () => {
             if (adopted) {
               return;
@@ -348,7 +346,9 @@ export const createTelegramMessageProcessor = (
                   : new Error("telegram spooled turn adoption was not completed");
               throw adoptionFinalizationError;
             }
-            await drainLifecycle?.onAdopted();
+            if (!turnContext.callbackReplayClaimed) {
+              await drainLifecycle?.onAdopted();
+            }
           },
           onDeferred: () => {
             deferred = true;
@@ -361,8 +361,6 @@ export const createTelegramMessageProcessor = (
             if (!adopted) {
               void settle({ kind: "failed-retryable", error: "turn-abandoned" }, "terminal");
             }
-            // Generic reply abandonment is synchronous; Telegram has no
-            // owner-local resource teardown gated on core claim release.
             void drainLifecycle?.onAbandoned();
           },
           onDropped: async (reason) => {
@@ -446,7 +444,6 @@ export const createTelegramMessageProcessor = (
         }
         return await settle(result, "terminal");
       };
-      // Ingress returns at adoption; dispatch still owns draft cleanup and fallback delivery.
       void runDetachedWebhookWork(run).catch((error: unknown) =>
         settle({ kind: "failed-retryable", error }, "terminal"),
       );

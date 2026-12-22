@@ -36,7 +36,6 @@ it("preserves a prior unknown outcome when an actor command fails before native 
       },
       authority,
     );
-    expect(outcome.kind).toBe("rolled-back");
     assert(outcome.kind === "rolled-back");
     expect(hasSqliteWorkerOutcomeUnknown(outcome.error)).toBe(true);
     const check = (error: unknown) => {

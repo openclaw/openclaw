@@ -4,8 +4,6 @@ type SlackCursorResponse = {
   response_metadata?: { next_cursor?: string };
 };
 
-// Slack documents an empty cursor as the only normal termination signal. This
-// backstop is deliberately far above any plausible channel or user directory.
 const SLACK_CURSOR_PAGE_LIMIT = 10_000;
 
 export const SLACK_CONVERSATION_LIST_TYPES = [

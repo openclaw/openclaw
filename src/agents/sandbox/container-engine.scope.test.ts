@@ -1,11 +1,11 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { resolveGatewayServiceCgroupDirectory } from "../../process/linux-exec-cgroup.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { mockProcessPlatform } from "../../test-utils/vitest-spies.js";
-import { createEnteredGate } from "../entered-gate.test-support.js";
+import { createEnteredGate, waitForGate } from "../entered-gate.test-support.js";
 import {
   DOCKER_SANDBOX_ENGINE,
   execContainerRaw,
@@ -25,10 +25,7 @@ vi.mock("../../process/linux-exec-cgroup.js", async (importOriginal) => ({
   resolveGatewayServiceCgroupDirectory: vi.fn(),
 }));
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.skipIf(process.platform === "win32")(
   "refuses SSH command launch when custody retires during path preparation",
@@ -64,10 +61,7 @@ it.skipIf(process.platform === "win32")(
     });
     const command = run(owner);
     try {
-      await withinTest(
-        awaitGateBeforeSettlement(gate.entered, command, "physical path preparation"),
-        signal,
-      );
+      await waitForGate(gate.entered, command, "physical path preparation", signal);
       lease.release();
     } finally {
       lookup.mockRestore();

@@ -122,8 +122,6 @@ export function addSessionSuggestionInDatabase(
   assertSessionTarget(database, sessionKey, params);
   const db = suggestionDb(database);
   pruneResolvedSessionSuggestions(database, sessionKey);
-  // Compare decoded IDs in JS; binding the author here changes malformed-ID
-  // matching and can move binding errors ahead of the session-cap error.
   const pendingCounts = executeSqliteQuerySync(
     database.db,
     db

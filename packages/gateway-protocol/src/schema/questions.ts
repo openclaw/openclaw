@@ -1,9 +1,9 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
+import { DesktopSourceSchema } from "./desktop.js";
 import { NonEmptyString } from "./primitives.js";
 import { withSince } from "./since.js";
-// Gateway Protocol schema module defines transient operator questions.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
 const QuestionIdSchema = Type.String({ pattern: "^[a-z][a-z0-9_]*$" });
@@ -11,7 +11,6 @@ const QuestionResolutionIdSchema = withSince(
   "2026.8",
   Type.String({ minLength: 1, maxLength: 128 }),
 );
-// UI chip/tag display cap shared by every question input and output shape.
 const QuestionHeaderSchema = Type.String({ maxLength: 12 });
 const QuestionMessageSchema = Type.Optional(
   withSince("2026.11", Type.String({ minLength: 1, maxLength: 65536 })),
@@ -73,7 +72,14 @@ const QuestionInputFields = {
   questionId: QuestionIdSchema,
   header: QuestionHeaderSchema,
   question: NonEmptyString,
-  // Opening an external page is separate from submitting the question's answer.
+  desktop: Type.Optional(
+    withSince(
+      "2026.11",
+      closedObject({
+        source: DesktopSourceSchema,
+      }),
+    ),
+  ),
   url: Type.Optional(withSince("2026.8", Type.String({ minLength: 1, maxLength: 2048 }))),
   options: Type.Array(QuestionOptionSchema, { maxItems: 64 }),
   presentation: Type.Optional(Type.Literal("form")),
@@ -87,7 +93,6 @@ const QuestionInputFields = {
   secretStore: Type.Optional(withSince("2026.8", QuestionSecretStoreBindingSchema)),
 };
 
-/** Unnormalized question accepted by question.request. */
 export const QuestionRequestQuestionSchema = closedObject(QuestionInputFields);
 
 const QuestionFields = {
@@ -95,7 +100,6 @@ const QuestionFields = {
   secretStoreExisting: Type.Optional(withSince("2026.8", QuestionSecretStoreExistingSchema)),
 };
 
-/** Canonical normalized question shown to an operator. */
 export const QuestionSchema = closedObject(QuestionFields);
 
 export const QuestionAnswersSchema = closedObject({
@@ -109,19 +113,12 @@ export const QuestionStatusSchema = stringLiteralUnion([
   "expired",
 ]);
 
-/**
- * One pending or recently resolved transient question request. Flat object with
- * optional terminal fields (exec-approval record precedent): native protocol
- * codegen cannot emit per-status object unions, and the manager owns the
- * status/answers invariant (answers present only when status is "answered").
- */
 export const QuestionRecordSchema = closedObject({
   id: NonEmptyString,
   message: QuestionMessageSchema,
   questions: Type.Array(QuestionSchema, { minItems: 1, maxItems: 3 }),
   agentId: Type.Optional(NonEmptyString),
   sessionKey: Type.Optional(NonEmptyString),
-  /** Null hides an assignment from this viewer without treating it as a child question. */
   requesterSessionKey: Type.Optional(
     withSince("2026.12", Type.Union([NonEmptyString, Type.Null()])),
   ),
@@ -194,8 +191,6 @@ export const QuestionListResultSchema = closedObject({
   questions: Type.Array(QuestionRecordSchema),
 });
 
-// Native codegen intentionally reuses QuestionRecord for this event instead of
-// registering a duplicate alias, so stamp the shared schema at the event site.
 export const QuestionRequestedEventSchema = withSince("2026.7", QuestionRecordSchema);
 export const QuestionResolvedEventSchema = withSince(
   "2026.7",

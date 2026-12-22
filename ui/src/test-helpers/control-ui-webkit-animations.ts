@@ -19,9 +19,7 @@ type AnimationSnapshot = {
   pseudoElement: string | null;
 };
 
-/** Endpoint-only probe: DOM animation APIs omit detached targets in WebKit. */
 export async function readWebKitAnimations(page: Page): Promise<AnimationSnapshot[]> {
-  // Same pinned Playwright Inspector connection used by the WebKit heap probe.
   // eslint-disable-next-line no-underscore-dangle -- reuse the pinned Playwright Inspector transport, never attach another client.
   const session = (page as Page & WebKitPage)._connection?.toImpl?.(page).delegate?._session;
   if (!session) {
@@ -35,7 +33,6 @@ export async function readWebKitAnimations(page: Page): Promise<AnimationSnapsho
   session.on("Animation.animationCreated", created);
   try {
     await session.send("Animation.enable");
-    // Drain the existing-instance events before taking the endpoint snapshot.
     await session.send("Runtime.evaluate", { expression: "0", returnByValue: true });
     const snapshots: AnimationSnapshot[] = [];
     for (const animationId of ids) {
@@ -46,7 +43,6 @@ export async function readWebKitAnimations(page: Page): Promise<AnimationSnapsho
             objectGroup,
           })
           .catch((error: unknown) => {
-            // WebKit unbinds retired IDs before its deferred animationDestroyed event.
             if (
               error instanceof Error &&
               error.message ===
@@ -88,7 +84,6 @@ export async function readWebKitAnimations(page: Page): Promise<AnimationSnapsho
         }
         snapshots.push(result.result.value);
       } finally {
-        // Do not keep Inspector roots alive after inspecting each animation.
         await session.send("Runtime.releaseObjectGroup", { objectGroup });
       }
     }

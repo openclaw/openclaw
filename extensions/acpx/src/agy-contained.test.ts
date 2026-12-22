@@ -5,7 +5,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { prepareAgyContainedLaunch } from "./agy-contained.js";
+import { prepareAgyContainedLaunch, withAgyThrowawayGeminiDir } from "./agy-contained.js";
+
+const CONTAINMENT_USER_MESSAGE =
+  "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
 let root: string;
@@ -29,11 +32,15 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.unstubAllEnvs();
 });
 
 describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () => {
-  it("builds the contained gemini dir idempotently and restores tampered files", async () => {
+  it.each([true, false])("restores containment (token file: %s)", async (hasToken) => {
+    if (!hasToken) {
+      await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
+    }
     const stateDir = path.join(root, "state");
     const contained = path.join(stateDir, "acpx", "agy-contained");
     const hooks = path.join(contained, "gemini", "config", "hooks.json");
@@ -98,13 +105,6 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     expect(await fs.readdir(path.join(contained, "gemini", "config"))).toEqual(["hooks.json"]);
   });
 
-  it("asks for sign-in when the Antigravity token is missing", async () => {
-    await fs.rm(path.join(os.homedir(), ".gemini", "antigravity-cli", "antigravity-oauth-token"));
-    await expect(
-      prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("Sign in with `agy --login`") });
-  });
-
   it("checks the CLI version without the Gateway's environment", async () => {
     await fs.writeFile(
       cli,
@@ -133,9 +133,9 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
         command: [cli, "acp"],
       }),
     ).rejects.toMatchObject({
-      userMessage: expect.stringContaining(
-        `inside the git repository at ${path.join(root, "repo")}`,
-      ),
+      message: expect.stringContaining(`inside the git repository at ${path.join(root, "repo")}`),
+      desktopMessage: expect.stringContaining("Move the OpenClaw state directory"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
     });
   });
 
@@ -146,7 +146,11 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     });
     await expect(
       prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining(".agents must not exist") });
+    ).rejects.toMatchObject({
+      message: expect.stringContaining(".agents must not exist"),
+      desktopMessage: expect.stringContaining(".agents must not exist"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
+    });
   });
 
   it("refuses an Antigravity CLI older than the audited release", async () => {
@@ -154,18 +158,92 @@ describe.skipIf(process.platform === "win32")("prepareAgyContainedLaunch", () =>
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: [cli, "acp"] }),
     ).rejects.toMatchObject({
-      userMessage: expect.stringContaining("1.5.24 is older than 1.5.25"),
+      message: expect.stringContaining("1.5.24 is older than 1.5.25"),
+      desktopMessage: expect.stringContaining("Update it with `agy update`"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
     });
   });
 
   it("refuses a configured antigravity command", async () => {
     await expect(
       prepareAgyContainedLaunch({ stateDir: path.join(root, "state"), command: ["custom-agy"] }),
-    ).rejects.toMatchObject({ userMessage: expect.stringContaining("not a configured") });
+    ).rejects.toMatchObject({
+      message: expect.stringContaining("not a configured"),
+      desktopMessage: expect.stringContaining("not a configured"),
+      userMessage: CONTAINMENT_USER_MESSAGE,
+    });
+  });
+});
+
+describe.skipIf(process.platform === "win32")("withAgyThrowawayGeminiDir", () => {
+  const userDir = () => path.join(os.homedir(), ".gemini", "antigravity-cli");
+
+  async function installRecordingAgy(version: string) {
+    await fs.writeFile(
+      cli,
+      `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "--version") {
+  console.log("${version}");
+  process.exit(0);
+}
+const flag = args.lastIndexOf("--gemini-dir");
+const dir = (flag < 0 ? process.env.HOME + "/.gemini" : args[flag + 1]) + "/antigravity-cli";
+fs.mkdirSync(dir + "/conversations", { recursive: true });
+fs.writeFileSync(dir + "/conversations/probe.db", "");
+console.log(fs.readdirSync(dir).sort().join("\\n"));
+`,
+      { mode: 0o755 },
+    );
+  }
+
+  const probe = async (command: string[]) => {
+    let used: string[] = [];
+    const listing = await withAgyThrowawayGeminiDir({ command }, async (launch) => {
+      used = launch;
+      const [file = "", ...args] = launch;
+      return (await promisify(execFile)(file, args)).stdout.trim().split("\n");
+    });
+    return { used, listing };
+  };
+
+  it("keeps catalog probe conversations out of the user's Antigravity data dir", async () => {
+    await installRecordingAgy("1.5.25");
+    const { used, listing } = await probe([cli, "acp"]);
+    expect(listing).toEqual(["antigravity-oauth-token", "conversations"]);
+    expect(used.slice(0, 3)).toEqual([cli, "acp", "--gemini-dir"]);
+    await expect(fs.access(used[3]!)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readdir(userDir())).not.toContain("conversations");
+  });
+
+  it.each([
+    ["a configured antigravity command", "1.5.25", true],
+    ["an Antigravity CLI older than the audited release", "1.5.24", false],
+  ])("launches %s unchanged", async (_, version, configured) => {
+    await installRecordingAgy(version);
+    const command = configured ? [cli, "acp", "--verbose"] : [cli, "acp"];
+    await expect(probe(command)).resolves.toMatchObject({ used: command });
   });
 });
 
 describe.skipIf(process.platform === "win32")("contained deny hook", () => {
+  it("runs the standalone deny hook in script mode", async () => {
+    vi.stubGlobal("__openclawStandaloneRootUrl", "file:///runtime/");
+    const launch = await prepareAgyContainedLaunch({
+      stateDir: path.join(root, "state"),
+      command: [cli, "acp"],
+    });
+    const hooks = JSON.parse(
+      await fs.readFile(path.join(launch.geminiDir, "config", "hooks.json"), "utf8"),
+    );
+    const command = hooks["openclaw-contained"].PreToolUse[0].hooks[0].command;
+    expect(command).toMatch(/^BUN_BE_BUN=1 /u);
+    const child = promisify(execFile)("/bin/sh", ["-c", command]);
+    child.child.stdin?.end(JSON.stringify({ toolCall: { name: "run_command" } }));
+    expect(JSON.parse((await child).stdout).decision).toBe("deny");
+  });
+
   async function decide(stdin: string) {
     const stateDir = path.join(root, "state");
     await prepareAgyContainedLaunch({ stateDir, command: [cli, "acp"] });

@@ -6,7 +6,6 @@ type PermissionSelection = {
   fullAccessConsentSessionId?: string;
 };
 
-/** Session metadata owns selection receipts; adapters carry them without interpreting IDs. */
 export function applySessionPermissionSelection(
   entry: SessionEntry,
   mode: PermissionMode,
@@ -24,7 +23,6 @@ export function applySessionPermissionSelection(
   }
 }
 
-/** Resolve recorded consent against the session incarnation admitted to consume it. */
 export function resolveSessionFullAccessConsent(
   entry:
     | {
@@ -41,7 +39,6 @@ export function resolveSessionFullAccessConsent(
     : undefined;
 }
 
-/** A verified command may record a selection only for its already-bound session target. */
 export function isSessionPermissionSelectionTarget(
   selection: { agentId?: string; permissionSelectionSessionId?: string } | undefined,
   targetAgentId: string,
@@ -54,7 +51,6 @@ export function isSessionPermissionSelectionTarget(
   );
 }
 
-/** Repeated handoffs may join only when both the mode and selection receipt agree. */
 export function isSameSessionPermissionSelection(
   pending: PermissionSelection | undefined,
   selected: PermissionSelection | undefined,

@@ -3,8 +3,9 @@ import {
   listenLoopback,
   closeHttpServer,
 } from "../../test/helpers/gateway-integration-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { approveDevicePairing } from "../infra/device-pairing-approval.js";
 import { ensureDeviceToken } from "../infra/device-pairing-tokens.js";
@@ -17,7 +18,6 @@ import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-genera
 
 const profileWait = vi.hoisted(() => vi.fn<() => Promise<void>>());
 const imageWait = vi.hoisted(() => vi.fn<(image: Uint8Array | undefined) => Promise<void>>());
-// Hold the actual prepared bytes, not a fabricated authorization or reader result.
 vi.mock("../state/user-background.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../state/user-background.js")>();
   return {
@@ -29,7 +29,6 @@ vi.mock("../state/user-background.js", async (importOriginal) => {
     },
   };
 });
-// Keep actual credential/profile authorization; delay only its asynchronous attribution stage.
 vi.mock("./http-auth-user-profile.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./http-auth-user-profile.js")>();
   return {
@@ -71,7 +70,7 @@ async function upload(profileId: string, imageBase64 = "fixture") {
 }
 
 function holdRead(imageStage: boolean) {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const hold = async () => {
     entered.resolve();
@@ -88,11 +87,7 @@ function holdRead(imageStage: boolean) {
   return {
     release: release.resolve,
     wait: (response: Promise<Response>) =>
-      awaitGateBeforeSettlement(
-        entered.promise,
-        response,
-        "Read finished before authority barrier",
-      ),
+      entered.waitBefore(response, "Read finished before authority barrier"),
   };
 }
 
@@ -169,8 +164,6 @@ it.each([
       }
       gate.release();
       const result = await response;
-      // Explicit credentials still authorize the HTTP owner; CORS controls
-      // whether the browser may expose that response to the requesting origin.
       if (change === "origin-revoked") {
         expect(result.headers.get("access-control-allow-origin")).toBeNull();
         expect(result.headers.get("access-control-allow-credentials")).toBeNull();

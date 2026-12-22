@@ -11,7 +11,6 @@ import {
   type SidebarSessionOwnerFilter,
 } from "./app-sidebar-session-types.ts";
 
-/** Saved query membership stays synchronous, including the first session-list subscription. */
 export class SessionOwnerFilter {
   private value: SidebarSessionOwnerFilter & { scope: string | null } = {
     ownerId: null,
@@ -56,8 +55,7 @@ export class SessionOwnerFilter {
     if (scope !== value.scope || retired) {
       value =
         value.scope === null && this.unscopedChoiceScope !== undefined && !retired
-          ? // A choice made before the first identification outlives it; it is still not saved.
-            { ...value, scope }
+          ? { ...value, scope }
           : {
               ...(gateway && selfUserId
                 ? loadStoredSidebarSessionOwnerFilter(gateway.connection.gatewayUrl, selfUserId, {
@@ -84,7 +82,6 @@ export class SessionOwnerFilter {
 
   observeOwnerFacet(agentId: string, owners: SessionsListResult["owners"]): void {
     this.read();
-    // Filtered rows never replace the complete owner facet that selected their query.
     if (owners !== undefined) {
       const selfUserId = this.selfUserId;
       this.ownerFacet = {
@@ -154,7 +151,6 @@ function profileUnresolved(gateway: ApplicationGateway): boolean {
   );
 }
 
-/** Solid observes query changes; the session capability owns reads and admission. */
 export function createSessionOwnerFilterQuery(
   filter: SessionOwnerFilter,
   getHost: () => {
@@ -193,7 +189,6 @@ export function createSessionOwnerFilterQuery(
           host.sessionData.synchronizeSessionScope();
           void host.sessionData.refreshSessionCatalogs();
         }
-        // Empty owner facets never replace an explicit selection with a broader query.
         void (userIntent
           ? host.sessionData.refreshSidebarSessions()
           : host.sessionData.scheduleSidebarSessions());

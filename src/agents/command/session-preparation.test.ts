@@ -240,7 +240,6 @@ it.each([
     let releaseWait: (() => void) | undefined;
     try {
       if (intake === "private") {
-        // Gateway admission registers private completion intake hidden before the command runs.
         claimAgentRunContext(preparedRunId, {
           sessionKey,
           agentId: "main",
@@ -435,7 +434,6 @@ const telegramConversation: SessionEntry = {
 it.each([
   { deliver: true, replyAccountId: "rich", markup: "markdown_telegram_rich" },
   { deliver: true, replyAccountId: "plain", markup: "markdown" },
-  // A private completion keeps the stored conversation's format, like the session's own turns.
   { deliver: false, replyAccountId: undefined, markup: "markdown_telegram_rich" },
 ])("uses the delivering account's format once ($deliver, $replyAccountId)", async (testCase) => {
   registerTelegramFormatPlugin();
@@ -485,7 +483,6 @@ it("describes the session's conversation on internal-channel peer turns", async 
     inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
     runContext: { messageChannel: "telegram", currentChannelId: "1222", accountId: "rich" },
   });
-  // sessions_send runs on the internal channel; its prompt still names the stored chat.
   const peer = await turn({
     channel: "webchat",
     inputProvenance: { kind: "inter_session", sourceTool: "sessions_send" },

@@ -1,5 +1,3 @@
-// Catalog terminal admission and spawn planning live here so the RPC handler
-// can repeat the security checks without duplicating policy logic.
 import type { SessionCatalogTerminalPlan } from "../../plugins/session-catalog.js";
 import { isNodeCommandAllowed, resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import {
@@ -41,8 +39,6 @@ export function resolveTerminalOpenSpawnPlan(
     return resolveTerminalSpawnPlan(launchPlan);
   }
   if (catalogPlan.kind === "local") {
-    // Keep catalog commands behind the policy-selected login shell. Its profile restores
-    // CLI dependencies omitted from a sparse Gateway daemon PATH before the shebang runs.
     return resolveTerminalSpawnPlan({
       ...launchPlan,
       initialCommand: catalogPlan.argv,

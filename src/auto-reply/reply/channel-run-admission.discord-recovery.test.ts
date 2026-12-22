@@ -29,7 +29,6 @@ import { createReplyDispatcher } from "./reply-dispatcher.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 
 const { state, terminalEvents } = await setupExecutionSuite();
-// Load these modules after fixture mocks are installed; static imports execute too early.
 const { createFollowupRunner } = await import("./followup-runner.js");
 const { defaultRuntime } = await import("../../runtime.js");
 const maintenance = await import("./agent-runner-memory.js");

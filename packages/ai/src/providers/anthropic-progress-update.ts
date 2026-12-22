@@ -1,10 +1,5 @@
 import type { TextContent } from "@openclaw/llm-core";
 
-// Opus 5.5, Sonnet 5.5, Fable and Mythos return the notes they write for the
-// user between tool calls as signed `thinking` blocks ("progress updates").
-// Under `display: "summarized"` the API gives them no field that separates
-// them from reasoning. Their signature metadata does: like Claude Code, read
-// the kind label at protobuf field 2 > 1 > 8, which is "narration" for them.
 const PROGRESS_UPDATE_KIND = "narration";
 
 function readVarint(
@@ -22,7 +17,6 @@ function readVarint(
   return undefined;
 }
 
-/** Returns the last length-delimited value of `field`, or undefined for malformed input. */
 function readBytesField(bytes: Uint8Array, field: number): Uint8Array | undefined {
   let found: Uint8Array | undefined;
   let offset = 0;
@@ -70,10 +64,6 @@ function isProgressUpdateSignature(signature: string): boolean {
   return kind !== undefined && new TextDecoder().decode(kind) === PROGRESS_UPDATE_KIND;
 }
 
-/**
- * Converts a completed progress-update thinking block to visible text. The text
- * keeps its signature so replay can return the block to Anthropic unchanged.
- */
 export function toAnthropicProgressUpdateText(block: {
   thinking: string;
   thinkingSignature?: string;
@@ -92,7 +82,6 @@ export function toAnthropicProgressUpdateText(block: {
     : undefined;
 }
 
-/** Keep the public note when its original thinking signature cannot be replayed. */
 export function withoutAnthropicProgressUpdateSignature(block: TextContent): TextContent {
   if (!readAnthropicProgressUpdateSignature(block.textSignature)) {
     return block;
@@ -101,7 +90,6 @@ export function withoutAnthropicProgressUpdateSignature(block: TextContent): Tex
   return unsigned;
 }
 
-/** Reads the signature a progress-update text block must be replayed with. */
 export function readAnthropicProgressUpdateSignature(textSignature: unknown): string | undefined {
   if (typeof textSignature !== "string" || !textSignature.startsWith("{")) {
     return undefined;

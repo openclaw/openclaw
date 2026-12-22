@@ -7,7 +7,6 @@ import { useApplication } from "../../../lib/reactive/context.ts";
 import { t } from "../../../lib/reactive/i18n.ts";
 import "../../../styles/chat/clawhub-card.css";
 
-/** Installer receipt, not a recommendation: no discovery reads or install actions. */
 export function ChatTemplatePluginCards(props: { notices: TemplatePluginInstallNotice[] }) {
   const notices = createMemo(() => [
     ...new Map(props.notices.map((notice) => [notice.pluginId, notice])).values(),

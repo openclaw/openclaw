@@ -20,7 +20,6 @@ it.each([
 ])("keeps inspection findings advisory for a $driver", async ({ checkId, releasedPostPlugin }) => {
   await withTempHomeConfig({}, async () => {
     clearHealthChecksForTest();
-    // Released 9.4/9.5 updaters lack the writable-parent marker and use both phase markers.
     vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", releasedPostPlugin ? "1" : "0");
     vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_CONVERGENCE", releasedPostPlugin ? "1" : "0");
     vi.stubEnv(

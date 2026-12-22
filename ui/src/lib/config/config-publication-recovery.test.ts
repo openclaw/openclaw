@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
-import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { gatewayRequestError } from "../../test-helpers/gateway-errors.test-support.ts";
 import { expectCalls, loadedConfig } from "./config-suite.test-support.ts";
 import {
   CONFIG_FORM_AUTO_SAVE_DEBOUNCE_MS,
@@ -50,9 +50,7 @@ it.each([
     const failedWrite = origin === "Settings" ? runtimeConfig.save() : externalWrite();
     const queuedWrite = externalWrite();
     firstWrite.reject(
-      new GatewayRequestError({
-        code: "UNAVAILABLE",
-        message: "included config changed since last load",
+      gatewayRequestError("UNAVAILABLE", "included config changed since last load", {
         details: {
           publication: "partial",
           rollbackStatus,

@@ -2,10 +2,8 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fixtureReceiptClientSource } from "../../../test/helpers/fixture-receipts.js";
 
-// SIGTERM plus the adapter's kill-wait fallback is a fixed ~9s production window.
 export const FORCED_SETTLEMENT_TEST_TIMEOUT_MS = 60_000;
 
-/** The caller owns cwd and must retain leakPidPath before starting the root. */
 export async function createLeakedPipeScope(cwd: string, receiptEndpoint: string) {
   const leakPath = path.join(cwd, "leak.mjs");
   const leakPidPath = path.join(cwd, "leak.pid");

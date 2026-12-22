@@ -1,3 +1,4 @@
+import { channel as diagnosticsChannel } from "node:diagnostics_channel";
 import { realpathSync } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -12,8 +13,6 @@ import {
   createPluginStateKeyedStoreForTests,
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
-import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
-import { parseSqliteSessionFileMarker } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   appendSessionTranscriptMessageByIdentity,
   type SessionTranscriptTargetParams,
@@ -61,7 +60,6 @@ import { readPartialAssistantText } from "./transcript-result.js";
 import * as transcriptWatch from "./transcript-watch.js";
 import { readMemoryResultFromSessionRecord } from "./transcript.js";
 
-// Match only lone surrogates so valid supplementary-plane characters remain allowed.
 const UNPAIRED_SURROGATE_RE =
   /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 
@@ -230,8 +228,6 @@ describe("active-memory plugin", () => {
       await writeUsableMemoryTranscript(sessionFile, memoryText);
       return { payloads: [{ text: summary }] };
     });
-  // Default: recall routes are not CLI-dispatch-eligible; tests that prove the
-  // raised budget override this per-case.
   const resolveCliBackendDispatchEligibility = vi.fn(
     () => undefined as { provider: string } | undefined,
   );
@@ -640,11 +636,9 @@ describe("active-memory plugin", () => {
     recallStateFixture.observe();
     hoisted.memoryCapability.deterministicRecallToolName = "memory_search";
     hoisted.memoryCapability.recallToolNames = undefined;
-    // Memory Core is the legacy slot owner unless a test selects a native provider.
     hoisted.memoryCapability.providerRuntime = undefined;
     stateDir = path.join(fixtureRoot, `state-${++stateIndex}`);
     await fs.mkdir(stateDir, { recursive: true });
-    // Keep the SQLite file/schema warm, but clear the plugin's only real namespace.
     await createPluginStateKeyedStoreForTests("active-memory", {
       namespace: "session-toggles",
       maxEntries: 10_000,
@@ -689,15 +683,11 @@ describe("active-memory plugin", () => {
       applySessionPatch(params),
     );
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementation(
-      async (params: { sessionKeySegmentPrefix: string }) => {
-        const entry = Object.entries(hoisted.sessionStore).find(([sessionKey]) => {
-          const parsed = sessionKey.split(":").slice(2).join(":");
-          return parsed.startsWith(params.sessionKeySegmentPrefix);
-        });
-        if (!entry) {
+      async ({ sessionKey }: { sessionKey: string }) => {
+        const sessionEntry = hoisted.sessionStore[sessionKey];
+        if (!sessionEntry) {
           return { archivedTranscriptArtifacts: 0, removedEntries: 0 };
         }
-        const [sessionKey, sessionEntry] = entry;
         const sessionId = sessionEntry.sessionId;
         if (typeof sessionId === "string") {
           const testSessionFile = hoisted.runtimeTranscriptFiles[sessionId];
@@ -873,28 +863,18 @@ describe("active-memory plugin", () => {
       runtimeParams.sessionKey,
       "expected runtime session key",
     );
-    const runtimeSessionFile = requireNonEmptyString(
-      runtimeParams.sessionFile,
-      "expected runtime session file",
-    );
-    expect(parseSqliteSessionFileMarker(runtimeSessionFile)).toEqual({
+    expect(runtimeParams).not.toHaveProperty("sessionFile");
+    expect(runtimeParams.sessionTarget).toEqual({
       agentId: "main",
       sessionId,
+      sessionKey,
       storePath: path.join(stateDir, "sessions.json"),
     });
     expect(persistedEntryAtRun).toMatchObject({
       pluginOwnerId: "active-memory",
       sessionId,
-      sessionFile: runtimeSessionFile,
     });
-    expect(hoisted.cleanupSessionLifecycleArtifacts).toHaveBeenCalledWith({
-      agentId: "main",
-      archiveRemovedEntryTranscripts: false,
-      orphanTranscriptMinAgeMs: 0,
-      sessionKeySegmentPrefix: parseAgentSessionKey(sessionKey)?.rest,
-      storePath: path.join(stateDir, "sessions.json"),
-      transcriptContentMarker: `"runId":"${sessionId}"`,
-    });
+    expect(persistedEntryAtRun).not.toHaveProperty("sessionFile");
     expect(sessionKey).toMatch(
       /^agent:main:telegram:direct:12345:thread:99:active-memory:[a-f0-9]{12}$/,
     );
@@ -943,7 +923,6 @@ describe("active-memory plugin", () => {
     expect(lastRecallParams().prompt).not.toContain("PROJECTED_HISTORY_ONE");
     const firstSessionKey = lastRecallSessionKey();
 
-    // Expire the independent cross-turn cache so native admission identity is observable.
     using _ = recallStateFixture.expireCacheAfter(1000);
     await attempt("PROJECTED_HISTORY_THREE", "message-2");
     expect(runEmbeddedAgent).toHaveBeenCalledTimes(2);
@@ -1388,6 +1367,8 @@ describe("active-memory plugin", () => {
 
   const forumGroup = "-1001234567890";
   const topic = `${forumGroup}:topic:42`;
+  const directTopic = `${forumGroup}:direct-topic:42`;
+  const general = `${forumGroup}:topic:1`;
   const sibling = `${forumGroup}:topic:43`;
   const telegram = "agent:main:telegram";
   const topicKey = `${telegram}:group:${topic}`;
@@ -1398,6 +1379,30 @@ describe("active-memory plugin", () => {
   const upperDirect = "  AGENT:MAIN:TELEGRAM:DIRECT:123:THREAD:42  ";
   const upperMain = "  AGENT:MAIN:MAIN:THREAD:123:42  ";
   const channelTopic = `${telegram}:channel:${topic}`;
+
+  it("excludes private transcript recall for an allowed Telegram forum topic on Home", async () => {
+    configFile = { ...configFile, session: { groupScope: "main" } };
+    setMemorySlot("memory-core");
+    setAgents(
+      { main: { memory: { search: { rememberAcrossConversations: true } } } },
+      { model: { primary: "github-copilot/gpt-5.4-mini" } },
+    );
+    syncRuntimePluginConfig({
+      agents: ["main"],
+      allowedChatTypes: ["direct", "group"],
+      allowedChatIds: [forumGroup],
+    });
+    await runRecall({ sessionKey: home, messageProvider: "telegram", channelId: topic });
+    expect(runEmbeddedAgent).toHaveBeenCalledTimes(1);
+    expect(lastRecallParams().conversationRecall).toBeUndefined();
+  });
+
+  it("excludes Telegram direct topics on Home with the direct-only default", async () => {
+    registerPluginConfig({ allowedChatIds: [directTopic] });
+    await runRecall({ sessionKey: home, messageProvider: "telegram", channelId: directTopic });
+    expect(runEmbeddedAgent).not.toHaveBeenCalled();
+  });
+
   it.each<[string, string, string[], string[], boolean, string?, string?]>([
     ["allows a topic in an allowed group", topicKey, [forumGroup], [], true],
     ["denies every topic in a denied group", siblingKey, [], [forumGroup], false],
@@ -1407,7 +1412,21 @@ describe("active-memory plugin", () => {
     ["allows a sibling of a denied topic", siblingKey, [forumGroup], [topic], true],
     ["allows an exact topic", topicKey, [topic], [], true],
     ["does not allow siblings of that topic", siblingKey, [topic], [], false],
-    ["matches the group root exactly", `${telegram}:group:${forumGroup}`, [forumGroup], [], true],
+    [
+      "denies General in a per-group session",
+      `${telegram}:group:${general}`,
+      [forumGroup],
+      [general],
+      false,
+    ],
+    [
+      "matches the group root exactly",
+      `${telegram}:group:${forumGroup}`,
+      [forumGroup],
+      [general],
+      true,
+    ],
+    ["denies a non-forum group by ID", `${telegram}:group:${forumGroup}`, [], [forumGroup], false],
     [
       "allows topic 0 in an account-scoped group",
       `${telegram}:botAcct:group:${forumGroup}:topic:0`,
@@ -1448,34 +1467,31 @@ describe("active-memory plugin", () => {
       "feishu",
     ],
     [
-      "does not extend a user allowance to DM topics",
-      `${telegram}:direct:${dmTopic}`,
-      ["123"],
-      [],
-      false,
-    ],
-    ["allows an exactly listed DM topic", `${telegram}:direct:${dmTopic}`, [dmTopic], [], true],
-    ["denies a user's direct topic", `${telegram}:direct:${dmTopic}`, [dmTopic], ["123"], false],
-    ["denies a user's legacy dm topic", `${telegram}:dm:${dmTopic}`, [], ["123"], false],
-    ["recognizes the padded uppercase direct topic", upperDirect, [dmTopic], [], true],
-    ["requires an exact uppercase direct topic allowance", upperDirect, ["123"], [], false],
-    ["denies the uppercase direct topic by user", upperDirect, [], ["123"], false],
-    ["denies the uppercase main topic by user", upperMain, [], ["123"], false],
-    ["does not treat the provider label as a DM peer", upperMain, [dmTopic], ["telegram"], true],
-    [
-      "honors DM denials for a group-named account",
-      `${telegram}:group:direct:123:thread:123:42`,
-      [],
-      ["123"],
-      false,
-    ],
-    [
-      "honors forum denials for a group-named account",
-      `${telegram}:group:group:${topic}`,
-      [],
+      "denies a direct topic by parent",
+      `${telegram}:group:${directTopic}`,
+      [directTopic],
       [forumGroup],
       false,
     ],
+    ["allows General on Home by topic", home, [general], [], true, forumGroup],
+    ["denies General on Home", home, [forumGroup], [general], false, forumGroup],
+    ["denies General on Home by parent", home, [general], [forumGroup], false, forumGroup],
+    ["allows a DM topic by user", `${telegram}:direct:${dmTopic}`, ["123"], [], true],
+    ["allows an exactly listed DM topic", `${telegram}:direct:${dmTopic}`, [dmTopic], [], true],
+    ["denies a user's direct topic", `${telegram}:direct:${dmTopic}`, [dmTopic], ["123"], false],
+    [
+      "denies a per-peer topic by user without a provider in the key",
+      `agent:main:direct:${dmTopic}`,
+      [dmTopic],
+      ["123"],
+      false,
+    ],
+    ["denies a user's legacy dm topic", `${telegram}:dm:${dmTopic}`, [], ["123"], false],
+    ["recognizes the padded uppercase direct topic", upperDirect, [dmTopic], [], true],
+    ["allows the uppercase direct topic by user", upperDirect, ["123"], [], true],
+    ["denies the uppercase direct topic by user", upperDirect, [], ["123"], false],
+    ["denies the uppercase main topic by user", upperMain, [], ["123"], false],
+    ["does not treat the provider label as a DM peer", upperMain, [dmTopic], ["telegram"], true],
     ["allows a channel topic by group", channelTopic, [forumGroup], [], true],
     ["denies a channel topic by group", channelTopic, [topic], [forumGroup], false],
     ["keeps unresolved IDs eligible with only a denylist", home, [], ["123"], true, "", "webchat"],
@@ -1487,11 +1503,13 @@ describe("active-memory plugin", () => {
       [dmTopic],
       false,
     ],
+    ["allows a DM thread by user", `${telegram}:direct:123:thread:123:42`, ["123"], [], true],
+    ["allows a linked DM thread by peer", linkedThread, ["alice"], [], true],
     [
-      "does not allow DM threads via a user ID",
-      `${telegram}:direct:123:thread:42`,
-      ["123"],
+      "denies a dm-prefixed linked peer",
+      `${telegram}:direct:dm:alice:thread:123:42`,
       [],
+      ["dm:alice"],
       false,
     ],
     [
@@ -1556,11 +1574,6 @@ describe("active-memory plugin", () => {
         messageProvider: "telegram",
         channelId: "telegram",
       }, "untrusted", undefined, undefined, undefined],
-    ["treats an account-scoped Telegram DM as direct even when the account is named group", undefined, {
-        sessionKey: "agent:main:telegram:group:direct:123:thread:123:42",
-        messageProvider: "telegram",
-        channelId: "telegram",
-      }, "prepend-context", undefined, { allowedChatTypes: ["direct"], allowedChatIds: [dmTopic] }, undefined],
     ["does not treat unknown topic-threaded session keys as direct chats", undefined, {
         sessionKey: "agent:main:future:thread:488228716:531403",
         messageProvider: "telegram",
@@ -1642,7 +1655,6 @@ describe("active-memory plugin", () => {
         return controller.signal;
       });
     }
-    // Lane one must budget from elapsed time, including setup, rather than wall-clock time.
     vi.spyOn(api.runtime.state, "openKeyedStore").mockReturnValue({
       lookup: async () =>
         await new Promise<undefined>((resolve) => {
@@ -2067,11 +2079,9 @@ describe("active-memory plugin", () => {
       try {
         if (cleanupFails) {
           await firstCleanupAttempt.promise;
-          // Exhaust the two retry delays before holding the last attempt across the deadline.
           await vi.advanceTimersByTimeAsync(500);
         }
         await cleanupStarted.promise;
-        // Execution has settled; only cleanup is held across the original watchdog.
         await vi.advanceTimersByTimeAsync(cleanupFails ? 500 : 1_000);
         await recallAborted.promise;
       } finally {
@@ -2098,7 +2108,6 @@ describe("active-memory plugin", () => {
   );
 
   it("returns partial transcript text after temporary SQLite recall rows are cleaned up", async () => {
-    // Worker transcript timestamps and cleanup share the real wall clock.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     registerPluginConfig({
       timeoutMs: 250,
@@ -2118,6 +2127,15 @@ describe("active-memory plugin", () => {
     hoisted.cleanupSessionLifecycleArtifacts.mockImplementationOnce(
       sessionRuntime.cleanupSessionLifecycleArtifacts,
     );
+    const writes: unknown[] = [];
+    const diagnostics = diagnosticsChannel("openclaw.session.write");
+    const collect = (event: unknown) => {
+      writes.push(event);
+    };
+    diagnostics.subscribe(collect);
+    onTestFinished(() => {
+      diagnostics.unsubscribe(collect);
+    });
     const sessionKey = seedRecallSession("timeout-partial-sqlite-transcript");
     const transcriptWritten = createDeferred<SessionTranscriptTargetParams>();
     mockRun(async (params) => {
@@ -2145,6 +2163,9 @@ describe("active-memory plugin", () => {
     expect(prependContext).not.toContain("theta");
     expect(prependContext).not.toContain("ignore this user text");
     expect(sessionRuntime.getSessionEntry(target)).toBeUndefined();
+    expect(writes).not.toContainEqual(
+      expect.objectContaining({ operation: "session.lifecycle.artifacts-prepare" }),
+    );
     expect(await transcriptRuntime.readSessionTranscriptEvents(target)).toEqual([]);
     expect(hoisted.rawDeltaReads).toContainEqual({
       sessionId: target.sessionId,
@@ -2228,7 +2249,6 @@ describe("active-memory plugin", () => {
           message: { role: "assistant", content: "partial abort summary" },
         },
       ]);
-      // Select the direct rejection projection without firing the watchdog's abort listener.
       Object.defineProperty(params.abortSignal as AbortSignal, "aborted", {
         configurable: true,
         value: true,
@@ -2386,7 +2406,6 @@ describe("active-memory plugin", () => {
     const PARTIAL_DATA_GRACE_MS = 500;
     registerPluginConfig({ timeoutMs: CONFIGURED_TIMEOUT_MS, logging: true });
     const embeddedStarted = createDeferred<AbortSignal | undefined>();
-    // Simulate a subagent that never cooperatively checks the abort signal.
     mockRun((params) => {
       embeddedStarted.resolve(params.abortSignal);
       return new Promise<never>(() => {});
@@ -2621,13 +2640,9 @@ describe("active-memory plugin", () => {
     try {
       await cleanupStarted.promise;
       releaseStaleRead.resolve();
-      // Drain continuations of the old read after execution has completed;
-      // a stopped watcher must not publish that stale unavailable snapshot.
       await new Promise<void>((resolve) => {
         setImmediate(resolve);
       });
-      // The completed run already has evidence; pending cleanup must not
-      // let a later transcript replace that grounded result.
       await watcherStopped.promise;
     } finally {
       releaseStaleRead.resolve();
@@ -2882,11 +2897,8 @@ describe("active-memory plugin", () => {
       );
       expect(mkdir).toHaveBeenCalledWith(expectedDir, { recursive: true, mode: 0o700 });
       if (unsafe) {
-        const sessionFile = requireNonEmptyString(
-          lastRuntimeParams().sessionFile,
-          "expected runtime session file",
-        );
-        expect(parseSqliteSessionFileMarker(sessionFile)).toMatchObject({ agentId: "main" });
+        expect(lastRuntimeParams()).not.toHaveProperty("sessionFile");
+        expect(lastRuntimeParams().sessionTarget).toMatchObject({ agentId: "main" });
       } else {
         expect(mkdtemp).not.toHaveBeenCalled();
         const transcriptPath = await expectSingleTranscriptArtifact(expectedDir);

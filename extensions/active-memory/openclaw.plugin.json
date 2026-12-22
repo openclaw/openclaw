@@ -186,7 +186,7 @@
     },
     "allowedChatIds": {
       "label": "Allowed Chat IDs",
-      "help": "Optional allowlist of resolved conversation IDs. A non-empty list narrows every targeted conversation, including direct messages and Remember across conversations. For advanced Active Memory with direct messages and selected groups, enable both types in allowedChatTypes and list both direct peer IDs and group IDs. With a non-empty list, sessions without a resolved conversation ID are skipped. Leave empty for no additional ID restriction. Use bare Telegram IDs (no telegram: prefix). A forum group ID allows all its topics; use <chatId>:topic:<topicId> for one forum or DM topic."
+      "help": "Optional allowlist of resolved conversation IDs. A non-empty list narrows every targeted conversation, including direct messages and Remember across conversations. For advanced Active Memory with direct messages and selected groups, enable both types in allowedChatTypes and list both direct peer IDs and group IDs. With a non-empty list, sessions without a resolved conversation ID are skipped. Leave empty for no additional ID restriction. Use bare Telegram IDs (no telegram: prefix). A forum group, DM user, or linked peer ID allows all its topics; use <chatId>:topic:<topicId> for one forum or DM topic."
     },
     "deniedChatIds": {
       "label": "Denied Chat IDs",

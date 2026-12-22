@@ -1,15 +1,8 @@
-/**
- * Stable stringify helper.
- * Serializes arbitrary values with deterministic key ordering and explicit
- * handling for native values, binary data, bigint, non-finite numbers, and cycles.
- */
-
 type StableStringNormalizer = (value: string) => string;
 type StableStringWriter = (chunk: string) => void;
 
 const preserveString = (value: string) => value;
 
-/** Deterministically stringifies values, optionally normalizing strings before key ordering. */
 export function stableStringify(
   value: unknown,
   normalizeString: StableStringNormalizer = preserveString,
@@ -17,7 +10,6 @@ export function stableStringify(
   return stringifyStableValue(value, new WeakSet(), normalizeString);
 }
 
-/** Writes the same deterministic text without retaining completed container strings. */
 export function writeStableStringify(
   value: unknown,
   write: StableStringWriter,
@@ -53,7 +45,6 @@ function stringifyStableValue(
 
   stack.add(value);
   try {
-    // Non-JSON tags cannot collide with existing JSON strings, arrays or objects.
     if (value instanceof Date) {
       return `Date(${Number.isNaN(value.getTime()) ? "null" : JSON.stringify(normalizeString(value.toISOString()))})`;
     }
@@ -100,7 +91,6 @@ function stringifyStableValue(
             // oxlint-disable-next-line unicorn/no-array-sort -- map creates a private entry array.
             .sort((left, right) => {
               const normalizedOrder = compareStableStrings(left.normalizedKey, right.normalizedKey);
-              // Distinct source keys can normalize alike; preserve deterministic ordering without loss.
               return normalizedOrder || compareStableStrings(left.key, right.key);
             });
     write?.("{");

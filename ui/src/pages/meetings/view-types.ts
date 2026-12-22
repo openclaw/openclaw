@@ -9,7 +9,6 @@ type TranscriptReadState = {
   pages: TranscriptsGetResult[];
   read: () => void;
   loading: boolean;
-  // Authorization denial clears retained content; ordinary read failures flow through read.
   error: unknown;
 };
 

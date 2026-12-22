@@ -31,6 +31,47 @@ describe("plugin runtime ingress admission", () => {
     agentCommandFromGatewayIngress.mockReset();
   });
 
+  it("keeps private memory imports in fresh runs owned by bundled Knowledge", async () => {
+    const run = (pluginId: string, sessionKey?: string) =>
+      withPluginRuntimePluginScope({ pluginId, pluginOrigin: "bundled" }, () =>
+        createRuntimeAgent().runCommandFromIngress(
+          {
+            agentId: "main",
+            sessionKey,
+            deliver: false,
+            allowModelOverride: false,
+            message: "Import notes",
+            toolBindings: {
+              knowledge_memory_import_progress: {
+                selection: { kind: "memory", sources: ["memory-md"] },
+                onResult: vi.fn(),
+              },
+            },
+          },
+          createRuntimeEnv(),
+        ),
+      );
+    await expect(run("other")).rejects.toThrow("bundled Knowledge");
+    await expect(run("knowledge", "agent:main:main")).rejects.toThrow("bundled Knowledge");
+    agentCommandFromGatewayIngress.mockImplementationOnce(
+      (opts: AgentCommandGatewayIngressOpts) => {
+        expect(structuredClone(opts.toolBindings)).toEqual({
+          knowledge_scribe: { kind: "memory", sources: ["memory-md"] },
+        });
+      },
+    );
+    await run("knowledge");
+    expect(agentCommandFromGatewayIngress).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        operatorDirectRoot: true,
+        senderIsOwner: true,
+        sessionId: expect.any(String),
+      }),
+      expect.anything(),
+      undefined,
+    );
+  });
+
   it("runs a bridge consult that arrives after its starting request ended", async () => {
     agentCommandFromGatewayIngress.mockImplementationOnce(() =>
       enqueueCommandInLane("session:meeting-consult", async () => ({
@@ -41,7 +82,6 @@ describe("plugin runtime ingress admission", () => {
     assert(parent);
     const work = new AsyncWorkScope();
     const toolCall = createDeferred();
-    // A realtime bridge opened by the request delivers its tool call after the request returned.
     const consult = parent.run(() =>
       work.run(() =>
         withPluginRuntimePluginScope({ pluginId: "google-meet" }, async () => {

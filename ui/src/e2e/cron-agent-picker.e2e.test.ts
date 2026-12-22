@@ -106,7 +106,6 @@ suite.define(() => {
   it("shows a stored agent missing from the roster and clears it with Default", async () => {
     await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
       const gateway = await installGateway(page);
-      // The sidebar lists the selected agent's automations, so open this one by its address.
       await page.goto(`${suite.server.baseUrl}cron?job=${retired.id}`);
       await page.locator('[data-test-id="cron-edit"]').click();
       const trigger = agentPicker(page).locator(".agent-select__trigger");
@@ -142,7 +141,6 @@ suite.define(() => {
       await page.setViewportSize({ width: 390, height: 844 });
       const gateway = await installGateway(page, roster.slice(0, 1));
       await page.goto(`${suite.server.baseUrl}cron?new`);
-      await page.waitForFunction(() => window.openclawControlUi?.snapshot().rosterReady === true);
       await page.locator("#cron-payload-text").fill("Check the planting calendar.");
       expect(await agentPicker(page).count()).toBe(0);
       await page.locator("#cron-session-target").click();

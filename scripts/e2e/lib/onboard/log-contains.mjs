@@ -1,4 +1,3 @@
-// Log substring assertion helper for onboard E2E scenarios.
 import fs from "node:fs";
 import { StringDecoder } from "node:string_decoder";
 import { fileURLToPath } from "node:url";
@@ -35,9 +34,6 @@ export function logContains(file, needle) {
 
   const scan = (text) => {
     for (const character of text) {
-      // `script` can record a Docker TTY with CRLF between every emitted byte.
-      // Keep control-sequence state across those separators or CSI letters leak
-      // into the visible-text window and hide the prompt currently on screen.
       if (ansiState !== "plain" && (character === "\r" || character === "\n")) {
         continue;
       }

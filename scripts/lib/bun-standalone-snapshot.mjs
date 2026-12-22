@@ -16,7 +16,14 @@ export const STANDALONE_RUNTIME_ROOTS = [
   "docs",
 ];
 
-// Preserve pnpm workspace links while taking a fresh, checkout-independent snapshot.
+export function createStandaloneStagingRoot(destinationRoot) {
+  const parent = path.dirname(destinationRoot);
+  fs.mkdirSync(parent, { recursive: true });
+  const outputRoot = fs.mkdtempSync(path.join(parent, ".standalone-build-"));
+  fs.writeFileSync(path.join(outputRoot, "tsconfig.json"), "{}\n");
+  return outputRoot;
+}
+
 export function copyStandaloneRuntime(sourceRoot, runtimeRoot) {
   fs.mkdirSync(runtimeRoot);
   const entries = [

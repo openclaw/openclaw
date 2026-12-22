@@ -1,4 +1,3 @@
-/** Applies configured agent compaction settings. */
 import { floorPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEffectiveCompactionReserveTokens } from "./agent-compaction-constants.js";
@@ -6,19 +5,15 @@ import type { SettingsManager } from "./sessions/settings-manager.js";
 
 export const DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR = 20_000;
 
-/** Applies configured compaction reserve/keep-recent settings to an agent settings manager. */
 export function applyAgentCompactionSettingsFromConfig(params: {
   settingsManager: SettingsManager;
   cfg?: OpenClawConfig;
   agentId?: string;
-  /** When known, the resolved context window budget for the current model. */
   contextTokenBudget?: number;
 }): void {
   const currentReserveTokens = params.settingsManager.getCompactionReserveTokens();
   const currentKeepRecentTokens = params.settingsManager.getCompactionKeepRecentTokens();
   const compactionCfg = params.cfg?.agents?.defaults?.compaction;
-  // Omission preserves embedded/project settings. OpenClaw config reloads create a new
-  // prepared manager; same-manager resource reloads reuse cfg and reapply explicit values.
   const configuredEnabled = compactionCfg?.enabled;
 
   const configuredKeepRecentTokens = compactionCfg?.keepRecentTokens;
@@ -27,7 +22,6 @@ export function applyAgentCompactionSettingsFromConfig(params: {
     currentReserveTokens,
     DEFAULT_AGENT_COMPACTION_RESERVE_TOKENS_FLOOR,
   );
-  // Cap the final effective reserve, not only its floor; otherwise small models compact at token one.
   const targetReserveTokens =
     contextTokenBudget === undefined
       ? requestedReserveTokens

@@ -54,7 +54,6 @@ beforeEach(() => {
     createTestRegistry(plugins.map((plugin) => ({ pluginId: plugin.id, source: "test", plugin }))),
   );
   sessionBindingTesting.resetSessionBindingAdaptersForTests();
-  // Only the live account still has a running monitor, so only it registers an adapter.
   for (const { id: channel } of plugins) {
     registerSessionBindingAdapter({ channel, accountId: LIVE_ACCOUNT_ID, ...unboundAdapter });
   }
@@ -87,7 +86,6 @@ it.each([false, true])("preserves retired history (Discord search: %s)", async (
   const channels: ChannelFixture[] = search ? [["discord", discordPeer]] : CHANNELS;
   const { config, scope } = await createConversationStore(channels);
   const retired = search ? ["retired-one", "retired-two"] : ["retired"];
-  // Without its monitor, Slack has no workspace identity: seed only retired history.
   const identities = channels.flatMap(([channel, peerId]) =>
     [...retired, ...(channel === "slack" ? [] : [LIVE_ACCOUNT_ID])].map((accountId) =>
       expectDefined(

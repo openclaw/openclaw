@@ -35,7 +35,6 @@ it("settles an empty focused preview without remounting or starving the renderer
         notifyMount = resolve;
       });
       link.focus();
-      // Focus opens on a timer; animation frames alone do not order its completion.
       await mounted;
       notifyMount = undefined;
       await new Promise<void>((resolve) => {

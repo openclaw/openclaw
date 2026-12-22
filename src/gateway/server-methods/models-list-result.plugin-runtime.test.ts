@@ -39,7 +39,7 @@ const claudeModels = () => ({ [CLAUDE_MODEL]: { agentRuntime: { id: "claude-cli"
 function preparedCatalog(
   config: OpenClawConfig,
   snapshot: ModelCatalogSnapshot,
-  overrides: Partial<PreparedGatewayModelCatalogSnapshot> = {},
+  overrides: Partial<PreparedGatewayModelCatalogSnapshot>,
 ): PreparedGatewayModelCatalogSnapshot {
   return {
     ...snapshot,
@@ -401,7 +401,6 @@ describe("models.list plugin metadata handoff", () => {
   it.each([
     { view: "configured", cliOnly: undefined },
     { view: "default", cliOnly: undefined },
-    // A role or manual model policy that allows only Claude CLI refs keeps the twin.
     { view: "configured", cliOnly: "role" },
     { view: "configured", cliOnly: "agent" },
   ] as const)(

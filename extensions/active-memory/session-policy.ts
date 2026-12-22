@@ -183,8 +183,6 @@ export function shouldSkipActiveMemoryForHarnessSession(
   if (!sessionKey) {
     return false;
   }
-  // A failed read or missing reserved key must not synthesize work. Unlocked
-  // rows are grandfathered user sessions from before the namespace existed.
   return (
     params.readFailed ||
     params.entry?.modelSelectionLocked === true ||
@@ -203,13 +201,9 @@ export function isEligibleInteractiveSession(ctx: {
   if (ctx.trigger !== "user") {
     return false;
   }
-  // Inter-session deliveries retain the user trigger. Their typed origin keeps
-  // them out of human-message recall.
   if (ctx.inputProvenance?.kind === "inter_session") {
     return false;
   }
-  // Match internal helper namespaces, not chat peer ids such as
-  // "agent:main:feishu:group:dreaming-narrative-light-room".
   const sessionKey = ctx.sessionKey?.trim() ?? "";
   if (
     /^agent:[^:]+:internal-session-effects:/i.test(sessionKey) ||
@@ -227,20 +221,6 @@ export function isEligibleInteractiveSession(ctx: {
   return Boolean(ctx.channelId && ctx.channelId.trim());
 }
 
-function accountScopedTelegramChatType(parts: string[]): ActiveMemoryChatType | undefined {
-  if (parts[0] !== "telegram" || parts.length < 4) {
-    return undefined;
-  }
-  const kind = parts[2];
-  if (kind === "direct" || kind === "dm") {
-    return "direct";
-  }
-  if ((kind === "group" || kind === "channel") && /^-\d+$/.test(parts[3] ?? "")) {
-    return kind;
-  }
-  return undefined;
-}
-
 export function resolveChatType(ctx: {
   sessionKey?: string;
   messageProvider?: string;
@@ -251,15 +231,8 @@ export function resolveChatType(ctx: {
   const { baseSessionKey } = parseThreadSessionSuffix(rawSessionKey);
   const sessionKey = (baseSessionKey ?? rawSessionKey)?.trim().toLowerCase();
   if (sessionKey) {
-    const agentSessionParts = sessionKey.split(":");
-    if (agentSessionParts[0] === "agent") {
-      if (agentSessionParts[2] === "explicit") {
-        return "explicit";
-      }
-      const scopedType = accountScopedTelegramChatType(agentSessionParts.slice(2));
-      if (scopedType) {
-        return scopedType;
-      }
+    if (sessionKey.startsWith("agent:") && sessionKey.split(":")[2] === "explicit") {
+      return "explicit";
     }
     if (sessionKey.includes(":group:")) {
       return "group";
@@ -271,6 +244,7 @@ export function resolveChatType(ctx: {
       return "direct";
     }
     const mainKey = ctx.mainKey?.trim().toLowerCase() || "main";
+    const agentSessionParts = sessionKey.split(":");
     if (
       agentSessionParts.length === 3 &&
       agentSessionParts[0] === "agent" &&
@@ -278,6 +252,9 @@ export function resolveChatType(ctx: {
     ) {
       const provider = (ctx.messageProvider ?? "").trim().toLowerCase();
       const channelId = (ctx.channelId ?? "").trim();
+      if (provider === "telegram" && /^-\d+(?::(?:direct-)?topic:\d+)?$/i.test(channelId)) {
+        return "group";
+      }
       if (provider && provider !== "webchat" && channelId) {
         return "direct";
       }
@@ -302,11 +279,9 @@ function resolveChatFilterIds(ctx: ChatFilterContext) {
   const baseKey = (baseSessionKey ?? rawSessionKey)?.trim();
   const threadId = rawThreadId?.trim();
   const parts = parseAgentSessionKey(baseKey)?.rest.split(":").filter(Boolean) ?? [];
-  const kindIndex = accountScopedTelegramChatType(parts)
-    ? 2
-    : parts.findIndex(
-        (part) => part === "direct" || part === "dm" || part === "group" || part === "channel",
-      );
+  const kindIndex = parts.findIndex(
+    (part) => part === "direct" || part === "dm" || part === "group" || part === "channel",
+  );
   const embeddedId =
     kindIndex < 0
       ? undefined
@@ -331,9 +306,12 @@ function resolveChatFilterIds(ctx: ChatFilterContext) {
       };
     }
   }
+  if (!embeddedId && provider === "telegram" && id && /^-\d+$/.test(id)) {
+    return { id: `${id}:topic:1`, forumGroupId: id };
+  }
   const forumGroupId =
     id && provider === "telegram" && (!kind || kind === "group" || kind === "channel")
-      ? /^(-\d+):topic:\d+$/.exec(id)?.[1]
+      ? /^(-\d+):(?:direct-)?topic:\d+$/.exec(id)?.[1]
       : undefined;
   return { id, forumGroupId, dmUserId };
 }
@@ -350,11 +328,7 @@ export function isAllowedChatId(
   if (!id) {
     return allowedChatIds.length === 0;
   }
-  return (
-    !deniedChatIds.some(
-      (entry) => entry === id || entry === forumGroupId || entry === dmUserId || entry === dmPeerId,
-    ) &&
-    (!allowedChatIds.length ||
-      allowedChatIds.some((entry) => entry === id || entry === forumGroupId))
-  );
+  const matches = (entry: string) =>
+    entry === id || entry === forumGroupId || entry === dmUserId || entry === dmPeerId;
+  return !deniedChatIds.some(matches) && (!allowedChatIds.length || allowedChatIds.some(matches));
 }
