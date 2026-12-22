@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { formatCliCommand } from "../cli/command-format.js";
 import { isTruthyEnvValue } from "../infra/env.js";
+import { GatewayServiceMutationRefusalError } from "../infra/gateway-supervision.js";
 import { UPDATE_RUN_ID_ENV } from "../infra/update-control-plane-sentinel.js";
 import { recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
@@ -33,6 +34,7 @@ export async function reconcileGatewayServiceDefinition(params: {
   expectedCommand: GatewayServiceExpectedCommand;
   install: (hooks: GatewayServiceDefinitionTransactionHooks) => Promise<void>;
   warn: (message: string) => void;
+  keepOperatorEdits?: boolean;
 }): Promise<GatewayServiceDefinitionBackupReceipt> {
   return await withGatewayServiceOperationLock(params.env, async (assertCurrent) => {
     let warningIndex = 0;
@@ -64,11 +66,12 @@ export async function reconcileGatewayServiceDefinition(params: {
     const inspectHint = `Run ${formatCliCommand("openclaw gateway status --deep", params.env)} before retrying after the active maintenance or update finishes.`;
     let keys: string[] = [];
     let preservePolicy: string[] = [];
+    let execStartOnly = false;
     const transaction = await captureGatewayServiceDefinitionBackup({
       env: params.env,
       command,
       assertCurrent,
-      inspect: async () => {
+      inspect: async (definitionEnv) => {
         const current = await resolveGatewayService().readCommand(params.env, {
           requireEffective: true,
         });
@@ -116,7 +119,7 @@ export async function reconcileGatewayServiceDefinition(params: {
           }
         }
         const audit = await auditGatewayServiceConfig({
-          env: params.env,
+          env: definitionEnv,
           command,
           expectedCommand: params.expectedCommand,
         });
@@ -140,6 +143,15 @@ export async function reconcileGatewayServiceDefinition(params: {
                 command.definitionPaths?.includes(fact.sourcePath)
               ),
           ) ?? [];
+        execStartOnly = Boolean(
+          params.keepOperatorEdits && edits.length && !audit.definitionDriftError,
+        );
+        if (execStartOnly) {
+          warn(
+            `${edits.map((fact) => fact.message).join(" ")} Only ExecStart changes in this edited service definition; every other setting stays.`,
+          );
+          return;
+        }
         if (audit.definitionDriftError || edits.length) {
           throw new Error(
             [audit.definitionDriftError, ...edits.map((fact) => `${fact.key}: ${fact.message}`)]
@@ -180,7 +192,7 @@ export async function reconcileGatewayServiceDefinition(params: {
         return await withGatewayServiceInstallationRecovery(
           async () => {
             const taskPolicy = transaction.receipt.task?.afterPolicySha256;
-            await params.install({ ...transaction.hooks, preservePolicy });
+            await params.install({ ...transaction.hooks, preservePolicy, execStartOnly });
             assertCurrent();
             const receipt = await transaction.finish();
             const kept =
@@ -231,9 +243,12 @@ export async function reconcileGatewayServiceDefinition(params: {
             "recovery-pending",
           );
         }
-        return deny(
-          `Service definition refresh failed; the previous definition was ${recoveryResult ? "restored" : "left unchanged"}: ${String(error)}`,
-        );
+        const message = `Service definition refresh failed; the previous definition was ${recoveryResult ? "restored" : "left unchanged"}: ${String(error)}`;
+        if (error instanceof GatewayServiceMutationRefusalError) {
+          warn(message);
+          throw error;
+        }
+        return deny(message);
       }
     });
   });

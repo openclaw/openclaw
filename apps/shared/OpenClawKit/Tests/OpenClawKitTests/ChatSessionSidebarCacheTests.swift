@@ -24,7 +24,12 @@ final class ChatSessionSidebarCacheTests: ClientDatabaseTestSuite, @unchecked Se
     @Test func `sidebar enrichment preserves the existing stored row and reopen contract`() async throws {
         let response = try OpenClawChatGatewayPayloadCodec.decodeSessionsList(
             ChatSessionSidebarFieldsTests.rosterFixture, agentID: "research")
-        await self.store.storeSessions(response.sessions, agentID: "research")
+        var sessions = response.sessions
+        for index in sessions.indices {
+            sessions[index].lastRunId = "previous"
+            sessions[index].yieldWaitReasons = ["children"]
+        }
+        await self.store.storeSessions(sessions, agentID: "research")
         let stored = try await self.databases.cacheQueue.read { db in
             try String.fetchOne(db, sql: "SELECT payload_json FROM cached_agent_sessions")
         }

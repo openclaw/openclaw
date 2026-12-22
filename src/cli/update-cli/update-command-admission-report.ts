@@ -1,6 +1,7 @@
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { SystemdProfileConflictError } from "../../infra/gateway-supervision.js";
 import { readPackageVersion } from "../../infra/package-json.js";
 import {
   resolveManagedServiceUpdateFailureExitCode,
@@ -22,8 +23,11 @@ import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { SystemPackageOwnershipError } from "../../infra/update-system-package-ownership.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { defaultRuntime } from "../../runtime.js";
-import { isNodeOnlyUpdateInstallation } from "../../update/installation-identity.js";
-import { hasReleaseUpdateOwner } from "../../update/store.js";
+import {
+  isNodeOnlyUpdateInstallation,
+  readNodeOnlyPendingTrial,
+} from "../../update/installation-identity.js";
+import { hasReleaseUpdateOwner, type Trial } from "../../update/store.js";
 import { formatCliCommand } from "../command-format.js";
 import { exitCliAfterOutput } from "../one-shot-exit.js";
 import { prepareResult, printResult } from "./progress.js";
@@ -104,9 +108,17 @@ function assertReleaseOptions(opts: UpdateCommandOptions, firstDevSwitch = false
   }
 }
 
+export function resolveReleasePackageTag(tag: string | null) {
+  const requested = tag ?? "";
+  const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
+  return spec === `openclaw@${requested}` ? (tag ?? undefined) : spec;
+}
+
 export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
-  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>>,
+  prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
+    nodeOnlyTrial?: Trial;
+  },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const operatorEnv = resolveServiceRefreshEnv(process.env);
@@ -137,13 +149,14 @@ export async function tryRunReleaseUpdateCommand(
       return legacyRoute(owned);
     }
     const resume = prepared.controlPlaneUpdateSentinelMeta?.historicalDev;
-    if (
-      !resume &&
-      prepared.installKind === "package" &&
-      !owned &&
-      (await isNodeOnlyUpdateInstallation(env))
-    ) {
-      return false;
+    if (!resume && prepared.installKind === "package") {
+      prepared.nodeOnlyTrial =
+        owned && !switching
+          ? await readNodeOnlyPendingTrial(prepared.discoveredRoot, env)
+          : undefined;
+      if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
+        return false;
+      }
     }
     const helper =
       switching &&
@@ -187,9 +200,7 @@ export async function tryRunReleaseUpdateCommand(
         prepared.requestedChannel === "stable" ||
         prepared.requestedChannel === "beta")
     ) {
-      const requested = tagOverride ?? "";
-      const spec = resolveGlobalInstallSpec({ packageName: "openclaw", tag: requested });
-      tag = spec === `openclaw@${requested}` ? (tagOverride ?? undefined) : spec;
+      tag = resolveReleasePackageTag(tagOverride);
     } else if (!switching) {
       const { resolveGitReleaseTag } = await import("../../update/target.js");
       gitTag = resolveGitReleaseTag(opts);
@@ -227,7 +238,16 @@ export async function withUpdateAdmissionReporting<T>(
   const startedAt = Date.now();
   try {
     return await admit();
-  } catch (error) {
+  } catch (cause) {
+    const error =
+      cause instanceof SystemdProfileConflictError
+        ? new GatewayServiceUpdateOwnershipError(
+            cause.message,
+            cause,
+            undefined,
+            "service-mutation-refused",
+          )
+        : cause;
     if (
       error instanceof UpdateRunAdmissionBusyError ||
       (error instanceof SystemPackageOwnershipError && error.owned)
@@ -250,6 +270,15 @@ export async function withUpdateAdmissionReporting<T>(
     }
     if (error instanceof UpdateCommandPendingRecoveryFailure) {
       return reportUpdateCommandPendingRecovery(error, opts);
+    }
+    if (
+      !opts.json &&
+      error instanceof GatewayServiceUpdateOwnershipError &&
+      error.cause instanceof SystemdProfileConflictError
+    ) {
+      const { problem, nextAction } = error.cause;
+      defaultRuntime.error(`${problem}\nNext: ${nextAction}`);
+      return exitCliAfterOutput(defaultRuntime, 1);
     }
     const ownershipFailure = !hasCommandProcessCleanupError(error)
       ? resolveUpdateOwnershipFailure(error)
@@ -446,7 +475,9 @@ async function preparePreMutationUpdateOutcome(
       : undefined);
   assertCurrent?.();
   const captured = createPreMutationUpdateResult({ ...params, before }, outcome, active?.phase);
-  const result = completeUpdateCommandRun(captured, run);
+  const result = completeUpdateCommandRun(captured, run, {
+    refusedPreview: params.opts.dryRun && outcome.status === "error",
+  });
   if (!detached && params.opts.dryRun !== true) {
     await writeControlPlaneUpdateRestartSentinelBestEffort({
       meta: params.controlPlaneUpdateSentinelMeta,

@@ -1,26 +1,15 @@
-import type { Model } from "@openclaw/llm-core";
+import type { Model, ToolCall } from "@openclaw/llm-core";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions.js";
-import { isGoogleGemini3ThinkingLevelModel } from "../internal/google-model-family.js";
-import type { ProviderContext } from "../provider-types.js";
+import { isGoogleThinkingLevelModel } from "../internal/google-model-family.js";
+import { isNativeOpenAIEndpoint } from "./openai-completions-compat.js";
 import {
-  detectOpenAICompletionsCompat,
-  isNativeOpenAIEndpoint,
-} from "./openai-completions-compat.js";
-import { requiresReasoningContentReplay } from "./openai-completions-reasoning-replay.js";
+  observesStreamedReasoning,
+  requiresReasoningContentReplay,
+} from "./openai-completions-reasoning-replay.js";
 import {
   GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP,
   type OpenAIModeModel,
 } from "./openai-transport-shared.js";
-
-function isGoogleOpenAICompatModel(model: OpenAIModeModel): boolean {
-  const endpointClass = detectOpenAICompletionsCompat(model as Model<"openai-completions">)
-    .capabilities.endpointClass;
-  return (
-    model.provider === "google" ||
-    endpointClass === "google-generative-ai" ||
-    endpointClass === "google-vertex"
-  );
-}
 
 const GOOGLE_COMPAT_THOUGHT_SIGNATURE_ELLIPSIS_RE = /[\u2026]|\.\.\./;
 const GOOGLE_COMPAT_THOUGHT_SIGNATURE_BASE64_RE = /^[A-Za-z0-9+/=]+$/;
@@ -32,66 +21,45 @@ function hasGoogleCompatThoughtSignatureTruncationFootprint(value: string): bool
   );
 }
 
-function injectToolCallThoughtSignatures(
-  outgoingMessages: ChatCompletionMessageParam[],
-  context: ProviderContext,
-  model: OpenAIModeModel,
-): void {
-  const google = isGoogleOpenAICompatModel(model);
-  const sigById = new Map<string, string>();
-  const fallbackSig =
-    google && isGoogleGemini3ThinkingLevelModel(model.id)
-      ? GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP
-      : undefined;
-  for (const msg of context.messages ?? []) {
-    if (msg.role !== "assistant") {
-      continue;
-    }
-    if (!Array.isArray(msg.content)) {
-      continue;
-    }
-    for (const block of msg.content) {
-      if (block.type !== "toolCall") {
-        continue;
-      }
-      const id = block.id;
-      const sig = block.thoughtSignature;
-      if (typeof id === "string" && typeof sig === "string" && sig.length > 0) {
-        const isSameRoute =
-          msg.api === model.api && msg.provider === model.provider && msg.model === model.id;
-        if ((!isSameRoute && !fallbackSig) || (!google && sig.trimStart().startsWith("{"))) {
-          continue;
+export function replayCompletionsToolCall(
+  tool: ToolCall,
+  model: Pick<Model, "id" | "thinkingLevelMap">,
+  google: boolean,
+  sameRoute: boolean,
+) {
+  const call = {
+    id: tool.id,
+    type: "function" as const,
+    function: { name: tool.name, arguments: JSON.stringify(tool.arguments) },
+  };
+  const signature = sameRoute && tool.thoughtSignature;
+  if (
+    !signature ||
+    (!tool.thoughtSignatureFormat &&
+      hasGoogleCompatThoughtSignatureTruncationFootprint(signature.trim()))
+  ) {
+    return google && isGoogleThinkingLevelModel(model)
+      ? {
+          ...call,
+          extra_content: { google: { thought_signature: GEMINI_THOUGHT_SIGNATURE_VALIDATOR_SKIP } },
         }
-        sigById.set(id, isSameRoute ? sig : (fallbackSig ?? sig));
-      }
-    }
+      : call;
   }
-  if (sigById.size === 0 && !fallbackSig) {
-    return;
+  if (!tool.thoughtSignatureFormat && signature.trimStart().startsWith("{")) {
+    return call;
   }
-  for (const message of outgoingMessages) {
-    const toolCalls = "tool_calls" in message ? message.tool_calls : undefined;
-    if (!Array.isArray(toolCalls)) {
-      continue;
-    }
-    for (const toolCall of toolCalls) {
-      let sig = sigById.get(toolCall.id) ?? fallbackSig;
-      if (sig) {
-        const trimmed = sig.trim();
-        if (hasGoogleCompatThoughtSignatureTruncationFootprint(trimmed)) {
-          sig = fallbackSig;
-        }
-      }
-      if (!sig) {
-        continue;
-      }
-      Object.assign(
-        toolCall,
-        google
-          ? { extra_content: { google: { thought_signature: sig } } }
-          : { provider_specific_fields: { thought_signature: sig } },
-      );
-    }
+  const field = { thought_signature: signature };
+  switch (tool.thoughtSignatureFormat ?? (google ? "google" : "provider_specific_fields")) {
+    case "google":
+      return { ...call, extra_content: { google: field } };
+    case "function":
+      return { ...call, function: { ...call.function, ...field } };
+    case "tool_call":
+      return { ...call, ...field };
+    case "provider_specific_fields":
+      return { ...call, provider_specific_fields: field };
+    default:
+      return call;
   }
 }
 
@@ -145,21 +113,19 @@ function shouldPreserveOpenRouterReasoningReplay(model: OpenAIModeModel): boolea
 
 export function applyCompletionsReplay(
   outgoingMessages: ChatCompletionMessageParam[],
-  context: ProviderContext,
   model: OpenAIModeModel,
   compat: {
     requiresReasoningContentOnAssistantMessages: boolean;
     thinkingFormat: string;
   },
 ): void {
-  injectToolCallThoughtSignatures(outgoingMessages, context, model);
   const preserveOpenRouterReasoning =
     compat.thinkingFormat === "openrouter" && shouldPreserveOpenRouterReasoningReplay(model);
   const preserveReasoningContent =
     compat.requiresReasoningContentOnAssistantMessages ||
     compat.thinkingFormat === "deepseek" ||
     compat.thinkingFormat === "zai" ||
-    (model.reasoning &&
+    ((model.reasoning || observesStreamedReasoning(model)) &&
       !isNativeOpenAIEndpoint(model) &&
       shouldPreserveOpenRouterReasoningReplay(model)) ||
     requiresReasoningContentReplay(model.id);

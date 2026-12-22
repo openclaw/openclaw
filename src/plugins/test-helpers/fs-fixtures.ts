@@ -47,6 +47,19 @@ export async function cleanupTrackedTempDirsAsync(trackedDirs: string[]) {
   );
 }
 
+export function usePluginTempDir(
+  afterEach: (cleanup: () => void) => void,
+  prefix: string,
+  beforeCleanup?: () => void,
+) {
+  const dirs: string[] = [];
+  afterEach(() => {
+    beforeCleanup?.();
+    cleanupTrackedTempDirs(dirs);
+  });
+  return () => makeTrackedTempDir(prefix, dirs);
+}
+
 export function createSyncSuiteTempRootTracker(prefix: string, baseDir = os.tmpdir()) {
   let suiteTempRoot = "";
   let tempDirCounter = 0;

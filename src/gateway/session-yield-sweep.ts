@@ -1,7 +1,12 @@
 import { hasExecYieldWake } from "../agents/bash-tools.exec-notify.js";
-import { resolveSessionYieldWait } from "../agents/subagents/registry/subagent-registry-read.js";
+import {
+  resolveSessionYieldedRequesterRunId,
+  resolveSessionYieldWait,
+} from "../agents/subagents/registry/subagent-registry-read.js";
+import { SessionTranscriptWriterClaimReboundError } from "../config/sessions/session-transcript-writer-claim-error.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { hasAgentRunContextExecutionOwner } from "../infra/agent-run-registry.js";
+import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import { shouldWake } from "../sessions/owed.js";
 import { hasSessionControllerQueuedWork } from "../sessions/session-controller.context.js";
@@ -55,6 +60,7 @@ export async function sweepUnreachableSessionYields(
     true,
   );
   const discoveredKeys = revision && !knownKeys ? new Set<string>() : undefined;
+  const conflicts: SessionTranscriptWriterClaimReboundError[] = [];
   for (const { key: sessionKey, agentId, entry, storeTarget } of candidates) {
     signal.throwIfAborted();
     if (!isParkedSessionYield(entry)) {
@@ -80,20 +86,25 @@ export async function sweepUnreachableSessionYields(
     ) {
       continue;
     }
-    await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
+    try {
+      await recordUnreachableYieldFailure({ sessionKey, agentId, entry, signal });
+    } catch (error) {
+      if (!(error instanceof SessionTranscriptWriterClaimReboundError)) {
+        throw error;
+      }
+      conflicts.push(error);
+    }
   }
   if (revision && discoveredKeys && projection.sharingRevision === revision) {
     selection.keys = discoveredKeys;
   }
+  throwCollectedErrors(conflicts, "Writers changed while settling parked sessions");
 }
 
 function isParkedSessionYield(entry: InternalSessionEntry): boolean {
-  return Boolean(
-    entry.lifecycleRunId &&
-    entry.status === undefined &&
-    Number.isFinite(entry.endedAt) &&
-    !entry.pendingFinalDelivery &&
+  return (
     entry.archivedAt === undefined &&
-    !entry.incognito,
+    !entry.incognito &&
+    resolveSessionYieldedRequesterRunId(entry) !== undefined
   );
 }

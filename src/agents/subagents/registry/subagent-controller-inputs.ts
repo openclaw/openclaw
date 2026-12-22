@@ -1,8 +1,15 @@
+import { getRuntimeConfig } from "../../../config/config.js";
 import {
   abortSessionControllerInput,
+  holdSessionControllerSourceWithdrawal,
   sessionControllerMailboxes,
+  type SessionControllerInput,
 } from "../../../sessions/session-controller.mailbox.js";
-import { matchesSubagentChildSessionOwner } from "./subagent-child-owner-match.js";
+import { resolveSubagentRequesterAgentId } from "../../subagent-requester-owner.js";
+import {
+  matchesSubagentChildSessionOwner,
+  resolveRecordedRequester,
+} from "./subagent-child-owner-match.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
 import { buildRequesterSettleWakeIdentity } from "./subagent-requester-settle-identity.js";
@@ -13,11 +20,35 @@ const SUBAGENT_COMPLETION_SOURCE_PREFIX = "subagent-completion:";
 export const subagentCompletionSourceId = (entry: SubagentRunRecord) =>
   `${SUBAGENT_COMPLETION_SOURCE_PREFIX}${entry.runId}:${entry.generation ?? 0}`;
 
+export const subagentLateExecCompletionSourceId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `${subagentCompletionSourceId(entry)}:late-exec:${entry.lateExecCompletion.runId}`
+    : undefined;
+
+export const subagentLateExecCompletionRunId = (entry: SubagentRunRecord) =>
+  entry.lateExecCompletion
+    ? `announce:late-exec:${entry.taskRunId ?? entry.runId}:${entry.lateExecCompletion.runId}`
+    : undefined;
+
 export const isSubagentCompletionSourceId = (sourceTurnId: string | undefined): boolean =>
   sourceTurnId?.startsWith(SUBAGENT_COMPLETION_SOURCE_PREFIX) === true;
 
-function* subagentControllerInputs(entry: SubagentRunRecord) {
+function resolveControllerRequesterAgentId(entry: SubagentRunRecord) {
+  // Recorded ownership does not need the ambient config used by retained bare keys.
+  return (
+    resolveRecordedRequester(entry) ?? resolveSubagentRequesterAgentId(getRuntimeConfig(), entry)
+  );
+}
+
+function* subagentControllerInputs(
+  entry: SubagentRunRecord,
+  requesterAgentId = resolveControllerRequesterAgentId(entry),
+) {
+  if (!requesterAgentId) {
+    return;
+  }
   const completionId = subagentCompletionSourceId(entry);
+  const correctionId = subagentLateExecCompletionSourceId(entry);
   const wake = entry.requesterSettleWake;
   const pause = isSubagentPausedByYield(entry) && Boolean(wake?.pauseNotice);
   const batchRunIds = (pause ? [entry.runId] : wake?.batchRunIds)?.filter((runId) => {
@@ -32,37 +63,39 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
   });
   const belongsToBatch = batchRunIds?.includes(entry.runId) === true;
   for (const mailbox of sessionControllerMailboxes()) {
-    const target = mailbox.owner.target;
-    if (
-      !target ||
-      !matchesSubagentChildSessionOwner(
-        { childSessionKey: entry.requesterSessionKey, childAgentId: entry.requesterAgentId },
-        mailbox.key,
-        target.agentId,
-      )
-    ) {
-      continue;
-    }
-    const batchIds = belongsToBatch
-      ? [entry.requesterAgentId, target.agentId].map(
-          (requesterAgentId) =>
-            buildRequesterSettleWakeIdentity({
-              requesterSessionKey: entry.requesterSessionKey,
-              requesterAgentId,
-              batchRunIds: batchRunIds!,
-              rearmGeneration: wake?.rearmGeneration,
-              pause,
-            }).batchKey,
-        )
-      : [];
     for (const input of mailbox.entries.slice()) {
-      const sourceTarget = input.target ?? target;
+      const sourceTarget = input.target ?? mailbox.owner.target;
+      if (
+        !sourceTarget ||
+        !sourceTarget.aliases.some((alias) =>
+          matchesSubagentChildSessionOwner(
+            { childSessionKey: entry.requesterSessionKey, childAgentId: requesterAgentId },
+            alias,
+            sourceTarget.agentId,
+          ),
+        )
+      ) {
+        continue;
+      }
+      const batchIds = belongsToBatch
+        ? [entry.requesterAgentId, sourceTarget.agentId].map(
+            (batchRequesterAgentId) =>
+              buildRequesterSettleWakeIdentity({
+                requesterSessionKey: entry.requesterSessionKey,
+                requesterAgentId: batchRequesterAgentId,
+                batchRunIds: batchRunIds!,
+                rearmGeneration: wake?.rearmGeneration,
+                pause,
+              }).batchKey,
+          )
+        : [];
       if (
         (!entry.requesterStorePath ||
           (sourceTarget.physicalStorePath ?? sourceTarget.storeScope) ===
             entry.requesterStorePath) &&
         input.phase !== "consumed" &&
         (input.sourceTurnId === completionId ||
+          (correctionId !== undefined && input.sourceTurnId === correctionId) ||
           (input.sourceTurnId !== undefined && batchIds.includes(input.sourceTurnId)))
       ) {
         yield input;
@@ -73,6 +106,111 @@ function* subagentControllerInputs(entry: SubagentRunRecord) {
 
 export const hasSubagentControllerInput = (entry: SubagentRunRecord): boolean =>
   !subagentControllerInputs(entry).next().done;
+
+export function settleRetiredSubagentControllerInput(input: SessionControllerInput): void {
+  const isCurrent = () =>
+    input.retirementRequested === true &&
+    input.withdrawalHolds > 0 &&
+    !input.custody.rpcAdopted &&
+    !input.custody.adopted &&
+    !input.custody.cancellationRetired &&
+    !input.claim &&
+    !input.injection;
+  if (!isCurrent()) {
+    return;
+  }
+  // The producer retires this input independently of the registry write's unknown outcome.
+  abortSessionControllerInput(
+    input,
+    new Error("Subagent input producer finished before adoption"),
+    () => {
+      if (!isCurrent()) {
+        throw new Error("Subagent input is no longer owned by its retiring producer");
+      }
+    },
+    true,
+  );
+}
+
+export function captureSubagentControllerInputWithdrawal(entry: SubagentRunRecord) {
+  const requesterAgentId = resolveControllerRequesterAgentId(entry);
+  if (!requesterAgentId) {
+    return undefined;
+  }
+  if (!resolveRecordedRequester(entry)) {
+    const completionId = subagentCompletionSourceId(entry);
+    for (const mailbox of sessionControllerMailboxes()) {
+      for (const input of mailbox.entries) {
+        const target = input.target ?? mailbox.owner.target;
+        if (
+          input.sourceTurnId === completionId &&
+          input.phase !== "consumed" &&
+          !input.abortSignal.aborted &&
+          !input.retirementRequested &&
+          !input.custody.cancellationRetired &&
+          target &&
+          target.agentId !== requesterAgentId &&
+          (!entry.requesterStorePath ||
+            (target.physicalStorePath ?? target.storeScope) === entry.requesterStorePath) &&
+          target.aliases.some((alias) =>
+            matchesSubagentChildSessionOwner(
+              { childSessionKey: entry.requesterSessionKey, childAgentId: target.agentId },
+              alias,
+              target.agentId,
+            ),
+          )
+        ) {
+          return undefined;
+        }
+      }
+    }
+  }
+  const holds: ReturnType<typeof holdSessionControllerSourceWithdrawal>[] = [];
+  const release = () => {
+    for (const hold of holds.splice(0)) {
+      hold.release();
+    }
+  };
+  for (const input of subagentControllerInputs(entry, requesterAgentId)) {
+    if (input.claim || input.injection || input.withdrawalHolds) {
+      release();
+      return undefined;
+    }
+    if (
+      input.abortSignal.aborted ||
+      input.retirementRequested ||
+      input.custody.cancellationRetired
+    ) {
+      continue;
+    }
+    try {
+      holds.push(holdSessionControllerSourceWithdrawal(input));
+    } catch {
+      release();
+      return undefined;
+    }
+  }
+  return {
+    release,
+    commit(reason: unknown) {
+      const failures: unknown[] = [];
+      try {
+        for (const hold of holds) {
+          try {
+            hold.commit(reason);
+          } catch (error) {
+            failures.push(error);
+          }
+        }
+      } finally {
+        release();
+      }
+      if (failures.length) {
+        throw new AggregateError(failures, "Subagent input withdrawal failed");
+      }
+    },
+  };
+}
 
 export function retireSubagentControllerInputs(entry: SubagentRunRecord): void {
   captureSubagentControllerInputRetirement(entry)();

@@ -77,6 +77,8 @@ export function configuredPlanDigest(plan: TemplateAddPlan): string {
 export async function configuredSourceIntegrity(plan: TemplateAddPlan): Promise<string> {
   const source = await readTemplateManifestFile(
     plan.template.kind === "package" ? plan.template.packageRoot : plan.template.manifestPath,
+    plan.template.withheldWorkspacePaths,
+    plan.template.withheldSkillSources,
   );
   if (
     !source.ok ||

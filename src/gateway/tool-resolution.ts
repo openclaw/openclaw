@@ -13,6 +13,7 @@ import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
+import { isDelegatedCliSession } from "../agents/command/attempt-sandbox-cli-admission.js";
 import {
   prepareConversationCapabilityProfile,
   resolveConversationQuestionInputMode,
@@ -23,6 +24,11 @@ import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
+import {
+  filterLocalModelLeanTools,
+  resolveLocalModelLeanPreserveToolNames,
+} from "../agents/local-model-lean.js";
+import { resolveCapturedOpenClawToolsFsPolicy } from "../agents/openclaw-tools.fs-policy.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -97,6 +103,7 @@ export async function resolveGatewayScopedTools(
   > & {
     cfg: OpenClawConfig;
     preparedSessionWorkspaceDir?: string;
+    nativeWebSearch?: OpenClawSharedToolsOptions["nativeWebSearch"];
     messageActionTurnCapability?: string;
     memoryAudience?: MemoryAudience;
     getCurrentUserMessages?: OpenClawSharedToolsOptions["getCurrentUserMessages"];
@@ -109,6 +116,8 @@ export async function resolveGatewayScopedTools(
     senderIsOwner?: boolean;
     admittedRunContext?: AdmittedRunContext;
     sessionEventSourcePolicy?: SessionEventSourcePolicy;
+    sessionEventSteerEligible?: true;
+    sessionEventSteerNarrowed?: true;
     conversationReadOrigin?: ConversationReadInvocationOrigin;
     allowGatewaySubagentBinding?: boolean;
     allowMediaInvokeCommands?: boolean;
@@ -123,7 +132,10 @@ export async function resolveGatewayScopedTools(
     nativeCronCreatorToolAllowlist?: readonly string[];
     disablePluginTools?: boolean;
     includeNodeExecTool?: boolean;
-    nodeExecAvailable?: (node?: string) => boolean;
+    nodeExecAvailable?: (
+      node?: string,
+      scope?: { config?: OpenClawConfig; agentId: string },
+    ) => boolean;
     pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
     skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
     skillsSnapshot?: SkillSnapshot;
@@ -196,6 +208,10 @@ export async function resolveGatewayScopedTools(
     classificationAgentId: policyAgentId,
   });
   const sandboxed = sandboxRuntime.sandboxed;
+  const blocksHostSearch =
+    params.nativeWebSearch &&
+    (sandboxRuntime.sandboxRequired ||
+      (sandboxed && isDelegatedCliSession(params.sessionKey, params.spawnedBy)));
   const sandbox = params.preparedSandbox?.enabled ? params.preparedSandbox : undefined;
   const preparedSandboxPolicy = sandboxRuntime.sandboxed ? sandboxRuntime.toolPolicy : undefined;
   const sessionControlAuthority = readAdmittedRunOperatorAuthority(params.admittedRunContext);
@@ -255,6 +271,16 @@ export async function resolveGatewayScopedTools(
     );
     return {
       ...effective,
+      overridePolicies: [
+        effective.globalPolicy,
+        effective.globalProviderPolicy,
+        effective.agentPolicy,
+        effective.agentProviderPolicy,
+        groupPolicy,
+        senderPolicy,
+        sandboxPolicy,
+        subagentPolicy,
+      ],
       profilePolicy,
       providerProfilePolicy,
       profilePolicyWithAlsoAllow: mergeAlsoAllowPolicy(profilePolicy, [
@@ -269,26 +295,12 @@ export async function resolveGatewayScopedTools(
   }
   const configuredToolPolicies = resolveConfiguredToolPolicies(params.cfg);
   const {
-    globalPolicy,
-    globalProviderPolicy,
-    agentPolicy,
-    agentProviderPolicy,
     profilePolicy,
     providerProfilePolicy,
     gatewayManagementActionsAllowed,
+    overridePolicies,
   } = configuredToolPolicies;
-  const sessionPolicies = [
-    profilePolicy,
-    providerProfilePolicy,
-    globalPolicy,
-    globalProviderPolicy,
-    agentPolicy,
-    agentProviderPolicy,
-    groupPolicy,
-    senderPolicy,
-    sandboxPolicy,
-    subagentPolicy,
-  ];
+  const sessionPolicies = [profilePolicy, providerProfilePolicy, ...overridePolicies];
   const basePolicies = [...sessionPolicies, inheritedToolPolicy];
   const catalogPolicies = [...sessionPolicies, completionHandoff ? undefined : inheritedToolPolicy];
   const gatewayDenyPolicies = [
@@ -333,6 +345,9 @@ export async function resolveGatewayScopedTools(
     currentConversationOrigin: params.currentConversationOrigin,
     currentInboundAudio: params.currentInboundAudio,
     sessionId: params.sessionId,
+    spillOwner: params.sessionId
+      ? { agentId: sessionAgentId, sessionId: params.sessionId }
+      : undefined,
     requireExplicitMessageTarget: params.requireExplicitMessageTarget,
     toolBindings: bindMemoryImportWorkspace(params.toolBindings, sandbox),
     senderIsOwner,
@@ -342,6 +357,8 @@ export async function resolveGatewayScopedTools(
     modelProvider: params.modelProvider,
     modelId: params.modelId,
     webSearchModelSelection: params.webSearchModelSelection,
+    webSearchEnabled: !params.webSearchDisabled,
+    nativeWebSearch: blocksHostSearch ? undefined : params.nativeWebSearch,
     modelHasVision: params.modelHasVision,
     requesterModel: params.requesterModel,
     pairedNodeComputerUse: params.pairedNodeComputerUse,
@@ -361,6 +378,15 @@ export async function resolveGatewayScopedTools(
   let messageToolAvailable = true;
   const openClawToolOptions: Parameters<typeof createOpenClawToolsAsync>[0] = {
     ...commonToolOptions(),
+    fsPolicy: resolveCapturedOpenClawToolsFsPolicy(
+      {
+        config: params.cfg,
+        agentSessionKey: params.sessionKey,
+        sessionPermissionPolicy,
+        pluginExecutionAuthority: sessionControlAuthority,
+      },
+      sessionAgentId,
+    ),
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
@@ -435,6 +461,8 @@ export async function resolveGatewayScopedTools(
     agentDir: params.agentDir,
     authProfileStore: params.authProfileStore,
     pinnedWidgetAuthoring: surface === "loopback" ? params.pinnedWidgetAuthoring : undefined,
+    progressCardVisibleInChat:
+      surface === "loopback" ? params.progressCardVisibleInChat : undefined,
     sandboxed,
     pluginToolSandbox:
       params.memoryImportRead && sandbox
@@ -476,7 +504,10 @@ export async function resolveGatewayScopedTools(
   const nodeExecDefaults =
     nodeExecSurface &&
     execDefaults?.canRequestNode === true &&
-    params.nodeExecAvailable?.(execDefaults.node) === true
+    params.nodeExecAvailable?.(execDefaults.node, {
+      config: params.cfg,
+      agentId: policyAgentId,
+    }) === true
       ? {
           ...execDefaults,
           ...projectAgentToolsExecPolicy({
@@ -544,6 +575,8 @@ export async function resolveGatewayScopedTools(
           sandbox,
           skillsSnapshot: sandboxed ? undefined : params.skillsSnapshot,
           sessionEventSourcePolicy: params.sessionEventSourcePolicy,
+          sessionEventSteerEligible: params.sessionEventSteerEligible,
+          ...(params.sessionEventSteerNarrowed ? { sessionEventSteerNarrowed: () => true } : {}),
           agentId: policyAgentId,
           sessionKey: runtimePolicySessionKey,
           runSessionKey: params.sessionKey,
@@ -680,8 +713,26 @@ export async function resolveGatewayScopedTools(
   ): AnyAgentTool[] {
     const current =
       config === params.cfg ? configuredToolPolicies : resolveConfiguredToolPolicies(config);
+    // Use the same admission for the initial catalog and the bound loopback.
+    // Profile and inherited allowlists restrict access without opting tools back in.
+    const admittedTools =
+      surface === "loopback" && params.localModelLeanPreserveToolNames
+        ? filterLocalModelLeanTools({
+            tools: toolsForMessageProvider,
+            config,
+            agentId: policyAgentId,
+            sessionKey: runtimePolicySessionKey,
+            preserveToolNames: resolveLocalModelLeanPreserveToolNames({
+              sourceReplyDeliveryMode,
+              toolNames: [
+                ...collectExplicitAllowlist(current.overridePolicies),
+                ...params.localModelLeanPreserveToolNames,
+              ],
+            }),
+          })
+        : toolsForMessageProvider;
     return applyToolPolicyPipeline({
-      tools: toolsForMessageProvider,
+      tools: admittedTools,
       toolMeta: (tool: AnyAgentTool) => getPluginToolMeta(tool),
       warn: logWarn,
       steps: [
@@ -788,7 +839,10 @@ export async function resolveGatewayScopedTools(
           const grantedTools = filterToolOperations(inheritableTools, (name) =>
             callableToolNames.has(name.trim()),
           );
-          if (params.toolsAllow !== undefined) {
+          if (
+            params.toolsAllow !== undefined &&
+            (params.toolsAllowCatalogOnly !== true || shouldInheritEffectiveToolAllowlist)
+          ) {
             replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, [
               ...grantedTools,
               ...nativeCreatorTools,

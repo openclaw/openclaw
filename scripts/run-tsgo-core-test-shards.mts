@@ -7,6 +7,7 @@ import type { CoreTsgoGraph } from "./check-tsgo-core-boundary.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
+import { hasUnjoinedWork } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   expandTsgoExecutionGraphs,
@@ -25,8 +26,13 @@ import { isCiLikeEnv } from "./lib/vitest-local-scheduling.mts";
 import { prepareTsgoCommand, runPreparedTsgoCommand } from "./run-tsgo.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
-async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: string) {
-  const command = prepareTsgoCommand(
+async function runShard(
+  config: string,
+  env: NodeJS.ProcessEnv,
+  evidenceId: string,
+  concurrency: number,
+) {
+  const command = await prepareTsgoCommand(
     [
       "-p",
       config,
@@ -37,6 +43,7 @@ async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: stri
     ],
     env,
     repoRoot,
+    concurrency,
   );
   let verified = false;
   const code = command
@@ -58,7 +65,10 @@ async function runTsgoCoreTestShards(
   const isRootPartition = (graph: { config: string }) =>
     TSGO_ROOT_TEST_SHARDS.some((root) => root.config === graph.config);
   const hasRootPartitions = executionGraphs.some(isRootPartition);
-  const concurrency = hasRootPartitions ? 1 : (options.concurrency ?? 1);
+  const concurrency = Math.min(
+    hasRootPartitions ? 1 : (options.concurrency ?? 1),
+    executionGraphs.length,
+  );
   const env = resolveLocalCheckEnv(options.env ?? process.env);
   const evidenceMode = env.OPENCLAW_CI_STATIC_EVIDENCE === "1" && process.platform !== "win32";
   const ci = isCiLikeEnv(env);
@@ -71,20 +81,23 @@ async function runTsgoCoreTestShards(
     }));
     let failureCode = 0;
     let stopped = false;
-    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    const workers = Array.from({ length: concurrency }, async () => {
       for (;;) {
         const shard = queue.shift();
         if (!shard || stopped) {
           return;
         }
         const startedAt = performance.now();
-        const { code, verified } = await runShard(shard.config, env, shard.evidenceId).catch(
-          (error: unknown) => {
-            stopped = true;
-            failureCode = 1;
-            throw error;
-          },
-        );
+        const { code, verified } = await runShard(
+          shard.config,
+          env,
+          shard.evidenceId,
+          concurrency,
+        ).catch((error: unknown) => {
+          stopped = true;
+          failureCode = 1;
+          throw error;
+        });
         console.error(
           `[tsgo:${shard.name}] ${code === 0 ? "passed" : `failed (exit ${code})`} in ${((performance.now() - startedAt) / 1000).toFixed(1)}s`,
         );
@@ -180,7 +193,7 @@ export async function createChangedCiTypeCheckPlan(
     compilerPaths.every((file) => file.startsWith("extensions/"))
       ? "noncore"
       : "all";
-  const physicalExtensionInputs = () => {
+  const physicalInputs = () => {
     try {
       return compilerPaths.every((file) => {
         const absolute = path.resolve(cwd, file);
@@ -194,14 +207,15 @@ export async function createChangedCiTypeCheckPlan(
       return false;
     }
   };
-  if (scope === "noncore" && !physicalExtensionInputs()) {
+  if (scope === "noncore" && !physicalInputs()) {
     return { mode: "full", graphs: TSGO_CI_GRAPHS };
   }
   const { inspectCiTsgoCheckGraphs } = await import("./check-tsgo-core-boundary.mts");
   const inspected = await inspectCiTsgoCheckGraphs({ cwd, scope });
   const selected =
     compilerPaths.every((file) => existsSync(path.resolve(cwd, file))) &&
-    (scope !== "noncore" || physicalExtensionInputs())
+    (!(scope === "noncore" || compilerPaths.some((file) => file.endsWith(".json"))) ||
+      physicalInputs())
       ? selectChangedCiTsgoGraphs(paths, inspected, { scope })
       : undefined;
   return { mode: selected ? "changed" : "full", graphs: selected ?? TSGO_CI_GRAPHS };
@@ -269,6 +283,9 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     try {
       boundaryCode = await check.checkBoundary();
     } catch (error) {
+      if (hasUnjoinedWork(error)) {
+        throw error;
+      }
       console.error(error);
       boundaryCode = 1;
     }

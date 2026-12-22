@@ -147,6 +147,7 @@ export function captureResidentUserProfileAccess(
         emails: [...(bindings.emailsByProfile.get(profile.id) ?? [])].toSorted(),
         ...projectUserProfileGitHubFacts(profile),
         ...(profile.hasOpenClawIdIdentity ? { hasOpenClawIdIdentity: true } : {}),
+        ...(profile.hasOtherIdentity ? { hasOtherIdentity: true } : {}),
         ...(profile.openclawIdAccountIds
           ? { openclawIdAccountIds: profile.openclawIdAccountIds }
           : {}),
@@ -726,7 +727,9 @@ export function getResidentUserProfileDisplay(
 
 export function resolveUserProfileReference(
   reference: string,
-  options: OpenClawStateDatabaseOptions & { allowedProfileIds?: ReadonlySet<string> } = {},
+  options: OpenClawStateDatabaseOptions & {
+    allowedProfileIds?: Pick<ReadonlySet<string>, "has"> & { readonly size?: number };
+  } = {},
 ): Result<string | undefined, "ambiguous"> {
   const { allowedProfileIds } = options;
   if (allowedProfileIds?.size === 0) {

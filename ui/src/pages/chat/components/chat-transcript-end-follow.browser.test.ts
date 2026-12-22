@@ -17,6 +17,7 @@ class EndFollowFixture extends TranscriptTestHost {
   viewportPadding = 60;
   earlierRowHeight = 400;
   lastRowHeight = 900;
+  streaming = false;
   olderRows: TranscriptRow[] = [];
   terminalRows: TranscriptRow[] = [];
 
@@ -65,7 +66,7 @@ class EndFollowFixture extends TranscriptTestHost {
     const rows: TranscriptRow[] = [
       ...this.olderRows,
       { kind: "content", key: "earlier", content: this.earlier },
-      { kind: "content", key: "growing-run", content: this.last },
+      { kind: "content", key: "growing-run", content: this.last, streaming: this.streaming },
       ...this.terminalRows,
     ];
     const content = this.transcript.renderSession("agent:main:end-follow", (session) =>
@@ -186,6 +187,22 @@ it("releases a completed Latest target when the reader takes over without moving
   await expect.poll(() => extent.offsetHeight).toBe(1342);
   await settleFrames();
   expect(thread.scrollTop).toBe(offset);
+});
+
+it("keeps an explicit jump to the start when an earlier result arrives", async () => {
+  const { host, thread } = await mountEndFollowFixture(0);
+  host.followEnabled = false;
+  await settleFrames();
+  const match = document.createElement("div");
+  match.style.height = "180px";
+  match.textContent = "Earlier result";
+  host.olderRows = [{ kind: "content", key: "match", content: match }];
+  await new Promise<void>((resolve) => {
+    host.transcript.scrollToOffset(0, () => resolve());
+  });
+  await expect.poll(() => match.offsetHeight).toBe(180);
+  await settleFrames();
+  expect(thread.scrollTop).toBe(0);
 });
 
 it("keeps the cached tail mounted when full history replaces the boot window", async () => {
@@ -434,18 +451,19 @@ it.each([null, 400, 380])(
 );
 
 it.each([
-  [120, 0],
-  [-120, 0],
-  [120, 11],
-  [-120, 11],
-])(
-  "preserves wheel intent through late growth (%i, %i px above the viewport)",
-  async (deltaY, earlierGrowth) => {
+  [{ deltaY: 120 }, 0, true],
+  [{ deltaY: -120 }, 0, false],
+  [{ deltaY: 120 }, 11, true],
+  [{ deltaY: -120 }, 11, false],
+  [{ deltaX: 120 }, 11, true],
+] as const)(
+  "preserves wheel intent through late growth (%j, %i px above the viewport)",
+  async (wheel, earlierGrowth, follows) => {
     const { host, thread, extent, row, dock, distance } = await mountFollowingFixture(true);
 
     await new Promise<void>((resolve) => {
       setTimeout(() => {
-        thread.dispatchEvent(new WheelEvent("wheel", { deltaY }));
+        thread.dispatchEvent(new WheelEvent("wheel", wheel));
         const earlier = host.querySelector<HTMLElement>('[data-virtual-row-key="earlier"] > div')!;
         earlier.style.height = `${400 + earlierGrowth}px`;
         (row.firstElementChild as HTMLElement).style.height = "1100px";
@@ -454,8 +472,8 @@ it.each([
     });
     await expect.poll(() => extent.offsetHeight).toBe(1500 + earlierGrowth);
     await settleFrames();
-    expect(distance()).toBe(deltaY > 0 ? 0 : 200);
-    if (deltaY > 0) {
+    expect(distance()).toBe(follows ? 0 : 200);
+    if (follows) {
       expect(row.getBoundingClientRect().bottom).toBeLessThanOrEqual(
         dock.getBoundingClientRect().top,
       );
@@ -593,6 +611,42 @@ it.each([
     } finally {
       unsubscribe();
     }
+  },
+);
+
+it.each([false, true])(
+  "keeps the end aligned without transforming the history on first resize (streaming: %s)",
+  async (streaming) => {
+    const { host, thread, row, distance } = await mountFollowingFixture();
+    const column = thread.querySelector<HTMLElement>(".chat-virtual-sizer")!;
+    host.streaming = streaming;
+    host.requestRender();
+    await host.updateComplete;
+    const before = thread.scrollTop;
+    const top = row.getBoundingClientRect().top;
+    const firstResize = new Promise<void>((resolve) => {
+      const observer = new ResizeObserver(() => {
+        if (row.offsetHeight === host.lastRowHeight) {
+          observer.disconnect();
+          resolve();
+        }
+      });
+      observer.observe(row);
+      onTestFinished(() => observer.disconnect());
+    });
+    host.lastRowHeight += 64;
+    host.requestRender();
+    await firstResize;
+    expect(thread.scrollTop).toBe(before + 64);
+    if (streaming && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      expect(row.getBoundingClientRect().top).toBeGreaterThan(top - 64);
+      expect(getComputedStyle(column).translate).toBe("none");
+      expect(getComputedStyle(column).transform).toBe("none");
+      await Promise.all(column.getAnimations().map((motion) => motion.finished));
+    }
+    await settleFrames();
+    expect(row.getBoundingClientRect().top).toBeCloseTo(top - 64);
+    expect(distance()).toBe(0);
   },
 );
 

@@ -405,6 +405,52 @@ it.for([false, true])(
   },
 );
 
+it.for([1, 40])(
+  "retains settings outside the payload window with %s events",
+  async (maxEvents, { scope }) => {
+    const timestamp = "2026-12-17T00:00:00.000Z";
+    await persist(scope, [user("start", null)]);
+    const oldModel = {
+      type: "model_change",
+      id: "old-model",
+      parentId: "start",
+      timestamp,
+      provider: "test",
+      modelId: "old",
+    };
+    const oldThinking = {
+      type: "thinking_level_change",
+      id: "old-thinking",
+      parentId: "old-model",
+      timestamp,
+      thinkingLevel: "off",
+    };
+    const model = { ...oldModel, id: "model", parentId: "old-thinking", modelId: "selected" };
+    const thinking = { ...oldThinking, id: "thinking", parentId: "model", thinkingLevel: "high" };
+    const artifact = { ...model, id: "artifact", parentId: "thinking", provider: "openclaw" };
+    for (const event of [oldModel, oldThinking, model, thinking, artifact]) {
+      await appendTranscriptEvent(scope, event);
+    }
+    await persist(scope, [user("oversized", "artifact", "large".repeat(1000))]);
+    await appendTranscriptEvent(
+      scope,
+      compaction("boundary", "oversized", "thinking", "Earlier work."),
+    );
+    await waitProjection(scope);
+    const context = readContext(scope, 2048, maxEvents);
+    expect(eventIds(context.events)).toEqual([scope.sessionId, "model", "thinking", "boundary"]);
+    expect(context.serializedBytes).toBe(serializedBytes(context.events));
+    expect(context.serializedBytes).toBeLessThanOrEqual(2048);
+    expect(context.firstKeptRanges.get("boundary")).toEqual({ startIndex: 3, endIndex: 3 });
+    expect(context.truncated).toBe(true);
+    const restored = (
+      await SessionManager.openBoundedAsync(scope, { maxBytes: 2048, maxEvents })
+    ).buildSessionContext();
+    expect(restored.thinkingLevel).toBe("high");
+    expect(restored.model).toEqual({ provider: "test", modelId: "selected" });
+  },
+);
+
 it("enforces context count and byte budgets and releases rejected reads for later appends", async ({
   scope,
 }) => {

@@ -20,7 +20,7 @@ const OPERATOR_COMMANDS = [
   "openclaw mcp reload",
 ] as const;
 
-export type McpViewProps = {
+type McpViewProps = {
   linkedSetting?: string | null;
   editor: JSX.Element;
   renderServerEditor?: McpServerEditorRenderer;

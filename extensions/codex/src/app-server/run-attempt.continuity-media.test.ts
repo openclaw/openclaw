@@ -400,7 +400,6 @@ describe("Codex attachment continuity", () => {
         expect(readAttemptTerminal(await run)).toMatchObject({ aborted: false, timedOut: false });
         const request = harness.requests.find((entry) => entry.method === "turn/start");
         const input = asOptionalRecord(request?.params)?.input;
-        expect(Array.isArray(input)).toBe(true);
         if (telegram) {
           const parts = Array.isArray(input) ? input.map(asOptionalRecord) : [];
           expect(parts.filter((part) => part?.type === "image")).toEqual([

@@ -5,9 +5,9 @@ import {
   GatewayRequestError,
   resolveGatewayErrorDetailCode,
 } from "../../../api/gateway-connect-errors.ts";
+import { retryControlUiImport } from "../../../app/stale-chunk-reload.ts";
 import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
 import { focusComposerInput, selectComposerInput } from "../../../lib/composer-input.ts";
-import { openMentionInviteDialog } from "../../../lib/openclaw-id/mention-invite-availability.ts";
 import {
   findMentionTarget,
   type HumanMentionAccess,
@@ -21,7 +21,8 @@ import {
   type MentionTarget,
 } from "./chat-composer-mention-menu-state.ts";
 
-type MentionEngineOwner = {
+export type MentionEngineOwner = {
+  notifyInvite?: () => void;
   directory: HumanMentionDirectory | undefined;
   readonly generation: number;
   timer: ReturnType<typeof setTimeout> | undefined;
@@ -199,13 +200,23 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     draft: MentionMenuState,
     person: MentionPerson,
     host: HumanMentionMenuHost,
-    target: MentionTarget,
-    prefix = "",
+    selection: MentionTarget | null,
     access?: NonNullable<MentionPerson["inviteAccessOptions"]>[number],
   ) {
     const textarea = host.getTextarea();
     const current = textarea?.value ?? host.getDraft();
-    if (current !== target.value || host.getMentions().length >= MAX_HUMAN_MENTIONS) {
+    let target = selection;
+    let prefix = "";
+    if (!target && textarea) {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      prefix = start && !/[\s([{]/u.test(current[start - 1]!) ? " " : "";
+      const candidate = current.slice(0, start) + prefix + "@" + current.slice(end);
+      if (findMentionTarget(candidate, start + prefix.length + 1)) {
+        target = { start, end, value: current, query: "" };
+      }
+    }
+    if (!target || current !== target.value || host.getMentions().length >= MAX_HUMAN_MENTIONS) {
       return false;
     }
     const label = `@${person.displayName}`;
@@ -272,34 +283,18 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
       return;
     }
     owner.close(draft);
-    const resolvePerson = async (email: string, profileId: string) => {
-      results.delete(email);
-      const result = await requestPeople(email, source);
-      return result.users.find((user) => user.profileId === profileId);
-    };
-    void openMentionInviteDialog({ client: source.client, email: target.query, resolvePerson })
-      .then((person) => {
-        const textarea = host.getTextarea();
-        if (!person || owner.directory !== source || !textarea) {
-          return;
-        }
-        const options = person.inviteAccessOptions ?? [];
-        const access = options.includes("send") ? "send" : options.at(-1);
-        owner.setState((next) => {
-          const value = textarea.value;
-          if (value === target.value) {
-            insert(next, person, host, target, "", access);
-            return;
-          }
-          const start = textarea.selectionStart;
-          const end = textarea.selectionEnd;
-          const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-          const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-          if (findMentionTarget(candidate, start + prefix.length + 1)) {
-            insert(next, person, host, { start, end, value, query: "" }, prefix, access);
-          }
-        });
-      })
+    void retryControlUiImport(() => import("./chat-composer-mention-invite.ts"))
+      .then(({ inviteFromComposer }) =>
+        inviteFromComposer({
+          owner,
+          source,
+          target,
+          host,
+          timeoutMs: MENTION_REQUEST_TIMEOUT_MS,
+          invalidate: (email) => results.delete(email),
+          insert,
+        }),
+      )
       .catch((error: unknown) => {
         if (typeof reportError === "function") {
           reportError(error);
@@ -352,19 +347,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
           let inserted = false;
           owner.setState((draft) => {
             owner.update(draft, textarea);
-            if (draft.target) {
-              inserted = insert(draft, person, host, draft.target);
-              return;
-            }
-            const value = textarea.value;
-            const start = textarea.selectionStart;
-            const end = textarea.selectionEnd;
-            const prefix = start && !/[\s([{]/u.test(value[start - 1]!) ? " " : "";
-            const candidate = value.slice(0, start) + prefix + "@" + value.slice(end);
-            if (!findMentionTarget(candidate, start + prefix.length + 1)) {
-              return;
-            }
-            inserted = insert(draft, person, host, { start, end, value, query: "" }, prefix);
+            inserted = insert(draft, person, host, draft.target);
           });
           return inserted;
         },
@@ -397,6 +380,7 @@ export function createHumanMentionEngine(owner: MentionEngineOwner) {
     clear() {
       results.clear();
       requests.clear();
+      owner.notifyInvite?.();
     },
   };
 }

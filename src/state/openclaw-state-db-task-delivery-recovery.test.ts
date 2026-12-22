@@ -7,13 +7,11 @@ import * as privateDirectory from "../infra/sqlite-private-directory.js";
 import * as snapshotStaging from "../infra/sqlite-snapshot-staging.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { withStateDatabaseSchemaMaintenanceAsync } from "../infra/state-database-maintenance.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { prepareOrphanTaskDeliveryRecovery } from "./openclaw-state-db-task-delivery-recovery.js";
 
 const directories = useAutoCleanupTempDirTracker(afterEach);
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 it.each(["unchanged", "payload changed", "shape changed", "preservation failed"] as const)(
   "preserves exact orphan evidence before the write transaction (%s)",
@@ -77,7 +75,7 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
             return recovery;
           },
         );
-        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname)).rejects.toThrow(
+        await expect(prepareOrphanTaskDeliveryRecovery(database, pathname, true)).rejects.toThrow(
           /EEXIST/,
         );
         expect(row()).toEqual(before);
@@ -90,7 +88,7 @@ it.each(["unchanged", "payload changed", "shape changed", "preservation failed"]
         expectSnapshotsReleased();
         return;
       }
-      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname);
+      const apply = await prepareOrphanTaskDeliveryRecovery(database, pathname, true);
       expect(database.isTransaction).toBe(false);
       expect(row()).toEqual(before);
       const recoveries = fs

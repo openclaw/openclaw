@@ -5,10 +5,7 @@ import { withEngineStoreAdmission } from "../infra/database-engine/admission-sco
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { setSqliteBusyTimeout } from "../infra/sqlite-busy-timeout.js";
-import {
-  assertSqliteIntegrity,
-  SqliteRepairableForeignKeyError,
-} from "../infra/sqlite-integrity.js";
+import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { assertNoActiveSqliteReaders } from "../infra/sqlite-reader-lifecycle.js";
 import {
   assertSqliteSchemaContains,
@@ -41,7 +38,6 @@ import {
 } from "./openclaw-state-db-engine.js";
 import { assertExistingOpenClawStateRuntimeSchema } from "./openclaw-state-db-existing-schema.js";
 import { openTrackedStateDatabase, closeTrackedStateDatabase } from "./openclaw-state-db-handle.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { assertOpenClawStateDatabaseOwner } from "./openclaw-state-db-maintenance.js";
 import {
   assertOpenClawStateSchemaRepairAllowed,
@@ -99,20 +95,21 @@ function assertExistingOpenClawStateSchema(
   pathname: string,
   schemaSql: string | undefined,
   compatibility?: SqliteSchemaCompatibility,
-  integrityCheck: "quick" | "full" = "full",
+  integrityCheck?: "quick" | "full",
 ): number {
   const version = assertExistingOpenClawStateSchemaMetadata(
     db,
     pathname,
     assertSupportedStateSchemaVersion(db, pathname),
   );
-  if (integrityCheck === "quick") {
+  if (integrityCheck) {
     assertSqliteIntegrity(db, pathname, {
-      check: "quick",
-      tables: schemaSql === undefined ? undefined : getCanonicalSqliteTableNames(schemaSql),
+      check: integrityCheck,
+      tables:
+        integrityCheck === "full" || schemaSql === undefined
+          ? undefined
+          : getCanonicalSqliteTableNames(schemaSql),
     });
-  } else {
-    assertStateDatabaseIntegrityOnce(db, pathname);
   }
   if (schemaSql !== undefined) {
     assertSqliteSchemaContains(db, pathname, schemaSql, compatibility);
@@ -227,9 +224,6 @@ function createExistingOpenClawStateWriter(
         currentOptions.busyTimeoutMs ?? contract.busyTimeoutMs ?? OPENCLAW_SQLITE_BUSY_TIMEOUT_MS;
       setSqliteBusyTimeout(db, busyTimeoutMs);
       admitStateSchemaFacts(db, pathname);
-      if (!contract.recoverTaskDeliveryOrphans && contract.integrityCheck === undefined) {
-        assertStateDatabaseIntegrityOnce(db, pathname);
-      }
       const write = () =>
         runManagedStateTransaction(
           db,
@@ -258,14 +252,8 @@ function createExistingOpenClawStateWriter(
             let version: number;
             let recoveryChanges: string[] = [];
             if (contract.recoverTaskDeliveryOrphans) {
-              try {
-                validate();
-              } catch (error) {
-                if (!(error instanceof SqliteRepairableForeignKeyError)) {
-                  throw error;
-                }
-              }
-              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname);
+              // Update admission is a live path: targeted checks only.
+              recoveryChanges = recoverOrphanTaskDeliveryRows(db, pathname, false);
               version = validate();
             } else {
               version = priorVersion ?? validate();
@@ -290,9 +278,6 @@ function createExistingOpenClawStateWriter(
             }
             const value = operation({ db, path: pathname, recoveryChanges });
             assertSameFile();
-            if (contract.recoverTaskDeliveryOrphans) {
-              assertSqliteIntegrity(db, pathname);
-            }
             return value;
           },
           {

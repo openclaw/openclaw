@@ -65,7 +65,7 @@ function validateReleaseAdvisoryJobs(value, expected = []) {
 
 export function validateReleaseManifestAdvisoryJobs(
   manifest,
-  { deferWaiverPolicy = false, waiverPolicy } = {},
+  { deferWaiverPolicy = false, waiverPolicy, authenticatedEvidence } = {},
 ) {
   if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
     throw new Error("Release advisory manifest is invalid");
@@ -77,6 +77,23 @@ export function validateReleaseManifestAdvisoryJobs(
       Array.isArray(manifest.childEvidence))
   ) {
     throw new Error("Release advisory child evidence is invalid");
+  }
+  if (manifest.receiptRecovery !== undefined) {
+    if (
+      manifest.childEvidence !== undefined ||
+      !manifest.receiptRecovery ||
+      authenticatedEvidence?.current?.workflowRefProof !== "receipt-backed-recovery-v1" ||
+      !isDeepStrictEqual(authenticatedEvidence.current.manifest, manifest) ||
+      !Array.isArray(manifest.advisoryJobs)
+    ) {
+      throw new Error(
+        "Release advisories require matching authenticated receipt recovery evidence",
+      );
+    }
+    return validateReleaseAdvisoryJobs(
+      manifest.advisoryJobs,
+      authenticatedEvidence.children.flatMap((child) => child.advisoryJobs),
+    );
   }
   const normalCi = manifest.childEvidence?.normalCi;
   if (normalCi !== undefined) {
@@ -441,7 +458,7 @@ function releaseGhTransportErrorText(error) {
   return parts.join("\n");
 }
 
-export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0) {
+export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0, resetGraceMs = 0) {
   const output = String(error?.stdout ?? "");
   const response = parseGithubResponse(
     output.split(/(?=^HTTP\/\d+(?:\.\d+)? [1-5]\d{2}\b)/mu).at(-1),
@@ -457,6 +474,9 @@ export function releaseGhRateLimitRetryAt(error, now = Date.now(), failures = 0)
     return undefined;
   }
   const reset = response.remaining === 0 ? Date.parse(response.resetUtc) : Number.NaN;
+  if (resetGraceMs > 0 && reset > now - resetGraceMs && response.retryAfter === undefined) {
+    return Math.max(reset, now + 1000);
+  }
   const delay =
     response.retryAfter === undefined
       ? Math.min(60_000 * 2 ** failures, 15 * 60_000)
@@ -473,6 +493,48 @@ export function classifyReleaseGhTransportError(error) {
     return "hard";
   }
   return TRANSIENT_GH_TRANSPORT_PATTERN.test(text) ? "transient" : "ambiguous";
+}
+
+export function releaseEvidenceRead(args, deadlineMs = Date.now() + 120_000) {
+  const pinned =
+    args.length === 2 &&
+    args[0] === "api" &&
+    /^repos\/[^/]+\/[^/]+\/contents\/[\w./-]+\?ref=[a-f0-9]{40}$/u.test(args[1]);
+  let quotaFailures = 0;
+  return {
+    get args() {
+      return quotaFailures ? [...args, "--include"] : args;
+    },
+    body(output) {
+      return pinned && output.startsWith("HTTP/")
+        ? output.replace(/^HTTP\/\d+(?:\.\d+)? 200\b[^]*?\r?\n\r?\n/u, "")
+        : output;
+    },
+    remainingMs(delay = 0) {
+      const remaining = pinned ? deadlineMs - Date.now() : Number.POSITIVE_INFINITY;
+      if (delay >= remaining) {
+        throw new Error(`${args[1]} evidence read budget exhausted`);
+      }
+      return remaining;
+    },
+    quotaDelay(error, attempt) {
+      if (!pinned) {
+        return undefined;
+      }
+      const now = Date.now();
+      const retryAt = releaseGhRateLimitRetryAt(error, now, quotaFailures, 5000);
+      if (retryAt === undefined) {
+        return undefined;
+      }
+      const timing = `${args[1]} quota unavailable; retry at ${new Date(retryAt).toISOString()}`;
+      if (attempt >= 3 || retryAt >= deadlineMs) {
+        throw new Error(`${timing} (evidence read budget exhausted)`);
+      }
+      quotaFailures += 1;
+      console.error(timing);
+      return retryAt - now;
+    },
+  };
 }
 
 export function evidenceReadRetryDelay(args, error, attempt) {
@@ -1577,6 +1639,9 @@ function validatePlanSourceAdmission(plan, expected) {
 
 function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
   const request = validateRecordedFullReleaseCandidateRequest(plan.candidateRequest);
+  if (request.packageOnly && plan.rerunGroup !== "build-only") {
+    throw new Error("Package-only release candidate requires a build-only execution plan");
+  }
   if (plan.qualificationCoverage) {
     const baselines = validateQualificationBaselines(
       JSON.parse(plan.sourceAdmission.coverage.qualification_baselines_json),
@@ -1799,9 +1864,8 @@ function terminalChildPass(child, policy) {
 }
 
 export function planReleaseChildRerun({ childKey, jobs }) {
-  const failed = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } })
-    .blockingJobs.map((job) => job.name)
-    .toSorted();
+  const { blockingJobs } = evaluateReleaseChildPolicy({ child: { key: childKey, jobs } });
+  const failed = blockingJobs.map((job) => job.name).toSorted();
   if (failed.length === 0) {
     throw new Error(`${childKey} has no blocking failed job to rerun`);
   }
@@ -1819,18 +1883,47 @@ export function planReleaseChildRerun({ childKey, jobs }) {
   if (failed.length === 1 && failed[0] === FULL_RELEASE_CHILD_EVIDENCE_JOB) {
     return { failed, mode: "receipt", producer: FULL_RELEASE_CHILD_EVIDENCE_JOB };
   }
+  const artifactSeal = "Seal artifact producer receipt";
+  if (
+    childKey === "artifact:npm" &&
+    failed.length === 3 &&
+    ["Prepare npm artifacts / Check npm release source", artifactSeal].every((name) =>
+      blockingJobs.some((job) => job.name === name && job.conclusion === "failure"),
+    )
+  ) {
+    const worker = failed.find((name) =>
+      /^Prepare npm artifacts \/ Check npm source \((?:guards|types|lint-core|lint-extensions|lintformat)\)$/u.test(
+        name,
+      ),
+    );
+    if (worker) {
+      return { failed, jobName: worker, mode: "single-job" };
+    }
+  }
   const npmLeaf = failed.filter((name) => name.startsWith("Prepare npm artifacts / "));
   if (
     childKey === "artifact:npm" &&
     failed.length === 2 &&
     npmLeaf.length === 1 &&
-    failed.includes("Seal artifact producer receipt")
+    failed.includes(artifactSeal)
   ) {
     return { failed, jobName: npmLeaf[0], mode: "single-job" };
   }
   if (failed.length !== 1) {
+    const gate = "openclaw/ci-gate";
+    const primary = failed.filter(
+      (name) => name !== gate && name !== FULL_RELEASE_CHILD_EVIDENCE_JOB,
+    );
+    const dependency =
+      childKey === "normalCi" &&
+      failed.length === 2 &&
+      failed.includes(gate) &&
+      primary.length === 1 &&
+      blockingJobs.every((job) => job.conclusion === "failure")
+        ? `1 primary failure: ${primary[0]} -> ${gate} must be recomputed; `
+        : "";
     throw new Error(
-      `${childKey} has ${failed.length} blocking failed jobs; refusing a multi-job rerun because GitHub can create persistent duplicate jobs. Start a fresh all-group FRV instead`,
+      `${childKey} has ${failed.length} blocking failed jobs; ${dependency}refusing a multi-job rerun because GitHub can create persistent duplicate jobs. Start a fresh all-group FRV instead`,
     );
   }
   return { failed, jobName: failed[0], mode: "single-job" };
@@ -3124,6 +3217,7 @@ export function qualificationChildDispatchInputs(
     return releaseChildDispatchInputs(workflowSource, args);
   } else if (role === "productPerformance") {
     add("target_ref", target);
+    add("mode", "qa-lab");
     add("profile", "release");
     add("repeat", 3);
     add("deep_profile", false);

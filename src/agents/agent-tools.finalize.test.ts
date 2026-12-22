@@ -1,8 +1,11 @@
 import { getPublishedRuntimeToolInputSchema } from "@openclaw/ai/internal/tool-schema";
 import * as toolSchema from "@openclaw/ai/internal/tool-schema";
+import * as normalization from "@openclaw/normalization-core";
+import * as normalizationCrypto from "@openclaw/normalization-core/node-crypto";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { setPluginToolMeta } from "../plugins/tool-metadata.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { finalizeAgentTools } from "./agent-tools.finalize.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
@@ -13,6 +16,7 @@ import {
   createToolSearchTools,
   registerHeadlessToolSearchCatalog,
 } from "./tool-search.js";
+import { createCronToolSchema } from "./tools/cron-tool-schema.js";
 import { createInstalledSkillTools } from "./tools/installed-skill-tools.js";
 
 type Options = Partial<Parameters<typeof finalizeAgentTools>[0]>;
@@ -111,7 +115,88 @@ describe("finalized tool descriptor snapshots", () => {
     const otherSession = { hookContext: { sessionId: "other-session" } };
     const first = attempt([tool(parameters)]).tool().parameters;
     expect(attempt([tool(parameters)], otherSession).tool().parameters).toBe(first);
-    expect(attempt([tool(schema())], otherSession).tool().parameters).not.toBe(first);
+    expect(attempt([tool(schema())], otherSession).tool().parameters).toBe(first);
+  });
+
+  it("fingerprints rebuilt definitions once per caller and plugin generation", () => {
+    const pluginSchema = {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["open", "snapshot"] },
+        target: {
+          type: "object",
+          properties: { url: { type: "string" }, tabId: { type: "string" } },
+        },
+      },
+      required: ["action"],
+    };
+    const coreSchema = createCronToolSchema({ management: true });
+    const inputs = [coreSchema, pluginSchema];
+    const expected = inputs.map((parameters) => {
+      const json = JSON.stringify(parameters);
+      const canonical = normalization.stableStringify(JSON.parse(json));
+      return {
+        json,
+        canonical,
+        fingerprint: normalizationCrypto.sha256Hex(json),
+        canonicalFingerprint: normalizationCrypto.sha256Hex(canonical),
+      };
+    });
+    using stringify = vi.spyOn(normalization, "stableStringify");
+    using hash = vi.spyOn(normalizationCrypto, "sha256Hex");
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [{ id: "browser" }] });
+    const run = (index: number, edited = false, snapshot = metadataSnapshot, agentId = "main") => {
+      const parameters = structuredClone(pluginSchema);
+      if (edited) {
+        parameters.properties.action.enum.push("close");
+      }
+      const plugin = tool(parameters, { name: "browser" });
+      setPluginToolMeta(plugin, { pluginId: "browser", optional: false });
+      const built = attempt([tool(coreSchema, { name: "automations" }), plugin], {
+        hookContext: { agentId, sessionId: `session-${index}` },
+        preparedModelRuntime: { metadataSnapshot: snapshot },
+      });
+      return [0, 1].map((toolIndex) => {
+        const projected = built.tool(toolIndex).parameters;
+        const publication = getPublishedRuntimeToolInputSchema(projected);
+        assert.ok(publication);
+        return publication;
+      });
+    };
+    const first = run(0);
+    first.forEach((publication, index) => {
+      const { json, fingerprint, canonicalFingerprint } = expected[index]!;
+      expect(JSON.stringify(publication.projection.schema)).toBe(json);
+      expect(publication.fingerprint).toBe(fingerprint);
+      expect(publication.canonicalFingerprint).toBe(canonicalFingerprint);
+    });
+    for (let index = 1; index <= 80; index++) {
+      run(index).forEach((publication, toolIndex) => {
+        expect(publication.canonicalFingerprint).toBe(expected[toolIndex]?.canonicalFingerprint);
+        expect(publication.fingerprint).toBe(expected[toolIndex]?.fingerprint);
+      });
+    }
+    for (const { json, canonical } of expected) {
+      expect(stringify.mock.calls.filter(([input]) => JSON.stringify(input) === json)).toHaveLength(
+        1,
+      );
+      expect(hash.mock.calls.filter(([input]) => input === json)).toHaveLength(1);
+      expect(hash.mock.calls.filter(([input]) => input === canonical)).toHaveLength(1);
+    }
+
+    const edited = run(81, true)[1]!;
+    expect(edited.json).toContain('"close"');
+    expect(edited.canonicalFingerprint).not.toBe(expected[1]!.canonicalFingerprint);
+    expect(run(82, true)[1]).toBe(edited);
+    expect(run(83)[1]).toBe(first[1]);
+
+    const reloaded = createPluginMetadataSnapshotFixture({ plugins: [{ id: "browser" }] });
+    const afterReload = run(84, false, reloaded)[1]!;
+    expect(afterReload).not.toBe(first[1]);
+    expect(afterReload.canonicalFingerprint).toBe(expected[1]!.canonicalFingerprint);
+    expect(run(85, false, reloaded)[1]).toBe(afterReload);
+    expect(run(86, false, metadataSnapshot, "other-agent")[1]).not.toBe(first[1]);
+    expect(run(87)[1]).toBe(first[1]);
   });
 
   it("shares schema projections across interleaved catalogs without retaining run bindings", async () => {

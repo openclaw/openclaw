@@ -9,13 +9,16 @@ import {
   resolveFastModeState,
 } from "../../agents/fast-mode.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveThinkingDefault } from "../../agents/model-selection.js";
 import { resolveAgentHarnessOperatorPolicyError } from "../../agents/operator-access-program.js";
 import { resolveSandboxRuntimeStatusAsync } from "../../agents/sandbox/runtime-status.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
+import { shouldClearSessionModelPin } from "../../gateway/session-utils-model-selection.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { prefixSystemMessage } from "../../infra/system-message.js";
@@ -24,6 +27,7 @@ import {
   isModelSelectionLocked,
   MODEL_SELECTION_LOCKED_MESSAGE,
 } from "../../sessions/model-overrides.js";
+import { resolveFollowupSessionTarget } from "../../sessions/session-controller.mailbox.js";
 import { emitSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { readSessionInputProfileId } from "../../sessions/session-participant-input.js";
 import { formatFastModeConfirmation } from "../../shared/fast-mode.js";
@@ -57,7 +61,9 @@ import {
   withOptions,
 } from "./directive-handling.shared.js";
 import {
+  resolveFallbackThinkingPolicy,
   findSelectedCatalogEntry,
+  prepareReplyThinkingProfile,
   prepareModelSelectionRuntime,
 } from "./model-runtime-normalization.js";
 import { refreshQueuedFollowupSession } from "./queue.js";
@@ -184,6 +190,9 @@ export async function handleDirectiveOnly(
     return rejectModelTransaction(MODEL_SELECTION_LOCKED_MESSAGE);
   }
 
+  if (modelSelection) {
+    modelSelection.isDefault = shouldClearSessionModelPin(modelSelection, sessionEntry, params);
+  }
   const resolvedProvider = modelSelection?.provider ?? provider;
   const resolvedModel = modelSelection?.model ?? model;
   if (!resolvedModel && (directives.hasThinkDirective || directives.hasFastDirective)) {
@@ -241,6 +250,27 @@ export async function handleDirectiveOnly(
     catalog: thinkingCatalog,
     agentRuntime: thinkingRuntime,
   };
+  const requestedLevel = directives.thinkLevel;
+  const needsThinkingPolicy =
+    directives.hasThinkDirective &&
+    !directives.clearThinkLevel &&
+    (!requestedLevel || !isThinkingLevelSupported({ ...thinkingPolicy, level: requestedLevel }));
+  const fallback =
+    !modelSelection && needsThinkingPolicy
+      ? await resolveFallbackThinkingPolicy({
+          selectedProvider: resolvedProvider,
+          selectedModel: resolvedModel,
+          config: params.cfg,
+          sessionEntry: prospectiveSessionEntry,
+          agentId: activeAgentId,
+          sessionKey: runtimePolicySessionKey,
+          catalog: thinkingCatalog,
+          resolveThinkingCatalog: params.resolveThinkingCatalog,
+        })
+      : undefined;
+  const active = fallback ?? thinkingPolicy;
+  const thinkingOptions = () =>
+    formatThinkingLevels(active.provider, active.model, ", ", active.catalog, active.agentRuntime);
   const speedModel = resolveSessionSpeedModelRef(params.cfg, sessionEntry, activeAgentId);
   const speedModelChanged =
     modelSelection && speedModel && !sameModelRoute(modelSelection, speedModel);
@@ -259,20 +289,38 @@ export async function handleDirectiveOnly(
 
   if (directives.hasThinkDirective && !directives.thinkLevel && !directives.clearThinkLevel) {
     if (!directives.rawThinkLevel) {
+      const targetModel = fallback ?? modelSelection;
+      const row = fallback ? fallback.row : selectedCatalogEntry;
+      const target =
+        targetModel && !sessionEntry.thinkingLevel && active.agentRuntime
+          ? resolveThinkingDefault({
+              ...active,
+              cfg: params.cfg,
+              agentId: activeAgentId,
+              model: targetModel.model,
+              catalogResolver: row ? () => row : undefined,
+              preparedModelProfile: prepareReplyThinkingProfile({
+                cfg: params.cfg,
+                agentId: activeAgentId,
+                sessionEntry: prospectiveSessionEntry,
+                provider: active.provider,
+                model: targetModel.model,
+                agentRuntime: active.agentRuntime,
+                row,
+              }),
+            })
+          : currentThinkLevel;
       const level = resolveSupportedThinkingLevel({
-        ...thinkingPolicy,
-        level: currentThinkLevel ?? "off",
+        ...active,
+        level: target ?? "off",
       });
       return acknowledgeIgnoredDirective(
-        withOptions(
-          `Current thinking level: ${level}.`,
-          `default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}`,
-        ),
+        withOptions(`Current thinking level: ${level}.`, `default, ${thinkingOptions()}`),
         "hasThinkDirective",
       );
     }
     return acknowledgeIgnoredDirective(
-      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Unrecognized thinking level "${directives.rawThinkLevel}". Valid levels: default, ${thinkingOptions()}.`,
       "hasThinkDirective",
     );
   }
@@ -390,15 +438,12 @@ export async function handleDirectiveOnly(
   }
 
   if (
-    directives.hasThinkDirective &&
-    directives.thinkLevel &&
-    !isThinkingLevelSupported({
-      ...thinkingPolicy,
-      level: directives.thinkLevel,
-    })
+    needsThinkingPolicy &&
+    requestedLevel &&
+    (!fallback || !isThinkingLevelSupported({ ...fallback, level: requestedLevel }))
   ) {
     return rejectModelTransaction(
-      `Thinking level "${directives.thinkLevel}" is not supported for ${resolvedProvider}/${resolvedModel}. Use one of: ${formatThinkingLevels(resolvedProvider, resolvedModel, ", ", thinkingCatalog, thinkingRuntime)}.`,
+      `Thinking level "${directives.thinkLevel}" is not supported for ${active.provider}/${active.model}. Use one of: ${thinkingOptions()}.`,
     );
   }
 
@@ -439,7 +484,14 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
+    if (!modelSelection && touchedSessionFields.includes("thinkingLevel")) {
+      realignModelFallbackPreferences(sessionEntry, touchedSessionFields);
+      // A concurrent model patch must not receive a marker from the old snapshot.
+      touchedSessionFields.push("modelFallback");
+    }
     if (modelSelection) {
+      delete sessionEntry.modelFallback;
+      touchedSessionFields.push("modelFallback");
       if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
         delete sessionEntry.fastMode;
         if (!touchedSessionFields.includes("fastMode")) {
@@ -524,13 +576,18 @@ export async function handleDirectiveOnly(
       });
     }
     if (
-      sessionKey &&
+      sessionKey?.trim() &&
       ((modelSelection && modelSelectionUpdated) || touchedSessionFields.includes("thinkingLevel"))
     ) {
       refreshQueuedFollowupSession({
-        key: sessionKey,
+        target: resolveFollowupSessionTarget(
+          sessionKey,
+          { config: params.cfg, agentId: activeAgentId },
+          storePath,
+        ),
         ...(modelSelection && modelSelectionUpdated
           ? {
+              explicitModelSelection: true,
               nextProvider: modelSelection.provider,
               nextModel: modelSelection.model,
               nextRouteResolution: "resolved",

@@ -9,12 +9,15 @@ import { configRouteData } from "./route-data.ts";
 const formModule = vi.hoisted(() => ({
   requested: vi.fn(),
   ready: Promise.withResolvers<void>(),
+  loaded: Promise.withResolvers<void>(),
 }));
 
 vi.mock("../../components/config-form.render.tsx", async (importOriginal) => {
   formModule.requested();
   await formModule.ready.promise;
-  return importOriginal<typeof import("../../components/config-form.render.tsx")>();
+  const original = await importOriginal<typeof import("../../components/config-form.render.tsx")>();
+  formModule.loaded.resolve();
+  return original;
 });
 
 // mock-isolation: exercise a rejected lazy module import before any real exports are available.
@@ -57,7 +60,7 @@ it("keeps Appearance usable without loading the schema editor and loads it on se
   );
 
   formModule.ready.resolve();
-  await vi.dynamicImportSettled();
+  await formModule.loaded.promise;
   view.update({ pageId: "infrastructure" });
   await waitForSolid(() =>
     expect(view.page.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("18789"),
@@ -107,7 +110,7 @@ it("progressively opens Advanced after visiting Infrastructure", async () => {
   });
   const view = mountConfigPage(context, { pageId: "infrastructure" });
   formModule.ready.resolve();
-  await vi.dynamicImportSettled();
+  await formModule.loaded.promise;
   await waitForSolid(() =>
     expect(view.page.querySelector<HTMLInputElement>('input[type="number"]')?.value).toBe("18789"),
   );

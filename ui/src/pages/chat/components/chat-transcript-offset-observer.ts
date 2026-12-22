@@ -17,10 +17,18 @@ import type {
   TranscriptMessageTarget,
 } from "./chat-transcript-session.ts";
 
+type TranscriptRevealAnchor = { messageKey: string; rowKey: string; top: number };
+
 export class TranscriptOffsetState {
   pendingScrollOffset: ChatTranscriptPendingScrollOffset | null = null;
   scrollCommand:
-    | { behavior: ScrollBehavior; target: "end" | "message-offset"; offset?: number }
+    | { behavior: ScrollBehavior; target: "end"; offset?: number }
+    | {
+        behavior: ScrollBehavior;
+        target: "message-offset";
+        offset?: number;
+        anchor?: TranscriptRevealAnchor;
+      }
     | { behavior: ScrollBehavior; target: "message"; message: TranscriptMessageTarget }
     | null = null;
   touching = false;
@@ -184,6 +192,7 @@ type OffsetOwner = {
   hasPrepend(): boolean;
   readerMoved(): void;
   releaseAnchor(): void;
+  pinMessage?(anchor: TranscriptRevealAnchor): void;
   motionSettled(): void;
   readonly endAnchor: TranscriptEndAnchor;
   canFollowEnd(): boolean;
@@ -239,11 +248,17 @@ export function observeTranscriptOffset(
       return;
     }
     const max = maxTranscriptScrollOffset(element);
-    if (max === null || Math.abs(element.scrollTop - Math.min(command.offset, max)) > 1) {
+    const offset = element.scrollTop;
+    if (max === null || Math.abs(offset - Math.min(command.offset, max)) > 1) {
       return;
     }
+    const atEnd = max - offset <= CHAT_TRANSCRIPT_END_THRESHOLD_PX;
+    owner.state.maintenanceScrollOffset = offset;
     owner.state.scrollCommand = null;
-    publishReaderIntent(max - element.scrollTop <= CHAT_TRANSCRIPT_END_THRESHOLD_PX);
+    publishReaderIntent(atEnd);
+    if (!atEnd && command.anchor) {
+      owner.pinMessage?.(command.anchor);
+    }
   };
   let inputGesture = false;
   const recordProgrammaticScroll = (before: number, after: number) => {
@@ -414,40 +429,6 @@ export function observeTranscriptOffset(
       owner.invalidate();
     }
   };
-  const wheelForecastDelta = (event: WheelEvent): number => {
-    if (
-      !owner.onWheel ||
-      event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      event.shiftKey ||
-      !event.deltaY ||
-      Math.abs(event.deltaX) > Math.abs(event.deltaY)
-    ) {
-      return 0;
-    }
-    for (const target of event.composedPath()) {
-      if (target === element) {
-        break;
-      }
-      if (!(target instanceof HTMLElement)) {
-        continue;
-      }
-      const style = getComputedStyle(target);
-      if (
-        /^(auto|scroll)$/.test(style.overflowY) &&
-        ((event.deltaY < 0
-          ? target.scrollTop > 0
-          : target.scrollTop + target.clientHeight < target.scrollHeight - 1) ||
-          style.overscrollBehaviorY === "contain" ||
-          style.overscrollBehaviorY === "none")
-      ) {
-        return 0;
-      }
-    }
-    return event.deltaY;
-  };
   const interrupt = (event: Event) => {
     if (
       event.defaultPrevented ||
@@ -455,6 +436,9 @@ export function observeTranscriptOffset(
       element !== owner.getScrollElement() ||
       instance.scrollElement !== element
     ) {
+      return;
+    }
+    if (event instanceof WheelEvent && !isTranscriptScrollWheel(event, element)) {
       return;
     }
     if (event instanceof KeyboardEvent && !isTranscriptScrollKey(event, element)) {
@@ -484,7 +468,6 @@ export function observeTranscriptOffset(
       owner.state.touching = contacts.size > 0;
       touchY = localTouchY(event);
     }
-    const wheelDelta = event instanceof WheelEvent ? wheelForecastDelta(event) : 0;
     owner.endAnchor.cancelComposerResize();
     owner.releaseAnchor();
     owner.state.maintenanceScrollOffset = null;
@@ -518,21 +501,24 @@ export function observeTranscriptOffset(
     }
     const towardEnd =
       event instanceof WheelEvent
-        ? isTranscriptScrollWheel(event, element)
-          ? event.deltaY > 0
-          : undefined
+        ? event.deltaY > 0
         : event instanceof KeyboardEvent
           ? ["ArrowDown", "PageDown", "End"].includes(event.key) ||
             (event.key === " " && !event.shiftKey)
           : undefined;
     publishReaderIntent(towardEnd);
-    if (wheelDelta) {
+    if (
+      event instanceof WheelEvent &&
+      event.deltaMode === WheelEvent.DOM_DELTA_PIXEL &&
+      owner.onWheel
+    ) {
+      const wheelDelta = event.deltaY;
       const observed = nativeOffset - beforeSync;
       const remaining =
         Math.sign(observed) === Math.sign(wheelDelta)
           ? Math.sign(wheelDelta) * Math.max(0, Math.abs(wheelDelta) - Math.abs(observed))
           : wheelDelta;
-      owner.onWheel?.(remaining);
+      owner.onWheel(remaining);
     }
   };
   const moveTouch = (event: TouchEvent) => {

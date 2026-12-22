@@ -1,78 +1,119 @@
 /* @vitest-environment jsdom */
 import { afterEach, expect, it, vi } from "vitest";
 import { NavDrawerSwipeOwner } from "./nav-drawer-swipe.runtime.ts";
-vi.mock("./mobile-nav-layout.ts", () => ({ isMobileNavLayout: () => true }));
+
 const previousLayers = document.openClawModalLayers;
 let owner: NavDrawerSwipeOwner | undefined;
 let host: HTMLElement | undefined;
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   owner?.disconnect();
   host?.remove();
   document.openClawModalLayers = previousLayers;
 });
 
+function setupSwipe(target = "p", connecting = false) {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.stubGlobal("innerWidth", 390);
+  document.openClawModalLayers = new Set();
+  const element = document.createElement("div");
+  host = element;
+  element.innerHTML =
+    `<div class="content"><div class="chat-thread"><${target}></${target}></div></div>` +
+    '<nav class="shell-nav"></nav><div class="shell-nav-backdrop"></div>';
+  document.body.append(element);
+  const open = vi.fn();
+  owner = new NavDrawerSwipeOwner(
+    {
+      element,
+      get isConnected() {
+        return element.isConnected;
+      },
+      onboardingMode: false,
+      initialConnectionPending: connecting,
+      navDrawerOpen: false,
+    },
+    open,
+  );
+  owner.connect();
+  const touch = (type: string, x: number, y = 100, timeStamp = 0) => {
+    const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
+    const points = [{ identifier: 1, clientX: x, clientY: y }];
+    Object.defineProperties(event, {
+      timeStamp: { value: timeStamp },
+      touches: { value: type === "touchend" ? [] : points },
+      changedTouches: { value: points },
+    });
+    element.querySelector(target)!.dispatchEvent(event);
+    return event;
+  };
+  return { touch, open, layers: document.openClawModalLayers };
+}
+
 it.each([
-  { modal: "none", startX: 24 },
-  { modal: "before", startX: 24 },
-  { modal: "during", startX: 24 },
-  { modal: "connecting", startX: 24 },
-  { modal: "none", startX: 32 },
-  { modal: "none", startX: 33 },
-  { modal: "none", startX: 160 },
-  { modal: "none", startX: 56, android: true, target: "p", opens: true },
+  { gesture: "quick flick", dx: 32, dy: 3, ms: 95, opens: true },
+  { gesture: "slow drift", dx: 32, dy: 3, ms: 280, opens: false },
+  { gesture: "small flick", dx: 24, dy: 1, ms: 40, opens: false },
+  { gesture: "steady swipe", dx: 36, dy: 5, ms: 300, opens: true },
+  { gesture: "turn into a scroll", dx: 55, dy: 80, ms: 110, opens: false },
+])("distinguishes a $gesture from other edge gestures", ({ dx, dy, ms, opens }) => {
+  const { touch, open } = setupSwipe();
+  touch("touchstart", 20, 100, 1000);
+  touch("touchmove", 32, 102, 1020);
+  touch("touchmove", 20 + dx, 100 + dy, 1000 + ms - 5);
+  touch("touchend", 20 + dx, 100 + dy, 1000 + ms);
+  expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
+});
+
+it.each([
+  { gesture: "pauses", endX: 52, ms: 300 },
+  { gesture: "pulls back", endX: 30, ms: 80 },
+])("waits for release when a short flick $gesture", ({ endX, ms }) => {
+  const { touch, open } = setupSwipe();
+  touch("touchstart", 20, 100, 1000);
+  touch("touchmove", 52, 100, 1050);
+  expect(open).not.toHaveBeenCalled();
+  touch("touchend", endX, 100, 1000 + ms);
+  expect(open).not.toHaveBeenCalled();
+});
+
+it.each([
+  { modal: "none", startX: 24, opens: true },
+  { modal: "before", startX: 24, opens: false },
+  { modal: "during", startX: 24, opens: false },
+  { modal: "connecting", startX: 24, opens: false },
+  { modal: "none", startX: 32, target: "video", opens: true },
+  { modal: "none", startX: 33, target: "video", opens: false },
+  { modal: "none", startX: 195, opens: true },
+  { modal: "none", startX: 196, opens: false },
+  { modal: "none", startX: 160, target: "input", opens: false },
+  { modal: "none", startX: 160, android: true, opens: true },
   { modal: "none", startX: 56, android: true, target: "canvas", opens: false },
-  { modal: "none", startX: 81, android: true, target: "p", opens: false },
+  { modal: "none", startX: 160, native: true, opens: false },
+  { modal: "none", startX: 80, native: true, android: true, opens: true },
+  { modal: "none", startX: 81, native: true, android: true, opens: false },
 ])(
-  "opens only from the left edge when navigation is available ($modal, x=$startX)",
-  ({ modal, startX, android, target = "video", opens }) => {
+  "respects the swipe area and content ($modal, x=$startX, $target, native=$native, android=$android)",
+  ({ modal, startX, android, native, target = "p", opens }) => {
+    if (native) {
+      vi.stubGlobal("__OPENCLAW_NATIVE_WEB_CHROME__", true);
+    }
     if (android) {
       vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Mozilla/5.0 (Android 14)");
     }
-    document.openClawModalLayers = new Set();
-    const element = document.createElement("div");
-    host = element;
-    element.innerHTML =
-      `<div class="content"><div class="chat-thread"><${target}></${target}></div></div>` +
-      '<nav class="shell-nav"></nav><div class="shell-nav-backdrop"></div>';
-    document.body.append(element);
-    const open = vi.fn();
-    owner = new NavDrawerSwipeOwner(
-      {
-        element,
-        navDrawerElement: element.querySelector<HTMLElement>(".shell-nav") ?? undefined,
-        get isConnected() {
-          return element.isConnected;
-        },
-        onboardingMode: false,
-        initialConnectionPending: modal === "connecting",
-        navDrawerOpen: false,
-      },
-      open,
-    );
-    owner.connect();
-    const touch = (type: string, x: number) => {
-      const event = new Event(type, { bubbles: true, cancelable: true, composed: true });
-      const points = [{ identifier: 1, clientX: x, clientY: 100 }];
-      Object.defineProperties(event, {
-        touches: { value: type === "touchend" ? [] : points },
-        changedTouches: { value: points },
-      });
-      element.querySelector(target)!.dispatchEvent(event);
-      return event;
-    };
+    const { touch, open, layers } = setupSwipe(target, modal === "connecting");
     if (modal === "before") {
-      document.openClawModalLayers.add(document.createElement("div"));
+      layers.add(document.createElement("div"));
     }
     touch("touchstart", startX);
     if (modal === "during") {
-      document.openClawModalLayers.add(document.createElement("div"));
+      layers.add(document.createElement("div"));
     }
     const move = touch("touchmove", startX + 100);
     touch("touchend", startX + 100);
-    const shouldOpen = opens ?? (modal === "none" && startX <= 32);
-    expect(move.defaultPrevented).toBe(shouldOpen);
-    expect(open).toHaveBeenCalledTimes(shouldOpen ? 1 : 0);
+    expect(move.defaultPrevented).toBe(opens);
+    expect(open).toHaveBeenCalledTimes(opens ? 1 : 0);
   },
 );
 
@@ -91,7 +132,6 @@ it("preserves menu focus when gesture support connects to an open drawer", () =>
   owner = new NavDrawerSwipeOwner(
     {
       element,
-      navDrawerElement: drawer,
       get isConnected() {
         return element.isConnected;
       },

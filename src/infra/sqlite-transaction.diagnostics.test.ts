@@ -178,6 +178,8 @@ it("names the admitted writer in a contending BEGIN and clears it after rollback
 });
 
 it.each([
+  "session.actor.appendTranscriptEvent",
+  "session.archive.materialize",
   "session.lifecycle.delete",
   "session.cold.batch",
   "session.cold.sweep",
@@ -373,6 +375,8 @@ it.each(["callback", "commit"])("attributes a metadata relay wait during %s", (s
       prepareMs: 0,
       beginMs: 0,
       sqlMs: 7,
+      statementExecutionMs: 0,
+      callbackOtherMs: 7,
       hostAdmissionWaitMs: 0,
       databaseAdmissionWaitMs: 1_000,
       commitMs: 3,
@@ -450,6 +454,7 @@ it("separates preparation, SQL, host wait and a failed COMMIT", () => {
   expectSettledEntries(db, []);
   warning("hold", {
     operation: "state.lease.renew",
+    startedAt: new Date(300).toISOString(),
     elapsedMs: 1_250,
     phases: {
       prepareMs: 200,

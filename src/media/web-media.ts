@@ -80,6 +80,7 @@ type WebMediaOptions = {
   fetchImpl?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
   requestInit?: RequestInit;
   readIdleTimeoutMs?: number;
+  bodyTimeoutMs?: number;
   trustExplicitProxyDns?: boolean;
   workspaceDir?: string;
   localRoots?: readonly string[] | "any";
@@ -522,6 +523,7 @@ async function loadWebMediaInternal(
     fetchImpl,
     requestInit,
     readIdleTimeoutMs,
+    bodyTimeoutMs,
     trustExplicitProxyDns,
     workspaceDir,
     localRoots,
@@ -599,6 +601,10 @@ async function loadWebMediaInternal(
       fetchImpl,
       requestInit,
       readIdleTimeoutMs,
+      // The web-media loader keeps no built-in whole-download bound so channel
+      // sends and SDK plugins preserve their transfer contract; interactive tool
+      // callers opt in by passing bodyTimeoutMs (DEFAULT_MEDIA_TOTAL_TIMEOUT_MS).
+      bodyTimeoutMs,
       maxBytes: sourceReadCap,
       ssrfPolicy,
       dispatcherPolicy,

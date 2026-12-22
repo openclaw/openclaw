@@ -80,18 +80,28 @@ export const verifiedComment = (comment, body, expectedAppId, existing = false) 
   (existing || comment.performed_via_github_app.id === expectedAppId);
 export const labelsOf = (pr) =>
   (pr.labels ?? []).map((label) => (typeof label === "string" ? label : label.name).toLowerCase());
+export function hasMaintainerMetadata(item) {
+  return ASSOCIATIONS.has(item.author_association) || labelsOf(item).includes("maintainer");
+}
 export function cheapProtection(pr, policy = "response") {
   if (pr.state !== "open" || pr.merged || pr.locked) {
     return "closed-or-merged";
   }
-  const advisoryLabel = policy === "stale" && pr.head ? SECURITY_BOUNDARY : null;
-  if (labelsOf(pr).some((label) => label !== advisoryLabel && PROTECTED.has(label))) {
+  const stale = policy === "stale";
+  if (
+    labelsOf(pr).some((label) => {
+      if (stale && (label === "maintainer" || (pr.head && label === SECURITY_BOUNDARY))) {
+        return false;
+      }
+      return PROTECTED.has(label);
+    })
+  ) {
     return "protected-label";
   }
   if (!pr.head && labelsOf(pr).includes("enhancement")) {
     return "protected-label";
   }
-  if (ASSOCIATIONS.has(pr.author_association)) {
+  if (!stale && ASSOCIATIONS.has(pr.author_association)) {
     return "maintainer-author";
   }
   return null;
@@ -122,6 +132,7 @@ export async function freshTarget(github, context, number) {
 }
 
 export async function ownershipProtection(io, item) {
+  let maintainer = false;
   for (const user of [item.user, ...(item.assignees ?? [])]) {
     if (!user?.login) {
       return "unknown-ownership";
@@ -131,7 +142,7 @@ export async function ownershipProtection(io, item) {
         username: user.login,
       });
       if (ROLES.has(data.permission) || ROLES.has(data.role_name)) {
-        return "maintainer-ownership";
+        maintainer = true;
       }
     } catch (error) {
       if (error.status === 403 || error.status === 404) {
@@ -140,7 +151,7 @@ export async function ownershipProtection(io, item) {
       throw error;
     }
   }
-  return null;
+  return maintainer ? "maintainer-ownership" : null;
 }
 
 export function securityProtection(comments, pr) {
@@ -256,6 +267,46 @@ export function reader(github, checksGithub, context, budget) {
     }
     throw new Error("Stale PR pagination incomplete after 100 pages; checkpoint unchanged");
   };
+  const repositoryIssues = async (params, initialMaxPages = 100) => {
+    const issues = new Map();
+    const visited = new Set();
+    let position = {};
+    let maxPages = initialMaxPages;
+    for (let page = 0; page < maxPages; page++) {
+      const { data, headers } = await call(github.rest.issues.listForRepo, {
+        ...params,
+        per_page: 100,
+        ...position,
+      });
+      for (const issue of data) {
+        if (!issues.has(issue.number)) {
+          issues.set(issue.number, issue);
+        }
+      }
+      const next = headers?.link?.match(/<([^>]+)>;\s*rel="next"/i)?.[1];
+      if (!next) {
+        return [...issues.values()];
+      }
+      const query = new URL(next).searchParams;
+      const key = ["after", "before", "page"].find((name) => query.get(name));
+      if (!key) {
+        throw new Error("Stale issue pagination missing position; checkpoint unchanged");
+      }
+      const value = query.get(key);
+      if (key === "page") {
+        maxPages = Math.min(maxPages, 100);
+      }
+      const marker = `${key}:${value}`;
+      if (visited.has(marker)) {
+        throw new Error("Stale issue pagination repeated a position; checkpoint unchanged");
+      }
+      visited.add(marker);
+      position = { [key]: value };
+    }
+    throw new Error(
+      `Stale issue pagination incomplete after ${maxPages} pages; checkpoint unchanged`,
+    );
+  };
   const graphql = async (query, variables) => {
     take("graphql");
     const response = await checksGithub.graphql(query, { ...context.repo, ...variables });
@@ -270,6 +321,7 @@ export function reader(github, checksGithub, context, budget) {
     github,
     call,
     pages,
+    repositoryIssues,
     graphql,
     reserve,
     init,

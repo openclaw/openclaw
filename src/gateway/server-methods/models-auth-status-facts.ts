@@ -83,6 +83,7 @@ function buildModelAuthStatusFacts(
     ...listProviderEnvAuthLookupKeys(lookupMaps),
   ]);
   const apiKeys = new Map<string, ModelAuthStatusProvider["apiKey"]>();
+  const configuredProfileByProvider = new Map<string, string>();
   const explicitConfigApiKeyProviders = new Set<string>();
   for (const rawProvider of providerIds) {
     const provider = normalizeProviderId(rawProvider);
@@ -97,7 +98,9 @@ function buildModelAuthStatusFacts(
         provider,
         store,
       });
-      if (profileReference.kind !== "profile" && profileReference.kind !== "profile-incompatible") {
+      if (profileReference.kind === "profile" || profileReference.kind === "profile-incompatible") {
+        configuredProfileByProvider.set(provider, profileReference.profileId);
+      } else {
         if (ref && ref.source !== "env") {
           apiKeys.set(provider, { source: "config" });
           continue;
@@ -256,6 +259,7 @@ function buildModelAuthStatusFacts(
   return {
     authAliasLookupParams,
     apiKeys,
+    configuredProfileByProvider,
     explicitConfigApiKeyProviders,
     expectsOAuth,
     authHealth,

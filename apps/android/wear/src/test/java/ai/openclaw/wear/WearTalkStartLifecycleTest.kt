@@ -139,6 +139,30 @@ class WearTalkStartLifecycleTest {
     }
 
   @Test
+  fun unexplainedStartFailureShowsTheGenericAudioErrorWithoutStartingCapture() =
+    withActivity { controller, vm ->
+      val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient
+      val fixture =
+        WearTalkTestFixture(controller.get(), client) {
+          throw WearProxyException("rejected", "Real-Time Talk is unavailable")
+        }
+      fixture.rpcReply.complete(Unit)
+      try {
+        vm.startRealtimeTalk()
+        idle()
+
+        assertTrue("the request reached the phone", fixture.rpcEntered.isCompleted)
+        assertEquals(WearRealtimeTalkStatus.ERROR, vm.state.value.realtimeTalk.status)
+        assertEquals("", vm.state.value.realtimeTalk.statusText)
+        assertFalse(vm.state.value.talkBusy)
+        assertEquals(0, CountingTalkStartAudioRecord.starts)
+        assertEquals(1, fixture.channelCloses.get())
+      } finally {
+        client.shutdown()
+      }
+    }
+
+  @Test
   fun completedStartRemainsActiveOnPauseAndStopsOnStop() =
     withActivity { controller, vm ->
       val client = vm.talkTestField("realtimeTalkClient") as WearRealtimeTalkClient

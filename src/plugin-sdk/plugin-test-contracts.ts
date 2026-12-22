@@ -14,6 +14,7 @@ export {
   registerTestPlugin,
   registerVirtualTestPlugin,
 } from "./test-helpers/contracts-testkit.js";
+export { assertMemorySearchContract } from "./test-helpers/memory-provider-contract.js";
 export { describePackageManifestContract } from "./test-helpers/package-manifest-contract.js";
 export { pluginRegistrationContractCases } from "./test-helpers/plugin-registration-contract-cases.js";
 

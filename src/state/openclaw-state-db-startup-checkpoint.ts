@@ -5,11 +5,8 @@ import { assertStateDatabaseAccessAllowed } from "../infra/gateway-state-owner.j
 import { clearNodeSqliteKyselyCacheForDatabase } from "../infra/kysely-sync-cache-state.js";
 import { openNodeSqliteDatabase, resolveExistingSqliteFileUri } from "../infra/node-sqlite.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { prepareSqliteDatabaseCleanClose } from "../infra/sqlite-database-admission.js";
 import { quarantineOrphanedSqliteSidecars } from "../infra/sqlite-files.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import { withSqlitePostCommitPublications } from "../infra/sqlite-post-commit.js";
-import { readSqliteSchemaCookie } from "../infra/sqlite-schema-contract.js";
 import { admitSqliteSchema, getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 import {
   runSqliteDeferredTransactionSync,
@@ -33,7 +30,6 @@ import {
   prepareStateDatabaseInitialization,
   type StateDatabaseInitialization,
 } from "./openclaw-state-db-initialization.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import { ensureColumn, tableHasColumn } from "./openclaw-state-db-schema-helpers.js";
@@ -224,7 +220,6 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
     );
     let ownershipAdmitted = false;
     let result: { value: T } | undefined;
-    let seal: ReturnType<typeof prepareSqliteDatabaseCleanClose> | undefined;
     try {
       if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
         admitSqliteSchema(db);
@@ -242,22 +237,17 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
         if (getStateRuntimeSchemaAdmission(db) || checkpointAdmission.get(db)) {
           return { value: callback(db) };
         }
-        assertStateDatabaseIntegrityOnce(db, pathname);
         const userVersion = assertSupportedStateSchemaVersion(db, pathname);
         const initialize = isUninitializedNativeStartupDatabase(db, userVersion);
         const needsSchema = initialize || !hasStartupMigrationCheckpointSchema(db);
         if (needsSchema && !schemaOwned) {
           return undefined;
         }
-        const schemaCookie = options.atomic && needsSchema ? readSqliteSchemaCookie(db) : undefined;
         if (initialize) {
           initializeCanonicalSchema(db, pathname, env, initialization);
         }
         if (needsSchema) {
           ensureStartupMigrationCheckpointSchema(db, pathname, env);
-        }
-        if (schemaCookie !== undefined && readSqliteSchemaCookie(db) !== schemaCookie) {
-          assertSqliteIntegrity(db, pathname);
         }
         admitSqliteSchema(db);
         checkpointAdmission.publish(db, true);
@@ -290,15 +280,12 @@ export function withOpenClawStateStartupCheckpointConnection<T>(
       if (result) {
         try {
           truncateSqliteWal(db, pathname);
-          seal = prepareSqliteDatabaseCleanClose(db);
         } catch (error) {
           process.emitWarning(`Shared-state clean-close checkpoint failed: ${String(error)}`);
         }
       }
     } finally {
-      using closingSeal = seal;
       db.close();
-      closingSeal?.publish();
       if (ownershipAdmitted) {
         ensureOpenClawStatePermissions(pathname, env);
       }
@@ -346,7 +333,6 @@ export function initializeNativeOpenClawStateConnection(
       if (!isUninitializedNativeStartupDatabase(db)) {
         return;
       }
-      assertStateDatabaseIntegrityOnce(db, pathname);
       initializeCanonicalSchema(db, pathname, env, initialization);
     } finally {
       clearNodeSqliteKyselyCacheForDatabase(db);

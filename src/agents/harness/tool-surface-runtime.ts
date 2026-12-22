@@ -1,4 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -6,9 +7,11 @@ import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
   createCodeModeTools,
+  resolveCodeModeConfig,
 } from "../code-mode.js";
 import { mergeForcedEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { filterLocalModelLeanTools } from "../local-model-lean.js";
+import { createParticipationToolGate } from "../participation-ceiling.js";
 import type { ScheduledToolPolicyContext } from "../scheduled-tool-policy.js";
 import { filterRuntimeCompatibleTools } from "../tool-schema-projection.js";
 import { boundPreparedToolSearchConfig, copyToolSearchConfig } from "../tool-search-config.js";
@@ -55,6 +58,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
 
 type PreparedPlan = Pick<
   ReturnType<typeof import("../tool-surface-model-plan.js").resolveAgentToolSurfacePlan>,
+  | "codeModeConfig"
   | "codeModeControlsEnabled"
   | "toolSearchControlsEnabled"
   | "toolSearchConfig"
@@ -84,6 +88,7 @@ export function prepareAgentHarnessToolSurface(
     },
   };
   const plan: PreparedPlan = {
+    codeModeConfig: Object.freeze(resolveCodeModeConfig(params.config)),
     codeModeControlsEnabled: presentation.codeMode.enabled,
     toolSearchControlsEnabled: presentation.toolSearch.enabled,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
@@ -173,10 +178,14 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           !effectiveTools.some((tool) => TOOL_SEARCH_CONTROL_TOOL_NAMES.has(tool.name))
         ? createToolSearchTools
         : undefined;
-    const controls = createControls
+    const participationCeiling = pluginExecutionAuthority?.participationCeiling;
+    const gateParticipation =
+      participationCeiling && createParticipationToolGate(participationCeiling, getPluginToolMeta);
+    const createdControls = createControls
       ? createControls({
           ...params,
           pluginExecutionAuthority,
+          codeModeConfig: plan.codeModeConfig,
           runtimeConfig: codeModeControlsEnabled ? params.config : toolSearchRuntimeConfig,
           toolSearchConfig,
           modelContextWindowTokens: params.contextTokenBudget ?? params.model?.contextWindow,
@@ -187,6 +196,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
+    const controls =
+      gateParticipation && !codeModeControlsEnabled
+        ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+        : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],

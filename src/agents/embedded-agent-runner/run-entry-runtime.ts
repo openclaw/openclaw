@@ -6,7 +6,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
-import { prepareCandidateModelProfile } from "../model-profile-selection.js";
+import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../model-profile.types.js";
 import { resolveCliRuntimeExecutionProvider } from "../model-runtime-aliases.js";
 import { isCliProvider } from "../model-selection.js";
@@ -50,6 +50,18 @@ export function resolveRunEntryCliRuntime(params: {
   };
 }
 
+export function isExplicitCliSelection(
+  params: Parameters<typeof resolveRunEntryCliRuntime>[0] & {
+    modelOverrideSource?: SessionEntry["modelOverrideSource"];
+    runtimeOverrideSource?: SessionEntry["agentRuntimeOverrideSource"];
+  },
+) {
+  return (
+    (params.modelOverrideSource === "user" || params.runtimeOverrideSource === "user") &&
+    resolveRunEntryCliRuntime(params).useCliExecution
+  );
+}
+
 export function resolveRunEntryCandidateRoute(
   params: Parameters<typeof resolveRunEntryCliRuntime>[0],
 ): RunEntryCandidateRoute {
@@ -63,7 +75,10 @@ export type RunEntryThinkingInput = {
   configuredCatalog?: ThinkingCatalogEntry[];
   preparedModelProfile?: PreparedCandidateModelProfile;
   selected?: { provider: string; model: string; level?: ThinkLevel; explicit: boolean };
-  runtimeSessionEntry?: Pick<SessionEntry, "agentHarnessId" | "agentRuntimeOverride">;
+  runtimeSessionEntry?: Pick<
+    SessionEntry,
+    "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked" | "pluginOwnerId"
+  >;
   loadCatalog?: (
     provider: string,
     model: string,
@@ -77,7 +92,7 @@ export type RunEntryCandidatePlan = {
   thinkLevel: ThinkLevel;
   requestedThinkLevel: ThinkLevel;
   thinkingExplicit: boolean;
-  preparedModelProfile: PreparedCandidateModelProfile;
+  preparedModelProfile?: PreparedCandidateModelProfile;
 } & ReturnType<typeof prepareModelRunCapabilities>;
 
 const CANDIDATE_CATALOG_WAIT_MS = 5_000;
@@ -88,7 +103,10 @@ export function createRunEntryCandidatePlanner(params: {
   requested: { provider: string; model: string };
   agentId: string;
   sessionKey?: string;
-  sessionEntry?: Pick<SessionEntry, "agentHarnessId" | "agentRuntimeOverride">;
+  sessionEntry?: Pick<
+    SessionEntry,
+    "agentHarnessId" | "agentRuntimeOverride" | "modelSelectionLocked" | "pluginOwnerId"
+  >;
   thinking?: RunEntryThinkingInput;
 }) {
   const thinking = params.thinking;
@@ -153,10 +171,14 @@ export function createRunEntryCandidatePlanner(params: {
       }
     }
     const row = findModelInCatalog(catalog ?? [], provider, model);
-    const preparedModelProfile = prepareCandidateModelProfile({
+    const preparedModelProfile = prepareProvisionalModelProfile({
+      config: params.cfg,
+      agentId: params.agentId,
+      sessionEntry: thinking?.runtimeSessionEntry ?? params.sessionEntry,
       provider,
       modelId: model,
       wireModelId: row?.id,
+      selectedModel: row,
       modelParams: row?.params,
       runtime,
       policy: resolveProviderModelProfilePolicy({ provider }),
@@ -170,6 +192,9 @@ export function createRunEntryCandidatePlanner(params: {
       model,
       level: configuredLevel,
       catalog,
+      // The admitted row can differ from the user's spelling. Resolving it
+      // again by literal ID would discard the profile's wire identity.
+      catalogResolver: row ? () => row : undefined,
       agentRuntime: runtime,
       preparedModelProfile,
     });

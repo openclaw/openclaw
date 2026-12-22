@@ -112,7 +112,6 @@ function createWorktreesPage(request?: Request, initial: ModelState = {}) {
     model,
     context,
     element,
-    setContext,
     setGateway(gateway: ApplicationContext["gateway"]) {
       setContext(contextWithGateway(gateway));
     },
@@ -240,6 +239,57 @@ describe("WorktreesPage lifecycle", () => {
       ["Active2", ["recent", "older"]],
       ["Restorable1", ["removed"]],
     ]);
+  });
+
+  it("expands and shortens active labels as a restorable repository comes and goes", async () => {
+    const active = worktree("active", { repoRoot: "/repos/one/project" });
+    const removed = worktree("removed", {
+      repoRoot: "C:\\repos\\two\\project",
+      removedAt: 4,
+      snapshotRef: "refs/openclaw/snapshots/removed",
+    });
+    const request = listRequest([active]);
+    const page = await createWorktreesPage(request).ready();
+    const labels = () =>
+      [...page.element.querySelectorAll(".session-row__fact:nth-child(2)")].map(
+        (fact) => fact.textContent,
+      );
+    expect(labels()).toEqual(["project"]);
+    request.mockResolvedValueOnce({ worktrees: [removed, active] });
+    await page.model.load();
+    await waitForSolid(() => expect(labels()).toEqual(["one/project", "two/project"]));
+    await page.model.load();
+    await waitForSolid(() => expect(labels()).toEqual(["project"]));
+  });
+
+  it("deduplicates raw roots and preserves ambiguous originals regardless of order", async () => {
+    const cases = [
+      ["/project/", "/project/"],
+      ["\\\\server\\share//project/", "share/project"],
+      ["C:\\other\\project", "other/project"],
+      ["/tmp//same/", "/tmp//same/"],
+      ["tmp\\same", "tmp\\same"],
+      ["///", "///"],
+      ["/tmp/unique", "unique"],
+      ["/tmp/unique", "unique"],
+    ] as const;
+    const records = cases.map(([repoRoot], i) => worktree(`row-${i}`, { repoRoot }));
+    const request = listRequest(records);
+    const page = await createWorktreesPage(request).ready();
+    const expectLabels = (prefix: string) => {
+      for (const [i, [root, label]] of cases.entries()) {
+        const name = page.query(`.worktree-row__name[title="${prefix}-${i}"]`);
+        const row = name?.closest(".worktree-row");
+        const fact = row?.querySelector(".session-row__fact:nth-child(2)");
+        expect(fact?.getAttribute("title")).toBe(root);
+        expect(fact?.textContent).toBe(label);
+      }
+    };
+    expectLabels("row");
+    const next = cases.map(([repoRoot], i) => worktree(`next-${i}`, { repoRoot }));
+    request.mockResolvedValueOnce({ worktrees: next.toReversed() });
+    await page.model.load();
+    await waitForSolid(() => expectLabels("next"));
   });
 
   it("reuses a held row and resolves distinct off-roster owners in bounded batches", async () => {

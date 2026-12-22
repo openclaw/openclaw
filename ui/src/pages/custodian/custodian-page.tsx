@@ -299,7 +299,11 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
             </button>
           </Show>
           <Show when={props.onboarding}>
-            <button class="btn btn--ghost" type="button" onClick={() => props.store.exitSetup()}>
+            <button
+              class="btn btn--ghost"
+              type="button"
+              onClick={() => void props.store.exitSetup()}
+            >
               {t("custodian.exitSetup")}
             </button>
           </Show>
@@ -345,20 +349,16 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   );
 }
 
-export const CustodianPage = defineSolidBridge<Props>(
-  "openclaw-custodian-page",
-  CustodianPageContent,
-  {
-    properties: {
-      onboarding: { default: false, attribute: false },
-      newAgentIntent: { default: false, attribute: false },
-      store: { default: custodianSessionStore, attribute: false },
-    },
-    propertyChanged: (host, key) => {
-      propertyReceipts.get(host)?.(key);
-    },
+const CustodianPage = defineSolidBridge<Props>("openclaw-custodian-page", CustodianPageContent, {
+  properties: {
+    onboarding: { default: false, attribute: false },
+    newAgentIntent: { default: false, attribute: false },
+    store: { default: custodianSessionStore, attribute: false },
   },
-);
+  propertyChanged: (host, key) => {
+    propertyReceipts.get(host)?.(key);
+  },
+});
 
 declare global {
   interface HTMLElementTagNameMap {

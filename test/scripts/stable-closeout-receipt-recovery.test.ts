@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { afterEach, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import { verifyOriginalReceiptQualification } from "../../scripts/full-release-receipt-recovery.mjs";
+import { authenticateManifestRecovery } from "../../scripts/lib/release-manifest-recovery.mts";
 import { evaluateReleasePublishGates } from "../../scripts/lib/release-publish-gates.mts";
 import { validateReleaseRunEvidence } from "../../scripts/release-ci-summary.mjs";
 import { candidatePublicationFixture } from "./candidate-publication.test-support.js";
@@ -12,8 +13,6 @@ const workflow = parse(readFileSync(".github/workflows/openclaw-stable-main-clos
 const step = workflow.jobs.verify.steps.find(
   (entry: { name: string }) => entry.name === "Verify release workflow evidence",
 );
-// Execute the shipped caller, replacing only file/API transport. The recovery
-// verifier, original admission, child receipts and release controls remain real.
 const script = step.run.match(
   /node --input-type=module - "\$RUNNER_TEMP\/full-release-validation-run.json"[^\n]* <<'NODE'\n([\s\S]*?)\nNODE/u,
 )?.[1];
@@ -61,6 +60,7 @@ it("accepts authenticated stable recovery at the workflow evidence gate without 
   expect(
     evaluateReleasePublishGates({
       manifest: f.manifest,
+      authenticatedEvidence: await authenticateManifestRecovery(f.manifest, undefined, f.client),
       releaseTag: "v2026.8.28",
       npmDistTag: "latest",
       consumer: "stable-closeout",

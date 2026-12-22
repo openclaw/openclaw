@@ -1,4 +1,4 @@
-import type { NodeHostStats } from "../shared/node-host-stats.js";
+import { persistedNodeHostStats, type NodeHostStats } from "../shared/node-host-stats.js";
 import { resolveMissingRequestedScope } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import type { WorkerOperationHandlers } from "../state/worker-operation-registry.js";
@@ -313,7 +313,7 @@ export const nodePairingOperations = {
         input,
         (surface) => ({
           ...surface,
-          ...(input.hostStats ? { lastHostStats: input.hostStats } : {}),
+          ...(input.hostStats ? { lastHostStats: persistedNodeHostStats(input.hostStats) } : {}),
           lastDisconnectedAtMs: Math.max(
             surface.lastDisconnectedAtMs ?? input.disconnectedAtMs,
             input.disconnectedAtMs,
@@ -327,7 +327,10 @@ export const nodePairingOperations = {
   ),
   "node.recordHostStats": devicePairingMutation(
     (input: GenerationInput & { hostStats: NodeHostStats }) =>
-      updateNodeSurface(input, (surface) => ({ ...surface, lastHostStats: input.hostStats })),
+      updateNodeSurface(input, (surface) => ({
+        ...surface,
+        lastHostStats: persistedNodeHostStats(input.hostStats),
+      })),
     { pairedDeviceId: (input) => input.nodeId },
   ),
   "node.updateBins": devicePairingMutation(

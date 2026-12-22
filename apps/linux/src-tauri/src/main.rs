@@ -2124,10 +2124,8 @@ impl DesktopState {
                     state.update_tray(&snapshot);
                     if snapshot.reachable {
                         if let Ok(ready) = gateway::dashboard(&cli, snapshot) {
-                            let client = app.state::<gateway_ws::GatewayClient>();
-                            if !client.resume_if_configured(&ready.gateway_ws) {
-                                client.configure(&app, ready.gateway_ws);
-                            }
+                            app.state::<gateway_ws::GatewayClient>()
+                                .configure(&app, ready.gateway_ws);
                             if preserve_dashboard {
                                 state.update_tray(&ready.snapshot);
                                 break;
@@ -3254,9 +3252,13 @@ fn dashboard_document_ready(
         return;
     }
     native_browser_bridge::page_load(view.clone(), false, document_token);
+    let primary = app
+        .state::<gateway_windows::GatewayWindows>()
+        .main_is_primary();
     let mut navigation = state.inner.navigation.lock().expect("navigation");
     let monitor = navigation.finish_settings_handoff();
     let snapshot = remote_generation
+        .or_else(|| primary.then_some(navigation.watch_generation))
         .and_then(|generation| navigation.record_remote_page_load(generation, true));
     drop(navigation);
     if let Some(snapshot) = snapshot {

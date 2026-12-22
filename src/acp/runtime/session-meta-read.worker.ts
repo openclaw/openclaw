@@ -8,6 +8,7 @@ import {
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import type { EngineConnection } from "../../infra/sql-connection.js";
+import { readSqliteDatabaseWriteRevision } from "../../infra/sqlite-database-admission.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import {
   CONTENT_VERSION_KEY,
@@ -34,11 +35,13 @@ export function prepareAcpSessionMetadataRead(
 ) {
   const keys = [...new Set(command.entries.flatMap((entry) => entry.keys))];
   let firstCohort: AcpSessionRow[] | undefined;
+  let firstCohortWriteRevision: number | undefined;
   let failed: { error: unknown } | undefined;
   return {
     readContentVersionRow(this: void, db: EngineConnection) {
       try {
         const database = getNodeSqliteKysely<Pick<DB, "acp_sessions" | "config_machine_state">>(db);
+        firstCohortWriteRevision = readSqliteDatabaseWriteRevision(db, { requireSettled: true });
         const rows = executeSqliteQuerySync(
           db,
           database
@@ -91,7 +94,7 @@ export function prepareAcpSessionMetadataRead(
       if (failed) {
         throw failed.error;
       }
-      return readAcpSessionMetadata(db, command, keys, firstCohort);
+      return readAcpSessionMetadata(db, command, keys, firstCohort, firstCohortWriteRevision);
     },
   };
 }
@@ -161,9 +164,15 @@ function readAcpSessionMetadata(
   command: Extract<AcpSessionReadCommand, { type: "acpSessions.metadata" }>,
   cohortKeys: readonly string[],
   firstCohort?: readonly AcpSessionRow[],
+  firstCohortWriteRevision?: number,
 ): Extract<AcpSessionReadResult, { type: "acpSessions.metadata" }> {
   const rows = new Map<string, AcpSessionRow>();
-  for (const row of selectAcpSessionRowsByKeys(db, cohortKeys, firstCohort)) {
+  for (const row of selectAcpSessionRowsByKeys(
+    db,
+    cohortKeys,
+    firstCohort,
+    firstCohortWriteRevision,
+  )) {
     rows.set(row.session_key, row);
   }
   return {

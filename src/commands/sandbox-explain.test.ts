@@ -185,14 +185,22 @@ describe("sandbox explain command", () => {
     [
       "nope-agent",
       'Unknown agent id "nope-agent". Run openclaw agents list to see configured agents.',
+      "Error",
     ],
-    [" ", "--agent must not be blank"],
-  ])("rejects an explicit agent %j", async (agent, message) => {
+    [
+      "客服",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [
+      "---",
+      "Invalid --agent id. Run openclaw agents list to see configured agents.",
+      "ExpectedCliError",
+    ],
+    [" ", "--agent must not be blank", "ExpectedCliError"],
+  ])("rejects an explicit agent %j", async (agent, message, name) => {
     mockCfg = config({ mode: "off" }, { main: {} });
-    await expect(explain({ agent })).rejects.toMatchObject({
-      message,
-      name: agent.trim() ? "Error" : "ExpectedCliError",
-    });
+    await expect(explain({ agent })).rejects.toMatchObject({ message, name });
   });
   it("reads a missing session without creating or registering an agent database", async () => {
     await withOpenClawTestState({ label: "sandbox-explain-readonly" }, async (state) => {

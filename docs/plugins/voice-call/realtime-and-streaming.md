@@ -23,14 +23,14 @@ audio mode per call.
 
 Runtime behavior:
 
-- `realtime.enabled` is supported for Twilio and Telnyx.
+- `realtime.enabled` is supported for Twilio and Telnyx. Inbound Telnyx calls can also [denoise caller audio](/plugins/voice-call/realtime-and-streaming#telnyx-noise-suppression) before it reaches the realtime model.
 - `realtime.provider` is optional. If unset, Voice Call selects the first configured realtime voice provider in provider priority order. Providers named in `realtime.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
 - Bundled realtime voice providers: Google Gemini Live (`google`) and OpenAI (`openai`), registered by their provider plugins.
 - Provider-owned raw config lives under `realtime.providers.<providerId>`.
 - On models that support function tools, Voice Call exposes the built-in `openclaw_end_call` realtime tool. It takes no arguments or call ID; the active voice bridge binds it to the current call.
 - Voice Call exposes the shared `openclaw_agent_consult` realtime tool by default. GPT-Live uses native delegation to the same call-owned agent consult instead. The realtime model can delegate when the caller asks for deeper reasoning, current information, or normal OpenClaw tools.
 - `realtime.consultPolicy` optionally adds guidance for when the realtime model should call `openclaw_agent_consult`.
-- `realtime.idleHangupMs` ends an active call after neither side has produced speech for the configured positive number of milliseconds. The timer pauses while an agent consult is running. When unset, outbound calls use 30 seconds and inbound calls have no speech-idle timeout.
+- `realtime.idleHangupMs` ends an active call after neither side has produced speech for the configured positive number of milliseconds. Qualifying calls first ask whether the caller is still there, and ask again at each later silence after the caller has answered. An outbound call with no recognized caller speech still ends at the first timeout. The timer pauses while an agent consult is running. When unset, outbound calls use 30 seconds and inbound calls have no speech-idle timeout. See [Hangup detection](/plugins/voice-call/realtime-and-streaming#hangup-detection).
 - On hosts with the shared context resolver, Voice Call always tells the realtime model that it speaks for an OpenClaw agent that may have other sessions and work. `realtime.agentContext.enabled` is default-off and controls the additional configured identity and profile-file context. Supported older hosts retain the [legacy context behavior](/plugins/voice-call/realtime-and-streaming#agent-voice-context).
 - `realtime.fastContext.enabled` is default-off. When enabled, Voice Call first searches indexed memory/session context for the consult question and returns authorized snippets to the realtime model within `realtime.fastContext.timeoutMs` before falling back to the full consult agent only if `realtime.fastContext.fallbackToConsult` is true. The active memory plugin authorizes session-transcript hits; plugins without that capability cannot return session hits while ordinary memory hits remain available.
 - If `realtime.provider` points at an unregistered provider, or no realtime voice provider is registered at all, Voice Call logs a warning and skips realtime media instead of failing the whole plugin.
@@ -223,6 +223,27 @@ end after 30 seconds of speech inactivity, including silent pickups and silence
 after voicemail greetings. Inbound calls have no default speech-idle timeout.
 Hold music is not speech, so choose a value that fits the expected hold time.
 
+For models that can speak on request, an inbound call or an outbound call with
+recognized caller speech asks "Hello? Are you still there?" in the language of the
+call at the first speech-idle timeout. The caller gets the full configured interval
+to answer after playback. If the carrier never confirms playback, OpenClaw uses
+the estimated end of the queued audio. If the model never signals completion,
+OpenClaw waits up to 45 seconds from the request before checking playback.
+If the question produces no audio, the call ends at that deadline. Audio-only
+translation models end at the configured idle timeout without a check-in.
+
+If the carrier replaces the stream mid-question, OpenClaw repeats the question.
+For continuous audio without a definite end signal, a replacement can replay
+an unanswered question even after a pause in playback.
+
+Recognized caller speech allows another check-in after the next silence, every
+time: a caller who answers and goes quiet again later is asked again. Only an
+unanswered check-in ends the call, and `maxDurationSeconds` still limits the
+whole call. An outbound call with no recognized caller speech still ends at the first
+timeout without a check-in. Playback echo rejected by the transcript filter does
+not count as an answer. Continuous speech activity can still reset the idle
+timer.
+
 If the realtime provider ends its session first, OpenClaw also ends the carrier
 call, including when the provider reports a normal close. This prevents a silent
 phone connection from remaining open after its voice session has finished.
@@ -241,11 +262,57 @@ call event. OpenClaw-created outbound calls configure their callback
 automatically. The callback provides the fastest teardown signal, while stream
 close and the inactivity backstop remain independent of it.
 
+### Telnyx noise suppression
+
+Telnyx can clean the caller's audio before the media stream carries it to the
+realtime model. It is off by default; set `telnyx.noiseSuppression` to `true`
+to turn it on.
+
+```json5
+{
+  plugins: {
+    entries: {
+      "voice-call": {
+        config: {
+          provider: "telnyx",
+          telnyx: {
+            noiseSuppression: true,
+          },
+          realtime: { enabled: true },
+        },
+      },
+    },
+  },
+}
+```
+
+- It runs Krisp with its telephony model (`krisp-viva-tel-v2.kef`) on the audio received from the caller, to reduce background noise and nearby voices before the realtime model hears them. The engine, model, and direction are fixed.
+- How much it helps varies from call to call. It works best when the caller is close to the phone, and a voice playing near the phone can still be heard as the caller.
+- Telnyx bills noise suppression per minute for each call leg, on top of the call itself. See [Telnyx Voice API pricing](https://telnyx.com/pricing/voice-api).
+- Set the number's own noise suppression to `disabled` in Telnyx first (Mission Control Portal, Voice, Phone Numbers, the number, Settings, or `PATCH /v2/phone_numbers/{id}/voice`). A number-level setting engages Telnyx's default engine at answer, and a later `suppression_start` collides with it; Telnyx returns a 500 for that collision rather than a clean 422.
+- Telnyx rejects noise suppression while media streaming is active, so Voice Call answers these calls without the stream, starts suppression, and then starts streaming with the same stream settings.
+- If Telnyx rejects the suppression request, Voice Call logs a warning and streams without suppression. If Telnyx does not reply within 5 seconds, Voice Call logs the suppression as unconfirmed, because Telnyx may still have applied it, and streams on. The call continues either way.
+- If the answer or the later stream start fails, Voice Call hangs up instead of leaving the caller on a silent line. An answer failure can mean Telnyx answered but its response never arrived, so the hangup is best effort.
+- The setting applies to inbound calls only. Outbound dial requests are unchanged, and calls without media streaming are unaffected.
+
+For inbound calls and outbound conversations, Voice Call hangs up if Telnyx
+reports `streaming.failed` or the socket closes before audio connects. This
+applies with or without noise suppression. If Telnyx rejects the hangup, the
+call stays active and the call duration timer can try again.
+
+For outbound calls in `notify` mode, Telnyx plays the message independently
+of the realtime stream. A stream failure leaves playback and the usual
+hangup delay in place.
+
 ### Tool policy
 
 An agent consult runs as a turn of the call's session on the call agent's own
-runtime, including Claude CLI, with its configured fallbacks. The caller is a
-guest. `responseModel` overrides the agent's model only when set, and
+runtime, including Claude CLI, with its configured fallbacks. The other party
+on an inbound or outbound call is a guest, even with `realtime.toolPolicy: "owner"`.
+The phone number still selects `toolsBySender` rules. A match in
+`commands.ownerAllowFrom` does not grant access to owner-only tools during a
+realtime consult.
+`responseModel` overrides the agent's model only when set, and
 `realtime.consultThinkingLevel` overrides its thinking level only when set.
 
 `realtime.toolPolicy` controls only the consult run. It never disables
@@ -417,15 +484,13 @@ options.
 
 ## Streaming transcription
 
-`streaming` connects Twilio Media Streams to a realtime transcription provider.
-The classic streaming path requires `provider: "twilio"`; configuration with
-Telnyx, Plivo, or mock is rejected. Telnyx live audio uses the separately
-authenticated `realtime.enabled` path instead.
+Streaming transcription requires Twilio Media Streams (`provider: "twilio"`).
+For Telnyx live audio, use the separately authenticated `realtime.enabled` path.
 
 Runtime behavior:
 
-- `streaming.provider` is optional. If unset, Voice Call selects the first configured realtime transcription provider in provider priority order. Providers named in `streaming.providers` are discovered even when another provider is already active; plugin disablement and allow/deny rules still apply.
-- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
+- Omit `streaming.provider` to use the first configured provider in priority order. Voice Call discovers all entries in `streaming.providers`, subject to plugin enablement and allow/deny rules.
+- Bundled realtime transcription providers: Deepgram (`deepgram`), ElevenLabs (`elevenlabs`), Google (`google`), Mistral (`mistral`), OpenAI (`openai`), and xAI (`xai`), registered by their provider plugins.
 - Provider-owned raw config lives under `streaming.providers.<providerId>`.
 - After Twilio sends an accepted stream `start` message, Voice Call registers the stream immediately, queues inbound media through the transcription provider while the provider connects, and starts the initial greeting only after realtime transcription is ready.
 - Frames with non-string audio payloads, playback-mark names, or start identifiers and tokens are discarded before dispatch. Valid base64 and base64url audio continue normally on the same stream.
@@ -434,6 +499,25 @@ Runtime behavior:
 ### Streaming provider examples
 
 <Tabs>
+  <Tab title="Google">
+    Set `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Google runs last in automatic selection.
+    Streaming requires `gemini-transcribe-live-1` and detects utterance boundaries automatically.
+
+    ```json5
+    {
+      plugins: {
+        entries: {
+          "voice-call": {
+            config: {
+              streaming: { enabled: true, provider: "google", streamPath: "/voice/stream" },
+            },
+          },
+        },
+      },
+    }
+    ```
+
+  </Tab>
   <Tab title="OpenAI">
     Defaults: API key `streaming.providers.openai.apiKey` or
     `OPENAI_API_KEY`; model `gpt-4o-transcribe`; `silenceDurationMs: 800`;

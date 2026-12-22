@@ -131,6 +131,17 @@ async function fixture(previousPublication = false, prepared = true, bound = tru
     const endpoint = argv.find(
       (arg) => arg === "graphql" || arg.startsWith("repos/") || arg.startsWith("user/"),
     )!;
+    if (argv.includes("GET") && endpoint.endsWith("/pulls/7/commits?per_page=100")) {
+      return commandResult(
+        JSON.stringify({
+          type: "User",
+          id: 101,
+          name: "Contributor",
+          email: "contributor@example.test",
+          message: "fix: topic",
+        }),
+      );
+    }
     if (argv.includes("GET")) {
       await onRead?.(endpoint);
       const data =
@@ -708,7 +719,13 @@ describe("actions on the imported original PR", () => {
     expect(merged.details).toMatchObject({ state: "merged", mergeCommit: "e".repeat(40) });
     expect(f.writes.at(-1)).toMatchObject({
       endpoint: "repos/example/repository/pulls/7/merge",
-      input: { sha: headCommit, merge_method: "squash", commit_title: "Original title" },
+      input: {
+        sha: headCommit,
+        merge_method: "squash",
+        commit_title: "Original title",
+        commit_message:
+          "Co-authored-by: alice <7+alice@users.noreply.github.com>\nCo-authored-by: Contributor <contributor@example.test>",
+      },
     });
     expect(loadSessionEntryReadOnly(f.scope)).toMatchObject({
       sandbox: "required",
@@ -755,6 +772,9 @@ describe("actions on the imported original PR", () => {
       "graphql",
       "repos/example/repository/pulls/7/merge",
     ]);
+    expect(f.writes.at(-1)?.input.commit_message).toContain(
+      "Co-authored-by: Contributor <contributor@example.test>",
+    );
     expect(loadSessionEntryReadOnly(f.scope)?.worktree).toEqual(worktree);
   });
 
