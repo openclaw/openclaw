@@ -95,7 +95,6 @@ function registerLoadedBootstrapFilesHook(
 async function createDirectoryAlias(workspaceDir: string, targetDir: string, aliasName: string) {
   const aliasDir = path.join(workspaceDir, aliasName);
   await fs.symlink(targetDir, aliasDir, process.platform === "win32" ? "junction" : "dir");
-  return aliasDir;
 }
 
 async function writeFiles(workspaceDir: string, files: Record<string, string>) {

@@ -304,11 +304,7 @@ function createMarkdownIt(options: MarkdownParseOptions): MarkdownItParser {
     md.validateLink = () => true;
   }
   if (options.blockBoundaries) {
-    installStrictBoundaries(
-      md,
-      Boolean(options.tableMode && options.tableMode !== "off"),
-      options.blockBoundaries === "tables-and-lists",
-    );
+    installStrictBoundaries(md, options.blockBoundaries === "tables-and-lists");
   }
   markdownParsers.set(key, md);
   return md;

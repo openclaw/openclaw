@@ -121,10 +121,12 @@ export function createGatewayInflightFailure(
   const queuedDelivery =
     !partialDelivery &&
     params.err instanceof OutboundDeliveryError &&
-    params.err.queueCustody === "held";
+    params.err.queueCustody === "held"
+      ? params.err
+      : undefined;
   const error = errorShape(
     ErrorCodes.UNAVAILABLE,
-    String(params.err),
+    queuedDelivery?.message ?? String(params.err),
     partialDelivery
       ? { details: { partialDelivery }, retryable: false }
       : queuedDelivery

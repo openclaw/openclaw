@@ -129,20 +129,6 @@ beforeEach(() => {
 });
 
 describe("Telegram typed command delivery", () => {
-  it("delivers a /status table and its following text as sibling rich blocks", async () => {
-    const cfg = commandConfig();
-    cfg.channels!.telegram!.richMessages = true;
-    cfg.channels!.telegram!.markdown = { tables: "block" };
-    harness.replySpy.mockResolvedValue({
-      text: "| Job | State |\n|---|---|\n| Build | OK |\nTail",
-    });
-    await dispatchCommand(cfg, "/status", 3061);
-    const send = apiCalls.mock.calls.find(([method]) => method === "sendRichMessage");
-    expect(send?.[1]).toMatchObject({
-      rich_message: { blocks: [{ type: "table" }, { type: "paragraph", text: "Tail" }] },
-    });
-  });
-
   it("replies to the selected photo quote for a native command", async () => {
     harness.replySpy.mockResolvedValue({ text: "Checked the photo.", replyToId: "30101" });
     const bot = await createBot(true, true, {

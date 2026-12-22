@@ -167,7 +167,7 @@ function workerEnvironment(tunnel: Partial<WorkerTunnelHandle>) {
   });
 }
 
-function strictEnvironment(overrides: Partial<fx.WorkerTurnEnvironmentService> = {}) {
+function strictEnvironment(overrides: Partial<fx.WorkerTurnEnvironmentService>) {
   return { ...fx.unusedEnvironments(), get: vi.fn(fx.attachedEnvironment), ...overrides };
 }
 

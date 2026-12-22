@@ -3,11 +3,13 @@ import type { ApplicationGateway } from "../../app/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
+import { openExternalUrlSafe } from "../../lib/open-external-url.ts";
 import {
   openClawIdAccount,
   signInWithOpenClawId,
   signOutOfOpenClawId,
 } from "../../lib/openclaw-id/account.ts";
+import { usesMembership } from "../../lib/openclaw-id/membership.ts";
 import { signOutOfRemoteOpenClawId } from "../../lib/openclaw-id/remote-sign-out.ts";
 import type {
   OpenClawIdPublication,
@@ -17,6 +19,7 @@ import type {
 import { openClawIdUiError, type OpenClawIdErrorContext } from "../../lib/openclaw-id/ui-error.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { accessPageHref } from "../../pages/access/access-location.ts";
 import { renderSidebarMenuAction } from "../app-sidebar-dropdown.tsx";
 import { showConfirmDialog } from "../confirm-dialog.ts";
 import { Icon, type IconName } from "../solid/icon.tsx";
@@ -180,7 +183,7 @@ function keyAttentionEntries(
 }
 
 function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
-  if (status.status.state !== "standby") {
+  if (status.status.state !== "standby" || (status.link.version === 2 && !status.link.linked)) {
     return null;
   }
   const reason = status.status.reason;
@@ -206,6 +209,9 @@ function standbyRow(status: OpenClawIdStatusResult): MenuEntry | null {
 }
 
 function unlinkEntries(status: OpenClawIdStatusResult): MenuEntry[] {
+  if (status.link.version === 2 && !status.link.accountUnlinkUrl) {
+    return [];
+  }
   const gatewayKeyRefused =
     status.status.state === "keys_refused" && status.status.key !== "endpoint";
   return status.channel === "local_operator" && status.link.linked && !gatewayKeyRefused
@@ -233,6 +239,13 @@ export function openClawIdMenuEntries(
   const enrollment =
     canManageDevices && status.channel
       ? [renderSidebarMenuAction(ENROLL, t("openclawId.approveAnotherDevice"), "plus")]
+      : [];
+  const membershipDevices =
+    usesMembership(status.link) &&
+    (isTunnelMember(status) ||
+      (status.channel === "tunnel" && status.owner) ||
+      (status.channel === "local_operator" && canManageDevices))
+      ? [renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor")]
       : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
@@ -290,7 +303,9 @@ export function openClawIdMenuEntries(
         ),
       },
       ...enrollment,
-      ...(reset ? [reset] : unlinkEntries(status)),
+      ...membershipDevices,
+      ...(reset ? [reset] : []),
+      ...unlinkEntries(status),
     ];
   }
   if (reset && !status.link.linked && !standbyWarning) {
@@ -375,7 +390,11 @@ export function openClawIdMenuEntries(
         card.push(renderSidebarMenuAction(COPY_LINK, t("openclawId.copyRemoteLink"), "link"));
       }
     }
-  } else {
+  } else if (
+    status.protocol?.offered !== "v2" &&
+    status.protocol?.active !== "v2" &&
+    !status.pendingSetup
+  ) {
     const blocker = makeReachableBlocker(status);
     card.push(
       renderSidebarMenuAction(MAKE_REACHABLE, t("openclawId.makeReachable"), "radio", {
@@ -400,8 +419,11 @@ export function openClawIdMenuEntries(
     },
     ...enrollment,
   ];
-  if (reset) {
-    entries.push(reset);
+  if (reset || status.link.version === 2) {
+    if (reset) {
+      entries.push(reset);
+    }
+    entries.push(...unlinkEntries(status));
   } else if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
     entries.push(...keyAttentionEntries(status, publication));
     entries.push(renderSidebarMenuAction(MOVE_KEYS, t("openclawId.moveToNewKeys"), "key"));
@@ -413,13 +435,16 @@ export function openClawIdMenuEntries(
   ) {
     entries.push(...keyAttentionEntries(status, publication ?? status.publication));
   }
-  if (isTunnelMember(status)) {
+  if (usesMembership(status.link)) {
+    entries.push(...membershipDevices);
+  } else if (isTunnelMember(status)) {
     entries.push(
       renderSidebarMenuAction(APPROVE_DEVICE, t("openclawId.approveNewDevice"), "plus"),
       renderSidebarMenuAction(DEVICES, t("openclawId.yourDevices"), "monitor"),
     );
   } else if (
     status.owner &&
+    status.link.version !== 2 &&
     status.link.linked &&
     (status.channel === "tunnel" || openClawIdAccount())
   ) {
@@ -488,7 +513,15 @@ function offerMakeReachable(
   account: string,
 ) {
   const loaderDomain = status?.services.loaderDomain;
-  if (!status || status.link.linked || !loaderDomain || makeReachableBlocker(status)) {
+  if (
+    !status ||
+    status.protocol?.offered === "v2" ||
+    status.protocol?.active === "v2" ||
+    status.pendingSetup ||
+    status.link.linked ||
+    !loaderDomain ||
+    makeReachableBlocker(status)
+  ) {
     showToast({ severity: "success", message: t("openclawId.signedIn", { account }) });
     return;
   }
@@ -533,11 +566,13 @@ export function selectOpenClawIdMenuValue(
       );
       await showEnrollmentDialog({ client, gateway, revision });
     });
+  } else if (value === DEVICES && usesMembership(status.link)) {
+    window.location.assign(accessPageHref(context.basePath));
   } else if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
     window.location.assign(
       `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,
     );
-  } else if (value === DEVICES && client && status?.owner) {
+  } else if (value === DEVICES && client && status.owner && status.link.version !== 2) {
     openDialog(async () =>
       (
         await retryControlUiImport(() => import("./owner-devices-dialog.tsx"))
@@ -627,6 +662,12 @@ export function selectOpenClawIdMenuValue(
     status.link.linked &&
     status.link.hostname
   ) {
+    if (status.link.version === 2) {
+      if (status.link.accountUnlinkUrl) {
+        openExternalUrlSafe(status.link.accountUnlinkUrl);
+      }
+      return true;
+    }
     const hostname = status.link.hostname;
     openDialog(async () => {
       if (

@@ -7,8 +7,7 @@ import { pathToFileURL } from "node:url";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -37,13 +36,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const clients: McpStdioClient[] = [];
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "required");
 afterEach(async () => {
   vi.restoreAllMocks();
   const relay = fixture.relay;
@@ -74,7 +67,7 @@ async function createFixture(
         : "process.disconnect = () => { setInterval(() => {}, 1000); };"
       : `import cp from "node:child_process";
 import fs from "node:fs";
-${fixtureReceiptClientSource(receipts.endpoint)}
+${fixtureReceiptClientSource(getReceipts().endpoint)}
 if (process.argv.some(arg => arg.includes("service-child-group-anchor"))) {
   const exit = process.exit;
   process.on("SIGTERM", () => {});
@@ -195,7 +188,7 @@ describe.skipIf(process.platform === "win32")("MCP retained relay cleanup", () =
     try {
       await withinTest(
         Promise.race([
-          receipts.waitFor(heldPath, "held-exit"),
+          getReceipts().waitFor(heldPath, "held-exit"),
           stopping.then(
             async () => {
               expect(Number(await fs.readFile(heldPath, "utf8"))).toBeGreaterThan(0);

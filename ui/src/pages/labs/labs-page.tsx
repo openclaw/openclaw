@@ -238,11 +238,13 @@ export function LabsPage() {
                     ? "gateway.controlUi.experimental.composerPredictions.enabled"
                     : props.feature.id === "chatBubbles"
                       ? "gateway.controlUi.experimental.chatBubbles"
-                      : props.feature.id === "hostDesktop"
-                        ? "desktop.host.enabled"
-                        : props.feature.id === "openclawId"
-                          ? "gateway.openclawId.enabled"
-                          : "cloudWorkers.desktop"
+                      : props.feature.id === "audioRecordings"
+                        ? "gateway.controlUi.experimental.audioRecordings"
+                        : props.feature.id === "hostDesktop"
+                          ? "desktop.host.enabled"
+                          : props.feature.id === "openclawId"
+                            ? "gateway.openclawId.enabled"
+                            : "cloudWorkers.desktop"
             }
             title={props.feature.title()}
             checked={checked()}
@@ -301,7 +303,7 @@ export function LabsPage() {
       />
       <SettingsWorkspace>
         <SettingsPage>
-          <SettingsSection description={t("labsPage.sectionDescription")}>
+          <SettingsSection>
             <For each={LAB_FEATURES}>{(feature) => <FeatureRow feature={feature} />}</For>
             <Loading on={receipt()}>
               <Errored

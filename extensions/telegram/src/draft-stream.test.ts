@@ -619,15 +619,6 @@ describe("createTelegramDraftStream", () => {
     );
   });
 
-  it("uses the configured code table mode in a legacy Markdown preview", async () => {
-    const api = createMockDraftApi();
-    const stream = createDraftStream(api, {
-      renderText: (text) => ({ text, markdownSource: { text, tableMode: "code" } }),
-    });
-    await updateAndFlush(stream, "| A | B |\n|---|---|\n| 1 | 2 |\nTail");
-    expect(api.sendMessage.mock.calls[0]?.[1]).toMatch(/<\/code><\/pre>\s+Tail$/u);
-  });
-
   it("keeps a table tail outside the table as a rich preview grows", async () => {
     const api = createMockDraftApi();
     const stream = createDraftStream(api, { richMessages: true });

@@ -60,7 +60,7 @@ function openReader(options: ReaderOptions) {
         },
       }
     : undefined;
-  runInNewContext(document.querySelector("script")!.textContent!, {
+  runInNewContext(document.body.querySelector("script")!.textContent!, {
     document,
     window: dom.window,
     location: { protocol: location.protocol, host: location.host, hash: location.hash, replace },

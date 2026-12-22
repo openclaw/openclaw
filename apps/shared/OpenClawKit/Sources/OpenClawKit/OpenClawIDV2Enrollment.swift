@@ -9,20 +9,33 @@ public struct OpenClawIDV2Claw: Sendable {
     let route: OpenClawIDV2Route
     let predecessor: JSON
     public let hostname: String
+    public let memberRole: String?
+    let memberScope: String?
     public var clawID: String {
         self.context.clawID
     }
 
-    init(_ item: JSON, accountID: String) throws {
-        let fields = try item.fields(["current", "routeText", "serverKey"])
+    init(_ item: JSON, accountID: String?) throws {
+        let fields = try item.fields(["current", "routeText", "serverKey"], optional: ["memberRole"])
         let current = try fields["current"]!.fields(["binding", "bindingDigest", "checkpoint", "route"])
         let binding = current["binding"]!
         guard case let .object(owner) = binding,
               let hostname = try owner["hostname"]?.text(), let clawID = try owner["clawId"]?.text(),
               let generation = try owner["generation"]?.text(), let rootPin = try owner["rootPin"]?.text()
         else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let role: OpenClawIDClientRecoveryContext.Role
+        if let accountID {
+            guard let ownerID = try owner["accountId"]?.text() else { throw OpenClawIDNodeEnrollmentError.malformed }
+            role = ownerID.utf8.elementsEqual(accountID.utf8) ? .owner : .member
+        } else {
+            role = .node
+        }
+        let memberRole = try fields["memberRole"]?.text()
+        guard (role == .member) == (memberRole != nil) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        self.memberRole = memberRole
+        self.memberScope = try memberRole.map(Self.scopeDigest)
         let context = OpenClawIDClientRecoveryContext(
-            role: .owner, clawID: clawID, generation: generation, rootPin: rootPin, accountID: accountID)
+            role: role, clawID: clawID, generation: generation, rootPin: rootPin, accountID: accountID ?? "")
         let digest = try current["bindingDigest"]!.text()
         let text = try fields["routeText"]!.text()
         let predecessor = try OpenClawIDV2Route.predecessor(text: text, bindingDigest: digest)
@@ -41,6 +54,14 @@ public struct OpenClawIDV2Claw: Sendable {
         self.route = route
         self.predecessor = predecessor
         self.hostname = hostname
+    }
+
+    static func scopeDigest(_ role: String) throws -> String {
+        guard OpenClawIDNodeEnrollmentLink.matches(role, "^[a-z][a-z0-9_-]{0,63}$") else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        let payload = Data("openclaw/member-scope/v2\0".utf8) + JSON.object(["role": .string(role)]).encoded
+        return OpenClawIDNodeIdentity.base64URL(Data(SHA256.hash(data: payload)))
     }
 
     func evidence(grant: [String: JSON], relayURL: URL) -> JSON {
@@ -79,6 +100,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
     let relayURL: URL
 
     public init(claw: OpenClawIDV2Claw, relayURL: URL) throws {
+        guard claw.context.role != .node else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         self.target = claw
         self.keys = try OpenClawIDV2Keys()
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(relayURL.absoluteString, originOnly: true)
@@ -106,8 +128,14 @@ public struct OpenClawIDV2Enrollment: Sendable {
         throw OpenClawIDNodeEnrollmentError.malformed
     }
 
+    public struct Withdrawn: Error, Sendable {
+        public let stagedID: UUID?
+    }
+
     func enroll(
         kit: String?,
+        askOwner: Bool = false,
+        withdrawing: @Sendable () -> Bool = { false },
         session: OpenClawIDDiscoverySession,
         idToken: String,
         discovery: OpenClawIDDiscoveryAccount,
@@ -117,7 +145,8 @@ public struct OpenClawIDV2Enrollment: Sendable {
         stage: @Sendable (JSON, UUID, UUID?) async throws -> Void) async throws -> UUID
     {
         let context = self.target.context
-        guard session.accountID.utf8.elementsEqual(context.accountID.utf8), session.token.hasPrefix("ds_"),
+        guard !askOwner || (context.role == .member && kit == nil),
+              session.accountID.utf8.elementsEqual(context.accountID.utf8), session.token.hasPrefix("ds_"),
               !idToken.isEmpty, !idToken.hasPrefix("ds_"), session.expiresAt > now() / 1000
         else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         let kitKey: String?
@@ -134,14 +163,23 @@ public struct OpenClawIDV2Enrollment: Sendable {
             keys: self.keys.device.keys,
             peerKey: self.keys.peer.peerKey,
             method: method,
+            askOwner: askOwner,
             idToken: idToken)
         let gateway = self.target.route.gatewayKey
-        let request = try await relay.poll(path: path, deadline: deadline, expected: nil, gateway: gateway)
+        let request = try await relay.poll(path: path, deadline: deadline, expected: nil, gateway: gateway) {
+            kit == nil && withdrawing()
+        }
         guard case let .object(fields) = request,
               fields["bindingDigest"] == .string(self.target.route.bindingDigest),
+              self.target.memberScope == nil || fields["scopeDigest"] == self.target.memberScope.map(JSON.string),
               let recoveryKey = try fields["recoveryKey"]?.text(),
               let expiry = try fields["expiresAtMs"]?.number(minimum: 1)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
+        if context.role == .member, kit == nil {
+            guard let operationID = try fields["operationId"]?.text(),
+                  operationID.utf8.starts(with: "owner:".utf8) == askOwner
+            else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        }
         if let kitKey, kitKey != recoveryKey { throw OpenClawIDOwnerEnrollmentError.wrongKit }
         let enrollment = try self.keys.device.enrollment(
             context: context,
@@ -152,8 +190,8 @@ public struct OpenClawIDV2Enrollment: Sendable {
             nowMs: now())
         let end = min(deadline, expiry)
         if kit == nil {
-            guard try await confirm(Self.comparisonCode(enrollment.digest)) else {
-                throw OpenClawIDOwnerEnrollmentError.denied
+            guard !withdrawing(), try await confirm(Self.comparisonCode(enrollment.digest)), !withdrawing() else {
+                try await relay.withdraw(path: path)
             }
         }
         try relay.check(end)
@@ -174,8 +212,13 @@ public struct OpenClawIDV2Enrollment: Sendable {
         let stagedID = UUID()
         try await stage(.object(record), stagedID, nil)
         try relay.check(end)
+        if kit == nil, withdrawing() { try await relay.withdraw(path: path, stagedID: stagedID) }
         try await relay.submit(path: path, proof: proof)
-        let response = try await relay.poll(path: path, deadline: end, expected: request, gateway: gateway)
+        let response = try await relay.poll(
+            path: path, deadline: end, expected: request, gateway: gateway, stagedID: stagedID)
+        {
+            kit == nil && withdrawing()
+        }
         let result = try response.fields(["ok"], optional: ["route"])
         guard result["ok"] == .bool(true) else { throw OpenClawIDOwnerEnrollmentError.denied }
         try relay.check(end)
@@ -191,7 +234,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
 
 extension OpenClawIDDiscoveryAccount {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    public func ownedClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
+    public func accessibleClaws(_ session: OpenClawIDDiscoverySession) async throws -> [OpenClawIDV2Claw] {
         let data = try await self.call("GET", "/v2/account/claws", bearer: session.token, expectedStatus: 200)
         return try OpenClawIDCanonicalJSON.parse(data).list().map {
             try OpenClawIDV2Claw($0, accountID: session.accountID)
@@ -206,7 +249,7 @@ extension OpenClawIDDiscoveryAccount {
     }
 }
 
-private struct OpenClawIDV2Relay: Sendable {
+struct OpenClawIDV2Relay: Sendable {
     typealias JSON = OpenClawIDCanonicalJSON
     let discovery: OpenClawIDDiscoveryAccount
     let session: OpenClawIDDiscoverySession
@@ -218,16 +261,32 @@ private struct OpenClawIDV2Relay: Sendable {
         guard self.now() < deadline else { throw OpenClawIDNodeEnrollmentError.timeout }
     }
 
-    func start(clawID: String, keys: JSON, peerKey: String, method: String, idToken: String) async throws -> String {
+    func start(
+        clawID: String,
+        keys: JSON,
+        peerKey: String,
+        method: String,
+        askOwner: Bool,
+        idToken: String) async throws -> String
+    {
         let path = try "/v2/claws/\(Self.segment(clawID))/enroll-requests"
+        var body: [String: JSON] = ["keys": keys, "peerKey": .string(peerKey), "method": .string(method)]
+        if askOwner { body["askOwner"] = .bool(true) }
         let data = try await self.discovery.call(
             "POST",
             path,
-            body: JSON.object(["keys": keys, "peerKey": .string(peerKey), "method": .string(method)]).encoded,
+            body: JSON.object(body).encoded,
             bearer: idToken,
             expectedStatus: 201)
         let result = try JSON.parse(data).fields(["requestId"])
         return try path + "/" + Self.segment(result["requestId"]!.text())
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    func withdraw(path: String, stagedID: UUID? = nil) async throws -> Never {
+        _ = try await self.discovery.call(
+            "POST", path + "/cancel", body: JSON.object([:]).encoded, bearer: self.session.token, expectedStatus: 204)
+        throw OpenClawIDV2Enrollment.Withdrawn(stagedID: stagedID)
     }
 
     func submit(path: String, proof: JSON) async throws {
@@ -240,12 +299,24 @@ private struct OpenClawIDV2Relay: Sendable {
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
-    func poll(path: String, deadline: Int64, expected: JSON?, gateway: String) async throws -> JSON {
+    func poll(
+        path: String,
+        deadline: Int64,
+        expected: JSON?,
+        gateway: String,
+        stagedID: UUID? = nil,
+        withdrawing: @Sendable () -> Bool) async throws -> JSON
+    {
         while true {
             try self.check(deadline)
+            if withdrawing() { try await self.withdraw(path: path, stagedID: stagedID) }
             let data = try await self.discovery.call("GET", path, bearer: self.session.token, expectedStatus: 200)
             try self.check(deadline)
-            let state = try JSON.parse(data).fields([], optional: ["request", "gatewaySignature", "result"])
+            let state = try JSON.parse(data).fields(
+                [], optional: ["request", "gatewaySignature", "proofAccepted", "result"])
+            if let accepted = state["proofAccepted"], accepted != .bool(expected != nil) {
+                throw OpenClawIDNodeEnrollmentError.notAdmitted
+            }
             if let expected {
                 if let request = state["request"], request.encoded != expected.encoded {
                     throw OpenClawIDNodeEnrollmentError.notAdmitted

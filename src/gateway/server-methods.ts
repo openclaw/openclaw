@@ -141,11 +141,19 @@ export async function runWithGatewayRequestEnvelope<T>(
     }
     const params = options.requestParams;
     if (
-      method === "openclawId.reset" &&
+      method === "openclawId.formerPeople" &&
+      !(params && typeof params === "object" && "dismiss" in params && params.dismiss === true)
+    ) {
+      return undefined;
+    }
+    if (
       params &&
       typeof params === "object" &&
       "action" in params &&
-      (params.action === "status" || params.action === "preview")
+      ((method === "openclawId.reset" &&
+        (params.action === "status" || params.action === "preview")) ||
+        (method === "openclawId.membership" &&
+          (params.action === "list" || params.action === "prepare")))
     ) {
       return undefined;
     }

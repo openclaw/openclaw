@@ -1616,11 +1616,7 @@ textarea.settings-input {
 openclaw-approvals-page .data-table-pagination {
   border-top: 0;
   padding-inline: calc(var(--space-1) + var(--space-2));
-}
-
-openclaw-approvals-page .data-table-pagination__info {
-  margin-inline-end: auto;
-  text-align: start;
+  justify-content: flex-end;
 }
 
 .approval-log {

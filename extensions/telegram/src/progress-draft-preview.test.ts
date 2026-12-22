@@ -7,12 +7,6 @@ describe.each([false, true])("progress draft item labels (rich=%s)", (richMessag
     return renderPreview(snapshot, { richMessages, toolProgress: true, maxLines: 8, maxLineChars });
   }
 
-  it("compacts Markdown status into one line before rendering", () => {
-    const preview = render({ statusHeadline: "| A |\n|---|\n| 1 |\nTail", lines: [] });
-    const line = "| A | |---| | 1 | Tail";
-    expect(preview.text).toBe(richMessages ? line : "<b>" + line + "</b>");
-  });
-
   it("renders plain notes as literal prose", () => {
     for (const label of [undefined, "Working"]) {
       const note = "**Check** <queue> & `jobs` https://example.test";

@@ -122,8 +122,9 @@ export async function previewUpdateCommand(params: {
     }));
   if (preflight) {
     preflight.preflightNotes.push(...(prepared.packageActivationNotes ?? []));
-    if (prepared.nodeSecurityWarning) {
-      preflight.preflightNotes.push(`SECURITY WARNING: ${prepared.nodeSecurityWarning}`);
+    const securityNote = `SECURITY WARNING: ${prepared.nodeSecurityWarning}`;
+    if (prepared.nodeSecurityWarning && !preflight.preflightNotes.includes(securityNote)) {
+      preflight.preflightNotes.push(securityNote);
     }
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
@@ -179,14 +180,26 @@ export async function previewUpdateCommand(params: {
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
     // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
     // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
-    const firstRelease =
+    const releaseConversion =
       !owned &&
-      prepared.installKind === "package" &&
-      target.updateInstallKind === "package" &&
+      (prepared.installKind === "package" || target.updateInstallKind === "package") &&
       !target.packageAlreadyCurrent &&
       !isMainPackageTarget(normalizeTag(opts.tag)) &&
       !(await findSystemServicePackageUnit(env, target.root)) &&
       !(await isNodeOnlyUpdateInstallation(env));
+    const firstRelease =
+      releaseConversion &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package";
+    const verdict = preflight.service?.serviceUpdateVerdict;
+    if (
+      releaseConversion &&
+      verdict?.kind === "owned" &&
+      verdict.root === target.root &&
+      verdict.definitionRefusal
+    ) {
+      reportRefusal({ reason: "service-definition", message: verdict.definitionRefusal });
+    }
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);

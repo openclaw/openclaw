@@ -240,6 +240,7 @@ export function registerNativeDeviceDispatchTests({
   });
 
   it("synthesizes the core device-provider target for a connected session-capable node", async () => {
+    openOpenClawStateDatabase();
     useDeviceSession();
     const dispatch = vi.fn().mockResolvedValue(activeDevicePlacement("device-1"));
     const respond = await invokeSessionDispatch(

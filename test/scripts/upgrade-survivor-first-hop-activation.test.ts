@@ -10,6 +10,7 @@ import {
 } from "../../scripts/e2e/lib/upgrade-survivor/first-hop-activation.mjs";
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { readJson, writeJson } from "./upgrade-survivor-io.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const baseline = "2026.12.1-beta.2";
@@ -33,11 +34,11 @@ const preparedRun = () => ({
 it("accepts preparation without replacing serving bytes, but rejects reuse or partial preparation", () => {
   const root = tempDirs.make("first-hop-serving-");
   fs.mkdirSync(path.join(root, "dist"));
-  fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ version: baseline }));
-  fs.writeFileSync(
-    path.join(root, "dist/build-info.json"),
-    JSON.stringify({ version: baseline, buildId: "baseline-build" }),
-  );
+  writeJson(path.join(root, "package.json"), { version: baseline });
+  writeJson(path.join(root, "dist/build-info.json"), {
+    version: baseline,
+    buildId: "baseline-build",
+  });
   fs.writeFileSync(path.join(root, "dist/index.js"), "baseline runtime\n");
   const before = snapshotServingPackage(root, path.join(root, "state"));
   const trial = { phase: "pending", runId: "new-first-hop", version: target };
@@ -125,12 +126,9 @@ it.each(["writable", "blocked", "not-requested"] as const)(
     }
     const releases = path.join(root, "git-install", "releases");
     fs.mkdirSync(releases, { recursive: true });
-    fs.writeFileSync(
-      path.join(releases, ".trial"),
-      JSON.stringify({ runId: "failed-first-hop", phase: "trial" }),
-    );
+    writeJson(path.join(releases, ".trial"), { runId: "failed-first-hop", phase: "trial" });
     const receipt = path.join(root, "update.json");
-    fs.writeFileSync(receipt, JSON.stringify({ runId: "failed-first-hop" }));
+    writeJson(receipt, { runId: "failed-first-hop" });
     const settled = `${receipt}.settled`;
     if (capture === "blocked") {
       fs.mkdirSync(settled);
@@ -153,7 +151,7 @@ it.each(["writable", "blocked", "not-requested"] as const)(
       expect(result.stderr).not.toContain("Could not capture terminal update receipt");
     }
     if (capture === "writable") {
-      expect(JSON.parse(fs.readFileSync(settled, "utf8"))).toEqual({
+      expect(readJson(settled)).toEqual({
         runId: "failed-first-hop",
         phase: "finished",
         status: "failed",

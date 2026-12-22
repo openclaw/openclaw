@@ -22,8 +22,8 @@ import {
 } from "openclaw/plugin-sdk/plugin-entry";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { registerMemoryCoreCli } from "./cli-metadata.js";
-import { configureMemoryCoreState } from "./src/dreaming-state.js";
 import { buildMemoryFlushPlan } from "./src/flush-plan.js";
+import { configureMemoryCoreState } from "./src/memory-core-state.js";
 import {
   buildMemoryPromptSection,
   buildMemoryFileInstructions,
@@ -189,7 +189,6 @@ function createLazyMemoryRuntime(host: MemoryCoreRuntimeHost): MemoryPluginRunti
       const { createMemoryRuntime } = await loadRuntimeProviderModule();
       return await createMemoryRuntime(host).searchForCli(params);
     },
-    supportsWorkspaceMemoryReadSources: true,
     prepareReload: prepareMemoryManagerReload,
     async getMemorySearchManager(params) {
       const { createMemoryRuntime } = await loadRuntimeProviderModule();

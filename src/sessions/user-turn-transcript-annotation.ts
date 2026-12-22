@@ -10,7 +10,10 @@ import { captureSessionEntryCurrentCheckAsyncInternal } from "../config/sessions
 import { rewritePreparedTranscriptMessageAtAnchor } from "../config/sessions/session-message-rewrite.js";
 import { waitForSessionTranscriptProjection } from "../config/sessions/session-transcript-reconcile.js";
 import { sessionMatchesExpectedTranscriptTurn } from "../config/sessions/session-transcript-turn-state.js";
-import { snapshotTranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
+import {
+  sameExactTranscriptEntryAnchor,
+  snapshotTranscriptTurnAdmission,
+} from "../config/sessions/transcript-entry-anchor.js";
 import { getOwnedSessionTranscriptWriterFence } from "../config/sessions/transcript-write-context.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { getUserTurnTranscriptAdmissionOwner } from "./user-turn-transcript-admission.js";
@@ -135,7 +138,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
         assertLive();
         entryAuthority.source();
         const { logicalTurnId: _logicalTurnId, role: _role, ...anchor } = admission;
-        if (!isDeepStrictEqual(readActiveTranscriptEntryAnchor(admission), anchor)) {
+        if (!sameExactTranscriptEntryAnchor(readActiveTranscriptEntryAnchor(admission), anchor)) {
           throw new Error("current user admission is no longer available for native annotation");
         }
       };
@@ -183,6 +186,7 @@ export function bindUserTurnTranscriptAnnotation(params: {
           message: rewritten.message,
           messageId: admission.entryId,
           messageSeq: admission.activeMessagePosition + 1,
+          anchor: admission,
         });
         assertLive();
       }

@@ -1,14 +1,10 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-  withTestTimeout,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest, withTestTimeout } from "../../../test/helpers/promise.js";
 import { getAdmittedRunDelegatedAuthority } from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import { bindCronRequesterGrant } from "../../agents/cron-creator-authority-context.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
 import { setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
@@ -101,7 +97,7 @@ function boundTo(contextFixture: ReturnType<typeof createCronFixture>, run: Requ
 }
 
 function heldCron(testConfig: OpenClawConfig) {
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   let hold = false;
   const cron = createCronFixture(async () => {
@@ -126,11 +122,7 @@ function heldCron(testConfig: OpenClawConfig) {
       const rejected = expect(pending).rejects.toThrow(pattern);
       void rejected.catch(() => undefined);
       try {
-        const gate = awaitGateBeforeSettlement(
-          entered.promise,
-          pending,
-          "Mutation settled before Cron validation",
-        );
+        const gate = entered.waitBefore(pending, "Mutation settled before Cron validation");
         await (signal
           ? withinTest(gate, signal)
           : withTestTimeout(gate, 10_000, "Cron validation not reached"));

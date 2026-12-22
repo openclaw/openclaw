@@ -4,6 +4,7 @@ import { readMcpAppToolExtensions } from "../../agents/mcp-app-extension-metadat
 import { createCoreGatewayMethodDescriptors } from "../methods/core-method-policy.js";
 import { createGatewayMethodRegistry } from "../methods/registry.js";
 import { mcpAppExtensionHandlers } from "./mcp-app-extensions.js";
+import { expectRpcError } from "./rpc-response.test-support.js";
 import type { GatewayRequestHandlerOptions } from "./types.js";
 const mocks = vi.hoisted(() => ({
   prepare: vi.fn(),
@@ -171,16 +172,10 @@ describe("registered MCP App extensions", () => {
     }
     const launch = (serverName: string) =>
       invoke("mcp.app.launch", { serverName, toolName: "show", entrypointType: "global" });
-    expect(await launch("issues")).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: expect.stringContaining("start a new chat") }),
-    );
-    expect(await launch("unknown")).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "MCP App tool is unavailable or denied" }),
-    );
+    expectRpcError(await launch("issues"), {
+      message: expect.stringContaining("start a new chat"),
+    });
+    expectRpcError(await launch("unknown"), { message: "MCP App tool is unavailable or denied" });
     expect(mocks.call).not.toHaveBeenCalled();
     expect(await launch("demo")).toHaveBeenCalledWith(
       true,
@@ -350,15 +345,11 @@ describe("registered MCP App extensions", () => {
         structuredContent,
       });
       const response = await invoke("mcp.app.mention", { serverName: "demo", query: "part" });
-      expect(response).toHaveBeenCalledWith(
-        false,
-        undefined,
-        expect.objectContaining({
-          code: "UNAVAILABLE",
-          message: "This app returned an unsupported resource list",
-          details: { code: "MCP_APP_UNSUPPORTED_MENTION_RESULT" },
-        }),
-      );
+      expectRpcError(response, {
+        code: "UNAVAILABLE",
+        message: "This app returned an unsupported resource list",
+        details: { code: "MCP_APP_UNSUPPORTED_MENTION_RESULT" },
+      });
     },
   );
   it("does not return protected data after revocation during the call", async () => {
@@ -369,11 +360,7 @@ describe("registered MCP App extensions", () => {
       return { content: [], structuredContent: settings };
     });
     const response = await invoke("mcp.app.settings", { serverName: "demo", action: "read" });
-    expect(response).toHaveBeenCalledWith(
-      false,
-      undefined,
-      expect.objectContaining({ message: "revoked" }),
-    );
+    expectRpcError(response, { message: "revoked" });
     mocks.assert.mockReset();
   });
 });

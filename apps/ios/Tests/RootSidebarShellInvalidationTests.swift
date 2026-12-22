@@ -73,7 +73,15 @@ struct RootSidebarShellInvalidationTests {
         let initialSidebar = counter.sidebar
 
         for isPresented in [true, false, true, false] {
+            var presentedAtInvalidation: Bool?
+            let capturePresentation = { @MainActor in presentedAtInvalidation = presentation.isPresented }
+            withObservationTracking {
+                _ = presentation.isPresented
+            } onChange: {
+                MainActor.assumeIsolated { capturePresentation() }
+            }
             presentation.isPresented = isPresented
+            #expect(presentedAtInvalidation == isPresented)
             host.view.setNeedsLayout()
             host.view.layoutIfNeeded()
             CATransaction.flush()

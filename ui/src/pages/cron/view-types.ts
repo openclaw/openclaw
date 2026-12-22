@@ -16,6 +16,8 @@ type OptionalViewProp =
   | "channelMeta"
   | "highlightedRunId"
   | "onRunMount"
+  | "transferConflict"
+  | "sharedOwnerVerificationUnavailable"
   | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &

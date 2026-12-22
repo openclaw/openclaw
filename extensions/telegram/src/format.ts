@@ -4,7 +4,7 @@ import {
   findCodeRegions,
   isAutoLinkedFileRef,
   isInsideCode,
-  markdownToIRWithMeta,
+  markdownToIR,
   type MarkdownLinkSpan,
   type MarkdownIR,
   renderMarkdownIRChunksWithinLimit,
@@ -148,28 +148,17 @@ function preserveTelegramListBoundarySpacing(markdown: string): string {
     .join("\n");
 }
 
-export function parseTelegramMarkdown(
-  markdown: string,
-  { richLists, tableMode }: { richLists: boolean; tableMode?: MarkdownTableMode },
-) {
-  return markdownToIRWithMeta(
-    richLists ? markdown : preserveTelegramListBoundarySpacing(markdown),
-    {
-      assistantTranscriptRoleHeaders: true,
-      linkify: true,
-      enableSpoilers: true,
-      enableTaskLists: richLists,
-      headingStyle: richLists ? "rich" : "none",
-      blockquotePrefix: "",
-      tableMode: !richLists && tableMode === "block" ? "code" : tableMode,
-      blockBoundaries: richLists ? "tables-and-lists" : "tables",
-      allowAllLinkSchemes: true,
-    },
-  );
-}
-
 function parseTelegramLegacyMarkdown(markdown: string, tableMode?: MarkdownTableMode): MarkdownIR {
-  return parseTelegramMarkdown(markdown ?? "", { richLists: false, tableMode }).ir;
+  return markdownToIR(preserveTelegramListBoundarySpacing(markdown ?? ""), {
+    assistantTranscriptRoleHeaders: true,
+    linkify: true,
+    enableSpoilers: true,
+    headingStyle: "none",
+    blockquotePrefix: "",
+    tableMode: tableMode === "block" ? "code" : tableMode,
+    blockBoundaries: "tables",
+    allowAllLinkSchemes: true,
+  });
 }
 
 export function markdownToTelegramHtml(

@@ -34,29 +34,27 @@ for path in paths:
         raise ValueError("Missing export component: " + path)
 
 
-def needs_hydration() -> bool:
+def prepare_batch(requests):
     requested = b"".join(oid + b"\n" for _, oid, _ in entries)
+    requests.write(requested)
+    requests.seek(0)
     probe = subprocess.run(
         [*git, "--no-lazy-fetch", "cat-file", "--batch-check=%(objectname)", "--buffer"],
-        input=requested,
+        stdin=requests,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     )
-    return probe.returncode != 0 or probe.stdout != requested
-
-
-if needs_hydration():
+    if probe.returncode == 0 and probe.stdout == requested:
+        return
     with tempfile.TemporaryDirectory(prefix=".pr-export-index-", dir=destination) as scratch:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(scratch).resolve() / "index"))
         subprocess.run([*git, "update-index", "-z", "--index-info"], input=listing, env=env, check=True)
         subprocess.run([*git, "write-tree"], env=env, check=True, stdout=subprocess.DEVNULL)
 
-# One batch process, exactly one contents request per selected file.
-with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+
+def export_blobs(child):
     try:
         for mode, oid, name in entries:
-            child.stdin.write(oid + b"\n")
-            child.stdin.flush()
             header = child.stdout.readline().split()
             if len(header) != 3 or header[:2] != [oid, b"blob"]:
                 raise ValueError("Unavailable export blob: " + os.fsdecode(name))
@@ -72,9 +70,17 @@ with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdo
                 with path.open("xb") as output:
                     output.write(data)
                 path.chmod(0o755 if mode == b"100755" else 0o644)
-        child.stdin.close()
         if child.wait() != 0:
             raise RuntimeError("Git export failed")
     finally:
         if child.poll() is None:
             child.kill()
+
+
+with tempfile.TemporaryFile(dir=destination) as requests:
+    prepare_batch(requests)
+    requests.seek(0)
+    with subprocess.Popen(
+        [*git, "cat-file", "--batch", "--buffer"], stdin=requests, stdout=subprocess.PIPE
+    ) as child:
+        export_blobs(child)
