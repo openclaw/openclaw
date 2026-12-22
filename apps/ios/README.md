@@ -158,6 +158,27 @@ hardware proof. Validate those behaviors separately through a physical Watch's
 normal **Enable Standalone Voice → Talk on Watch → Start** flow; see
 [Watch setup and limits](https://docs.openclaw.ai/platforms/ios#standalone-voice).
 
+### Apple Watch face assets
+
+`Resources/WatchFaces/X-Large.watchface` is the unmodified red X-Large face
+exported from Apple's Watch app with the middle slot off. Its matching preview
+is `X-Large.png`. On development builds, add **OpenClaw → Lobster** on the
+watch after import. A development complication has no valid App Store ID.
+
+For a preset with the complication already assigned, install a TestFlight or
+App Store build on a paired iPhone and Watch. Configure the middle slot, share
+from the iPhone Watch app without personal data, and save Apple's original file
+and matching preview as `X-Large-Lobster.watchface` and `X-Large-Lobster.png`
+in the same folder. Only the distribution bundle ID selects this pair. Supply
+the [Apple Design Resources](https://developer.apple.com/design/resources/)
+glyph as the `AddAppleWatchFace` image set in the iOS app's asset catalog.
+Do not edit the archive or substitute a development bundle ID.
+
+Verify the [Watch face import](https://developer.apple.com/documentation/clockkit/sharing-an-apple-watch-face)
+from **Settings → Accessories → Apple Watch** on a second paired device.
+Confirm the face in the system sheet, then cold-launch Talk from the middle
+slot. Installing the face alone must not start a call.
+
 ## Share extension UI qualification
 
 Use a dedicated, task-owned simulator with sample Photos and a deliberately

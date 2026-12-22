@@ -179,6 +179,8 @@ content, so log only the fields you need.
 | `agents.create`, `agents.update`, `agents.delete` | Manage agents.                                                                                                                                                                                                                                                                                     |
 | `audit.*`                                         | See [Ledger RPCs](/gateway/protocol/ledgers).                                                                                                                                                                                                                                                      |
 
+With `agent-list-compact`, `agents.list` returns the same agents in the same order for pickers such as Talk on Watch. Each row contains only `id`, optional `name`, and `kind` if negotiated. Older Gateways return full rows.
+
 ### Agent files and workspace
 
 `agents.files.list`, `agents.files.get`, and `agents.files.set` manage an agent's bootstrap

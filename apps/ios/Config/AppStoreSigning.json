@@ -43,6 +43,15 @@
       "profileKey": "OPENCLAW_WATCH_APP_PROFILE",
       "profileName": "OpenClaw App Store ai.openclawfoundation.app.watchkitapp",
       "capabilities": []
+    },
+    {
+      "target": "OpenClawWatchTalkWidget",
+      "displayName": "OpenClaw Watch Talk Widget",
+      "bundleId": "ai.openclawfoundation.app.watchkitapp.talkwidget",
+      "platform": "IOS",
+      "profileKey": "OPENCLAW_WATCH_TALK_WIDGET_PROFILE",
+      "profileName": "OpenClaw App Store ai.openclawfoundation.app.watchkitapp.talkwidget",
+      "capabilities": []
     }
   ]
 }

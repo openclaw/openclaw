@@ -5,9 +5,10 @@ enum WatchNativeTextInput {
     @MainActor
     static func present(
         suggestions: [String],
-        onSubmit: @escaping (String) -> Void)
+        onSubmit: @escaping (String) -> Void) -> Bool
     {
-        WKApplication.shared().visibleInterfaceController?.presentTextInputController(
+        guard let controller = WKApplication.shared().visibleInterfaceController else { return false }
+        controller.presentTextInputController(
             withSuggestions: suggestions,
             allowedInputMode: .allowEmoji)
         { results in
@@ -19,6 +20,7 @@ enum WatchNativeTextInput {
             }
             onSubmit(text)
         }
+        return true
     }
 
     private static func stringValue(_ result: Any) -> String? {

@@ -2,6 +2,7 @@ import OpenClawProtocol
 
 public enum OpenClawGatewayClientCapability {
     public static let agentKind = "agent-kind"
+    public static let agentListCompact = "agent-list-compact"
     public static let approvals = "approvals"
     public static let chatVideoUpload = "chat-video-upload"
     public static let inlineWidgets = "inline-widgets"

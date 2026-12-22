@@ -172,6 +172,10 @@ extension SettingsProTab {
                 SettingsSectionTitle("Status")
             }
 
+            if watchStatus.paired {
+                WatchFaceSetupSection()
+            }
+
             Section {
                 SettingsDetailRow("Device", value: "Info and status")
                 SettingsDetailRow("Notifications", value: "While app is active")
@@ -199,7 +203,7 @@ extension SettingsProTab {
                         """
                         Your watch gets a one-time pairing code and its own credentials, \
                         with read and Talk access (no admin access). \
-                        The microphone only starts when you tap Start on the watch. \
+                        Tap Start or the Lobster complication to start a call. \
                         Away from your iPhone, OpenClaw needs a secure address the watch can reach.
                         """)
                         .font(SettingsType.footnote)

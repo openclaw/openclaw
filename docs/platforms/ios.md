@@ -235,15 +235,18 @@ If delivery stalls, open **Settings → Accessories → Apple Watch → Message 
 
 ### Standalone voice
 
-Standalone voice needs Gateway-controlled WebRTC Talk, an iPhone connection with `operator.admin` for setup, and a secure Gateway URL the Watch can reach on its own (see [direct Watch node](#optional-direct-apple-watch-node) requirements).
+Setup requires `operator.admin` on iPhone and a [secure Gateway URL the Watch can reach](#optional-direct-apple-watch-node).
 
-1. Configure realtime [Talk mode](/nodes/talk) with `webrtc` transport and a provider/authentication combination that supports `gateway-control-v1` and returns an ICE-lite answer with UDP candidates.
+1. Configure realtime [Talk mode](/nodes/talk). Direct audio uses WebRTC with `gateway-control-v1` and an ICE-lite answer with UDP candidates. **Gateway audio** requires `gateway-relay` with 24 kHz mono PCM16 input and output.
 2. On iPhone, open **Settings → Accessories → Apple Watch → Connect Apple Watch**.
-3. Open OpenClaw on the Watch before the setup code expires. Open **Talk on Watch** and wait for **Ready to talk**.
-4. Tap **Start**, allow microphone access, and keep OpenClaw on screen until it shows **Connected**.
-5. Use **Mute** or **Unmute** as needed, and tap **End** to finish.
+3. Before the code expires, open **Talk on Watch** and wait for **Ready to talk**.
+4. Choose direct audio (default) or **Gateway audio**. Tap **Start**, allow microphone access, choose an agent if prompted, and stay onscreen until connected.
 
-The Watch gets its own node credential and an operator credential with exactly `operator.read` and `operator.talk`. Audio is WebRTC with Opus over UDP between the Watch and provider; UDP must be reachable, with no TURN relay or TCP fallback. OpenAI calls have a 30-minute session limit, after which the Watch shows **Call unavailable**; tap **Try Again** to start a new call.
+See [Watch controls](/nodes/talk/client-ui#apple-watch-ui) and [X-Large and Infograph shortcuts](/nodes/talk/client-ui#watch-face-shortcuts).
+
+The Watch receives a node credential and an operator credential limited to `operator.read` and `operator.talk`. Direct audio uses Opus over UDP without TURN or TCP fallback. **Gateway audio** uses a secure WebSocket instead. Only enable it for a Gateway you trust with call audio.
+
+At the 30-minute OpenAI call limit, tap **Try Again** to start a new call.
 
 ## Optional direct Apple Watch node
 
