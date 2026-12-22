@@ -553,7 +553,7 @@ test.skipIf(process.platform === "win32")(
 
       const killed = await call("kill");
       expect(textContent(killed)).toBe(
-        `Termination requested for session ${sessionId}. Use process poll to confirm exit and cleanup before reporting it stopped.`,
+        `Termination requested for session ${sessionId}. Poll this session to confirm exit and cleanup before reporting it stopped.`,
       );
       checkDetails(killed, { status: "completed" });
 
