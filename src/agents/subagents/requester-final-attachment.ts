@@ -23,7 +23,7 @@ type RequesterFinalAttachment = {
   lifecycleGeneration: string;
   expiresAt: number;
   append: (text: string, hasPendingSiblings?: boolean) => boolean;
-  batch?: RequesterFinalAttachmentBatch & { pendingRunIds: Set<string> };
+  batch?: { pendingRunIds: Set<string>; rearmGeneration: number };
 };
 
 type RequesterFinalAttachmentState = {
@@ -40,16 +40,11 @@ function ownerKey(requesterAgentId: string, requesterSessionKey: string): string
   return `${requesterAgentId}\u0000${requesterSessionKey}`;
 }
 
-function sameRunIds(left: readonly string[], right: readonly string[]): boolean {
-  return left.length === right.length && left.every((runId, index) => runId === right[index]);
-}
-
 function getCurrentAttachment(
   params: RequesterFinalAttachmentOwner &
     Partial<RequesterFinalAttachmentBatch> & {
       requesterSessionId?: string;
     },
-  partition = false,
 ): RequesterFinalAttachment | undefined {
   const key = ownerKey(params.requesterAgentId, params.requesterSessionKey);
   const attachment = state.byOwner.get(key);
@@ -69,12 +64,9 @@ function getCurrentAttachment(
       attachment.requesterSessionId !== params.requesterSessionId) ||
     (params.batchRunIds !== undefined &&
       (!batch ||
-        !(partition
-          ? params.batchRunIds.length > 0 &&
-            params.batchRunIds.every((runId) => batch.pendingRunIds.has(runId))
-          : sameRunIds(batch.batchRunIds, params.batchRunIds.toSorted())))) ||
-    (params.rearmGeneration !== undefined &&
-      attachment.batch?.rearmGeneration !== params.rearmGeneration)
+        params.batchRunIds.length === 0 ||
+        params.batchRunIds.some((runId) => !batch.pendingRunIds.has(runId)))) ||
+    (params.rearmGeneration !== undefined && batch?.rearmGeneration !== params.rearmGeneration)
   ) {
     return undefined;
   }
@@ -128,7 +120,6 @@ export function promoteRequesterFinalAttachment(
     return false;
   }
   attachment.batch = {
-    batchRunIds: params.batchRunIds.toSorted(),
     pendingRunIds: new Set(params.batchRunIds),
     rearmGeneration: params.rearmGeneration,
   };
@@ -142,25 +133,11 @@ export function transferRequesterFinalAttachment(
       requesterTurnRunId: string;
     },
 ): boolean {
-  const attachment = getCurrentAttachment(params, true);
+  const attachment = getCurrentAttachment(params);
   if (!attachment) {
     return false;
   }
   attachment.requesterTurnRunId = params.requesterTurnRunId;
-  return true;
-}
-
-export function revokeRequesterFinalAttachment(
-  params: RequesterFinalAttachmentOwner &
-    Partial<RequesterFinalAttachmentBatch> & {
-      requesterSessionId?: string;
-    },
-): boolean {
-  const key = ownerKey(params.requesterAgentId, params.requesterSessionKey);
-  if (!getCurrentAttachment(params)) {
-    return false;
-  }
-  state.byOwner.delete(key);
   return true;
 }
 
@@ -184,20 +161,13 @@ export function finalizeRequesterFinalAttachment(params: {
   ) {
     return;
   }
-  const owner = {
+  const attachment = getCurrentAttachment({
     requesterAgentId,
     requesterSessionKey: params.requesterSessionKey,
+    requesterSessionId: params.requesterSessionId,
     batchRunIds: params.batchRunIds,
     rearmGeneration,
-  };
-  const text = params.finalAssistantVisibleText?.trim();
-  const attachment = getCurrentAttachment(
-    {
-      ...owner,
-      requesterSessionId: params.requesterSessionId,
-    },
-    true,
-  );
+  });
   if (!attachment?.batch) {
     return;
   }
@@ -208,6 +178,7 @@ export function finalizeRequesterFinalAttachment(params: {
   if (!hasPendingSiblings) {
     state.byOwner.delete(ownerKey(requesterAgentId, params.requesterSessionKey));
   }
+  const text = params.finalAssistantVisibleText?.trim();
   if (!params.delivered || !params.requesterSessionId || !text) {
     return;
   }
