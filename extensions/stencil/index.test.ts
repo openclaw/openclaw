@@ -6,6 +6,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { resolveAgentModelPrimaryValue } from "openclaw/plugin-sdk/provider-onboard";
 import { expect, it, vi } from "vitest";
+import { runSingleProviderCatalog } from "../test-support/provider-model-test-helpers.js";
 import plugin from "./index.js";
 import { buildStencilProvider, STENCIL_MODEL_DISCOVERY_OPTIONS } from "./models.js";
 
@@ -129,4 +130,38 @@ it("maps the pass plan and its 5-hour and weekly windows", async () => {
   expect((await fetchUsage(() => new Response("private", { status: 401 })))?.error).toBe(
     "HTTP 401",
   );
+});
+
+it("lists models and usage for a signed-in pass without an API key", async () => {
+  const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+    expect(String(input)).toBe("https://cloud.stencil.so/v1/models");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer oauth-access");
+    return Response.json({
+      data: [{ id: "deepseek/deepseek-v4.1-flash", capabilities: ["tools"] }],
+    });
+  });
+  try {
+    const catalog = await runSingleProviderCatalog(provider, {
+      resolveProviderAuth: () => ({
+        apiKey: "stencil-oauth",
+        discoveryApiKey: "oauth-access",
+        mode: "oauth",
+        source: "profile",
+        profileId: "stencil:default",
+      }),
+    });
+    expect(catalog.models.map((model) => model.id)).toEqual(["deepseek/deepseek-v4.1-flash"]);
+    expect(catalog.apiKey).toBe("stencil-oauth");
+  } finally {
+    fetchMock.mockRestore();
+  }
+  await expect(
+    provider.resolveUsageAuth?.({
+      config: {},
+      env: {},
+      provider: "stencil",
+      resolveApiKeyFromConfigAndStore: () => undefined,
+      resolveOAuthToken: async () => ({ token: "oauth-access" }),
+    }),
+  ).resolves.toEqual({ token: "oauth-access" });
 });

@@ -8,14 +8,15 @@ read_when:
 
 The [omp pass](https://pass.omp.sh) is a Stencil Cloud subscription that serves
 Claude, GPT, Gemini, DeepSeek, and Muse models under one key. The `stencil`
-provider plugin connects OpenClaw to it with a personal API key.
+provider plugin connects OpenClaw to it with a browser sign-in or a personal API key.
 
 | Property        | Value                                  |
 | --------------- | -------------------------------------- |
 | Provider id     | `stencil`                              |
 | Package         | `@openclaw/stencil-provider`           |
 | Auth env var    | `STENCIL_API_KEY` (`sk-omp-...`)       |
-| Onboarding flag | `--auth-choice stencil-api-key`        |
+| Browser sign-in | `--auth-choice stencil`                |
+| API key sign-in | `--auth-choice stencil-api-key`        |
 | Direct CLI flag | `--stencil-api-key <key>`              |
 | Base URL        | `https://cloud.stencil.so/v1`          |
 | Default model   | `stencil/deepseek/deepseek-v4.1-flash` |
@@ -28,13 +29,19 @@ provider plugin connects OpenClaw to it with a personal API key.
     openclaw plugins install @openclaw/stencil-provider
     ```
   </Step>
-  <Step title="Add your key">
+  <Step title="Connect your pass">
     In the Control UI, open **Settings > Model providers**, choose **omp pass**,
-    and paste your `sk-omp-...` key. From a terminal:
+    and approve the one-time code in your browser. From a terminal:
 
     ```bash
-    openclaw onboard --auth-choice stencil-api-key
+    openclaw onboard --auth-choice stencil
     ```
+
+    The code can be approved from any device, so this also works when OpenClaw
+    runs on a remote machine. Tokens refresh automatically.
+
+    To use an `sk-omp-...` key instead, choose the API key option or run
+    `openclaw onboard --auth-choice stencil-api-key`.
 
   </Step>
   <Step title="Pick a model">

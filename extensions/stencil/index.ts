@@ -1,3 +1,9 @@
+import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
+import {
+  buildOauthProviderAuthResult,
+  resolveOAuthApiKeyMarker,
+} from "openclaw/plugin-sdk/provider-auth";
+import { buildOpenAICompatibleLiveProviderCatalog } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { readProviderJsonObjectResponse } from "openclaw/plugin-sdk/provider-http";
 import { createProviderConnectionPresetAppliers } from "openclaw/plugin-sdk/provider-onboard";
@@ -19,6 +25,7 @@ import manifest from "./openclaw.plugin.json" with { type: "json" };
 const PROVIDER_ID = "stencil";
 const USAGE_URL = `${STENCIL_BASE_URL}/usage`;
 const USAGE_RESPONSE_MAX_BYTES = 64 * 1024;
+const loadOAuth = createLazyRuntimeModule(() => import("./oauth.js"));
 
 function readWindow(label: string, value: unknown) {
   if (!isRecord(value) || typeof value.usedFraction !== "number") {
@@ -57,10 +64,67 @@ export default defineSingleProviderPluginEntry({
         "Stencil may limit some models on a new pass to the omp CLI; OpenClaw shows those as unavailable.",
       ].join("\n"),
     },
+    extraAuth: [
+      {
+        id: "device-code",
+        label: "omp pass sign-in",
+        hint: "Approve OpenClaw in your browser",
+        kind: "device_code",
+        starterModel: STENCIL_DEFAULT_MODEL_REF,
+        wizard: {
+          choiceId: "stencil",
+          choiceLabel: "omp pass (browser sign-in)",
+          choiceHint: "Approve OpenClaw in your browser",
+          groupId: PROVIDER_ID,
+          groupLabel: "omp pass",
+          groupHint: "Browser sign-in or API key",
+        },
+        run: async (ctx) => {
+          const credentials = await (await loadOAuth()).loginStencilOAuth(ctx);
+          if (ctx.credentialOnly) {
+            return {
+              profiles: [
+                {
+                  profileId: `${PROVIDER_ID}:default`,
+                  credential: { type: "oauth", provider: PROVIDER_ID, ...credentials },
+                },
+              ],
+            };
+          }
+          return buildOauthProviderAuthResult({
+            providerId: PROVIDER_ID,
+            defaultModel: STENCIL_DEFAULT_MODEL_REF,
+            access: credentials.access,
+            refresh: credentials.refresh,
+            expires: credentials.expires,
+          });
+        },
+      },
+    ],
+    refreshOAuth: async (credential) =>
+      (await loadOAuth()).refreshStencilOAuthCredential(credential),
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildStencilProvider,
-      liveModelDiscovery: STENCIL_MODEL_DISCOVERY_OPTIONS,
+      order: "profile",
+      // The shared API-key catalog skips OAuth profiles, so resolve either here.
+      run: async (ctx) => {
+        const { apiKey, discoveryApiKey, profileId } = ctx.resolveProviderAuth(PROVIDER_ID, {
+          oauthMarker: resolveOAuthApiKeyMarker(PROVIDER_ID),
+        });
+        if (!apiKey) {
+          return null;
+        }
+        return await buildOpenAICompatibleLiveProviderCatalog({
+          providerId: PROVIDER_ID,
+          providerConfig: { ...buildStencilProvider(), apiKey },
+          apiKey,
+          discoveryApiKey,
+          profileId,
+          signal: ctx.signal,
+          discoveryMode: "strict",
+          modelDiscovery: STENCIL_MODEL_DISCOVERY_OPTIONS,
+        });
+      },
+      staticRun: async () => ({ provider: buildStencilProvider() }),
     },
     // A model the pass lists but does not let API keys use yet (for example
     // Claude in the first month of a pass) is unavailable, not an auth failure:
@@ -74,7 +138,9 @@ export default defineSingleProviderPluginEntry({
         /\bgrant_client_restricted\b/u.test(errorMessage))
         ? "model_not_found"
         : undefined,
-    resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.STENCIL_API_KEY]),
+    resolveUsageAuth: async (ctx) =>
+      (await ctx.resolveOAuthToken()) ??
+      (await resolveProviderUsageApiKeyAuth(ctx, [ctx.env.STENCIL_API_KEY])),
     fetchUsageSnapshot: async (ctx): Promise<ProviderUsageSnapshot> => {
       let response: Response;
       try {

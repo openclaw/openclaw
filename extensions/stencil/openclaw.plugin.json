@@ -23,6 +23,22 @@
   "providerAuthChoices": [
     {
       "provider": "stencil",
+      "method": "device-code",
+      "choiceId": "stencil",
+      "appGuidedAuth": "device-code",
+      "credentialOnly": true,
+      "channelLogin": {},
+      "choiceLabel": "omp pass (browser sign-in)",
+      "choiceHint": "Approve OpenClaw in your browser",
+      "groupId": "stencil",
+      "groupLabel": "omp pass",
+      "groupHint": "Browser sign-in or API key",
+      "onboardingScopes": [
+        "text-inference"
+      ]
+    },
+    {
+      "provider": "stencil",
       "method": "api-key",
       "choiceId": "stencil-api-key",
       "appGuidedSecret": true,
@@ -30,7 +46,7 @@
       "choiceHint": "Claude, GPT, Gemini and DeepSeek on one omp pass",
       "groupId": "stencil",
       "groupLabel": "omp pass",
-      "groupHint": "Claude, GPT, Gemini and DeepSeek on one omp pass",
+      "groupHint": "Browser sign-in or API key",
       "optionKey": "stencilApiKey",
       "cliFlag": "--stencil-api-key",
       "cliOption": "--stencil-api-key <key>",
@@ -50,6 +66,7 @@
       {
         "id": "stencil",
         "authMethods": [
+          "device-code",
           "api-key"
         ],
         "envVars": [
