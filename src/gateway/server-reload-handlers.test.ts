@@ -34,6 +34,7 @@ import {
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import {
+  attachRuntimeConfigWriteApplication,
   createRuntimeConfigWriteApplication,
   type RuntimeConfigWriteApplicationStatus,
 } from "../config/runtime-write-application.js";
@@ -4457,6 +4458,85 @@ describe("deferred channel reload lifecycle cancellation", () => {
       }
     },
   );
+
+  it("applies a deferred channel write and its queued retry once unrelated work drains", async () => {
+    const { clock, scheduler } = createConfigReloadTestClock();
+    const initialConfig = whatsappConfig();
+    const nextConfig = { ...initialConfig, channels: whatsappConfig(true).channels };
+    installWhatsAppReloadPlugin();
+    const writer = createDirectConfigWriteFixture(initialConfig);
+    const watcher = installWatcherMock();
+    const deferralStarted = createDeferred();
+    const logReload = createInfoWarnErrorLogger();
+    logReload.warn.mockImplementation((message: string) => {
+      if (message.includes("deferring until")) {
+        deferralStarted.resolve();
+      }
+    });
+    const startChannel = vi.fn(async () => new Map());
+    const reloader = startManagedGatewayConfigReloader({
+      scheduler,
+      initialConfig,
+      readSnapshot: writer.readSnapshot,
+      subscribeToWrites: writer.subscribeToWrites,
+      logReload,
+      startChannel,
+      stopChannel: vi.fn(async () => {}),
+    });
+    await reloader.ready;
+    const roots = ["blocker", "first", "retry"].map((name) =>
+      tryBeginGatewayRootWorkAdmission(`test:${name}`),
+    );
+    const [blocker, first, retry] = roots;
+    assert(blocker && first && retry, "Expected admitted gateway request roots");
+    const outcomes: Record<string, RuntimeConfigWriteApplicationStatus> = {};
+    const submit = (name: string, root: typeof first, revision: number) =>
+      root.run(async () => {
+        const application = createRuntimeConfigWriteApplication(
+          captureGatewayRootWorkAdmissionContinuationScope()?.run,
+        );
+        writer.ref.current!(
+          attachRuntimeConfigWriteApplication(
+            createConfigWriteNotification(nextConfig, "same-write", revision, "runtime", "source"),
+            application,
+          ),
+        );
+        void application.result.then((outcome) => {
+          outcomes[name] = outcome;
+          root.release();
+        });
+      });
+    let reloads: (void | Promise<void>)[] = [];
+    vi.useFakeTimers();
+    try {
+      await submit("first", first, 1);
+      reloads = [clock.wake()];
+      await deferralStarted.promise;
+      await submit("retry", retry, 2);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(outcomes).toEqual({});
+      expect(startChannel).not.toHaveBeenCalled();
+
+      blocker.release();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(reloader.getDeferredChannelReloads?.()).toEqual([]);
+      await reloads[0];
+      reloads.push(clock.wake());
+      await vi.advanceTimersByTimeAsync(1000);
+      await reloads[1];
+      expect(outcomes).toEqual({ first: "applied", retry: "applied" });
+      expect(startChannel).toHaveBeenCalledOnce();
+    } finally {
+      for (const root of roots) {
+        root?.release();
+      }
+      const stopping = reloader.stop();
+      await vi.advanceTimersByTimeAsync(500);
+      await stopping;
+      await Promise.all(reloads);
+      watcher.restore();
+    }
+  });
 
   it("finishes committed runtime work before settling its receipt", async () => {
     const initialConfig = whatsappConfig();

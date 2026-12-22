@@ -2230,6 +2230,7 @@ describe("startGatewayConfigReloader", () => {
       const releaseNext = createDeferred();
       const drainCounts: number[] = [];
       const drainHolders: string[][] = [];
+      let firstDrainHolders: string[] | undefined;
       const { clock, scheduler } = createConfigReloadTestClock();
       let persisted = snapshotOf(initial, "initial");
       let needsFirstRetry = retryActive;
@@ -2244,6 +2245,7 @@ describe("startGatewayConfigReloader", () => {
             }
             firstEntered.resolve();
             await releaseFirst.promise;
+            firstDrainHolders = getActiveGatewayRootWorkHolders({ excludeCurrent: true });
             if (boundary === "active-superseded") {
               throw new GatewayConfigReloadSupersededError();
             }
@@ -2370,6 +2372,9 @@ describe("startGatewayConfigReloader", () => {
           await expect(newer.result).resolves.toBe(outcome === "failed" ? "failed" : "applied");
         }
         expect(harness.onRestart).not.toHaveBeenCalled();
+        if (firstRun) {
+          expect(firstDrainHolders).toEqual(["unrelated-turn"]);
+        }
         expect(drainCounts).toEqual(outcome === "invalid" ? [] : [1]);
         expect(drainHolders).toEqual(outcome === "invalid" ? [] : [["unrelated-turn"]]);
         expect(getActiveGatewayRootWorkCount()).toBe(1);

@@ -31,6 +31,7 @@ import {
   runOutsidePluginLifecycleLease,
   withPluginLifecycleLeaseAsync,
 } from "../plugins/plugin-lifecycle-lease.js";
+import { createGatewayReloadWaiters } from "../process/gateway-work-admission.js";
 import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-lease-error.js";
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths } from "./config-diff.js";
@@ -151,6 +152,7 @@ export function startGatewayConfigReloader(
   const activeReloads = new Set<Promise<unknown>>();
   let pluginOperationTail: Promise<unknown> = Promise.resolve();
   let missingConfigRetries = 0;
+  const waiters = createGatewayReloadWaiters();
   let pendingInProcessConfig: GatewayConfigReloadCandidate | null = null;
   let activeConfigCandidate: GatewayConfigReloadCandidate | null = null;
   let retryCandidate: GatewayConfigReloadCandidate | null = null;
@@ -656,12 +658,17 @@ export function startGatewayConfigReloader(
     return completeApplication(runtime);
   };
 
+  const runWithWaitingWriters = <T>(
+    run: () => Promise<T>,
+    candidate?: GatewayConfigReloadCandidate | null,
+  ) => waiters.run(() => runWithCandidateWaitingRoots(run, candidate));
+
   const runAcceptedTransaction = async (
     run: () => Promise<void>,
     candidate?: GatewayConfigReloadCandidate,
   ) => {
     const runTransaction = opts.runTransaction;
-    const transaction = () => runWithCandidateWaitingRoots(run, candidate);
+    const transaction = () => runWithWaitingWriters(run, candidate);
     await runOutsideSetupCredentialAccess(() =>
       runTransaction ? runTransaction(transaction) : transaction(),
     );
@@ -1078,7 +1085,7 @@ export function startGatewayConfigReloader(
         }
         retryCandidate = null;
         activeConfigCandidate = candidate;
-        const applied = await runWithCandidateWaitingRoots(
+        const applied = await runWithWaitingWriters(
           () =>
             applySnapshot(snapshot, candidate, epoch, {
               pluginLifecycle: {
@@ -1186,7 +1193,11 @@ export function startGatewayConfigReloader(
         schedule(activeConfigCandidate ? 0 : undefined);
         return;
       }
-      const application = getRuntimeConfigWriteApplication(event)?.claim();
+      const receipt = getRuntimeConfigWriteApplication(event);
+      const application = receipt?.claim();
+      if (receipt && application?.runTransaction) {
+        waiters.track(receipt.result);
+      }
       const pendingRestartIntent = [
         pendingInProcessConfig,
         activeConfigCandidate,
