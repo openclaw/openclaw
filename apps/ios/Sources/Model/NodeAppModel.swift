@@ -473,6 +473,17 @@ final class NodeAppModel {
 
     private(set) var isDesktopObserveAvailable: Bool = false
 
+    let pluginPages = IOSPluginPages()
+
+    var pluginPageScope: IOSPluginPages.Scope? {
+        guard self.isOperatorGatewayConnected, self.hasOperatorAdminScope,
+              !self.isAppleReviewDemoModeEnabled, !self.isScreenshotFixtureModeEnabled,
+              let gateway = self.chatTranscriptCacheGatewayID.flatMap(GatewayStableIdentifier.storageComponent),
+              let profile = self.sidebarProfileID.flatMap(GatewayStableIdentifier.storageComponent)
+        else { return nil }
+        return .init(gateway: gateway, profile: profile, generation: self.operatorAuthorityGeneration)
+    }
+
     /// Privileged requests must notice authority loss even if UI observation coalesces a reconnect.
     private(set) var operatorAuthorityGeneration: UInt64 = 0
 
@@ -2355,7 +2366,8 @@ final class NodeAppModel {
         // Keep chat/agent bursts off its MainActor loop and out of its buffer.
         await gateway.makeServerEventSubscription(bufferingNewest: 200, matching: { frame in
             switch frame.event {
-            case "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
+            case "plugins.controlUi.changed", "plugins.changed",
+                 "ui.command", "config.changed", "users.prefs.changed", "voicewake.changed",
                  "exec.approval.requested", "plugin.approval.requested", "openclaw.approval.requested",
                  "exec.approval.resolved", "plugin.approval.resolved", "openclaw.approval.resolved": true
             default: false
@@ -2412,7 +2424,12 @@ final class NodeAppModel {
         expectedOperatorRoute: GatewayNodeSessionRoute? = nil,
         shouldContinue: @escaping @MainActor @Sendable () -> Bool = { true }) async
     {
-        guard shouldContinue(), let payload = evt.payload else { return }
+        guard shouldContinue() else { return }
+        if evt.event == "plugins.controlUi.changed" || evt.event == "plugins.changed" {
+            self.pluginPages.invalidate()
+            return
+        }
+        guard let payload = evt.payload else { return }
         switch evt.event {
         case "ui.command":
             await self.handleDesktopCommand(

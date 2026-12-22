@@ -1275,3 +1275,47 @@ it.each(["config publication", "grant renewal"] as const)(
     );
   },
 );
+
+it("publishes only registered plugin destinations to an opted-in iOS document", async () => {
+  const postMessage = vi.fn().mockResolvedValue(true);
+  vi.stubGlobal("webkit", { messageHandlers: { openclawDeviceSettings: { postMessage } } });
+  let installed = true;
+  const context = connectedContext(
+    clientFor(async (method) =>
+      method === "plugins.controlUi.list" ? catalog(installed ? [pluginDescriptor()] : []) : {},
+    ),
+  );
+  Object.assign(context, { basePath: "" });
+  initializeWith((host) => {
+    host.ui.registerPage(view("page"));
+    host.ui.registerNavigation(navigation());
+    host.ui.registerNavigation({
+      id: "detail",
+      label: "Details",
+      page: { id: "page", params: { q: "&id=evil" } },
+    });
+    host.ui.registerNavigation({ id: "missing", label: "Missing", page: { id: "absent" } });
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(3));
+  expect(postMessage).not.toHaveBeenCalled();
+  vi.stubGlobal("openclawIOSPluginPages", true);
+  await runtime.refresh();
+  expect(postMessage).toHaveBeenLastCalledWith({
+    kind: "pluginPages",
+    pages: [
+      {
+        pluginId: "review",
+        navigationId: "detail",
+        pageId: "page",
+        label: "Details",
+        params: { q: "&id=evil" },
+      },
+      { pluginId: "review", navigationId: "page", pageId: "page", label: "Page", params: {} },
+    ],
+  });
+  installed = false;
+  await runtime.refresh();
+  expect(postMessage).toHaveBeenLastCalledWith({ kind: "pluginPages", pages: [] });
+});

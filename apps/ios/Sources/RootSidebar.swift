@@ -328,6 +328,10 @@ struct RootSidebar: View {
             ForEach(self.pinnedPages) { destination in
                 self.destinationButton(destination)
             }
+            if let scope = self.appModel.pluginPageScope {
+                SidebarPluginPages(scope: scope, pinnedOnly: true)
+                    .id(scope)
+            }
             self.morePagesButton
         }
     }
@@ -850,6 +854,10 @@ struct RootSidebarPagesEditor: View {
                 self.pageRow(destination)
                     .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
             }
+            if let scope = self.appModel.pluginPageScope {
+                SidebarPluginPages(scope: scope, pinnedOnly: false)
+                    .id(scope)
+            }
         }
         .listStyle(.insetGrouped)
         .contentMargins(.top, 4, for: .scrollContent)
@@ -868,25 +876,38 @@ struct RootSidebarPagesEditor: View {
     }
 
     private func pageRow(_ destination: RootTabs.SidebarDestination) -> some View {
-        let isPinned = self.pinnedPages.contains(destination)
-        return HStack(spacing: 10) {
-            Button {
-                self.onSelect(destination)
-            } label: {
+        SidebarPageRow(
+            title: destination.sidebarTitle,
+            icon: RootSidebarIcon.symbolName(for: destination),
+            isPinned: self.pinnedPages.contains(destination),
+            select: { self.onSelect(destination) },
+            toggle: { self.togglePinnedPage(destination) })
+    }
+}
+
+private struct SidebarPageRow: View {
+    let title: String
+    let icon: String
+    let isPinned: Bool
+    let select: () -> Void
+    let toggle: () -> Void
+
+    var body: some View {
+        let isPinned = self.isPinned
+        HStack(spacing: 10) {
+            Button(action: self.select) {
                 Label {
-                    Text(destination.sidebarTitle)
+                    Text(self.title)
                         .font(SettingsType.label)
                 } icon: {
-                    NativeSettingsRowIcon(systemName: RootSidebarIcon.symbolName(for: destination))
+                    NativeSettingsRowIcon(systemName: self.icon)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Button {
-                self.togglePinnedPage(destination)
-            } label: {
+            Button(action: self.toggle) {
                 Image(systemName: isPinned ? "pin.fill" : "pin")
                     .font(SettingsType.label)
                     .foregroundStyle(isPinned ? OpenClawSidebarPalette.text : OpenClawSidebarPalette.muted)
@@ -894,7 +915,7 @@ struct RootSidebarPagesEditor: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(destination.sidebarTitle)
+            .accessibilityLabel(self.title)
             .accessibilityValue(
                 isPinned
                     ? String(localized: "Pinned")
@@ -944,6 +965,84 @@ struct RootSidebarIcon: View {
         switch destination {
         case .files: "folder"
         default: destination.systemImage
+        }
+    }
+}
+
+private struct SidebarPluginPages: View {
+    @Environment(NodeAppModel.self) private var appModel
+    @AppStorage private var storedPins: Data
+    @State private var selected: IOSPluginPage?
+    let scope: IOSPluginPages.Scope
+    let pinnedOnly: Bool
+    @State private var discovering = false
+
+    init(scope: IOSPluginPages.Scope, pinnedOnly: Bool) {
+        self.scope = scope
+        self.pinnedOnly = pinnedOnly
+        self._storedPins = AppStorage(wrappedValue: Data(), scope.storageKey)
+    }
+
+    var body: some View {
+        let catalog = self.appModel.pluginPages
+        let pages = catalog.snapshot(for: self.scope)
+        let pins = IOSPluginPages.pins(from: self.storedPins)
+        let rows = self.pinnedOnly ? pins.compactMap { id in pages?.first { $0.id == id } } : pages ?? []
+        if self.discovering || (pages == nil && (!self.pinnedOnly || !pins.isEmpty)) {
+            let title = String(localized: "Load plugin pages")
+            Button {
+                self.discovering = true
+            } label: {
+                Label(title, systemImage: "puzzlepiece.extension")
+                    .font(OpenClawType.subheadMedium)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .sheet(isPresented: self.$discovering) {
+                DashboardPageScreen(path: "/plugins", title: title, onClose: { self.discovering = false })
+            }
+            .onChange(of: pages) { _, updated in
+                if updated?.isEmpty == false { self.discovering = false }
+            }
+        }
+        ForEach(rows) { page in
+            let title = "\(page.label) · \(page.id.plugin)"
+            if self.pinnedOnly {
+                Button {
+                    self.selected = page
+                } label: {
+                    HStack(spacing: 10) {
+                        RootSidebarIcon(systemName: "puzzlepiece.extension")
+                        Text(title).font(OpenClawType.subheadMedium).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            } else {
+                SidebarPageRow(
+                    title: title,
+                    icon: "puzzlepiece.extension",
+                    isPinned: pins.contains(page.id),
+                    select: { self.selected = page },
+                    toggle: { self.storedPins = IOSPluginPages.toggling(page.id, in: self.storedPins) })
+                    .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 8))
+            }
+        }
+        .sheet(item: self.$selected) { page in
+            if self.appModel.pluginPageScope == self.scope, catalog.snapshot(for: self.scope)?.contains(page) == true {
+                DashboardPageScreen(
+                    path: "/plugin",
+                    title: page.label,
+                    queryItems: page.queryItems,
+                    onClose: { self.selected = nil })
+            }
+        }
+        .onChange(of: pages) { _, updated in
+            if let selected, updated?.contains(selected) != true { self.selected = nil }
         }
     }
 }

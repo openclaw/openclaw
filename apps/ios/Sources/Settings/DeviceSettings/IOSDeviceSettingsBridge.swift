@@ -14,6 +14,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     private let appearanceModel: AppAppearanceModel
     private let gatewayController: GatewayConnectionController
     private let openPanel: (DeviceSettingsPanel) -> Void
+    private var pluginScope: IOSPluginPages.Scope?
     private let onStatusRequest: (() -> Void)?
     private let producer: IOSDeviceSettingsSnapshotProducer
     private let permissions = IOSDeviceSettingsPermissions()
@@ -51,6 +52,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
     func attach(to webView: WKWebView, updateUserScripts: @escaping (String?) -> Void) {
         self.detach()
         self.webView = webView
+        self.pluginScope = self.appModel.pluginPageScope
         self.connection = self.appModel.activeGatewayConnectConfig
         self.observedAuthorityGeneration = self.appModel.operatorAuthorityGeneration
         self.gatewayURL = AuthenticatedControlUI.pageURL(config: self.connection, path: "", queryItems: [])
@@ -141,7 +143,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
             locationServicesEnabled: self.locationServicesEnabled,
             eventKitStatus: self.eventKitStatus).javaScript())
         else { return nil }
-        return Self.originGatedScript(body, url: url)
+        return Self.originGatedScript("window.openclawIOSPluginPages = true; " + body, url: url)
     }
 
     static func originGatedScript(_ script: String, url: URL) -> String? {
@@ -183,8 +185,7 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
                   webViewURL: self.webView?.url,
                   gatewayURL: self.gatewayURL,
                   isMainFrame: message.frameInfo.isMainFrame,
-                  isHostingWebView: message.webView === self.webView),
-              let request = DeviceSettingsRequest(body: message.body)
+                  isHostingWebView: message.webView === self.webView)
         else {
             replyHandler(nil, "Invalid device settings request.")
             return
@@ -194,6 +195,21 @@ final class IOSDeviceSettingsBridge: NSObject, WKScriptMessageHandlerWithReply {
         let reply = IOSDeviceSettingsReply(replyHandler)
         guard self.isCurrent(sourceID) else {
             reply.retire()
+            return
+        }
+        if let body = message.body as? [String: Any], body["kind"] as? String == "pluginPages" {
+            guard let scope = self.pluginScope, scope == self.appModel.pluginPageScope,
+                  let pages = IOSPluginPage.decode(body["pages"])
+            else {
+                reply.retire()
+                return
+            }
+            self.appModel.pluginPages.publish(pages, for: scope)
+            reply.finish(true)
+            return
+        }
+        guard let request = DeviceSettingsRequest(body: message.body) else {
+            reply.finish(error: "Invalid device settings request.")
             return
         }
         if request == .status { self.onStatusRequest?() }

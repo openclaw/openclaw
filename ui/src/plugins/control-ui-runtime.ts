@@ -40,6 +40,7 @@ import type {
   ControlUiRegistration,
   LoadedSettingsView,
 } from "./control-ui-capability.ts";
+import { publishNativePluginPages } from "./native-plugin-pages.ts";
 
 export type ControlUiPluginOwner = {
   descriptor: PluginControlUiModule;
@@ -235,6 +236,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       }
     };
     this.stops.push(
+      this.subscribe(() => publishNativePluginPages(this)),
       context.config.subscribe(preload),
       context.gateway.subscribe(() => this.syncConnection()),
       context.gateway.subscribeEvents((event) => {

@@ -1042,6 +1042,7 @@
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4e46dbbbbaa9aca9","source":"Connection"},
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4bf601437e1a98c2","source":"Couldn’t fork “%@”."},
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.033846715e2db751","source":"Edit Pages"},
+    {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.fd4a2034c44c9c4b","source":"Load plugin pages"},
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.348fd05d405dfcb4","source":"Loading sessions"},
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.adabd6e1f8b36bda","source":"Main chat"},
     {"path":"apps/ios/Sources/RootSidebar.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.9c34a36565196b06","source":"More"},
