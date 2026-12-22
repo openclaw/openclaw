@@ -58,7 +58,9 @@ export async function withPreparedSetupCredentialAccess(
       if (
         !result.ok &&
         result.status === "auth" &&
-        isRejectedApiKeyMessage(result.error.replace(/x-api-key/gi, "API key"))
+        isRejectedApiKeyMessage(
+          result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
+        )
       ) {
         await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
       }

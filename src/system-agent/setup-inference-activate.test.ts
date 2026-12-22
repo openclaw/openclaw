@@ -746,7 +746,9 @@ describe("setup activation credentials and configuration", () => {
     await saveProfile(setup, originalProfileId, configured, originalCredential);
     const before = `${JSON.stringify(configured)}\n`;
     await writeConfig(setup, before);
-    setup.run.mockRejectedValueOnce(new Error("401 invalid_api_key: replacement rejected"));
+    setup.run.mockRejectedValueOnce(
+      new Error('401 {"error":{"message":"The API key you provided is invalid."}}'),
+    );
 
     const result = await setup.activate();
 

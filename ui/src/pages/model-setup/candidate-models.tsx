@@ -16,8 +16,9 @@ function candidateStatus(candidate: Candidate): string {
   if (candidate.modelTarget === "utility") {
     return t("modelSetup.utility.role");
   }
+  const saved = candidate.kind.startsWith("saved-auth:");
   const status =
-    candidate.kind.startsWith("saved-auth:") && candidate.credentials !== false
+    saved && candidate.credentials !== false
       ? "detected"
       : candidate.recommended
         ? "recommended"
