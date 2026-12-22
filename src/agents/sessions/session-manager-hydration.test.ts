@@ -365,11 +365,31 @@ it("pairs current-turn entries with the complete hydrated version and captured p
     await expect(reader.readCurrentTurnEntry(request)).rejects.toThrow(
       "changed before replay admission",
     );
+    const afterAppend = await reader.readCurrentTurnEntry({ ...request, allowLaterAppends: true });
+    expect(afterAppend.anchor).toEqual(current.anchor);
+    expect(afterAppend.event).toEqual(source.getEntry(entryId));
+    expect(afterAppend.event).not.toEqual(source.getEntry(laterEntryId));
+    for (const invalid of [
+      { ...request, entryId: laterEntryId },
+      { ...request, version: { ...snapshot.version, generation: "other-generation" } },
+      { ...request, version: { ...afterAppend.version, updatedAt: -1 } },
+    ]) {
+      await expect(
+        reader.readCurrentTurnEntry({ ...invalid, allowLaterAppends: true }),
+      ).rejects.toThrow("changed before replay admission");
+    }
     const fencedReader = runWithSessionTranscriptReadFence(
       { ...current.anchor, logicalTurnId: "current-turn-prefix", role: "user" },
       () => prepareSessionTranscriptHydration(target, { maxBytes: 4096, maxEvents: 5 }),
     );
     const { snapshot: fencedSnapshot } = await fencedReader.read();
+    await expect(
+      fencedReader.readCurrentTurnEntry({
+        ...request,
+        entryId: beforeEntryId,
+        allowLaterAppends: true,
+      }),
+    ).rejects.toThrow("changed before replay admission");
     expect(fencedSnapshot.events).toContainEqual(source.getEntry(beforeEntryId));
     expect(fencedSnapshot.events).not.toContainEqual(source.getEntry(entryId));
     const fencedRequest = { ...request, version: fencedSnapshot.version };

@@ -28,11 +28,24 @@ export function readSessionTranscriptCurrentTurnEntry(
       const { database, resolved } = projection;
       const fence = resolveSqliteSessionTranscriptReadFence({ database, ...resolved });
       const version = projection.version;
-      if (
-        version.generation !== options.version.generation ||
-        version.rawSeq !== options.version.rawSeq ||
-        version.updatedAt !== options.version.updatedAt
-      ) {
+      const unchanged =
+        version.generation === options.version.generation &&
+        version.rawSeq === options.version.rawSeq &&
+        version.updatedAt === options.version.updatedAt;
+      const identity =
+        options.includeEntry && (unchanged || options.allowLaterAppends)
+          ? readActiveTranscriptEntryIdentityInSnapshot(projection, options.entryId)
+          : undefined;
+      const appendedOnly =
+        options.allowLaterAppends === true &&
+        !fence &&
+        options.version.generation === version.generation &&
+        options.version.rawSeq !== null &&
+        version.rawSeq !== null &&
+        version.rawSeq > options.version.rawSeq &&
+        identity !== undefined &&
+        identity.seq <= options.version.rawSeq;
+      if (!unchanged && !appendedOnly) {
         throw new SessionWorkStartChangedError(
           "Persisted user turn changed before replay admission. Retry the turn.",
         );
@@ -41,9 +54,6 @@ export function readSessionTranscriptCurrentTurnEntry(
       if (fence && anchor && anchor.rawSeq >= fence.beforeRawSeq) {
         return { kind: "current-turn-entry", version };
       }
-      const identity = options.includeEntry
-        ? readActiveTranscriptEntryIdentityInSnapshot(projection, options.entryId)
-        : undefined;
       const event =
         identity && (!fence || identity.seq < fence.beforeRawSeq)
           ? readTranscriptEventAtSeqInTransaction(database, resolved.sessionId, identity.seq)?.event

@@ -223,7 +223,7 @@ function sessionConversationFacts(entry: SessionEntry | undefined) {
  * The session's last system prompt checkpoint on this model and history. The model view keeps
  * only checkpoint navigation, so the entry is hydrated from the transcript.
  */
-async function readSessionForkPin(
+export async function readSessionForkPin(
   manager: SessionManager,
   scope: TranscriptEntryAnchor,
   model: { provider: string; model: string },
@@ -242,6 +242,7 @@ async function readSessionForkPin(
     entryId: entries[index]!.id,
     version,
     includeEntry: true,
+    allowLaterAppends: true,
   });
   reader.assertCurrent();
   const data = isIndexedSessionEntry(event) && event.type === "custom" ? event.data : undefined;
