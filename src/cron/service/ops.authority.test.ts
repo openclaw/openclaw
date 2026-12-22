@@ -32,7 +32,7 @@ function requireDeclarativeAddResult(result: CronAddResult) {
 
 describe("scheduled tool policy provenance", () => {
   it.each(["agentTurn", "script"] as const)(
-    "retains a %s continuation source privately until an executable edit retires it",
+    "retains a %s continuation source and refuses executable edits without its requester",
     async (kind) => {
       const { storePath } = await makeStorePath();
       const state = createOkIsolatedCronState({ storePath, now: Date.now() });
@@ -101,15 +101,13 @@ describe("scheduled tool policy provenance", () => {
       expect(toPublicCronJob(created)).not.toHaveProperty("operatorSource");
       const display = await update(state, created.id, { description: "Readable description" });
       expect(display.operatorSource).toEqual(created.operatorSource);
-      const edited = await update(state, created.id, {
-        payload: { kind: "agentTurn", message: "A different task" },
-      });
-      expect(edited.operatorSource).toBeUndefined();
-      const reverted = await update(state, created.id, {
-        payload: { kind: "agentTurn", message: jobInput.payload.message },
-      });
-      expect(reverted.operatorSource).toBeUndefined();
-      expect((await loadCronStore(storePath)).jobs[0]?.operatorSource).toBeUndefined();
+      const before = await loadCronStore(storePath);
+      await expect(
+        update(state, created.id, {
+          payload: { kind: "agentTurn", message: "A different task" },
+        }),
+      ).rejects.toThrow("original requester");
+      expect(await loadCronStore(storePath)).toEqual(before);
     },
   );
   it("guards scratch and removal at their locked mutation owners", async () => {
