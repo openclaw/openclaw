@@ -46,6 +46,7 @@ import {
 } from "../infra/update-run-reader.js";
 import type { UpdateRunRecord } from "../infra/update-run-record.js";
 import { readUpdateRunStatusWithOwedSteps } from "../infra/update-run-status.js";
+import { updateRunWarningMessages } from "../infra/update-run-step.js";
 import { recordUpdateRestartFence, settleTrialHistory } from "../infra/update-run-trial.js";
 import * as writes from "../infra/update-run-write.async.js";
 import { hashStableJson } from "../plugins/installed-plugin-index-hash.js";
@@ -66,6 +67,7 @@ import {
 } from "../test-utils/gateway-scheduler-clock.js";
 import { VERSION } from "../version.js";
 import { announceReady } from "./gateway-trial.js";
+import { cleanUpReleases } from "./release-cleanup.js";
 import * as trialStore from "./store.js";
 import {
   allocateStaging,
@@ -1398,7 +1400,7 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     },
     prefix,
   );
-  await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
+  const finished = await writes.finishUpdateRunAsync(run.runId, { status: "succeeded" });
   const past = new Date(Date.now() - 2 * PACKAGE_RELEASE_MIN_AGE_MS);
   for (const release of [obsolete, blocked, previous, selected]) {
     await fs.utimes(path.dirname(release), past, past);
@@ -1415,11 +1417,26 @@ it("collects obsolete paths after ready but keeps same-version selected and tria
     { timeout: 10_000 },
   );
   expect(await fs.realpath(path.join(prefix, "openclaw"))).toBe(selected);
-  await vi.waitFor(() =>
-    expect(maintenanceWarning).toHaveBeenCalledWith(
-      expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
-    ),
+  await vi.waitFor(async () => {
+    const { lastRun } = await getUpdateRunStatusAsync();
+    expect(lastRun).toMatchObject({
+      runId: run.runId,
+      status: "succeeded",
+      finishedAtMs: finished.finishedAtMs,
+    });
+    expect(updateRunWarningMessages(lastRun?.steps ?? [])).toEqual([
+      expect.stringContaining("remove an old version"),
+    ]);
+  });
+  expect(maintenanceWarning).toHaveBeenCalledWith(
+    expect.stringContaining(`Could not remove release ${path.dirname(blocked)}`),
   );
+  await cleanUpReleases(prefix, run.runId);
+  const repeated = await getUpdateRunAsync(run.runId);
+  expect(repeated?.finishedAtMs).toBe(finished.finishedAtMs);
+  expect(updateRunWarningMessages(repeated?.steps ?? [])).toEqual([
+    expect.stringContaining("remove an old version"),
+  ]);
   for (const kept of [previous, selected]) {
     expect(await fs.readFile(path.join(kept, "package.json"), "utf8")).toBe(manifest);
   }
