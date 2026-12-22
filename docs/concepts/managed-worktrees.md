@@ -253,13 +253,13 @@ Session rows store `worktree: { id, branch, repoRoot }`.
 
 ### Reset, archive, and delete
 
-| Action                          | Worktree                                                                                                                                                                                         |
-| ------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/new`, `/reset`, or idle reset | Kept.                                                                                                                                                                                            |
-| Plain **New Chat**              | The old one is left to cleanup.                                                                                                                                                                  |
-| Archive                         | Snapshotted and removed in the background.                                                                                                                                                       |
-| Unarchive                       | Branch and saved changes restored, or a retry prompt while cleanup runs. A message reopens an archived session only if its workspace still exists. After the 30-day retention, start a new task. |
-| Delete                          | Snapshotted and removed, even with unpushed work. If it cannot be removed, `worktreePreserved` gives the reason.                                                                                 |
+| Action                          | Worktree                                                                                                                                                                                                               |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/new`, `/reset`, or idle reset | Kept.                                                                                                                                                                                                                  |
+| Plain **New Chat**              | The old one is left to cleanup.                                                                                                                                                                                        |
+| Archive                         | Snapshotted and removed in the background.                                                                                                                                                                             |
+| Unarchive                       | Branch and saved changes restored, or a retry prompt while cleanup runs. A message also reopens the session, and [restores its workspace](#restore-a-removed-workspace). After the 30-day retention, start a new task. |
+| Delete                          | Snapshotted and removed, even with unpushed work. If it cannot be removed, `worktreePreserved` gives the reason.                                                                                                       |
 
 `sessions.delete` with `archivedOnly: true` returns before cleanup; check `runEndCleanup` in `worktrees.list`.
 
