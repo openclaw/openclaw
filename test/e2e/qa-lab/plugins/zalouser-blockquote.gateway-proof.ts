@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { listAgentIds } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { stripInboundMetadata } from "openclaw/plugin-sdk/qa-runtime";
 import { buildAgentMainSessionKey } from "openclaw/plugin-sdk/routing";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
@@ -669,6 +670,7 @@ async function sample(
       report.stageStartedAt = performance.now();
       fixture = await startZalouserFixture({
         upstreamBaseUrl: mock.baseUrl,
+        normalizePrompt: stripInboundMetadata,
         deadlineMs: activeDeadline,
       });
       report.fixtureOrigin = fixture.baseUrl;

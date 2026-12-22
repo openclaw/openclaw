@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { stripInboundMetadata } from "openclaw/plugin-sdk/qa-runtime";
 import { afterEach, describe, expect, it } from "vitest";
 import { startQaMockOpenAiServer } from "../../../../extensions/qa-lab/api.js";
 import { readCompletedModelText, startZalouserFixture } from "./zalouser-sdk.fixture.mjs";
@@ -27,28 +28,45 @@ async function startFixture() {
     finalOnlyMarkerPauseMs: 1,
   });
   cleanups.push(() => server.stop());
-  const fixture = await startZalouserFixture({ upstreamBaseUrl: server.baseUrl, deadlineMs });
+  const fixture = await startZalouserFixture({
+    upstreamBaseUrl: server.baseUrl,
+    deadlineMs,
+    normalizePrompt: stripInboundMetadata,
+  });
   cleanups.push(() => fixture.stop());
   return { fixture, deadlineMs, signal };
 }
 
+function wrappedPrompt(prompt: string) {
+  return (
+    '[Tue 2026-12-22 21:09 UTC] Conversation info: ⟦openclaw:ctx⟧\n```json\n{"sender":{"id":"gateway-owner"}}\n```\n\n' +
+    prompt
+  );
+}
+
 describe("Zalo proof model response observation", () => {
   it.each([
-    { prompt: "Reply exactly: **🦊x**", text: "**🦊x**", deltas: false },
+    { prompt: "Reply exactly: **🦊x**", text: "**🦊x**", deltas: false, wrapped: false },
     {
       prompt: "Final-only marker streaming QA check. Reply exactly: QA-SDK-FINAL",
       text: "QA-SDK-FINAL",
       deltas: true,
+      wrapped: false,
     },
+    { prompt: "Reply exactly: **🦊x**", text: "**🦊x**", deltas: false, wrapped: true },
   ])(
-    "observes the public producer final text for $prompt",
-    async ({ prompt, text, deltas }) => {
+    "observes the public producer final text for $prompt (wrapped=$wrapped)",
+    async ({ prompt, text, deltas, wrapped }) => {
       const { fixture, deadlineMs, signal } = await startFixture();
       fixture.armModel(prompt, text);
       const response = await fetch(fixture.providerBaseUrl + "/v1/responses", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: "qa-model", input: prompt, stream: true }),
+        body: JSON.stringify({
+          model: "qa-model",
+          input: wrapped ? wrappedPrompt(prompt) : prompt,
+          stream: true,
+        }),
         signal,
       });
       expect(response.status).toBe(200);
@@ -80,6 +98,28 @@ describe("Zalo proof model response observation", () => {
     await expect(
       fixture.waitFor((entry) => entry.kind === "model", deadlineMs, signal),
     ).rejects.toThrow("returned model bytes changed");
+    expect(fixture.records.some((entry) => entry.kind === "model")).toBe(false);
+  }, 15_000);
+
+  it("rejects changed authored text even when the wrapped request returns the expected reply", async () => {
+    const { fixture, deadlineMs, signal } = await startFixture();
+    const prompt = "Proof sample expected-readiness. Reply exactly `**🦊x**`.";
+    fixture.armModel(prompt, "**🦊x**");
+    const response = await fetch(fixture.providerBaseUrl + "/v1/responses", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "qa-model",
+        input: wrappedPrompt("Proof sample altered-readiness. Reply exactly `**🦊x**`."),
+        stream: true,
+      }),
+      signal,
+    });
+    const stream = await response.text();
+    expect(readCompletedModelText(stream)).toBe("**🦊x**");
+    await expect(
+      fixture.waitFor((entry) => entry.kind === "model", deadlineMs, signal),
+    ).rejects.toThrow("model request prompt correlation changed");
     expect(fixture.records.some((entry) => entry.kind === "model")).toBe(false);
   }, 15_000);
 });

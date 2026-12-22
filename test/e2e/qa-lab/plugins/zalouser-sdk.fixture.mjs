@@ -98,7 +98,7 @@ export function runtimeFiles(root) {
   return files;
 }
 
-/** @param {{upstreamBaseUrl:string, deadlineMs:number}} options */
+/** @param {{upstreamBaseUrl:string, deadlineMs:number, normalizePrompt:(text:string)=>string}} options */
 export async function startZalouserFixture(options) {
   const upstream = new URL(options.upstreamBaseUrl);
   assert(upstream.protocol === "http:" && upstream.hostname === "127.0.0.1");
@@ -193,7 +193,16 @@ export async function startZalouserFixture(options) {
         assert(debug.ok);
         const snapshot = object(await debug.json());
         assert.equal(snapshot.raw, raw.toString("utf8"), "model request correlation changed");
-        assert.equal(snapshot.prompt, expected.prompt);
+        const observedPrompt = snapshot.prompt;
+        if (typeof observedPrompt !== "string") {
+          throw new TypeError("model request prompt must be a string");
+        }
+        // Correlate authored text separately from the exact request bytes above.
+        assert.equal(
+          options.normalizePrompt(observedPrompt),
+          expected.prompt,
+          "model request prompt correlation changed",
+        );
         assert.equal(snapshot.outcome, "success");
         assert(!snapshot.plannedToolCallId, "unexpected tool continuation");
         record("model", {
