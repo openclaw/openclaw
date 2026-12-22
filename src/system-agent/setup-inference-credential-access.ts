@@ -24,10 +24,6 @@ import type {
 } from "../agents/auth-profiles/types.js";
 import { recordSetupKeyCheck } from "../agents/auth-profiles/usage.js";
 import { isRejectedApiKeyMessage } from "../agents/failover/message-patterns.js";
-import {
-  findConfiguredProviderModel,
-  resolveMergedModelProviderConfig,
-} from "../config/model-provider-config.js";
 import { parseSecretRef } from "../config/types.secrets.js";
 import { isMissingSecretRefResolutionError } from "../secrets/resolve-errors.js";
 import { renderClassifiedAssistantRequestFailureCopy } from "../shared/provider-run-failure-presentation.js";
@@ -43,21 +39,6 @@ import {
 const rejectedKeyMessages = ["api_key_rejected", "api_key_expired"].map((code) =>
   renderClassifiedAssistantRequestFailureCopy({ code }),
 );
-
-function hasSetupAuthOverride(staged: StagedCandidate): boolean {
-  const { provider, model } = parseInferenceRef(staged.modelRef);
-  const config = resolveMergedModelProviderConfig(staged.config, provider);
-  const auth = config?.request?.auth;
-  if (auth && auth.mode !== "provider-default") {
-    return true;
-  }
-  const selected = findConfiguredProviderModel(config, provider, model);
-  return [config?.headers, config?.request?.headers, selected?.headers].some((headers) =>
-    Object.keys(headers ?? {}).some((name) =>
-      /^(?:authorization|x-api-key|api-key)$/i.test(name.trim()),
-    ),
-  );
-}
 
 export type SetupCredentialActivationReceipt = {
   rollback: () => Promise<void>;
@@ -90,8 +71,15 @@ export async function withPreparedSetupCredentialAccess(
           isRejectedApiKeyMessage(
             result.error.replace(/\b(?:x-api-key|api key you provided)\b/gi, "API key"),
           ));
-      if (rejected && !hasSetupAuthOverride(staged)) {
-        await recordSetupKeyCheck({ store, profileId, agentDir: ctx.agentDir, rejected: true });
+      if (rejected) {
+        await recordSetupKeyCheck({
+          store,
+          profileId,
+          agentDir: ctx.agentDir,
+          config: staged.config,
+          model: parseInferenceRef(staged.modelRef),
+          rejected: true,
+        });
       }
       return result;
     };

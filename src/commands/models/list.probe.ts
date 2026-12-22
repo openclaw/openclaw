@@ -109,7 +109,7 @@ type AuthProbeTarget = Pick<
 > & {
   model?: { provider: string; model: string } | null;
   recovery?: RunIsolatedCompletionParams["accountProbe"];
-  onVerified?: () => Promise<void>;
+  onVerified?: () => Promise<boolean>;
   boundValue?: string;
   useRuntimeAuth?: boolean;
 };
@@ -513,7 +513,14 @@ export async function buildProbeTargets(params: {
       }
       if (profileModel && rejectedSetupModel) {
         target.onVerified = () =>
-          recordSetupKeyCheck({ store, profileId, agentDir, rejected: false });
+          recordSetupKeyCheck({
+            store,
+            profileId,
+            agentDir,
+            config: cfg,
+            model: profileModel,
+            rejected: false,
+          });
       }
       if (selectedProfileApi && profileModel) {
         if (
@@ -828,7 +835,9 @@ export async function runAuthProbes(
                 return buildResult("format", "The provider returned no visible text.");
               }
               if (target.onVerified) {
-                await target.onVerified();
+                if (!(await target.onVerified())) {
+                  return buildResult("unknown");
+                }
                 params.onSetupKeyRecovered?.();
               }
               return buildResult("ok");

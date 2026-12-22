@@ -6,6 +6,10 @@ import {
 } from "@openclaw/normalization-core/number-coercion";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { omitNullRequestHeaders } from "../../../packages/llm-core/src/utils/request-headers.js";
+import {
+  findConfiguredProviderModel,
+  resolveMergedModelProviderConfig,
+} from "../../config/model-provider-config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { cancelUnreadResponseBody } from "../../infra/http-body.js";
@@ -118,12 +122,29 @@ export async function recordSetupKeyCheck(params: {
   store: AuthProfileStore;
   profileId: string;
   agentDir?: string;
+  config: OpenClawConfig;
+  model: { provider: string; model: string };
   rejected: boolean;
 }) {
   const { store, profileId, rejected } = params;
   const profile = store.profiles[profileId];
   if (profile?.type !== "api_key" || !profile.setup) {
-    return;
+    return false;
+  }
+  const { provider, model } = params.model;
+  const config = resolveMergedModelProviderConfig(params.config, provider);
+  const auth = config?.request?.auth;
+  const selected = findConfiguredProviderModel(config, provider, model);
+  const headers = [config?.headers, config?.request?.headers, selected?.headers];
+  if (
+    (auth && auth.mode !== "provider-default") ||
+    headers.some((values) =>
+      Object.keys(values ?? {}).some((name) =>
+        /^(?:authorization|api-key|x-api-key|x-goog-api-key)$/i.test(name.trim()),
+      ),
+    )
+  ) {
+    return false;
   }
   const credential = serializeAuthProfileCredential(profile);
   const updated = await updateOwnedAuthProfileUsage(store, profileId, {
@@ -140,9 +161,7 @@ export async function recordSetupKeyCheck(params: {
       return true;
     },
   });
-  if (!rejected && (!updated || store.usageStats?.[profileId]?.signInRejected)) {
-    throw new Error("Could not save the checked account's recovery.");
-  }
+  return Boolean(updated) && Boolean(store.usageStats?.[profileId]?.signInRejected) === rejected;
 }
 
 export function prepareAuthProfileModelProbe(params: {
