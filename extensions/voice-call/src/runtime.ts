@@ -9,6 +9,7 @@ import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
   resolveRealtimeVoiceAgentConsultToolsAllow,
   resolveRealtimeVoiceFastContextConsult,
+  sessionWorkTargetFromEntry,
   type RealtimeVoiceAgentConsultTranscriptEntry,
 } from "openclaw/plugin-sdk/realtime-voice";
 import {
@@ -331,7 +332,7 @@ export async function createVoiceCallRuntime(params: {
               throw new Error(`Call "${callId}" is no longer active`);
             }
           };
-          let expectedSessionId: string | undefined;
+          let consultTarget: ReturnType<typeof sessionWorkTargetFromEntry>;
           if (pinnedKey !== undefined) {
             if (
               parseAgentSessionKey(pinnedKey)?.agentId !== agentId ||
@@ -347,8 +348,8 @@ export async function createVoiceCallRuntime(params: {
               readConsistency: "latest",
             });
             assertCallCurrent();
-            expectedSessionId = entry?.sessionId.trim();
-            if (!expectedSessionId) {
+            consultTarget = sessionWorkTargetFromEntry(entry);
+            if (!consultTarget) {
               return { error: "The configured inbound consult session no longer exists." };
             }
           }
@@ -421,7 +422,7 @@ export async function createVoiceCallRuntime(params: {
               logger: log,
               agentId,
               sessionKey,
-              expectedSessionId,
+              ...consultTarget,
               messageProvider: "voice",
               senderId: (call.direction === "inbound" ? call.from : call.to).trim() || undefined,
               senderIsOwner: false,
