@@ -845,10 +845,6 @@ function resolveShellWrapperScriptArgv(params: {
       return undefined;
     }
     const token = normalizeOption(raw, idx);
-    if (isShellScriptOptionTerminator(token, wrapperName)) {
-      idx += 1;
-      break;
-    }
     if (!isPowerShell && POSIX_INLINE_COMMAND_FLAGS.has(token)) {
       return undefined;
     }
@@ -857,6 +853,10 @@ function resolveShellWrapperScriptArgv(params: {
     }
     if (token === "-s" || (!isPowerShell && /^-[^-]*s[^-]*$/i.test(token))) {
       return undefined;
+    }
+    if (isShellScriptOptionTerminator(token, wrapperName)) {
+      idx += advancePosixInlineOptionScan(token, wrapperName);
+      break;
     }
     if (hasDisqualifyingShellWrapperScriptOption(token)) {
       return undefined;

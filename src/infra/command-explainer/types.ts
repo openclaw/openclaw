@@ -41,7 +41,8 @@ export type CommandStep = {
   assignment?: AssignmentKind;
   functionInvoked?: boolean;
   pipeInput?: boolean;
-  assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean; zshEquals: boolean };
+  zshEquals?: boolean;
+  assignmentContext?: { kind: AssignmentKind; path?: boolean; home?: boolean };
 };
 
 export type CommandOperatorKind =

@@ -406,6 +406,62 @@ describe("mutable file operand binding", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32").each(["-b", "-bo EQUALS"])(
+    "tracks the option-like script chosen after Zsh %s",
+    async (flags) => {
+      await withTempDir("approval-zsh-", async (cwd) => {
+        const zsh = path.join(cwd, "zsh");
+        await fsp.writeFile(zsh, "fixture\n", { mode: 0o755 });
+        const file = path.join(cwd, "-e");
+        const data = path.join(cwd, "task.sh");
+        await fsp.writeFile(file, "true\n");
+        await fsp.writeFile(data, "true\n");
+        const text = `bash -c 'RANDOM=2+1; ${zsh} -f ${flags} -e task.sh'`;
+        const binding = await bind({ kind: "shell", text }, cwd);
+        expect(scriptPaths(binding)).toEqual([file]);
+        await fsp.writeFile(data, "false\n");
+        await expectRevalidation(binding, cwd);
+        await fsp.writeFile(file, "false\n");
+        await expectRevalidation(binding, cwd, false);
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32").each([
+    ["node", "-e ' console.log(1) '"],
+    ["python3", "-c 'print(1)' ' data '"],
+  ])("binds inline code and data to the command text for %s", async (program, args) => {
+    const text = program + " " + args;
+    await withTempDir("approval-inline-", async (cwd) => {
+      await fsp.writeFile(path.join(cwd, program), "fixture\n", { mode: 0o755 });
+      const binding = await bind({ kind: "shell", text }, cwd, { PATH: cwd });
+      expect(scriptPaths(binding)).toEqual([]);
+      await expectRevalidation(binding, cwd);
+    });
+  });
+
+  it.runIf(process.platform !== "win32")(
+    "distinguishes a verified shell local from a startup override",
+    async () => {
+      const text = "bash -c 'BASH_ENV=/dev/null; true'";
+      const binding = await bind({ kind: "shell", text }, undefined, { PATH: "/bin:/usr/bin" });
+      expect(
+        binding.operands.some((operand) => operand.executable && operand.argv[0] === "bash"),
+      ).toBe(true);
+      await expectRevalidation(binding);
+      for (const command of ["env BASH_ENV=/dev/null " + text, text.replace("-c", "-ac")]) {
+        expect(
+          (
+            await prepareSystemRunMutableFileBinding({
+              command: { kind: "shell", text: command },
+              env: { PATH: "/bin:/usr/bin" },
+            })
+          ).ok,
+        ).toBe(false);
+      }
+    },
+  );
+
   it.runIf(process.platform !== "win32")(
     "rechecks the Bash script selected after a lone dash",
     async () => {

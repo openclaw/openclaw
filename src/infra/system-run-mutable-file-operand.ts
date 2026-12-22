@@ -5,7 +5,7 @@ import {
   normalizeNullableString,
 } from "@openclaw/normalization-core/string-coerce";
 import { splitShellArgs } from "../utils/shell-argv.js";
-import { detectInlineEvalInSegments } from "./command-analysis/risks.js";
+import { detectInlineEvalArgv } from "./command-analysis/risks.js";
 import { isEnvAssignmentToken } from "./command-carriers.js";
 import { isInterpreterLikeSafeBin } from "./exec-safe-bin-runtime-policy.js";
 import {
@@ -193,6 +193,9 @@ async function resolveGenericInterpreterScriptOperandIndex(params: {
       return null;
     }
     if (!afterDoubleDash && token.startsWith("-")) {
+      if (i === 1 && detectInlineEvalArgv(params.argv.slice(0, 2))?.flag === token) {
+        return null;
+      }
       const option = parseInlineOptionToken(token);
       const flag = option.name;
       const inlineValue = option.hasInlineValue ? option.inlineValue : undefined;
@@ -314,15 +317,7 @@ export function isSystemRunCommandTextBoundInterpreterInvocation(argv: string[])
   ) {
     return false;
   }
-  if (
-    detectInlineEvalInSegments([
-      {
-        raw: unwrapped.argv.join(" "),
-        argv: unwrapped.argv,
-        resolution: null,
-      },
-    ])
-  ) {
+  if (detectInlineEvalArgv(unwrapped.argv)) {
     return true;
   }
   return (
@@ -598,6 +593,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
   argv: string[];
   cwd: string | undefined;
   shellCommand: string | null;
+  parsedPayload?: boolean;
 }): Promise<{ ok: true; argvIndex: number | null } | SystemRunBindingFailure> {
   if (hasDispatchCwdOption(params.argv)) {
     return {
@@ -618,6 +614,7 @@ export async function resolveSystemRunMutableFileOperandTarget(params: {
       argv: params.argv,
       executable,
       env: process.env,
+      parsedPayload: params.parsedPayload,
     })
   ) {
     return {

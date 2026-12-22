@@ -363,6 +363,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         argv: segment.argv,
         executable,
         env: params.env,
+        parsedPayload: segment.shellBinding === "parsed",
       })
     ) {
       return {
@@ -403,6 +404,7 @@ async function prepareMutableFileBindingsForSegments(params: {
         argv: segment.argv,
         cwd: params.cwd,
         shellCommand: null,
+        parsedPayload: true,
       });
       if (!shell.ok) {
         return shell;

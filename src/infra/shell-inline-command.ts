@@ -201,7 +201,11 @@ function isPosixShortOption(token: string, option: string): boolean {
 }
 
 export function isShellScriptOptionTerminator(token: string, shell: string): boolean {
-  return token === "--" || (token === "-" && ["bash", "dash", "sh", "zsh"].includes(shell));
+  return (
+    token === "--" ||
+    (token === "-" && ["bash", "dash", "sh", "zsh"].includes(shell)) ||
+    (shell === "zsh" && /^[+-][^-o]*b/u.test(token))
+  );
 }
 
 export function advancePosixInlineOptionScan(token: string, shell: string): number {
@@ -269,7 +273,7 @@ export function resolveInlineCommandMatch(
           : argv[commandIndex]?.trim();
       return { command: command ? command : null, valueTokenIndex };
     }
-    if (options.allowCombinedC && shell === "zsh" && /^[+-][^-o]*b/u.test(token)) {
+    if (options.allowCombinedC && isShellScriptOptionTerminator(token, shell)) {
       break;
     }
     if (options.valueOptions?.has(lower)) {

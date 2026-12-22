@@ -46,21 +46,23 @@ export function resolvePosixShellScriptOperandIndex(
   ) {
     return null;
   }
-  let afterDoubleDash = false;
   const normalizeOption = createPosixShellOptionNormalizer(argv);
   for (let i = 1; i < argv.length; i += 1) {
     const token = normalizeOption(argv[i] ?? "", i);
     if (!token || token !== token.trim()) {
       return i;
     }
-    if (!afterDoubleDash && isShellScriptOptionTerminator(token, executable)) {
-      afterDoubleDash = true;
-      continue;
-    }
-    if (!afterDoubleDash && (token === "-" || isPosixShellStdinOption(token))) {
+    if (isPosixShellStdinOption(token)) {
       return null;
     }
-    if (!afterDoubleDash && isPosixShellOptionToken(token, supportsPlusOptions)) {
+    if (isShellScriptOptionTerminator(token, executable)) {
+      const script = i + advancePosixInlineOptionScan(token, executable);
+      return script < argv.length ? script : null;
+    }
+    if (token === "-") {
+      return null;
+    }
+    if (isPosixShellOptionToken(token, supportsPlusOptions)) {
       const flag = normalizeOptionFlag(token);
       if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(flag)) {
         if (!token.includes("=")) {
@@ -87,9 +89,6 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     if (!token) {
       continue;
     }
-    if (token === "--" || !isPosixShellOptionToken(token, supportsPlusOptions)) {
-      return false;
-    }
     if (POSIX_SHELL_CODE_LOADING_OPTIONS.has(normalizeOptionFlag(token))) {
       return true;
     }
@@ -103,6 +102,12 @@ export function hasPosixShellCodeLoadingOption(argv: string[], executable: strin
     ) {
       return true;
     }
+    if (
+      isShellScriptOptionTerminator(token, executable) ||
+      !isPosixShellOptionToken(token, supportsPlusOptions)
+    ) {
+      return false;
+    }
     i += advancePosixInlineOptionScan(token, executable) - 1;
   }
   return false;
@@ -112,6 +117,7 @@ export function hasPosixShellStartupEnvironment(params: {
   argv: string[];
   executable: string;
   env?: NodeJS.ProcessEnv;
+  parsedPayload?: boolean;
 }): boolean {
   if (!POSIX_SHELL_WRAPPERS.has(params.executable)) {
     return false;
@@ -120,7 +126,8 @@ export function hasPosixShellStartupEnvironment(params: {
     return true;
   }
   return (
-    params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim())) ||
+    (!params.parsedPayload &&
+      params.argv.some((token) => /^(?:BASH_ENV|ENV)=/u.test(token.trim()))) ||
     extractEnvAssignmentKeysFromDispatchWrappers(params.argv).some(
       (key) => key === "BASH_ENV" || key === "ENV",
     )

@@ -1652,15 +1652,17 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expectError(invoke.sendInvokeResult, "absolute paths");
   });
 
-  it.runIf(process.platform !== "win32").each(["other", "${PWD}"])(
-    "does not trust a special assignment through a skill's shell (%s)",
-    async (value) => {
+  it
+    .runIf(process.platform !== "win32")
+    .each(["HOME=other", "HOME=${PWD}", "x=${missing:-$(true)}"])(
+    "does not trust an assignment effect through a skill's shell (%s)",
+    async (assignment) => {
       approvalsStore.saveExecApprovals(allowlistPolicy({ autoAllowSkills: true }));
       vi.stubEnv("PATH", "/bin:/usr/bin");
       const invoke = await runLocal({
         security: "allowlist",
         ask: "on-miss",
-        command: ["/bin/sh", "-c", "bash -c 'HOME=" + value + "; ls'"],
+        command: ["/bin/sh", "-c", "bash -c '" + assignment + "; ls'"],
         skillBinsCurrent: async () => [
           { name: "bash", resolvedPath: fs.realpathSync("/bin/bash") },
         ],
@@ -1676,6 +1678,8 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     { args: ["-ac"], name: "ZDOTDIR" },
     { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },
     { args: ["-ac"], name: "GIT_SSH_COMMAND" },
+    { args: ["-ac"], name: "EDITOR" },
+    { args: ["-ac"], name: "VISUAL" },
     { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },
     { args: ["-ac"], name: "PYTHONUSERBASE" },
     { args: ["-ac"], name: "XDG_CONFIG_HOME" },
@@ -1710,6 +1714,22 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
     expect(invoke.runCommand).not.toHaveBeenCalled();
     expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
   });
+
+  it.runIf(process.platform !== "win32")(
+    "retains an early strict hit across repeated function calls",
+    async () => {
+      setRuntimeConfigSnapshot({ tools: { exec: { strictInlineEval: true } } });
+      approvalsStore.saveExecApprovals(policy("full", "off", "deny", {}));
+      const commands = ["node -e 0", "f0() { true; }"];
+      for (let i = 1; i <= 15; i++) {
+        commands.push(`f${i}() { f${i - 1}; f${i - 1}; }`);
+      }
+      commands.push("if false; then f15; fi");
+      const invoke = await runLocal({ command: ["/bin/bash", "-c", commands.join("; ")] });
+      expect(invoke.runCommand).not.toHaveBeenCalled();
+      expectError(invoke.sendInvokeResult, "requires explicit approval in strictInlineEval mode");
+    },
+  );
 
   it("does not let timeout fallback satisfy strict inline review", async () => {
     const plan = await strictInlinePlan("openclaw-fallback-inline-");

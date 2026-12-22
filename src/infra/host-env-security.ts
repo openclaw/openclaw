@@ -159,6 +159,8 @@ export function isDangerousHostEnvOverrideVarName(rawKey: string): boolean {
 }
 
 const EXECUTION_OVERRIDES = new Set([
+  "EDITOR",
+  "VISUAL",
   "GIT_PAGER",
   "MANPAGER",
   "PAGER",

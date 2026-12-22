@@ -139,6 +139,7 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     const env = makePathEnv(cwd);
     makeExecutable(cwd, "sh");
     makeExecutable(cwd, "task");
+    makeExecutable(cwd, "zsh");
     const script = makeExecutable(cwd, "=task");
     for (const [shell, operand, literal] of [
       [["zsh", "-f", "-o", "EQUALS"], "=task", false],
@@ -155,6 +156,16 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
       expect(allowlistSatisfied).toBe(literal);
       const entries = await resolveAllowAlwaysPatternEntries({ segments, cwd, env });
       expect(entries.map((entry) => entry.pattern)).toEqual(literal ? [script] : []);
+      const nested = "x=local; " + shell.join(" ") + " -c 'sh " + operand + "'";
+      const result = await evaluate(nested, {
+        cwd,
+        env,
+        allowlist: [{ pattern: script }],
+        shellArgv: ["bash", "-c", nested],
+      });
+      expect(result.allowlistSatisfied, nested).toBe(literal);
+      const saved = await resolveAllowAlwaysPatternEntries({ segments: result.segments, cwd, env });
+      expect(saved.map((entry) => entry.pattern)).toEqual(literal ? [script] : []);
     }
   });
 

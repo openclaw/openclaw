@@ -49,7 +49,7 @@ type MutableExplanation = {
   risks: CommandRisk[];
   hasParseError: boolean;
   remainingNodes: number;
-  assignmentScopes: Map<string | undefined, boolean>;
+  assignmentScopes: Set<string | undefined>;
 };
 
 type CommandArgument = {
@@ -66,8 +66,14 @@ type CommandArgv = {
 };
 
 type FunctionAction =
-  | { step: RecordedCommandStep; conditional: boolean }
-  | { body: FunctionAction[]; name?: string; conditional?: boolean; fresh?: boolean };
+  | { step: RecordedCommandStep | null; conditional: boolean }
+  | {
+      body: FunctionAction[];
+      name?: string;
+      conditional?: boolean;
+      fresh?: boolean;
+      loop?: boolean;
+    };
 
 type WalkState = {
   allowLiteralControlArguments: boolean;
@@ -85,6 +91,7 @@ type WalkState = {
 };
 
 type WalkFrame = {
+  loop?: FunctionAction[];
   conditional: boolean;
   node: TreeSitterNode;
   context: CommandContext;
@@ -371,9 +378,13 @@ function recordStandaloneAssignment(
   }
   const shell = normalizeExecutableToken(state.shellArgv[0] ?? "");
   const effect = target && assignmentEffect(target, state, shell);
-  const zshEquals = shell === "zsh" || !shell;
+  if (dynamic && !effect && state.outerWrapper) {
+    state.outerWrapper.assignment = "opaque";
+    state.assignmentContext = { ...state.assignmentContext, kind: "opaque" };
+    return;
+  }
   if (!target || !effect) {
-    state.assignmentContext ??= { kind: "inert", zshEquals };
+    state.assignmentContext ??= { kind: "inert" };
     return;
   }
   if (!state.outerWrapper) {
@@ -411,7 +422,6 @@ function recordStandaloneAssignment(
     home:
       prior?.home ||
       (!inert && effect === "home" && (!state.env || assignmentIsExported(target, state))),
-    zshEquals,
   };
   if (state.outerWrapper) {
     state.outerWrapper.assignment = kind;
@@ -694,6 +704,7 @@ function visitNode(
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const parsed = argvFromCommand(node, nameNode, state);
     if (node.type === "command" && nameNode && !parsed) {
+      state.actions.push({ step: null, conditional: true });
       output.risks.push({
         kind: "dynamic-executable",
         span: spanFromNode(nameNode, state.spanBase),
@@ -723,6 +734,10 @@ function visitNode(
       }
       if (state.assignmentContext) {
         step.assignmentContext = state.assignmentContext;
+      }
+      if (step.text.includes("=")) {
+        step.zshEquals =
+          !state.shellArgv[0] || normalizeExecutableToken(state.shellArgv[0]) === "zsh";
       }
       if (state.parentCommandId) {
         step.parentCommandId = state.parentCommandId;
@@ -799,63 +814,80 @@ function hasOnlyLiteralControlArguments(source: string, root: TreeSitterNode): b
 }
 
 function markInvokedFunctions(actions: FunctionAction[], output: MutableExplanation) {
+  type Definition = { body: FunctionAction[]; prior?: Definition };
+  type Scope = {
+    definitions: Map<string, Definition>;
+    inspected: Set<FunctionAction[]>;
+  };
   type Frame = {
     body: FunctionAction[];
     index: number;
-    definitions: Map<string, Set<FunctionAction[]>>;
+    scope: Scope;
     conditional: boolean;
   };
-  const pending: Frame[] = [
-    { body: actions, index: 0, definitions: new Map(), conditional: false },
-  ];
-  const active = new Set<FunctionAction[]>();
-  const charge = (count: number) => {
-    output.remainingNodes -= count;
-    if (output.remainingNodes < 0) {
-      throw new CommandExplanationWorkLimitError("Too many shell function calls to inspect");
-    }
-  };
-  for (let frame = pending.at(-1); frame; frame = pending.at(-1)) {
+  const newScope = (parent?: Scope): Scope => ({
+    definitions: new Map(parent?.definitions),
+    inspected: new Set(),
+  });
+  const pending: Frame[] = [{ body: actions, index: 0, scope: newScope(), conditional: false }];
+  inspect: for (
+    let frame = pending.at(-1);
+    frame && output.remainingNodes >= 0;
+    frame = pending.at(-1)
+  ) {
     const action = frame.body[frame.index++];
     if (!action) {
-      active.delete(frame.body);
       pending.pop();
       continue;
     }
-    const { definitions } = frame;
+    const { scope } = frame;
+    const { definitions, inspected } = scope;
     const conditional = frame.conditional || Boolean(action.conditional);
     if ("step" in action) {
-      if (action.step.functionInvoked === false) {
+      if (action.step?.functionInvoked === false) {
         action.step.functionInvoked = true;
       }
-      const targets = definitions.get(action.step.executable);
-      if (targets) {
-        charge(targets.size);
-        for (const body of targets) {
-          if (!active.has(body)) {
-            charge(body.length);
-            active.add(body);
+      const targets = action.step
+        ? [definitions.get(action.step.executable)]
+        : definitions.values();
+      for (const target of targets) {
+        for (let def = target; def; def = def.prior) {
+          if (--output.remainingNodes < 0) {
+            break inspect;
+          }
+          if (!inspected.has(def.body)) {
+            inspected.add(def.body);
+            output.remainingNodes -= def.body.length;
             pending.push({
-              body,
+              body: def.body,
               index: 0,
-              definitions,
-              conditional: conditional || targets.size > 1,
+              scope,
+              conditional: conditional || Boolean(target?.prior),
             });
           }
         }
       }
     } else if (action.name) {
       const prior = conditional ? definitions.get(action.name) : undefined;
-      charge(prior?.size ?? 0);
-      definitions.set(action.name, new Set(prior).add(action.body));
+      definitions.set(action.name, { body: action.body, prior });
+      inspected.clear();
+    } else if (action.loop) {
+      pending.push({ body: action.body, index: 0, scope, conditional: true });
     } else {
-      charge(action.body.length + (action.fresh ? 0 : definitions.size));
+      output.remainingNodes -= action.body.length + (action.fresh ? 0 : definitions.size);
       pending.push({
         body: action.body,
         index: 0,
-        definitions: new Map(action.fresh ? undefined : definitions),
+        scope: newScope(action.fresh ? undefined : scope),
         conditional: false,
       });
+    }
+  }
+  if (output.remainingNodes < 0) {
+    for (const step of output.commands) {
+      if (step.functionInvoked === false) {
+        step.functionInvoked = true;
+      }
     }
   }
 }
@@ -881,14 +913,23 @@ function walk(
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context } = frame;
     let state = frame.state;
+    let loop = frame.loop;
+    if (
+      !loop &&
+      (node.type === "while_statement" ||
+        node.type === "for_statement" ||
+        node.type === "c_style_for_statement")
+    ) {
+      loop = [];
+      state.actions.push({ body: loop, loop: true });
+    }
     let conditional =
       frame.conditional ||
       node.type === "list" ||
       node.type === "pipeline" ||
       node.type === "if_statement" ||
       node.type === "case_statement" ||
-      node.type === "while_statement" ||
-      node.type === "for_statement";
+      Boolean(loop);
     if (
       node.type === "function_definition" ||
       node.type === "command_substitution" ||
@@ -898,7 +939,8 @@ function walk(
       const name =
         node.type === "function_definition" ? node.childForFieldName("name")?.text : undefined;
       const actions: FunctionAction[] = [];
-      state.actions.push({ name, body: actions, conditional });
+      (name && loop ? loop : state.actions).push({ name, body: actions, conditional });
+      loop = undefined;
       state = { ...state, actions, inFunction: state.inFunction || Boolean(name) };
       conditional = false;
     }
@@ -906,12 +948,12 @@ function walk(
     for (let index = node.namedChildren.length - 1; index >= 0; index -= 1) {
       const child = node.namedChildren[index];
       if (child) {
-        pending.push({ node: child, context: childContext, state, conditional });
+        pending.push({ node: child, context: childContext, state, conditional, loop });
       }
     }
   }
   if (rootState.assignmentContext) {
-    output.assignmentScopes.set(rootState.parentCommandId, rootState.assignmentContext.zshEquals);
+    output.assignmentScopes.add(rootState.parentCommandId);
   }
   if (
     SHELL_CONTROL_CHARACTERS.test(source) &&
@@ -948,7 +990,7 @@ export async function explainShellCommand(
       risks: [],
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
-      assignmentScopes: new Map(),
+      assignmentScopes: new Set(),
     };
     const actions: FunctionAction[] = [];
     walk(source, tree.rootNode, output, "top-level", {
@@ -967,15 +1009,12 @@ export async function explainShellCommand(
     const topLevelCommands: RecordedCommandStep[] = [];
     const nestedCommands: RecordedCommandStep[] = [];
     for (const step of output.commands) {
-      const zshEquals = output.assignmentScopes.get(step.parentCommandId);
       if (
-        zshEquals !== undefined &&
+        output.assignmentScopes.has(step.parentCommandId) &&
         (step.context === "top-level" || step.context === "wrapper-payload")
       ) {
-        step.assignmentContext ??= { kind: "inert", zshEquals };
-        if (!output.assignmentScopes.has(step.id)) {
-          output.assignmentScopes.set(step.id, normalizeExecutableToken(step.executable) === "zsh");
-        }
+        step.assignmentContext ??= { kind: "inert" };
+        output.assignmentScopes.add(step.id);
       }
       (step.context === "top-level" ? topLevelCommands : nestedCommands).push(step);
     }

@@ -159,15 +159,14 @@ export async function commandSegmentFromStep(
     !isExactShellPath(token) ||
     (token.startsWith("~") && !(homeExecutable && token === executable));
   const shell = normalizeExecutableToken(argv[0] ?? "");
+  const zshEquals = Boolean(assignment && step.zshEquals);
   const scriptIndex =
-    POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || assignment?.zshEquals)
+    POSIX_PARSEABLE_SHELL_WRAPPERS.has(shell) && (step.text.includes("~") || zshEquals)
       ? resolvePosixShellScriptOperandIndex(argv, shell)
       : null;
   const script = scriptIndex === null ? undefined : argv[scriptIndex];
   const expandedScript =
-    assignment?.zshEquals &&
-    script?.startsWith("=") &&
-    hasUnquotedShellExpansionSource(step.text, true);
+    zshEquals && script?.startsWith("=") && hasUnquotedShellExpansionSource(step.text, true);
   if (expandedScript || (chain ? chain.some(ambiguous) : ambiguous(step.argv) || ambiguous(argv))) {
     segment.shellBinding = "unverified";
     if (segment.resolution) {
@@ -196,7 +195,7 @@ export async function commandSegmentFromStep(
       (step.pipeInput && shellWrapperExecutable) ||
       hasUnquotedShellExpansionSource(
         homeExecutable ? step.text.slice(executable.length) : step.text,
-        assignment.zshEquals,
+        zshEquals,
       )
     ) {
       segment.shellBinding = "unverified";
