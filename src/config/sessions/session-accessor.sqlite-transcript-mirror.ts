@@ -1,3 +1,4 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   jsonLastStringValue,
@@ -14,15 +15,25 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { chunkItems } from "../../utils/chunk-items.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import {
-  loadTranscriptEventsFromDatabase,
-  readTranscriptEventMessage,
-} from "./session-accessor.sqlite-read.js";
+  resolveHistoryMessageSequence,
+  resolveVisibleHistoryProjection,
+} from "./session-accessor.sqlite-history-projection.js";
+import { readCurrentProjectionSnapshot } from "./session-accessor.sqlite-projection-read.js";
+import { readTranscriptEventMessage } from "./session-accessor.sqlite-read.js";
+import { resolveVisibleMessagePositions } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
-import { createTranscriptEntryAnchor } from "./session-accessor.sqlite-transcript-anchor.js";
+import {
+  createTranscriptEntryAnchor,
+  stampCommittedTranscriptEntryAnchor,
+} from "./session-accessor.sqlite-transcript-anchor.js";
 import { readTranscriptEventAtSeqInTransaction } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { assertSessionTranscriptHot } from "./session-cold-storage-state.js";
 import { SessionTranscriptProjectionUnavailableError } from "./session-transcript-projection-error.js";
-import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
+import { selectSessionTranscriptProjectionReadSelection } from "./session-transcript-projection-rebuild.js";
+import {
+  iterateTranscriptPayloadRows,
+  transcriptEventReadBytesSql,
+} from "./session-transcript-read-bytes.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
@@ -31,7 +42,6 @@ import {
   transcriptEventRunIdSql,
   transcriptPredicateSql,
 } from "./transcript-payload.js";
-import { selectVisibleTranscriptEvents } from "./transcript-visible-events.js";
 
 const TRANSCRIPT_MIRROR_KEY_QUERY_BATCH_SIZE = 900;
 const TRANSCRIPT_MIRROR_RUN_LOOKBACK_EVENTS = 4096;
@@ -140,11 +150,11 @@ export function readTranscriptMirrorFacts(
           );
           return facts;
         }
-        const fallbackEvents = loadTranscriptEventsFromDatabase(database, resolved.sessionId);
-        return readMirrorFactsFromEvents(
-          params.activeBranchOnly ? selectVisibleTranscriptEvents(fallbackEvents) : fallbackEvents,
+        return readMirrorFactsWithoutProjection(
+          database,
+          resolved.sessionId,
           new Set(idempotencyKeys),
-          params.sourceRunId,
+          params,
         );
       }
 
@@ -157,6 +167,11 @@ export function readTranscriptMirrorFacts(
         }
       }
       const accountBytes = createMirrorReadBudget(params.maxMessageBytes);
+      const pendingAnchors: Array<{
+        idempotencyKey: string;
+        anchor: TranscriptEntryAnchor;
+        committed: { timestamp: string; message: unknown } | undefined;
+      }> = [];
       const payloadBytes = transcriptEventReadBytesSql("event");
       const payload = transcriptEventJsonSql(database.db, "event");
       const events = db
@@ -254,8 +269,8 @@ export function readTranscriptMirrorFacts(
               throw new Error("Transcript mirror payload is missing");
             }
           }
-          // SAFETY: event_json reconstructs the stored TranscriptEvent via transcriptEventJsonSql.
           const event =
+            // SAFETY: transcriptEventJsonSql reconstructs the stored TranscriptEvent for non-null rows.
             row.event_json === null ? undefined : (JSON.parse(row.event_json) as TranscriptEvent);
           if (row.is_source) {
             if (
@@ -274,7 +289,7 @@ export function readTranscriptMirrorFacts(
             continue;
           }
           facts.existingIdempotencyKeys.add(idempotencyKey);
-          const anchor = projection.anchorsReady
+          const entryAnchor = projection.anchorsReady
             ? createTranscriptEntryAnchor({
                 database,
                 resolved,
@@ -282,8 +297,13 @@ export function readTranscriptMirrorFacts(
                 row,
               })
             : undefined;
-          if (anchor) {
-            facts.anchorsByIdempotencyKey.set(idempotencyKey, anchor);
+          const timestamp = asOptionalRecord(event)?.timestamp;
+          if (entryAnchor) {
+            pendingAnchors.push({
+              idempotencyKey,
+              anchor: entryAnchor,
+              committed: typeof timestamp === "string" ? { timestamp, message } : undefined,
+            });
           }
           if (exceedsBudget) {
             facts.messagesByIdempotencyKey.delete(idempotencyKey);
@@ -292,6 +312,36 @@ export function readTranscriptMirrorFacts(
           }
         }
       }
+      const stamped = pendingAnchors.some(({ committed }) => committed)
+        ? readCurrentProjectionSnapshot(database, resolved, (current) => {
+            const visible = resolveVisibleMessagePositions(current);
+            const history = resolveVisibleHistoryProjection(current);
+            const displaySeqOf = (anchor: TranscriptEntryAnchor) =>
+              resolveHistoryMessageSequence(visible, history, anchor.activeMessagePosition);
+            return pendingAnchors.map(({ anchor, committed }) =>
+              committed
+                ? stampCommittedTranscriptEntryAnchor(
+                    database,
+                    resolved,
+                    anchor,
+                    committed,
+                    displaySeqOf,
+                  )
+                : anchor,
+            );
+          })
+        : undefined;
+      pendingAnchors.forEach(({ idempotencyKey, anchor, committed }, index) => {
+        const value =
+          stamped?.kind === "value"
+            ? stamped.value[index]
+            : committed
+              ? stampCommittedTranscriptEntryAnchor(database, resolved, anchor, committed, null)
+              : anchor;
+        if (value) {
+          facts.anchorsByIdempotencyKey.set(idempotencyKey, value);
+        }
+      });
       return facts;
     },
     {
@@ -375,24 +425,46 @@ function readBoundedMirrorFactsWithoutProjection(
   }
 }
 
-function readMirrorFactsFromEvents(
-  events: readonly TranscriptEvent[],
+function readMirrorFactsWithoutProjection(
+  database: OpenClawAgentDatabase,
+  sessionId: string,
   candidateKeys: ReadonlySet<string>,
-  sourceRunId?: string,
+  params: { activeBranchOnly?: boolean; sourceRunId?: string },
 ): TranscriptMirrorFacts {
   const facts: TranscriptMirrorFacts = {
     anchorsByIdempotencyKey: new Map(),
     existingIdempotencyKeys: new Set(),
     messagesByIdempotencyKey: new Map(),
+    ...(params.sourceRunId ? { sourceEvents: [] } : {}),
   };
-  if (sourceRunId) {
-    facts.sourceEvents = selectVisibleTranscriptEvents(events).filter((event) => {
-      const message = readTranscriptEventMessage(event);
-      return message?.role === "assistant" && readSessionTranscriptRunId(message) === sourceRunId;
-    });
-  }
-  for (const event of events) {
+  const selection =
+    params.activeBranchOnly || params.sourceRunId
+      ? selectSessionTranscriptProjectionReadSelection(
+          iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+            page.select(transcriptEventNavigationSql(database.db).as("event_json")),
+          ),
+        )
+      : undefined;
+  const visibleSeqs = selection?.visibleSeqs ? new Set(selection.visibleSeqs) : undefined;
+  const rows = iterateTranscriptPayloadRows(database.db, sessionId, (page) =>
+    page.select(transcriptEventJsonSql(database.db).as("event_json")),
+  );
+  for (const row of rows) {
+    const visible = !visibleSeqs || visibleSeqs.has(row.seq);
+    if (params.activeBranchOnly && !visible) {
+      continue;
+    }
+    // SAFETY: the query above selects the stored TranscriptEvent via transcriptEventJsonSql.
+    const event = JSON.parse(row.event_json) as TranscriptEvent;
     const message = readTranscriptEventMessage(event);
+    if (
+      params.sourceRunId &&
+      visible &&
+      message?.role === "assistant" &&
+      readSessionTranscriptRunId(message) === params.sourceRunId
+    ) {
+      facts.sourceEvents?.push(event);
+    }
     const idempotencyKey = readMessageIdempotencyKey(message);
     if (!idempotencyKey || !candidateKeys.has(idempotencyKey)) {
       continue;

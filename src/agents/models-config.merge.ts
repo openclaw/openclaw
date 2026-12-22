@@ -189,7 +189,7 @@ export function mergeProviderModels(
       configuredRoute,
       options?.owners,
     );
-    const alias = catalogRoute.api === "openai-completions" && resolveVendorAlias(id);
+    const alias = resolveVendorAlias(id, catalogRoute);
     const useListing = alias && modelTransportRoutesPhysicallyMatch(catalogRoute, configuredRoute);
     const input =
       sourceFields?.inputOmitted && (!alias || useListing) && implicitModel.input !== undefined

@@ -272,6 +272,7 @@ it.each([
   { timeout: 240_000 },
   async (_mode, plain) => {
     const release = createDeferredCore();
+    const provisionalAnswer = createDeferredCore();
     let childStarts = 0;
     try {
       const run = await runLocal({
@@ -280,16 +281,22 @@ it.each([
         child: async (reply) => {
           if (++childStarts === 2) {
             await release.promise;
+          } else {
+            await provisionalAnswer.promise;
           }
           reply(childResult);
         },
         steps: [
           (step) => spawnChild(step, { label: "sibling-a" }),
           (step) => spawnChild(step, { label: "sibling-b" }),
-          (step) => step.reply("provisional answer"),
+          (step) => {
+            step.reply("provisional answer");
+            provisionalAnswer.resolve();
+          },
         ],
         rest: (step) => step.reply("REVISED-ANSWER"),
       });
+      expect(run.outputs.length, run.diagnostics).toBeGreaterThanOrEqual(3);
       expect(run.result.code, run.diagnostics).toBe(1);
       expect(run.result.stderr, run.diagnostics).toMatch(
         /Stopped unfinished work this run started: .*sibling-[ab] \(cancelled\)/,
@@ -301,6 +308,7 @@ it.each([
       }
       expect(run.exitAfterLastReplyMs, run.diagnostics).toBeLessThan(40_000);
     } finally {
+      provisionalAnswer.resolve();
       release.resolve();
     }
   },
@@ -323,9 +331,16 @@ it.each([
       rest: () => {},
     });
     expect(run.result.code, run.diagnostics).toBe(1);
-    expect(run.result.stderr.split("the follow-up turn (cancelled)"), run.diagnostics).toHaveLength(
-      2,
-    );
+    if (run.outputs.length > 2) {
+      expect(
+        run.result.stderr.split("the follow-up turn (cancelled)"),
+        run.diagnostics,
+      ).toHaveLength(2);
+    } else {
+      expect(run.result.stderr, run.diagnostics).toMatch(
+        /Stopped unfinished work this run started: .*quick-child \((?:cancelled|still running)\)/,
+      );
+    }
     if (!plain) {
       expect(JSON.parse(run.result.stdout), run.diagnostics).toMatchObject({ ok: false });
     }

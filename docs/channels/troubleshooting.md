@@ -90,7 +90,11 @@ Reinstalling the plugin does not fix it. The Gateway's Node process runs with `-
 
 ### Agent cannot see room history or attachments from other bots
 
-`requireMention: true` drops unmentioned messages before they become room events, so there is no backlog. Bot-authored messages and their attachments need `allowBots` (`"mentions"` is the safer setting). See [Ambient room events](/channels/ambient-room-events).
+With `requireMention: true`, unmentioned messages don't trigger [ambient room events](/channels/ambient-room-events). When someone later mentions the bot, OpenClaw can still fetch those messages from Discord.
+
+If [recent messages](/channels/discord/sessions-and-events#session-and-thread-behavior) are missing, check that the bot has **Read Message History** in that channel. `channels.discord.historyLimit` caps how many messages OpenClaw includes as context. A value of `0` turns off automatic history reads.
+
+`allowBots` controls whether other bots can trigger a response. Their messages can still appear in history. OpenClaw includes earlier attachments only if it already has a matching local copy.
 
 ### Long-running Discord turns or duplicate replies
 

@@ -407,7 +407,13 @@ export const consoleTools = [
     ["recent", "get", "cancel"],
     ["operationId", "offset", "limit", "preview"],
   ),
-  tool("overview", "Overview", "Show a native read-only lease overview in chat.", ["overview"], []),
+  tool(
+    "overview",
+    "Overview",
+    "Show a native read-only lease overview in chat. Optionally filter by provider.",
+    ["overview"],
+    ["provider"],
+  ),
 ];
 export function docsFor(action: string) {
   const head = describeAction(action).action.split(" ")[0] ?? "";

@@ -998,6 +998,14 @@ const principal = {
   authority: { clawId: "schedule", rootPub: "owner-root", listedSeq: 1 },
 } satisfies OpenClawIdTunnelPrincipal;
 
+const profileActor = (id: string) => ({ type: "human", source: "profile", id }) as const;
+const profileWriter = (profileName: string) =>
+  createOperatorClient({ profileName, scopes: ["operator.write"] });
+const ownedBy = (id: string, operatorSource: NonNullable<CronAddOptions["operatorSource"]>) => ({
+  createdActor: profileActor(id),
+  operatorSource,
+});
+
 async function withSharedOwner(
   run: (
     fixture: ReturnType<typeof createPolicyFixture> & {
@@ -1008,6 +1016,11 @@ async function withSharedOwner(
       shared: GatewayClient;
       enqueue: MockInstance<CronService["enqueueRun"]>;
       source: NonNullable<CronAddOptions["operatorSource"]>;
+      call: (
+        client: GatewayClient,
+        method: string,
+        params: Record<string, unknown>,
+      ) => Promise<Parameters<RespondFn>>;
       rpc: (client: GatewayClient, params: Record<string, unknown>) => Promise<unknown>;
     },
   ) => Promise<void>,
@@ -1069,6 +1082,8 @@ async function withSharedOwner(
           shared,
           enqueue,
           source: { version: 1, kind: "gateway", agentId: "main", sourceRunId: "prior", snapshot },
+          call: (client, method, params) =>
+            fixture.invoke(method, params, undefined, undefined, client),
           rpc: (client, params) =>
             dispatchGatewayRequestInProcess("cron.update", params, {
               client,
@@ -1134,10 +1149,7 @@ it.each([
                 ? { kind, command: ["fixture"] }
                 : { kind, command: "fixture" },
         },
-        {
-          createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-          operatorSource: source,
-        },
+        ownedBy("gateway-owner", source),
       );
       const current = () => expectDefined(cron.getJob(id), "scheduled job");
       const admit = () =>
@@ -1212,10 +1224,7 @@ it.each(["agentTurn", "systemEvent"] as const)(
             ? { sessionTarget: "main" as const, payload: { kind, text: "Fixture" } }
             : {}),
         },
-        {
-          createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-          operatorSource: source,
-        },
+        ownedBy("gateway-owner", source),
       );
       const before = await readJobs();
       for (const displayName of ["Different", null]) {
@@ -1247,10 +1256,7 @@ it("rejects a passive rename racing an administrator's command change", async ()
     );
     const { id } = await cron.add(
       { ...commandJob, enabled: true },
-      {
-        createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-        operatorSource: source,
-      },
+      ownedBy("gateway-owner", source),
     );
     const patch = { payload: { kind: "command", argv: ["different"] } };
     await expect(rpc(writer, { id, patch })).rejects.toThrow("operator.admin");
@@ -1275,11 +1281,9 @@ it("rejects a passive rename racing an administrator's command change", async ()
 it.each(["personal", "Shared"] as const)(
   "reports a suspended offer from a %s owner only while it matches",
   async (kind) => {
-    await withSharedOwner(async ({ cron, writer, source, invoke, context, readJobs }) => {
-      const personal = (profileName: string) =>
-        createOperatorClient({ profileName, scopes: ["operator.write"] });
-      const sender = kind === "Shared" ? writer : personal("alex");
-      const recipient = personal("sam");
+    await withSharedOwner(async ({ cron, writer, source, invoke, call, context, readJobs }) => {
+      const sender = kind === "Shared" ? writer : profileWriter("alex");
+      const recipient = profileWriter("sam");
       const ownerProfileId = expectDefined(sender.authenticatedUserProfile, "sender").profileId;
       const pendingOwnerProfileId = expectDefined(
         recipient.authenticatedUserProfile,
@@ -1298,15 +1302,14 @@ it.each(["personal", "Shared"] as const)(
             ...source,
             snapshot: { ...source.snapshot, profileId: ownerProfileId },
           },
-          createdActor: { type: "human", source: "profile", id: ownerProfileId },
+          createdActor: profileActor(ownerProfileId),
           scheduledToolPolicy: createAccountCronScheduledToolPolicy({
             ownerSessionKey: sessionKey,
             ownerAccountId: "work",
           }),
         },
       );
-      const call = (client: GatewayClient, method: string, params: Record<string, unknown>) =>
-        invoke(method, params, undefined, undefined, client);
+
       for (const patch of [{ ownerProfileId: pendingOwnerProfileId }, { enabled: false }]) {
         expect((await call(sender, "cron.update", { id, patch }))[0]).toBe(true);
       }
@@ -1404,7 +1407,7 @@ it("restores paused and enabled main events with their reviewed delivery after r
             payload: { kind: "systemEvent", text: "Check the report" },
           },
           {
-            createdActor: { type: "human", source: "profile", id: "gateway-owner" },
+            createdActor: profileActor("gateway-owner"),
             operatorSource: {
               ...source,
               snapshot: { ...source.snapshot, openclawIdPrincipal: retired },
@@ -1474,15 +1477,12 @@ it("restores paused and enabled main events with their reviewed delivery after r
 it("checks the Shared owner generation and host approval on each reset review item", async () => {
   const { previous, current, retired } = resetOwnerFixture();
   await withSharedOwner(
-    async ({ cron, writer, admin, source, invoke, readJobs, stateDir, context, rpc }) => {
-      const actor = (id: string) => ({ type: "human", source: "profile", id }) as const;
-      const call = (client: GatewayClient, method: string, params: Record<string, unknown>) =>
-        invoke(method, params, undefined, undefined, client);
-      const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+    async ({ cron, writer, admin, source, call, readJobs, stateDir, context, rpc }) => {
+      const alex = profileWriter("alex");
       const profileId = expectDefined(alex.authenticatedUserProfile, "profile").profileId;
       const addPrevious = (id: string, input: CronJobCreate) =>
         cron.add(input, {
-          createdActor: actor(id),
+          createdActor: profileActor(id),
           operatorSource: {
             ...source,
             snapshot: {
@@ -1496,10 +1496,7 @@ it("checks the Shared owner generation and host approval on each reset review it
       const ordinary = await addPrevious(profileId, jobInput);
       await cron.update(ordinary.id, {}, { offerOwnerProfileId: "gateway-owner" });
       const host = await addPrevious(profileId, commandJob);
-      const active = await cron.add(jobInput, {
-        createdActor: actor("gateway-owner"),
-        operatorSource: source,
-      });
+      const active = await cron.add(jobInput, ownedBy("gateway-owner", source));
       const initial = await readJobs();
       expect((await call(writer, "cron.get", { id: active.id }))[1]).toMatchObject({
         canManage: true,
@@ -1597,8 +1594,8 @@ it("checks the Shared owner generation and host approval on each reset review it
 it.each(["stream", "on-exit"] as const)(
   "preserves captured tool restrictions on passive %s edits",
   async (kind) => {
-    await withSharedOwner(async ({ cron, invoke, readJobs }) => {
-      const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+    await withSharedOwner(async ({ cron, call, readJobs }) => {
+      const owner = profileWriter("owner");
       const id = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
       const target = { version: 1, host: "gateway", ask: "always" } as const;
       const provenance = {
@@ -1618,7 +1615,7 @@ it.each(["stream", "on-exit"] as const)(
           },
         },
         {
-          createdActor: { type: "human", source: "profile", id },
+          createdActor: profileActor(id),
           toolsAllowExecTarget: target,
           toolsAllowProvenance: provenance,
         },
@@ -1630,8 +1627,7 @@ it.each(["stream", "on-exit"] as const)(
       };
       const before = await readJobs();
       expect(before.jobs[0]).toMatchObject(restrictions);
-      const update = (patch: CronJobPatch) =>
-        invoke("cron.update", { id: job.id, patch }, undefined, undefined, owner);
+      const update = (patch: CronJobPatch) => call(owner, "cron.update", { id: job.id, patch });
       const replay = await update({ payload: job.payload, description: "Edit" });
       expect(await readJobs()).toEqual(before);
       expectDenied(replay, "operator.admin");
@@ -1649,8 +1645,8 @@ it.each(["stream", "on-exit"] as const)(
 it.each(["on-exit", "stream"] as const)(
   "preserves legacy tools and the pinned account on passive %s saves",
   async (kind) => {
-    await withSharedOwner(async ({ context, invoke, readJobs }) => {
-      const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+    await withSharedOwner(async ({ context, call, readJobs }) => {
+      const owner = profileWriter("owner");
       const job = {
         ...createCronJob({
           ...jobInput,
@@ -1676,8 +1672,7 @@ it.each(["on-exit", "stream"] as const)(
       await context.cron.status();
       const read = async () => expectDefined((await readJobs()).jobs[0], "legacy job");
       const before = await read();
-      const update = (patch: CronJobPatch) =>
-        invoke("cron.update", { id: job.id, patch }, undefined, undefined, owner);
+      const update = (patch: CronJobPatch) => call(owner, "cron.update", { id: job.id, patch });
       expectDenied(await update({ agentId: "changed", enabled: false }), "operator.admin");
       expect(await read()).toEqual(before);
       for (const echo of [{ agentId: job.agentId }, { payload: job.payload }]) {
@@ -1714,7 +1709,7 @@ it("distinguishes exhausted host stream activation from a passive edit", async (
         schedule: { kind: "stream", command: ["fixture"] },
         state: { streamRestartExhausted: true },
       },
-      { createdActor: { type: "human", source: "profile", id }, operatorSource: source },
+      ownedBy(id, source),
     );
     const enable = { id: stream.id, patch: { enabled: true } };
     const before = await readJobs();
@@ -1734,24 +1729,18 @@ it("distinguishes exhausted host stream activation from a passive edit", async (
 });
 
 it("allows effective on-exit retention defaults without allowing retention changes", async () => {
-  await withSharedOwner(async ({ cron, invoke, readJobs }) => {
-    const owner = createOperatorClient({ profileName: "owner", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ cron, call, readJobs }) => {
+    const owner = profileWriter("owner");
     const id = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
     const job = await cron.add(
       { ...jobInput, schedule: { kind: "on-exit", command: "fixture" } },
-      { createdActor: { type: "human", source: "profile", id } },
+      { createdActor: profileActor(id) },
     );
     const edit = (deleteAfterRun: boolean) =>
-      invoke(
-        "cron.update",
-        {
-          id: job.id,
-          patch: { name: "Renamed", deleteAfterRun, schedule: job.schedule, payload: job.payload },
-        },
-        undefined,
-        undefined,
-        owner,
-      );
+      call(owner, "cron.update", {
+        id: job.id,
+        patch: { name: "Renamed", deleteAfterRun, schedule: job.schedule, payload: job.payload },
+      });
     expect(job.deleteAfterRun).toBeUndefined();
     expectDenied(await edit(true), "operator.admin");
     const renamed = await edit(false);
@@ -1761,13 +1750,10 @@ it("allows effective on-exit retention defaults without allowing retention chang
 });
 
 it("uses the admitted Shared owner for direct mutations and verifies each new request", async () => {
-  await withSharedOwner(async ({ cron, writer, source, invoke, enqueue, readJobs }) => {
-    const job = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-      operatorSource: source,
-    });
+  await withSharedOwner(async ({ cron, writer, source, call, enqueue, readJobs }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
     const request = (method: string, params = {}) =>
-      invoke(method, { id: job.id, ...params }, undefined, undefined, writer);
+      call(writer, method, { id: job.id, ...params });
     const read = cron.readJob.bind(cron);
     const reads = vi.spyOn(cron, "readJob");
     enqueue.mockImplementationOnce(async (_id, _mode, options) => {
@@ -1801,12 +1787,9 @@ it("uses the admitted Shared owner for direct mutations and verifies each new re
 
 it("stops a Shared enqueue on request cancellation or a changed stored owner", async () => {
   await withSharedOwner(async ({ cron, writer, source, invoke, enqueue, readJobs }) => {
-    const job = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-      operatorSource: source,
-    });
+    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
     const cancellation = new AbortController();
-    const other = createOperatorClient({ profileName: "other", scopes: ["operator.write"] });
+    const other = profileWriter("other");
     const ownerProfileId = expectDefined(other.authenticatedUserProfile, "new owner").profileId;
     let enqueued = 0;
     enqueue.mockImplementation(async (_id, _mode, options) => {
@@ -1831,10 +1814,7 @@ it("stops a Shared enqueue on request cancellation or a changed stored owner", a
 it("verifies the personal turn's owner device before delegated edits and runs", async () => {
   await withSharedOwner(async ({ cron, source, invoke, readJobs, enqueue }) => {
     const id = "gateway-owner";
-    const job = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id },
-      operatorSource: source,
-    });
+    const job = await cron.add(jobInput, ownedBy(id, source));
     let revoke = false;
     let enqueued = 0;
     enqueue.mockImplementation(async (_id, _mode, options) => {
@@ -1933,15 +1913,12 @@ it("verifies the personal turn's owner device before delegated edits and runs", 
 });
 
 it("checks OpenClaw ID before offering an active job to Shared owner and permits cancellation when disabled", async () => {
-  await withSharedOwner(async ({ cron, context, invoke, readJobs }) => {
-    const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ cron, context, call, readJobs }) => {
+    const alice = profileWriter("alice");
     const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
-    const job = await cron.add(
-      { ...jobInput, enabled: true },
-      { createdActor: { type: "human", source: "profile", id } },
-    );
+    const job = await cron.add({ ...jobInput, enabled: true }, { createdActor: profileActor(id) });
     const offer = (ownerProfileId: string) =>
-      invoke("cron.update", { id: job.id, patch: { ownerProfileId } }, undefined, undefined, alice);
+      call(alice, "cron.update", { id: job.id, patch: { ownerProfileId } });
     const config = vi.spyOn(context, "getRuntimeConfig");
     const update = cron.updateWithPrecondition.bind(cron);
     const locked = vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((...args) => {
@@ -1963,7 +1940,7 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
     expectDenied(await offer("gateway-owner"), "OpenClaw ID is disabled");
     expect(locked).toHaveBeenCalledTimes(2);
     expect(await readJobs()).toEqual(before);
-    const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+    const alex = profileWriter("alex");
     const recipient = expectDefined(alex.authenticatedUserProfile, "recipient").profileId;
     const personal = await offer(recipient);
     expect(personal[0], personal[2]?.message).toBe(true);
@@ -1972,39 +1949,24 @@ it("checks OpenClaw ID before offering an active job to Shared owner and permits
 });
 
 it("checks paused Shared destinations at read and commit without requiring the sender to take ownership", async () => {
-  await withSharedOwner(async ({ cron, context, invoke, readJobs, source }) => {
-    const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ cron, context, call, readJobs, source }) => {
+    const alice = profileWriter("alice");
     const id = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
-    const job = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id },
-      operatorSource: source,
-    });
+    const job = await cron.add(jobInput, ownedBy(id, source));
     const transfer = () =>
-      invoke(
-        "cron.update",
-        {
-          id: job.id,
-          patch: { ownerProfileId: "gateway-owner" },
-        },
-        undefined,
-        undefined,
-        alice,
-      );
-    const before = await readJobs();
-    const converted = await invoke(
-      "cron.update",
-      {
+      call(alice, "cron.update", {
         id: job.id,
-        patch: {
-          ownerProfileId: "gateway-owner",
-          sessionTarget: "main",
-          payload: { kind: "systemEvent", text: "Fixture" },
-        },
+        patch: { ownerProfileId: "gateway-owner" },
+      });
+    const before = await readJobs();
+    const converted = await call(alice, "cron.update", {
+      id: job.id,
+      patch: {
+        ownerProfileId: "gateway-owner",
+        sessionTarget: "main",
+        payload: { kind: "systemEvent", text: "Fixture" },
       },
-      undefined,
-      undefined,
-      alice,
-    );
+    });
     expectDenied(converted, "available personal profile");
     const update = cron.updateWithPrecondition.bind(cron);
     const locked = vi.spyOn(cron, "updateWithPrecondition");
@@ -2052,8 +2014,8 @@ it("checks paused Shared destinations at read and commit without requiring the s
 });
 
 it("directs paused system event assignments to an available personal profile", async () => {
-  await withSharedOwner(async ({ admin, tokenAdmin, cron, invoke, rpc, readJobs }) => {
-    const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ admin, tokenAdmin, cron, call, rpc, readJobs }) => {
+    const alice = profileWriter("alice");
     const job = await cron.add(
       {
         ...jobInput,
@@ -2062,36 +2024,28 @@ it("directs paused system event assignments to an available personal profile", a
         delivery: undefined,
       },
       {
-        createdActor: {
-          type: "human",
-          source: "profile",
-          id: expectDefined(alice.authenticatedUserProfile, "owner").profileId,
-        },
+        createdActor: profileActor(
+          expectDefined(alice.authenticatedUserProfile, "owner").profileId,
+        ),
       },
     );
     const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(job) };
     const full = { name: job.name, enabled: false, payload: job.payload };
     const before = await readJobs();
     expectDenied(
-      await invoke(
-        "cron.update",
-        { id: job.id, patch: { ownerProfileId: "gateway-owner" } },
-        undefined,
-        undefined,
-        alice,
-      ),
+      await call(alice, "cron.update", { id: job.id, patch: { ownerProfileId: "gateway-owner" } }),
       "available personal profile",
     );
     for (const client of [alice, tokenAdmin, admin]) {
       for (const fields of [full, {}]) {
         const params = { ...request, patch: { ...fields, ownerProfileId: "gateway-owner" } };
-        const reply = await invoke("cron.update", params, undefined, undefined, client);
+        const reply = await call(client, "cron.update", params);
         expectDenied(reply, "available personal profile");
         expect(reply[2]?.code).toBe("INVALID_REQUEST");
       }
     }
     expect(await readJobs()).toEqual(before);
-    const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+    const alex = profileWriter("alex");
     const ownerProfileId = expectDefined(alex.authenticatedUserProfile, "recipient").profileId;
     await rpc(admin, { ...request, patch: { ...full, ownerProfileId } });
     expect((await readJobs()).jobs[0]).toMatchObject({
@@ -2103,8 +2057,8 @@ it("directs paused system event assignments to an available personal profile", a
 });
 
 it("directs a Shared owner offer to the linked profile before creating a pending handoff", async () => {
-  await withSharedOwner(async ({ cron, invoke, readJobs }) => {
-    const alice = createOperatorClient({ profileName: "alice", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ cron, call, readJobs }) => {
+    const alice = profileWriter("alice");
     const alex = createOperatorClient({ profileName: "alex", scopes: ["operator.admin"] });
     const profileId = expectDefined(alex.authenticatedUserProfile, "recipient").profileId;
     const accountId = "test-account";
@@ -2112,15 +2066,13 @@ it("directs a Shared owner offer to the linked profile before creating a pending
     const job = await cron.add(
       { ...jobInput, enabled: true },
       {
-        createdActor: {
-          type: "human",
-          source: "profile",
-          id: expectDefined(alice.authenticatedUserProfile, "owner").profileId,
-        },
+        createdActor: profileActor(
+          expectDefined(alice.authenticatedUserProfile, "owner").profileId,
+        ),
       },
     );
     const offer = (ownerProfileId: string) =>
-      invoke("cron.update", { id: job.id, patch: { ownerProfileId } }, undefined, undefined, alice);
+      call(alice, "cron.update", { id: job.id, patch: { ownerProfileId } });
     const before = await readJobs();
     const update = cron.updateWithPrecondition.bind(cron);
     const locked = vi.spyOn(cron, "updateWithPrecondition").mockImplementationOnce((...args) => {
@@ -2228,9 +2180,9 @@ it("projects a pending Shared offer for the current browser after each cached re
   let connected = true;
   guardBrowserChannel(browser, () => connected);
   await withSharedOwner(
-    async ({ admin, tokenAdmin, writer, cron, context, invoke, readJobs }) => {
+    async ({ admin, tokenAdmin, writer, cron, context, invoke, call, readJobs }) => {
       setOpenClawIdTunnelPrincipalLookup(() => undefined);
-      const sender = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      const sender = profileWriter("alex");
       const job = createCronJob({
         ...jobInput,
         enabled: true,
@@ -2248,7 +2200,7 @@ it("projects a pending Shared offer for the current browser after each cached re
         const expected = { id: job.id, configRevision, canAcceptTransfer };
         const page = await sharedCronList(context, client, false);
         expect(page).toMatchObject({ jobs: [expected] });
-        const get = await invoke("cron.get", { id: job.id }, undefined, undefined, client);
+        const get = await call(client, "cron.get", { id: job.id });
         expect(get[1]).toMatchObject(expected);
         if (client === tokenAdmin || client === admin) {
           expect(get[1]).toMatchObject({ canManage: true });
@@ -2279,7 +2231,7 @@ it("projects a pending Shared offer for the current browser after each cached re
           jobs: [{ canAcceptTransfer: false }],
         });
         lookup.mockReturnValueOnce(changed);
-        const stale = await invoke("cron.get", { id: job.id }, undefined, undefined, admin);
+        const stale = await call(admin, "cron.get", { id: job.id });
         expect(stale[1]).toMatchObject({ canAcceptTransfer: false });
       }
       await read(admin, true);
@@ -2289,7 +2241,7 @@ it("projects a pending Shared offer for the current browser after each cached re
       const indirect = await invoke("cron.get", { id: job.id });
       expect(indirect[1]).toMatchObject({ id: job.id });
       expect(indirect[1]).not.toHaveProperty("canAcceptTransfer");
-      const compact = await invoke("cron.list", { compact: true }, undefined, undefined, admin);
+      const compact = await call(admin, "cron.list", { compact: true });
       expect(compact[1]).toMatchObject({ jobs: [{ id: job.id }] });
       expect(compact[1]).not.toHaveProperty("jobs.0.canAcceptTransfer");
       const definition = cronJobDefinitionFromReadView({
@@ -2310,11 +2262,8 @@ it("projects a pending Shared offer for the current browser after each cached re
 });
 
 it("projects management for each viewer after sharing the full automation list", async () => {
-  await withSharedOwner(async ({ writer, shared, source, cron, context, invoke, readJobs }) => {
-    const job = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-      operatorSource: source,
-    });
+  await withSharedOwner(async ({ writer, shared, source, cron, context, call, readJobs }) => {
+    const job = await cron.add(jobInput, ownedBy("gateway-owner", source));
     const list = vi.spyOn(cron, "listPage");
     for (const previews of [true, false]) {
       const clients = previews ? [writer, shared] : [shared, writer];
@@ -2324,29 +2273,17 @@ it("projects management for each viewer after sharing the full automation list",
         expect(page).toMatchObject({ jobs: [expected] });
         expect(page).not.toHaveProperty("jobs.0.operatorSource");
         expect(page).not.toHaveProperty("jobs.0.canAcceptTransfer");
-        const get = await invoke("cron.get", { id: job.id }, undefined, undefined, client);
+        const get = await call(client, "cron.get", { id: job.id });
         expect(get[1]).toMatchObject(expected);
         expect(get[1]).not.toHaveProperty("canAcceptTransfer");
       }
     }
     expect(list).toHaveBeenCalledTimes(2);
-    const compact = await invoke(
-      "cron.list",
-      { compact: true, includeDisabled: true },
-      undefined,
-      undefined,
-      writer,
-    );
+    const compact = await call(writer, "cron.list", { compact: true, includeDisabled: true });
     expect(compact[1]).toMatchObject({ jobs: [{ id: job.id }] });
     expect(compact[1]).not.toHaveProperty("jobs.0.canManage");
     const edit = (client: GatewayClient) =>
-      invoke(
-        "cron.update",
-        { id: job.id, patch: { description: "Edited" } },
-        undefined,
-        undefined,
-        client,
-      );
+      call(client, "cron.update", { id: job.id, patch: { description: "Edited" } });
     expect((await edit(shared))[0]).toBe(false);
     const before = await readJobs();
     for (const authority of [
@@ -2376,22 +2313,19 @@ it("projects management for each viewer after sharing the full automation list",
 });
 
 it("keeps account failures distinct from permission refusals on update and run", async () => {
-  await withSharedOwner(async ({ cron, admin, rpc, invoke, enqueue, source }) => {
-    const { id } = await cron.add(jobInput, {
-      createdActor: { type: "human", source: "profile", id: "gateway-owner" },
-      operatorSource: source,
-    });
+  await withSharedOwner(async ({ cron, admin, rpc, call, enqueue, source }) => {
+    const { id } = await cron.add(jobInput, ownedBy("gateway-owner", source));
     const failure = refuseMissingCronPinnedAccount(new Error("missing account"));
     vi.spyOn(cron, "updateWithPrecondition").mockRejectedValueOnce(failure);
     enqueue.mockRejectedValueOnce(failure);
     await expect(rpc(admin, { id, patch: { name: "Renamed" } })).rejects.toBe(failure);
-    await expect(invoke("cron.run", { id }, undefined, undefined, admin)).rejects.toBe(failure);
+    await expect(call(admin, "cron.run", { id })).rejects.toBe(failure);
   }, 1);
 });
 
 it("preserves the stored account and schedule until a Shared owner offer is accepted", async () => {
-  await withSharedOwner(async ({ context, admin, rpc, invoke, readJobs }) => {
-    const alice = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+  await withSharedOwner(async ({ context, admin, rpc, call, readJobs }) => {
+    const alice = profileWriter("alex");
     const ownerProfileId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
     const job = {
       ...createCronJob({
@@ -2414,13 +2348,7 @@ it("preserves the stored account and schedule until a Shared owner offer is acce
     const request = { id: job.id, expectedConfigRevision: resolveCronJobConfigRevision(original) };
     const destination = { ownerProfileId: "gateway-owner" };
     const offer = (patch: CronJobPatch) =>
-      invoke(
-        "cron.update",
-        { ...request, patch: { ...destination, ...patch } },
-        undefined,
-        undefined,
-        alice,
-      );
+      call(alice, "cron.update", { ...request, patch: { ...destination, ...patch } });
     expect(resolveCronLegacyPinnedProfileId(original, "openai")).toBe("openai:work");
     for (const change of [
       { schedule: { kind: "every", everyMs: 60_000 } },
@@ -2460,7 +2388,7 @@ it.each([
   "preserves main system event settings through a Shared offer with %j and %j",
   async (schedule, delivery) => {
     await withSharedOwner(async ({ admin, source, cron, rpc, readJobs }) => {
-      const owner = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      const owner = profileWriter("alex");
       const ownerId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
       const job = await cron.add(
         {
@@ -2472,7 +2400,7 @@ it.each([
           sessionTarget: "main",
           payload: { kind: "systemEvent", text: "Check the report" },
         },
-        { createdActor: { type: "human", source: "profile", id: ownerId }, operatorSource: source },
+        ownedBy(ownerId, source),
       );
       const id = job.id;
       const destination = { ownerProfileId: "gateway-owner" };
@@ -2543,19 +2471,19 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
   "requires deliberate Shared owner transfer with a fresh source (%s)",
   async (mode) => {
     await withSharedOwner(
-      async ({ admin, writer, tokenAdmin, source, cron, rpc, readJobs, invoke }) => {
-        const alice = createOperatorClient({ profileName: "alex", scopes: ["operator.write"] });
+      async ({ admin, writer, tokenAdmin, source, cron, rpc, readJobs, call }) => {
+        const alice = profileWriter("alex");
         const aliceId = expectDefined(alice.authenticatedUserProfile, "owner").profileId;
         const job = await cron.add(
           { ...jobInput, enabled: mode !== "save" },
           {
-            createdActor: { type: "human", source: "profile", id: aliceId },
+            createdActor: profileActor(aliceId),
             ...(mode === "enabled" || mode === "admin" ? { operatorSource: source } : {}),
           },
         );
         const { id } = job;
         const edit = async (patch: CronJobPatch) => {
-          const response = await invoke("cron.update", { id, patch }, undefined, undefined, alice);
+          const response = await call(alice, "cron.update", { id, patch });
           expect(response[0], response[2]?.message).toBe(true);
         };
         const destination = { ownerProfileId: "gateway-owner" };
@@ -2596,7 +2524,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
         if (mode === "save") {
           const before = await readJobs();
           await expect(rpc(tokenAdmin, request)).rejects.toThrow("save its full settings");
-          const denied = await invoke("cron.update", full, undefined, undefined, tokenAdmin);
+          const denied = await call(tokenAdmin, "cron.update", full);
           expectDenied(denied, "OpenClaw ID owner");
           expect(denied[2]?.message).toContain("Select an available personal profile");
           expect(denied[2]?.code).toBe("FORBIDDEN");
@@ -2613,7 +2541,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
           await expect(rpc(admin, full)).resolves.toMatchObject({ enabled: false, ...destination });
         } else {
           const before = await readJobs();
-          const denied = await invoke("cron.update", request, undefined, undefined, tokenAdmin);
+          const denied = await call(tokenAdmin, "cron.update", request);
           expectDenied(denied, "OpenClaw ID owner");
           expect(denied[2]?.message).toContain(
             "Ask that administrator to open this automation and accept the transfer.",
@@ -2647,10 +2575,7 @@ it.each(["enabled", "admin", "paused", "save"] as const)(
             });
           }
           if (mode === "paused") {
-            expectDenied(
-              await invoke("cron.update", full, undefined, undefined, alice),
-              "wait for the recipient",
-            );
+            expectDenied(await call(alice, "cron.update", full), "wait for the recipient");
             const renewOffer = async () => {
               await edit({ enabled: true });
               await edit(destination);
