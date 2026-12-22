@@ -155,7 +155,10 @@ export function readComposerSkillReferences(
     const name = match[1]!.replace(/:+$/gu, "");
     const start = match.index;
     const end = start + name.length + 1;
-    if (!lowerCase.test(name) || isEditing({ start, end, name, label: name }, editingAt)) {
+    if (
+      !lowerCase.test(name) ||
+      isEditing({ start, end, name, label: name, description: "" }, editingAt)
+    ) {
       continue;
     }
     let escapes = 0;
