@@ -4,7 +4,7 @@ import { findConfiguredImageModelRefs } from "../image-model-config.js";
 import { isMinimaxVlmProvider } from "../minimax-vlm.js";
 import { findModelInCatalog, modelSupportsVision } from "../model-catalog-lookup.js";
 import type { ModelRef } from "../model-ref-shared.js";
-import { findNormalizedProviderValue, normalizeProviderId } from "../model-selection.js";
+import { findNormalizedProviderValue } from "../model-selection.js";
 import { readCapturedPreparedModelRuntimeCatalog } from "../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../prepared-model-runtime.js";
 import {
