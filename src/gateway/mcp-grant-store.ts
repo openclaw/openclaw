@@ -101,6 +101,8 @@ export type McpLoopbackRequestContext = {
    * hard enforcement. Unset keeps the full session-scoped surface.
    */
   toolsAllow?: string[];
+  /** Only native grants opt into Lean. A generated inventory is not an override. */
+  localModelLeanPreserveToolNames?: string[];
   /** Host-minted search exclusion; independent of coding-tool authority in toolsAllow. */
   webSearchDisabled?: true;
   /** Host-bound tool scope, such as a phone consult's active call; never read from headers. */

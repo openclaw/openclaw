@@ -114,6 +114,7 @@ import {
   CLAUDE_MANAGED_MCP_TIMEOUT_MS,
 } from "./bundle-mcp-claude.js";
 import { prepareCliBundleMcpConfig, resolveCliNativeWebSearchEnabled } from "./bundle-mcp.js";
+import { CALLER_SURFACE_TOOL_NAMES } from "./caller-surface-tool-names.js";
 import { prepareClaudeCliSkillsPlugin } from "./claude-skills-plugin.js";
 import { sequenceCliCleanups, throwCliPreparationFailure } from "./cleanup.js";
 import { resolveBundledCliBackendAuthPolicy } from "./cli-backend-auth-policy.js";
@@ -170,14 +171,6 @@ import {
   type PreparedCliRunContext,
   type RunCliAgentParams,
 } from "./types.js";
-
-const CALLER_SURFACE_TOOL_NAMES = new Set([
-  "screen",
-  "show_widget",
-  "suggest_task",
-  "dismiss_task",
-]);
-
 type PrivateCliBackendPreparedExecution = CliBackendPreparedExecution & {
   isolatedCompletionEnforced?: true;
   secretInput?: CliSecretInput;
@@ -685,6 +678,10 @@ async function prepareCliRunContextWithinReadFence(
   const mcpContextBase =
     mcpLoopbackRuntime || shouldMaterializeRuntimePolicy || nodeWorkshopEnabled
       ? buildCliMcpGrantContext({
+          explicitToolsAllow: inputParams.toolsAllow,
+          forceMessageTool: messageToolOwnsVisibleReply({
+            sourceReplyDeliveryMode: bindingSourceReplyDeliveryMode,
+          }),
           run: { ...params, workspaceDir },
           config: runConfig,
           requireExplicitMessageTarget,

@@ -475,6 +475,7 @@ export function registerCliMcpPreparationTests({
         sessionKey,
         requesterOrigin: { ...sender, sessionKey, messageProvider: "discord", senderId },
         runtimePolicyAgentId: "worker",
+        localModelLeanPreserveToolNames: ["message"],
         agentId: "main",
         sessionId: "session-test",
         workspaceDir,

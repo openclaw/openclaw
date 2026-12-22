@@ -2,7 +2,6 @@
 import {
   getAdmittedRunDelegatedAuthority,
   readAdmittedRunOperatorAuthority,
-  type AdmittedRunContext,
 } from "../agents/admitted-run-context.js";
 import { resolveAgentWorkspaceDir, resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { createOpenClawCodingToolsInternalAsync } from "../agents/agent-tools.async.js";
@@ -10,13 +9,16 @@ import { applyToolAvailabilityDescriptions } from "../agents/agent-tools.deferre
 import { projectAgentToolsExecPolicy } from "../agents/agent-tools.execution-policy.js";
 import { resolveEffectiveToolPolicy } from "../agents/agent-tools.policy.js";
 import { isHostSystemTurn, resolveTurnToolSurface } from "../agents/agent-tools.turn-authority.js";
-import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
 import { nodeExecSchema } from "../agents/bash-tools.schemas.js";
 import { resolveConversationQuestionInputMode } from "../agents/conversation-capability-profile.js";
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
+import {
+  filterLocalModelLeanTools,
+  resolveLocalModelLeanPreserveToolNames,
+} from "../agents/local-model-lean.js";
 import { createOpenClawToolsAsync } from "../agents/openclaw-tools.js";
 import {
   createSwarmCollectorWriteAuthority,
@@ -55,17 +57,12 @@ import {
   prepareSandboxSessionTools,
 } from "../agents/tools/sessions-operator-authority.js";
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
-import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
-import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
 import { logWarn } from "../logger.js";
-import type { MemoryAudience } from "../plugins/memory-provider-types.js";
 import { getPluginToolMeta } from "../plugins/tool-metadata.js";
-import type { SkillLibraryAuthoringCapability } from "../skills/library/authoring.js";
-import type { McpLoopbackRequestContext } from "./mcp-grant-store.js";
 import {
   captureGatewayToolResolutionAuthority,
   resolveDefaultGatewayHttpDeny,
@@ -73,66 +70,10 @@ import {
   resolveGatewaySenderAuthority,
 } from "./tool-resolution-authority.js";
 import { mergeToolCatalog } from "./tool-resolution-catalog.js";
-
-type GatewayScopedToolSurface = "http" | "loopback";
-
+import type { GatewayToolResolutionParams } from "./tool-resolution-params.js";
 /** Resolve the tools visible to a gateway caller after agent, channel, and surface policy. */
 export async function resolveGatewayScopedTools(
-  params: Omit<
-    McpLoopbackRequestContext,
-    | "senderIsOwner"
-    | "currentMessageId"
-    | "nativeCronCreatorToolAllowlist"
-    | "cronCreatorCallerOrigin"
-  > & {
-    cfg: OpenClawConfig;
-    /** Workspace from the invocation owner's exact session read. */
-    preparedSessionWorkspaceDir?: string;
-    messageActionTurnCapability?: string;
-    /** Host-minted audience from a run-bound loopback grant; ignored on other surfaces. */
-    memoryAudience?: MemoryAudience;
-    authProfileStore?: AuthProfileStore;
-    agentDir?: string;
-    onYield?: (message: string, acknowledgment?: string) => Promise<void> | void;
-    currentMessageId?: string | number;
-    agentTo?: string;
-    agentThreadId?: string;
-    senderIsOwner?: boolean;
-    admittedRunContext?: AdmittedRunContext;
-    sessionEventSourcePolicy?: SessionEventSourcePolicy;
-    conversationReadOrigin?: ConversationReadInvocationOrigin;
-    allowGatewaySubagentBinding?: boolean;
-    allowMediaInvokeCommands?: boolean;
-    surface?: GatewayScopedToolSurface;
-    /**
-     * Liveness of the client grant this request authenticated with, supplied by
-     * the loopback server. Run-contract tools re-check it before they write.
-     */
-    isGrantCurrent?: () => boolean;
-    /** Authenticated standalone invocation lifetime supplied by its HTTP/RPC owner. */
-    assertInvocationCurrent?: () => void;
-    /** SQL-safe input policy, separate from invocation authority that may read state. */
-    assertInputCommitAllowed?: () => void;
-    excludeToolNames?: Iterable<string>;
-    /** Server-minted coding tools that must be mediated through the loopback surface. */
-    mediatedToolNames?: Iterable<string>;
-    /** Host-projected canonical authority for native CLI tools absent from this bridge. */
-    nativeCronCreatorToolAllowlist?: readonly string[];
-    disablePluginTools?: boolean;
-    gatewayRequestedTools?: string[];
-    /** Add the CLI-only, node-forced exec tool before applying the shared policy pipeline. */
-    includeNodeExecTool?: boolean;
-    /** Current node inventory predicate; evaluated with the resolved exec binding. */
-    nodeExecAvailable?: (node?: string) => boolean;
-    pairedNodeComputerUse?: import("../agents/computer-use-node-capabilities.js").PreparedPairedComputerUse;
-    skillLibraryAuthoring?: SkillLibraryAuthoringCapability;
-    /**
-     * Configured MCP tools owned by the caller: a run for an exclusive CLI grant,
-     * or one standalone invocation. They enter the same policy pipeline as
-     * Gateway tools; core names always win collisions.
-     */
-    bundledTools?: readonly AnyAgentTool[];
-  },
+  params: GatewayToolResolutionParams,
   assertPreparationCurrent?: () => void,
 ) {
   const { assertCurrent, assertInvocationCurrent } = captureGatewayToolResolutionAuthority(
@@ -647,7 +588,31 @@ export async function resolveGatewayScopedTools(
     const current =
       config === params.cfg ? configuredToolPolicies : resolveConfiguredToolPolicies(config);
     return applyToolPolicyPipeline({
-      tools: providerTools,
+      tools:
+        surface === "loopback" && params.localModelLeanPreserveToolNames
+          ? filterLocalModelLeanTools({
+              tools: providerTools,
+              config,
+              agentId: policyAgentId,
+              sessionKey: runtimePolicySessionKey,
+              preserveToolNames: resolveLocalModelLeanPreserveToolNames({
+                sourceReplyDeliveryMode,
+                toolNames: [
+                  ...collectExplicitAllowlist([
+                    current.globalPolicy,
+                    current.globalProviderPolicy,
+                    current.agentPolicy,
+                    current.agentProviderPolicy,
+                    groupPolicy,
+                    senderPolicy,
+                    sandboxPolicy,
+                    subagentPolicy,
+                  ]),
+                  ...params.localModelLeanPreserveToolNames,
+                ],
+              }),
+            })
+          : providerTools,
       toolMeta: (tool: AnyAgentTool) => getPluginToolMeta(tool),
       warn: logWarn,
       steps: [

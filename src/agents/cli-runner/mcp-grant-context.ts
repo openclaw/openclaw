@@ -16,9 +16,11 @@ import {
 } from "../cron-creator-authority-context.js";
 import type { DelegationCapability } from "../delegation-capability.js";
 import { buildHarnessHostRequester } from "../harness/host-requester.js";
+import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
 import { resolveStoredSessionPermissionPolicy } from "../tool-fs-policy.js";
+import { collectExplicitAllowlist } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
 const cliMcpDelegationCapability = Symbol("cliMcpDelegationCapability");
@@ -139,6 +141,8 @@ export function buildCliMcpGrantContext(params: {
   requireExplicitMessageTarget: boolean;
   agentId: string;
   runtimePolicyAgentId?: string;
+  explicitToolsAllow?: string[];
+  forceMessageTool?: boolean;
   modelProvider: string;
   modelId: string;
 }): McpLoopbackRequestContext {
@@ -207,6 +211,10 @@ export function buildCliMcpGrantContext(params: {
       ? { inputProvenance: params.run.inputProvenance }
       : {}),
     runtimePolicySessionKey,
+    localModelLeanPreserveToolNames: resolveLocalModelLeanPreserveToolNames({
+      toolNames: collectExplicitAllowlist([{ allow: params.explicitToolsAllow }]),
+      forceMessageTool: params.forceMessageTool,
+    }),
     ...(params.runtimePolicyAgentId ? { runtimePolicyAgentId: params.runtimePolicyAgentId } : {}),
     agentId: params.agentId,
     sessionId: normalizeOptionalString(params.run.sessionId),

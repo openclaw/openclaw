@@ -7,6 +7,7 @@ import { createTestAdmittedRunContext } from "../agents/admitted-run-context.tes
 import { persistAuthProfileBatch } from "../agents/auth-profiles/upsert-with-lock.js";
 import { resolveExecTarget } from "../agents/bash-tools.exec-target.js";
 import * as pluginTools from "../agents/openclaw-plugin-tools.js";
+import * as openClawTools from "../agents/openclaw-tools.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { withGatewayToolCallerIdentity } from "../agents/tools/gateway-caller-context.js";
@@ -26,6 +27,7 @@ import { McpLoopbackToolCache } from "./mcp-http.runtime.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { createRequestGatewayMethodRegistry } from "./server-methods.js";
 import { createReadService } from "./server-methods/cron-read.test-support.js";
+import { resolveGatewayScopedTools } from "./tool-resolution.js";
 
 const SESSION = "agent:main:main";
 const RUN = "cli-cron-capture";
@@ -235,5 +237,34 @@ it.each(["inherited", "finite", "schema-filtered", "denied", "excluded"] as cons
       releaseAgentRunDelegatedAuthority(authority);
       clearAgentRunContext(RUN);
     }
+  },
+);
+
+it.each([true, false])(
+  "uses the native grant's explicit overrides, not its generated inventory (Lean=%s)",
+  async (localModelLean) => {
+    const root = tempDirs.make("native-lean-");
+    vi.stubEnv("OPENCLAW_STATE_DIR", root);
+    const cfg: OpenClawConfig = {
+      agents: { defaults: { workspace: root, experimental: { localModelLean } } },
+      plugins: { enabled: false },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    vi.spyOn(openClawTools, "createOpenClawToolsAsync").mockResolvedValue(
+      ["message", "pdf", "browser"].map((name) => makeTool(name, emptyResult)),
+    );
+    const scoped = await resolveGatewayScopedTools({
+      cfg,
+      surface: "loopback",
+      sessionKey: SESSION,
+      senderIsOwner: true,
+      toolsAllow: ["message", "pdf", "browser"],
+      localModelLeanPreserveToolNames: ["browser"],
+      sourceReplyDeliveryMode: "message_tool_only",
+    });
+    const names = scoped.tools.map((tool) => tool.name);
+    expect(names).toContain("message");
+    expect(names).toContain("browser");
+    expect(names.includes("pdf")).toBe(!localModelLean);
   },
 );
