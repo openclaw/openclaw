@@ -643,7 +643,7 @@ keeps provider credentials on the Gateway.
 
 ### Gemini 4 Live: optional proactive video
 
-With a Google API key configured for [Talk](/nodes/talk), select `gemini-4-live`
+With a Google API key configured for [Talk](/nodes/talk), select `gemini-live-1` or `gemini-4-live`
 for a conversation. To let Gemini speak when it sees a change, opt in with
 `proactiveVideo`:
 
@@ -671,7 +671,7 @@ usage and requires `turnCoverage` to include all video (the default or
 For fast replies, leave `thinkingLevel` unset or use `minimal`. With `low`,
 `medium` or `high`, tools are non-blocking and OpenClaw sends one final result
 without scheduling or interim consult responses. Spoken progress does not end the
-interaction. This model does not use `thinkingBudget`. The default Google Talk
+interaction. Neither model uses `thinkingBudget`. The default Google Talk
 model remains `gemini-3.1-flash-live-preview`.
 
 ### Gemini 4 Live Translate: audio interpreter

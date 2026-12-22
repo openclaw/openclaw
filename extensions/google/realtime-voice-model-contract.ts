@@ -1,5 +1,8 @@
 import { type ThinkingConfig, ThinkingLevel } from "@google/genai";
-import { isGemini4LiveModel, isGoogleLiveTranslateModel } from "./realtime-voice-metadata.js";
+import {
+  isGoogleLiveThinkingModel,
+  isGoogleLiveTranslateModel,
+} from "./realtime-voice-metadata.js";
 import { resolveGoogleGemini3ThinkingLevel } from "./thinking-api.js";
 
 /** The thinking-related provider settings the Live model contracts read. */
@@ -36,12 +39,12 @@ function isGemini38LiveExtendedThinkingModel(model: string): boolean {
 
 // https://aistudio.google.com/docs/live-api/thinking: LOW and above use background
 // reasoning, NON_BLOCKING tools and a single unscheduled final function response.
-export function usesGemini4BackgroundReasoning(
+export function usesGoogleLiveBackgroundReasoning(
   model: string,
   config: GoogleLiveThinkingSettings,
 ): boolean {
   return (
-    isGemini4LiveModel(model) &&
+    isGoogleLiveThinkingModel(model) &&
     config.thinkingLevel !== undefined &&
     config.thinkingLevel !== "minimal"
   );
@@ -56,7 +59,7 @@ export function isResponseDone(
   return (
     interrupted ||
     (!isGemini38LiveExtendedThinkingModel(model) &&
-      !usesGemini4BackgroundReasoning(model, config)) ||
+      !usesGoogleLiveBackgroundReasoning(model, config)) ||
     interactionStatus === "IDLE"
   );
 }
@@ -67,7 +70,9 @@ export function isResponseDone(
 // utterances of up to 20 s, each message arriving with the server VAD's ACTIVITY_END),
 // so each message is a final user transcript.
 export function emitsCompleteInputTranscripts(model: string): boolean {
-  return isGemini31LiveModel(model) || isGemini38LiveModel(model) || isGemini4LiveModel(model);
+  return (
+    isGemini31LiveModel(model) || isGemini38LiveModel(model) || isGoogleLiveThinkingModel(model)
+  );
 }
 
 // Gemini 3.1 Live ends the user's turn on `audioStreamEnd`. Gemini 3.8 Live ignores it and its
@@ -92,7 +97,7 @@ export function modelSupportsToolResultContinuation(
   return (
     supportsAsyncFunctionCalling(model) &&
     !isGemini38LiveExtendedThinkingModel(model) &&
-    !usesGemini4BackgroundReasoning(model, config)
+    !usesGoogleLiveBackgroundReasoning(model, config)
   );
 }
 
@@ -157,7 +162,7 @@ export function buildThinkingConfig(
   config: GoogleLiveThinkingSettings,
   model: string,
 ): ThinkingConfig | undefined {
-  if (isGemini4LiveModel(model)) {
+  if (isGoogleLiveThinkingModel(model)) {
     const levels = {
       minimal: ThinkingLevel.MINIMAL,
       low: ThinkingLevel.LOW,

@@ -6,6 +6,7 @@ import {
   type RealtimeVoiceTool,
 } from "openclaw/plugin-sdk/realtime-voice";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { consultCases } from "./realtime-voice-consult.test-support.js";
 import { createLazyGoogleRealtimeVoiceProvider } from "./realtime-voice-lazy.js";
 import { buildThinkingConfig } from "./realtime-voice-model-contract.js";
 import { buildGoogleRealtimeVoiceProvider } from "./realtime-voice-provider.js";
@@ -269,51 +270,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
     );
   });
 
-  it.each([
-    [
-      undefined,
-      { thinkingLevel: "low", thinkingBudget: 8_193, enableAffectiveDialog: true },
-      { thinkingLevel: "LOW" },
-      undefined,
-      false,
-    ],
-    [
-      "gemini-live-2.5-flash-preview",
-      { thinkingBudget: -1 },
-      { thinkingBudget: -1 },
-      "NON_BLOCKING",
-      true,
-    ],
-    [
-      "gemini-3.8-live",
-      { thinkingLevel: "high", thinkingBudget: 8_193 },
-      undefined,
-      "NON_BLOCKING",
-      true,
-    ],
-    ["gemini-4-live", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
-    [
-      "gemini-4-live",
-      { thinkingLevel: "minimal" },
-      { thinkingLevel: "MINIMAL" },
-      "NON_BLOCKING",
-      true,
-    ],
-    [
-      "models/gemini-4-live",
-      { thinkingLevel: "high", enableAffectiveDialog: true },
-      { thinkingLevel: "HIGH" },
-      "NON_BLOCKING",
-      false,
-    ],
-    [
-      "models/gemini-3.8-live-extended-thinking",
-      { thinkingLevel: "high", thinkingBudget: 8_193 },
-      { thinkingLevel: "HIGH" },
-      "NON_BLOCKING",
-      false,
-    ],
-  ] as const)(
+  it.each(consultCases)(
     "negotiates the consult contract for %s",
     async (model, settings, thinking, behavior, continuing) => {
       const bridge = await connectBridge({
@@ -403,7 +360,7 @@ describe("buildGoogleRealtimeVoiceProvider", () => {
       const provider = build();
       expect(provider.defaultModel).toBe("gemini-3.1-flash-live-preview");
       expect(provider.models).toEqual(
-        expect.arrayContaining(["gemini-4-live", "gemini-4-live-translate"]),
+        expect.arrayContaining(["gemini-live-1", "gemini-4-live", "gemini-4-live-translate"]),
       );
       for (const surface of ["gateway-relay", "browser-session"] as const) {
         const capabilities = (model: string) =>

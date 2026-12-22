@@ -1,0 +1,53 @@
+export const consultCases = [
+  [
+    undefined,
+    { thinkingLevel: "low", thinkingBudget: 8_193, enableAffectiveDialog: true },
+    { thinkingLevel: "LOW" },
+    undefined,
+    false,
+  ],
+  [
+    "gemini-live-2.5-flash-preview",
+    { thinkingBudget: -1 },
+    { thinkingBudget: -1 },
+    "NON_BLOCKING",
+    true,
+  ],
+  [
+    "gemini-3.8-live",
+    { thinkingLevel: "high", thinkingBudget: 8_193 },
+    undefined,
+    "NON_BLOCKING",
+    true,
+  ],
+  ["gemini-live-1", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
+  [
+    "models/gemini-live-1",
+    { thinkingLevel: "medium", enableAffectiveDialog: true },
+    { thinkingLevel: "MEDIUM" },
+    "NON_BLOCKING",
+    false,
+  ],
+  ["gemini-4-live", { thinkingBudget: 2_048 }, undefined, "NON_BLOCKING", true],
+  [
+    "gemini-4-live",
+    { thinkingLevel: "minimal" },
+    { thinkingLevel: "MINIMAL" },
+    "NON_BLOCKING",
+    true,
+  ],
+  [
+    "models/gemini-4-live",
+    { thinkingLevel: "high", enableAffectiveDialog: true },
+    { thinkingLevel: "HIGH" },
+    "NON_BLOCKING",
+    false,
+  ],
+  [
+    "models/gemini-3.8-live-extended-thinking",
+    { thinkingLevel: "high", thinkingBudget: 8_193 },
+    { thinkingLevel: "HIGH" },
+    "NON_BLOCKING",
+    false,
+  ],
+] as const;

@@ -464,50 +464,52 @@ describe("GoogleLiveRealtimeTalkTransport", () => {
     transport.stop();
   });
 
-  it.each([
-    { level: undefined, scheduled: true },
-    { level: "MINIMAL", scheduled: true },
-    { level: "LOW", scheduled: false },
-    { level: "MEDIUM", scheduled: false },
-    { level: "HIGH", scheduled: false },
-  ])("uses the Live 4 $level tool and interaction contract", async ({ level, scheduled }) => {
-    const { listeners, client } = consultClient();
-    const onStatus = vi.fn();
-    const setup = {
-      model: "models/gemini-4-live",
-      ...(level ? { generationConfig: { thinkingConfig: { thinkingLevel: level } } } : {}),
-    };
-    const transport = await sessionTransport(
-      { ...createSession(LIVE4_URL), model: "gemini-4-live", initialMessage: { setup } },
-      client,
-      { onStatus },
-    );
-    const ws = await startTransport(transport);
-    expect(ws.messages).toEqual([{ setup }]);
-    onStatus.mockClear();
-    if (!scheduled) {
-      ws.emitContent({ turnComplete: true, interactionStatus: "IN_PROGRESS" });
-      expect(onStatus).toHaveBeenLastCalledWith("thinking");
-    }
-    ws.emitCalls(consultCall("call-1", { question: "Status?" }));
-    await waitForFast(() => expect(listeners.size).toBe(1));
-    finishConsult(listeners);
-    await waitForFast(() =>
-      expectToolResponse(
-        ws,
-        "call-1",
-        REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
-        { result: "done" },
-        scheduled ? { scheduling: "WHEN_IDLE" } : {},
-      ),
-    );
-    if (!scheduled) {
-      ws.emitContent({ turnComplete: true });
-      expect(onStatus.mock.calls.map(([status]) => status)).not.toContain("listening");
-      ws.emitContent({ turnComplete: true, interactionStatus: "IDLE" });
-      expect(onStatus).toHaveBeenLastCalledWith("listening");
-    }
-    transport.stop();
+  describe.each(["gemini-4-live", "gemini-live-1"])("%s", (model) => {
+    it.each([
+      { level: undefined, scheduled: true },
+      { level: "MINIMAL", scheduled: true },
+      { level: "LOW", scheduled: false },
+      { level: "MEDIUM", scheduled: false },
+      { level: "HIGH", scheduled: false },
+    ])("uses the Live $level tool and interaction contract", async ({ level, scheduled }) => {
+      const { listeners, client } = consultClient();
+      const onStatus = vi.fn();
+      const setup = {
+        model: `models/${model}`,
+        ...(level ? { generationConfig: { thinkingConfig: { thinkingLevel: level } } } : {}),
+      };
+      const transport = await sessionTransport(
+        { ...createSession(LIVE4_URL), model, initialMessage: { setup } },
+        client,
+        { onStatus },
+      );
+      const ws = await startTransport(transport);
+      expect(ws.messages).toEqual([{ setup }]);
+      onStatus.mockClear();
+      if (!scheduled) {
+        ws.emitContent({ turnComplete: true, interactionStatus: "IN_PROGRESS" });
+        expect(onStatus).toHaveBeenLastCalledWith("thinking");
+      }
+      ws.emitCalls(consultCall("call-1", { question: "Status?" }));
+      await waitForFast(() => expect(listeners.size).toBe(1));
+      finishConsult(listeners);
+      await waitForFast(() =>
+        expectToolResponse(
+          ws,
+          "call-1",
+          REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
+          { result: "done" },
+          scheduled ? { scheduling: "WHEN_IDLE" } : {},
+        ),
+      );
+      if (!scheduled) {
+        ws.emitContent({ turnComplete: true });
+        expect(onStatus.mock.calls.map(([status]) => status)).not.toContain("listening");
+        ws.emitContent({ turnComplete: true, interactionStatus: "IDLE" });
+        expect(onStatus).toHaveBeenLastCalledWith("listening");
+      }
+      transport.stop();
+    });
   });
 
   it.each([
