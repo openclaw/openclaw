@@ -242,7 +242,7 @@ Reef screens messages at both ends and blocks them if screening fails: outbound 
 
 These review commands use the same explicit owner check described in [Adding a friend](#adding-a-friend). If no chat sender is configured as an owner, add the intended owner to `commands.ownerAllowFrom` before deciding a review.
 
-The recorded verdict owns the message until you decide. A parked inbound message waits at the relay without re-classification. An approval delivers it within about 30 seconds, after one final guard check. A denial returns a rejection receipt to the peer. Later messages and receipts continue processing without moving the recovery cursor past the parked message. It remains eligible for retry while retained by the relay, including after a socket reconnect. Parked outbound sends stay local. After approval, resend the identical message.
+The recorded verdict owns the message until you decide. A parked inbound message waits at the relay without re-classification. An approval delivers it within about 30 seconds, after one final guard check. A denial returns a rejection receipt to the peer. Later messages and receipts continue processing without moving the recovery cursor past the parked message. It remains eligible for retry while retained by the relay, including after a socket reconnect. Parked outbound sends stay local. After approval, use the `message` tool or `openclaw message send` to resend the identical message to the same unchanged friend, with the same thread and quoted message. The approval applies once, and the final guard check still runs. Re-pairing or a failed send may require fresh approval.
 
 Fixed checks (size, UTF-8, destination pin, secret patterns) run before any model call and cannot be overridden.
 
