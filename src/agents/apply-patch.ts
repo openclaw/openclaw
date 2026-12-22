@@ -21,6 +21,13 @@ import {
 } from "./apply-patch-file-ops.js";
 import { type Hunk, parsePatchText } from "./apply-patch-parse.js";
 import { resolveApplyPatchInputPath, toDisplayPath } from "./apply-patch-paths.js";
+import {
+  PATH_STAGE,
+  type PatchTarget,
+  preflightPatchHunks,
+  type ResolvedHunk,
+  throwIfPatchAborted,
+} from "./apply-patch-preflight.js";
 import { applyUpdateHunk } from "./apply-patch-update.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
@@ -168,32 +175,12 @@ async function applyPatch(input: string, options: ApplyPatchOptions): Promise<Ap
       // Acquire only after queue admission, before the first read, so root I/O cannot
       // reorder source calls. Retain the same owner across hunks.
       const fileOps = await resolvePatchFileOps(patchOptions);
-      await preflightUpdateHunks(hunks, fileOps, patchOptions.signal);
+      await preflightPatchHunks(hunks, fileOps, patchOptions);
       return await commitPatchHunks(hunks, fileOps, patchOptions);
     },
     options.signal,
   );
 }
-
-type PatchTarget = Awaited<ReturnType<typeof resolvePatchPath>>;
-type ResolvedHunk = {
-  hunk: Hunk;
-  target: PatchTarget;
-  moveTarget?: PatchTarget;
-  /** Preflight state keys; see `preflightUpdateHunks`. Commit compares them to detect moves. */
-  stage: string;
-  moveStage?: string;
-  /** Queue identities held for the run, including a path's identity once a link on it is gone. */
-  keys: string[];
-  /** Moving the source removes its contents, not only a final link to them. */
-  removesContents: boolean;
-  /** Snapshot admission refused a path an earlier removal frees; admission repeats in commit order. */
-  readmit?: true;
-  /** The preflight cannot read the source before the commit pass admits it. */
-  unread?: true;
-  /** Shared stage of an unrestricted host hardlink, whose names have separate queue keys. */
-  contentStage?: string;
-};
 
 type OrderedTarget = Pick<ResolvedHunk, "target" | "stage" | "keys" | "readmit" | "unread"> & {
   /** An earlier removal of this path, or of a link above it, that it stages by. */
@@ -278,7 +265,6 @@ async function resolvePatchHunks(
   return resolved;
 }
 
-const PATH_STAGE = "\0path\0";
 const INODE_STAGE = "\0inode\0";
 
 /**
@@ -501,99 +487,6 @@ function findUnlinkedPath(
   return undefined;
 }
 
-const REMOVED = Symbol("removed");
-
-/**
- * Reject predictable update failures (missing file, context mismatch, invalid
- * UTF-8) before any hunk mutates the workspace. Staged contents follow earlier
- * adds, updates, deletes, and moves by physical identity. A path at a removed
- * link, or under a removed path, stages by spelling and starts out removed.
- */
-async function preflightUpdateHunks(
-  hunks: ResolvedHunk[],
-  fileOps: PatchFileOps,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  // Absent: read the file; null: the commit pass admits and reads it first.
-  const staged = new Map<string, string | null | typeof REMOVED>();
-  for (const entry of hunks) {
-    throwIfPatchAborted(signal);
-    const { hunk, target, moveStage, removesContents, unread } = entry;
-    if (hunk.kind !== "update") {
-      staged.set(entry.stage, hunk.kind === "add" ? hunk.contents : REMOVED);
-      continue;
-    }
-    // A hardlink name shares its file's contents until this patch removes that name.
-    const stage =
-      entry.contentStage && !staged.has(entry.stage) && !entry.stage.startsWith(PATH_STAGE)
-        ? entry.contentStage
-        : entry.stage;
-    const current = staged.has(stage)
-      ? staged.get(stage)
-      : stage.startsWith(PATH_STAGE)
-        ? REMOVED
-        : unread
-          ? null
-          : undefined;
-    let unreadable = false;
-    const applied =
-      current === null
-        ? null
-        : await applyUpdateHunk(target.resolved, hunk.chunks, {
-            readFile:
-              current === undefined
-                ? (filePath) =>
-                    fileOps.readFile(filePath).catch((error: unknown) => {
-                      unreadable = true;
-                      throw error;
-                    })
-                : async () => readStaged(current),
-          }).catch((error: unknown) => {
-            if (unreadable && hasCaseVariant(staged, stage)) {
-              return null;
-            }
-            throw error;
-          });
-    if (moveStage !== undefined && moveStage !== entry.stage) {
-      if (removesContents) {
-        // Moving one name away leaves the other names of a hardlink in place.
-        staged.set(entry.stage, REMOVED);
-      }
-      staged.set(moveStage, applied);
-    } else {
-      staged.set(stage, applied);
-    }
-  }
-}
-
-/**
- * A missing path keeps its spelling in its identity, so on a case-insensitive
- * filesystem a file an earlier hunk creates can stage under another spelling.
- * Leave such an unreadable path to the commit pass.
- */
-function hasCaseVariant(staged: ReadonlyMap<string, unknown>, stage: string): boolean {
-  const folded = stage.toLowerCase();
-  for (const key of staged.keys()) {
-    if (key.toLowerCase() === folded) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function readStaged(current: string | typeof REMOVED): string {
-  if (current === REMOVED) {
-    throw new Error("an earlier hunk in this patch removes it");
-  }
-  return current;
-}
-
-function throwIfPatchAborted(signal: AbortSignal | undefined) {
-  if (signal?.aborted) {
-    throw createAbortError("Aborted", { cause: signal.reason });
-  }
-}
-
 async function commitPatchHunks(
   hunks: ResolvedHunk[],
   fileOps: PatchFileOps,
@@ -617,7 +510,7 @@ async function commitPatchHunks(
         target,
         contents: hunk.contents,
         ops: fileOps,
-        hint: `Use "*** Update File: ${target.display}" to change it, or delete it earlier in the same patch.`,
+        operation: "add",
       });
       changedPaths.added.add(target.display);
       continue;
@@ -640,7 +533,7 @@ async function commitPatchHunks(
         target: moveTarget,
         contents: applied,
         ops: fileOps,
-        hint: "Delete it earlier in the same patch to replace it.",
+        operation: "move",
       });
       await fileOps.remove(target.resolved);
       changedPaths.modified.add(moveTarget.display);
@@ -732,7 +625,7 @@ async function resolvePatchPath(
   rawFilePath: string,
   options: ApplyPatchOptions,
   aliasPolicy: PathAliasPolicy = PATH_ALIAS_POLICIES.strict,
-): Promise<{ resolved: string; queueKey: string; display: string }> {
+): Promise<PatchTarget> {
   const filePath = await resolvePatchFilePath(rawFilePath, options);
   if (options.sandbox) {
     const resolved = options.sandbox.bridge.resolvePath({
