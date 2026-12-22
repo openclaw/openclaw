@@ -669,7 +669,7 @@ function visitNode(
                 span: spanFromNode(wrapperTree.rootNode, wrapperSpanBase),
               });
             }
-            walk(wrapperTree.rootNode, output, "wrapper-payload", {
+            walk(wrapperPayload.command, wrapperTree.rootNode, output, "wrapper-payload", {
               parse: state.parse,
               wrapperPayloadDepth: state.wrapperPayloadDepth + 1,
               spanBase: wrapperSpanBase,
@@ -686,6 +686,7 @@ function visitNode(
 }
 
 function walk(
+  source: string,
   root: TreeSitterNode,
   output: MutableExplanation,
   rootContext: CommandContext,
@@ -725,7 +726,7 @@ export async function explainShellCommand(source: string): Promise<CommandExplan
       hasParseError: tree.rootNode.hasError,
       remainingNodes: MAX_COMMAND_EXPLANATION_NODES,
     };
-    walk(tree.rootNode, output, "top-level", {
+    walk(source, tree.rootNode, output, "top-level", {
       parse,
       wrapperPayloadDepth: 0,
       spanBase: ROOT_SPAN_BASE,

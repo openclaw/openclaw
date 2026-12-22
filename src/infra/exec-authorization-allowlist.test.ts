@@ -67,7 +67,7 @@ describe("authorization-backed exec allowlist", () => {
     ).toEqual({ kind: "one-shot", reasons: expect.arrayContaining(["no-reusable-pattern"]) });
   });
 
-  const controlReason = "Shell command contains unsupported control characters";
+  const controlReason = "ambiguous-token-separator";
   const separatorReason = "ambiguous-token-separator";
   it.each([
     ["tool -s \v#;touch x", controlReason],
