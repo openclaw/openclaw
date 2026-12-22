@@ -154,33 +154,54 @@ describe("release preparation", () => {
   );
 
   it("keeps newer pins connected and older pins shallow", async () => {
-    const { source } = await repository(false, ">=1", true);
+    const { source } = await repository();
     const git = async (cwd: string, ...args: string[]) =>
       (await exec("git", ["-C", cwd, ...args])).stdout.trim();
     await git(source, "commit", "--allow-empty", "-m", "target");
     const sha = await git(source, "rev-parse", "HEAD");
     await git(source, "commit", "--allow-empty", "-m", "tip");
     const checkout = path.join(root, "shallow");
-    await git(source, "config", "uploadpack.allowFilter", "true");
-    await git(root, "clone", "--no-local", "--depth=1", "--filter=blob:none", source, checkout);
+    await git(root, "clone", "--no-local", "--depth=1", source, checkout);
 
     const pin = (ref: string) => resolveTarget({ kind: "git", channel: "dev", checkout, sha: ref });
     const base = await git(checkout, "rev-parse", "HEAD");
-    await fs.appendFile(path.join(source, "package.json"), "\n");
-    await fs.appendFile(path.join(source, "src/update/check-release.ts"), "\n");
-    await git(source, "commit", "-am", "upstream");
+    await git(source, "commit", "--allow-empty", "-m", "upstream");
     const upstream = await git(source, "rev-parse", "HEAD");
     const trace = path.join(root, "pin.trace");
     vi.stubEnv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=true'");
     vi.stubEnv("GIT_TRACE2_EVENT", trace);
     await expect(pin(upstream)).resolves.toMatchObject({ sha: upstream });
-    await expect(targets.gitTargetSupportsReleaseUpdates(checkout, upstream, 30_000)).resolves.toBe(
-      true,
-    );
     expect(await git(checkout, "merge-base", "main", upstream)).toBe(base);
 
     await expect(pin(sha)).resolves.toMatchObject({ sha });
     expect(await git(checkout, "rev-list", sha)).toBe(sha);
+    expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
+  });
+
+  it("loads blobless release metadata without starting maintenance", async () => {
+    const { source } = await repository(false, ">=1", true);
+    const git = async (cwd: string, ...args: string[]) =>
+      (await exec("git", ["-C", cwd, ...args])).stdout.trim();
+    const checkout = path.join(root, "blobless");
+    await git(source, "config", "uploadpack.allowFilter", "true");
+    await git(root, "clone", "--no-local", "--filter=blob:none", source, checkout);
+    const manifestPath = path.join(source, "package.json");
+    const manifest = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+    manifest.version = "2026.11.22";
+    await fs.writeFile(manifestPath, JSON.stringify(manifest));
+    await fs.appendFile(path.join(source, "src/update/check-release.ts"), "\n");
+    await git(source, "commit", "-am", "upstream");
+    const sha = await git(source, "rev-parse", "HEAD");
+    const trace = path.join(root, "blobless.trace");
+    vi.stubEnv("GIT_CONFIG_PARAMETERS", "'maintenance.auto=true'");
+    vi.stubEnv("GIT_TRACE2_EVENT", trace);
+    await expect(resolveTarget({ kind: "git", channel: "dev", checkout })).resolves.toMatchObject({
+      sha,
+      version: "2026.11.22",
+    });
+    await expect(targets.gitTargetSupportsReleaseUpdates(checkout, sha, 30_000)).resolves.toBe(
+      true,
+    );
     expect(await traceStarts(trace, "maintenance")).toHaveLength(0);
   });
 
