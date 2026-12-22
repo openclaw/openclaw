@@ -338,25 +338,14 @@ async function runVideoGeneration(
           ignoredOverrides.push({ key: "watermark", value: watermark });
           watermark = undefined;
         }
-        const requestedDurationSeconds = normalizeVideoGenerationDuration({
-          durationSeconds: params.durationSeconds,
+        const requestedDurationSeconds = params.durationSeconds;
+        const roundedDurationSeconds = normalizeVideoGenerationDuration({
+          durationSeconds: requestedDurationSeconds,
         });
         const durationSeconds =
-          requestedDurationSeconds !== undefined && supportedDurations
-            ? selectSupportedVideoDuration(requestedDurationSeconds, supportedDurations)
-            : requestedDurationSeconds;
-        if (
-          typeof requestedDurationSeconds === "number" &&
-          typeof durationSeconds === "number" &&
-          requestedDurationSeconds !== durationSeconds
-        ) {
-          normalization.durationSeconds = {
-            requested: requestedDurationSeconds,
-            applied: durationSeconds,
-            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
-          };
-        }
-        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
+          roundedDurationSeconds !== undefined && supportedDurations
+            ? selectSupportedVideoDuration(roundedDurationSeconds, supportedDurations)
+            : roundedDurationSeconds;
         const generationRequest: Parameters<typeof provider.generateVideo>[0] & {
           [SUPPORTED_DURATIONS_HINT]?: readonly number[];
         } = {
@@ -385,6 +374,23 @@ async function runVideoGeneration(
         if (!Array.isArray(result.videos) || result.videos.length === 0) {
           throw new Error("Video generation provider returned no videos.");
         }
+        const reportedDuration = result.metadata?.normalizedDurationSeconds;
+        const appliedDurationSeconds =
+          typeof reportedDuration === "number" && Number.isFinite(reportedDuration)
+            ? reportedDuration
+            : durationSeconds;
+        if (
+          typeof requestedDurationSeconds === "number" &&
+          typeof appliedDurationSeconds === "number" &&
+          requestedDurationSeconds !== appliedDurationSeconds
+        ) {
+          normalization.durationSeconds = {
+            requested: requestedDurationSeconds,
+            applied: appliedDurationSeconds,
+            ...(supportedDurations?.length ? { supportedValues: supportedDurations } : {}),
+          };
+        }
+        const appliedNormalization = Object.keys(normalization).length ? normalization : undefined;
         const videos = result.videos.map((video, index) => {
           if (video.buffer?.byteLength === 0) {
             if (video.url) {
