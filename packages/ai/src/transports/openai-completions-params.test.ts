@@ -475,6 +475,23 @@ describe("OpenAI completions reasoning", () => {
     expectField(params, "reasoning_effort", expected);
   });
 
+  it.each([
+    ["gpt-6.2-astra", "https://api.openai.com/v1", "xhigh"],
+    ["openai/gpt-6.2-sol-2026-12-18", "https://api.openai.com/v1", "xhigh"],
+    ["gpt-6.2-sol", "https://proxy.example/v1", "max"],
+  ])("limits native Chat Completions effort for %s at %s", (id, baseUrl, expected) => {
+    const params = request(
+      {
+        ...native,
+        id,
+        baseUrl,
+        compat: { supportsReasoningEffort: true, supportedReasoningEfforts: ["xhigh", "max"] },
+      },
+      { reasoning: "max" },
+    );
+    expect(params.reasoning_effort).toBe(expected);
+  });
+
   it("maps Qwen chat-template thinking without a scalar effort", () => {
     const params = request(
       { ...proxy, reasoning: true, compat: { thinkingFormat: "qwen-chat-template" } },
