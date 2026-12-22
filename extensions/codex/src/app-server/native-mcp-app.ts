@@ -1,4 +1,5 @@
 import {
+  assignMcpCatalogSafeServerNames,
   prepareHarnessNativeMcpAppPreview,
   loadAgentHarnessMcpConfig,
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
@@ -117,7 +118,10 @@ export function createNativeMcpRuntime(params: {
     if (catalog) {
       return catalog;
     }
-    const loaded = await loadStatuses();
+    const loaded = [
+      ...new Map((await loadStatuses()).map((status) => [status.name, status] as const)).values(),
+    ].toSorted((left, right) => left.name.localeCompare(right.name));
+    const safeNames = assignMcpCatalogSafeServerNames(loaded.map((status) => status.name));
     if (localFileOwner && !localServerNames) {
       const configured = await loadAgentHarnessMcpConfig({
         workspaceDir: params.attempt.workspaceDir,
@@ -140,7 +144,26 @@ export function createNativeMcpRuntime(params: {
       version: 1,
       generatedAt: Date.now(),
       servers: Object.fromEntries(
-        loaded.map((status) => [status.name, projectCodexMcpServerMetadata(status)]),
+        loaded.map((status) => {
+          const resources = asOptionalRecord(
+            asOptionalRecord(status.serverCapabilities)?.resources,
+          );
+          return [
+            status.name,
+            {
+              ...projectCodexMcpServerMetadata(status),
+              safeServerName: safeNames.get(status.name) ?? status.name,
+              ...(resources
+                ? {
+                    resources:
+                      typeof resources.listChanged === "boolean"
+                        ? { listChanged: resources.listChanged }
+                        : {},
+                  }
+                : {}),
+            },
+          ];
+        }),
       ),
       tools: loaded.flatMap((status) =>
         statusTools(status).map((tool) => {
@@ -148,7 +171,7 @@ export function createNativeMcpRuntime(params: {
           return Object.assign(
             {
               serverName: status.name,
-              safeServerName: status.name,
+              safeServerName: safeNames.get(status.name) ?? status.name,
               toolName: String(tool.name),
               inputSchema: (asOptionalRecord(tool.inputSchema) ?? { type: "object" }) as never,
             },
@@ -321,6 +344,7 @@ export function createCodexNativeMcpAppResultDetailsPreparer(params: {
     const runtime = createNativeMcpRuntime({
       ...params,
       originCallId: item.id,
+      assertCurrent: captureCodexAppServerClientLifetime(params.client, "connection"),
       ...(connectorId ? { connectorId } : {}),
     });
     const tools = (await runtime.listTools?.(serverName))?.tools ?? [];

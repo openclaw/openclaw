@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import path from "node:path";
 import {
   CallToolRequestSchema,
@@ -9,37 +8,32 @@ import {
 } from "@modelcontextprotocol/core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { z } from "zod";
-import type { McpCatalogTool } from "../agents/agent-bundle-mcp-catalog.types.js";
+import type { McpCatalogTool, McpToolCatalog } from "../agents/agent-bundle-mcp-catalog.types.js";
 import { peekSessionMcpRuntime } from "../agents/agent-bundle-mcp-manager-api.js";
 import { completeDeferredSessionMcpRuntimeRetirement } from "../agents/agent-bundle-mcp-manager-cleanup.js";
-import {
-  getSessionMcpRequestSignal,
-  runWithSessionMcpRequestSignal,
-} from "../agents/agent-bundle-mcp-request-context.js";
+import { getSessionMcpRequestSignal } from "../agents/agent-bundle-mcp-request-context.js";
+import { sessionMcpRuntimeOwners } from "../agents/agent-bundle-mcp-runtime-owner.js";
 import type { SessionMcpRuntime } from "../agents/agent-bundle-mcp-types.js";
-import {
-  createMcpClientElicitationHandler,
-  runWithMcpElicitationHandler,
-} from "../agents/mcp-client-elicitation.js";
 import {
   acquireMcpAppViewRequest,
   getMcpAppViewLease,
   getMcpAppViewLeaseForSession,
-  type McpAppFormOrigin,
-  type McpFormResourceUpload,
   type McpAppViewLease,
 } from "../agents/mcp-ui-resource.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { logWarn } from "../logger.js";
+import { getPluginToolMeta } from "../plugins/tool-metadata.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
+import { callMcpAppToolWithElicitation } from "./mcp-app-elicitation.js";
 import { restoreMcpAppView } from "./mcp-app-reconstruction.js";
 import { resolveGatewayOperatorRoleActor } from "./operator-role-policy.js";
 import type {
   GatewayRequestContext,
   GatewayRequestHandlerOptions,
 } from "./server-methods/types.js";
+export { callMcpAppToolWithElicitation } from "./mcp-app-elicitation.js";
 
 export function resolveMcpAppRequesterId(
   client: GatewayRequestHandlerOptions["client"],
@@ -126,6 +120,26 @@ async function getRequestCatalog(runtime: SessionMcpRuntime) {
   signal?.throwIfAborted();
   // A caller can leave the wait, but the session still owns its shared refresh.
   return racePromiseWithAbortSignal(runtime.getCatalog(), signal);
+}
+
+async function projectedMcpAppTool(
+  catalog: McpToolCatalog,
+  serverName: string,
+  toolName: string,
+  operation: "tool" | "resources_read" | "resources_list" = "tool",
+) {
+  const { buildBundleMcpToolsFromCatalog } =
+    await import("../agents/agent-bundle-mcp-materialize.js");
+  return buildBundleMcpToolsFromCatalog({
+    catalog,
+    includeSessionDenied: operation !== "tool",
+    includeAppOnlyInventory: operation === "tool",
+  }).find((entry) => {
+    const mcp = getPluginToolMeta(entry)?.mcp;
+    return (
+      mcp?.operation === operation && mcp.serverName === serverName && mcp.toolName === toolName
+    );
+  });
 }
 
 async function requireCallableTool(
@@ -235,6 +249,75 @@ async function withMcpAppReadAuthority<T>(
   });
 }
 
+async function assertMcpAppResourcePolicy(
+  active: McpAppActiveView,
+  operation: "resources_read" | "resources_list",
+  request: Parameters<typeof executeMcpAppOperation>[2],
+): Promise<void> {
+  const [
+    { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
+    { getSessionRowProjection },
+    { refuseSessionResourceToolPolicy, resolveSessionResourceToolPolicy },
+  ] = await Promise.all([
+    import("../agents/mcp-tool-filter.js"),
+    import("./session-row-projection-access.js"),
+    import("./session-resource-tool-policy.js"),
+  ]);
+  const { runtime, view } = active;
+  const context = request?.options ? request.options.context : request?.context;
+  const client = request?.options?.client ?? null;
+  const projection = getSessionRowProjection(context);
+  if (!runtime.sessionKey || !context || !projection) {
+    throw new Error("MCP App session policy is unavailable. Reopen the App from its conversation.");
+  }
+  const cfg = context.getRuntimeConfig();
+  const catalog = await getRequestCatalog(runtime);
+  const projected = await projectedMcpAppTool(catalog, view.serverName, operation, operation);
+  request?.assertCurrent?.();
+  request?.options?.signal?.throwIfAborted();
+  runtime.assertOwnerCurrent?.();
+  const current = projection.sharingTarget({ agentId: view.agentId, key: runtime.sessionKey });
+  if (
+    context.getRuntimeConfig() !== cfg ||
+    cfg.mcp?.apps?.enabled !== true ||
+    getSessionRowProjection(context) !== projection ||
+    !current ||
+    sessionMcpRuntimeOwners.get(runtime)?.isCurrent() === false ||
+    (view.requesterId !== undefined && resolveMcpAppRequesterId(client) !== view.requesterId)
+  ) {
+    throw new Error("MCP App session changed. Reopen the App from its conversation.");
+  }
+  const configuredServer = cfg.mcp?.servers?.[view.serverName];
+  const server = catalog.servers[view.serverName];
+  if (
+    !projected ||
+    !server ||
+    (!configuredServer && !server.pluginId && !runtime.assertOwnerCurrent) ||
+    (configuredServer?.enabled === false &&
+      current.entry.toolOverrides?.mcpServers?.[view.serverName] !== true) ||
+    current.entry.toolOverrides?.mcpServers?.[view.serverName] === false ||
+    current.entry.toolOverrides?.mcpToolsDeny?.[view.serverName]?.includes(operation) ||
+    (configuredServer &&
+      !createMcpToolFilter(
+        normalizeMcpToolFilter(configuredServer.toolFilter),
+        mcpCatalogToolFilterScope(catalog, view.serverName),
+      )(operation))
+  ) {
+    return refuseSessionResourceToolPolicy(
+      "The session tool policy does not allow access to these App resources.",
+    );
+  }
+  resolveSessionResourceToolPolicy({
+    config: cfg,
+    client,
+    current,
+    readPreparedSessionEntry: (source) => projection.sharingTarget(source)?.entry,
+    toolName: projected.name,
+    toolMeta: getPluginToolMeta(projected),
+    assertNativeRuntimeCurrent: runtime.assertOwnerCurrent,
+  });
+}
+
 /** Model-created views retain a tool allowlist, not authority to skip current approval policy. */
 export async function prepareModelCreatedAppToolCall(
   active: {
@@ -258,7 +341,6 @@ export async function prepareModelCreatedAppToolCall(
   const [
     { loadSessionMcpConfig },
     { buildBundleMcpToolsFromCatalog },
-    { getPluginToolMeta },
     { createMcpToolFilter, mcpCatalogToolFilterScope, normalizeMcpToolFilter },
     { requiresMcpCodexToolApproval, resolveProjectedMcpCodexToolApprovalMode },
     { getSessionRowProjection },
@@ -267,7 +349,6 @@ export async function prepareModelCreatedAppToolCall(
   ] = await Promise.all([
     import("../agents/agent-bundle-mcp-runtime-config.js"),
     import("../agents/agent-bundle-mcp-materialize.js"),
-    import("../plugins/tool-metadata.js"),
     import("../agents/mcp-tool-filter.js"),
     import("../agents/mcp-codex-tool-approval.js"),
     import("./session-row-projection-access.js"),
@@ -514,6 +595,13 @@ export async function executeMcpAppOperation(
     });
   }
   return await withMcpAppReadAuthority(active, async () => {
+    if (operation.method !== "tools/list") {
+      await assertMcpAppResourcePolicy(
+        active,
+        operation.method === "resources/read" ? "resources_read" : "resources_list",
+        request,
+      );
+    }
     switch (operation.method) {
       case "tools/list": {
         if (!runtime.listTools) {
@@ -576,115 +664,3 @@ export function parseMcpAppOperation(value: unknown): McpAppOperation | undefine
 }
 
 /** The current UI request owns approval/question delivery; upstream server callbacks retain that scope. */
-export async function callMcpAppToolWithElicitation(params: {
-  options: GatewayRequestHandlerOptions;
-  origin: McpAppFormOrigin;
-  toolName: string;
-  input: Record<string, unknown>;
-  assertCurrent: () => void;
-  signal?: AbortSignal;
-  uploadResources?: McpFormResourceUpload;
-  _meta?: Record<string, unknown>;
-}) {
-  const signals = [params.options.signal, params.signal, getSessionMcpRequestSignal()].filter(
-    (signal): signal is AbortSignal => signal !== undefined,
-  );
-  const signal = signals.length ? AbortSignal.any(signals) : new AbortController().signal;
-  const assertCurrent = () => {
-    signal.throwIfAborted();
-    params.assertCurrent();
-    params.origin.assertCurrent();
-  };
-  assertCurrent();
-  const questions = new Map<string, import("./question-manager.js").QuestionObservation>();
-  const retireQuestions = () => {
-    const manager = params.options.context.questionManager;
-    for (const [id, observation] of questions) {
-      try {
-        if (manager && observation.isCurrent() && observation.record.status === "pending") {
-          manager.cancel(id, "mcp-app-request-retired");
-        }
-      } catch (error) {
-        logWarn(`mcp-app: question cleanup failed: ${formatErrorMessage(error)}`);
-      }
-      questions.delete(id);
-    }
-  };
-  signal.addEventListener("abort", retireQuestions, { once: true });
-  const gatewayCall: import("../agents/harness/gateway-question-dispatch.js").AgentQuestionDispatcher =
-    {
-      version: 2,
-      call: async ({ method, params: requestParams, signal: requestSignal, authority }) => {
-        const assertDispatchCurrent = () => {
-          assertCurrent();
-          if (authority.kind === "source-bound") {
-            authority.assertCurrent();
-          }
-        };
-        assertDispatchCurrent();
-        const { handleGatewayRequest } = await import("./server-methods.js");
-        assertDispatchCurrent();
-        return await new Promise<unknown>((resolve, reject) => {
-          void handleGatewayRequest({
-            req: { type: "req", id: randomUUID(), method, params: requestParams },
-            client: params.options.client,
-            context: params.options.context,
-            methodRegistry: params.options.context.getGatewayMethodRegistry?.(),
-            isWebchatConnect: params.options.isWebchatConnect,
-            signal: requestSignal ?? signal,
-            sessionMutationCommitGuard: assertDispatchCurrent,
-            hasCurrentClientAuthority: params.options.hasCurrentClientAuthority,
-            respond: (ok, result, error) => {
-              if (!ok) {
-                reject(new Error(error?.message ?? "App question request failed"));
-                return;
-              }
-              if (method === "question.request") {
-                const id = asOptionalRecord(result)?.id;
-                const observation =
-                  typeof id === "string"
-                    ? params.options.context.questionManager?.observe(id)
-                    : undefined;
-                if (observation && typeof id === "string") {
-                  questions.set(id, observation);
-                  if (signal.aborted) {
-                    retireQuestions();
-                  }
-                }
-              }
-              resolve(result);
-            },
-          }).catch(reject);
-        });
-      },
-    };
-  const handler = createMcpClientElicitationHandler({
-    sessionKey: params.origin.sessionKey,
-    agentId: params.origin.agentId,
-    assertCurrent,
-    gatewayCall,
-    prepareResourceContext: async (request) => {
-      const { createMcpAppFormResourceContext } = await import("./mcp-app-form-resources.js");
-      assertCurrent();
-      return createMcpAppFormResourceContext({
-        snapshot: request.snapshot,
-        signal: request.signal,
-        origin: params.origin,
-        uploadResources: params.uploadResources,
-      });
-    },
-  });
-  try {
-    return await runWithSessionMcpRequestSignal(signal, () =>
-      runWithMcpElicitationHandler(handler, () =>
-        params.origin.runtime.callTool(params.origin.serverName, params.toolName, params.input, {
-          ...(params._meta ? { _meta: params._meta } : {}),
-          assertCurrent,
-        }),
-      ),
-    );
-  } finally {
-    signal.removeEventListener("abort", retireQuestions);
-    retireQuestions();
-  }
-}

@@ -76,19 +76,22 @@ export function issueTicket(
 
 export let nowMs = 1_800_000_000_000;
 afterEach(() => vi.restoreAllMocks());
-const policyConfig = { mcp: { apps: { enabled: true } } };
-/** Ticket requests carry no requester; the Gateway context supplies their current policy. */
+const policyConfig = { mcp: { apps: { enabled: true }, servers: { demo: { command: "demo" } } } };
 export const policyContext = { getRuntimeConfig: () => policyConfig };
 export const policyEntry: SessionEntry = { sessionId: "runtime-session", updatedAt: 1 };
 export const policyServer: McpServerConfig = { command: "demo" };
 const ports = { gatewayPort: 18_789, sandboxPort: 18_790, policyContext };
 const viewPath = "/__openclaw__/mcp-app/view";
-const catalog = appCatalog("demo", [
-  { toolName: "shared" },
-  { toolName: "app-only", uiVisibility: ["app"] },
-  { toolName: "model-only", uiVisibility: ["model"] },
-  { serverName: "other", toolName: "cross-only", uiVisibility: ["app"] },
-]);
+const catalog = appCatalog(
+  "demo",
+  [
+    { toolName: "shared" },
+    { toolName: "app-only", uiVisibility: ["app"] },
+    { toolName: "model-only", uiVisibility: ["model"] },
+    { serverName: "other", toolName: "cross-only", uiVisibility: ["app"] },
+  ],
+  { resources: {} },
+);
 const viewDefaults = () => ({
   allowedAppToolNames: new Set(["shared", "app-only"]),
   authorizeAppInteraction: undefined as (() => boolean | Promise<boolean>) | undefined,

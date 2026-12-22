@@ -66,7 +66,10 @@ vi.mock("./mcp-app-tool-approval.js", () => ({ requestMcpAppToolApproval: mocks.
 vi.mock("./operator-run-authority.js", () => ({
   captureGatewayOperatorRunAuthority: mocks.source,
 }));
-vi.mock("./session-resource-tool-policy.js", () => ({ resolveSessionResourceToolPolicy: vi.fn() }));
+vi.mock("./session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-resource-tool-policy.js")>()),
+  resolveSessionResourceToolPolicy: vi.fn(),
+}));
 vi.mock("./session-row-projection-access.js", () => ({
   getSessionRowProjection: () => ({ sharingTarget: () => ({ entry, storePath: "/store" }) }),
 }));

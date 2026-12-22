@@ -22,6 +22,18 @@ vi.mock("./shared-client.js", async (importOriginal) => ({
   retainSharedCodexAppServerClientIfCurrent: vi.fn((client: object | undefined) =>
     client ? ownedClients.get(client) : undefined,
   ),
+  captureCodexAppServerClientLifetime: vi.fn((client: object, ownership: string) => {
+    if (ownership === "native-process") {
+      throw new Error("Fixture does not own a native process");
+    }
+    const assertCurrent = () => {
+      if (!ownedClients.has(client)) {
+        throw new Error("Native connection ended");
+      }
+    };
+    assertCurrent();
+    return assertCurrent;
+  }),
 }));
 beforeEach(() => {
   vi.mocked(retainSharedCodexAppServerClientIfCurrent).mockClear();
@@ -77,7 +89,9 @@ function createFixture(
 ) {
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
     if (method === "mcpServerStatus/list") {
-      return { data: [{ name: server, tools }] };
+      return {
+        data: [{ name: server, tools, serverCapabilities: { resources: { listChanged: true } } }],
+      };
     }
     if (method === "mcpServer/resource/read") {
       return {
@@ -112,6 +126,16 @@ function createFixture(
 }
 
 describe("Codex native MCP Apps", () => {
+  it("retains canonical policy names for native servers that begin with a digit", async () => {
+    const { prepare } = createFixture("1docs", { show_options: { inputSchema: {} } });
+    await expect(prepare({ server: "1docs" })).resolves.toBeDefined();
+    const runtime = vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime;
+    await expect(runtime?.getCatalog()).resolves.toMatchObject({
+      servers: { "1docs": { safeServerName: "mcp-1docs" } },
+      tools: [expect.objectContaining({ serverName: "1docs", safeServerName: "mcp-1docs" })],
+    });
+  });
+
   it("uses the active Codex thread for inventory and app resources", async () => {
     const { client, request, prepare } = createFixture("sample", {
       show_options: { description: "Show nearby options", inputSchema: {} },
@@ -145,14 +169,19 @@ describe("Codex native MCP Apps", () => {
     expect(request).toHaveBeenCalledWith(
       "mcpServerStatus/list",
       { threadId: "thread-1", detail: "full" },
-      { assertCurrent: undefined },
+      { assertCurrent: expect.any(Function) },
     );
     expect(request).toHaveBeenCalledWith("mcpServer/resource/read", resourceParams, {
-      assertCurrent: undefined,
+      assertCurrent: expect.any(Function),
     });
     expect(
       vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].allowedAppToolNames,
     ).toEqual(new Set(["show_options", "show_menu"]));
+    expect(
+      await vi.mocked(prepareHarnessNativeMcpAppPreview).mock.lastCall?.[0].runtime.getCatalog(),
+    ).toMatchObject({
+      servers: { sample: { resources: { listChanged: true } } },
+    });
   });
 
   it.each(["call-other", undefined])(
@@ -173,7 +202,7 @@ describe("Codex native MCP Apps", () => {
       expect(request).toHaveBeenCalledWith(
         "mcpServer/resource/read",
         { ...resourceParams, server: "codex_apps", originCallId: "call-options" },
-        { assertCurrent: undefined },
+        { assertCurrent: expect.any(Function) },
       );
     },
   );
@@ -189,7 +218,7 @@ describe("Codex native MCP Apps", () => {
   });
 
   it("limits hosted app widgets to app-visible tools owned by their originating connector", async () => {
-    const { request, prepare } = createFixture(
+    const { client, request, prepare } = createFixture(
       "codex_apps",
       {
         calendar_read: hostedTool({
@@ -221,11 +250,30 @@ describe("Codex native MCP Apps", () => {
       new Set(["calendar_read", "calendar_shared"]),
     );
     await expect(previewParams?.runtime.getCatalog()).resolves.toMatchObject({
+      servers: { codex_apps: { resources: { listChanged: true } } },
       tools: expect.arrayContaining([
         expect.objectContaining({ toolName: "calendar_model_only", uiVisibility: ["model"] }),
         expect.objectContaining({ toolName: "drive_delete", uiVisibility: ["app"] }),
       ]),
     });
+    expect(
+      (await previewParams?.runtime.getCatalog())?.servers.codex_apps?.pluginId,
+    ).toBeUndefined();
+    expect(previewParams?.runtime.assertOwnerCurrent).toBeTypeOf("function");
+    await expect(
+      previewParams?.runtime.readResource?.("codex_apps", "fixture://hosted"),
+    ).resolves.toMatchObject({ contents: expect.any(Array) });
+    expect(request).toHaveBeenCalledWith(
+      "mcpServer/resource/read",
+      {
+        threadId: "thread-hosted",
+        originCallId: "call-calendar",
+        server: "codex_apps",
+        uri: "fixture://hosted",
+        connectorId: "calendar",
+      },
+      { assertCurrent: expect.any(Function) },
+    );
 
     const resourceReads = () =>
       request.mock.calls.filter(([method]) => method === "mcpServer/resource/read");
@@ -235,6 +283,11 @@ describe("Codex native MCP Apps", () => {
         prepare({ ...hostedItem, id: `call-denied-${tool}`, tool }),
       ).resolves.toBeUndefined();
     }
+    expect(resourceReads()).toHaveLength(previousResourceReadCount);
+    ownedClients.delete(client);
+    await expect(
+      previewParams?.runtime.readResource?.("codex_apps", "fixture://retired"),
+    ).rejects.toThrow("Native connection ended");
     expect(resourceReads()).toHaveLength(previousResourceReadCount);
   });
 
