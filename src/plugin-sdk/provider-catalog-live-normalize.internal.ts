@@ -10,7 +10,7 @@ import {
 import { resolveDefaultModelMaxTokens } from "../agents/defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
-import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-types.js";
 
 export type UpstreamProviderCatalogModel = Record<string, unknown> & {
   id: string;
