@@ -3,6 +3,7 @@ import { MessageChannel, receiveMessageOnPort, MessagePort } from "node:worker_t
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { StateDatabaseAdmissionPendingError } from "./gateway-state-owner-errors.js";
+import { readProcessClockNs } from "./process-clock.js";
 import { captureSqliteDatabaseAdmissions } from "./sqlite-database-admission-context.js";
 import {
   readSqliteDatabaseAdmissions,
@@ -17,7 +18,7 @@ import {
   readSqliteDatabaseAdmissionDeadline,
 } from "./sqlite-database-admission-wait.js";
 import { currentSqliteOperationTiming } from "./sqlite-reader-lifecycle.js";
-import { readSqliteWorkerMonotonicNs, SqliteWorkerError } from "./sqlite-worker-contract.js";
+import { SqliteWorkerError } from "./sqlite-worker-contract.js";
 import { recordWorkerMessage } from "./worker-message-metrics.js";
 
 export {
@@ -102,10 +103,10 @@ export function exchangeDatabaseAdmissions(
     deadlineAtMs === undefined
       ? ADMISSION_PEER_SAFETY_TIMEOUT_MS
       : Math.max(0, deadlineAtMs - Date.now());
-  const deadlineNs = readSqliteWorkerMonotonicNs() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
+  const deadlineNs = readProcessClockNs() + BigInt(Math.ceil(timeoutMs)) * 1_000_000n;
   const remaining = () => {
     assertSqliteDatabaseAdmissionWaitActive();
-    const remainingMs = Number(deadlineNs - readSqliteWorkerMonotonicNs()) / 1e6;
+    const remainingMs = Number(deadlineNs - readProcessClockNs()) / 1e6;
     if (remainingMs <= 0) {
       throw new SqliteDatabaseAdmissionTimeoutError();
     }

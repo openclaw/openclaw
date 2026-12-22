@@ -3,6 +3,7 @@ import {
   buildProjectedAgentRunIndex,
   resolveProjectedAgentRunProgressState,
 } from "../../infra/agent-run-registry.js";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import { sqliteReaderDatabasePathKey } from "../../infra/sqlite-reader-lifecycle.js";
 import {
   assertDatabasePathIdentity,
@@ -462,14 +463,14 @@ async function enforceSessionHistoryMaintenanceForDatabase(
   const budgetState = getBudgetKickState(params.storePath, params.maintenance);
   const checkpointGate = (budgetState.checkpointGate ??= {
     databasePath: sqliteReaderDatabasePathKey(databasePath),
-    afterNs: process.hrtime.bigint(),
+    afterNs: readProcessClockNs(),
     completedAtNs: 0n,
   });
   const archiveDirectory = resolveSqliteTranscriptArchiveDirectory(resolved);
   const pruneArchives = (trigger: SqliteSessionArchivePruningDiagnostics["trigger"]) => {
     assertDatabasePathIdentity(databasePath, expectedIdentity);
     if (trigger === "after-eviction") {
-      checkpointGate.afterNs = process.hrtime.bigint();
+      checkpointGate.afterNs = readProcessClockNs();
     }
     const archivePruning: SqliteSessionArchivePruningDiagnostics = { trigger };
     return pruneAllSessionTranscriptArchivesToHighWater({
@@ -707,7 +708,7 @@ async function enforceSessionHistoryMaintenanceForDatabase(
         const pageDiagnostics: SqliteSessionArchivePruningDiagnostics = {
           trigger: "after-eviction",
         };
-        checkpointGate.afterNs = process.hrtime.bigint();
+        checkpointGate.afterNs = readProcessClockNs();
         const checkpointCompleted = await withSqliteSessionPageReclamation(
           databaseOptions,
           async (reclaimPages, assertCurrent, preparedOptions) => {

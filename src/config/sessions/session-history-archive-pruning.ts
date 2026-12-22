@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { readProcessClockNs } from "../../infra/process-clock.js";
 import type {
   SqliteWalCheckpointSnapshot,
   SqliteWalHealth,
@@ -71,7 +72,7 @@ export async function reclaimSqliteFreePages(
     );
   }
   let remaining = limits?.maxPages;
-  const gate = limits?.checkpointGate ?? { afterNs: process.hrtime.bigint(), completedAtNs: 0n };
+  const gate = limits?.checkpointGate ?? { afterNs: readProcessClockNs(), completedAtNs: 0n };
   for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
@@ -80,7 +81,7 @@ export async function reclaimSqliteFreePages(
     const result = await reclaimPages(remaining);
     // A vacuum commit needs its own completion; a pre-vacuum receipt cannot cover it.
     if (result.vacuumPasses > 0) {
-      gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();
+      gate.afterNs = result.checkpoint?.observedAtNs ?? readProcessClockNs();
     }
     const completedAtNs = result.checkpoint?.lastCompletedAtNs ?? 0n;
     if (completedAtNs > gate.completedAtNs) {
@@ -174,7 +175,7 @@ async function pruneCanonicalSessionTranscriptArchivesToHighWater(
         params.archives.deletePublished(row),
       );
       if (params.checkpointGate) {
-        params.checkpointGate.afterNs = process.hrtime.bigint();
+        params.checkpointGate.afterNs = readProcessClockNs();
       }
       return true;
     });

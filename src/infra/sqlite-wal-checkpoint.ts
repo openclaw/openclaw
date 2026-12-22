@@ -4,6 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import { hasErrnoCode } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
+import { readProcessClockNs } from "./process-clock.js";
 import { normalizeSqliteNumber, readFiniteSqliteNumber } from "./sqlite-number.js";
 import {
   readSqliteReaderDiagnosticsForPath,
@@ -182,7 +183,7 @@ export function createSqliteWalCheckpoint(
       error: formatErrorMessage(error),
     };
     snapshot = {
-      observedAtNs: process.hrtime.bigint(),
+      observedAtNs: readProcessClockNs(),
       lastCompletedAtNs: snapshot?.lastCompletedAtNs,
       health: options.databasePath
         ? observeSqliteWalCheckpointHealth(options.databasePath, failed)
@@ -199,8 +200,7 @@ export function createSqliteWalCheckpoint(
     row: Record<string, SQLOutputValue> | undefined,
     quiet: boolean,
   ): boolean => {
-    // Worker relays keep this same-process ordering fact even if the wall clock steps backward.
-    const observedAtNs = process.hrtime.bigint();
+    const observedAtNs = readProcessClockNs();
     const observation = checkpointObservation();
     let busy: boolean;
     let sizeError: unknown;

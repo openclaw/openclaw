@@ -4,6 +4,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type { OpenClawStateWorkerErrorPayload } from "../state/openclaw-state-worker-error.js";
 import type { DiagnosticWorkerRequestFields } from "./diagnostic-process-types.js";
 import type { PostgresPoolEndpoints } from "./postgres-sync/pool-state.js";
+import { readProcessClockNs } from "./process-clock.js";
 import type { SqliteDatabaseAdmissions } from "./sqlite-database-admission.js";
 import {
   SQLITE_WORKER_SOURCE_FENCE,
@@ -60,16 +61,6 @@ export type SqliteWorkerDatabaseAuthority = {
   prepareCreate?(databasePath: string): Promise<void>;
   acquireSchema(): { assertCurrent(): void; release(): void };
 };
-
-// Each side measures admission deadlines on its own thread's monotonic clock
-// captured at import: fake timers replace `process.hrtime` with a clock that
-// starts at zero, and Bun's real `process.hrtime` origin differs per thread.
-const processMonotonicClock = process.hrtime;
-
-/** Monotonic nanoseconds for deadlines measured within the calling thread. */
-export function readSqliteWorkerMonotonicNs(): bigint {
-  return processMonotonicClock.bigint();
-}
 
 export type SqliteWorkerOperations = Record<string, { input: unknown; output: unknown }>;
 export type SqliteWorkerCommand<Operations extends SqliteWorkerOperations> = {
@@ -238,11 +229,10 @@ export function readSqliteWorkerAdmissionDecision(message: unknown):
   // the worker still enforces its budget through the shared decision word.
   const deadlineNs =
     typeof message.deadlineMs === "number" && Number.isFinite(message.deadlineMs)
-      ? readSqliteWorkerMonotonicNs() +
-        BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
+      ? readProcessClockNs() + BigInt(Math.max(0, Math.ceil(message.deadlineMs))) * 1_000_000n
       : undefined;
   const expired = () => {
-    if (deadlineNs !== undefined && readSqliteWorkerMonotonicNs() >= deadlineNs) {
+    if (deadlineNs !== undefined && readProcessClockNs() >= deadlineNs) {
       if (Atomics.compareExchange(decision, 0, REQUESTED, TIMED_OUT) === REQUESTED) {
         Atomics.notify(decision, 0);
       }
