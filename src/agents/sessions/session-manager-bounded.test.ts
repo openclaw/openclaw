@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
@@ -31,13 +32,17 @@ import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
 } from "../../state/openclaw-agent-db.js";
+import * as agentExecution from "../../state/openclaw-agent-execution.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
 import { sessionScope } from "./session-manager-fixtures.test-support.js";
 import { withSelectedTranscriptReader } from "./session-manager-reader.test-support.js";
 import * as reloads from "./session-manager-reload.js";
-import { withSessionManagerWriteAssertion } from "./session-manager-write-admission.js";
+import {
+  withSessionManagerWrite,
+  withSessionManagerWriteAssertion,
+} from "./session-manager-write-admission.js";
 import { SessionManager } from "./session-manager.js";
 import { toolResult } from "./session-message-fixtures.test-support.js";
 
@@ -1013,3 +1018,55 @@ it.each(["stopped", "stale", "missing"] as const)(
     }
   },
 );
+
+it("releases captured database executions when queued write admission rejects before callback entry", async () => {
+  const { scope } = await createSessionScope("queued-write-rejection-release");
+  const manager = await SessionManager.openAsync(scope);
+  const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+  let acquired = 0;
+  let released = 0;
+  using _ = vi
+    .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+    .mockImplementation(async (...args) => {
+      const handle = await capture(...args);
+      acquired += 1;
+      const release = handle.release.bind(handle);
+      return {
+        ...handle,
+        release: async () => {
+          released += 1;
+          return release();
+        },
+      };
+    });
+
+  const entered = createDeferred();
+  const unblock = createDeferred();
+  const first = withSessionManagerWrite(manager, async () => {
+    entered.resolve();
+    await unblock.promise;
+    return "first";
+  });
+  await entered.promise;
+
+  let revoked = false;
+  const revokedError = new Error("Queued writer revoked");
+  const secondCallback = vi.fn(async () => "second");
+  const second = withSessionManagerWriteAssertion(
+    manager,
+    () => {
+      if (revoked) {
+        throw revokedError;
+      }
+    },
+    () => withSessionManagerWrite(manager, secondCallback),
+  );
+  await vi.waitFor(() => expect(acquired).toBe(2));
+  revoked = true;
+  unblock.resolve();
+
+  await expect(first).resolves.toBe("first");
+  await expect(second).rejects.toBe(revokedError);
+  expect(secondCallback).not.toHaveBeenCalled();
+  expect(released).toBe(2);
+});

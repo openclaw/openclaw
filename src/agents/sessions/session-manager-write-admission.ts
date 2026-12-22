@@ -198,32 +198,38 @@ async function withSessionManagerDatabaseWrite<T>(
     (database) => ok(database),
     (error: unknown) => err<never, unknown>(error),
   );
-  return await runSessionManagerWrite(manager, async () => {
-    let written: T;
-    try {
-      written = await runOpenClawAgentWriteAdmission(
-        options,
-        async () => {
-          const acquired = await captured;
-          if (!acquired.ok) {
-            throw acquired.error;
-          }
-          assertManager();
-          return write({ database: acquired.value, options, assertCurrent });
-        },
-        true,
-        undefined,
-        undefined,
-        "session-manager.write",
-      );
-    } finally {
-      const acquired = await captured;
-      if (acquired.ok) {
-        await acquired.value.release();
+  let releasePromise: Promise<void> | undefined;
+  const releaseCaptured = () =>
+    (releasePromise ??= captured.then((acquired) =>
+      acquired.ok ? acquired.value.release() : undefined,
+    ));
+  try {
+    return await runSessionManagerWrite(manager, async () => {
+      let written: T;
+      try {
+        written = await runOpenClawAgentWriteAdmission(
+          options,
+          async () => {
+            const acquired = await captured;
+            if (!acquired.ok) {
+              throw acquired.error;
+            }
+            assertManager();
+            return write({ database: acquired.value, options, assertCurrent });
+          },
+          true,
+          undefined,
+          undefined,
+          "session-manager.write",
+        );
+      } finally {
+        await releaseCaptured();
       }
-    }
-    return afterWriteAdmission ? afterWriteAdmission(written) : written;
-  });
+      return afterWriteAdmission ? afterWriteAdmission(written) : written;
+    });
+  } finally {
+    await releaseCaptured();
+  }
 }
 
 export function appendSessionTranscriptNote(
