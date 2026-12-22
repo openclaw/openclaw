@@ -22,7 +22,10 @@ type BeforeToolCallMetadata = {
 
 // Symbols survive spreads and plugin views without projecting host context.
 // Source-transformed SDK modules and compiled hosts must recognize the same marker.
-const metadataByMarker = resolveGlobalSingleton(
+const metadataByMarker: {
+  get: (marker: symbol) => BeforeToolCallMetadata | undefined;
+  set: (marker: symbol, metadata: BeforeToolCallMetadata) => void;
+} = resolveGlobalSingleton(
   Symbol.for("openclaw.beforeToolCallMetadata"),
   () => new WeakMap<symbol, BeforeToolCallMetadata>(),
 );
