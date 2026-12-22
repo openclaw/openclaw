@@ -4,11 +4,12 @@ import {
   sessionCreatorProfileId,
   sessionIsolationProfileId,
 } from "../../config/sessions/session-entry-provenance.js";
-import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
+import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
+import { clearCronInferenceBindingForUpdate } from "../inference-binding.js";
 import {
   decodePluginCommandSchedule,
   isPluginCommandScheduleCapPeer,
@@ -436,6 +437,12 @@ export function planCronJobMutation(
         assertCronBindApplies(previousJob, options.bindSourceConversation);
         nextJob.sourceConversation = { ...options.bindSourceConversation };
       }
+      clearCronInferenceBindingForUpdate(
+        previousJob,
+        nextJob,
+        defaultAgentId,
+        options.inferenceBinding === null,
+      );
       applyCronStreamSandboxTarget(nextJob, options.streamSandbox);
       prepareDelivery?.(previousJob, nextJob);
       if (options.operatorSource) {
@@ -474,17 +481,6 @@ export function planCronJobMutation(
       plan.updated = true;
       next.jobs = next.jobs.map((job) => (job.id === nextJob.id ? nextJob : job));
       return plan;
-    }
-    if (
-      mutation.kind === "update" &&
-      (options.inferenceBinding === null ||
-        (previousJob &&
-          (tryResolveCronJobEffectiveAgentId(previousJob, defaultAgentId) !==
-            resolveCronJobEffectiveAgentId(nextJob, defaultAgentId) ||
-            ("model" in previousJob.payload ? previousJob.payload.model : undefined) !==
-              ("model" in nextJob.payload ? nextJob.payload.model : undefined))))
-    ) {
-      delete nextJob.inferenceBinding;
     }
     const explicitlyMutatesToolsAllow =
       mutation.kind === "add"

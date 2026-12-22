@@ -24,6 +24,7 @@ import {
 } from "../../cron/config-revision.js";
 import { resolveCronDeliveryFailurePreview } from "../../cron/delivery-preview.js";
 import { clearCronOwnerAccountPins } from "../../cron/human-owner.js";
+import { clearCronInferenceBindingForUpdate } from "../../cron/inference-binding.js";
 import { resolveCronRunSessionKeys } from "../../cron/isolated-agent/session-key.js";
 import { cronJobReadView } from "../../cron/job-read-view.js";
 import {
@@ -404,9 +405,12 @@ export const cronHandlers: GatewayRequestHandlers = {
         adoptPersonalOwner,
         toolOptions: personalEdit ? toolOptions : undefined,
       });
-      if (clearsInferenceBinding) {
-        delete nextJob.inferenceBinding;
-      }
+      clearCronInferenceBindingForUpdate(
+        jobToUpdate,
+        nextJob,
+        context.cron.getDefaultAgentId(),
+        clearsInferenceBinding,
+      );
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
         !canRetainCronRecipientSource(jobToUpdate, nextJob.ownerProfileId, nextJob)
