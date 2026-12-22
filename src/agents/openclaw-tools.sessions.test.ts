@@ -25,6 +25,8 @@ import {
   resolveSqliteScope,
   toDatabaseOptions,
 } from "../config/sessions/session-accessor.sqlite-scope.js";
+import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
+import { CRON_RUN_ENDED_ERROR, cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { createSessionVisibilityChecker } from "../plugin-sdk/session-visibility.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
@@ -42,6 +44,8 @@ import { registerSessionsSendResumeTests } from "./openclaw-tools.sessions-resum
 import { registerSessionsSendRejectedSteeringTests } from "./openclaw-tools.sessions-steering.rejection.cases.js";
 import {
   activeRun,
+  createDurableSessionsSendTestRun,
+  setSessionsSendTestActiveRun,
   registerSessionsSendActiveSteeringTests,
   createSessionsSendTestCaller,
 } from "./openclaw-tools.sessions-steering.test-support.js";
@@ -220,6 +224,128 @@ describe("sessions tools", () => {
     expect(followup.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
     expect(queueMessage).not.toHaveBeenCalled();
     expect(gatewayCalls("agent")).toHaveLength(1);
+  });
+
+  it.each([
+    "followup",
+    "steering unavailable",
+    "exact destination",
+    "different history grant",
+    "job stopped receiving",
+  ] as const)(
+    "keeps the request identity when sending to a busy automation: %s",
+    async (scenario) => {
+      const exact = scenario === "exact destination";
+      const followup = scenario !== "steering unavailable";
+      const jobKey = "agent:main:cron:weekly";
+      const sessionId = "weekly-run";
+      const runKey = `${jobKey}:run:${sessionId}`;
+      await seedSession(jobKey, sessionId);
+      const steer = await activeSession(runKey, {
+        config: TEST_CONFIG,
+        requesterSessionKey: mainKey,
+        sessionId,
+        streaming: followup,
+      });
+      if (scenario === "job stopped receiving") {
+        await seedSession(jobKey, sessionId, { communication: { receive: "never" } });
+      }
+      mockGatewayResponses({ agent: { runId: "followup-run", status: "accepted" } });
+      const unregister = createSessionVisibilityChecker.registerScopedAccessProvider((request) =>
+        scenario === "different history grant" &&
+        request.action === "history" &&
+        request.targetSessionKey === runKey
+          ? { expectedSessionId: "other-transcript" }
+          : undefined,
+      );
+      let result;
+      try {
+        result = await withGatewayToolCallerIdentity(createSessionsSendTestCaller(mainKey), () =>
+          createSessionsSendTool({
+            agentSessionKey: mainKey,
+            config: TEST_CONFIG,
+            callGateway: callGatewayMock,
+            idempotencyKey: "weekly-request",
+            expectedTargetSessionId: exact ? sessionId : undefined,
+          }).execute("weekly-followup", {
+            sessionKey: jobKey,
+            message: "Check the second report next.",
+            ...(followup ? { mode: "followup" } : {}),
+            timeoutSeconds: 0,
+          }),
+        );
+      } finally {
+        unregister();
+      }
+      expect(steer).not.toHaveBeenCalled();
+      const calls = gatewayCalls("agent");
+      if (scenario === "job stopped receiving") {
+        expect(result.details).toMatchObject({
+          status: "forbidden",
+          error: expect.stringContaining("receive is disabled"),
+        });
+        expect(calls).toHaveLength(0);
+        return;
+      }
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "queued" });
+      expect(result.details).toMatchObject({
+        sessionKey: exact || scenario === "different history grant" ? jobKey : runKey,
+      });
+      expect(calls).toHaveLength(1);
+      expect(agentParams(calls[0] ?? {})).toMatchObject({
+        sessionKey: exact ? jobKey : runKey,
+        expectedExistingSessionId: sessionId,
+        idempotencyKey: "weekly-request",
+      });
+    },
+  );
+
+  it("refuses a followup to a sealed run until cleanup returns its transcript to the job", async () => {
+    const jobKey = "agent:main:cron:digest";
+    const sessionId = "digest-run";
+    const runKey = `${jobKey}:run:${sessionId}`;
+    await seedSession(jobKey, sessionId);
+    await seedSession(runKey, sessionId, {
+      cronRunContinuation: { phase: "ready", basePersisted: true, lifecycleRevision: "digest" },
+    });
+    callGatewayMock.mockImplementation(async (request: GatewayCall) => {
+      if (request.method !== "agent") {
+        return {};
+      }
+      cronRunAcceptance(agentParams(request).sessionKey ?? "", undefined);
+      return { status: "accepted", runId: "digest-followup" };
+    });
+    const send = (id: string) =>
+      withGatewayToolCallerIdentity(createSessionsSendTestCaller(mainKey), () =>
+        sessionSender(mainKey).execute(id, {
+          sessionKey: jobKey,
+          message: "Check the report.",
+          mode: "followup",
+          timeoutSeconds: 0,
+        }),
+      );
+    const close = await setSessionsSendTestActiveRun(
+      sessionId,
+      createDurableSessionsSendTestRun("in-progress").handle,
+      runKey,
+      mainKey,
+      TEST_CONFIG,
+    );
+    try {
+      expect((await send("during")).details).toMatchObject({
+        status: "error",
+        sessionKey: jobKey,
+        error: CRON_RUN_ENDED_ERROR,
+      });
+    } finally {
+      await close();
+    }
+    await removeCronRunContinuationSessionIfIdle(runKey);
+    expect((await send("after")).details).toMatchObject({ status: "accepted", sessionKey: jobKey });
+    expect(gatewayCalls("agent").map((call) => agentParams(call).sessionKey)).toEqual([
+      runKey,
+      jobKey,
+    ]);
   });
 
   it("sessions_send requires canonical message instead of hidden alias text", async () => {

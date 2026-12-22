@@ -64,6 +64,7 @@ export async function prepareSessionsSendCommunication(params: {
   config: OpenClawConfig;
   source: CommunicationEndpoint;
   target: CommunicationEndpoint;
+  addressedJob?: CommunicationEndpoint;
   message: string;
   /** Host annotation and source identity checked at the final admission boundary. */
   dispatchMessage?: string;
@@ -308,6 +309,9 @@ export async function prepareSessionsSendCommunication(params: {
       });
     let source = await readLineage(params.source);
     let target = await readLineage(params.target);
+    if (params.addressedJob) {
+      target.push(...(await readLineage(params.addressedJob)));
+    }
     endpoints = [...source, ...target];
     let bindings = endpoints.map(communicationEndpointBinding);
     const assertAccess = async () => {

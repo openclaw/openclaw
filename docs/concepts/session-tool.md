@@ -429,6 +429,8 @@ The low-level Gateway `sessions.send` RPC has a different contract: its JSON
 to keep the receiver's configured budget; bound the CLI wait separately with
 [`gateway call --timeout`](/cli/gateway/query#gateway-call-%3Cmethod%3E).
 
+For a busy automation, use the returned `sessionKey` with `sessions_history` to find the reply in the original run while its history remains visible.
+
 An accepted result keeps target admission separate from reply delivery.
 `targetDisposition` is `queued` for a new turn or `steered` for input accepted by an active turn;
 `delivery.status` describes only the later reply delivery as `pending` or `skipped`.

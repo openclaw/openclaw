@@ -8,6 +8,7 @@ export type AgentStepSession = {
 };
 
 export type SessionsSendToolOptions = {
+  sessionReadScopeKey?: string;
   swarmCollector?: boolean;
   modelProvider?: string;
   modelId?: string;
