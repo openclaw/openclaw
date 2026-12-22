@@ -20,6 +20,7 @@ import { applyAnthropicRefusal } from "../providers/anthropic-refusal.js";
 import {
   applyAnthropicFallbackBoundary,
   readAnthropicFallbackBoundary,
+  resolveAnthropicBillingModel,
   resolveAnthropicFallbackServingModelCost,
 } from "../providers/anthropic-server-fallback.js";
 import {
@@ -28,7 +29,6 @@ import {
 } from "../providers/anthropic-thinking-replay.js";
 import { resolveOriginalAnthropicToolName } from "../providers/anthropic-tool-projection.js";
 import {
-  applyAnthropicFastModePricing,
   applyAnthropicMessageDeltaUsage,
   applyAnthropicMessageStartUsage,
   type AnthropicPromptUsageSnapshot,
@@ -151,10 +151,7 @@ export async function runAnthropicStreamLifecycle(params: {
         await notifyProviderHttpResponse({ options: prepared.options, response, model });
         await prepared.checkResponse?.(response);
         return {
-          billingModel:
-            model.provider === "anthropic-vertex" && wireBody.speed === "fast"
-              ? applyAnthropicFastModePricing(model)
-              : model,
+          billingModel: resolveAnthropicBillingModel(model, wireBody.speed),
           prepared,
           built,
           events: prewarm ? anthropicMessageEvents(asRecord(await response.json())) : events,
