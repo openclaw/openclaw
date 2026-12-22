@@ -43,6 +43,7 @@ repos:
         files: ^\.github/(workflows/.*\.ya?ml|actionlint\.ya?ml)$
         require_serial: true
         # A trusted base config owns this digest. PR inputs are data, never a launcher.
+        # The baseline is origin/main locally, or HEAD of the explicitly selected trusted checkout.
         entry: >-
           python3 -I -S -c
           'import hashlib, os, sys; from pathlib import Path;
@@ -50,7 +51,7 @@ repos:
           root or os.environ.get("GITHUB_ACTIONS") != "true" or sys.exit("trusted workflow policy root missing");
           root = Path(root or ".").resolve();
           p = root / "scripts/workflow-audit" / "actionlint.py"; data = p.read_bytes();
-          hashlib.sha256(data).hexdigest() == "6b14e3097d121db87709d27486d7f03ab086359f9fd16241c3ab10e44309aeb8" or sys.exit("trusted actionlint adapter digest mismatch");
+          hashlib.sha256(data).hexdigest() == "e0745b0317cc23b109ace9160957f3809a067a14143310acfb0065b9aa9d2e47" or sys.exit("trusted actionlint adapter digest mismatch");
           exec(compile(data, str(p), "exec"), {"__name__": "__main__", "__file__": str(p)})'
 
   # GitHub Actions security audit

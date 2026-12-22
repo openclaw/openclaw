@@ -15,9 +15,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).absolute().parent
 MANIFEST_SHA256 = "12063cb276d5362b89fb5590a83fe48f0d45cc04156d4934d45b1a2a6571285b"
-CONFIG_SHA256 = "0bf530e8891ba0acc3a9f0f566a89765357b8a323a8ecfc5255da329e9a9225f"
 CONFIG_NAMES = (Path(".github/actionlint.yaml"), Path(".github/actionlint.yml"))
 WINDOWS = os.name == "nt"
 EXT = ".exe" if WINDOWS else ""
@@ -141,7 +140,6 @@ def main(tmp):
     m = json.loads(checked(regular(HERE / "manifest.json"), MANIFEST_SHA256, "manifest"))
     patch_file = checked(regular(HERE / "cache-mode.patch.json"), m["patchFileSha256"], "patch file")
     patch = checked("".join(json.loads(patch_file)).encode(), m["patchSha256"], "decoded patch")
-    config = checked(regular(HERE.parents[1] / CONFIG_NAMES[0]), CONFIG_SHA256, "trusted actionlint config")
     arch = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine().lower(), platform.machine().lower())
     target = f"{platform.system().lower()}-{arch}"
     if target not in m["platforms"]:
@@ -155,6 +153,10 @@ def main(tmp):
                GOTOOLCHAIN="local", GOTELEMETRY="off", CGO_ENABLED="0", GOAUTH="off",
                GOFLAGS="-mod=readonly -buildvcs=false -trimpath", GOPROXY="https://proxy.golang.org",
                GOMAXPROCS="4")
+    revision = "HEAD" if os.environ.get("WORKFLOW_AUDIT_POLICY") else "refs/remotes/origin/main"
+    config = subprocess.check_output(
+        [GIT, "--no-replace-objects", "--git-dir", HERE.parents[1] / ".git", "cat-file", "blob",
+         f"{revision}:{CONFIG_NAMES[0].as_posix()}"], cwd=tmp, env=env)
     audit = tmp / "project"
     paths = project(Path.cwd(), audit, config, sys.argv[1:])
     supplied = os.environ.get("OPENCLAW_WORKFLOW_TOOLS")
@@ -208,8 +210,21 @@ def main(tmp):
                 subprocess.run([binary, "-config-file", data, *scanners, "-"],
                                cwd=tmp, env=env, check=True,
                                input=b"on: push\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n")
-    return subprocess.run([binary, "-config-file", audit / CONFIG_NAMES[0], *scanners, *paths],
-                          cwd=audit, env=env).returncode
+    baseline = subprocess.run([binary, "-config-file", audit / CONFIG_NAMES[0],
+                               "-shellcheck=", "-pyflakes", pyflakes, *paths], cwd=audit, env=env)
+    if baseline.returncode not in (0, 1):
+        return baseline.returncode
+    no_ignores = tmp / "shellcheck-policy.yaml"
+    no_ignores.write_bytes(b"{}\n")
+    shell_format = ('{{range .}}{{if eq .Kind "shellcheck"}}'
+                    '{{.Filepath}}:{{.Line}}:{{.Column}}: {{.Message}} [shellcheck]\n{{end}}{{end}}')
+    shell = subprocess.run([binary, "-config-file", no_ignores, "-shellcheck", shellcheck,
+                            "-pyflakes=", "-format", shell_format, *paths], cwd=audit, env=env,
+                           stdout=subprocess.PIPE)
+    sys.stdout.buffer.write(shell.stdout)
+    if shell.returncode not in (0, 1):
+        return shell.returncode
+    return baseline.returncode or int(bool(shell.stdout))
 
 
 if __name__ == "__main__":
