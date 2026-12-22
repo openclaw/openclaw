@@ -23,10 +23,18 @@ export function resolveCodexPromptContinuity(params: {
 export function selectCodexStaleBindingDelta(
   messages: readonly AgentMessage[],
   binding: { threadId: string; historyCoveredThrough?: string },
+  /** Whether the caller renders tool payloads; elided results would only take budget. */
+  options: { toolResults: boolean },
 ) {
   const cutoff = Date.parse(binding.historyCoveredThrough ?? "");
   const nativeThreadPrefix = `codex-app-server:${binding.threadId}:`;
+  // A missed tool call arrives with its result, even one recorded after later calls. Each result
+  // is taken once, so a covered call reusing a consumed id keeps its result out.
+  const pendingCallIds = new Set<string>();
   return messages.filter((message) => {
+    if (message.role === "toolResult") {
+      return options.toolResults && pendingCallIds.delete(message.toolCallId);
+    }
     if (
       message.role !== "user" &&
       message.role !== "assistant" &&
@@ -41,7 +49,7 @@ export function selectCodexStaleBindingDelta(
         : typeof message.timestamp === "string"
           ? Date.parse(message.timestamp)
           : Number.NaN;
-    return (
+    const missed =
       !(
         "idempotencyKey" in message &&
         typeof message.idempotencyKey === "string" &&
@@ -51,7 +59,14 @@ export function selectCodexStaleBindingDelta(
       // user rows belong in the unseen delta. Unqualified rows rely on the cutoff.
       !mirrorIdentity?.startsWith(nativeThreadPrefix) &&
       Number.isFinite(timestamp) &&
-      timestamp > (Number.isFinite(cutoff) ? cutoff : 0)
-    );
+      timestamp > (Number.isFinite(cutoff) ? cutoff : 0);
+    if (missed && message.role === "assistant") {
+      for (const part of message.content) {
+        if (part.type === "toolCall") {
+          pendingCallIds.add(part.id);
+        }
+      }
+    }
+    return missed;
   });
 }

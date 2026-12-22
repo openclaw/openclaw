@@ -68,6 +68,7 @@ import {
   type v2,
 } from "./protocol.js";
 import { itemNotification, rawItemCompleted, turnCompleted } from "./protocol.test-helpers.js";
+import { installCleanupTrackingClient, startAttempt } from "./run-attempt-client.test-support.js";
 import { registerCodexFastModeTests } from "./run-attempt-fast-mode.test-support.js";
 import {
   expectResumeRequest,
@@ -591,41 +592,6 @@ async function completeStartedRun(
   threadId = "thread-1",
 ): Promise<void> {
   await finishRun(run, { waitForMethod, completeTurn }, threadId);
-}
-
-function installCleanupTrackingClient() {
-  const retireSpy = vi.spyOn(
-    sharedClientModule,
-    "clearSharedCodexAppServerClientIfCurrentAndUnclaimed",
-  );
-  retireSpy.mockReturnValue({ found: true, activeLeases: 0, pendingAcquires: 0, closed: true });
-  const events: string[] = [];
-  const turnStarted = createDeferred<void>();
-  const closeAndWait = vi.fn(async () => {
-    events.push("closeAndWait");
-    return { exited: true, cleanup: "closed" } as const;
-  });
-  const harness = createStartedThreadHarness(async (method) => {
-    events.push(`request:${method}`);
-    if (method === "turn/start") {
-      turnStarted.resolve();
-    }
-    return undefined;
-  });
-  harness.client.closeAndWait = closeAndWait;
-  return {
-    closeAndWait,
-    events,
-    retireSpy,
-    state: { client: harness.client, notify: harness.notify },
-    waitForTurnStart: (run: Promise<unknown>) =>
-      Promise.race([
-        turnStarted.promise,
-        run.then(() => {
-          throw new Error("Codex attempt ended before turn/start");
-        }),
-      ]),
-  };
 }
 
 setupRunAttemptTestHooks();
@@ -1901,7 +1867,6 @@ describe("runCodexAppServerAttempt", () => {
         storePath,
         entry: {
           sessionId: node,
-          sessionFile: sessionKey,
           createdVia: via,
           parentSessionKey,
           forkedFromParent: true,
@@ -2295,6 +2260,47 @@ describe("runCodexAppServerAttempt", () => {
     expect(secondInputText).not.toContain("OpenClaw assembled context for this turn:");
     expect(secondInputText).not.toContain("we were discussing the Sonnet leak screenshots");
     expect(secondInputText).not.toContain("is the previous message trustworthy?");
+  });
+
+  it("keeps elided tool results out of an ordinary resume's switch view", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const session = openRunSession(sessionFile);
+    const start = Date.now() - 30_000;
+    const other = { provider: "mock", model: "previous" };
+    session.appendMessage(userMessage("Audit the fixtures.", start));
+    session.appendMessage({ ...assistantMessage("Starting.", start + 1), ...other });
+    session.appendMessage(userMessage("MIDDLE_FACT: skip f7.txt", start + 2));
+    session.appendMessage({ ...assistantMessage("Noted.", start + 3), ...other });
+    session.appendMessage(userMessage("Read them all now.", start + 4));
+    for (let index = 0; index < 20; index += 1) {
+      const id = `read-${index}`;
+      session.appendMessage({
+        ...assistantMessage("", start + 5 + index * 2),
+        ...other,
+        content: [{ type: "toolCall", id, name: "read", arguments: { path: `f${index}.txt` } }],
+        stopReason: "toolUse",
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "r".repeat(3_500) }],
+        isError: false,
+        timestamp: start + 6 + index * 2,
+      });
+    }
+    session.appendMessage({ ...assistantMessage("Audit done.", start + 100), ...other });
+    const harness = createResumeHarness();
+    await finishRun(
+      runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)),
+      harness,
+      "thread-existing",
+    );
+    expect(turnInput(harness.requests)).toContain("MIDDLE_FACT: skip f7.txt");
   });
 
   registerCodexMemoryInstructionTests();
@@ -4265,32 +4271,6 @@ describe("saved assistant occurrence settlement", () => {
     });
   });
 });
-
-async function startAttempt(
-  requestImpl?: Parameters<typeof createStartedThreadHarness>[0],
-  options?: Parameters<typeof runCodexAppServerAttempt>[1],
-) {
-  vi.useFakeTimers({
-    toFake: ["Date", "setTimeout", "clearTimeout"],
-    shouldAdvanceTime: false,
-  });
-  const turnAccepted = createDeferred<void>();
-  const params = createTestParams();
-  params.onExecutionPhase = ({ phase }) => {
-    if (phase === "turn_accepted") {
-      turnAccepted.resolve();
-    }
-  };
-  const harness = createStartedThreadHarness(requestImpl);
-  const run = runCodexAppServerAttempt(params, options);
-  await Promise.race([
-    turnAccepted.promise,
-    run.then(() => {
-      throw new Error("Codex attempt ended before turn acceptance");
-    }),
-  ]);
-  return { harness, run };
-}
 
 describe("runCodexAppServerAttempt", () => {
   it("continues after bounded plan restoration fails", async () => {

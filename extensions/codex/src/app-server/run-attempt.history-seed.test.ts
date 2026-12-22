@@ -8,6 +8,7 @@ import { createMockPluginRegistry } from "openclaw/plugin-sdk/plugin-test-runtim
 import { expect, it, vi } from "vitest";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import { isJsonObject, type JsonValue } from "./protocol.js";
+import { selectCodexStaleBindingDelta } from "./run-attempt-prompt-continuity.js";
 import {
   assistantMessage,
   setupRunAttemptTestHooks,
@@ -25,8 +26,36 @@ import {
 } from "./run-attempt.context-engine.test-support.js";
 import { readCodexAppServerBinding } from "./session-binding.test-helpers.js";
 import { isCodexTurnContextHandoff } from "./test-support.js";
+import { attachCodexMirrorIdentity } from "./upstream-prompt-provenance.js";
 
 setupRunAttemptTestHooks();
+
+it("pairs missed calls once, excluding results for an already mirrored call", () => {
+  const call = (id: string): AgentMessage => ({
+    ...assistantMessage("", 2),
+    content: [{ type: "toolCall", id, name: "read", arguments: {} }],
+    stopReason: "toolUse",
+  });
+  const result = (toolCallId: string): AgentMessage => ({
+    role: "toolResult",
+    toolCallId,
+    toolName: "read",
+    content: [{ type: "text", text: toolCallId }],
+    isError: false,
+    timestamp: 3,
+  });
+  const missed = [call("a"), call("b"), result("a"), result("b")];
+  const messages = [
+    ...missed,
+    attachCodexMirrorIdentity(call("a"), "codex-app-server:thread:native-call"),
+    result("a"),
+  ];
+  const binding = { threadId: "thread", historyCoveredThrough: new Date(1).toISOString() };
+  expect(selectCodexStaleBindingDelta(messages, binding, { toolResults: true })).toEqual(missed);
+  expect(selectCodexStaleBindingDelta(messages, binding, { toolResults: false })).toEqual(
+    missed.slice(0, 2),
+  );
+});
 
 type RecordedRequest = { method: string; params: unknown };
 type TurnHarness = {
