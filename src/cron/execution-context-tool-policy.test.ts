@@ -49,6 +49,7 @@ const { claimAgentRunContext, releaseAgentRunContext } =
   await import("../infra/agent-run-registry.js");
 const { resolveAdmittedRunActiveAssertion } = await import("../agents/admitted-run-context.js");
 const { createOpenClawCodingToolsInternalAsync } = await import("../agents/agent-tools.js");
+const { resolveMcpLoopbackScopedTools } = await import("../gateway/mcp-http.runtime.js");
 const { resolveGatewayScopedTools } = await import("../gateway/tool-resolution.js");
 const { admitScheduledOccurrence } = await import("./execution-context-admission.js");
 const { resolveScheduledSenderBit } = await import("./execution-context-registry.js");
@@ -333,6 +334,30 @@ describe("scheduled automations scope", () => {
       });
       expect(onYield).toHaveBeenCalledExactlyOnceWith("Turn yielded.", undefined, undefined);
     });
+  });
+
+  it.each([
+    { cap: ["web_search", "web_fetch", "read", "exec"], expected: "read" },
+    { cap: ["exec"], expected: "exec" },
+  ])("omits automations from both isolated catalogs for $cap", async ({ cap, expected }) => {
+    const run = await admitRun(job({ ...linked, createdActor: PROFILE }), RUN_KEY, cap);
+    claimAutomationRun(run);
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg: CFG,
+      admittedRunContext: run.admitted,
+      context: {
+        sessionKey: run.runKey,
+        sessionId: "run-session",
+        runId: "run-1",
+        senderIsOwner: false,
+        toolsAllow: run.toolsAllow,
+      },
+    });
+    expect(tools.map((tool) => tool.name)).toContain(expected);
+    for (const catalog of [await embeddedTools(run), tools]) {
+      expect(catalog.map((tool) => tool.name)).not.toContain(AUTOMATIONS_TOOL_NAME);
+    }
+    expect(dispatched()).toEqual([]);
   });
 
   it("a run whose tool cap excludes automations cannot call it on either runtime", async () => {

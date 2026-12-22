@@ -385,7 +385,7 @@ openclaw automations scratch <job-id> --json
 
 Scratch updates use revision compare-and-swap. The CLI reads the current revision
 before writing; `--expected-revision <n>` pins a known revision. During an
-automation turn, the `automations` tool exposes self-scoped `scratch_get`,
+automation turn, `automations`, if allowed, exposes self-scoped `scratch_get`,
 `scratch_set`, and `record_result` actions. They do not grant access to another
 job's scratch or settings.
 
@@ -577,7 +577,7 @@ With `announce`, agent, command, and script results belong to the chat or topic 
   <Accordion title="Unattended run contract">
     A started scheduled turn finishes under the configuration it started with; configuration edits apply to the next run. The MCP owner still retires changed server connections; retained calls cannot use a retired connection. Unstarted work can re-admit automatically after a relevant policy change.
 
-    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and can optionally record `{"action":"record_result","outcome":"no_change"}` without a summary. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
+    Isolated automation and hook agent turns are explicitly unattended: no one is present to clarify or approve. The final reply must be the deliverable rather than a plan, acknowledgement, or request for input. If the job asks for a status or digest every run, the agent returns it as the final reply even if nothing changed. It does not record `no_change` or return `NO_REPLY` for a required report. An intentionally quiet check returns `NO_REPLY` and, if `automations` is allowed, can record `{"action":"record_result","outcome":"no_change"}` without a summary. New blockers and changes that need action get a concise result. Execution failures remain visible rather than being treated as no change. For machine-checkable conditions, use an existing deterministic condition trigger or script to skip inference when nothing changed, instead of paying for a model turn to rediscover that fact.
 
     A completed model run is not proof that the requested task succeeded. The scheduler does not classify assistant prose as an execution error: a blocker report remains ordinary output, including a subagent's settled final answer. It follows the job's delivery policy and does not itself trigger retries, error backoff, failure alerts, or owner-conversation repair. Runtime failures, such as provider errors or execution timeouts, still fail the run and use the normal scheduler failure policy. Required delivery failures are tracked separately; see [Failure notifications](/automation/cron-jobs/delivery#failure-notifications).
 

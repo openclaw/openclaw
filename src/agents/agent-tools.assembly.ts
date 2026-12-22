@@ -597,7 +597,13 @@ export function* assembleOpenClawCodingTools(
   } = resolveTurnToolSurface({
     turnTools: completeTurnTools(
       messageInvocationPolicy.filter(capabilityProfile, onPolicyFilter),
-    ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
+    ).filter(
+      (tool) =>
+        (tool.name !== "message" || options?.disableMessageTool !== true) &&
+        (tool.name !== AUTOMATIONS_TOOL_NAME ||
+          !automationsScope.denied ||
+          fixedListing !== undefined),
+    ),
     sessionTools:
       handoff || fixedListing
         ? completeTurnTools(
