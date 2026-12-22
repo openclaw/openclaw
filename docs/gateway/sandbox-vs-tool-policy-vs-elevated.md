@@ -35,7 +35,9 @@ Sandboxing is controlled by `agents.defaults.sandbox.mode`:
 
 - `"off"`: sessions run on the host unless their creator's operator role requires sandboxing.
 - `"non-main"`: only non-main sessions are sandboxed (common "surprise" for groups/channels).
-- `"all"`: everything is sandboxed.
+- `"all"`: the tool sandbox applies to every session by default.
+
+When you use [Claude Code locally](/gateway/cli-backends), it runs on the host. The sandbox limits OpenClaw's file and command tools.
 
 `agents.defaults.sandbox.workspaceAccess` controls what the sandbox can see: `"none"`, `"ro"`, or `"rw"`.
 
