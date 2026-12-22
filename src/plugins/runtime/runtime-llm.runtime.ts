@@ -270,6 +270,19 @@ export function createRuntimeLlm(
           agentId,
           provider: selection.provider,
           model: selection.modelId,
+          assertFallbackAllowed: requestedModel
+            ? undefined
+            : ({ provider, modelId }) => {
+                assertCurrent();
+                const route = normalizeModelRef(provider, modelId);
+                source.assertModelAllowed(route);
+                assertAllowedCompletionModel({
+                  resolvedModelRef: modelKey(route.provider, route.model),
+                  pluginPolicyId,
+                  authorityPolicy,
+                  pluginPolicy,
+                });
+              },
           // Request-authorized profiles win, then the host/session binding. Only
           // an unbound call may fall back to the agent's configured selection.
           authProfileId:

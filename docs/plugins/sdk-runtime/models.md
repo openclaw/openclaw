@@ -237,6 +237,15 @@ Backend adapters retain protocol validation and special-mode handling.
     before inference. `result.execution.owner` reports the selected owner;
     token usage remains absent when a CLI cannot report it.
 
+    When the default model hits a rate limit, an isolated completion can use
+    the agent's [configured fallbacks](/concepts/model-failover) within the
+    original timeout. Each backup must pass the same completion policy and
+    support the requested reasoning level. A backup provider can receive the
+    prompt and charge a different price. Explicit model selections, pinned
+    auth profiles, and utility routing stay on the selected model. A plugin
+    policy refusal, unsupported reasoning level, or rejected output stops the
+    chain rather than triggering another model call.
+
     Agents API has a documented exception to the literal zero-tool guarantee:
     its restricted sessions may retain service-owned helpers despite having no
     executor or supplied tools. Output rejection cannot prevent those helpers

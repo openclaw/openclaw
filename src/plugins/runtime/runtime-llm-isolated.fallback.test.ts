@@ -1,0 +1,217 @@
+import { performance } from "node:perf_hooks";
+import { beforeEach, expect, it, vi } from "vitest";
+import {
+  isolatedCompletionMocks as mocks,
+  isolatedReply,
+  registerIsolatedHarness,
+  resetIsolatedCompletionTestState,
+} from "../../agents/isolated-completion.test-support.js";
+import type { LlmIsolatedAgentRuntimeCompleteParams } from "./runtime-llm.types.js";
+
+const { createAdmittedRunOperatorAuthority } = await import("../../agents/admitted-run-context.js");
+const { withGatewayToolCallerIdentity } =
+  await import("../../agents/tools/gateway-caller-context.js");
+const { makeConfiguredModel } = await import("../../agents/test-helpers/provider-model-fixture.js");
+const { recordModelFallbackStop } = await import("../../agents/model-fallback-stop.js");
+const rateLimits = await import("../../llm/provider-rate-limit.js");
+const { createCliExitFailoverError } = await import("../../agents/cli-runner/exit-error.js");
+const { createRuntimeLlm } = await import("./runtime-llm.runtime.js");
+const { withPluginRuntimePluginScope } = await import("./gateway-request-scope.js");
+const primary = "anthropic/claude-opus-5-5";
+const backup = "openai/gpt-test";
+const harness = vi.fn(async () => isolatedReply("backup report"));
+
+function weeklyLimit() {
+  return createCliExitFailoverError({
+    context: { provider: "claude-cli", model: "claude-opus-5-5" },
+    candidates: ["You've hit your weekly limit · resets Dec 18 at 2am (UTC)"],
+    retryEmptyFailure: false,
+  });
+}
+
+beforeEach(() => {
+  resetIsolatedCompletionTestState();
+  mocks.runCliAgent.mockReset();
+  mocks.resolveCliRuntimeExecutionProvider.mockReset().mockReturnValueOnce("claude-cli");
+  registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
+});
+
+function complete(
+  overrides: Partial<LlmIsolatedAgentRuntimeCompleteParams> = {},
+  allowedCompletionModels = [primary, backup],
+) {
+  const llm = createRuntimeLlm({
+    getConfig: () => ({
+      agents: { defaults: { model: { primary, fallbacks: [backup] } } },
+      models: {
+        providers: {
+          anthropic: {
+            baseUrl: "https://provider.invalid",
+            api: "anthropic-messages",
+            models: [makeConfiguredModel({ id: "claude-opus-5-5" })],
+          },
+        },
+      },
+      plugins: {
+        entries: {
+          reports: {
+            llm: {
+              allowedCompletionModels,
+              allowModelOverride: true,
+              allowedModels: [primary],
+              allowAuthProfileOverride: true,
+            },
+          },
+        },
+      },
+    }),
+    authority: { allowComplete: true },
+  });
+  return withPluginRuntimePluginScope({ pluginId: "reports" }, () =>
+    llm.complete({
+      messages: [{ role: "user", content: "Return JSON" }],
+      execution: { mode: "isolated-agent-runtime" },
+      ...overrides,
+    }),
+  );
+}
+
+it("keeps a healthy isolated primary first despite a shared transport limit", async () => {
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
+  using gate = vi.spyOn(rateLimits, "getProviderRateLimitState");
+  gate.mockReturnValueOnce({ retryAt: Date.now() + 1000, expiresAt: Date.now() + 2000 });
+  mocks.runCliAgent.mockResolvedValueOnce({ payloads: [{ text: "primary report" }] });
+  const answer = await complete();
+  expect(answer).toMatchObject({ text: "primary report", provider: "anthropic" });
+  expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      requesterModel: { provider: "anthropic", model: "claude-opus-5-5" },
+    }),
+  );
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it("uses the remaining isolated budget on the authorized backup after a CLI weekly limit", async () => {
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
+  mocks.runCliAgent.mockImplementationOnce(async () => {
+    clock.mockReturnValue(400);
+    throw weeklyLimit();
+  });
+  const result = await complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } });
+  expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ provider: "claude-cli", model: "claude-opus-5-5" }),
+  );
+  expect(result).toMatchObject({
+    text: "backup report",
+    provider: "openai",
+    model: "gpt-test",
+    execution: { mode: "isolated-agent-runtime", owner: { kind: "harness", id: "openclaw" } },
+  });
+  expect(harness).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      provider: "openai",
+      modelId: "gpt-test",
+      prompt: "Return JSON",
+      timeoutMs: 600,
+    }),
+  );
+});
+
+it("stops at the original deadline even if the CLI reports a weekly limit", async () => {
+  using clock = vi.spyOn(performance, "now");
+  clock.mockReturnValue(0);
+  mocks.runCliAgent.mockImplementationOnce(async () => {
+    clock.mockReturnValue(1000);
+    throw weeklyLimit();
+  });
+  await expect(
+    complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } }),
+  ).rejects.toMatchObject({ code: "LLM_COMPLETION_TIMEOUT" });
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it("keeps one operator grant across fresh isolated CLI sessions", async () => {
+  const operatorAuthority = createAdmittedRunOperatorAuthority({
+    profileId: "reporter",
+    scopes: ["operator.write"],
+    assertCurrent: () => {},
+  });
+  mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("backup-cli");
+  mocks.runCliAgent.mockImplementation(async ({ preparedRunAdmission, provider }) => {
+    expect(preparedRunAdmission.readOperatorAuthority?.()).toBe(operatorAuthority);
+    if (provider === "claude-cli") {
+      throw weeklyLimit();
+    }
+    return { payloads: [{ text: "backup CLI report" }] };
+  });
+  await expect(
+    withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey: "agent:main:reports", operatorAuthority },
+      () => complete(),
+    ),
+  ).resolves.toMatchObject({ text: "backup CLI report" });
+  expect(mocks.runCliAgent).toHaveBeenCalledTimes(2);
+  expect(mocks.runCliAgent.mock.calls[0]?.[0].sessionId).not.toBe(
+    mocks.runCliAgent.mock.calls[1]?.[0].sessionId,
+  );
+});
+
+it("honors the CLI's terminal stop even on a typed weekly limit", async () => {
+  const error = weeklyLimit();
+  recordModelFallbackStop(error);
+  mocks.runCliAgent.mockRejectedValueOnce(error);
+  await expect(complete()).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED", cause: error });
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it("keeps an explicit supported reasoning level on the backup", async () => {
+  mocks.runCliAgent.mockRejectedValueOnce(weeklyLimit());
+  await complete({ reasoning: "high" });
+  expect(harness).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ thinkLevel: "high" }));
+});
+
+it("checks the plugin completion allowlist before contacting a backup", async () => {
+  mocks.runCliAgent.mockRejectedValueOnce(weeklyLimit());
+  await expect(complete({}, [primary])).rejects.toMatchObject({
+    code: "LLM_COMPLETION_NOT_AUTHORIZED",
+  });
+  expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it.each([
+  { model: primary },
+  { execution: { mode: "isolated-agent-runtime", authProfileId: "anthropic:work" } },
+] as const)("does not retry a pinned request %j", async (request) => {
+  mocks.runCliAgent.mockRejectedValueOnce(weeklyLimit());
+  await expect(complete(request)).rejects.toMatchObject({ code: "LLM_COMPLETION_FAILED" });
+  expect(mocks.runCliAgent).toHaveBeenCalledOnce();
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it.each([
+  [new Error("429 rate limit exceeded"), "LLM_COMPLETION_FAILED"],
+  ["429 rate limit exceeded", "LLM_COMPLETION_FAILED"],
+  [
+    Object.assign(new Error("429 rate limit exceeded"), { code: "output-rejected" }),
+    "LLM_COMPLETION_OUTPUT_REJECTED",
+  ],
+] as const)("does not retry quota text in %j", async (error, code) => {
+  mocks.runCliAgent.mockRejectedValueOnce(error);
+  await expect(complete()).rejects.toMatchObject({ code, cause: error });
+  expect(harness).not.toHaveBeenCalled();
+});
+
+it("does not start the backup after cancellation", async () => {
+  const controller = new AbortController();
+  mocks.runCliAgent.mockImplementationOnce(async () => {
+    controller.abort();
+    throw weeklyLimit();
+  });
+  await expect(complete({ signal: controller.signal })).rejects.toMatchObject({
+    code: "LLM_COMPLETION_ABORTED",
+  });
+  expect(harness).not.toHaveBeenCalled();
+});
