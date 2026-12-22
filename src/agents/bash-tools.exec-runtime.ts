@@ -474,6 +474,7 @@ export async function runExecProcess({
   const finalizeAndSettleSession = async (
     outcome: ExecProcessOutcome,
     stopFailure?: unknown,
+    observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
     secretEgressGrant?.revoke();
     let finalOutcome = outcome;
@@ -528,6 +529,7 @@ export async function runExecProcess({
       finalOutcome = await settleExecProcessExit({
         session,
         outcome: finalOutcome,
+        observedExitCode,
         onSettledBeforeNotify,
         notifyOnExit: (settledSession, status) =>
           maybeNotifyOnExit(
@@ -772,6 +774,7 @@ export async function runExecProcess({
     try {
       let outcome: ExecProcessOutcome;
       let stopFailure: unknown;
+      let observedExitCode: number | undefined;
       try {
         const exit = await startedRun.wait().catch((error: unknown) => {
           if (!cancelReason || cancelReason === "manual-cancel") {
@@ -780,6 +783,20 @@ export async function runExecProcess({
           stopFailure = error;
           return buildStoppedRunExit(cancelReason, Date.now() - startedAt);
         });
+        if (
+          !opts.sandbox &&
+          !opts.usePty &&
+          !usingPty &&
+          !cancelReason &&
+          exit.reason === "exit" &&
+          typeof exit.exitCode === "number" &&
+          Number.isFinite(exit.exitCode) &&
+          !exit.exitSignal &&
+          !exit.timedOut &&
+          !exit.noOutputTimedOut
+        ) {
+          observedExitCode = exit.exitCode;
+        }
         outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated.trim(),
@@ -792,7 +809,7 @@ export async function runExecProcess({
       } finally {
         onUpdate = undefined;
       }
-      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure);
+      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure, observedExitCode);
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {
