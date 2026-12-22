@@ -1097,6 +1097,7 @@ suite.define(() => {
       const loadMore = page
         .locator('[data-session-section="ungrouped"]')
         .getByRole("button", { name: "Show more" });
+      await loadMore.waitFor({ state: "visible" });
       const viewport = page.locator(".sidebar-shell__body");
       for (let pageIndex = 0; pageIndex < 3 && (await loadMore.isVisible()); pageIndex += 1) {
         const before = await viewport.evaluate((element) => element.scrollHeight);

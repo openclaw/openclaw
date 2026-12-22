@@ -493,6 +493,7 @@ async function restoreCachedRows(
   rows: GatewaySessionRow[],
   section: Omit<SidebarSnapshotModel["sections"][number], "id" | "rows" | "renderHeader">,
   grouping?: SidebarSnapshotModel["grouping"],
+  id: "ungrouped" | "work" = "ungrouped",
 ) {
   const owner = getAppSidebarOwner(sidebar.hostElement)!;
   vi.spyOn(owner, "sidebarSnapshotSettled").mockReturnValue(false);
@@ -503,7 +504,8 @@ async function restoreCachedRows(
     grouping,
     sections: [
       {
-        id: "ungrouped",
+        id,
+        work: id === "work",
         rows: snapshotSessions(rows.map((row) => navigation.toSidebarSession(row))),
         renderHeader: false,
         ...section,
@@ -949,54 +951,63 @@ describe("sidebar projection memo", () => {
     expect(owner.reconciledSidebarZone().sessionRows.get(target.key)).toBe(navigationRow);
   });
 
-  it("fulfills a cached disclosure across a smaller live window", async () => {
-    const rows = Array.from({ length: 120 }, (_, index) =>
-      session("row-" + index, { updatedAt: 120 - index }),
-    );
-    const mounted = await mount(rows.slice(0, 60));
-    const { sidebar, sessions } = mounted;
-    const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
-    sessions.publishList({ result: first });
-    sessions.refresh.mockImplementation(async (options) => {
-      const offset = options?.offset ?? 0;
-      if (!offset) {
-        return;
-      }
-      const loaded = rows.slice(0, offset + 15);
-      sessions.publishList({
-        result: {
-          ...first,
-          sessions: loaded,
-          count: loaded.length,
-          nextOffset: loaded.length,
-          totalCount: rows.length,
-          hasMore: loaded.length < rows.length,
-        },
-      });
-    });
-    const owner = await restoreCachedRows(
-      mounted,
-      rows.slice(0, 75),
-      { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
-      "category",
-    );
-    const more = await vi.waitFor(() => {
-      const button = sidebar.querySelector<HTMLButtonElement>(
-        '[data-session-section="ungrouped"] button[aria-label="Show more"]',
+  it.each(["ungrouped", "work"] as const)(
+    "fulfills a cached %s disclosure across a smaller live window",
+    async (id) => {
+      const rows = Array.from({ length: 120 }, (_, index) =>
+        session("row-" + index, { updatedAt: 120 - index }),
       );
-      expect(button).not.toBeNull();
-      return button!;
-    });
-    more.click();
-    owner.releaseSidebarSnapshot();
-    owner.invalidate();
-    await vi.waitFor(() =>
-      expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
-    );
-    expect(
-      sessions.refresh.mock.calls.flatMap(([options]) => (options?.offset ? [options.offset] : [])),
-    ).toEqual([60, 75]);
-  });
+      const mounted = await mount(rows.slice(0, 60));
+      const { sidebar, sessions } = mounted;
+      const first = { ...sessions.sessions.state.result!, hasMore: true, nextOffset: 60 };
+      sessions.publishList({ result: first });
+      sessions.refresh.mockImplementation(async (options) => {
+        const offset = options?.offset ?? 0;
+        if (!offset) {
+          return;
+        }
+        const loaded = rows.slice(0, offset + 15);
+        sessions.publishList({
+          result: {
+            ...first,
+            sessions: loaded,
+            count: loaded.length,
+            nextOffset: loaded.length,
+            totalCount: rows.length,
+            hasMore: loaded.length < rows.length,
+          },
+        });
+      });
+      const owner = await restoreCachedRows(
+        mounted,
+        rows.slice(0, 75),
+        { totalRowCount: 120, visibleRowCount: 75, visibleLimit: 75, collapsedVisibleRowCount: 15 },
+        "category",
+        id,
+      );
+      const more = await vi.waitFor(() => {
+        const button = sidebar.querySelector<HTMLButtonElement>(
+          `[data-session-section="${id}"] button[aria-label="Show more"]`,
+        );
+        expect(button).not.toBeNull();
+        return button!;
+      });
+      more.click();
+      if (id === "work") {
+        owner.sessionData.visibleSessionLimits = new Map();
+      }
+      owner.releaseSidebarSnapshot();
+      owner.invalidate();
+      await vi.waitFor(() =>
+        expect(sidebar.querySelector('[data-session-key="' + rows[89]!.key + '"]')).not.toBeNull(),
+      );
+      expect(
+        sessions.refresh.mock.calls.flatMap(([options]) =>
+          options?.offset ? [options.offset] : [],
+        ),
+      ).toEqual([60, 75]);
+    },
+  );
 
   it.each([
     { savedGrouping: "none", grouping: "none", limit: undefined, expected: 45 },
