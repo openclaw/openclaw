@@ -9,7 +9,7 @@ import {
   getInProcessGatewayToolContext,
 } from "./in-process-gateway.js";
 import { asUserRefusal, captureOrchestratorGrant } from "./session-orchestrator-grant.js";
-import { SessionsCreateToolSchema } from "./sessions-create-tool-schema.js";
+import { SessionsCreateToolSchema, WorkerCreateSchema } from "./sessions-create-tool-schema.js";
 import type { SessionsSpawnToolOptions } from "./sessions-spawn-options.js";
 import { createSessionsSpawnTool } from "./sessions-spawn-tool.js";
 import { summarizeVisibleSessionSpawnError } from "./sessions-spawn-visible-cleanup.js";
@@ -39,7 +39,7 @@ export function createSessionsCreateTool(opts?: SessionsSpawnToolOptions): AnyAg
     description: orchestrator
       ? "Start a top-level worker session as the owner with the worker's own permissions. Omit user. If owner authorization is unavailable, creation is refused."
       : spawn.description,
-    parameters: SessionsCreateToolSchema,
+    parameters: orchestrator ? WorkerCreateSchema : SessionsCreateToolSchema,
     execute: async (toolCallId, rawArgs, signal) => {
       const params = asOptionalRecord(rawArgs);
       if (!params) {

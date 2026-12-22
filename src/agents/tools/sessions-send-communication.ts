@@ -413,7 +413,58 @@ export async function prepareSessionsSendCommunication(params: {
     };
     const initialPlan = plan();
     await refresh();
+    const worker = currentTarget.entry;
+    const delegatedBy = worker?.createdActor?.delegatedBy;
+    const grant =
+      context &&
+      run &&
+      !ownedTask &&
+      !sandboxed &&
+      params.allowWorkerMessage &&
+      params.inputProvenance?.sourceTool === "sessions_send" &&
+      (params.source.agentId !== currentTarget.agentId ||
+        params.source.sessionKey !== currentTarget.sessionKey) &&
+      context.isSessionOrchestrator?.(params.source.agentId) &&
+      worker?.createdVia === "operator" &&
+      delegatedBy &&
+      (delegatedBy.type === "agent"
+        ? delegatedBy.id === params.source.agentId
+        : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
+      !worker.parentSessionKey &&
+      !worker.spawnedBy &&
+      !worker.incognito &&
+      !worker.sandbox
+        ? captureOrchestratorGrant(
+            {
+              requesterAgentIdOverride: params.source.agentId,
+              agentSessionKey: params.source.sessionKey,
+              requesterTurnRunId: run.runId,
+              expectedParentSessionId: params.source.entry?.sessionId,
+            },
+            context,
+            {
+              source: params.source,
+              target: currentTarget,
+              caller,
+              revisionOf: params.revisionOf,
+            },
+          )
+        : undefined;
+    const ownerRequest =
+      run &&
+      grant?.matchesCaller(caller) &&
+      grant.isEligibleInput() &&
+      worker &&
+      sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
+      (!worker.owner ||
+        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId))
+        ? grant.commitGuard(run.runId, params.signal)
+        : undefined;
+    if (requireOwner && !ownerRequest) {
+      throw new SessionCommunicationDeniedError(asUserRefusal);
+    }
     const approve = async (approval: (typeof initialPlan.approvals)[number]) => {
+      ownerRequest?.();
       if (approval.automatic) {
         await refresh();
         log.info("Session communication automatically approved", {
@@ -500,55 +551,8 @@ export async function prepareSessionsSendCommunication(params: {
     for (const approval of plan().approvals.filter((item) => item.direction === "receive")) {
       await approve(approval);
     }
-    const worker = currentTarget.entry;
-    const delegatedBy = worker?.createdActor?.delegatedBy;
-    const grant =
-      context &&
-      run &&
-      !ownedTask &&
-      !sandboxed &&
-      params.allowWorkerMessage &&
-      params.inputProvenance?.sourceTool === "sessions_send" &&
-      (params.source.agentId !== currentTarget.agentId ||
-        params.source.sessionKey !== currentTarget.sessionKey) &&
-      context.isSessionOrchestrator?.(params.source.agentId) &&
-      worker?.createdVia === "operator" &&
-      delegatedBy &&
-      (delegatedBy.type === "agent"
-        ? delegatedBy.id === params.source.agentId
-        : delegatedBy.id === caller?.operatorAuthority?.profileId) &&
-      !worker.parentSessionKey &&
-      !worker.spawnedBy &&
-      !worker.incognito &&
-      !worker.sandbox
-        ? captureOrchestratorGrant(
-            {
-              requesterAgentIdOverride: params.source.agentId,
-              agentSessionKey: params.source.sessionKey,
-              requesterTurnRunId: run.runId,
-              expectedParentSessionId: params.source.entry?.sessionId,
-            },
-            context,
-            {
-              source: params.source,
-              target: currentTarget,
-              caller,
-              revisionOf: params.revisionOf,
-            },
-          )
-        : undefined;
-    const ownerRequest =
-      run &&
-      grant?.matchesCaller(caller) &&
-      grant.isEligibleInput() &&
-      worker &&
-      sessionIsolationProfileId(worker.createdActor) === grant.profileId &&
-      (!worker.owner ||
-        (worker.owner.actor.type === "human" && worker.owner.actor.id === grant.profileId)) &&
-      (!grant.consumeReview || grant.consumeReview())
-        ? grant.commitGuard(run.runId, params.signal)
-        : undefined;
-    if (requireOwner && !ownerRequest) {
+    ownerRequest?.();
+    if (grant?.consumeReview && !grant.consumeReview()) {
       throw new SessionCommunicationDeniedError(asUserRefusal);
     }
     const inputProvenance: InputProvenance | undefined = ownerRequest

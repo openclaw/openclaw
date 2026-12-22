@@ -31,3 +31,5 @@ export const SessionsCreateToolSchema = Type.Object(
   },
   { additionalProperties: false },
 );
+
+export const WorkerCreateSchema = Type.Omit(SessionsCreateToolSchema, ["user"]);

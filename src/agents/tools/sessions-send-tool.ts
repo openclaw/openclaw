@@ -8,6 +8,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import {
   describeSessionsSendTool,
   SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
+  SESSIONS_SEND_RESULT_GUIDANCE,
 } from "../tool-description-presets.js";
 import type { AnyAgentTool } from "./common.js";
 import { wrapGatewayPersonalToolExecution } from "./gateway-caller-context.js";
@@ -35,6 +36,8 @@ import type { SessionsSendToolOptions } from "./sessions-send-tool.types.js";
 const SESSIONS_SEND_ADMISSION_TIMEOUT_MS = 30_000;
 
 export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgentTool {
+  const ownerMode =
+    opts?.agentId && getInProcessGatewayToolContext()?.startupRequiredAgentId === opts.agentId;
   const retain = createSelfHeldSendRetainer(opts, (options, args) =>
     executeSessionsSendWithDeadline(options, "retained", args),
   );
@@ -44,13 +47,15 @@ export function createSessionsSendTool(opts?: SessionsSendToolOptions): AnyAgent
     displaySummary: SESSIONS_SEND_TOOL_DISPLAY_SUMMARY,
     description: opts?.workerPlacement
       ? PLACED_SESSIONS_SEND_DESCRIPTION
-      : describeSessionsSendTool({
-          allowThreadTargets:
-            (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
-        }),
+      : ownerMode
+        ? `Send as the owner to an existing independent worker by sessionKey or label. Use followup for a separate turn or steer for an active turn. Set timeoutSeconds above zero to wait for a reply. ${SESSIONS_SEND_RESULT_GUIDANCE}`
+        : describeSessionsSendTool({
+            allowThreadTargets:
+              (opts?.config ?? getRuntimeConfig()).tools?.sessions?.allowThreadTargets === true,
+          }),
     parameters: opts?.workerPlacement
       ? PlacedSessionsSendSchema
-      : opts?.agentId && getInProcessGatewayToolContext()?.isSessionOrchestrator?.(opts.agentId)
+      : ownerMode
         ? WorkerReviewSendSchema
         : SessionsSendToolSchema,
     outputSchema: SessionsSendOutputSchema,
