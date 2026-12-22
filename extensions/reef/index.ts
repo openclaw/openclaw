@@ -5,6 +5,31 @@ import {
 import { registerReefCliMetadata } from "./cli-metadata.js";
 
 function registerReefFullRuntime(api: OpenClawPluginApi): void {
+  api.registerGatewayMethod(
+    "reef.friend.request",
+    async (request) => {
+      const { expectedOwnerId, peer, code } = request.params;
+      if (
+        typeof expectedOwnerId !== "string" ||
+        typeof peer !== "string" ||
+        (code !== undefined && typeof code !== "string")
+      ) {
+        request.respond(false, undefined, {
+          code: "INVALID_REQUEST",
+          message: "Invalid Reef friend request",
+          details: { mutationAccepted: false },
+        });
+        return;
+      }
+      const { runWithLocalStateMutationOwner } =
+        await import("openclaw/plugin-sdk/gateway-runtime");
+      const { getActiveReef } = await import("./src/runtime.js");
+      return runWithLocalStateMutationOwner(expectedOwnerId, request, (assertCurrent) =>
+        getActiveReef().friends.request(peer, code, assertCurrent),
+      );
+    },
+    { scope: "operator.admin" },
+  );
   api.registerCommand({
     name: "reef",
     description: "Manage Reef friends and owner review approvals",
