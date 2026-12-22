@@ -447,8 +447,32 @@ async function resumeRestartStore(
               !hasAgentRunContextExecutionOwner(selected.lifecycleRunId) &&
               (!selected.activeWriterRunId ||
                 !hasAgentRunContextExecutionOwner(selected.activeWriterRunId));
+            // A completion published after shutdown captured this exact run supersedes
+            // its replay, not any independently accepted inputs behind it.
+            const saved = selected.resumeAfterRestart;
+            const completedRun =
+              !parked &&
+              !selected.pendingFinalDelivery &&
+              selected.status === "done" &&
+              saved?.sourceRunId !== undefined &&
+              saved.sourceRunId === selected.lastRunId;
+            if (completedRun && !saved.queuedInputIds?.length) {
+              return {
+                result: undefined,
+                replacements: [
+                  {
+                    sessionKey,
+                    entry: {
+                      ...selected,
+                      resumeAfterRestart: undefined,
+                      mainRestartRecovery: undefined,
+                    },
+                  },
+                ],
+              };
+            }
             const marker: InternalSessionEntry["resumeAfterRestart"] =
-              selected.resumeAfterRestart ??
+              (completedRun ? { ...saved, resumeTurn: false as const } : saved) ??
               (parked ||
               (orphanedRun &&
                 windows?.some(
