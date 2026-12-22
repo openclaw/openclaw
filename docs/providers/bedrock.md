@@ -259,6 +259,20 @@ openclaw models list
 
   </Accordion>
 
+  <Accordion title="OpenAI GPT on Bedrock Converse">
+    For models like `us.openai.gpt-6.2-sol`, add an explicit Bedrock model entry
+    with `reasoning: true`. If you use an opaque application inference profile,
+    set the model entry's `params.canonicalModelId` to its backing model ID,
+    such as `openai.gpt-6.2-sol`.
+
+    `/think low`, `medium`, `high`, `xhigh`, and `max` request the matching
+    Bedrock effort. `/think off` and `/think minimal` both request `low`; they do
+    not disable reasoning. With no thinking level configured or selected for
+    `us.openai.gpt-6.2-sol`, Gateway runs use OpenClaw's `medium` default. This
+    does not change `gpt-oss` or automatic model discovery.
+
+  </Accordion>
+
   <Accordion title="Guardrails">
     Apply [Amazon Bedrock Guardrails](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html)
     to all Bedrock model calls with a `guardrail` object:

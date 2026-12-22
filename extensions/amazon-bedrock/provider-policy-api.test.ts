@@ -79,6 +79,27 @@ describe("amazon-bedrock provider-policy-api", () => {
     expect(profile?.levels.map(({ id }) => id)).toEqual(["low", "medium", "high", "xhigh", "max"]);
   });
 
+  it.each([
+    { modelId: "us.openai.gpt-6.2-sol" },
+    { modelId: "profile-abc", params: { canonicalModelId: "openai.gpt-6.1-sol" } },
+  ])("offers GPT's advanced efforts for $modelId", (model) => {
+    const profile = resolveThinkingProfile({
+      provider: "amazon-bedrock",
+      api: "bedrock-converse-stream",
+      reasoning: true,
+      ...model,
+    });
+    expect(profile?.levels.map(({ id }) => id)).toEqual([
+      "off",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ]);
+  });
+
   const ergo = "amazon.ergo-1.0";
   const ergoClass = "openclaw:amazon-bedrock-ergo";
   const route = {

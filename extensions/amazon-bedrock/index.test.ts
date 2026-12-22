@@ -271,6 +271,21 @@ describe("amazon-bedrock provider plugin", () => {
     expect(restricted?.thinkingLevelMap).toEqual({ xhigh: null, max: null });
   });
 
+  it("advertises native GPT efforts without overriding an explicit restriction", async () => {
+    const provider = await registerSingleProviderPlugin(amazonBedrockPlugin);
+    const modelId = "us.openai.gpt-6.2-sol";
+    const normalize = (model: Model) =>
+      provider.normalizeResolvedModel?.({ provider: "amazon-bedrock", modelId, model } as never);
+    expect(normalize(bedrockModel({ id: modelId }))?.thinkingLevelMap).toEqual({
+      xhigh: "xhigh",
+      max: "max",
+    });
+    expect(
+      normalize(bedrockModel({ id: modelId, thinkingLevelMap: { max: null } }))?.thinkingLevelMap,
+    ).toEqual({ xhigh: "xhigh", max: null });
+    expect(normalize(bedrockModel({ id: modelId, reasoning: false }))).toBeUndefined();
+  });
+
   it("keeps unsupported provider routes disabled with the runtime cache override", async () => {
     await withEnvAsync({ AWS_BEDROCK_FORCE_CACHE: "1" }, async () => {
       expect(await callStream({})).toMatchObject({ cacheRetention: "none" });

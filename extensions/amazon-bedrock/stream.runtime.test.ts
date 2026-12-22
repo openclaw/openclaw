@@ -94,6 +94,46 @@ it("omits Ergo effort on a bare request, including an opaque deployment", async 
   expect(payload.additionalModelRequestFields).toBeUndefined();
 });
 
+it.each([
+  ["off", "low"],
+  ["minimal", "low"],
+  ["low", "low"],
+  ["medium", "medium"],
+  ["high", "high"],
+  ["xhigh", "xhigh"],
+  ["max", "max"],
+] as const)("sends GPT %s to Converse as %s", async (reasoning, effort) => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext(), { reasoning });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort } });
+});
+
+it("uses the declared GPT backing model for an opaque inference profile", async () => {
+  const model = bedrockModel({
+    id: opaqueProfile,
+    params: { canonicalModelId: "openai.gpt-6.1-sol" },
+  });
+  const payload = await capturePayload(model, userContext(), { reasoning: "high" });
+  expect(payload.additionalModelRequestFields).toEqual({ reasoning: { effort: "high" } });
+});
+
+it("leaves a bare GPT request unchanged", async () => {
+  const model = bedrockModel({ id: "us.openai.gpt-6.2-sol" });
+  const payload = await capturePayload(model, userContext());
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
+it.each([
+  { id: "openai.gpt-oss-120b-1:0" },
+  { id: "us.openai.gpt-6.2-sol", reasoning: false },
+  { id: "us.openai.gpt-6.2-sol", params: { canonicalModelId: "amazon.nova-micro-v1:0" } },
+])("does not set GPT effort for %j", async (overrides) => {
+  const payload = await capturePayload(bedrockModel(overrides), userContext(), {
+    reasoning: "high",
+  });
+  expect(payload.additionalModelRequestFields).toBeUndefined();
+});
+
 it("destroys the client after an aborted Bedrock request", async () => {
   const controller = new AbortController();
   const send = vi.spyOn(BedrockRuntimeClient.prototype, "send").mockImplementation(() => {

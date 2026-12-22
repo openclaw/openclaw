@@ -85,6 +85,7 @@ import {
 import { buildBedrockSystemPrompt } from "./prompt-cache.runtime.js";
 import {
   isAmazonErgoModel,
+  resolveBedrockGptEffort,
   resolveBedrockThinkingProfile,
   supportsBedrockNativeMaxEffort,
 } from "./thinking-policy.js";
@@ -1006,6 +1007,10 @@ function buildAdditionalModelRequestFields(
     return effort
       ? { reasoning_config: effort === "off" || effort === "minimal" ? "low" : effort }
       : undefined;
+  }
+  const gptEffort = resolveBedrockGptEffort(model, options.reasoning);
+  if (gptEffort !== undefined) {
+    return { reasoning: { effort: gptEffort } };
   }
   const mandatoryAdaptiveThinking = requiresMandatoryAdaptiveThinking(model);
   const reasoning =
