@@ -491,7 +491,24 @@ async function sendGatewayCronFailureAlertUnderAdmission(
 
     const abortController = new AbortController();
     const deliveryTimeoutError = new Error("cron: failure alert announcement timed out");
-    const sessionKey = resolveCronDeliverySessionKey(params.job);
+    const creator = params.job.sourceConversation?.sessionKey.trim();
+    const namedCreator =
+      params.job.sessionTarget.startsWith("session:") &&
+      creator &&
+      parseAgentSessionKey(creator)?.agentId === agentId &&
+      !params.target &&
+      !params.to &&
+      (!params.channel || params.channel === "last") &&
+      !params.accountId &&
+      params.threadId === undefined
+        ? creator
+        : undefined;
+    const sessionKey =
+      namedCreator ??
+      resolveCronDeliverySessionKey({
+        sessionKey: params.job.sessionKey,
+        sessionTarget: params.job.sessionTarget,
+      });
     const payload = {
       ...params.payload,
       text: appendCronFailureAlertDetails(params.payload.text ?? "", params.runAtMs, runtimeConfig),
@@ -521,7 +538,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           // notified in the conversation that created it.
           if (
             requiresExternalCronDelivery(route, resolved) ||
-            params.job.sessionTarget !== "current" ||
+            (params.job.sessionTarget !== "current" && !namedCreator) ||
             !sessionKey
           ) {
             throw resolved.error;

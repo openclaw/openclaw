@@ -189,6 +189,8 @@ export type ScheduledSessionAutomation = {
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
+  /** Creating conversation that receives the result when it is not the run session. */
+  resultConversation?: { sessionKey: string };
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 

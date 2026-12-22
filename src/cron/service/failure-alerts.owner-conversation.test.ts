@@ -135,3 +135,37 @@ it("keeps an explicit failure recipient owed when no channel can be selected", a
     expect(await transcript()).not.toContain("Automation");
   });
 });
+
+it("notifies the creator when a named job has no configured route", async () => {
+  await withOwnerConversation(async ({ cfg, transcript }) => {
+    const onDeliverySettled = vi.fn(async () => {});
+    await expect(
+      sendGatewayCronFailureAlert({
+        job: {
+          id: "watcher",
+          name: "watcher",
+          agentId: "main",
+          sessionTarget: "session:agent:main:named",
+          sourceConversation: { sessionKey, sessionId: "owner-session" },
+          sessionKey,
+          owner: { agentId: "main", sessionKey },
+          wakeMode: "now",
+          state: {},
+        },
+        routing: {},
+        payload: { text: 'Automation "watcher" failed' },
+        channel: "last",
+
+        mode: "announce",
+        onDeliverySettled,
+        deps: {} as never,
+        logger: createNoopLogger(),
+        resolveCronAgent: () => ({ agentId: "main", cfg }),
+      }),
+    ).resolves.toBeUndefined();
+    expect(onDeliverySettled).toHaveBeenCalledWith(
+      expect.objectContaining({ status: "delivered" }),
+    );
+    expect(await transcript()).toContain("Automation");
+  });
+});

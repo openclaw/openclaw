@@ -50,6 +50,8 @@ If the destination chat belongs to a different agent, the result is sent but not
 Channel-native payloads without a text projection are sent without a conversation entry and record a warning. Without an external route, they are **Not delivered**.
 
 Execution context is separate: `isolated` starts without conversation history, `current` reads bounded creating-conversation context in a child run of that conversation, and `session:<key>` uses a persistent execution session. The private run transcript and tool history are not copied into the destination.
+With `session:<key>` and delivery `none`, a normal final reply still appears in the conversation where the job ran. No message-tool send is needed to put it there.
+With `session:<key>` and an announcement without an external route, the creating conversation receives the result, even when the job runs in a different named session. The named session keeps its own reply, and failure alerts without a configured route go to the same creating conversation.
 When a persistent execution session is already the destination conversation, its final assistant message is the result; OpenClaw does not append a second copy.
 For an announcement without an external route, committing that result also satisfies required delivery for the persistent-session run.
 

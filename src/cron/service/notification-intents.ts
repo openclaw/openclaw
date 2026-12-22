@@ -2,7 +2,7 @@
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { normalizeOptionalAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { resolveCronDeliverySessionKey } from "../session-target.js";
-import type { CronDelivery, CronJob, CronMessageChannel } from "../types.js";
+import type { CronDelivery, CronJob, CronMessageChannel, CronStoredJob } from "../types.js";
 
 export type CronNotificationRouting = { defaultAgentId?: string };
 
@@ -19,20 +19,24 @@ export function captureCronNotificationRouting(
 export type CronNotificationJob = Pick<
   CronJob,
   "id" | "name" | "agentId" | "sessionTarget" | "sessionKey" | "wakeMode" | "owner"
-> & {
-  state: Pick<
-    CronJob["state"],
-    "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
-  >;
-};
+> &
+  Pick<CronStoredJob, "sourceConversation"> & {
+    state: Pick<
+      CronJob["state"],
+      "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
+    >;
+  };
 
-export function cronNotificationJob(job: CronJob): CronNotificationJob {
+export function cronNotificationJob(
+  job: CronJob & Pick<CronStoredJob, "sourceConversation">,
+): CronNotificationJob {
   return {
     id: job.id,
     name: job.name,
     agentId: job.agentId,
     sessionTarget: job.sessionTarget,
     sessionKey: job.sessionKey,
+    ...(job.sourceConversation ? { sourceConversation: { ...job.sourceConversation } } : {}),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
     state: {

@@ -95,7 +95,7 @@ it.for([
     const conversationOnly = notification === "conversation" || nativeOnly || otherConversation;
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
-    const deliveryFails = unavailable || nativeOnly || otherConversation;
+    const deliveryFails = unavailable || nativeOnly;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
     const result = progress ? { outcome: "progress", summary } : { outcome: "no_change" };
@@ -315,7 +315,7 @@ it.for([
               summary,
               delivered: !notificationDisabled && !deliveryFails,
             });
-            expect(Boolean(outcome.deliveryError)).toBe(unavailable || otherConversation);
+            expect(Boolean(outcome.deliveryError)).toBe(unavailable);
             expect(
               resolveAdmittedCronCompletionStatus(
                 job,
@@ -328,9 +328,17 @@ it.for([
                 outcome.deliverySuppressionReason,
               ),
             ).toBe(deliveryFails ? "failed" : "succeeded");
-            if (conversationOnly && !nativeOnly && !otherConversation) {
+            if (conversationOnly && !nativeOnly) {
               expect(outcome.delivery).toMatchObject({ fallbackUsed: true, delivered: true });
               expect(outcome.delivery?.messageToolSentTo).toBeUndefined();
+            }
+            if (otherConversation) {
+              const delivered = (await loadTranscriptEvents(source)).map(
+                readTranscriptEventMessage,
+              );
+              expect(JSON.stringify(delivered.map((message) => message?.content))).toContain(
+                `[${job.name}]`,
+              );
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
               "notification" in scenario || "messageTool" in scenario
