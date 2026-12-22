@@ -597,13 +597,13 @@ describe("production-flow proof: automatic session maintenance", () => {
       await new Promise((resolve) => {
         setTimeout(resolve, 2_000);
       });
-      const staged = readEntryKeys(databasePath);
+      const stagedAfterTurn = readEntryKeys(databasePath);
       proof.push(
-        `[proof] Stufe 4 nach Turn #${attempt}: entries=${staged.length} opfer=${
-          staged.includes(VICTIM_KEY) ? "da" : "weg"
+        `[proof] Stufe 4 nach Turn #${attempt}: entries=${stagedAfterTurn.length} opfer=${
+          stagedAfterTurn.includes(VICTIM_KEY) ? "da" : "weg"
         }`,
       );
-      if (!staged.includes(VICTIM_KEY)) {
+      if (!stagedAfterTurn.includes(VICTIM_KEY)) {
         break;
       }
     }
