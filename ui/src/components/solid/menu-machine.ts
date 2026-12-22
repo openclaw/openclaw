@@ -118,7 +118,7 @@ export function useMenuMachine(
     setError(undefined);
     try {
       const { createMenuRuntime, adoptNativeMenuInput, replayMenuIntents } =
-        menuNavigation.peek() ?? (await retryControlUiImport(menuNavigation));
+        await retryControlUiImport(menuNavigation);
       if (!mounted) {
         return;
       }
