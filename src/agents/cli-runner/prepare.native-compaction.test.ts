@@ -10,6 +10,8 @@ import {
   resolveMcpLoopbackPolicyTools,
   resolveMcpLoopbackScopedTools,
 } from "../../gateway/mcp-http.runtime.js";
+import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
+import { decodeClaudeCliNodeRunParams } from "../../node-host/invoke-agent-cli-claude-params.js";
 import type {
   CliBackendExecuteContext,
   CliBackendPlugin,
@@ -167,3 +169,75 @@ it.each([
     expect(grantContexts.map((context) => context.toolCallsRefused)).toEqual([undefined, true]);
   },
 );
+
+it("compacts on a paired node through stdin without replaying a local prefix", async ({
+  onTestFinished,
+}) => {
+  const config: OpenClawConfig = {
+    agents: { defaults: { workspace: fixture.session.dir } },
+    session: { store: fixture.session.sessionTarget.storePath },
+    plugins: { enabled: false },
+  };
+  setRuntimeConfigSnapshot(config);
+  const local = await fixture.prepare({
+    config,
+    sessionKey: fixture.session.sessionTarget.sessionKey,
+    provider: "claude-cli",
+    model: "opus",
+    cliSessionId: nativeSessionId,
+    cliSessionBinding: { sessionId: nativeSessionId },
+    prompt: "local turn",
+    extraSystemPrompt: "LOCAL-PREFIX",
+  });
+  try {
+    await executePreparedCliRun(local, nativeSessionId);
+  } finally {
+    await local.preparedBackend.cleanup?.();
+  }
+  expect(sent[0]?.systemPrompt).toContain("LOCAL-PREFIX");
+
+  const compact = "/compact keep decisions";
+  const invoke = vi
+    .spyOn(nodeRuntime, "invokeNodeClaudeCliRun")
+    .mockImplementation(async (request) => {
+      const { argv, stdin, systemPrompt, env, clearEnv, timeoutMs, idleTimeoutMs } = request;
+      const decoded = await decodeClaudeCliNodeRunParams(
+        JSON.stringify({ argv, stdin, systemPrompt, env, clearEnv, timeoutMs, idleTimeoutMs }),
+      );
+      expect(decoded.stdin).toBe(compact);
+      expect(decoded.argv).toEqual(expect.arrayContaining(["--resume", nativeSessionId]));
+      expect(decoded.argv).not.toContain("--disable-slash-commands");
+      expect(decoded.systemPrompt ?? "").not.toContain("LOCAL-PREFIX");
+      for (const event of [
+        { type: "system", subtype: "compact_boundary" },
+        { type: "user", isSynthetic: true, isReplay: false, uuid: "summary-checkpoint" },
+        { type: "result", subtype: "success", result: "" },
+      ]) {
+        request.onProgress(JSON.stringify({ ...event, session_id: nativeSessionId }) + "\n");
+      }
+      return {
+        ok: true,
+        payloadJSON: JSON.stringify({ exitCode: 0, stderrTail: "", truncated: false }),
+      };
+    });
+  onTestFinished(() => invoke.mockRestore());
+  const context = await fixture.prepare({
+    config,
+    sessionKey: fixture.session.sessionTarget.sessionKey,
+    provider: "claude-cli",
+    model: "opus",
+    sessionEntry: { sessionId: "session-test", updatedAt: 1, execHost: "node", execNode: "node-a" },
+    cliSessionId: nativeSessionId,
+    cliSessionBinding: { sessionId: nativeSessionId },
+    controlOperation: "compact",
+    prompt: compact,
+  });
+  try {
+    await expect(executePreparedCliRun(context, nativeSessionId)).resolves.toMatchObject({
+      resumeCheckpointId: "summary-checkpoint",
+    });
+    expect(invoke).toHaveBeenCalledOnce();
+  } finally {
+    await context.preparedBackend.cleanup?.();
+  }
+});

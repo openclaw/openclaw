@@ -19,7 +19,7 @@ import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js"
 import type { ImageContent } from "../../llm/types.js";
 import { isMeaningfulMediaFact, type MediaFact } from "../../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../../media/prompt-image-order.js";
-import type { CliBackendConfig } from "../../plugins/cli-backend.types.js";
+import type { CliBackendConfig, CliBackendPlugin } from "../../plugins/cli-backend.types.js";
 import { listRegisteredPluginAgentPromptGuidance } from "../../plugins/command-registry-state.js";
 import type { BootstrapMode } from "../bootstrap-mode.js";
 import { formatCliImageTurnContext } from "../cli-image-turn-correlation.js";
@@ -218,6 +218,33 @@ export function resolveSessionIdToSend(params: {
   const sessionId =
     mode === "none" ? undefined : mode === "existing" || existing ? existing : crypto.randomUUID();
   return { sessionId, isNew: !existing };
+}
+
+export function resolveCliInvocationBackend({
+  backend,
+  manualCompaction,
+  pairedNode,
+}: {
+  backend: CliBackendConfig;
+  manualCompaction: CliBackendPlugin["manualCompaction"];
+  pairedNode: boolean;
+}): CliBackendConfig {
+  // Paired nodes take prompts over stdin and system prompts out of band, even for /compact.
+  if (pairedNode) {
+    return {
+      ...backend,
+      input: "stdin",
+      systemPromptArg: undefined,
+      systemPromptFileArg: undefined,
+    };
+  }
+  return manualCompaction
+    ? {
+        ...backend,
+        input: manualCompaction.input,
+        systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
+      }
+    : backend;
 }
 
 export function resolvePromptInput(params: { backend: CliBackendConfig; prompt: string }): {

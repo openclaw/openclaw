@@ -53,6 +53,7 @@ import {
   buildCliArgs,
   isClaudeCliBackendId,
   prepareCliPromptImagePayload,
+  resolveCliInvocationBackend,
   resolveCliRunQueueKey,
   resolvePromptInput,
   resolveSessionIdToSend,
@@ -136,7 +137,8 @@ export async function executePreparedCliRun(
     isNewSession: isNew || resendSystemPromptForSoftResume,
     // A control operation resends the exact prompt the session's turns cached.
     systemPrompt:
-      (params.controlOperation &&
+      (!nodePlacement &&
+        params.controlOperation &&
         resolvedSessionId &&
         recallNativeSessionSystemPrompt(context.backendResolved.id, resolvedSessionId)) ||
       context.systemPrompt,
@@ -228,13 +230,11 @@ export async function executePreparedCliRun(
   prompt = imagePayload.prompt;
   const manualCompaction =
     params.controlOperation === "compact" ? context.backendResolved.manualCompaction : undefined;
-  const invocationBackend = manualCompaction
-    ? {
-        ...backend,
-        input: manualCompaction.input,
-        systemPromptFileArg: manualCompaction.systemPromptFileArg ?? backend.systemPromptFileArg,
-      }
-    : backend;
+  const invocationBackend = resolveCliInvocationBackend({
+    backend,
+    manualCompaction,
+    pairedNode: Boolean(nodePlacement),
+  });
   const { argsPrompt, stdin } = resolvePromptInput({ backend: invocationBackend, prompt });
   const baseArgs = useResume ? (backend.resumeArgs ?? backend.args ?? []) : (backend.args ?? []);
   const resolvedArgs = useResume
@@ -512,9 +512,7 @@ export async function executePreparedCliRun(
           ? stripGatewayLocalClaudeArgs(resolvedExecutionArgs ?? baseArgsWithSkills)
           : (resolvedExecutionArgs ?? baseArgsWithSkills);
         const args = buildCliArgs({
-          backend: nodePlacement
-            ? { ...backend, systemPromptArg: undefined, systemPromptFileArg: undefined }
-            : invocationBackend,
+          backend: invocationBackend,
           baseArgs: Array.from(executionBaseArgs),
           modelId: context.normalizedModel,
           sessionId: resolvedSessionId,
