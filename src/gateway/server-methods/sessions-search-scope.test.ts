@@ -7,6 +7,7 @@ import { notifyPreparedModelRuntimePublication } from "../../agents/prepared-mod
 import type { AgentToolGatewayRequestCaller } from "../../agents/tools/in-process-gateway.js";
 import { createSessionsSearchTool } from "../../agents/tools/sessions-search-tool.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
+import { resolveSessionStorePathCore } from "../../config/sessions.js";
 import {
   appendTranscriptEvent,
   appendTranscriptMessage,
@@ -15,6 +16,7 @@ import {
   replaceSessionEntry,
   replaceSessionEntrySync,
 } from "../../config/sessions/session-accessor.js";
+import { applySessionEntryCanonicalReplacements } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { resolveSqliteTranscriptScope } from "../../config/sessions/session-accessor.sqlite-scope.js";
 import { replaceSqliteTranscriptEventsInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-store.js";
 import { replaceSqliteTranscriptSuffixInTransaction } from "../../config/sessions/session-accessor.sqlite-transcript-suffix.js";
@@ -1394,5 +1396,68 @@ test("search prepares the full scope and rechecks visibility while materializing
       ok: true,
       payload: { results: [], sessions: [] },
     });
+  });
+});
+
+test("unscoped search checks persisted access before reading and after audience removal", async () => {
+  await withSearchState(async () => {
+    const viewer = ensureProfileForEmail("search-audience@example.test").id;
+    const context = requestContext({
+      agents: { entries: { main: {} } },
+      gateway: gatewayWithRole("viewer", {
+        sessions: { others: "view" },
+        agents: "*",
+        scopes: ["operator.read"],
+      }),
+    });
+    const cfg = context.getRuntimeConfig();
+    setRuntimeConfigSnapshot(cfg);
+    const client = identifiedClient(viewer);
+    const key = await seed("main", "audience-search", "foreign", "needle");
+    const changeAccess = (ids: string[]) =>
+      applySessionEntryCanonicalReplacements({
+        agentId: "main",
+        storePath: resolveSessionStorePathCore(cfg.session?.store, { agentId: "main" }),
+        sessionKeys: [key],
+        update: (rows) => ({
+          result: undefined,
+          replacements: rows.map((row) => ({
+            ...row,
+            previousSessionKeys: [],
+            accessMutation: true,
+            entry: {
+              ...row.entry,
+              access: ids.length
+                ? { mode: "audience" as const, profileIds: ids }
+                : { mode: "creator" as const },
+            },
+          })),
+        }),
+      });
+    const find = () => search(context, client, { query: "needle" });
+    const hidden = { ok: true, payload: { results: [] } };
+    await changeAccess([]);
+    expect(await find()).toMatchObject(hidden);
+    await changeAccess([ensureProfileForEmail("other-search@example.test").id]);
+    expect(await find()).toMatchObject(hidden);
+    await changeAccess([viewer]);
+    expect(await find()).toMatchObject({ ok: true, payload: { results: [{ sessionKey: key }] } });
+    const read = transcriptSearch.searchSessionTranscripts;
+    const spy = vi
+      .spyOn(transcriptSearch, "searchSessionTranscripts")
+      .mockImplementationOnce(async (...args) => {
+        const result = await read(...args);
+        expect(result.hits).toHaveLength(1);
+        await changeAccess([]);
+        return { ...result, indexing: true, truncated: true };
+      });
+    try {
+      const response = await find();
+      expect(spy).toHaveBeenCalledOnce();
+      expect(response.ok).toBe(true);
+      expect(response.payload).toEqual(hidden.payload);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

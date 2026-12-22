@@ -232,7 +232,13 @@ export const sessionReadHandlers: GatewayRequestHandlers = {
                   ).entries
                 : readSessionEntrySummariesInWorker({
                     ...target,
-                    fields: ["createdActor", "visibility", "incognito", "lifecycleRevision"],
+                    fields: [
+                      "access",
+                      "createdActor",
+                      "visibility",
+                      "incognito",
+                      "lifecycleRevision",
+                    ],
                   }),
             ),
           )
