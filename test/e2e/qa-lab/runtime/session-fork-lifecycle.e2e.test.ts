@@ -20,6 +20,7 @@ import { respondJson } from "../../../helpers/gateway-integration-fixtures.js";
 import { stopQaGatewayFixture } from "../../../helpers/qa-gateway-cleanup.js";
 import { runQaGatewayTestFixture } from "../../../helpers/qa-gateway-test-lifetime.js";
 import { messageText } from "./agent-session.test-support.js";
+import { CHECKPOINT_INSTRUCTION_OPENING } from "./gateway-compaction-provider.fixture.js";
 import { sendChat, waitForRun } from "./gateway-recovery.test-support.js";
 import { nativeModel, writeNativeCompletion } from "./native-provider-proof-fixture.js";
 
@@ -122,7 +123,7 @@ async function installHistoryEngine(root: string) {
 async function withForkGateway(
   context: TestContext,
   run: (gateway: QaGatewayChild, prompts: string[]) => Promise<void>,
-  reply: (prompt: string) => Promise<string> = async () => "LocalReceipt",
+  reply: (prompt: string) => Promise<string | { overflow: true }> = async () => "LocalReceipt",
   engine?: "probe" | { id: string; root: string; env: NodeJS.ProcessEnv },
 ) {
   const owner = createQaGatewayChild();
@@ -139,6 +140,19 @@ async function withForkGateway(
         .join("\n"),
     );
     const answer = await reply(prompts.at(-1) ?? "");
+    if (typeof answer !== "string") {
+      return respondJson(
+        response,
+        {
+          error: {
+            type: "invalid_request_error",
+            code: "context_length_exceeded",
+            message: "This model's maximum context length was exceeded.",
+          },
+        },
+        400,
+      );
+    }
     writeNativeCompletion(response, randomUUID(), modelId, answer);
   });
   await runQaGatewayTestFixture(
@@ -179,7 +193,6 @@ async function withForkGateway(
               skills: [],
               compaction: { keepRecentTokens: 2048, postIndexSync: "off" },
               skipBootstrap: true,
-              heartbeat: { every: "0m" },
             },
           },
           models: {
@@ -396,15 +409,11 @@ it(
   },
 );
 
-it(
-  "keeps generated summaries and retained context local to the branch that was compacted",
-  { timeout: 120_000 },
-  async (context) => {
-    const opening = "OldLedger812";
-    const retired = "ledger entry ".repeat(1800);
-    const recent = "RecentChoice813";
-    const digest = "LedgerDigest814";
-    const summary = `## Goal
+const opening = "OldLedger812";
+const retired = "ledger entry ".repeat(1800);
+const recent = "RecentChoice813";
+const digest = "LedgerDigest814";
+const summary = `## Goal
 - Continue the ledger.
 ## Pending asks
 - Record the latest choice.
@@ -422,18 +431,85 @@ it(
 - ${digest}
 ## Unverified
 (none)`;
+
+async function seedLedger(gateway: QaGatewayChild) {
+  await seedHistory(gateway, [
+    opening,
+    retired,
+    "Review the next ledger section.",
+    "second batch ".repeat(1800),
+    recent,
+    "Recorded choice.",
+  ]);
+}
+
+it(
+  "retains the recovered checkpoint only in forks made after automatic overflow compaction",
+  { timeout: 120_000 },
+  async (context) => {
+    const question = "RecoverLedger819";
+    let overflowed = false;
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await seedLedger(gateway);
+        await fork(gateway, parent, side);
+        await turn(gateway, parent, question);
+        expect(overflowed).toBe(true);
+        const summaries = prompts.filter((p) => p.includes(CHECKPOINT_INSTRUCTION_OPENING));
+        expect(summaries).toHaveLength(1);
+        expect(summaries[0]).toContain(opening);
+        const attempts = prompts.filter(
+          (p) => p.includes(question) && !p.includes(CHECKPOINT_INSTRUCTION_OPENING),
+        );
+        expect(attempts).toHaveLength(2);
+        expect(attempts[0]).toContain(retired.trim());
+        expect(attempts[1]).toContain(digest);
+        expect(attempts[1]).toContain(recent);
+        expect(attempts[1]).not.toContain("ledger entry ledger entry");
+        await fork(gateway, parent, nested);
+        await gateway.restartAfterStateMutation(async () => {});
+        await turn(gateway, nested, "NestedLedger820");
+        const after = prompts.at(-1);
+        expect(after).toContain("NestedLedger820");
+        expect(after).toContain(digest);
+        expect(after).toContain(recent);
+        expect(after).toContain(question);
+        expect(after).not.toContain("ledger entry ledger entry");
+        expect(texts(await page(gateway, nested)).filter((text) => text === question)).toHaveLength(
+          1,
+        );
+        await turn(gateway, side, "SideLedger821");
+        const before = prompts.at(-1);
+        expect(before).toContain("SideLedger821");
+        expect(before).toContain(retired.trim());
+        expect(before).not.toContain(digest);
+        expect(before).not.toContain(question);
+        expect(before).not.toContain("NestedLedger820");
+      },
+      async (prompt) => {
+        if (prompt.includes(CHECKPOINT_INSTRUCTION_OPENING)) {
+          return summary;
+        }
+        if (!overflowed && prompt.includes(question)) {
+          overflowed = true;
+          return { overflow: true };
+        }
+        return "LocalReceipt";
+      },
+    );
+  },
+);
+
+it(
+  "keeps generated summaries and retained context local to the branch that was compacted",
+  { timeout: 120_000 },
+  async (context) => {
     let summarizing = false;
     await withForkGateway(
       context,
       async (gateway, prompts) => {
-        await seedHistory(gateway, [
-          opening,
-          retired,
-          "Review the next ledger section.",
-          "second batch ".repeat(1800),
-          recent,
-          "Recorded choice.",
-        ]);
+        await seedLedger(gateway);
         await fork(gateway, parent, side);
         summarizing = true;
         const start = prompts.length;
@@ -564,15 +640,30 @@ it(
 
 const losslessRoot = process.env.OPENCLAW_E2E_LOSSLESS_CLAW_DIR?.trim();
 
+async function isolatedLosslessEngine(context: TestContext) {
+  expect.assert(losslessRoot);
+  expect(path.isAbsolute(losslessRoot)).toBe(true);
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-fork-lossless-"));
+  context.onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
+  const db = path.join(root, "lcm.db");
+  return {
+    id: "lossless-claw",
+    root: losslessRoot,
+    env: {
+      LCM_DATABASE_PATH: db,
+      LCM_LARGE_FILES_DIR: path.join(root, "files"),
+      LCM_LOG_FILE_ENABLED: "false",
+      LCM_LOG_FILE: path.join(root, "lossless.log"),
+    },
+  };
+}
+
 it.runIf(losslessRoot)(
   "keeps Lossless Claw fork histories separate across gateway restart",
   { timeout: 120_000 },
   async (context) => {
-    expect.assert(losslessRoot);
-    expect(path.isAbsolute(losslessRoot)).toBe(true);
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), "qa-fork-lossless-"));
-    context.onTestFinished(() => fs.rm(root, { recursive: true, force: true }));
-    const db = path.join(root, "lcm.db");
+    const engine = await isolatedLosslessEngine(context);
+    const db = engine.env.LCM_DATABASE_PATH;
     const branches = [
       [side, "CHILD"],
       [parent, "PARENT"],
@@ -613,14 +704,80 @@ it.runIf(losslessRoot)(
         }
       },
       undefined,
+      engine,
+    );
+  },
+);
+
+it.runIf(losslessRoot)(
+  "recovers a Lossless Claw summary on the compacted branch without changing the earlier fork",
+  { timeout: 120_000 },
+  async (context) => {
+    const engine = await isolatedLosslessEngine(context);
+    const original = "LcmSource822";
+    const checkpoint = "LcmCheckpoint823";
+    const retained = "LcmRecent824";
+    const independent = "LcmChild825";
+    let summarizing = false;
+    await withForkGateway(
+      context,
+      async (gateway, prompts) => {
+        await gateway.call("sessions.create", { agentId: "qa", key: parent });
+        await turn(gateway, parent, `${original} ${"ledger detail ".repeat(900)}`);
+        await fork(gateway, parent, side);
+        await turn(gateway, side, independent);
+        await turn(gateway, parent, retained);
+        summarizing = true;
+        const start = prompts.length;
+        const result = await gateway.call(
+          "sessions.compact",
+          { key: parent },
+          { timeoutMs: 60_000 },
+        );
+        summarizing = false;
+        expect(
+          result,
+          JSON.stringify({
+            reason: isRecord(result) ? result.reason : undefined,
+            requests: prompts.length - start,
+          }),
+        ).toMatchObject({ compacted: true });
+        expect(prompts.slice(start).join("\n")).toContain(original);
+        await gateway.restartAfterStateMutation(async () => {
+          const { DatabaseSync } = await import("node:sqlite");
+          const db = new DatabaseSync(engine.env.LCM_DATABASE_PATH, { readOnly: true });
+          try {
+            const owners = db
+              .prepare(`SELECT DISTINCT c.session_key FROM context_items i
+              JOIN conversations c USING (conversation_id) JOIN summaries s USING (summary_id)
+              WHERE instr(s.content, ?) > 0`)
+              .all(checkpoint);
+            expect(owners.map((row) => row.session_key)).toEqual([parent]);
+          } finally {
+            db.close();
+          }
+        });
+        await turn(gateway, parent, "LcmAfter826");
+        const parentPrompt = prompts.at(-1);
+        expect(parentPrompt).toContain("LcmAfter826");
+        expect(parentPrompt).toContain(checkpoint);
+        expect(parentPrompt).toContain(retained);
+        expect(parentPrompt).not.toContain("ledger detail ledger detail");
+        expect(parentPrompt).not.toContain(independent);
+        await turn(gateway, side, "LcmEarlier827");
+        const childPrompt = prompts.at(-1);
+        expect(childPrompt).toContain("LcmEarlier827");
+        expect(childPrompt).toContain(original);
+        expect(childPrompt).toContain(independent);
+        expect(childPrompt).not.toContain(checkpoint);
+        expect(childPrompt).not.toContain(retained);
+      },
+      async () => (summarizing ? `Earlier ledger: ${checkpoint}` : "LocalReceipt"),
       {
-        id: "lossless-claw",
-        root: losslessRoot,
+        ...engine,
         env: {
-          LCM_DATABASE_PATH: db,
-          LCM_LARGE_FILES_DIR: path.join(root, "files"),
-          LCM_LOG_FILE_ENABLED: "false",
-          LCM_LOG_FILE: path.join(root, "lossless.log"),
+          ...engine.env,
+          LCM_FRESH_TAIL_COUNT: "2",
         },
       },
     );
