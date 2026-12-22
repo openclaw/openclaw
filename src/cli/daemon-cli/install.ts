@@ -10,7 +10,10 @@ import {
 } from "../../commands/daemon-runtime.js";
 import { resolveGatewayInstallToken } from "../../commands/gateway-install-token.js";
 import { resolveFutureConfigActionBlock } from "../../config/future-version-guard.js";
-import { readConfigFileSnapshotForWrite } from "../../config/io.js";
+import {
+  readConfigFileSnapshotForWrite,
+  type ReadConfigFileSnapshotForWriteResult,
+} from "../../config/io.js";
 import { replaceConfigFile } from "../../config/mutate.js";
 import { resolveGatewayPort } from "../../config/paths.js";
 import type { ConfigFileSnapshot } from "../../config/types.js";
@@ -145,6 +148,31 @@ export function mergeInstallInvocationEnv(params: {
     ...preservedServiceEnv,
     ...currentEnv,
   };
+}
+
+export async function setLocalGatewayInstallMode({
+  snapshot: configSnapshot,
+  writeOptions: configWriteOptions,
+}: ReadConfigFileSnapshotForWriteResult) {
+  const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
+  await replaceConfigFile({
+    sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
+    snapshot: configSnapshot,
+    writeOptions: {
+      baseSnapshot: configSnapshot,
+      ...configWriteOptions,
+      ...(isUpdateOwnedGatewayServiceCommand()
+        ? {
+            assertCurrent: () => {
+              configWriteOptions.assertCurrent?.();
+              assertGatewayServiceUpdateCurrent();
+            },
+          }
+        : {}),
+      skipRuntimeSnapshotRefresh: true,
+    },
+    afterWrite: { mode: "auto" },
+  });
 }
 
 export async function runDaemonInstall(opts: DaemonInstallOptions) {
@@ -599,24 +627,9 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
   }
 
   if (configSnapshot.valid && cfg.gateway?.mode === undefined) {
-    const baseConfig = configSnapshot.sourceConfig ?? configSnapshot.config;
-    await replaceConfigFile({
-      sourceConfig: { ...baseConfig, gateway: { ...baseConfig.gateway, mode: "local" } },
+    await setLocalGatewayInstallMode({
       snapshot: configSnapshot,
-      writeOptions: {
-        baseSnapshot: configSnapshot,
-        ...configWriteOptions,
-        ...(isUpdateOwnedGatewayServiceCommand()
-          ? {
-              assertCurrent: () => {
-                configWriteOptions.assertCurrent?.();
-                assertGatewayServiceUpdateCurrent();
-              },
-            }
-          : {}),
-        skipRuntimeSnapshotRefresh: true,
-      },
-      afterWrite: { mode: "auto" },
+      writeOptions: configWriteOptions,
     });
     const refreshed = await readInstallConfig();
     configSnapshot = refreshed.snapshot;

@@ -493,6 +493,29 @@ describe("installScheduledTask", () => {
     expect(remaining).toEqual([]);
   });
 
+  it("allows install inspection and uninstall of a generated login item left by a full reset", async ({
+    profile: { env },
+  }) => {
+    taskProbe.mockReturnValue({ status: 1, stdout: "-2147024894", stderr: "" });
+    const file = resolveStartupEntryPath(env, "cmd");
+    const scriptPath = resolveTaskScriptPath(env);
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(
+      file,
+      buildStartupLauncherScript({ description: "OpenClaw Gateway", scriptPath }),
+    );
+
+    await expect(
+      readScheduledTaskCommand(env, {
+        requireEffective: true,
+        allowMissingDefinition: true,
+      }),
+    ).resolves.toBeNull();
+    schtasksResponses.push(okSchtasksResponse, missingTaskResponse);
+    await uninstallScheduledTask({ env, stdout: new PassThrough() });
+    await expect(fs.access(file)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it.for(["gateway", "node"])(
     "requires stop verification only for Gateway Startup entries (%s)",
     async (kind, { profile: { env } }) => {

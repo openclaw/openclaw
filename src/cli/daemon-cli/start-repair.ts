@@ -36,7 +36,7 @@ import { formatGatewayServiceStartRepairIssues } from "../../daemon/service.js";
 import { assertGatewayServiceMutationAllowed } from "../../infra/gateway-supervision.js";
 import { parseTcpPortFromArgs } from "../../infra/tcp-port.js";
 import { defaultRuntime } from "../../runtime.js";
-import { mergeInstallInvocationEnv } from "./install.js";
+import { mergeInstallInvocationEnv, setLocalGatewayInstallMode } from "./install.js";
 import type { GatewayLifecycleFacts } from "./lifecycle-context.js";
 
 type GatewayServiceRepairParams = {
@@ -175,18 +175,29 @@ export async function repairLoadedGatewayServiceForStart(
     );
   }
   const managedCommand = resolveManagedGatewayServiceCommand(params.state.command);
-  const { snapshot: configSnapshot, writeOptions: configWriteOptions } =
-    await readConfigFileSnapshotForWrite();
+  const missingScript = params.issues.some((issue) => issue.missingStartupScript);
+  let installConfig = await readConfigFileSnapshotForWrite();
+  if (
+    missingScript &&
+    installConfig.snapshot.valid &&
+    installConfig.snapshot.sourceConfig.gateway?.mode === undefined
+  ) {
+    await setLocalGatewayInstallMode(installConfig);
+    installConfig = await readConfigFileSnapshotForWrite();
+  }
+  const { snapshot: configSnapshot, writeOptions: configWriteOptions } = installConfig;
   const cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
   const existingEnvironment = managedCommand?.environment;
   const existingEnvironmentValueSources = managedCommand?.environmentValueSources;
   const installedPort = parseTcpPortFromArgs(managedCommand?.programArguments);
-  const port = assertGatewayRepairTargetMatches({
-    action: params.action ?? "start",
-    config: cfg,
-    existingEnvironment,
-    installedPort,
-  });
+  const port = missingScript
+    ? resolveGatewayPort(cfg, process.env)
+    : assertGatewayRepairTargetMatches({
+        action: params.action ?? "start",
+        config: cfg,
+        existingEnvironment,
+        installedPort,
+      });
   const installEnv = mergeInstallInvocationEnv({
     env: process.env,
     existingServiceEnv: existingEnvironment,

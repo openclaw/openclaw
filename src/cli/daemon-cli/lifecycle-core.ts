@@ -1,5 +1,6 @@
 import type { OpenClawConfig } from "../../config/config.js";
 import { resolveIsNixMode } from "../../config/paths.js";
+import { hasOrphanedGatewayStartupEntry } from "../../daemon/schtasks-layout.js";
 import { checkManagedServiceEnvDrift, checkTokenDrift } from "../../daemon/service-audit.js";
 import { readGatewayServiceLoadState } from "../../daemon/service-load-state.js";
 import { withGatewayServiceOperationLock } from "../../daemon/service-operation-lock.js";
@@ -621,6 +622,17 @@ export async function runServiceRestart(params: {
     try {
       const state = await readGatewayServiceState(params.service, { env: process.env });
       const issues = collectGatewayServiceStartRepairIssues(state, params.expectedPort);
+      if (
+        process.platform === "win32" &&
+        params.serviceNoun === "Gateway" &&
+        !state.command &&
+        (await hasOrphanedGatewayStartupEntry(state.env))
+      ) {
+        issues.push({
+          message: "The Windows login item is missing its Gateway script.",
+          missingStartupScript: true,
+        });
+      }
       if (issues.length > 0) {
         await prepareGatewayRestartIntent();
         handledRepair = await params.repairLoadedService({
