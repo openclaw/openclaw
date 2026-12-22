@@ -291,7 +291,7 @@ describe("update conversation notices", () => {
     ] as const) {
       const { message } = createPluginMaintenanceRetry("update", failed, consent).fact;
       expect(message).toBe(
-        `${count}. Stop the Gateway, run \`openclaw plugins update <ids>\`, then start it again either way. \`openclaw plugins update --all --dry-run\` lists all tracked plugins, not just these.`,
+        `${count}. Stop the Gateway, run \`openclaw plugins update --all\` ${consent ? "to review and approve" : "to retry"}, then start the Gateway again, even if the update fails.`,
       );
       expect(message.length).toBeLessThanOrEqual(200);
     }
@@ -305,11 +305,34 @@ describe("update conversation notices", () => {
         const { message } = createPluginMaintenanceRetry("update", failed, consent).fact;
         expect(message).toContain("Stop the Gateway, ");
         expect(message).toMatch(/then start (?:it|the Gateway) again/u);
-        expect(message).toContain(`--profile ${profile} `);
+        expect(message).toContain(`\`openclaw --profile ${profile} plugins update --all\``);
+        expect(message).not.toContain("<");
         expect(message.length).toBeLessThanOrEqual(200);
       }
     }
   });
+
+  it.each([
+    ["", 2, "calendar-0 and calendar-1 want new permissions. Stop the Gateway, run `"],
+    ["", 8, "New permissions needed. Stop the Gateway, run `"],
+    ["", 12, "12 plugins need approval. Stop the Gateway, run `"],
+    ["p".repeat(64), 1, "New permissions needed. Stop the Gateway, run `"],
+    ["p".repeat(64), 12, "12 plugins need approval. Stop the Gateway, run `"],
+  ])(
+    "shortens a consent notice before dropping names (profile=%s, %i)",
+    (profile, count, start) => {
+      vi.stubEnv("OPENCLAW_PROFILE", profile);
+      const ids = Array.from({ length: count }, (_, index) => `calendar-${index}`);
+      const { message } = createPluginMaintenanceRetry("update", ids, true).fact;
+      const cli = profile ? `openclaw --profile ${profile}` : "openclaw";
+      const selector = count === 12 ? "--all" : ids.join(" ");
+      expect(message.startsWith(`${start}${cli} plugins update ${selector}\``)).toBe(true);
+      expect(message).toMatch(
+        /, then start (?:the Gateway again, even if the update fails|it again either way)\.$/u,
+      );
+      expect(message.length).toBeLessThanOrEqual(200);
+    },
+  );
 
   it("asks once for consent-blocked plugins with the reviewing command", () => {
     expect(createPluginMaintenanceRetry("update", ["enterpret", "linear"], true).fact.message).toBe(

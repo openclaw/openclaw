@@ -99,21 +99,16 @@ export function createPluginMaintenanceRetry(
           formatOfflinePluginUpdateHint(safeIds, {
             purpose: consent ? "to review and approve new permissions" : purpose,
           }),
+          `${consent ? "New permissions needed. " : ""}Stop the Gateway, run \`${formatCliCommand(`openclaw plugins update ${safeIds.join(" ")}`)}\`, then start it again either way.`,
         ].find((candidate) => candidate.length <= 200) ?? "";
     }
-    if (!message && ids.length > 0) {
-      // Too long to name. The restart step must fit whatever the profile name's length.
-      const failed = `${ids.length} ${ids.length === 1 ? "plugin" : "plugins"} ${consent ? `${ids.length === 1 ? "needs" : "need"} approval` : "failed"}`;
-      const steps = `${failed}. Stop the Gateway, run \`${formatCliCommand("openclaw plugins update <ids>")}\`, then start it again either way.`;
-      const listed = `${steps} \`${formatCliCommand("openclaw plugins update --all --dry-run")}\` lists all tracked plugins, not just these.`;
-      message = listed.length <= 200 ? listed : steps;
-    } else if (!message) {
-      message = withConsent(
-        "Some plugins want",
-        formatOfflinePluginUpdateHint(["--all"], { purpose }),
-      );
+    if (!message) {
+      const count = `${ids.length} ${ids.length === 1 ? "plugin" : "plugins"} ${consent ? `${ids.length === 1 ? "needs" : "need"} approval` : "failed"}. `;
+      const prefix = ids.length > 0 ? count : "";
+      message = `${prefix}${formatOfflinePluginUpdateHint(["--all"], { purpose })}`;
       if (message.length > 200) {
-        message = `Stop the Gateway, run \`${formatCliCommand("openclaw plugins update --all")}\`, then start it again either way.`;
+        // A long profile name must not push out the restart step.
+        message = `${prefix}Stop the Gateway, run \`${formatCliCommand("openclaw plugins update --all")}\`, then start it again either way.`;
       }
     }
   }
