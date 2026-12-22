@@ -2,6 +2,7 @@
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { resolveGlobalMap } from "../shared/global-singleton.js";
+import { MCP_LOOPBACK_BEARER_HEADER } from "../shared/mcp-loopback-auth.js";
 type McpLoopbackRuntime = {
   port: number;
   ownerToken: string;
@@ -329,7 +330,7 @@ export function clearActiveMcpLoopbackRuntimeByOwnerToken(ownerToken: string): v
 }
 
 const MCP_AUTH_HEADERS = {
-  Authorization: "Bearer ${OPENCLAW_MCP_TOKEN}",
+  Authorization: MCP_LOOPBACK_BEARER_HEADER,
 } as const;
 
 const MCP_CAPTURE_HEADERS = {
