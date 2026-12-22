@@ -647,6 +647,7 @@ export async function executeSessionPatchMutations(params: {
                   if (outcome.ok && outcome.applied) {
                     modelSelection.refreshSessionPatchQueuedSelection({
                       cfg,
+                      operatorPolicy: operatorAuthority?.modelPolicy,
                       entry: outcome.entry,
                       patch: target.fullPatch,
                       sessionKey: target.canonicalKey,
@@ -720,6 +721,7 @@ export async function executeSessionPatchMutations(params: {
   return {
     ok: true as const,
     archivedSessionsCommitted,
+    operatorPolicy: operatorAuthority?.modelPolicy,
     cfg,
     outcomes: outcomes as MutationOutcome[],
     preparedByIndex,

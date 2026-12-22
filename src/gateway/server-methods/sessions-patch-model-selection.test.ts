@@ -31,6 +31,7 @@ import {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as sessionMailbox from "../../sessions/session-controller.mailbox.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db-lifecycle.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import type { OpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
@@ -240,7 +241,12 @@ function enqueue(
       ...overrides,
     },
   };
-  expect(enqueueFollowupRun(sessionKey, queued, { mode: "followup", debounceMs: 0 })).toBe(true);
+  expect(
+    enqueueFollowupRun(queued.run.sessionKey ?? sessionKey, queued, {
+      mode: "followup",
+      debounceMs: 0,
+    }),
+  ).toBe(true);
   return queued;
 }
 
@@ -379,7 +385,7 @@ it("keeps the agent's fallback list when the user picks a different model", () =
 it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
   "pins a named agent default over the mapping for %s until a null patch",
   (key) =>
-    withState(async () => {
+    withState(async (state) => {
       const config = {
         ...cfg,
         channels: {
@@ -387,14 +393,32 @@ it.each(["agent:main:discord:channel:room", "agent:main:telegram:direct:123"])(
         },
       };
       const target = { agentId: "main", sessionKey: key };
+      await seedSession();
+      const unrelated = loadSessionEntry({ agentId: "main", sessionKey });
+      expect(unrelated?.modelOverride).toBe("x");
       await patchSuccessfully({ key, model: "fixture/configured" }, config);
+      await closeOpenClawAgentDatabasesAsync(state.agentDir("main"));
       expect(loadSessionEntry(target)).toMatchObject({
         providerOverride: "fixture",
         modelOverride: "configured",
         modelOverrideSource: "user",
       });
-      await patchSuccessfully({ key, model: null }, config);
-      expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+      const queued = enqueue(state, "follow-up", { config, sessionKey: key });
+      try {
+        const [ok, result] = await patchSession({ key, model: null }, config);
+        expect(ok).toBe(true);
+        await closeOpenClawAgentDatabasesAsync(state.agentDir("main"));
+        expect(loadSessionEntry({ agentId: "main", sessionKey })).toEqual(unrelated);
+        expect(loadSessionEntry(target)?.modelOverride).toBeUndefined();
+        expect(result).toMatchObject({ resolved: { modelProvider: "fixture", model: "y" } });
+        expect(queued.run).toMatchObject({
+          provider: "fixture",
+          model: "y",
+          hasSessionModelOverride: false,
+        });
+      } finally {
+        clearFollowupQueue(key);
+      }
     }),
 );
 

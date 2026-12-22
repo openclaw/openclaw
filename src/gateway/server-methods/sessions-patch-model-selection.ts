@@ -40,6 +40,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSessionStatusModelPatchOrigin } from "../session-model-patch-origin.js";
 import { SessionMutationAuthorizationChangedError } from "../session-sharing.js";
+import { resolvePatchedSessionModelRef } from "../session-utils-model-selection.js";
 import type { SessionWorkerPlacementContext } from "../worker-environments/session-placement-lifecycle.js";
 import { resolveGatewayModelSelectionPolicy } from "./session-model-selection-policy.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
@@ -105,6 +106,7 @@ export function persistSessionPatchModelSelection(params: {
 
 /** Refresh only after commit, while this patch still holds session mutation ordering. */
 export function refreshSessionPatchQueuedSelection(params: {
+  operatorPolicy?: AdmittedRunOperatorAuthority["modelPolicy"];
   cfg: OpenClawConfig;
   entry: SessionEntry;
   patch: SessionsPatchParams;
@@ -117,8 +119,8 @@ export function refreshSessionPatchQueuedSelection(params: {
   if (!thinkingChanged && params.patch.cyberAccessProgram === undefined) {
     return;
   }
-  const { cfg, entry, sessionKey, agentId } = params;
-  const model = resolveSessionModelRef(cfg, entry, agentId);
+  const { cfg, entry, sessionKey, agentId, operatorPolicy } = params;
+  const model = resolvePatchedSessionModelRef(cfg, entry, agentId, sessionKey, operatorPolicy);
   refreshQueuedFollowupSession({
     key: sessionKey,
     // A preference-only edit must not replace a queued route/account or clear its

@@ -208,6 +208,7 @@ function createSessionPatchHandler(
         true,
         projectSessionPatchResult({
           ...prepared,
+          operatorPolicy: executed.operatorPolicy,
           cfg: executed.cfg,
           preparedAcpMeta: acpMeta ?? null,
           entry: {

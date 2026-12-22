@@ -27,8 +27,8 @@ import {
   resolveDefaultModelForAgent,
 } from "../agents/model-selection.js";
 import { resolveThinkingDefaultCore } from "../agents/model-thinking-default-core.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../agents/prepared-model-catalog-owner.js";
-import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
   concretizeAgentRuntime,
   resolveEffectiveAgentRuntime,
@@ -57,6 +57,7 @@ import {
   type GatewayModelThinkingProfile,
   type SessionListRowContext,
 } from "./session-utils-contracts.js";
+import { resolvePatchedSessionModelRef } from "./session-utils-model-selection.js";
 import { resolveGatewaySessionRuntimeProjection } from "./session-utils-projection.js";
 import type { GatewaySessionsDefaults, SessionsPatchResult } from "./session-utils.types.js";
 import { projectWorkerPlacementAgentRuntime } from "./worker-environments/placement-session-runtime.js";
@@ -623,6 +624,7 @@ export function resolveSessionDisplayModelIdentityRefCached(params: {
 }
 
 export function projectSessionPatchResult(params: {
+  operatorPolicy?: PreparedOperatorModelPolicy;
   canonicalKey: string;
   cfg: OpenClawConfig;
   entry: SessionEntry;
@@ -637,7 +639,13 @@ export function projectSessionPatchResult(params: {
     sessionKey: params.canonicalKey,
     agentId: params.targetAgentId,
   });
-  const resolved = resolveSessionModelRef(params.cfg, params.entry, agentId);
+  const resolved = resolvePatchedSessionModelRef(
+    params.cfg,
+    params.entry,
+    agentId,
+    params.canonicalKey,
+    params.operatorPolicy,
+  );
   const displayModel = resolveSessionDisplayModelIdentityRefCached({
     cfg: params.cfg,
     provider: resolved.provider,

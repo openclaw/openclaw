@@ -8,6 +8,8 @@ import {
   buildModelAliasIndex,
   resolveModelRefFromString,
 } from "../agents/model-selection-shared.js";
+import type { ModelVisibilityPolicy } from "../agents/model-visibility-policy.js";
+import type { PreparedOperatorModelPolicy } from "../agents/operator-model-policy.types.js";
 import { resolveSessionConfiguredDefault } from "../agents/session-model-ref.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { resolveSessionChannelModelOverride } from "../channels/model-overrides.js";
@@ -24,13 +26,15 @@ import type {
   SessionListRowContext,
 } from "./session-utils-contracts.js";
 
-function resolveSessionChannelModelRef(
+export function resolveSessionChannelModelRef(
   params: {
     cfg: OpenClawConfig;
     agentId: string;
     entry: SessionEntry | undefined;
     sessionKey?: string;
     ctx?: MsgContext;
+    agentPolicy?: Pick<ModelVisibilityPolicy, "allows">;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     defaultProvider: string;
     allowPluginNormalization?: boolean;
   } & ModelManifestNormalizationContext,
@@ -45,7 +49,7 @@ function resolveSessionChannelModelRef(
     sessionKey: params.sessionKey,
     ctx: params.ctx,
   });
-  return channelModel
+  const ref = channelModel
     ? resolveModelRefFromString({
         aliasIndex: buildModelAliasIndex(params),
         cfg,
@@ -56,6 +60,13 @@ function resolveSessionChannelModelRef(
         manifestPlugins: params.manifestPlugins,
       })?.ref
     : undefined;
+  if (
+    ref &&
+    (params.agentPolicy?.allows(ref) === false || params.operatorPolicy?.allows(ref) === false)
+  ) {
+    return undefined;
+  }
+  return ref;
 }
 
 export function shouldClearSessionModelPin(
@@ -87,6 +98,7 @@ export function resolveSessionSelectedModelRef(
   params: {
     cfg: OpenClawConfig;
     source: GatewaySessionModelSource;
+    operatorPolicy?: PreparedOperatorModelPolicy;
     agentId: string;
     sessionKey?: string;
     rowContext?: Pick<SessionListRowContext, "configuredDefaultModelByAgent">;
@@ -126,13 +138,40 @@ export function resolveSessionSelectedModelRef(
     manifestPlugins: params.manifestPlugins,
   });
   if (!storedOverride) {
-    return { ...configuredDefault, storedOverrideSource: null };
+    const channel = resolveSessionChannelModelRef({
+      cfg: params.cfg,
+      agentId: params.agentId,
+      entry: params.source.entry,
+      sessionKey: params.sessionKey,
+      defaultProvider: configuredDefault.provider,
+      operatorPolicy: params.operatorPolicy,
+      allowPluginNormalization: params.allowPluginNormalization,
+      manifestPlugins: params.manifestPlugins,
+    });
+    return { ...(channel ?? configuredDefault), storedOverrideSource: null };
   }
   return {
     provider: storedOverride.provider ?? configuredDefault.provider,
     model: storedOverride.model,
     storedOverrideSource: storedOverride.source,
   };
+}
+
+export function resolvePatchedSessionModelRef(
+  cfg: OpenClawConfig,
+  entry: SessionEntry,
+  agentId: string,
+  sessionKey: string,
+  operatorPolicy?: PreparedOperatorModelPolicy,
+) {
+  return resolveSessionSelectedModelRef({
+    operatorPolicy,
+    cfg,
+    agentId,
+    sessionKey,
+    source: { entry, readSourceEntry: () => undefined },
+    preparedRuntimeOwnership: null,
+  });
 }
 
 /** Ordinary preparation reads native ownership through the harness's worker-owned contract. */
