@@ -1798,21 +1798,21 @@ describe("handleSystemRunInvoke mac app exec host routing", () => {
   });
 
   it.runIf(process.platform !== "win32").each([
-    { args: ["-ac"], name: "BASH_ENV" },
-    { args: ["-ac"], name: "CLASSPATH" },
-    { args: ["-oo", "errexit", "allexport", "-c"], name: "ENV" },
-    { args: ["-ac"], name: "ZDOTDIR" },
-    { args: ["-ac"], name: "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER" },
-    { args: ["-ac"], name: "GIT_SSH_COMMAND" },
-    { args: ["-ac"], name: "GOFLAGS" },
-    { args: ["-ac"], name: "GOENV" },
-    { args: ["-ac"], name: "CARGO_HOME" },
-    { args: ["-ac"], name: "EDITOR" },
-    { args: ["-ac"], name: "VISUAL" },
-    { args: ["-ac"], name: "GIT_CONFIG_GLOBAL" },
-    { args: ["-ac"], name: "PYTHONUSERBASE" },
-    { args: ["-ac"], name: "XDG_CONFIG_HOME" },
-  ])("checks automatic export on the transport shell ($name)", async ({ args, name }) => {
+    ["BASH_ENV", "-ac"],
+    ["CLASSPATH", "-ac"],
+    ["ENV", "-oo", "errexit", "allexport", "-c"],
+    ["ZDOTDIR", "-ac"],
+    ["CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "-ac"],
+    ["GIT_SSH_COMMAND", "-ac"],
+    ["GOFLAGS", "-ac"],
+    ["GOENV", "-ac"],
+    ["CARGO_HOME", "-ac"],
+    ["EDITOR", "-ac"],
+    ["VISUAL", "-ac"],
+    ["GIT_CONFIG_GLOBAL", "-ac"],
+    ["PYTHONUSERBASE", "-ac"],
+    ["XDG_CONFIG_HOME", "-ac"],
+  ])("checks automatic export on the transport shell (%s)", async (name, ...args) => {
     approvalsStore.saveExecApprovals(allowlistPolicy());
     const invoke = await runLocal({
       security: "allowlist",
