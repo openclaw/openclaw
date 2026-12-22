@@ -16,6 +16,7 @@ import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { StreamFn } from "../../runtime/index.js";
+import { SessionForkContextLimitError } from "../../session-fork-result.js";
 import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { resolveAgentTimeoutMs } from "../../timeout.js";
@@ -59,7 +60,11 @@ import {
   streamWithIdleTimeout,
 } from "./llm-idle-timeout.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
-import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
+import {
+  resolvePersistedRequestAnchor,
+  type RequestContextObservation,
+} from "./preemptive-compaction.js";
+import { requestImagePressure } from "./request-image-pressure.js";
 
 export function installEmbeddedAttemptStreamGuards(
   input: EmbeddedAttemptExecutionPhaseInput,
@@ -214,13 +219,17 @@ export function installEmbeddedAttemptStreamGuards(
     toolCallIdMode: transcriptPolicy.toolCallIdMode,
     isOpenAIResponsesApi,
   };
+  const replayToolCallIdMode = shouldApplyReplayToolCallIdSanitizer(
+    replayToolCallIdSanitizerDecision,
+  )
+    ? replayToolCallIdSanitizerDecision.toolCallIdMode
+    : undefined;
   let normalizeToolCallIds: Parameters<typeof wrapStreamFnWithMessageTransform>[1] | undefined;
-  if (shouldApplyReplayToolCallIdSanitizer(replayToolCallIdSanitizerDecision)) {
-    const mode = replayToolCallIdSanitizerDecision.toolCallIdMode;
+  if (replayToolCallIdMode) {
     normalizeToolCallIds = (messages, model) =>
       sanitizeReplayToolCallIdsForStream({
         messages,
-        mode,
+        mode: replayToolCallIdMode,
         allowedToolNames: replayAllowedToolNames,
         preserveNativeAnthropicToolUseIds: transcriptPolicy.preserveNativeAnthropicToolUseIds,
         duplicateToolCallIdStyle: transcriptPolicy.duplicateToolCallIdStyle,
@@ -276,7 +285,12 @@ export function installEmbeddedAttemptStreamGuards(
     },
     toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
+  installStreamWrapper(
+    wrapStreamFnTrimToolCallNames,
+    liveAllowedToolNames,
+    toolCallGuard,
+    replayToolCallIdMode,
+  );
 
   if (
     shouldRepairMalformedToolCallArguments({
@@ -447,48 +461,64 @@ export function installEmbeddedAttemptStreamGuards(
       }
     },
     onModelRequest: async (
-      ...args: [
-        ...Parameters<typeof cacheObserver.onModelRequest>,
-        fixedTokenPressure?: FixedRequestTokenPressure,
-        extendsRequest?: MeasuredRequestContext,
-      ]
+      model: Parameters<StreamFn>[0],
+      context: Parameters<StreamFn>[1],
+      signal?: AbortSignal,
+      fixedTokenPressure?: FixedRequestTokenPressure,
+      extendsRequest?: MeasuredRequestContext,
     ) => {
       const previous = cacheObserver.getContextUsage();
       const measurePrepWait = modelCallSequence.value < firstModelCallNumber;
       const cacheStartedAt = measurePrepWait ? Date.now() : undefined;
-      const request = await cacheObserver.onModelRequest(args[0], args[1], args[2]);
+      const request = await cacheObserver.onModelRequest(model, context, signal);
       if (cacheStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.prompt-cache", cacheStartedAt);
       }
       const adjacent = previous?.requestIndex === request.requestIndex - 1;
-      const prefixKept =
-        request.prefixUnchanged &&
-        (request.changes ?? []).every(
-          ({ code }) => code === "pruning" || code === "aggregateToolResultTruncation",
-        );
       const previousRequest =
-        args[4] ??
-        (adjacent && prefixKept ? previous : undefined) ??
-        (request.requestIndex === 1 && prefixKept && request.systemPromptSeries === "pinned"
-          ? resolvePersistedRequestAnchor(args[1].messages, args[0])
+        extendsRequest ??
+        (adjacent && request.prefixUnchanged ? previous : undefined) ??
+        (request.requestIndex === 1 &&
+        request.prefixUnchanged &&
+        request.systemPromptSeries === "pinned"
+          ? resolvePersistedRequestAnchor(context.messages, model, request.minimumAnchorIndex)
           : undefined);
       const accountingStartedAt = measurePrepWait ? Date.now() : undefined;
       const pressure = await contextGuards.observeRequestPressure({
-        context: args[1],
-        fixedTokenPressure: args[3],
+        context,
+        fixedTokenPressure,
         previousRequest,
       });
+      const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
+      if (onContextLimit) {
+        const window = Math.min(
+          attempt.contextTokenBudget ?? Number.POSITIVE_INFINITY,
+          model.contextWindow ?? Number.POSITIVE_INFINITY,
+        );
+        if (pressure.estimatedPromptTokens >= window) {
+          onContextLimit(request.requestIndex === 1 ? window : undefined);
+          throw new SessionForkContextLimitError();
+        }
+      }
       if (accountingStartedAt !== undefined) {
         input.setup.recordPrepWait?.("model-dispatch.context-accounting", accountingStartedAt);
       }
-      if (args[0].api === "openai-completions") {
+      if (model.api === "openai-completions") {
         measuredRequestPressure.set(
-          args[0],
-          args[1],
-          previousRequest && previousRequest.contextTokens > 0 ? pressure : undefined,
+          model,
+          context,
+          previousRequest && previousRequest.contextTokens > 0
+            ? pressure.estimatedPromptTokens
+            : undefined,
         );
       }
-      return previousRequest;
+      return {
+        previousRequest,
+        projectedPressure:
+          requestImagePressure(attempt.model) === requestImagePressure(model)
+            ? pressure
+            : undefined,
+      } satisfies RequestContextObservation;
     },
     onModelUsage: (
       usage: NormalizedUsage | undefined,

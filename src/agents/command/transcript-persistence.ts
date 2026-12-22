@@ -19,6 +19,10 @@ import {
   type UserTurnTranscriptRecorder,
 } from "../../sessions/user-turn-transcript.js";
 import {
+  prepareModelPromptProjection,
+  readModelPromptProjection,
+} from "../../sessions/user-turn-transcript.message.js";
+import {
   classifyAgentRunTerminalOutcome,
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
@@ -96,7 +100,7 @@ async function persistTextTurnTranscript(
   const replyText = params.skipAssistantTurn === true ? "" : params.finalText;
   const persistAssistantUsage =
     params.skipAssistantTurn !== true && params.assistantUsageOnly === true;
-  const userMessage =
+  let userMessage =
     params.userMessage ??
     (await params.userTurnTranscriptRecorder?.resolveMessage()) ??
     (promptText
@@ -106,6 +110,14 @@ async function persistTextTurnTranscript(
           provenance: params.inputProvenance,
         })
       : undefined);
+  if (
+    userMessage &&
+    !params.userTurnTranscriptRecorder &&
+    userMessage.content !== params.body &&
+    readModelPromptProjection(userMessage) === undefined
+  ) {
+    userMessage = prepareModelPromptProjection(userMessage, params.body) ?? userMessage;
+  }
   if (!userMessage && !replyText && !persistAssistantUsage) {
     return { kind: "persisted", sessionEntry: params.sessionEntry };
   }

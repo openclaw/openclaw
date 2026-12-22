@@ -35,6 +35,28 @@ const liveText = (group: AbortSignal) => ({
 describe("broadcast transport retirement", () => {
   afterEach(restoreMocksAndTimers);
 
+  it("skips deferred presence before projection without gaps in other events", () => {
+    const peer = createBroadcastPeer("foreground", true, { scopes: ["operator.admin"] });
+    peer.client.presenceDeferred = true;
+    const preparePresenceProjection = vi.fn(() => () => listSystemPresence());
+    const { broadcast } = createGatewayBroadcaster({
+      clients: new GatewayClientRegistry([peer.client]),
+      preparePresenceProjection,
+    });
+    broadcast("chat", { state: "delta" });
+    broadcast("presence", { presence: listSystemPresence() });
+    broadcast("heartbeat", {});
+    broadcast("exec.approval.requested", {});
+    broadcast("chat", { state: "aborted" });
+    expect(preparePresenceProjection).not.toHaveBeenCalled();
+    expect(peer.frames.map(({ event, seq }) => [event, seq])).toEqual([
+      ["chat", 1],
+      ["heartbeat", 2],
+      ["exec.approval.requested", 3],
+      ["chat", 4],
+    ]);
+  });
+
   it("forgets presence baselines on rejected and asynchronously failed sends", () => {
     const peers = [controlledPeer("rejected"), controlledPeer("failed")];
     for (const { client } of peers) {

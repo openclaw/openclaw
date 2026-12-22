@@ -44,6 +44,7 @@ import { createChatHeaderState, renderModelControls } from "./chat-model-control
 import { createChatModelSetupBanner } from "./chat-model-setup.ts";
 import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { switchChatModel, switchChatSetting } from "./chat-session.ts";
+import { nativeMessage, untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { groupMessages } from "./chat-thread-grouping.ts";
 import * as chatThread from "./chat-thread.ts";
 import { expectInlineImageOpened } from "./chat-view-media.test-support.ts";
@@ -828,14 +829,13 @@ describe("chat transcript rendering", () => {
         role: "user" as const,
         visibleContent: "text" as const,
         messages: [
-          createMessageEntry("user:attachment-run", {
-            role: "user",
-            content: "Send the attachment",
-            __openclaw: {
+          createMessageEntry(
+            "user:attachment-run",
+            untimedMessage("user", "Send the attachment", {
               id: "user:attachment-run",
               idempotencyKey: "attachment-run:user",
-            },
-          }),
+            }),
+          ),
         ],
         timestamp: 1,
         isStreaming: false,
@@ -1115,7 +1115,10 @@ describe("chat loading skeleton", () => {
           cost: { input: 0.001, output: 0.002 },
         },
       ],
-      selectedSession: createContextUsageSessions().sessions[0],
+      selectedSession: {
+        ...expectDefined(createContextUsageSessions().sessions[0], "session"),
+        modelProvider: "openai",
+      },
     });
 
     container.querySelector<HTMLElement>(".context-usage summary")!.click();
@@ -1134,7 +1137,7 @@ describe("chat loading skeleton", () => {
 
   it.each([
     [
-      "shows active model-switch progress over the previous run's terminal status",
+      "shows active send progress over the previous run's terminal status",
       {
         runStatus: {
           phase: "done" as const,
@@ -1142,9 +1145,9 @@ describe("chat loading skeleton", () => {
           sessionKey: "main",
           occurredAt: 1_000,
         },
-        queue: [createPendingSend({ createdAt: 999, sendState: "waiting-model" })],
+        queue: [createPendingSend({ createdAt: 999, sendState: "sending" })],
       },
-      "Preparing model",
+      "Sending message",
       false,
       true,
     ],
@@ -1317,6 +1320,7 @@ describe("chat voice controls", () => {
   });
 
   it("keeps the fallback meter and Stop usable when decorative canvas is unavailable", async () => {
+    await import("./talk/microphone-meter.ts");
     const getContext = vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
     const inputLevel = new RealtimeTalkLevelSignal();
     const onToggleRealtimeTalk = vi.fn();
@@ -3520,17 +3524,12 @@ describe("right-click Reply", () => {
     const onSetReply = vi.fn();
     const transcript = createTestTranscript();
     const messages = [
-      {
-        role: "user",
-        content: "hello world",
-        timestamp: 1,
-        __openclaw: {
-          id: "msg-stable-1",
-          senderId: "profile-user",
-          senderName: "User",
-          senderIdentity: { type: "profile", id: "profile-user" },
-        },
-      },
+      nativeMessage("user", "hello world", 1, {
+        id: "msg-stable-1",
+        senderId: "profile-user",
+        senderName: "User",
+        senderIdentity: { type: "profile", id: "profile-user" },
+      }),
     ];
     const container = renderChatView({ onSetReply, transcript, messages });
     const bubble = await waitForElement(container, ".chat-bubble");

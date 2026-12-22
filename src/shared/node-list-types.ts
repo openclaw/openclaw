@@ -59,11 +59,13 @@ export type NodeListNode = NodeIdentityMetadata & {
 export type PendingRequest = NodeIdentityMetadata & {
   requestId: string;
   ts: number;
+  caps?: string[];
   commands?: string[];
   requiredApproveScopes?: Array<"operator.pairing" | "operator.write" | "operator.admin">;
 };
 
 export type PairedNode = NodeIdentityMetadata & {
+  caps?: string[];
   commands?: string[];
   permissions?: Record<string, boolean>;
   createdAtMs?: number;

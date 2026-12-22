@@ -32,8 +32,8 @@ export function afterCleanupRead(
         (owner) =>
           consume({
             ...owner,
-            read: async (fixMissing) => {
-              const snapshot = await owner.read(fixMissing);
+            read: async (fixMissing, purpose) => {
+              const snapshot = await owner.read(fixMissing, purpose);
               callback(snapshot, fixMissing);
               return snapshot;
             },

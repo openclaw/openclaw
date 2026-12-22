@@ -48,6 +48,8 @@ import { onOperatorRolePolicyChanged } from "../../operator-role-policy.js";
 import { isPublicationTransportCurrent } from "../../publication-reader.js";
 import type { GatewayRequestEntry } from "../../server-request-entry.js";
 import { SharedGatewaySessionGenerationState } from "../../server-shared-auth-generation.js";
+import { isGitHubPublicationReadMethod } from "../../session-method-policy.js";
+import { SessionMutationFactsUnavailableError } from "../../session-sharing-incognito.js";
 import { classifyGatewayStaleInstall } from "../../stale-install.js";
 import { workerCapacityErrorShape } from "../../worker-overload-error.js";
 import {
@@ -56,6 +58,7 @@ import {
   logWs,
   summarizeSessionListForWsLog,
 } from "../../ws-log.js";
+import type { GatewayFrameWriteObserver } from "../connection-transport.js";
 import {
   hasCurrentGatewayPolicyClientSource,
   invalidateGatewayPolicyClient,
@@ -382,6 +385,7 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         initialPayload?: unknown,
         initialError?: ErrorShape,
         meta?: Record<string, unknown>,
+        observeWrite?: GatewayFrameWriteObserver,
       ) => {
         let ok = initialOk;
         let payload = initialPayload;
@@ -405,7 +409,11 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
         try {
           let responseOk = ok;
           let responseError = error;
-          let sendResult = sendResponse({ type: "res", id: req.id, ok, payload, error });
+          const frame: ResponseFrame = { type: "res", id: req.id, ok, payload, error };
+          let sendResult =
+            observeWrite && ok && sendResponse === send && clients.has(client)
+              ? send(frame, observeWrite)
+              : sendResponse(frame);
           if (sendResult.kind === "serialization") {
             const detail = formatForLog(sendResult.error);
             logGateway.error(`response serialization failed method=${req.method}: ${detail}`);
@@ -641,7 +649,10 @@ export function createGatewayAuthenticatedRequestDispatcher(params: {
                     }
                   : startTimedOut
                     ? { retryable: true, details: { reason: "request-start-timeout" } }
-                    : undefined),
+                    : err instanceof SessionMutationFactsUnavailableError &&
+                        isGitHubPublicationReadMethod(req.method)
+                      ? { retryable: err.retryable }
+                      : undefined),
               }),
           );
         } finally {

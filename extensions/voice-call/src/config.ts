@@ -179,6 +179,7 @@ const VoiceCallRealtimeConfigSchema = z
     consultPolicy: VoiceCallRealtimeConsultPolicySchema.default("auto"),
     consultThinkingLevel: VoiceCallRealtimeConsultThinkingLevelSchema.optional(),
     consultFastMode: z.boolean().optional(),
+    inboundConsultSessionKey: z.string().trim().min(1).optional(),
     tools: z.array(RealtimeToolSchema).default([]),
     fastContext: VoiceCallRealtimeFastContextConfigSchema.default(
       VoiceCallRealtimeFastContextConfigSchema.parse({}),
