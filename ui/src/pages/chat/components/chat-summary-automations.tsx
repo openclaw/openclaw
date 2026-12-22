@@ -68,32 +68,49 @@ export function SessionAutomationRead(props: {
   );
 }
 
-export function SessionPauseAll(props: { inventory: SessionAutomationInventory }) {
-  const pending = () => props.inventory.pauseState() === "pending";
+export function SessionAutomationActions(props: { inventory: SessionAutomationInventory }) {
+  const pending = () => props.inventory.pendingAction();
+  const button = (action: "pause" | "resume") => {
+    const resume = action === "resume";
+    return (
+      <Show when={pending() === action || props.inventory.canChange(action)}>
+        <button
+          type="button"
+          class="chat-summary__automation-pause-all"
+          disabled={Boolean(pending()) || props.inventory.loading()}
+          aria-label={t(
+            resume ? "chat.sessionAutomation.resumeLabel" : "chat.sessionAutomation.pauseAllLabel",
+          )}
+          onClick={(event) => {
+            event.stopPropagation();
+            event.preventDefault();
+            void props.inventory.changeEnabled(action);
+          }}
+        >
+          {pending() === action
+            ? t(resume ? "chat.sessionAutomation.resuming" : "chat.sessionAutomation.pausing")
+            : t(resume ? "chat.sessionAutomation.resume" : "chat.sessionAutomation.pauseAll")}
+        </button>
+      </Show>
+    );
+  };
   return (
-    <Show when={pending() || props.inventory.canPause()}>
-      <button
-        type="button"
-        class="chat-summary__automation-pause-all"
-        disabled={pending() || props.inventory.loading()}
-        aria-label={t("chat.sessionAutomation.pauseAllLabel")}
-        onClick={(event) => {
-          event.stopPropagation();
-          event.preventDefault();
-          void props.inventory.pauseAll();
-        }}
-      >
-        {pending() ? t("chat.sessionAutomation.pausing") : t("chat.sessionAutomation.pauseAll")}
-      </button>
-    </Show>
+    <>
+      {button("resume")}
+      {button("pause")}
+    </>
   );
 }
 
-export function SessionPauseError(props: { inventory: SessionAutomationInventory }) {
+export function SessionAutomationError(props: { inventory: SessionAutomationInventory }) {
   return (
-    <Show when={props.inventory.pauseState() === "failed"}>
+    <Show when={props.inventory.failedAction()}>
       <div class="chat-summary__automation-error" role="alert">
-        {t("chat.sessionAutomation.pauseFailed")}
+        {t(
+          props.inventory.failedAction() === "resume"
+            ? "chat.sessionAutomation.resumeFailed"
+            : "chat.sessionAutomation.pauseFailed",
+        )}
       </div>
     </Show>
   );
@@ -284,7 +301,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
     );
   const content = () => (
     <div class="chat-summary__automations" aria-busy={pending() ? "true" : "false"}>
-      <SessionPauseError inventory={inventory} />
+      <SessionAutomationError inventory={inventory} />
       <For each={props.desktop && !props.desktop.expanded ? [] : jobs()} keyed={(job) => job.id}>
         {(job) => {
           let row: HTMLAnchorElement | undefined;
@@ -392,7 +409,7 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                   <summary class="chat-details__caption">
                     {t("chat.sessionDetails.automations")}
                     <Icon name="chevronDown" />
-                    <SessionPauseAll inventory={inventory} />
+                    <SessionAutomationActions inventory={inventory} />
                   </summary>
                   {content()}
                 </details>
@@ -402,7 +419,9 @@ export function ChatSummaryAutomations(props: ChatSummaryAutomationsProps) {
                 <ChatDetailsDesktopSection
                   section="automations"
                   title={t("chat.sessionDetails.automations")}
-                  metadata={desktop().expanded && <SessionPauseAll inventory={inventory} />}
+                  metadata={
+                    desktop().expanded && <SessionAutomationActions inventory={inventory} />
+                  }
                   expanded={desktop().expanded}
                   presented={props.presented}
                   onExpandedChange={(expanded) => desktop().onExpandedChange(expanded)}

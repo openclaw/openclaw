@@ -12,8 +12,8 @@ import "../../../styles/chat/automation-mobile.css";
 import "../../../styles/chat/summary-automations.css";
 import {
   SessionAutomationRead,
-  SessionPauseAll,
-  SessionPauseError,
+  SessionAutomationActions,
+  SessionAutomationError,
 } from "./chat-summary-automations.tsx";
 import type { SessionAutomationInventory } from "./session-automation-inventory.tsx";
 
@@ -96,8 +96,10 @@ export function SessionAutomationMobileList(props: SessionAutomationMobileListPr
               description={t("chat.sessionAutomation.emptyHint")}
             />
           )}
-        <SessionPauseAll inventory={inventory()} />
-        <SessionPauseError inventory={inventory()} />
+        <div class="session-automation-mobile__actions">
+          <SessionAutomationActions inventory={inventory()} />
+        </div>
+        <SessionAutomationError inventory={inventory()} />
         <div class="session-automation-mobile__group">
           <For each={inventory().jobs()} keyed={(job) => job.id}>
             {(job) => {

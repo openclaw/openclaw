@@ -53,6 +53,10 @@ openclaw-chat-summary-automations {
     margin-inline-start: auto;
   }
 
+  .chat-summary__automation-pause-all + .chat-summary__automation-pause-all {
+    margin-inline-start: 12px;
+  }
+
   .chat-summary__automation-more {
     flex: none;
     justify-self: start;

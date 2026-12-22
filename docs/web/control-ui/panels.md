@@ -21,7 +21,9 @@ Desktop keeps the **Layout** menu and separate **Details** control.
 **Details** shows populated pull requests and automations expanded. Updates respect
 collapsed sections. Under **Automations**, **Pause all** pauses future runs of every
 automation you can manage in this session, including those behind **Show more**.
-It uses no model tokens. List errors offer a retry.
+Choose **Resume** to restart only the automations paused together. Jobs already
+paused or changed since then stay untouched. The undo list lives in this tab
+until you reload. Neither action uses model tokens.
 
 Task progress collapses independently. A disconnect shows **Disconnected · Activity
 may be outdated**. Failed refreshes keep the saved steps and offer a retry.

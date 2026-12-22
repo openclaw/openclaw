@@ -480,7 +480,9 @@ it("pauses enabled session automations beyond the preview without opening them o
     }
     await pending.promise;
     const job = jobs.find((item) => item.id === params.id)!;
-    job.enabled = false;
+    job.enabled = isRecord(params.patch) && params.patch.enabled === true;
+    job.configRevision = job.enabled ? "resumed" : "paused";
+    job.updatedAtMs += 1;
     return job;
   });
   const { gateway, publishEvent } = automationGateway(request, ["operator.admin"]);
@@ -531,6 +533,117 @@ it("pauses enabled session automations beyond the preview without opening them o
   ]);
   expect(view.queryByRole("button", { name: /Pause all/ })).toBeNull();
   expect(group.textContent).toContain("Paused");
+  const resume = view.getByRole("button", { name: /Resume/ });
+  request.mockClear();
+  resume.click();
+  resume.click();
+  await advance();
+  expect(request.mock.calls.map(([method, params]) => [method, params])).toEqual([
+    ...pages(false),
+    ["cron.update", { id: "job-50", expectedConfigRevision: "paused", patch: { enabled: true } }],
+    ["cron.update", { id: "job-51", expectedConfigRevision: "paused", patch: { enabled: true } }],
+    ...pages(true),
+  ]);
+  expect(jobs.filter((job) => job.enabled).map((job) => job.id)).toEqual(["job-50", "job-51"]);
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  expect(view.getByRole("button", { name: /Pause all/ })).toBeDefined();
+});
+
+it("keeps undo scoped across sessions and retries only outstanding changes in both directions", async () => {
+  const schedule = { kind: "every", everyMs: 600_000 } as const;
+  const jobs = [
+    createCronJob("one", "First", { schedule }),
+    createCronJob("two", "Second", { schedule }),
+    createCronJob("off", "Already paused", { schedule, enabled: false }),
+  ];
+  const writes: string[] = [];
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing parameters");
+    }
+    if (method === "cron.list") {
+      const page = cronJobsListResponse(jobs);
+      return params.compact ? { ...page, jobs: jobs.map(compactCronJobFixture) } : page;
+    }
+    const job = jobs.find((item) => item.id === params.id)!;
+    const enabled = isRecord(params.patch) && params.patch.enabled === true;
+    writes.push(job.id + (enabled ? ":on" : ":off"));
+    if (writes.length === 2 || writes.length === 5) {
+      throw new Error("Try again");
+    }
+    job.enabled = enabled;
+    job.updatedAtMs += 1;
+    job.configRevision = String(job.updatedAtMs);
+    return job;
+  });
+  const { gateway } = automationGateway(request, ["operator.admin"]);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  const click = async (name: RegExp) => {
+    view.getByRole("button", { name }).click();
+    await advance();
+  };
+  await click(/Pause all/);
+  expect(view.getByRole("alert").textContent).toMatch(/pause/);
+  expect(view.getByRole("button", { name: /Resume/ })).toBeDefined();
+  await click(/Pause all/);
+  expect(view.queryByRole("alert")).toBeNull();
+  view.update({ sessionKey: "agent:main:other" });
+  await advance();
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
+  view.update({ sessionKey: view.initial.sessionKey });
+  await advance();
+  await click(/Resume/);
+  expect(view.getByRole("alert").textContent).toMatch(/resume/);
+  await click(/Resume/);
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(writes).toEqual(["one:off", "two:off", "two:off", "one:on", "two:on", "two:on"]);
+  await click(/Pause all/);
+  await click(/Resume/);
+  expect(writes.slice(6)).toEqual(["one:off", "two:off", "one:on", "two:on"]);
+});
+
+it("does not resume edited, independently re-paused, or newly restricted jobs", async () => {
+  const jobs = ["changed", "paused", "restricted", "same"].map((id) =>
+    createCronJob(id, id, { schedule: { kind: "every", everyMs: 600_000 }, canManage: true }),
+  );
+  const request = createGatewayRequestMock(async (method, params) => {
+    if (!isRecord(params)) {
+      throw new Error("Missing parameters");
+    }
+    if (method === "cron.list") {
+      const page = cronJobsListResponse(jobs);
+      return params.compact ? { ...page, jobs: jobs.map(compactCronJobFixture) } : page;
+    }
+    const job = jobs.find((item) => item.id === params.id)!;
+    job.enabled = isRecord(params.patch) && params.patch.enabled === true;
+    job.updatedAtMs += 1;
+    job.configRevision = "after-pause";
+    return job;
+  });
+  const { gateway } = automationGateway(request, ["operator.write"]);
+  const view = mountDetails({ pullRequestsGateway: gateway });
+  await advance();
+  view.getByRole("button", { name: /Pause all/ }).click();
+  await advance();
+  request.mockClear();
+  for (const job of jobs) {
+    if (job.id === "changed") {
+      job.configRevision = "different";
+    }
+    if (job.id === "paused") {
+      job.updatedAtMs += 2;
+    }
+    if (job.id === "restricted") {
+      job.canManage = false;
+    }
+  }
+  view.getByRole("button", { name: /Resume/ }).click();
+  await advance();
+  expect(
+    request.mock.calls.filter(([method]) => method === "cron.update").map(([, params]) => params),
+  ).toEqual([{ id: "same", expectedConfigRevision: "after-pause", patch: { enabled: true } }]);
+  expect(view.queryByRole("button", { name: /Resume/ })).toBeNull();
 });
 
 it.each(["inventory refresh", "access loss", "reconnect", "sharing", "denial"])(

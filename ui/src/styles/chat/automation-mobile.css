@@ -67,9 +67,12 @@
   font-variant-numeric: tabular-nums;
 }
 
+.session-automation-mobile__actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .session-automation-mobile .chat-summary__automation-pause-all {
-  display: block;
-  margin-inline-start: auto;
   min-height: 44px;
   padding-inline: 12px;
   border: 0;

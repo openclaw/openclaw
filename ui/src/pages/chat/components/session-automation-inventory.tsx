@@ -4,7 +4,7 @@ import { For, Show, createMemo, createSignal, onSettled } from "solid-js";
 import type { CronCompactJob } from "../../../api/types.ts";
 import { gatewayPresentationScope } from "../../../app/gateway-presentation-scope.ts";
 import type { ApplicationGateway } from "../../../app/gateway.ts";
-import { canManageCronJob } from "../../../lib/cron/human-owner.ts";
+import { canExecuteCronJob, canManageCronJob } from "../../../lib/cron/human-owner.ts";
 import { isCronInventoryInvalidation } from "../../../lib/cron/inventory-connection.ts";
 import { cachedSessionAutomations, readFullCronInventory } from "../../../lib/cron/inventory.ts";
 import { patchCronJobDefinition } from "../../../lib/cron/job-definition.ts";
@@ -15,7 +15,12 @@ import { canCallGatewayMethod, canPresentGatewayMethod } from "../../../lib/gate
 import { createGatewayRetryOwner } from "../../../lib/gateway-retry.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { resolveUiConversationIdentity } from "../../../lib/sessions/session-key.ts";
+import { getOrCreateSessionCacheValue } from "../session-cache.ts";
 import type { ChatDetailsSnapshot } from "../session-details-snapshot-schema.ts";
+
+type BatchAction = "pause" | "resume";
+type PauseReceipt = { configRevision: string; updatedAtMs: number };
+const pausedBySession = new Map<string, Map<string, PauseReceipt>>();
 
 export class AutomationReadError extends Error {
   constructor(
@@ -52,8 +57,10 @@ export function createSessionAutomationInventory(
   }>();
   let readAccess = false;
   const readOnlyJobs = new Map<string, number>();
-  let pauseState: "idle" | "pending" | "failed" = "idle";
-  let pauseInterrupted = false;
+  let pausedTogether = new Map<string, PauseReceipt>();
+  let pendingAction: BatchAction | undefined;
+  let failedAction: BatchAction | undefined;
+  let interrupted = false;
   let refreshRequired = false;
   let dirty = true;
   let retryPending = false;
@@ -120,8 +127,22 @@ export function createSessionAutomationInventory(
     const nextPresentationScope = source ? gatewayPresentationScope(source).key : 0;
     const retain =
       sameSession && nextPresentationScope !== 0 && nextPresentationScope === presentationScope;
-    pauseState = retain && pauseState !== "idle" ? "failed" : "idle";
-    refreshRequired = pauseState === "failed";
+    pausedTogether =
+      next.cronSessionFilter && nextPresentationScope
+        ? getOrCreateSessionCacheValue(
+            pausedBySession,
+            JSON.stringify([
+              nextPresentationScope,
+              source?.snapshot.selfUser?.id,
+              identity.agentId,
+              identity.sessionKey,
+            ]),
+            () => new Map<string, PauseReceipt>(),
+          )
+        : new Map();
+    failedAction = retain ? (pendingAction ?? failedAction) : undefined;
+    pendingAction = undefined;
+    refreshRequired = Boolean(failedAction);
     if (retain && readAccess) {
       next.cronJobs = cron.cronJobs;
       next.cronJobsSnapshotRevision = cron.cronJobsSnapshotRevision;
@@ -148,7 +169,7 @@ export function createSessionAutomationInventory(
   } = {}) {
     const current = cron;
     if (
-      (pauseState === "pending" && !refresh) ||
+      (pendingAction && !refresh) ||
       !readAccess ||
       !visible(isPresented) ||
       !current.connected ||
@@ -176,8 +197,21 @@ export function createSessionAutomationInventory(
     }
     const failed = current.cronJobsError !== null;
     dirty ||= !visible() || failed;
-    if (!failed && pauseState === "failed" && !hasPauseTargets()) {
-      pauseState = "idle";
+    if (!failed) {
+      if (pausedTogether.size) {
+        const jobs = sessionJobs();
+        if (jobs) {
+          const paused = new Set(jobs.filter(isPausedTogether).map((job) => job.id));
+          for (const id of pausedTogether.keys()) {
+            if (!paused.has(id)) {
+              pausedTogether.delete(id);
+            }
+          }
+        }
+      }
+      if (failedAction && !hasTargets(failedAction)) {
+        failedAction = undefined;
+      }
     }
     if (failed && visible() && !current.cronJobsReadDenied) {
       retryPending = true;
@@ -198,22 +232,40 @@ export function createSessionAutomationInventory(
     canCallGatewayMethod(gateway()?.snapshot, "cron.update", "operator.write", {
       requireAdvertisement: false,
     });
-  const hasPauseTargets = () => {
+  function sessionJobs() {
+    if (!cron.cronJobsHasMore) {
+      return cron.cronJobs;
+    }
+    return cron.client && cron.cronSessionFilter
+      ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
+      : undefined;
+  }
+
+  function isPausedTogether(job: CronCompactJob) {
+    return (
+      !job.enabled &&
+      !job.autoDisabled &&
+      pausedTogether.get(job.id)?.updatedAtMs === job.updatedAtMs
+    );
+  }
+
+  function hasTargets(action: BatchAction) {
     if (!loaded() || !cron.client || !cron.cronSessionFilter) {
       return false;
     }
-    const jobs = cron.cronJobsHasMore
-      ? cachedSessionAutomations(cron.client, cron.cronSessionFilter)
-      : cron.cronJobs;
+    if (action === "resume") {
+      return pausedTogether.size > 0;
+    }
     return (
-      jobs?.some(
+      sessionJobs()?.some(
         (job) => job.enabled && !job.autoDisabled && readOnlyJobs.get(job.id) !== job.updatedAtMs,
       ) ?? true
     );
-  };
-  const canPause = () => hasPauseTargets() && canWrite();
+  }
 
-  async function pauseAll() {
+  const canChange = (action: BatchAction) => hasTargets(action) && canWrite();
+
+  async function changeEnabled(action: BatchAction) {
     const current = cron;
     const source = gateway();
     const { client, cronSessionFilter } = current;
@@ -221,27 +273,32 @@ export function createSessionAutomationInventory(
       !source ||
       !client ||
       !cronSessionFilter ||
-      !canPause() ||
+      !canChange(action) ||
       !current.canRefresh?.() ||
       current.cronLoading ||
       current.cronJobsLoadingMore ||
-      pauseState === "pending"
+      pendingAction
     ) {
       return;
     }
     const { hello, selfUser } = source.snapshot;
+    const batch = pausedTogether;
+    const resume = action === "resume";
     const isCurrent = () =>
       active &&
-      !pauseInterrupted &&
+      !interrupted &&
       source.snapshot.selfUser?.id === selfUser?.id &&
       cron === current &&
       binding() === loadedBinding &&
       source.snapshot.client === client &&
       source.snapshot.hello === hello &&
       canWrite();
-    readOnlyJobs.clear();
-    pauseInterrupted = false;
-    pauseState = "pending";
+    if (!resume) {
+      readOnlyJobs.clear();
+    }
+    interrupted = false;
+    pendingAction = action;
+    failedAction = undefined;
     publish();
     let failed = false;
     try {
@@ -255,15 +312,44 @@ export function createSessionAutomationInventory(
           failed = true;
           break;
         }
-        if (!job.enabled || job.state.autoDisabled) {
-          continue;
-        }
-        if (!canManageCronJob(source, job)) {
-          readOnlyJobs.set(job.id, job.updatedAtMs);
-          continue;
+        if (resume) {
+          const paused = batch.get(job.id);
+          if (!paused) {
+            continue;
+          }
+          if (
+            job.enabled ||
+            job.state.autoDisabled ||
+            job.updatedAtMs !== paused.updatedAtMs ||
+            job.configRevision !== paused.configRevision ||
+            !canManageCronJob(source, job) ||
+            !canExecuteCronJob(source, job) ||
+            job.reauthorizationRequired
+          ) {
+            batch.delete(job.id);
+            continue;
+          }
+        } else {
+          if (!job.enabled || job.state.autoDisabled) {
+            continue;
+          }
+          if (!canManageCronJob(source, job)) {
+            readOnlyJobs.set(job.id, job.updatedAtMs);
+            continue;
+          }
         }
         try {
-          await patchCronJobDefinition(client, job, { enabled: false });
+          const saved = await patchCronJobDefinition(client, job, { enabled: resume });
+          if (saved.id !== job.id || saved.enabled !== resume) {
+            failed = true;
+          } else if (resume) {
+            batch.delete(job.id);
+          } else if (saved.configRevision) {
+            batch.set(job.id, {
+              configRevision: saved.configRevision,
+              updatedAtMs: saved.updatedAtMs,
+            });
+          }
         } catch (error) {
           failed = true;
           if (error instanceof GatewayProtocolRequestError && error.gatewayCode === "FORBIDDEN") {
@@ -281,7 +367,8 @@ export function createSessionAutomationInventory(
     refreshRequired = true;
     await load({ refresh: true });
     if (active && current === cron) {
-      pauseState = failed || current.cronJobsError ? "failed" : "idle";
+      pendingAction = undefined;
+      failedAction = (failed || current.cronJobsError) && hasTargets(action) ? action : undefined;
       publish();
     }
   }
@@ -296,6 +383,7 @@ export function createSessionAutomationInventory(
           }
           const connection = createGatewayConnectionLifecycle(source.snapshot);
           let hello = source.snapshot.hello;
+          let userId = source.snapshot.selfUser?.id;
           let identity = JSON.stringify(resolveUiConversationIdentity(source.snapshot, key));
           const current = () => gateway() === source && sessionKey() === key;
           const unsubscribe = source.subscribe((snapshot) => {
@@ -312,8 +400,14 @@ export function createSessionAutomationInventory(
             const nextReadAccess = canPresentGatewayMethod(snapshot, "cron.list", "operator.read", {
               requireAdvertisement: false,
             });
-            if (changed || identity !== nextIdentity || readAccess !== nextReadAccess) {
-              reset(source, key, identity === nextIdentity);
+            if (
+              changed ||
+              identity !== nextIdentity ||
+              readAccess !== nextReadAccess ||
+              userId !== snapshot.selfUser?.id
+            ) {
+              reset(source, key, identity === nextIdentity && userId === snapshot.selfUser?.id);
+              userId = snapshot.selfUser?.id;
               identity = nextIdentity;
             }
             if (dirty && !retryPending && !cron.cronJobsReadDenied) {
@@ -333,7 +427,10 @@ export function createSessionAutomationInventory(
                 ) {
                   return;
                 }
-                pauseInterrupted = pauseState === "pending";
+                interrupted = Boolean(pendingAction);
+                if (reason === "archive" || reason === "delete" || reason === "reset") {
+                  pausedTogether.clear();
+                }
                 readOnlyJobs.clear();
               } else if (event.event === "config.changed") {
                 readOnlyJobs.clear();
@@ -399,12 +496,16 @@ export function createSessionAutomationInventory(
     hasMore: () => state().cronJobsHasMore,
     loading: () => state().cronLoading || state().cronJobsLoadingMore,
     loaded,
-    canPause,
-    pauseState: () => {
+    canChange,
+    pendingAction: () => {
       revision();
-      return pauseState === "failed" && !hasPauseTargets() ? "idle" : pauseState;
+      return pendingAction;
     },
-    pauseAll,
+    failedAction: () => {
+      revision();
+      return failedAction;
+    },
+    changeEnabled,
     connected: () => scope().connected,
     available: () => readable() && Boolean(state().cronSessionFilter),
     readable,
