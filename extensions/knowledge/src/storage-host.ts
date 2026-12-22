@@ -282,7 +282,10 @@ export function serve(
       port.postMessage({ type: "changed" } satisfies WorkerMessage),
     ),
     signal = new Int32Array(init.signal);
-  port.on("close", () => store.close());
+  port.on("close", () => {
+    storage.messageVectors.close();
+    store.close();
+  });
   if (init.watch) {
     live.start();
   }

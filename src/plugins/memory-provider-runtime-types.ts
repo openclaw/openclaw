@@ -58,7 +58,7 @@ export type MemoryHealth = {
   details?: Record<string, unknown>;
 };
 type MemoryCandidateRequest = {
-  message?: string;
+  message?: { text: string; projectKeys?: readonly string[]; maxChars?: number };
   kind: "trigger" | "project";
   limit?: number;
   activeProjectKeys?: readonly string[];

@@ -10,6 +10,7 @@ import type {
   MemoryStoreRequest,
   MemoryStoreResult,
 } from "./memory-provider-types.js";
+import { searchMessages } from "./message-search.js";
 import type { LoadedRecord } from "./model.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { withinBudget } from "./response-budget.js";
@@ -74,7 +75,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
   const generations = new Map<string, number>();
   return {
     supportsMessageRecall: true,
-    async open({ agentId, context, purpose }) {
+    async open({ cfg, agentId, context, purpose }) {
       const incarnation = stores.incarnation;
       const resolvePrincipal = memoryPrincipal(
         context,
@@ -485,8 +486,10 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                   ) {
                     return { hits: [] };
                   }
-                  const records = await runtime.client.call("messageCandidates", guarded, {
-                    query: request.message,
+                  const records = await searchMessages(cfg, runtime, guarded, {
+                    query: request.message.text,
+                    projectKeys: request.message.projectKeys ?? [],
+                    maxChars: request.message.maxChars ?? 1800,
                     limit: integer(request.limit, 10, 10),
                   });
                   return {
@@ -547,7 +550,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 warning: "No approved private candidates in this unprovisioned store.",
               }),
               true,
-              request.message !== undefined,
+              false,
             ),
           health: async () => {
             const healthOnly = pinned.principal.healthOnly;

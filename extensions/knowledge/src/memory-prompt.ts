@@ -12,7 +12,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     recall = tools.has("knowledge_recall");
   const reads = lookup || grep || record;
   const searchStep = grep
-    ? "run knowledge_grep({ query }) once on each entity it names, not only the first"
+    ? "run knowledge_grep({ query }) for missing facts"
     : "look each one up with knowledge_lookup({ query })";
   const readStep = record ? ", and read the best matching pages with knowledge_record" : "";
   const pages =
@@ -28,7 +28,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     );
     if (lookup || grep) {
       lines.push(
-        `Recall: when you need more context about a named entity or earlier work, ${searchStep}${readStep}. Also check memory before asking the user to repeat information. For deeper questions follow the knowledge-recall skill.`,
+        `Use relevant quotes directly. If you need more, ${searchStep}${readStep}. Retry an empty search only with a new lead. Check memory before asking the user to repeat information.`,
       );
     } else {
       lines.push(

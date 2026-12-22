@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
 import type { RecallInput } from "./mutation-contract.js";
@@ -662,7 +662,8 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   );
   const query = "concise replies";
   expect((await provider.search({ query })).hits).toHaveLength(2);
-  const recall = (message: string) => provider.candidates!({ kind: "trigger", message });
+  const recall = (message: string) =>
+    provider.candidates!({ kind: "trigger", message: { text: message, projectKeys: ["garden"] } });
   expect((await recall(query)).hits).toMatchObject([{ excerpt: "I prefer concise replies." }]);
   expect((await recall("What are my meeting preferences for replies?")).hits).toHaveLength(0);
   const belief = "I believe roses will bloom in spring. The gardener visits on Tuesday.";
@@ -722,6 +723,57 @@ it("advertises storeFields and enforces host excerpt verification and contradict
   expect((await recall("verbose")).hits).toHaveLength(0);
 });
 
+it("ranks verified quotes by meaning, reuses their vectors and drops withdrawn evidence", async () => {
+  const f = await memoryFixture(tempDirs);
+  const [
+    {
+      listRegisteredEmbeddingProviders,
+      registerEmbeddingProvider,
+      restoreRegisteredEmbeddingProviders,
+    },
+  ] = await Promise.all([
+    import("openclaw/plugin-sdk/plugin-test-runtime"),
+    import("openclaw/plugin-sdk/memory-core-host-engine-embeddings"),
+    import("openclaw/plugin-sdk/memory-core-host-engine-foundation"),
+  ]);
+  const original = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(original));
+  const embed = vi.fn(async () => [1, 0]);
+  const embedBatch = vi.fn(async (inputs: unknown[]) => inputs.map(() => [1, 0]));
+  registerEmbeddingProvider({
+    id: "fixture",
+    create: async () => ({ provider: { id: "fixture", model: "test", embed, embedBatch } }),
+  });
+  const quote = "I keep the spare key in the garden shed.";
+  const { provider } = await f.capability.providerRuntime.open({
+    cfg: { memory: { search: { provider: "fixture", model: "test" } } },
+    agentId: "main",
+    context: {
+      ...f.context,
+      authority: {
+        ...f.context.authority,
+        resolveUserMessageExcerpt: (text: string) => (text === quote ? text : undefined),
+      },
+    },
+  });
+  await f.save("Building manual", "The backup lock is near the boiler.");
+  const saved = await provider.store({ text: "A key is outdoors.", excerpt: quote, kind: "fact" });
+  const recall = (text: string) => provider.candidates({ kind: "trigger", message: { text } });
+  const paraphrase = "How can I unlock my house?";
+  expect((await recall(paraphrase)).hits).toMatchObject([{ excerpt: quote }]);
+  expect(embedBatch.mock.calls.map(([texts]) => texts)).toEqual([[quote]]);
+  expect((await recall("Backup for getting inside?")).hits).toHaveLength(1);
+  expect(embedBatch).toHaveBeenCalledTimes(1);
+  embed.mockRejectedValueOnce(new Error("offline"));
+  expect((await recall("key outdoors")).hits).toHaveLength(1);
+  await f.service.withdraw(
+    { ...f.fence(await f.current(saved.reference.id)), reason: "Lock replaced" },
+    f.tool,
+  );
+  expect((await recall(paraphrase)).hits).toHaveLength(0);
+  await provider.close();
+});
+
 it("blocks subsequent private writes when a conversation grant is downgraded to read-only", async () => {
   const f = await memoryFixture(tempDirs);
   const adminAction = {
@@ -764,9 +816,9 @@ it("blocks subsequent private writes when a conversation grant is downgraded to 
   ).resolves.toMatchObject({ status: "stored" });
   const owner = (await f.open()).provider;
   expect((await owner.search({ query: "coordinator" })).hits).toHaveLength(1);
-  expect((await owner.candidates({ kind: "trigger", message: "coordinator" })).hits).toHaveLength(
-    0,
-  );
+  expect(
+    (await owner.candidates({ kind: "trigger", message: { text: "coordinator" } })).hits,
+  ).toHaveLength(0);
   const snap2 = await f.service.stores_snapshot({ includeRecordCounts: false }, adminAction);
   await f.service.stores_grant(
     { sessionKey, access: "read", expectedRevision: snap2.grants.revision },

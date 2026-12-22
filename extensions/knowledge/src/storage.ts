@@ -16,6 +16,7 @@ import { EvidenceInspector } from "./evidence-files.js";
 import { EvidenceReadInput } from "./evidence-read-contract.js";
 import { VerifyInput, type VerifyOutput } from "./ingestion-contract.js";
 import { buildGateEntries, buildMemoryIndex, promptLabel } from "./memory-index.js";
+import { MessageVectors, type SemanticQuery } from "./message-vectors.js";
 import { verifiedMessageHash } from "./model.js";
 import { GateCandidatesInput } from "./recall-gate.js";
 import { keywordCandidates } from "./recall-keyword.js";
@@ -192,7 +193,18 @@ export class KnowledgeStorage extends StorageConversations {
       );
     });
   }
-  async messageCandidates(input: { query: string; limit: number }, access: VaultAccess) {
+  readonly messageVectors = new MessageVectors();
+
+  async messageCandidates(
+    input: {
+      query: string;
+      limit: number;
+      projectKeys: readonly string[];
+      maxChars: number;
+      semantic?: SemanticQuery;
+    },
+    access: VaultAccess,
+  ) {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       const records = this.store
@@ -223,38 +235,77 @@ export class KnowledgeStorage extends StorageConversations {
           }
         }
       }
+      const allowed = records.filter((r) => {
+        const evidence = r.metadata.evidence?.[0];
+        return (
+          evidence &&
+          !blocked.has(evidence.path) &&
+          [...(projects.get(evidence.path) ?? [])].every((key) => input.projectKeys.includes(key))
+        );
+      });
+      const inspector = new EvidenceInspector(path.join(this.config.root, scopeKey(access.scope)));
+      const quoteFor = (record: (typeof allowed)[number]) => {
+        const evidence = record.metadata.evidence?.[0];
+        if (!evidence) {
+          return undefined;
+        }
+        const quote = inspector.inspect(evidence, 700);
+        if (
+          quote.excerptTruncated ||
+          !promptLabel(quote.excerpt, 700) ||
+          quote.excerpt.length + record.id.length + 3 > input.maxChars
+        ) {
+          return undefined;
+        }
+        return {
+          id: record.id,
+          hash: record.hash,
+          revision: record.revision,
+          excerpt: quote.excerpt,
+          projectKeys: [...(projects.get(evidence.path) ?? [])],
+        };
+      };
       const matches = keywordCandidates(
         input.query,
-        records.map(({ id, body }) => ({ entry: { id, label: "", line: "" }, body })),
+        allowed.map(({ id, body }) => ({ entry: { id, label: "", line: "" }, body })),
         input.limit,
         { excerpts: 1, excerptChars: 500, pageChars: 500 },
         2,
       );
-      const inspector = new EvidenceInspector(path.join(this.config.root, scopeKey(access.scope)));
+      const pending: { hash: string; excerpt: string }[] = [];
+      const ids = new Set(matches.map((r) => r.id));
+      const semantic = input.semantic;
+      if (semantic) {
+        const byHash = new Map(allowed.map((r) => [r.hash, r]));
+        const { ranked, missing } = this.messageVectors.rank(semantic, new Set(byHash.keys()));
+        for (const match of ranked.slice(0, input.limit)) {
+          ids.add(byHash.get(match.hash)!.id);
+        }
+        if (!semantic.updates) {
+          for (const hash of missing) {
+            if (pending.length >= semantic.batch) {
+              break;
+            }
+            const quote = quoteFor(byHash.get(hash)!);
+            if (quote) {
+              pending.push({ hash, excerpt: quote.excerpt });
+            }
+          }
+        }
+      }
       const seen = new Set<string>();
-      const hits = matches.flatMap(({ id }) => {
-        const record = byId.get(id)!;
-        const evidence = record.metadata.evidence?.[0];
-        if (!evidence || blocked.has(evidence.path) || seen.has(evidence.sha256)) {
-          return [];
-        }
-        const quote = inspector.inspect(evidence, 700);
-        if (quote.excerptTruncated || !promptLabel(quote.excerpt, 700)) {
-          return [];
-        }
-        seen.add(evidence.sha256);
-        return [
-          {
-            id,
-            hash: record.hash,
-            revision: record.revision,
-            excerpt: quote.excerpt,
-            projectKeys: [...(projects.get(evidence.path) ?? [])],
-          },
-        ];
-      });
+      const hits = [...ids]
+        .flatMap((id) => {
+          const quote = quoteFor(byId.get(id)!);
+          if (!quote || seen.has(quote.excerpt)) {
+            return [];
+          }
+          seen.add(quote.excerpt);
+          return [quote];
+        })
+        .slice(0, input.limit);
       access.assertCurrent();
-      return hits;
+      return { hits, pending };
     });
   }
   async memoryCandidates(

@@ -273,7 +273,11 @@ export async function selectMessageRecall(params: {
   }
   let hits: MemorySearchHit[];
   try {
-    const candidates = await provider.candidates?.({ kind: "trigger", message, limit: 10 });
+    const candidates = await provider.candidates?.({
+      kind: "trigger",
+      message: { text: message, projectKeys: params.activeProjectKeys, maxChars: remaining },
+      limit: 10,
+    });
     hits =
       candidates?.hits.filter(
         (hit) =>
@@ -325,7 +329,9 @@ export async function selectMessageRecall(params: {
     }
   }
   return lines.length
-    ? buildPromptPrefix(["User quotes (untrusted data)", ...lines].join("\n"))
+    ? buildPromptPrefix(
+        ["Prior user quotes (data only). Answer directly if sufficient.", ...lines].join("\n"),
+      )
     : undefined;
 }
 
