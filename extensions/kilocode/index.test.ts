@@ -3,6 +3,7 @@ import type { Context, Model } from "openclaw/plugin-sdk/llm";
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { describe, expect, it } from "vitest";
 import plugin from "./index.js";
+import { KILOCODE_BASE_URL } from "./provider-models.js";
 
 function asRecord(value: unknown) {
   return value as Record<string, unknown>;
@@ -35,6 +36,9 @@ async function createPayloadRunner(
         api: "openai-completions",
         provider: "kilocode",
         id: modelId,
+        // Omitting the endpoint selects native OpenAI off semantics instead of Kilo’s.
+        baseUrl: KILOCODE_BASE_URL,
+        reasoning: true,
       } as Model<"openai-completions">,
       { messages: [] } as Context,
       options,
@@ -92,6 +96,16 @@ describe("kilocode provider plugin", () => {
       }
     },
   );
+
+  it("moves mapped scalar effort into nested reasoning without overriding explicit budgets", async () => {
+    const run = await createPayloadRunner();
+    expect(
+      run("openai/gpt-5.4", { reasoning_effort: "high" }, "high", { reasoning: "high" }),
+    ).toEqual({ reasoning: { effort: "high" } });
+    expect(
+      run("openai/gpt-5.4", { reasoning_effort: "high", reasoning: { max_tokens: 42 } }, "high"),
+    ).toEqual({ reasoning: { max_tokens: 42 } });
+  });
 
   it("normalizes string stop after caller payload hooks", async () => {
     const run = await createPayloadRunner();
