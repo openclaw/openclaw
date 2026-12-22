@@ -14,13 +14,13 @@ title: "Knowledge scribes"
 sidebarTitle: "Scribes"
 ---
 
-A scribe is a session you own that Knowledge starts for you. It follows a
-skill that ships with Knowledge, once or on a schedule, and saves what it finds
-to the viewed agent's store. Part of the [Knowledge plugin](/plugins/knowledge)
-guide.
+A scribe is a session you own. It runs a [Knowledge](/plugins/knowledge)
+skill once or on a schedule and saves results to the selected agent's store.
 
-Open **Knowledge** in the Control UI and select the **Scribes** tab.
-**Available** lists new scribes and completed one-time runs you can start again.
+In the Control UI, open **Knowledge → Scribes**.
+**Suggested** lists scribes you can start for connected plugins if no agent
+has set them up in this store.
+**Available** includes other new scribes and completed one-time runs you can restart.
 All other scribes appear under **On**, including **Learn from Memory** imports
 marked **Importing**, **Waiting for a reply**, or **Stopped**.
 

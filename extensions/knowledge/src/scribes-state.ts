@@ -15,6 +15,7 @@ import {
   type ScribeDefinition,
   type ScribePlugin,
 } from "./scribes-catalog.js";
+import { storeOf } from "./store-entries.js";
 
 export type ScribeStatus =
   | "available"
@@ -105,6 +106,7 @@ export type ScribeSnapshot = {
   session?: ScribeSession;
   job?: ScribeJob;
   jobs: ScribeJob[];
+  unused?: boolean;
   result?: ScribeResult;
   savedRecords?: { count: number; kind: "claims" | "records"; morePossible: boolean };
   runMessage?: RunMessageCheck;
@@ -123,6 +125,7 @@ export type ScribeDetection = {
   archivedConversations?: number;
   memoryFile?: { size?: number } | null;
   plugins?: Record<string, PluginReadiness>;
+  connected?: Set<string>;
   tokens?: Record<string, AccountTokens>;
 };
 
@@ -326,18 +329,35 @@ function deriveStatus(input: {
   return result.state === "done" ? "done" : result.state === "on" ? "available" : "failing";
 }
 
-async function findSessions(host: ScribeReader, agentId: string, scribe: ScribeDefinition) {
+async function findSessions(
+  host: ScribeReader,
+  agentId: string,
+  scribe: ScribeDefinition,
+  shared?: readonly string[],
+) {
   const title = scribeLabel(scribe);
-  const result = await host.request<{ sessions?: unknown[] }>("sessions.list", {
-    agentId,
-    search: title,
-    archived: "all",
-    limit: 20,
-  });
-  return (result?.sessions ?? []).filter(
+  const read = (owner?: string) =>
+    host.request<{ sessions?: unknown[]; hasMore?: boolean }>("sessions.list", {
+      agentId: owner,
+      search: title,
+      searchTitlesOnly: true,
+      archived: "all",
+      limit: 20,
+    });
+  let result = await read(shared ? undefined : agentId);
+  const incomplete = shared && result.hasMore;
+  if (incomplete) {
+    result = await read(agentId);
+  }
+  const matches = (result.sessions ?? []).filter(
     (row): row is ScribeSession =>
       isRecord(row) && typeof row.key === "string" && row.displayName === title,
   );
+  return {
+    sessions: shared ? matches.filter((row) => row.agentId === agentId) : matches,
+    used:
+      incomplete || matches.some((row) => !shared || !row.agentId || shared.includes(row.agentId)),
+  };
 }
 
 const SESSION_TARGET = "session:";
@@ -369,28 +389,36 @@ async function pairScribe(
   agentId: string,
   scribe: ScribeDefinition,
   keyed: ScribeJob[],
+  shared?: readonly string[],
 ) {
-  const sessions = keyed.length
-    ? await describeTargets(host, keyed)
-    : await findSessions(host, agentId, scribe);
+  const { sessions, used } = keyed.length
+    ? { sessions: await describeTargets(host, keyed), used: true }
+    : await findSessions(host, agentId, scribe, scribe.plugin ? shared : undefined);
   const session = sessions.find((row) => !row.archived) ?? sessions[0];
   const job =
     keyed.find((entry) => session && jobConversationKey(entry) === session.key) ?? keyed[0];
-  return { session, job };
+  return { session, job, used };
 }
 
-async function findJobs(host: ScribeReader, agentId?: string) {
+async function findJobs(host: ScribeReader, agentId: string, shared?: readonly string[]) {
   const jobs = new Map<string, ScribeJob[]>();
   let offset: number | null = 0;
   for (let page = 0; offset !== null && page < 10; page++) {
     const result: { jobs?: unknown[]; nextOffset?: number | null; hasMore?: boolean } =
-      await host.request("cron.list", { agentId, includeDisabled: true, limit: 200, offset });
+      await host.request("cron.list", {
+        agentId: shared ? undefined : agentId,
+        includeDisabled: true,
+        limit: 200,
+        offset,
+      });
     for (const job of result?.jobs ?? []) {
       if (
         isRecord(job) &&
         typeof job.id === "string" &&
         typeof job.declarationKey === "string" &&
-        job.declarationKey.startsWith("knowledge:scribe:")
+        job.declarationKey.startsWith("knowledge:scribe:") &&
+        (!shared ||
+          (typeof job.effectiveAgentId === "string" && shared.includes(job.effectiveAgentId)))
       ) {
         // SAFETY: a scheduler job row; the fields the view reads are optional or checked.
         jobs.set(job.declarationKey, [...(jobs.get(job.declarationKey) ?? []), job as ScribeJob]);
@@ -407,15 +435,15 @@ export async function hasScribeSetup(
   scribe: ScribeDefinition,
   members: readonly string[],
 ) {
-  const shared = members.length > 1;
-  const { jobs, complete } = await findJobs(host, shared ? undefined : agentId);
-  const existing = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
+  const { jobs, complete } = await findJobs(
+    host,
+    agentId,
+    members.length > 1 ? members : undefined,
+  );
   return (
     !complete ||
-    existing.some(
-      (job) => !shared || (job.effectiveAgentId && members.includes(job.effectiveAgentId)),
-    ) ||
-    (await findSessions(host, agentId, scribe)).length > 0
+    jobs.has(scribeDeclarationKey(scribe.id)) ||
+    (await findSessions(host, agentId, scribe)).used
   );
 }
 
@@ -611,16 +639,24 @@ export async function loadScribes(
   target?: Pick<Page, "s" | "feature"> | "count",
   previous?: readonly ScribeSnapshot[],
 ): Promise<ScribeSnapshot[]> {
-  const { jobs } = await findJobs(host, agentId);
   const view = target === "count" ? undefined : target;
+  const stores =
+    view && !view.s.scribe && view.s.context.host.connection.canWrite && view.s.storesSnapshot;
+  const store = stores && storeOf(stores, agentId);
+  const shared = store && store.members.length > 1 ? store.members : undefined;
+  const { jobs, complete } = await findJobs(host, agentId, shared);
+  const scoped = shared && !complete ? (await findJobs(host, agentId)).jobs : undefined;
   return Promise.all(
     SCRIBES.map(async (scribe) => {
-      const keyed = jobs.get(scribeDeclarationKey(scribe.id)) ?? [];
-      const unchanged = !keyed.length && previous?.find((row) => row.scribe === scribe && !row.job);
+      const existing = (scoped ?? jobs).get(scribeDeclarationKey(scribe.id)) ?? [];
+      const keyed =
+        shared && !scoped ? existing.filter((job) => job.effectiveAgentId === agentId) : existing;
+      const unchanged =
+        !existing.length && previous?.find((row) => row.scribe === scribe && !row.job);
       if (unchanged) {
         return unchanged;
       }
-      const { session, job } = await pairScribe(host, agentId, scribe, keyed);
+      const { session, job, used } = await pairScribe(host, agentId, scribe, keyed, shared);
       const detail = view?.s.scribe === scribe.id;
       const needsOutcome = target !== "count" && (!view?.s.scribe || detail);
       const chat =
@@ -679,6 +715,7 @@ export async function loadScribes(
         runs,
         lastRun: latest,
         jobs: keyed,
+        unused: Boolean(store && complete && !existing.length && !used),
       };
       Object.assign(snapshot, session && { session }, job && { job }, result && { result });
       if (scribe.id === "memory" && session) {
@@ -831,7 +868,7 @@ async function channelAccount(host: ScribeReader, channel: string) {
 async function pluginReadiness(
   host: ScribeReader,
   plugin: ScribePlugin,
-): Promise<{ readiness?: PluginReadiness; tokens?: AccountTokens }> {
+): Promise<{ readiness?: PluginReadiness; tokens?: AccountTokens; connected?: boolean }> {
   const result = await host
     .request<{
       plugin?: { installed?: boolean; enabled?: boolean };
@@ -853,7 +890,7 @@ async function pluginReadiness(
     return { readiness: "needs-sign-in" };
   }
   if (!plugin.channel) {
-    return { readiness: "ready" };
+    return { readiness: "ready", connected: Boolean(result.mcpAuth?.length) };
   }
   const account = await channelAccount(host, plugin.channel.id);
   if (!account) {
@@ -861,6 +898,7 @@ async function pluginReadiness(
   }
   return {
     readiness: account.ready ? "ready" : "needs-sign-in",
+    connected: account.ready,
     ...(account.tokens && Object.keys(account.tokens).length && { tokens: account.tokens }),
   };
 }
@@ -877,7 +915,10 @@ async function detectPlugins(
   const detection: ScribeDetection = {};
   await Promise.all(
     plugins.map(async (plugin) => {
-      const { readiness, tokens } = await pluginReadiness(host, plugin);
+      const { readiness, tokens, connected } = await pluginReadiness(host, plugin);
+      if (connected && !plugin.checkedByRun) {
+        (detection.connected ??= new Set()).add(plugin.id);
+      }
       if (readiness !== undefined) {
         (detection.plugins ??= {})[plugin.id] = readiness;
       }

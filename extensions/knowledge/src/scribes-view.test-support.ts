@@ -42,6 +42,8 @@ export function fixture(world: {
   missingTools?: string[];
   canWrite?: boolean;
   canAdmin?: boolean;
+  sharedSession?: { key: string; displayName: string; agentId: string };
+  sharedJobOwner?: string;
   granola?: { installed: boolean; enabled: boolean; authorized?: boolean };
 }) {
   installScribeDialogStub();
@@ -49,11 +51,23 @@ export function fixture(world: {
   const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     calls.push([method, params]);
     switch (method) {
-      case "cron.list":
-        return { jobs: world.jobs ?? [], hasMore: false, nextOffset: null };
+      case "cron.list": {
+        const jobs = [...(world.jobs ?? [])];
+        if (!params?.agentId && world.sharedJobOwner) {
+          jobs.push({
+            ...reviewJob,
+            declarationKey: "knowledge:scribe:granola",
+            effectiveAgentId: world.sharedJobOwner,
+          });
+        }
+        return { jobs, hasMore: false, nextOffset: null };
+      }
       case "sessions.list": {
         if (typeof params?.search === "string") {
           const row = world.sessions?.[params.search];
+          if (!params.agentId && world.sharedSession?.displayName === params.search) {
+            return { sessions: [world.sharedSession] };
+          }
           return { sessions: row ? [row] : [] };
         }
         return { sessions: [], count: 1, totalCount: params?.archived ? 1204 : 148 };
@@ -100,6 +114,9 @@ export function fixture(world: {
       case "cron.update":
         return { id: params?.id, enabled: true, ...(params?.patch as object), state: {} };
       case "plugins.inspect": {
+        if (params?.pluginId !== "granola") {
+          return { plugin: { installed: true, enabled: true } };
+        }
         const plugin = world.granola ?? { installed: false, enabled: false };
         return {
           plugin,
@@ -141,10 +158,20 @@ export function fixture(world: {
   const scribesTab = document.createElement("button");
   const invoke = vi.fn();
   const preflight = vi.fn(async () => ({ missing: world.missingTools ?? [] }));
+  const members = world.sharedSession || world.sharedJobOwner ? ["main", "research"] : ["main"];
   const ui = {
     feature: { invoke },
     base: { invoke: preflight },
-    s: { context: { host }, scribe: "", stoppingImports: new Set(), tab: "scribes" },
+    s: {
+      context: { host },
+      scribe: "",
+      stoppingImports: new Set(),
+      tab: "scribes",
+      storesSnapshot: {
+        agents: [{ id: "main", binding: "named:team" }],
+        stores: [{ binding: "named:team", kind: "named", label: "Team", members }],
+      },
+    },
     live: () => true,
     viewedAgent: () => "main",
     displayName: (id: string) => (id === "main" ? "Main" : id),
