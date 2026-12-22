@@ -500,6 +500,8 @@ export function renderSessionTree(params: {
   pinReorder?: boolean;
   listItem?: boolean;
   icon?: JSX.Element;
+  /** Membership reads recorded on the branch root, for nested rows that own one. */
+  branchInvolvementKeys?: readonly string[];
   listPosition?: { index: number; count: number };
   window?: Pick<ReturnType<typeof createSidebarSessionWindow>, "rowRef" | "spaceBefore" | "focus">;
 }): JSX.Element {
@@ -541,6 +543,15 @@ export function renderSessionTree(params: {
       ]),
     ];
   });
+  const involvementKeys = createMemo(
+    () => session().involvementParentKeys ?? params.branchInvolvementKeys ?? [],
+  );
+  // Without a disclosure, only a failed membership read can be hiding a visible child.
+  const collapsedLoadKeys = createMemo(() =>
+    session().involvementParentKeys
+      ? involvementKeys()
+      : involvementKeys().filter((key) => key === session().key),
+  );
   return (
     <div
       ref={params.window?.rowRef(() => session().key)}
@@ -570,7 +581,14 @@ export function renderSessionTree(params: {
               aria-label={listItem() ? t("sessionsView.childSessions") : undefined}
             >
               <For each={visibleChildren()} keyed={(child) => child.key}>
-                {(child) => <SessionTree host={host()} session={child()} listItem={listItem()} />}
+                {(child) => (
+                  <SessionTree
+                    host={host()}
+                    session={child()}
+                    listItem={listItem()}
+                    branchInvolvementKeys={involvementKeys()}
+                  />
+                )}
               </For>
             </div>
           ) : undefined}
@@ -593,9 +611,8 @@ export function renderSessionTree(params: {
           </For>
         </div>
       ) : undefined}
-      {/* Without a disclosure, only a failed membership read can be hiding a visible child. */}
       <Show when={!expanded() && session().childSessionKeys.length === 0}>
-        <For each={session().involvementParentKeys}>
+        <For each={collapsedLoadKeys()}>
           {(key) => renderChildSessionLoadError(host, key, session().label)}
         </For>
       </Show>
