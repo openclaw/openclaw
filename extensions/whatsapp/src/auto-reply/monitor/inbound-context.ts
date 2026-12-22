@@ -161,7 +161,21 @@ export function groupHistoryScope(
             },
           }
         : undefined,
-    parts: (entry: HistoryEntry) => sources.get(entry)?.batchedMessages,
+    parts: (entry: HistoryEntry): GroupHistoryPart[] | undefined => {
+      const row = sources.get(entry);
+      if (!row || row.batchedMessages || !row.forwarded) {
+        return row?.batchedMessages;
+      }
+      return [
+        {
+          id: row.id,
+          body: row.body,
+          forwarded: true,
+          timestamp: row.timestamp,
+          structuredContext: row.structuredContext,
+        },
+      ];
+    },
     retainQueuedRows(pending: PendingWindow, until: AbortSignal, onEdit?: SaveHistory) {
       const active = windows.get(scope) ?? new Map<PendingWindow, SaveHistory | undefined>();
       windows.set(scope, active);

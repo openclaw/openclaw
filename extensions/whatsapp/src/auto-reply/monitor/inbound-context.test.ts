@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  editGroupHistory,
   groupHistoryScope,
   renderGroupHistoryBody,
   restoreGroupHistory,
@@ -91,5 +92,70 @@ describe("groupHistoryScope readNewerCaption", () => {
     );
 
     expect(edit.historyWithoutCaption).toBe("first");
+  });
+});
+
+describe("forwarded singleton checkpoint", () => {
+  const jid = "15550002222@s.whatsapp.net";
+  const sender = "Alice (+15550002222)";
+
+  function singletonScope(forwarded: boolean) {
+    const row: GroupHistoryEntry = {
+      sender,
+      senderJid: jid,
+      id: "fwd-1",
+      timestamp: 1,
+      body: "delivery is friday",
+      ...(forwarded ? { forwarded: true as const } : {}),
+    };
+    const history = { sender, body: "" };
+    const scope = groupHistoryScope(
+      new Map(),
+      "group",
+      undefined,
+      [history],
+      [{ entry: row, senderIds: [jid] }],
+    );
+    return { scope, history };
+  }
+
+  it("exposes the forwarded flag of a singleton forwarded row as a raw part", () => {
+    const { scope, history } = singletonScope(true);
+
+    expect(scope.parts(history)).toEqual([
+      expect.objectContaining({ id: "fwd-1", body: "delivery is friday", forwarded: true }),
+    ]);
+  });
+
+  it("keeps a plain singleton row without parts", () => {
+    const { scope, history } = singletonScope(false);
+
+    expect(scope.parts(history)).toBeUndefined();
+  });
+
+  it("keeps the marker after checkpoint, restore and an edit of the queued text", async () => {
+    const { scope, history } = singletonScope(true);
+    const [row] = restoreGroupHistory({
+      entries: [
+        {
+          senderIds: [jid],
+          sender,
+          timestamp: 1,
+          parts: scope.parts(history)!,
+        },
+      ],
+    });
+    const histories = new Map([["group", [row!]]]);
+
+    await editGroupHistory(
+      histories,
+      "group",
+      { messageId: "fwd-1", sender: { jid } },
+      { body: "delivery is monday", structuredContext: [] },
+    );
+
+    expect(renderGroupHistoryBody(row!)).toBe(
+      "[Forwarded message, original sender unknown]\ndelivery is monday",
+    );
   });
 });
