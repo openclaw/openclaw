@@ -46,6 +46,7 @@ import { parseSystemPromptRouteKey } from "./embedded-agent-runner/session-promp
 import type { EmbeddedAgentRunResult } from "./embedded-agent-runner/types.js";
 import { emitInternalRunUsageDiagnostic } from "./internal-run-usage.js";
 import { resolveSandboxRuntimeStatus } from "./sandbox/runtime-status.js";
+import { withForkAdmission } from "./session-fork-admission.js";
 import {
   readSessionForkRequesterFromTurn,
   type SessionForkRequester,
@@ -482,123 +483,129 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     },
     assertSourceCurrent,
   });
-  const entry = await readSessionEntryReadOnlyInWorker({
-    agentId,
-    sessionKey,
-    storePath: source.storePath,
-    projection: "list",
-  });
-  const agentDir = resolveAgentDir(config, agentId);
-  // Keep the transcript's durable cwd, but prepare sandbox execution exactly as a parent turn.
-  const executionWorkspaceDir =
-    entry?.worktree &&
-    resolveSandboxRuntimeStatus({
-      cfg: config,
-      agentId,
-      sessionKey,
-      preparedSessionEntry: entry,
-    }).sandboxed
-      ? (resolveIngressWorkspaceOverrideForSessionRun({
-          spawnedBy: entry.spawnedBy,
-          workspaceDir: entry.spawnedWorkspaceDir,
-          cwd: entry.spawnedCwd,
-        }) ?? workspaceDir)
-      : workspaceDir;
+  return await withForkAdmission(
+    preparedRunAdmission,
+    () => {
+      clearAgentRunContext(runId);
+      cleanupSessionResources(forkSession.sessionId);
+    },
+    async (registered) => {
+      const entry = await readSessionEntryReadOnlyInWorker({
+        agentId,
+        sessionKey,
+        storePath: source.storePath,
+        projection: "list",
+      });
+      const agentDir = resolveAgentDir(config, agentId);
+      // Keep the transcript's durable cwd, but prepare sandbox execution exactly as a parent turn.
+      const executionWorkspaceDir =
+        entry?.worktree &&
+        resolveSandboxRuntimeStatus({
+          cfg: config,
+          agentId,
+          sessionKey,
+          preparedSessionEntry: entry,
+        }).sandboxed
+          ? (resolveIngressWorkspaceOverrideForSessionRun({
+              spawnedBy: entry.spawnedBy,
+              workspaceDir: entry.spawnedWorkspaceDir,
+              cwd: entry.spawnedCwd,
+            }) ?? workspaceDir)
+          : workspaceDir;
 
-  const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
-  // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
-  // request carry the session's system prompt and tool definitions too.
-  const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
-  await markRunningToolCalls(sessionManager);
-  // Background runs stay out of the Control UI and never project into a user session.
-  registerAgentRunContext(runId, {
-    agentId,
-    sessionId: forkSession.sessionId,
-    sessionKey: forkSession.sessionKey,
-    isControlUiVisible: false,
-    projectSessionActive: false,
-    projectSessionLifecycle: false,
-    projectSessionMessages: false,
-  });
-  try {
-    abortSignal.throwIfAborted();
-    const { runEmbeddedAgent } = await import("./embedded-agent.js");
-    const result = await runEmbeddedAgent({
-      agentId,
-      agentDir,
-      config,
-      preparedRunAdmission,
-      sessionId: forkSession.sessionId,
-      sessionKey: forkSession.sessionKey,
-      // Policy, sandbox and inherited restrictions follow the source conversation.
-      sandboxSessionKey: sessionKey,
-      sandboxAgentId: agentId,
-      ...sessionConversationFacts(entry),
-      ...params.requester,
-      ...(params.runtimePluginToolGrant
-        ? { runtimePluginToolGrant: params.runtimePluginToolGrant }
-        : {}),
-      inputProvenance: {
-        kind: "internal_system",
-        sourceTool: SESSION_FORK_SOURCE_TOOL,
-        sourceSessionKey: sessionKey,
+      const live = readLiveSessionForkRequest({ sessionKey, model: params.model });
+      // A live parent's request is replayed byte for byte; the pin makes the fork's own rebuilt
+      // request carry the session's system prompt and tool definitions too.
+      const pin = await readSessionForkPin(sessionManager, scoped, params.model, abortSignal);
+      await markRunningToolCalls(sessionManager);
+      // Background runs stay out of the Control UI and never project into a user session.
+      registerAgentRunContext(runId, {
+        agentId,
+        sessionId: forkSession.sessionId,
+        sessionKey: forkSession.sessionKey,
+        isControlUiVisible: false,
+        projectSessionActive: false,
+        projectSessionLifecycle: false,
+        projectSessionMessages: false,
+      });
+      registered();
+      abortSignal.throwIfAborted();
+      const { runEmbeddedAgent } = await import("./embedded-agent.js");
+      const result = await runEmbeddedAgent({
+        agentId,
+        agentDir,
+        config,
+        preparedRunAdmission,
+        sessionId: forkSession.sessionId,
+        sessionKey: forkSession.sessionKey,
+        // Policy, sandbox and inherited restrictions follow the source conversation.
+        sandboxSessionKey: sessionKey,
+        sandboxAgentId: agentId,
+        ...sessionConversationFacts(entry),
+        ...params.requester,
+        ...(params.runtimePluginToolGrant
+          ? { runtimePluginToolGrant: params.runtimePluginToolGrant }
+          : {}),
+        inputProvenance: {
+          kind: "internal_system",
+          sourceTool: SESSION_FORK_SOURCE_TOOL,
+          sourceSessionKey: sessionKey,
+          runId,
+        },
+        sessionManager,
+        workspaceDir: executionWorkspaceDir,
+        permissionMode: sourceEntry.permissionMode,
+        abortSignal,
+        prompt: params.prompt,
+        provider: params.model.provider,
+        model: params.model.model,
+        ...(params.model.authProfileId
+          ? { authProfileId: params.model.authProfileId, authProfileIdSource: "user" as const }
+          : {}),
         runId,
-      },
-      sessionManager,
-      workspaceDir: executionWorkspaceDir,
-      permissionMode: sourceEntry.permissionMode,
-      abortSignal,
-      prompt: params.prompt,
-      provider: params.model.provider,
-      model: params.model.model,
-      ...(params.model.authProfileId
-        ? { authProfileId: params.model.authProfileId, authProfileIdSource: "user" as const }
-        : {}),
-      runId,
-      lane: getBackgroundOwnerLane(params.owner),
-      agentHarnessId: "openclaw",
-      agentHarnessRuntimeOverride: "openclaw",
-      // Background work never spends interactive capacity on retries or fallbacks.
-      modelSelectionLocked: true,
-      modelFallbacksOverride: [],
-      retryTransientErrors: false,
-      allowAuthProfileFallback: false,
-      authProfileFailurePolicy: "local_transient",
-      // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
-      cliBackendDispatch: "subscription-auth",
-      requestedRouteResolution: "resolved",
-      sessionPersistence: "detached",
-      // Every session tool stays listed for the provider's cached prefix; the run gates execution.
-      toolExecutionAllow: [...params.tools],
-      sessionForkRequest: {
-        ...live,
-        ...(pin ? { pin } : {}),
-        ownOutputLimit: params.maxTokens !== undefined,
-      },
-      ...(params.maxTokens !== undefined ? { streamParams: { maxTokens: params.maxTokens } } : {}),
-      // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
-      thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
-      timeoutMs: params.timeoutMs,
-      disableTrajectory: true,
-      silentExpected: true,
-      allowEmptyAssistantReplyAsSilent: true,
-      terminalReplyExpectation: "optional",
-      cleanupBundleMcpOnRunEnd: true,
-      verboseLevel: "off",
-    });
-    await emitInternalRunUsageDiagnostic(result, {
-      config,
-      agentId,
-      agentDir,
-      sessionId: forkSession.sessionId,
-      sessionKey: forkSession.sessionKey,
-      provider: params.model.provider,
-      model: params.model.model,
-    });
-    return result;
-  } finally {
-    preparedRunAdmission.close();
-    clearAgentRunContext(runId);
-    cleanupSessionResources(forkSession.sessionId);
-  }
+        lane: getBackgroundOwnerLane(params.owner),
+        agentHarnessId: "openclaw",
+        agentHarnessRuntimeOverride: "openclaw",
+        // Background work never spends interactive capacity on retries or fallbacks.
+        modelSelectionLocked: true,
+        modelFallbacksOverride: [],
+        retryTransientErrors: false,
+        allowAuthProfileFallback: false,
+        authProfileFailurePolicy: "local_transient",
+        // A subscription login runs on its own CLI, within plan limits; API keys keep the replay.
+        cliBackendDispatch: "subscription-auth",
+        requestedRouteResolution: "resolved",
+        sessionPersistence: "detached",
+        // Every session tool stays listed for the provider's cached prefix; the run gates execution.
+        toolExecutionAllow: [...params.tools],
+        sessionForkRequest: {
+          ...live,
+          ...(pin ? { pin } : {}),
+          ownOutputLimit: params.maxTokens !== undefined,
+        },
+        ...(params.maxTokens !== undefined
+          ? { streamParams: { maxTokens: params.maxTokens } }
+          : {}),
+        // Thinking is part of the cached prefix on Anthropic and OpenAI; follow the session.
+        thinkLevel: normalizeThinkLevel(entry?.thinkingLevel),
+        timeoutMs: params.timeoutMs,
+        disableTrajectory: true,
+        silentExpected: true,
+        allowEmptyAssistantReplyAsSilent: true,
+        terminalReplyExpectation: "optional",
+        cleanupBundleMcpOnRunEnd: true,
+        verboseLevel: "off",
+      });
+      await emitInternalRunUsageDiagnostic(result, {
+        config,
+        agentId,
+        agentDir,
+        sessionId: forkSession.sessionId,
+        sessionKey: forkSession.sessionKey,
+        provider: params.model.provider,
+        model: params.model.model,
+      });
+      return result;
+    },
+  );
 }
