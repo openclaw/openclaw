@@ -138,6 +138,7 @@ it(
 
       const local = await instance.cli([...turn, "--local"], { timeoutMs: 60_000 });
       expect(local.stdout + local.stderr).toContain(timedOut);
+      expect(local.stdout + local.stderr).toContain("--timeout <seconds>");
       expect(local.stdout).not.toContain("ROUTE_DEADLINE_LATE_REPLY");
 
       await instance.startGateway();
@@ -150,6 +151,7 @@ it(
         timeoutMs: 60_000,
       });
       expect(gateway.stdout + gateway.stderr).toContain(timedOut);
+      expect(gateway.stderr).toContain("--timeout <seconds>");
       expect(gateway.stdout).not.toContain("ROUTE_DEADLINE_LATE_REPLY");
       expect(gateway.code).toBe(local.code);
     } finally {

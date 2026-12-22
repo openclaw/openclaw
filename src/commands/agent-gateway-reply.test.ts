@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import type { RuntimeEnv } from "../runtime.js";
-import { createYieldFollower } from "./agent-gateway-reply.js";
+import { RUN_LIMIT_TEXT } from "../shared/run-limit-text.js";
+import { createYieldFollower, printGatewayAgentReply } from "./agent-gateway-reply.js";
 
 afterEach(() => {
   process.exitCode = undefined;
@@ -46,4 +47,20 @@ it("keeps a deadline outcome when a follow-up result arrives after it", async ()
   expect(written).toMatchObject([{ ok: false }]);
   expect(JSON.stringify(written)).not.toContain("LATE-REPLY");
   expect(process.exitCode).toBe(1);
+});
+
+it.each([
+  { json: false, text: RUN_LIMIT_TEXT, advised: true },
+  { json: true, text: RUN_LIMIT_TEXT, advised: true },
+  { json: false, text: "Done.", advised: false },
+])("shows how to raise the run limit: %j", async ({ json, text, advised }) => {
+  const runtime: RuntimeEnv = { log: vi.fn(), error: vi.fn(), exit: vi.fn() };
+  const reply = {
+    status: "timeout",
+    result: { payloads: [{ text }], meta: { durationMs: 10_000 } },
+  };
+  await printGatewayAgentReply(reply, { json }, runtime);
+  expect(vi.mocked(runtime.error).mock.calls).toEqual(
+    advised ? [[expect.stringMatching(/after 10s\. Raise it with `--timeout <seconds>`/)]] : [],
+  );
 });
