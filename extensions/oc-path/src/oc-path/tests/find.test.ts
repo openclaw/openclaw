@@ -334,7 +334,7 @@ describe("findOcPaths — Markdown", () => {
   const md = parseMd("## Tools\n\n- foo: a\n- foo: b\n- bar: c\n");
 
   it("quotes empty Markdown slugs in reusable expanded paths", () => {
-    const raw = "## 日本語\n- !!!: old\n- plain: keep\n";
+    const raw = "## ???\n- !!!: old\n- plain: keep\n";
     const ast = parseMd(raw);
     const address = 'oc://notes.md/""/""/!!!';
     for (const pattern of [
@@ -407,6 +407,23 @@ describe("findOcPaths — Markdown", () => {
     }
     expect(resolveOcPath(ast, parseOcPath('oc://notes.md/"[frontmatter]"/name'))).toBeNull();
     expect(ast.raw).toBe(raw);
+  });
+
+  it("finds and edits every section with a non-English heading", () => {
+    const raw =
+      "## 客服\n- 时间: 9-17\n- name: Anna\n\n## 会计\n- 时间: 10-12\n- name: Ben\n\n## Re\u0301sume\u0301\n- name: Cy\n";
+    const ast = parseMd(raw);
+    const out = find(ast, "oc://AGENTS.md/*/*/name");
+    expect(formattedPaths(out)).toEqual([
+      "oc://AGENTS.md/客服/name/name",
+      "oc://AGENTS.md/会计/name/name",
+      "oc://AGENTS.md/r\u00e9sum\u00e9/name/name",
+    ]);
+    expect(leafValues(out)).toEqual(["Anna", "Ben", "Cy"]);
+    expect(leafValues(find(ast, "oc://AGENTS.md/会计/时间/时间"))).toEqual(["10-12"]);
+    expect(setOcPath(ast, parseOcPath("oc://AGENTS.md/会计/name/name"), "Dan").raw).toBe(
+      raw.replace("Ben", "Dan"),
+    );
   });
 
   it("uses ordinals to distinguish duplicate slugs", () => {

@@ -118,8 +118,9 @@ $ openclaw path resolve 'oc://x.md/tools/gh/gh' --human
 leaf @ L6: "GitHub CLI" (string)
 ```
 
-Headings and items match by slug: `## Tools` is `tools`, and `send_email` is `send-email`. The last part
-of the address uses the field name as written.
+Headings and items match by slug: `## Tools` is `tools`, and `send_email` is `send-email`. Letters
+from any script stay in the slug, so `## 客服` is `客服`. The last part of the address uses the field name as
+written.
 
 ### JSONC
 
