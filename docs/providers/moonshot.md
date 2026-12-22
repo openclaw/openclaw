@@ -194,7 +194,7 @@ onboarding.
     **Best for:** code-focused tasks via the Kimi Coding endpoint.
 
     <Note>
-    Kimi Coding uses a different API key and provider prefix (`kimi/...`) than Moonshot (`moonshot/...`). Current refs are `kimi/k3.1-pro` and `kimi/k3.1-pro-highspeed`, `kimi/k3` for up to 1M context (tier-gated), `kimi/k3-256k` for 256K context with lower quota use, `kimi/kimi-for-coding`, and `kimi/kimi-for-coding-highspeed`. Legacy refs `kimi/kimi-code` and `kimi/k2p5` normalize to `kimi/kimi-for-coding`; legacy `kimi/k3[1m]` normalizes to `kimi/k3`.
+    Kimi Coding uses a different API key and provider prefix (`kimi/...`) than Moonshot (`moonshot/...`). Current refs are `kimi/k3.2-flash`, `kimi/k3.1-pro` and `kimi/k3.1-pro-highspeed`, `kimi/k3` for up to 1M context (tier-gated), `kimi/k3-256k` for 256K context with lower quota use, `kimi/kimi-for-coding`, and `kimi/kimi-for-coding-highspeed`. Legacy refs `kimi/kimi-code` and `kimi/k2p5` normalize to `kimi/kimi-for-coding`; legacy `kimi/k3[1m]` normalizes to `kimi/k3`.
     </Note>
 
     The coding service accepts both OpenAI-compatible
@@ -206,6 +206,7 @@ onboarding.
 
     | Model ref | Name | Reasoning | Input | Context | Max output |
     | --- | --- | --- | --- | --- | --- |
+    | `kimi/k3.2-flash` | Kimi K3.2 Flash | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3.1-pro` | Kimi K3.1 Pro | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3.1-pro-highspeed` | Kimi K3.1 Pro Highspeed | always on; low / high / max effort | text, image | 1,048,576 | 131,072 |
     | `kimi/k3` | Kimi K3 | adaptive; low / high / max effort | text, image | 1,048,576 | 131,072 |
@@ -214,6 +215,11 @@ onboarding.
     The K3 catalog estimates $3/MTok input, $15/MTok output, $0.30/MTok
     cache reads, and $0/MTok cache writes. The catalog reports K3's maximum
     context; your Kimi membership may enforce a lower live limit.
+
+    K3.2 Flash is available through Kimi Coding only; Moonshot has not opened it
+    on the Moonshot API yet. Its catalog estimate uses Moonshot's
+    [published rates](https://platform.kimi.ai/docs/pricing/chat): $0.30/MTok input,
+    $1.20/MTok output, $0.006/MTok cache reads, and $0.30/MTok cache writes.
 
     <Steps>
       <Step title="Install the plugin">
@@ -352,9 +358,10 @@ at $0.30 per million tokens. See
     Its Anthropic-compatible endpoint receives `thinking.type: "disabled"` for
     off. Every enabled level uses adaptive thinking; minimal/low maps to low
     effort, medium/high/adaptive maps to high effort, and xhigh/max maps to max
-    effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro` and
-    `kimi/k3.1-pro-highspeed`. Kimi Code rejects disabled thinking for K3.1 Pro,
-    so the K3.1 refs do not offer `off` and default to `high`. Legacy
+    effort. This applies to `kimi/k3`, `kimi/k3-256k`, `kimi/k3.1-pro`,
+    `kimi/k3.1-pro-highspeed` and `kimi/k3.2-flash`. Kimi Code rejects disabled
+    thinking for K3.1 Pro and K3.2 Flash, so those refs do not offer `off`,
+    default to `high`, and ignore `params.thinking: "off"`. Legacy
     `kimi/k3[1m]` normalizes to `kimi/k3`.
 
     Self-hosted K3 registrations under `kimi` with model ID `kimi-k3` or

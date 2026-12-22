@@ -363,7 +363,8 @@ violations, expanded mock baselines and unused mock allowances.
 Environment name counts and config entry counts must match their saved budgets
 exactly, including when counts drop. The pre-commit config check enforces
 the same rule even when the hash and budget files match `HEAD`.
-Updater size still produces warnings on these runs.
+The updater size check fails whenever production lines exceed the saved
+budget, even if the base already exceeds it.
 Missing inputs, invalid budgets, config hash drift, SQL portability errors
 and scanner failures still fail the job.
 

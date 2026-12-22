@@ -5,6 +5,7 @@ import type { SessionEntry } from "../config/sessions/types.js";
 export type AgentRuntimeSpawnModelAutoSelection = {
   model: string;
   hasFallbackOrigin: boolean;
+  authProfileOverrideSource?: "auto";
 };
 
 export type AgentRuntimeSessionSpawnContext = {

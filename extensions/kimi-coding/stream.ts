@@ -226,15 +226,17 @@ export function wrapKimiProviderStream(ctx: ProviderWrapStreamFnContext): Stream
       options?.reasoning ??
       ctx.thinkingLevel ??
       (k3 ? resolveKimiK3AnthropicDefault(model.id) : undefined);
+    const enabledOnly = anthropic && isKimiCodeEnabledOnlyModelId(model.id);
     const thinkingLevel =
-      anthropic &&
-      isKimiCodeEnabledOnlyModelId(model.id) &&
-      (!requestedLevel || requestedLevel === "off")
+      enabledOnly && (!requestedLevel || requestedLevel === "off")
         ? k3
           ? "high"
           : KIMI_CODING_ON
         : requestedLevel;
-    const thinkingConfig = resolveKimiThinkingConfig(configured, thinkingLevel);
+    const thinkingConfig = resolveKimiThinkingConfig(
+      k3 && enabledOnly && configured?.type === "disabled" ? undefined : configured,
+      thinkingLevel,
+    );
     const enabledLevel =
       thinkingLevel && thinkingLevel !== "off" ? thinkingLevel : k3 || openaiK3 ? "high" : "low";
     const nativeLevel = enabledLevel === "adaptive" ? "high" : enabledLevel;
